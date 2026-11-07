@@ -54,6 +54,10 @@ in
         Restart = "always";
         RestartSec = 2;
 
+        # SIGINT starts a graceful shutdown.
+        KillSignal = "SIGINT";
+        TimeoutStopSec = "30s";
+
         DynamicUser = true;
         SupplementaryGroups = [ "tss" ];
         DevicePolicy = "closed";

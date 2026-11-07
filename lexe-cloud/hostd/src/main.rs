@@ -12,17 +12,24 @@ mod platform;
 mod tls;
 mod tpm;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use axum_server::tls_rustls::RustlsConfig;
 use clap::{Parser, ValueEnum};
+use lexe_tokio::{
+    notify_once::NotifyOnce,
+    task::{self, LxTask},
+};
 
 use crate::{
     api::{AppState, Release},
     azure::AzureCvm,
     platform::Platform,
 };
+
+/// How long in-flight requests may take to finish once shutdown starts.
+const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
 
 #[derive(Parser)]
 #[command(about = "lexe.cloud host daemon")]
@@ -59,6 +66,9 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn run(args: Args) -> anyhow::Result<()> {
+    let mut shutdown = NotifyOnce::new();
+    task::spawn_ctrlc_shutdown(&shutdown).detach();
+
     let release = std::fs::read(&args.release_file)
         .context("Failed to read the release file")?;
     let release = serde_json::from_slice::<Release>(&release)
@@ -83,14 +93,15 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     // The boot's evidence is fetched now so the first client needn't wait,
     // and again on demand if this fails.
-    tokio::spawn({
+    LxTask::spawn("prefetch boot evidence", {
         let platform = platform.clone();
         async move {
             if let Err(e) = platform.prefetch().await {
                 tracing::error!("No boot evidence yet: {e:#}");
             }
         }
-    });
+    })
+    .detach();
 
     let (tls_config, tls_cert) = tls::generate()?;
     tracing::info!("TLS certificate SHA-256: {tls_cert}");
@@ -100,9 +111,21 @@ async fn run(args: Args) -> anyhow::Result<()> {
         tls_cert,
     };
 
+    let handle = axum_server::Handle::new();
+    LxTask::spawn("graceful shutdown", {
+        let handle = handle.clone();
+        async move {
+            shutdown.recv().await;
+            tracing::info!("Shutting down");
+            handle.graceful_shutdown(Some(SHUTDOWN_GRACE_PERIOD));
+        }
+    })
+    .detach();
+
     let listen = args.listen;
     tracing::info!("Listening on https://{listen}");
     axum_server::bind_rustls(listen, RustlsConfig::from_config(tls_config))
+        .handle(handle)
         .serve(api::router(state).into_make_service())
         .await
         .context("Server error")
