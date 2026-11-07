@@ -82,7 +82,7 @@ in
           ++ lib.optional (tokenFile != null) "--control-token-file ${tokenFile}"
         );
         Restart = "always";
-        RestartSec = 2;
+        RestartSec = "2s";
 
         # SIGINT starts a graceful shutdown, which sleeps every tenant.
         KillSignal = "SIGINT";
@@ -94,13 +94,24 @@ in
         # https://github.com/torvalds/linux/blob/v7.2/fs/coredump.c#L981-L999
         LimitCORE = "1";
 
-        # hostd runs as root: it opens LUKS volumes, mounts them where the
-        # containers see them and starts the containers. Its mounts must
-        # land in the host's mount namespace, so every option that gives it
-        # its own (ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices,
-        # ProtectKernel*, ProtectControlGroups, ProtectProc, ProtectHostname)
-        # had to go, as did DynamicUser and `~@privileged`.
-        DevicePolicy = "closed";
+        # Hardening
+        #
+        # hostd opens LUKS volumes, mounts them where the containers see them
+        # and starts the containers, so it runs as root. Its mounts must land
+        # in the host's mount namespace, so it sets no option that would give
+        # it its own (ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices,
+        # ProtectKernel*, ProtectControlGroups, ProtectProc, ProtectHostname).
+        # Running as root and mounting also rule out DynamicUser and
+        # `~@privileged`.
+        CapabilityBoundingSet = [
+          "CAP_CHOWN"
+          "CAP_DAC_OVERRIDE"
+          "CAP_FOWNER"
+          "CAP_IPC_LOCK"
+          "CAP_MKNOD"
+          "CAP_SYS_ADMIN"
+          "CAP_SYS_RESOURCE"
+        ];
         DeviceAllow = [
           "/dev/tpmrm0 rw"
           # Data disks, the loop devices behind instance volumes, and the
@@ -111,15 +122,7 @@ in
           "block-device-mapper rw"
           "/dev/mapper/control rw"
         ];
-        CapabilityBoundingSet = [
-          "CAP_CHOWN"
-          "CAP_DAC_OVERRIDE"
-          "CAP_FOWNER"
-          "CAP_IPC_LOCK"
-          "CAP_MKNOD"
-          "CAP_SYS_ADMIN"
-          "CAP_SYS_RESOURCE"
-        ];
+        DevicePolicy = "closed";
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
         NoNewPrivileges = true;
