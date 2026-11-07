@@ -13,6 +13,8 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
 - `client/`: `lexe-cloud-client`, which verifies a host and then talks to its
   hostd, and the `lexe-cloud` CLI.
 - `log/`: `lexe-cloud-log`, which publishes the release log (see "Releases").
+- `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client (see
+  "Desktop sessions").
 - `nix/`: the host image. `flake.nix` builds `lexe-cloud-host`, a NixOS host
   for a confidential VM that runs one NixOS container per tenant, and the
   measured image of that host (see "Building the image").
@@ -164,6 +166,8 @@ on `https://<host>:7443`:
 - `POST /tenants/<tenant_id>/sleep` with `Authorization: Bearer <token>`:
   stops the tenant and closes its volumes. The token is read at start from
   `--control-token-file`; without one, sleep is disabled.
+- `POST /session` and `GET /tenants/<tenant_id>/desktop?session=<id>`: a
+  tenant's desktop, for its owner (see "Desktop sessions").
 - `GET /health`: the release.
 
 The certificate is self-signed, made at start, and its key never leaves
@@ -183,9 +187,10 @@ and deletes the instance volumes, and when it stops it sleeps every tenant.
 `lexe-cloud.hostd.controlTokenFile` makes a random control token at first
 start; on the test host it is `/var/lib/lexe-cloud/control-token`.
 
-Off a TEE, `--platform none` serves evidence that is fake on its face, and
+Off a TEE, `--platform none` serves evidence that is fake on its face,
 tenants that exist only in memory (a data disk then opens only with the
-`R` that first provisioned it):
+`R` that first provisioned it), and one VNC server, `--fake-desktop`
+(default `127.0.0.1:5901`), as every tenant's desktop:
 
 ```sh
 cargo run -p lexe-cloud-hostd -- --platform none --listen 127.0.0.1:7443 \
@@ -249,8 +254,8 @@ and reboot:
 
 ```sh
 curl -sk "https://localhost:7443/attest?nonce=$(openssl rand -hex 32)" | jq '{releases: {(.release): {
-  "image-id": ("0" * 64), revision: "test-host", "release-date": "", "release-url": "", debug: true,
-  "azure-cvm": (.evidence."tpm-quote".pcrs | {pcr4: ."4", pcr9: ."9", pcr11: ."11"})}}}' > test-host.json
+  image_id: ("0" * 64), revision: "test-host", release_date: "", release_url: "", debug: true,
+  azure_cvm: (.evidence.tpm_quote.pcrs | {pcr4: ."4", pcr9: ."9", pcr11: ."11"})}}}' > test-host.json
 ```
 
 On the host, `lexe-cloud-tenant` reaches into a slot:
@@ -270,6 +275,46 @@ ssh -N -o ExitOnForwardFailure=yes -p 22022 -J azureuser@104.42.47.113 \
 ```
 For the agent stack, put `TINFOIL_API_KEY=...` in the tenant's
 `/home/agent/env/sensitive.sh`; the router starts when the file changes.
+
+## Desktop sessions
+
+A browser cannot pin hostd's self-signed certificate, so it reaches a
+desktop through the control plane's relay, and the session is encrypted
+end to end at the application layer instead (`core/src/session.rs`). The
+relay is untrusted and sees only ciphertext:
+
+1. The browser verifies the host's attestation document in `lexe-cloud-wasm`:
+   `verify(doc_json, nonce_hex, cert_der, policy_json, collateral_json)`
+   checks the document as `lexe-cloud-attest verify` does, with the DER
+   certificate hostd presented to the relay (its SHA-256 must be the
+   document's `tls_cert`), and returns what it proved and the certificate's
+   public key. The `fake` policy accepts `--platform none`'s evidence after
+   checking only the nonce and certificate; production builds of the web
+   client refuse it.
+2. `POST /session` with `{ tenant_id, client_pk, nonce, user_sig }`: an
+   ephemeral P-256 key (SEC1, uncompressed) and the attestation nonce,
+   signed (ed25519) by the user key over `"lexe.cloud/session/v1" || nonce
+   || tenant_id || client_pk`. hostd answers only the tenant's owner, the
+   user key of the `R` that provisioned it (403 otherwise, and for a tenant
+   it doesn't have), with `{ session_id, host_pk, sig }`: its own ephemeral
+   key, and an ECDSA P-256/SHA-256 signature (`r || s`) by the certificate's
+   key over the transcript `"lexe.cloud session v1" || nonce || tenant_id ||
+   client_pk || host_pk`. Both ends derive the AES-256-GCM key as HKDF-SHA256
+   of the ECDH secret, with salt `LEXE-REALM::Session` zero-padded to 32
+   bytes and the transcript as info.
+3. `GET /tenants/<tenant_id>/desktop?session=<id>` upgrades to a WebSocket
+   carrying the tenant's VNC server (Xvnc on port 5901 at the slot's
+   address, which only the host reaches). A session opens once, within a
+   minute, for its tenant. Every binary message is AES-256-GCM under the
+   key, with the nonce `direction || counter`: one byte, 0 from the client
+   and 1 from hostd, then the message's index in its direction as 11 bytes
+   big-endian. A message that fails to open closes the socket (1008).
+
+Build the module for the browser with `just wasm-build <dir>` (here) or
+`just lexe-cloud frontend-wasm`, which puts it where the web client loads
+it. ring's C needs a clang that targets wasm32 and an archiver that
+indexes wasm objects; the recipe takes both, and the `wasm-bindgen` CLI that
+matches the crate, from the flake's nixpkgs.
 
 ## Verify a host
 
