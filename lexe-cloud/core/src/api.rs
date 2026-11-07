@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
+    hostd_api,
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     keys::UserPk,
     measure::{Measurements, Sha256Digest},
@@ -169,14 +170,15 @@ pub struct Account {
     pub created_at: u64,
 }
 
-/// `GET /api/v1/desktop`: the caller's desktop.
+/// `GET /api/v1/desktop`: the caller's desktop. `POST /api/v1/desktop/wake`
+/// and `/sleep` return it too.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Desktop {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     pub tier: Tier,
     pub state: DesktopState,
-    /// Where it runs, once a host has taken it.
+    /// Where it runs, while it wakes, is awake or goes to sleep.
     pub placement: Option<Placement>,
     /// Unix seconds.
     pub created_at: u64,
@@ -192,19 +194,32 @@ pub enum Tier {
     Dedicated,
 }
 
-/// Where a desktop is in its life.
+/// Where a desktop is in its life. Waking it places it on a host; it sleeps
+/// once idle, or when asked to.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopState {
-    /// The account has a desktop, but it cannot be opened yet.
+    /// The account has a desktop, but no host can run it yet.
     ComingSoon,
+    /// No host runs it; its data disk is detached.
+    Asleep,
+    /// Placed on a host that is booting or attaching its data disk.
+    Waking,
+    /// Its host is ready for the client to provision it.
+    Awake,
+    /// Its host is stopping it and detaching its data disk.
+    Sleeping,
 }
 
 /// The host and tenant a desktop runs as.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Placement {
     pub host_id: HostId,
     pub tenant_id: TenantId,
+    /// hostd's attested TLS endpoint, where the client provisions `R`, once
+    /// the host has an address. The desktop's data disk is attached there
+    /// once the desktop is awake.
+    pub hostd_url: Option<String>,
 }
 
 // --- Admin --- //
@@ -222,16 +237,47 @@ pub struct FleetResponse {
 pub struct FleetHost {
     pub host_id: HostId,
     pub tier: Tier,
-    /// The release the host booted, whose prediction its `measurements`
-    /// should equal.
+    pub state: HostState,
+    /// The release the host booted.
     pub release: semver::Version,
-    pub measurements: Measurements,
+    /// What the release predicts the host measures, if the control plane
+    /// knows the release.
+    pub measurements: Option<Measurements>,
+    /// The control plane's latest check of the host's attestation
+    /// document, if any yet.
+    pub attestation: Option<AttestationCheck>,
     /// How many tenants it can hold: 1 on the dedicated tier.
     pub capacity: u32,
     pub tenants: Vec<FleetTenant>,
-    pub load: HostLoad,
+    /// `None` for hosts that report none yet.
+    pub load: Option<HostLoad>,
     /// Unix seconds.
     pub booted_at: u64,
+}
+
+/// Where a host is in its life.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostState {
+    /// Its VM is being created, or hostd has yet to pass attestation.
+    Booting,
+    /// It takes desktops.
+    Ready,
+    /// It runs a release that is no longer current, so it takes no
+    /// desktops, and is deleted once its tenants sleep.
+    Draining,
+    /// Its VM is being deleted.
+    Deleting,
+}
+
+/// The control plane's check of a host's attestation document, against the
+/// releases it trusts.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttestationCheck {
+    /// Unix seconds.
+    pub checked_at: u64,
+    /// Why the host failed the check; `None` if it passed.
+    pub error: Option<String>,
 }
 
 /// A release, and how far it has rolled through the fleet.
@@ -242,14 +288,30 @@ pub struct FleetRelease {
     pub image_id: Sha256Digest,
     pub release_date: String,
     pub debug: bool,
+    pub status: ReleaseStatus,
     /// How many hosts run it.
     pub hosts: u32,
+}
+
+/// What the fleet makes of a release in the release log.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseStatus {
+    /// The newest trusted release, which new hosts boot.
+    Current,
+    /// Trusted, but older than the current release: its hosts drain.
+    Superseded,
+    /// Revoked in the log: its tenants are put to sleep, to wake elsewhere.
+    Revoked,
+    /// Logged, but not trusted by the fleet's policy, as a debug image.
+    Untrusted,
 }
 
 impl FleetRelease {
     pub fn new(
         version: semver::Version,
         release: &ImageRelease,
+        status: ReleaseStatus,
         hosts: u32,
     ) -> Self {
         Self {
@@ -257,6 +319,7 @@ impl FleetRelease {
             image_id: release.image_id,
             release_date: release.release_date.clone(),
             debug: release.debug,
+            status,
             hosts,
         }
     }
@@ -269,13 +332,19 @@ pub struct FleetTenant {
     pub instance_id: InstanceId,
     pub user_pk: UserPk,
     pub state: TenantState,
+    /// What hostd reports of it, once its client has provisioned it.
+    pub provisioned: Option<hostd_api::TenantState>,
 }
 
 /// Whether a tenant is running.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TenantState {
+    /// Placed, while its host boots or attaches its data disk.
+    Waking,
     Awake,
+    /// Being stopped, and its data disk detached.
+    Sleeping,
     Asleep,
 }
 
