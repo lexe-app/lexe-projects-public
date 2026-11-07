@@ -192,13 +192,15 @@ fn verify_pkcs1(
 mod test {
     use std::time::Duration;
 
+    use lexe_sha256::sha256;
+
     use super::*;
-    use crate::{sha256, test_utils::*};
+    use crate::test_utils::*;
 
     #[test]
     fn root_ca_is_microsofts() {
         assert_eq!(
-            hex::encode(sha256(AZURE_VTPM_ROOT_CA_DER)),
+            sha256::digest(AZURE_VTPM_ROOT_CA_DER).to_string(),
             "e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95",
         );
         LazyLock::force(&AZURE_VTPM_ROOT_CA);

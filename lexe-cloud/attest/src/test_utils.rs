@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dcap_qvl::QuoteCollateralV3;
 use der::{Decode, Encode};
+use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     measure::Sha256Digest,
@@ -31,19 +32,13 @@ pub(crate) fn azure_3_doc() -> AttestationDoc {
 /// The challenge `azure-3-doc.json` answers: a nonce and a stand-in TLS
 /// certificate hash.
 pub(crate) fn azure_3_challenge() -> (Nonce, Sha256Digest) {
-    let hex32 = |s| {
-        let mut out = [0u8; 32];
-        hex::decode_to_slice(s, &mut out).unwrap();
-        out
-    };
-    (
-        Nonce::new(hex32(
-            "537b95660b3d877b0756f5699daf2f0b633b568e2803570d78826180b1469ab1",
-        )),
-        Sha256Digest::new(hex32(
-            "750b4f33676b7ab91f404a066e89abde7a1c39fc366e69c0eaf702d0abab6067",
-        )),
-    )
+    let nonce = Nonce::from_hex(
+        "537b95660b3d877b0756f5699daf2f0b633b568e2803570d78826180b1469ab1",
+    );
+    let tls_cert = Sha256Digest::from_hex(
+        "750b4f33676b7ab91f404a066e89abde7a1c39fc366e69c0eaf702d0abab6067",
+    );
+    (nonce.unwrap(), tls_cert.unwrap())
 }
 
 /// Shortly after the collateral was fetched, within its validity and the

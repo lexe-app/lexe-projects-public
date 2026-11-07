@@ -25,8 +25,6 @@ use lexe_cloud_core::{
     measure::{Measurements, Sha256Digest, Sha384Digest, TdxMeasurements},
     release::{ImageRelease, UntrustedHost, VmPolicy},
 };
-use semver::Version;
-use sha2::{Digest, Sha256};
 
 use crate::{hcl::HclReport, tdx::VerifiedQuote};
 
@@ -42,7 +40,7 @@ pub mod tpm;
 #[derive(Clone, Debug)]
 pub struct Verified {
     /// The release the host claims to run.
-    pub version: Version,
+    pub version: semver::Version,
     /// The trusted release its measurements match; `None` if the policy
     /// trusts any measurements.
     pub release: Option<ImageRelease>,
@@ -55,9 +53,9 @@ pub struct Verified {
 /// The check a document failed.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum VerifyError {
-    #[error("unsupported attestation document version {0}")]
+    #[error("Unsupported attestation document version {0}")]
     UnsupportedVersion(u32),
-    #[error("nonce is not the challenge")]
+    #[error("Nonce is not the challenge")]
     NonceMismatch,
     #[error("TLS certificate is not the one the host presented")]
     TlsCertMismatch,
@@ -78,7 +76,7 @@ pub enum VerifyError {
     #[error("HCL report's TD report is not the TD quote's")]
     TdReportMismatch,
 
-    #[error("no AK certificate chain, so no proof of cloud")]
+    #[error("No AK certificate chain, so no proof of cloud")]
     AkChainMissing,
     #[error("AK certificate chain has a malformed certificate")]
     AkCertMalformed,
@@ -104,7 +102,7 @@ pub enum VerifyError {
     #[error("PCR values do not hash to the TPM quote's PCR digest")]
     PcrDigestMismatch,
 
-    #[error("untrusted host: {0}")]
+    #[error("Untrusted host: {0}")]
     Untrusted(#[from] UntrustedHost),
 }
 
@@ -196,10 +194,6 @@ fn verify_tdx(
     Ok((quote, measurements))
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
-}
-
 fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -214,15 +208,10 @@ mod test {
     use lexe_cloud_core::{
         measure::AzureCvmMeasurements, release::ReleaseManifest,
     };
+    use lexe_hex::hex;
 
     use super::*;
     use crate::test_utils::*;
-
-    /// Trusts any measurements, for tests that stop before the policy.
-    const ANY_RELEASE: VmPolicy = VmPolicy {
-        allow_debug: false,
-        trusted_releases: None,
-    };
 
     fn azure_evidence(doc: &mut AttestationDoc) -> &mut AzureCvmEvidence {
         let Evidence::AzureCvm(evidence) = &mut doc.evidence else {
@@ -250,7 +239,10 @@ mod test {
             tdx: None,
         };
         VmPolicy::from_manifest(&ReleaseManifest {
-            releases: BTreeMap::from([(Version::new(0, 1, 0), release)]),
+            releases: BTreeMap::from([(
+                semver::Version::new(0, 1, 0),
+                release,
+            )]),
         })
     }
 
@@ -272,7 +264,7 @@ mod test {
         let verified =
             verify_doc(&doc, &policy(false, pcrs), &azure_collateral(), now())
                 .unwrap();
-        assert_eq!(verified.version, Version::new(0, 1, 0));
+        assert_eq!(verified.version, semver::Version::new(0, 1, 0));
         assert_eq!(verified.release.unwrap().azure_cvm, Some(pcrs));
         assert_eq!(verified.measurements, Measurements::AzureCvm(pcrs));
         assert_eq!(verified.quote.tcb_status, TcbStatus::UpToDate);
@@ -292,13 +284,14 @@ mod test {
 
     #[test]
     fn document_must_answer_the_challenge() {
+        let trust_any = VmPolicy::dangerous_trust_any();
         let collateral = azure_collateral();
         let doc = azure_3_doc();
 
         let mut newer = doc.clone();
         newer.version += 1;
         assert_eq!(
-            verify_doc(&newer, &ANY_RELEASE, &collateral, now()).unwrap_err(),
+            verify_doc(&newer, &trust_any, &collateral, now()).unwrap_err(),
             VerifyError::UnsupportedVersion(AttestationDoc::VERSION + 1),
         );
 
@@ -306,7 +299,7 @@ mod test {
         let other_nonce = Nonce::new([0; 32]);
         let other_cert = Sha256Digest::new([0; 32]);
         let verify = |doc, nonce, cert| {
-            verify(doc, nonce, cert, &ANY_RELEASE, &collateral, now())
+            verify(doc, nonce, cert, &trust_any, &collateral, now())
         };
         assert_eq!(
             verify(&doc, &other_nonce, &tls_cert).unwrap_err(),
@@ -335,9 +328,10 @@ mod test {
 
     #[test]
     fn tampered_evidence_fails() {
+        let trust_any = VmPolicy::dangerous_trust_any();
         let collateral = azure_collateral();
         let verify = |doc: &AttestationDoc| {
-            verify_doc(doc, &ANY_RELEASE, &collateral, now()).unwrap_err()
+            verify_doc(doc, &trust_any, &collateral, now()).unwrap_err()
         };
 
         let mut doc = azure_3_doc();
@@ -367,18 +361,19 @@ mod test {
 
     #[test]
     fn azure_evidence_needs_a_current_ak_chain() {
+        let trust_any = VmPolicy::dangerous_trust_any();
         let collateral = azure_collateral();
         let mut doc = azure_3_doc();
         azure_evidence(&mut doc).ak_cert_chain.clear();
         assert_eq!(
-            verify_doc(&doc, &ANY_RELEASE, &collateral, now()).unwrap_err(),
+            verify_doc(&doc, &trust_any, &collateral, now()).unwrap_err(),
             VerifyError::AkChainMissing,
         );
 
         let doc = azure_3_doc();
         let next_year = now() + Duration::from_secs(366 * 24 * 3600);
         assert_eq!(
-            verify_doc(&doc, &ANY_RELEASE, &collateral, next_year).unwrap_err(),
+            verify_doc(&doc, &trust_any, &collateral, next_year).unwrap_err(),
             VerifyError::AkChainExpired,
         );
     }
@@ -393,11 +388,11 @@ mod test {
         };
 
         let mut unknown = doc.clone();
-        unknown.release = Version::new(0, 2, 0);
+        unknown.release = semver::Version::new(0, 2, 0);
         assert_eq!(
             verify(&unknown, &policy(false, pcrs)),
             Err(VerifyError::Untrusted(UntrustedHost::UnknownVersion(
-                Version::new(0, 2, 0)
+                semver::Version::new(0, 2, 0)
             ))),
         );
 
@@ -423,12 +418,13 @@ mod test {
     /// Azure evidence it has no Microsoft-certified AK.
     #[test]
     fn tee_fail_quote_as_azure_lacks_proof_of_cloud() {
+        let trust_any = VmPolicy::dangerous_trust_any();
         let mut doc = azure_3_doc();
         let evidence = azure_evidence(&mut doc);
         evidence.td_quote = TEE_FAIL_QUOTE.to_vec();
         evidence.ak_cert_chain.clear();
         assert_eq!(
-            verify_doc(&doc, &ANY_RELEASE, &tee_fail_collateral(), now())
+            verify_doc(&doc, &trust_any, &tee_fail_collateral(), now())
                 .unwrap_err(),
             VerifyError::AkChainMissing,
         );
@@ -449,8 +445,9 @@ mod test {
     /// and only the measurement policy would stand in the way.
     #[test]
     fn tee_fail_quote_as_tdx_fails_on_revocation() {
+        let trust_any = VmPolicy::dangerous_trust_any();
         let doc = tdx_doc(TEE_FAIL_QUOTE);
-        let err = verify_doc(&doc, &ANY_RELEASE, &tee_fail_collateral(), now())
+        let err = verify_doc(&doc, &trust_any, &tee_fail_collateral(), now())
             .unwrap_err();
         let VerifyError::TdQuoteInvalid(msg) = &err else {
             panic!("unexpected error: {err}")
@@ -462,9 +459,10 @@ mod test {
     /// REPORT_DATA is the HCL claims hash, not our binding.
     #[test]
     fn tdx_evidence_must_bind_the_session() {
+        let trust_any = VmPolicy::dangerous_trust_any();
         let doc = tdx_doc(AZURE_2_QUOTE);
         assert_eq!(
-            verify_doc(&doc, &ANY_RELEASE, &azure_collateral(), now())
+            verify_doc(&doc, &trust_any, &azure_collateral(), now())
                 .unwrap_err(),
             VerifyError::ReportDataMismatch,
         );

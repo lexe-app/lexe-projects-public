@@ -42,10 +42,7 @@ fn real_doc_verifies() {
                 allow_debug: true,
                 ..VmPolicy::from_manifest(&manifest)
             },
-            None => VmPolicy {
-                allow_debug: true,
-                trusted_releases: None,
-            },
+            None => VmPolicy::dangerous_trust_any(),
         };
 
     // A recorded document answers its own challenge.

@@ -20,6 +20,7 @@ use lexe_cloud_core::{
     measure::{Measurements, Sha256Digest},
     release::{ReleaseManifest, VmPolicy},
 };
+use lexe_hex::hex;
 use serde::de::DeserializeOwned;
 
 /// Exit status for a document that fails verification.
@@ -46,12 +47,12 @@ struct VerifyArgs {
     /// An attestation document (JSON).
     doc: PathBuf,
     /// The nonce the document must answer, hex.
-    #[arg(long, value_parser = parse_hex32)]
-    nonce: [u8; 32],
+    #[arg(long)]
+    nonce: Nonce,
     /// SHA-256 of the DER certificate the host's TLS endpoint presented,
     /// hex.
-    #[arg(long, value_parser = parse_hex32)]
-    tls_cert: [u8; 32],
+    #[arg(long)]
+    tls_cert: Sha256Digest,
     /// The release manifest (`releases.json`) whose releases to trust.
     #[arg(long)]
     manifest: PathBuf,
@@ -117,8 +118,8 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
 
     let result = lexe_cloud_attest::verify(
         &doc,
-        &Nonce::new(args.nonce),
-        &Sha256Digest::new(args.tls_cert),
+        &args.nonce,
+        &args.tls_cert,
         &policy,
         &collateral,
         SystemTime::now(),
@@ -139,13 +140,14 @@ async fn run_fetch_collateral(args: FetchArgs) -> anyhow::Result<ExitCode> {
     let td_quote = match (&args.doc, &args.quote) {
         (Some(doc), _) => td_quote(&read_json(doc)?).to_vec(),
         (None, Some(quote)) => fs::read(quote)
-            .with_context(|| format!("Couldn't read {}", quote.display()))?,
+            .with_context(|| format!("Failed to read {}", quote.display()))?,
         (None, None) => unreachable!("clap requires one"),
     };
     let collateral = fetch(&args.pccs, &td_quote).await?;
     let json = serde_json::to_string_pretty(&collateral)?;
-    fs::write(&args.output, json + "\n")
-        .with_context(|| format!("Couldn't write {}", args.output.display()))?;
+    fs::write(&args.output, json + "\n").with_context(|| {
+        format!("Failed to write {}", args.output.display())
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -158,7 +160,7 @@ async fn fetch(
         .build()?;
     fetch::fetch_collateral(&client, pcs_url, td_quote)
         .await
-        .context("Couldn't fetch collateral")
+        .context("Failed to fetch collateral")
 }
 
 fn print_verified(verified: &Verified) {
@@ -187,8 +189,8 @@ fn print_verified(verified: &Verified) {
     }
     println!("tcb-status: {}", quote.tcb_status);
     println!("advisories: {}", quote.advisory_ids.join(", "));
-    println!("ppid: {}", hex::encode(&quote.pck.ppid));
-    println!("fmspc: {}", hex::encode(quote.pck.fmspc));
+    println!("ppid: {}", hex::display(&quote.pck.ppid));
+    println!("fmspc: {}", hex::display(&quote.pck.fmspc));
 }
 
 fn td_quote(doc: &AttestationDoc) -> &[u8] {
@@ -200,13 +202,7 @@ fn td_quote(doc: &AttestationDoc) -> &[u8] {
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
     let json = fs::read_to_string(path)
-        .with_context(|| format!("Couldn't read {}", path.display()))?;
+        .with_context(|| format!("Failed to read {}", path.display()))?;
     serde_json::from_str(&json)
-        .with_context(|| format!("Couldn't parse {}", path.display()))
-}
-
-fn parse_hex32(s: &str) -> Result<[u8; 32], hex::FromHexError> {
-    let mut out = [0u8; 32];
-    hex::decode_to_slice(s, &mut out)?;
-    Ok(out)
+        .with_context(|| format!("Failed to parse {}", path.display()))
 }

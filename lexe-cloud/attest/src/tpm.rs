@@ -208,17 +208,18 @@ impl<'a> QuoteSignature<'a> {
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
+    const TRUNCATED: VerifyError = VerifyError::TpmQuoteMalformed("truncated");
+
     fn take(&mut self, n: usize) -> Result<&'a [u8], VerifyError> {
-        if self.0.len() < n {
-            return Err(VerifyError::TpmQuoteMalformed("truncated"));
-        }
-        let (head, tail) = self.0.split_at(n);
+        let (head, tail) = self.0.split_at_checked(n).ok_or(Self::TRUNCATED)?;
         self.0 = tail;
         Ok(head)
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N], VerifyError> {
-        Ok(self.take(N)?.try_into().unwrap())
+        let (head, tail) = self.0.split_first_chunk().ok_or(Self::TRUNCATED)?;
+        self.0 = tail;
+        Ok(*head)
     }
 
     fn u8(&mut self) -> Result<u8, VerifyError> {

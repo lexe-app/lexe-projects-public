@@ -20,8 +20,8 @@ use crate::{VerifyError, unix_secs};
 const INTEL_SGX_ROOT_CA_DER: &[u8] =
     include_bytes!("../data/intel-sgx-root-ca.der");
 
-/// The TCB statuses we accept, as the Lexe node verifier does. Anything
-/// else needs a platform update first; `Revoked` never passes.
+/// The TCB statuses we accept: those lexe-tls's TCB test accepts for SGX.
+/// Anything else needs a platform update first; `Revoked` never passes.
 const ACCEPTED_TCB_STATUSES: [TcbStatus; 2] =
     [TcbStatus::UpToDate, TcbStatus::SWHardeningNeeded];
 
@@ -83,13 +83,16 @@ pub fn verify_quote(
 mod test {
     use std::time::Duration;
 
+    use lexe_hex::hex;
+    use lexe_sha256::sha256;
+
     use super::*;
-    use crate::{sha256, test_utils::*};
+    use crate::test_utils::*;
 
     #[test]
     fn root_ca_is_intels() {
         assert_eq!(
-            hex::encode(sha256(INTEL_SGX_ROOT_CA_DER)),
+            sha256::digest(INTEL_SGX_ROOT_CA_DER).to_string(),
             "44a0196b2b99f889b8e149e95b807a350e7424964399e885a7cbb8ccfab674d3",
         );
     }
@@ -104,7 +107,7 @@ mod test {
                 hex::encode(&quote.pck.ppid),
                 "4e27cd0263fc4db08e6c0ded99b5e2b4"
             );
-            assert_eq!(hex::encode(quote.pck.fmspc), "90c06f000000");
+            assert_eq!(hex::encode(&quote.pck.fmspc), "90c06f000000");
         }
     }
 

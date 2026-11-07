@@ -6,11 +6,12 @@ use std::fmt::{self, Display};
 use dcap_qvl::{configs::RustCryptoConfig, intel, quote::Quote};
 use der::Decode;
 use lexe_cloud_core::attest::{AttestationDoc, Evidence, TpmQuote};
+use lexe_hex::hex;
+use lexe_sha256::sha256;
 use x509_cert::Certificate;
 
 use crate::{
     hcl::HclReport,
-    sha256,
     tpm::{QuoteAttest, QuoteSignature},
 };
 
@@ -82,8 +83,8 @@ fn td_quote(raw: &[u8]) -> Vec<Section> {
     let header = &quote.header;
     section.add("version", header.version);
     section.add("tee-type", format!("{:#x}", header.tee_type));
-    section.add("qe-vendor-id", hex::encode(header.qe_vendor_id));
-    section.add("qe-id", hex::encode(&header.user_data[..16]));
+    section.add("qe-vendor-id", hex::display(&header.qe_vendor_id));
+    section.add("qe-id", hex::display(&header.user_data[..16]));
     section.add("qe-svn", header.qe_svn);
     section.add("pce-svn", header.pce_svn);
     if let Some(td) = quote.report.as_td10() {
@@ -105,12 +106,12 @@ fn td_quote(raw: &[u8]) -> Vec<Section> {
             ("report-data", &td.report_data),
         ];
         for (key, value) in fields {
-            section.add(key, hex::encode(value));
+            section.add(key, hex::display(value));
         }
     }
     if let Some(td15) = quote.report.as_td15() {
-        section.add("tee-tcb-svn2", hex::encode(td15.tee_tcb_svn2));
-        section.add("mr-service-td", hex::encode(td15.mr_service_td));
+        section.add("tee-tcb-svn2", hex::display(&td15.tee_tcb_svn2));
+        section.add("mr-service-td", hex::display(&td15.mr_service_td));
     }
 
     vec![section, pck(&quote)]
@@ -137,11 +138,11 @@ fn pck(quote: &Quote) -> Section {
             let flag = |flag: Option<bool>| {
                 flag.map_or("absent".to_owned(), |f| f.to_string())
             };
-            section.add("ppid", hex::encode(&ext.ppid));
-            section.add("fmspc", hex::encode(ext.fmspc));
-            section.add("pce-id", hex::encode(&ext.pce_id));
+            section.add("ppid", hex::display(&ext.ppid));
+            section.add("fmspc", hex::display(&ext.fmspc));
+            section.add("pce-id", hex::display(&ext.pce_id));
             section.add("pce-svn", ext.pce_svn);
-            section.add("cpu-svn", hex::encode(ext.cpu_svn));
+            section.add("cpu-svn", hex::display(&ext.cpu_svn));
             section.add("sgx-type", ext.sgx_type);
             let instance_id =
                 ext.platform_instance_id.as_deref().map(hex::encode);
@@ -168,9 +169,9 @@ fn hcl_report(raw: &[u8]) -> Section {
             return section;
         }
     };
-    section.add("td-report.mrtd", hex::encode(hcl.mr_td()));
-    section.add("td-report.report-data", hex::encode(hcl.report_data()));
-    section.add("claims-sha256", hex::encode(sha256(hcl.runtime_claims)));
+    section.add("td-report.mrtd", hex::display(hcl.mr_td()));
+    section.add("td-report.report-data", hex::display(hcl.report_data()));
+    section.add("claims-sha256", sha256::digest(hcl.runtime_claims));
 
     let claims = match hcl.claims() {
         Ok(claims) => claims,
@@ -216,8 +217,8 @@ fn tpm_quote(quote: &TpmQuote) -> Vec<Section> {
     match QuoteAttest::parse(&quote.attest) {
         Ok(attest) => {
             section
-                .add("qualified-signer", hex::encode(attest.qualified_signer));
-            section.add("extra-data", hex::encode(attest.extra_data));
+                .add("qualified-signer", hex::display(attest.qualified_signer));
+            section.add("extra-data", hex::display(attest.extra_data));
             section.add("clock", attest.clock);
             section.add("reset-count", attest.reset_count);
             section.add("restart-count", attest.restart_count);
@@ -230,13 +231,15 @@ fn tpm_quote(quote: &TpmQuote) -> Vec<Section> {
                 let alg = format!("pcr-select.{:#06x}", selection.hash_alg);
                 section.add(alg, format!("{:?}", selection.pcrs));
             }
-            section.add("pcr-digest", hex::encode(attest.pcr_digest));
+            section.add("pcr-digest", hex::display(attest.pcr_digest));
         }
         Err(e) => section.add("attest-error", e),
     }
     match QuoteSignature::parse(&quote.signature) {
-        Ok(signature) =>
-            section.add("signature", format!("{:?}, SHA-256", signature.scheme)),
+        Ok(signature) => {
+            let scheme = signature.scheme;
+            section.add("signature", format!("{scheme:?}, SHA-256"));
+        }
         Err(e) => section.add("signature-error", e),
     }
 
@@ -261,11 +264,11 @@ fn cert_fields(section: &mut Section, prefix: &str, der: &[u8]) {
     section.add(format!("{prefix}issuer"), tbs.issuer());
     section.add(
         format!("{prefix}serial"),
-        hex::encode(tbs.serial_number().as_bytes()),
+        hex::display(tbs.serial_number().as_bytes()),
     );
     section.add(format!("{prefix}not-before"), tbs.validity().not_before);
     section.add(format!("{prefix}not-after"), tbs.validity().not_after);
-    section.add(format!("{prefix}sha256"), hex::encode(sha256(der)));
+    section.add(format!("{prefix}sha256"), sha256::digest(der));
 }
 
 #[cfg(test)]
@@ -274,7 +277,6 @@ mod test {
         attest::{AttestationDoc, Nonce, TdxEvidence, qualifying_data},
         measure::Sha256Digest,
     };
-    use semver::Version;
 
     use super::*;
     use crate::test_utils::*;
@@ -307,7 +309,7 @@ mod test {
         );
         assert_eq!(
             field("TPM quote", "extra-data"),
-            hex::encode(qualifying_data(&nonce, &tls_cert))
+            hex::encode(&qualifying_data(&nonce, &tls_cert))
         );
         assert_eq!(field("TPM quote", "pcr-select.0x000b"), "[4, 9, 11]");
         assert_eq!(field("TPM quote", "signature"), "Pkcs1v15, SHA-256");
@@ -321,7 +323,7 @@ mod test {
     fn shows_parse_errors() {
         let doc = AttestationDoc {
             version: AttestationDoc::VERSION,
-            release: Version::new(0, 1, 0),
+            release: semver::Version::new(0, 1, 0),
             nonce: Nonce::new([1; 32]),
             tls_cert: Sha256Digest::new([2; 32]),
             evidence: Evidence::Tdx(TdxEvidence {

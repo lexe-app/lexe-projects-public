@@ -27,7 +27,10 @@ fetch = [
 
 # --- LEXE --- #
 
+lexe-byte-array = { workspace = true }
 lexe-cloud-core = { path = "../core" }
+lexe-hex = { workspace = true }
+lexe-sha256 = { workspace = true }
 
 # --- WORKSPACE --- #
 
@@ -36,7 +39,6 @@ base64 = { workspace = true }
 clap = { workspace = true, optional = true }
 dcap-qvl = { workspace = true }
 der = { workspace = true }
-hex = { workspace = true }
 percent-encoding = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-tls"] }
 rsa = { workspace = true }

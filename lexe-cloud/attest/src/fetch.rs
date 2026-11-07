@@ -8,6 +8,7 @@ use anyhow::{Context, anyhow, ensure};
 use dcap_qvl::{
     QuoteCollateralV3, configs::RustCryptoConfig, intel, quote::Quote,
 };
+use lexe_hex::hex;
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -36,7 +37,7 @@ pub async fn fetch_collateral(
 ) -> anyhow::Result<QuoteCollateralV3> {
     let quote = Quote::parse(td_quote).context("Bad TD quote")?;
     let fmspc = intel::quote_fmspc_with::<RustCryptoConfig>(&quote)?;
-    let fmspc = hex::encode_upper(fmspc);
+    let fmspc = hex::encode(&fmspc).to_ascii_uppercase();
     let ca = intel::quote_ca_with::<RustCryptoConfig>(&quote)?.as_id_str();
     let base = pcs_url.trim_end_matches('/');
 
