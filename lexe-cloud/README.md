@@ -10,6 +10,7 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
   document, key derivation.
 - `attest/`: `lexe-cloud-attest`, the verifier library and CLI.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
+- `log/`: `lexe-cloud-log`, which publishes the release log (see "Releases").
 - `nix/`: the host image. `flake.nix` builds `lexe-cloud-host`, a NixOS host
   for a confidential VM that runs one NixOS container per tenant, and the
   measured image of that host (see "Building the image").
@@ -70,7 +71,7 @@ persistent writable filesystem.
 |---|---|
 | `image-azure` | `lexe-cloud.vhd`: a fixed VHD for a Gen2 CVM, Secure Boot off, vTPM on |
 | `image-efi` | `lexe-cloud.efi`: the UKI alone, for direct TD boot |
-| `manifest` | the `ImageRelease` (`core/src/release.rs`): `image_id` is the UKI's SHA-256, `azure_cvm` its predicted PCRs, `revision` the git commit (`dirty` unless built from a clean checkout) |
+| `manifest` | the `ImageRelease` (`core/src/release.rs`): `image_id` is the UKI's SHA-256, `azure_cvm` its predicted PCRs, `revision` the git commit (`dirty` unless built from a clean checkout); and `version`, the release the image claims (`lexe-cloud.release.version`) |
 | `*-debug` | the same for the debug image, which adds `debug-access.nix` and nothing else |
 | `checks.x86_64-linux.image` | builds both, checks each manifest against the UKI on its ESP |
 
@@ -203,9 +204,71 @@ cargo run -p lexe-cloud-attest -- verify doc.json --nonce <hex> \
   --tls-cert <sha256 hex> --manifest releases.json [--allow-debug]
 ```
 
+Instead of `--manifest`, `--release-proof proof.json --log-policy
+policy.json [--revocations revocations.json]` trusts the release the host
+proves is in the release log (see "Releases").
 `verify` fetches the TD quote's collateral from Intel PCS unless given
 `--collateral` (written by `fetch-collateral`), and exits 0 for a trusted
 host, or 1 naming the failed check.
+
+## Releases
+
+A client trusts a release because it is in Lexe's release log, which
+independent witnesses cosign, so Lexe cannot show one user a release the
+rest of the world does not see (`lexe-cloud/doc/BUILD.md` section 6). The
+formats are C2SP's, defined in `core/src/log.rs`; `attest/src/log.rs`
+verifies them and `lexe-cloud-log` publishes them.
+
+- The log is a directory of static files ([tlog-tiles]) that any CDN
+  serves: `checkpoint`, a [checkpoint] signed by the log key and cosigned by
+  witnesses ([tlog-cosignature], Ed25519); `tile/<L>/<N>`, the RFC 6962
+  Merkle tree; `tile/entries/<N>`, the entries. Go's `sumdb/note` and
+  `sumdb/tlog` read it.
+- An entry is a [signed note] whose text is one line of JSON: a release
+  (`version` and the manifest's `image`) or a revocation (`image_id` and
+  `reason`), with `published_at`. The release key signs it as
+  `lexe.cloud/release`. Versions increase along the log.
+- A client accepts a release proof when the release key signed the entry,
+  the entry is in a checkpoint the log key signed, `witness_threshold` of
+  its witnesses cosigned that checkpoint, the image is not debug, no proven
+  revocation names it, and it is not older than the client's floor: the
+  newest release, and the largest checkpoint, it accepted before. `verify`
+  prints the new floor to keep.
+
+```sh
+lexe-cloud-log keygen log.key    # prints the public key; likewise release.key
+lexe-cloud-log init site --log-key log.key --origin lexe.cloud/releases
+lexe-cloud-log append site result --log-key log.key --release-key release.key
+lexe-cloud-log cosign-with site <witness URL>...    # c2sp.org/tlog-witness
+lexe-cloud-log bundle site 0.1.0 > proof.json
+lexe-cloud-log revoke site <image_id> --reason <why> --log-key log.key \
+  --release-key release.key
+lexe-cloud-log revocations site > revocations.json
+```
+
+`result` is the flake's `manifest`, built with `lexe-cloud.release.version`
+set to a version the log has not seen. The client's `policy.json`:
+
+```json
+{
+  "log_name": "lexe.cloud/releases",
+  "log_key": "<hex>",
+  "release_key": "<hex>",
+  "witness_keys": [{ "name": "witness.example/w1", "key": "<hex>" }],
+  "witness_threshold": 1,
+  "floor": null
+}
+```
+
+`lexe-cloud-log witness --listen 127.0.0.1:0 --key witness.key --name
+witness.example/w1 --origin lexe.cloud/releases --log-public-key <hex>` is a
+fake witness for tests: it cosigns any checkpoint consistent with the last one
+it cosigned, and keeps that state in memory.
+
+[tlog-tiles]: https://c2sp.org/tlog-tiles
+[checkpoint]: https://c2sp.org/tlog-checkpoint
+[tlog-cosignature]: https://c2sp.org/tlog-cosignature
+[signed note]: https://c2sp.org/signed-note
 
 ## Notes
 
