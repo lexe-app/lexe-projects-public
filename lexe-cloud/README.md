@@ -10,6 +10,8 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
   document, key derivation.
 - `attest/`: `lexe-cloud-attest`, the verifier library and CLI.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
+- `client/`: `lexe-cloud-client`, which verifies a host and then talks to its
+  hostd, and the `lexe-cloud` CLI.
 - `log/`: `lexe-cloud-log`, which publishes the release log (see "Releases").
 - `nix/`: the host image. `flake.nix` builds `lexe-cloud-host`, a NixOS host
   for a confidential VM that runs one NixOS container per tenant, and the
@@ -24,16 +26,17 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   `/nix/store`, `/` on tmpfs, `/var` created on first boot.
 - `nix/modules/base-disk.nix`: the mutable layout of Lexe's Gen2 base image,
   for the test host that is switched in place.
-- `nix/modules/host.nix`: `lexe-cloud.tenants.<name>` becomes a container with
-  its own uid range, veth, firewall, cgroup limits and LUKS home volume.
+- `nix/modules/host.nix`: `lexe-cloud.tenantSlots.<slot>` becomes a container
+  with its own uid range, veth, firewall and cgroup limits, which hostd
+  starts for a provisioned tenant.
 - `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Chrome,
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
-- `nix/modules/hostd.nix`: runs `lexe-cloud-hostd` and writes
+- `nix/modules/hostd.nix`: runs `lexe-cloud-hostd` as root and writes
   `/etc/lexe-cloud/release.json` from `lexe-cloud.release`.
 - `nix/modules/debug-access.nix`: sshd on 22022 and the `deploy` user. Debug
   hosts only.
-- `nix/hosts/lexe-cloud-host.nix`: the Azure test host and its tenants.
+- `nix/hosts/lexe-cloud-host.nix`: the Azure test host and its tenant slots.
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
   Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`, and
   `lexe-cloud-measure`, which predicts a UKI's Azure PCRs.
@@ -142,14 +145,27 @@ Things that matter for the prediction (`nix/pkgs/lexe-cloud-measure`):
 What the image gives up against the switched test host: tenants have no
 `nix shell` or `nix profile`, since the host has no Nix daemon and no
 writable store, and waagent extensions (`az vm run-command`) are off. `/var`
-is neither encrypted nor measured: tenant roots and home volumes, whose keys
-still sit next to them, are readable and writable by whoever holds the disk.
+is neither encrypted nor measured, so it holds tenant data only as
+ciphertext: instance volumes are LUKS2 files whose keys exist only while
+their tenants run (see "Storage").
 
 ## hostd
 
-`lexe-cloud-hostd` serves `GET /attest?nonce=<64 hex chars>` on
-`https://<host>:7443`: an `AttestationDoc` (`core/src/attest.rs`) whose
-evidence signs the nonce and the SHA-256 of the endpoint's certificate.
+`lexe-cloud-hostd` serves the hostd API (`core/src/hostd_api.rs`) as JSON
+on `https://<host>:7443`:
+
+- `GET /attest?nonce=<64 hex chars>`: an `AttestationDoc`
+  (`core/src/attest.rs`) whose evidence signs the nonce and the SHA-256 of
+  the endpoint's certificate.
+- `POST /provision`: starts a tenant with the user's root secret `R` (see
+  "Tenants"); idempotent for a running tenant. A wrong `R` is a 403.
+- `GET /tenants`: each tenant's ids, slot and state (`provisioning`,
+  `running`, or `failed` with a `message`).
+- `POST /tenants/<tenant_id>/sleep` with `Authorization: Bearer <token>`:
+  stops the tenant and closes its volumes. The token is read at start from
+  `--control-token-file`; without one, sleep is disabled.
+- `GET /health`: the release.
+
 The certificate is self-signed, made at start, and its key never leaves
 memory, so clients check the hash rather than a CA.
 On Azure the TD quote, HCL report and AK certificate chain are fixed for a
@@ -157,32 +173,94 @@ boot and read once at start (vTPM NV indices, IMDS, and the intermediates
 in `hostd/azure-vtpm-ca.pem`), kept in memory only; each request gets a
 fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for now.
 TPM or IMDS failures are 503s.
-`GET /health` returns the release.
-Off a TEE, `--platform none` serves evidence that is fake on its face:
+
+hostd runs as root, since it opens LUKS volumes, mounts them where the
+containers see them and starts the containers; its mounts must land in the
+host's mount namespace, so the unit keeps only the hardening that needs no
+namespace of its own (`nix/modules/hostd.nix` lists what went). Nothing
+outlives it: at start it stops whatever a previous run left in the slots
+and deletes the instance volumes, and when it stops it sleeps every tenant.
+`lexe-cloud.hostd.controlTokenFile` makes a random control token at first
+start; on the test host it is `/var/lib/lexe-cloud/control-token`.
+
+Off a TEE, `--platform none` serves evidence that is fake on its face, and
+tenants that exist only in memory (a data disk then opens only with the
+`R` that first provisioned it):
 
 ```sh
 cargo run -p lexe-cloud-hostd -- --platform none --listen 127.0.0.1:7443 \
-  --release-file <(echo '{"version": "0.0.0", "debug": true}')
+  --slot slot1 --release-file <(echo '{"version": "0.0.0", "debug": true}')
 curl -k "https://localhost:7443/attest?nonce=$(openssl rand -hex 32)"
+```
+
+## Storage
+
+A tenant has two LUKS2 volumes with ext4 inside, keyed from `R`
+(`core/src/keys.rs`) and open only while it runs. Their keys reach
+`cryptsetup` on its stdin and are never written anywhere.
+
+| Volume | Backing | Key | Mounted at |
+|---|---|---|---|
+| data disk | an attached Azure managed disk, LUKS2-labelled with its `data_disk_id`; outlives hosts and instances | `derive_data_disk_key` | `/run/lexe-cloud/homes/<slot>`, bound into the container as `/home/agent` |
+| instance volume | `/var/lib/lexe-cloud/instances/<instance_id>.img`, a sparse 8 GiB file; disposable | `derive_instance_key` | `/var/lib/nixos-containers/<slot>`, the container's root |
+
+Provisioning opens the attached disk (`/dev/disk/azure/scsi1/lun<n>`)
+labelled with the request's `data_disk_id`. If there is none and exactly
+one attached disk is blank, it formats that one and labels it once it has
+a filesystem; otherwise it refuses (409). It creates the instance volume if
+the host has none for the instance yet. A slot's container unit asserts
+that both volumes are mounted, so nothing a tenant writes reaches `/var` in
+the clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
+host's root, which is a tmpfs on the image. To give a host a data disk:
+
+```sh
+az disk create -g LEXE-DEV -n <disk> --size-gb 8 --sku Premium_LRS
+az vm disk attach -g LEXE-DEV --vm-name <vm> --name <disk>
 ```
 
 ## Tenants
 
-Add `carol.uidBase = 262144;` (a fresh multiple of 65536; it also picks the
-tenant's subnet, here 10.231.4.0/24) under `lexe-cloud.tenants` in
-`nix/hosts/lexe-cloud-host.nix` and deploy. Then, on the host:
+The host's tenant slots are `lexe-cloud.tenantSlots` in
+`nix/hosts/lexe-cloud-host.nix`. To add one, add `slot5.uidBase = 393216;`
+(a fresh multiple of 65536; it also picks the slot's subnet, here
+10.231.6.0/24) and deploy. A host with one slot is a dedicated host.
+
+The `lexe-cloud` CLI (`client/`) provisions tenants. Every host command
+first fetches `/attest` with a fresh nonce over TLS that records the
+certificate the host presents, verifies the document as
+`lexe-cloud-attest verify` does (same flags), and then talks to the host
+only over TLS pinned to that certificate. Ids are 16 random bytes, hex
+(`openssl rand -hex 16`).
 
 ```sh
-sudo lexe-cloud-tenant start carol    # creates the home volume on first start
-sudo lexe-cloud-tenant run carol --uid=agent -- id
-lexe-cloud-tenant ip carol
-sudo lexe-cloud-tenant stop carol     # also closes the home volume
+lexe-cloud keygen -o r.hex    # R, hex; the file must not exist
+lexe-cloud provision https://<host>:7443 --manifest releases.json \
+  --root-secret-file r.hex --tenant-id <id> --instance-id <id> --data-disk-id <id>
+lexe-cloud status https://<host>:7443 --manifest releases.json
+lexe-cloud sleep https://<host>:7443 --manifest releases.json \
+  --tenant-id <id> --control-token-file token
 ```
 
-To view a desktop from your machine: `lexe-cloud/ops/desktop-tunnel.sh alice` (set
+The switched test host matches no published release, and its PCR 9 covers
+the kernel command line, which names the system generation, so it changes
+whenever a new generation boots. To test against it, make a debug manifest
+from a document it serves, pass `--allow-debug`, and redo it after a deploy
+and reboot:
+
+```sh
+curl -sk "https://localhost:7443/attest?nonce=$(openssl rand -hex 32)" | jq '{releases: {(.release): {
+  "image-id": ("0" * 64), revision: "test-host", "release-date": "", "release-url": "", debug: true,
+  "azure-cvm": (.evidence."tpm-quote".pcrs | {pcr4: ."4", pcr9: ."9", pcr11: ."11"})}}}' > test-host.json
+```
+
+On the host, `lexe-cloud-tenant` reaches into a slot:
+`sudo lexe-cloud-tenant run slot1 --uid=agent -- id`,
+`lexe-cloud-tenant ip slot1`.
+
+To view a desktop from your machine: `lexe-cloud/ops/desktop-tunnel.sh slot1` (set
 `SSH_OPTS` for your keys), then <http://localhost:6080/vnc.html?autoconnect=1&resize=scale>.
-Without the script, tunnel by hand (a tenant at uid base `n * 65536` lives
-at `10.231.<n>.2`, so alice is `10.231.2.2`, nicole `10.231.4.2`):
+Without the script, tunnel by hand (a slot at uid base `n * 65536` lives
+at `10.231.<n>.2`, so slot1 is `10.231.2.2`, slot3 `10.231.4.2`):
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -p 22022 -J azureuser@104.42.47.113 \
@@ -304,11 +382,9 @@ TDX) on 2026-11-06, in addition to the shell prototype's:
 - `systemd-run -M <tenant>` resolves commands with the container PID 1's
   PATH, which on NixOS has no system profile; `lexe-cloud-tenant run` sets
   `ExecSearchPath`.
-- A switch that changed the home-volume unit restarted it and, through
-  `Requires=`, stopped every tenant. Home units now have
-  `restartIfChanged = false`. Containers without `autoStart` are never
-  restarted by a switch, so tenant config changes apply on the next
-  `lexe-cloud-tenant stop/start`.
+- Containers without `autoStart` are never restarted by a switch, so a
+  slot's config changes apply to the next tenant hostd starts in it. A
+  switch that restarts hostd sleeps every tenant.
 - Chrome's own sandbox works in a tenant: renderers run in a nested user
   namespace and their own PID namespaces with seccomp. `--no-sandbox`
   only stays until the desktop is tried without it.
@@ -328,9 +404,10 @@ TDX) on 2026-11-06, in addition to the shell prototype's:
   add links in its own network namespace.
 - LUKS volumes use PBKDF2 with 1000 iterations, since the key is 512
   random bits; argon2id would spend seconds and up to 1 GiB per open.
-  Creating an 8 GB volume and booting a tenant takes 3.6 s, and a later
-  start 1.9 to 2.9 s. The idmapped home shows as uid 1000 on the host,
-  which is `deploy` here; the tenants directory is 0700.
+  hostd provisions a tenant on a blank 8 GB Premium SSD (format, mkfs, a
+  new instance volume, first container boot) in 4.9 s, and on an existing
+  data disk and instance volume in 3.3 s; a wrong `R` fails in 70 ms. The
+  idmapped home shows as uid 1000 on the host, which is `deploy` here.
 - A reboot comes back in 14 s on the new generation (kernel 6.18.59, TDX
   active). Tenants don't autostart.
 - The first deploy took about 25 minutes: 10 copying 6,300 `.drv` files
