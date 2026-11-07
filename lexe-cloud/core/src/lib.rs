@@ -10,9 +10,11 @@
 //! - [`attest`]: the attestation document a host serves and its freshness
 //!   binding.
 //! - [`keys`]: the root secret `R` and the keys derived from it.
+//! - [`hostd_api`]: the requests and responses of a host's API.
 
 pub mod api;
 pub mod attest;
+pub mod hostd_api;
 pub mod ids;
 pub mod keys;
 pub mod log;
