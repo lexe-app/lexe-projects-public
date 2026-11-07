@@ -1,19 +1,21 @@
-# Usage: lexe-cloud-tenant <start|stop|status|ip|run|desktop-url> <name> [args...]
+# Usage: lexe-cloud-tenant <status|ip|run|desktop-url> <slot> [args...]
 #
-#   run <name> [systemd-run options] <cmd...>
-#       Runs <cmd> inside the tenant, as root unless given `--uid=agent`.
+#   run <slot> [systemd-run options] <cmd...>
+#       Runs <cmd> inside the slot's tenant, as root unless given
+#       `--uid=agent`.
 #
-# Run as root on the host.
+# hostd starts and stops tenants; `lexe-cloud status` shows which slot a
+# tenant is in. Run as root on the host.
 
-usage="usage: lexe-cloud-tenant <start|stop|status|ip|run|desktop-url> <name> [args...]"
+usage="usage: lexe-cloud-tenant <status|ip|run|desktop-url> <slot> [args...]"
 cmd=${1:?$usage}
 name=${2:?$usage}
 shift 2
 
-# Every declared tenant has a generated container config.
+# Every declared slot has a generated container config.
 conf=/etc/nixos-containers/$name.conf
 if [ ! -e "$conf" ]; then
-  echo "no tenant named $name" >&2
+  echo "no tenant slot named $name" >&2
   exit 1
 fi
 
@@ -22,17 +24,9 @@ tenant_ip() {
 }
 
 case $cmd in
-start)
-  # Pulls in lexe-cloud-home@<name>, which opens and mounts the home volume.
-  systemctl start "container@$name"
-  ;;
-stop)
-  # The home volume is closed once the container no longer needs it.
-  systemctl stop "container@$name"
-  ;;
 status)
   # `systemctl status` exits nonzero for stopped units.
-  systemctl --no-pager --lines=5 status "container@$name" "lexe-cloud-home@$name" || true
+  systemctl --no-pager --lines=5 status "container@$name" || true
   ;;
 ip)
   tenant_ip

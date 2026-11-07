@@ -1,5 +1,5 @@
-# The Azure TDX test host and its tenants: `agentvm-nixos-cvm`, and the
-# measured image built from the same system.
+# The Azure TDX test host and its tenant slots: `agentvm-nixos-cvm`, and
+# the measured image built from the same system.
 {
   networking.hostName = "lexe-cloud-host";
 
@@ -9,12 +9,14 @@
     tenantNameservers = [ "168.63.129.16" ];
     tenantDeniedNetworks = [ "168.63.129.16/32" ];
 
-    tenants = {
-      alice.uidBase = 131072;
-      bob.uidBase = 196608;
-      nicole.uidBase = 262144;
-      philip.uidBase = 327680;
+    tenantSlots = {
+      slot1.uidBase = 131072;
+      slot2.uidBase = 196608;
+      slot3.uidBase = 262144;
+      slot4.uidBase = 327680;
     };
+
+    hostd.controlTokenFile = "/var/lib/lexe-cloud/control-token";
   };
 
   # Matches Lexe's base image, which this host is switched onto.

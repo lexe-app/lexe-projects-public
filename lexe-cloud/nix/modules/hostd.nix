@@ -1,7 +1,9 @@
 # lexe-cloud-hostd, the host's daemon. It serves the attestation document
 # on its own TLS endpoint (port 7443, open to all) from the vTPM, through
-# tpm2-tools, and Azure's IMDS. The AK certificate's intermediates are
-# vendored, not fetched. Also writes /etc/lexe-cloud/release.json, the
+# tpm2-tools, and Azure's IMDS; the AK certificate's intermediates are
+# vendored, not fetched. On provision it opens a tenant's data disk (an
+# attached Azure disk) and instance volume and starts the tenant in one of
+# the host's slots (host.nix). Also writes /etc/lexe-cloud/release.json, the
 # release the document claims.
 {
   config,
@@ -11,82 +13,122 @@
 }:
 let
   inherit (lib) mkOption types;
-  cfg = config.lexe-cloud.release;
+  cfg = config.lexe-cloud;
   lexePkgs = import ../pkgs { inherit pkgs; };
   port = 7443;
   releaseFile = "lexe-cloud/release.json";
+  tokenFile = cfg.hostd.controlTokenFile;
 in
 {
-  options.lexe-cloud.release = {
-    version = mkOption {
-      type = types.str;
-      default = "0.0.0";
-      description = "Semver of the image release, which the attestation document claims.";
+  options.lexe-cloud = {
+    release = {
+      version = mkOption {
+        type = types.str;
+        default = "0.0.0";
+        description = "Semver of the image release, which the attestation document claims.";
+      };
+      debug = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Whether the image has operator access; `debug-access.nix` sets it.";
+      };
     };
-    debug = mkOption {
-      type = types.bool;
-      default = false;
-      description = "Whether the image has operator access; `debug-access.nix` sets it.";
+    hostd.controlTokenFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/var/lib/lexe-cloud/control-token";
+      description = ''
+        The bearer token that sleeping a tenant takes. Made from 32 random
+        bytes at first start if missing, for an operator to read; the
+        control plane will provide it later. Null disables sleep.
+      '';
     };
   };
 
   config = {
-    environment.etc.${releaseFile}.text = builtins.toJSON { inherit (cfg) version debug; };
-
-    # Gives the `tss` group the kernel's TPM resource manager, /dev/tpmrm0.
-    security.tpm2.enable = true;
+    environment.etc.${releaseFile}.text = builtins.toJSON { inherit (cfg.release) version debug; };
 
     systemd.services.lexe-cloud-hostd = {
       description = "lexe.cloud host daemon";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      path = [ pkgs.tpm2-tools ];
+      path = with pkgs; [
+        cryptsetup
+        e2fsprogs
+        tpm2-tools
+        util-linux
+      ];
       # It reads the release file only at start.
       restartTriggers = [ config.environment.etc.${releaseFile}.source ];
       serviceConfig = {
-        ExecStart = lib.concatStringsSep " " [
-          (lib.getExe lexePkgs.lexe-cloud-hostd)
-          "--platform azure-cvm"
-          "--azure-vtpm-ca ${../../hostd/azure-vtpm-ca.pem}"
-          "--listen 0.0.0.0:${toString port}"
-        ];
+        ExecStartPre = lib.optional (tokenFile != null) (
+          pkgs.writeShellScript "lexe-cloud-control-token" ''
+            [ -s ${tokenFile} ] && exit 0
+            mkdir -p "$(dirname ${tokenFile})"
+            ${lib.getExe pkgs.openssl} rand -hex 32 > ${tokenFile}
+          ''
+        );
+        ExecStart = lib.concatStringsSep " " (
+          [
+            (lib.getExe lexePkgs.lexe-cloud-hostd)
+            "--platform azure-cvm"
+            "--azure-vtpm-ca ${../../hostd/azure-vtpm-ca.pem}"
+            "--listen 0.0.0.0:${toString port}"
+            "--data-disks /dev/disk/azure/scsi1"
+          ]
+          ++ map (slot: "--slot ${slot}") (lib.attrNames cfg.tenantSlots)
+          ++ lib.optional (tokenFile != null) "--control-token-file ${tokenFile}"
+        );
         Restart = "always";
         RestartSec = 2;
 
-        # SIGINT starts a graceful shutdown.
+        # SIGINT starts a graceful shutdown, which sleeps every tenant.
         KillSignal = "SIGINT";
-        TimeoutStopSec = "30s";
+        TimeoutStopSec = "2min";
 
-        # Disable coredumps, which would write the TLS key to disk. Setting
-        # this to "1" (i.e., 1 byte) also prevents the `coredump_pipe` handler
-        # from running at all.
+        # Disable coredumps, which would write the TLS key and tenants' keys
+        # to disk. Setting this to "1" (i.e., 1 byte) also prevents the
+        # `coredump_pipe` handler from running at all.
         # https://github.com/torvalds/linux/blob/v7.2/fs/coredump.c#L981-L999
         LimitCORE = "1";
 
-        DynamicUser = true;
-        SupplementaryGroups = [ "tss" ];
+        # hostd runs as root: it opens LUKS volumes, mounts them where the
+        # containers see them and starts the containers. Its mounts must
+        # land in the host's mount namespace, so every option that gives it
+        # its own (ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices,
+        # ProtectKernel*, ProtectControlGroups, ProtectProc, ProtectHostname)
+        # had to go, as did DynamicUser and `~@privileged`.
         DevicePolicy = "closed";
-        DeviceAllow = [ "/dev/tpmrm0 rw" ];
-
-        # Hardening
-        CapabilityBoundingSet = "";
+        DeviceAllow = [
+          "/dev/tpmrm0 rw"
+          # Data disks, the loop devices behind instance volumes, and the
+          # device-mapper devices opened on both.
+          "block-sd rw"
+          "block-loop rw"
+          "/dev/loop-control rw"
+          "block-device-mapper rw"
+          "/dev/mapper/control rw"
+        ];
+        CapabilityBoundingSet = [
+          "CAP_CHOWN"
+          "CAP_DAC_OVERRIDE"
+          "CAP_FOWNER"
+          "CAP_IPC_LOCK"
+          "CAP_MKNOD"
+          "CAP_SYS_ADMIN"
+          "CAP_SYS_RESOURCE"
+        ];
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
         NoNewPrivileges = true;
-        ProcSubset = "pid";
         ProtectClock = true;
-        ProtectControlGroups = true;
-        ProtectHome = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelModules = true;
-        ProtectKernelTunables = true;
-        ProtectProc = "invisible";
-        ProtectSystem = "strict";
         RestrictAddressFamilies = [
           "AF_INET"
           "AF_INET6"
+          # systemctl and udev
+          "AF_UNIX"
+          "AF_NETLINK"
         ];
         RestrictNamespaces = true;
         RestrictRealtime = true;
@@ -94,7 +136,7 @@ in
         SystemCallArchitectures = "native";
         SystemCallFilter = [
           "@system-service"
-          "~@privileged"
+          "@mount"
         ];
         UMask = "0077";
       };

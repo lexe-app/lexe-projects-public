@@ -65,14 +65,7 @@
         let
           nixos = lib.nixosSystem {
             modules =
-              hostModules
-              ++ [
-                self.nixosModules.image
-                # Until hostd starts tenants, the image starts one at boot to
-                # show that tenants run on it.
-                { systemd.services."container@alice".wantedBy = [ "multi-user.target" ]; }
-              ]
-              ++ lib.optional debug self.nixosModules.debug-access;
+              hostModules ++ [ self.nixosModules.image ] ++ lib.optional debug self.nixosModules.debug-access;
           };
           inherit (nixos.config.system) build;
           # The commit's date; a `path:` build has none.

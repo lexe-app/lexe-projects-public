@@ -1,11 +1,13 @@
-# The shared confidential host: one NixOS container (systemd-nspawn) per
-# tenant, declared under `lexe-cloud.tenants.<name>`. Each tenant gets its own
-# user namespace (container root is an unprivileged 65536-wide host uid
-# range), a private veth with NAT and a firewall that only lets it reach
-# the internet, cgroup limits, and a LUKS2 home volume that is created on
-# first start, opened while the tenant runs and bound in at /home/agent.
-# What runs inside comes from `lexe-cloud.tenantModule`. Replaces
-# proto/host-setup.sh and proto/tenant.sh.
+# The shared confidential host: tenant slots, each a NixOS container
+# (systemd-nspawn) declared under `lexe-cloud.tenantSlots.<slot>`. Each slot
+# gets its own user namespace (container root is an unprivileged 65536-wide
+# host uid range), a private veth with NAT and a firewall that only lets it
+# reach the internet, and cgroup limits. hostd (hostd.nix) puts a
+# provisioned tenant in a free slot: it opens the tenant's two LUKS2
+# volumes, mounts the instance volume as the container's root and the data
+# disk at /run/lexe-cloud/homes/<slot>, which the container binds at
+# /home/agent, then starts the container. Nothing starts a slot at boot.
+# What runs inside comes from `lexe-cloud.tenantModule`.
 #
 # Containers see the host's /nix/store and nix-daemon socket read-only.
 # The socket still accepts connections, so a tenant can build and
@@ -23,9 +25,11 @@ let
   cfg = config.lexe-cloud;
   lexePkgs = import ../pkgs { inherit pkgs; };
 
-  tenantsDir = "/var/lib/lexe-cloud/tenants";
-  # Where nixos-containers keeps each container's root directory.
+  # Where hostd mounts the volumes: the instance volume at the container's
+  # root directory, the data disk at the home bound into it. They must match
+  # hostd/src/storage.rs.
   containersDir = "/var/lib/nixos-containers";
+  homesDir = "/run/lexe-cloud/homes";
 
   # Tenants never reach the host's network, each other, or link-local
   # services such as cloud metadata endpoints.
@@ -39,101 +43,49 @@ let
   ]
   ++ cfg.tenantDeniedNetworks;
 
-  # Each uid range also picks the tenant's /24: uid base 131072 is
+  # Each uid range also picks the slot's /24: uid base 131072 is
   # 10.231.2.0/24, with .1 on the host's side of the veth.
-  subnet = tenant: "10.231.${toString (tenant.uidBase / 65536)}";
+  subnet = slot: "10.231.${toString (slot.uidBase / 65536)}";
 
-  tenantOptions = {
+  slotOptions = {
     options = {
       uidBase = mkOption {
         type = types.ints.positive;
         example = 131072;
         description = ''
-          First host uid of the tenant's 65536-wide uid range. Must be a
+          First host uid of the slot's 65536-wide uid range. Must be a
           multiple of 65536 between 131072 and 255 * 65536, and unique.
         '';
       };
       memory = mkOption {
         type = types.str;
         default = "3G";
-        description = "MemoryMax of the tenant's container.";
+        description = "MemoryMax of the slot's container.";
       };
       cpu = mkOption {
         type = types.str;
         default = "200%";
-        description = "CPUQuota of the tenant's container.";
+        description = "CPUQuota of the slot's container.";
       };
       tasks = mkOption {
         type = types.ints.positive;
         default = 4096;
-        description = "TasksMax of the tenant's container.";
-      };
-      homeSize = mkOption {
-        type = types.str;
-        default = "8G";
-        description = "Size of the home volume when it is first created.";
+        description = "TasksMax of the slot's container.";
       };
     };
   };
 
-  # Creates (once), opens and mounts a tenant's home volume, or closes it.
-  # The key sits next to the volume for the prototype; in the product it
-  # is derived from the user's root seed and released to the attested host,
-  # never stored at rest.
-  homeVolume = pkgs.writeShellApplication {
-    name = "lexe-cloud-home";
-    runtimeInputs = with pkgs; [
-      coreutils
-      cryptsetup
-      e2fsprogs
-      util-linux
-    ];
-    text = ''
-      action=$1 name=$2
-      dir=${tenantsDir}/$name
-      dm=lexe-cloud-$name-home
-
-      case $action in
-      open)
-        size=$3
-        umask 077
-        install -d -m 700 ${tenantsDir} "$dir" "$dir/home"
-        if [ ! -e "$dir/home.img" ]; then
-          head -c 64 /dev/urandom > "$dir/home.key"
-          # The key is 512 random bits, so skip the slow, memory-hungry
-          # default KDF.
-          truncate -s "$size" "$dir/home.img.new"
-          cryptsetup luksFormat --type luks2 -q --pbkdf pbkdf2 \
-            --pbkdf-force-iterations 1000 --key-file "$dir/home.key" \
-            "$dir/home.img.new"
-          cryptsetup open --key-file "$dir/home.key" "$dir/home.img.new" "$dm"
-          mkfs.ext4 -q "/dev/mapper/$dm"
-          cryptsetup close "$dm"
-          mv "$dir/home.img.new" "$dir/home.img"
-        fi
-        [ -e "/dev/mapper/$dm" ] \
-          || cryptsetup open --key-file "$dir/home.key" "$dir/home.img" "$dm"
-        mountpoint -q "$dir/home" \
-          || mount -o nosuid,nodev "/dev/mapper/$dm" "$dir/home"
-        # The bind into the container is idmapped, so host uid 1000 is the
-        # tenant's `agent` and the volume stays portable across uid ranges.
-        chown 1000:1000 "$dir/home"
-        chmod 700 "$dir/home"
-        ;;
-      close)
-        if mountpoint -q "$dir/home"; then umount "$dir/home"; fi
-        if [ -e "/dev/mapper/$dm" ]; then cryptsetup close "$dm"; fi
-        ;;
-      esac
-    '';
-  };
 in
 {
   options.lexe-cloud = {
-    tenants = mkOption {
-      type = types.attrsOf (types.submodule tenantOptions);
+    tenantSlots = mkOption {
+      type = types.attrsOf (types.submodule slotOptions);
       default = { };
-      description = "Tenants, each run as a NixOS container of the same name.";
+      description = ''
+        Tenant slots, each a NixOS container of the same name that hostd
+        starts for a provisioned tenant. A host with one slot is a dedicated
+        host.
+      '';
     };
     tenantModule = mkOption {
       type = types.deferredModule;
@@ -162,14 +114,14 @@ in
 
   config = {
     assertions =
-      lib.mapAttrsToList (name: t: {
-        assertion = lib.mod t.uidBase 65536 == 0 && t.uidBase >= 131072 && t.uidBase <= 255 * 65536;
-        message = "lexe-cloud.tenants.${name}.uidBase must be a multiple of 65536 in [131072, 255 * 65536]";
-      }) cfg.tenants
+      lib.mapAttrsToList (name: s: {
+        assertion = lib.mod s.uidBase 65536 == 0 && s.uidBase >= 131072 && s.uidBase <= 255 * 65536;
+        message = "lexe-cloud.tenantSlots.${name}.uidBase must be a multiple of 65536 in [131072, 255 * 65536]";
+      }) cfg.tenantSlots
       ++ [
         {
-          assertion = lib.allUnique (lib.mapAttrsToList (_: t: t.uidBase) cfg.tenants);
-          message = "lexe-cloud.tenants.*.uidBase must be unique";
+          assertion = lib.allUnique (lib.mapAttrsToList (_: s: s.uidBase) cfg.tenantSlots);
+          message = "lexe-cloud.tenantSlots.*.uidBase must be unique";
         }
       ];
 
@@ -180,18 +132,18 @@ in
       "flakes"
     ];
 
-    containers = lib.mapAttrs (name: t: {
+    containers = lib.mapAttrs (name: s: {
       autoStart = false;
       privateNetwork = true;
-      hostAddress = "${subnet t}.1";
-      localAddress = "${subnet t}.2";
-      privateUsers = t.uidBase;
+      hostAddress = "${subnet s}.1";
+      localAddress = "${subnet s}.2";
+      privateUsers = s.uidBase;
       extraFlags = [
         # Only `privateUsers = "pick"` makes nspawn idmap the root
         # directory; with a fixed base the default is `off`, and container
         # root could not write to its own /.
         "--private-users-ownership=map"
-        "--bind=${tenantsDir}/${name}/home:/home/agent:idmap"
+        "--bind=${homesDir}/${name}:/home/agent:idmap"
       ];
       config = {
         imports = [ cfg.tenantModule ];
@@ -200,43 +152,33 @@ in
         networking.nameservers = cfg.tenantNameservers;
         system.stateVersion = config.system.stateVersion;
       };
-    }) cfg.tenants;
+    }) cfg.tenantSlots;
 
-    systemd.services = lib.mkMerge (
-      lib.mapAttrsToList (name: t: {
-        "lexe-cloud-home@${name}" = {
-          description = "lexe.cloud: ${name}'s home volume";
-          unitConfig.StopWhenUnneeded = true;
-          # Restarting it would stop the tenant, which requires it.
-          restartIfChanged = false;
-          serviceConfig = {
-            Type = "oneshot";
-            RemainAfterExit = true;
-            ExecStart = "${lib.getExe homeVolume} open ${name} ${t.homeSize}";
-            ExecStop = "${lib.getExe homeVolume} close ${name}";
-          };
+    systemd.services = lib.mapAttrs' (
+      name: s:
+      let
+        root = "${containersDir}/${name}";
+      in
+      lib.nameValuePair "container@${name}" {
+        # Only on the tenant's volumes, which hostd mounts: anything written
+        # elsewhere would land on /var in the clear.
+        unitConfig.AssertPathIsMountPoint = [
+          root
+          "${homesDir}/${name}"
+        ];
+        # nspawn creates missing bind-mount parents owned by the tenant's
+        # shifted root, which the mapped root shows as `nobody`; tenant
+        # root could then not even `useradd -m`. Create them as root.
+        preStart = lib.mkAfter ''
+          install -d -o 0 -g 0 -m 755 ${root}/home ${root}/nix ${root}/nix/var ${root}/nix/var/nix
+        '';
+        serviceConfig = {
+          MemoryMax = s.memory;
+          CPUQuota = s.cpu;
+          TasksMax = s.tasks;
         };
-        "container@${name}" = {
-          requires = [ "lexe-cloud-home@${name}.service" ];
-          after = [ "lexe-cloud-home@${name}.service" ];
-          # nspawn creates missing bind-mount parents owned by the tenant's
-          # shifted root, which the mapped root shows as `nobody`; tenant
-          # root could then not even `useradd -m`. Create them as root.
-          preStart =
-            let
-              root = "${containersDir}/${name}";
-            in
-            lib.mkAfter ''
-              install -d -o 0 -g 0 -m 755 ${root}/home ${root}/nix ${root}/nix/var ${root}/nix/var/nix
-            '';
-          serviceConfig = {
-            MemoryMax = t.memory;
-            CPUQuota = t.cpu;
-            TasksMax = t.tasks;
-          };
-        };
-      }) cfg.tenants
-    );
+      }
+    ) cfg.tenantSlots;
 
     # Tenants reach the internet through the host. nftables matches
     # interface names with `*`, not iptables' `+`.
