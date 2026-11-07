@@ -67,9 +67,9 @@ struct Args {
     /// The directory of attached data disks, one entry per disk.
     #[arg(long, default_value = "/dev/disk/azure/scsi1")]
     data_disks: PathBuf,
-    /// The control plane's bearer token, which sleeping a tenant takes.
-    /// Without it, an Azure host reads it from its user data; without
-    /// either, nothing may sleep tenants.
+    /// The control plane's bearer token, which listing and sleeping tenants
+    /// take. Without it, an Azure host reads it from its user data; without
+    /// either, nothing may list or sleep tenants.
     #[arg(long)]
     control_token_file: Option<PathBuf>,
     /// With `--platform none`: the VNC server that every tenant's desktop
@@ -144,7 +144,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let control_token =
         control_token.map(|token| sha256::digest(token.as_bytes()));
     if control_token.is_none() {
-        tracing::warn!("No control token: tenants cannot sleep");
+        tracing::warn!("No control token: nothing may list or sleep tenants");
     }
     let platform = Arc::new(platform);
 

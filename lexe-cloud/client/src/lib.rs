@@ -120,10 +120,13 @@ impl HostClient {
         send(self.client.post(url).json(request)).await
     }
 
-    /// Every tenant on the host.
-    pub async fn tenants(&self) -> anyhow::Result<Vec<TenantStatus>> {
+    /// Every tenant on the host, with the host's control-plane bearer token.
+    pub async fn tenants(
+        &self,
+        control_token: &str,
+    ) -> anyhow::Result<Vec<TenantStatus>> {
         let url = format!("{}/tenants", self.url);
-        send(self.client.get(url)).await
+        send(self.client.get(url).bearer_auth(control_token)).await
     }
 
     /// Stops a tenant and closes its volumes, with the host's control-plane

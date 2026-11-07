@@ -35,7 +35,7 @@ enum Command {
     /// Start a tenant on a host with the user's root secret.
     Provision(ProvisionArgs),
     /// List a host's tenants.
-    Status(HostArgs),
+    Status(StatusArgs),
     /// Stop a tenant and close its volumes.
     Sleep(SleepArgs),
 }
@@ -77,6 +77,15 @@ struct ProvisionArgs {
     /// format a blank disk in its place.
     #[arg(long)]
     expect_existing: bool,
+}
+
+#[derive(Args)]
+struct StatusArgs {
+    #[command(flatten)]
+    host: HostArgs,
+    /// The host's control-plane bearer token.
+    #[arg(long)]
+    control_token_file: PathBuf,
 }
 
 #[derive(Args)]
@@ -145,19 +154,21 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
     print_json(&status)
 }
 
-async fn status(args: HostArgs) -> anyhow::Result<()> {
-    let host = connect(&args).await?;
-    let tenants = host.tenants().await.context("Failed to list tenants")?;
+async fn status(args: StatusArgs) -> anyhow::Result<()> {
+    let control_token = read_control_token(&args.control_token_file)?;
+    let host = connect(&args.host).await?;
+    let tenants = host
+        .tenants(&control_token)
+        .await
+        .context("Failed to list tenants")?;
     print_json(&tenants)
 }
 
 async fn sleep(args: SleepArgs) -> anyhow::Result<()> {
-    let path = &args.control_token_file;
-    let control_token = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read {}", path.display()))?;
+    let control_token = read_control_token(&args.control_token_file)?;
     let host = connect(&args.host).await?;
     let tenant_id = &args.tenant_id;
-    host.sleep(tenant_id, control_token.trim())
+    host.sleep(tenant_id, &control_token)
         .await
         .context("Failed to sleep")?;
     eprintln!("Tenant {tenant_id} sleeps");
@@ -191,6 +202,12 @@ async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
         "Verified: release {version}, image {image_id}, TCB {tcb_status}"
     );
     Ok(host)
+}
+
+fn read_control_token(path: &Path) -> anyhow::Result<String> {
+    let token = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    Ok(token.trim().to_owned())
 }
 
 fn print_json(value: &impl serde::Serialize) -> anyhow::Result<()> {

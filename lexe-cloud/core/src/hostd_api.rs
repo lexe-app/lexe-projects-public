@@ -4,7 +4,8 @@
 //!   [`AttestationDoc`](crate::attest::AttestationDoc).
 //! - `GET /health`: the release the host runs.
 //! - `POST /provision`: [`ProvisionRequest`] → [`TenantStatus`].
-//! - `GET /tenants`: `Vec<TenantStatus>`.
+//! - `GET /tenants`, with the control plane's bearer token:
+//!   `Vec<TenantStatus>`.
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
 //! - `POST /session`: [`SessionRequest`] → [`SessionResponse`], signed by the

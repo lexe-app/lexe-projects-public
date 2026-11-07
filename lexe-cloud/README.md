@@ -161,15 +161,17 @@ on `https://<host>:7443`:
   the endpoint's certificate.
 - `POST /provision`: starts a tenant with the user's root secret `R` (see
   "Tenants"); idempotent for a running tenant. A wrong `R` is a 403.
-- `GET /tenants`: each tenant's ids, slot and state (`provisioning`,
-  `running`, or `failed` with a `message`).
-- `POST /tenants/<tenant_id>/sleep` with `Authorization: Bearer <token>`:
-  stops the tenant and closes its volumes. The token is read at start from
-  `--control-token-file`, or else, on Azure, from the VM's user data, where
-  the control plane puts it; without one, sleep is disabled.
+- `GET /tenants` with `Authorization: Bearer <token>`: each tenant's ids,
+  slot and state (`provisioning`, `running`, or `failed` with a `message`).
+- `POST /tenants/<tenant_id>/sleep` with the same token: stops the tenant
+  and closes its volumes.
 - `POST /session` and `GET /tenants/<tenant_id>/desktop?session=<id>`: a
   tenant's desktop, for its owner (see "Desktop sessions").
 - `GET /health`: the release.
+
+The control token is the control plane's. hostd reads it at start from
+`--control-token-file`, or else, on Azure, from the VM's user data, where
+the control plane puts it; without one, nothing may list or sleep tenants.
 
 The certificate is self-signed, made at start, and its key never leaves
 memory, so clients check the hash rather than a CA.
@@ -245,7 +247,8 @@ lexe-cloud keygen -o r.hex    # R, hex; the file must not exist
 lexe-cloud provision https://<host>:7443 --manifest releases.json \
   --root-secret-file r.hex --tenant-id <id> --instance-id <id> --data-disk-id <id> \
   [--expect-existing]    # once the data disk has been provisioned
-lexe-cloud status https://<host>:7443 --manifest releases.json
+lexe-cloud status https://<host>:7443 --manifest releases.json \
+  --control-token-file token
 lexe-cloud sleep https://<host>:7443 --manifest releases.json \
   --tenant-id <id> --control-token-file token
 ```
