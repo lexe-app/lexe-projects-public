@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
-use clap::{Args, Parser};
+use clap::{Parser, Subcommand};
 use lexe_cloud_core::{measure::Sha256Digest, release::ImageRelease};
 use lexe_cloud_log::{
     dir::LogDir,
@@ -25,7 +25,13 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
-#[command(about = "Publish lexe.cloud's release log")]
+#[command(version, about = "Publish lexe.cloud's release log")]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Write a new Ed25519 secret key to a file and print its public key.
     Keygen {
@@ -94,7 +100,7 @@ enum Command {
 }
 
 /// The keys that extend the log.
-#[derive(Args)]
+#[derive(clap::Args)]
 struct Keys {
     /// The log key's secret key file.
     #[arg(long)]
@@ -115,7 +121,7 @@ struct Manifest {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    match Command::parse() {
+    match Args::parse().command {
         Command::Keygen { file } => keygen(&file),
         Command::Init {
             dir,
@@ -203,11 +209,14 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn keygen(file: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
     let key = ed25519::KeyPair::from_rng(&mut SysRng::new());
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.mode(0o600);
     let mut out = options
         .open(file)
         .with_context(|| format!("Failed to create {}", file.display()))?;
@@ -255,4 +264,17 @@ fn read_key(path: &Path) -> anyhow::Result<ed25519::KeyPair> {
 fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use clap::CommandFactory;
+
+    use super::Args;
+
+    /// Verify the clap command tree (arg ids, defaults, subcommand names).
+    #[test]
+    fn verify_cli() {
+        Args::command().debug_assert();
+    }
 }

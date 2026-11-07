@@ -4,13 +4,12 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use anyhow::Context;
-use clap::{Args, Parser};
+use clap::{Parser, Subcommand};
 use lexe_cloud_attest::fetch::INTEL_PCS_URL;
 use lexe_cloud_client::{Collateral, HostClient};
 use lexe_cloud_core::{
@@ -25,7 +24,13 @@ use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
 
 #[derive(Parser)]
-#[command(about = "Provision lexe.cloud tenants onto attested hosts")]
+#[command(version, about = "Provision lexe.cloud tenants onto attested hosts")]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Write a fresh root secret to a new file, hex.
     Keygen {
@@ -41,7 +46,7 @@ enum Command {
 }
 
 /// A host, and what it must prove before the client talks to it.
-#[derive(Args)]
+#[derive(clap::Args)]
 struct HostArgs {
     /// hostd's URL, e.g. `https://10.3.1.7:7443`.
     url: String,
@@ -60,7 +65,7 @@ struct HostArgs {
     pccs: String,
 }
 
-#[derive(Args)]
+#[derive(clap::Args)]
 struct ProvisionArgs {
     #[command(flatten)]
     host: HostArgs,
@@ -79,7 +84,7 @@ struct ProvisionArgs {
     expect_existing: bool,
 }
 
-#[derive(Args)]
+#[derive(clap::Args)]
 struct StatusArgs {
     #[command(flatten)]
     host: HostArgs,
@@ -88,7 +93,7 @@ struct StatusArgs {
     control_token_file: PathBuf,
 }
 
-#[derive(Args)]
+#[derive(clap::Args)]
 struct SleepArgs {
     #[command(flatten)]
     host: HostArgs,
@@ -101,7 +106,7 @@ struct SleepArgs {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let result = match Command::parse() {
+    let result = match Args::parse().command {
         Command::Keygen { output } => keygen(&output),
         Command::Provision(args) => provision(args).await,
         Command::Status(args) => status(args).await,
@@ -117,11 +122,15 @@ async fn main() -> ExitCode {
 }
 
 fn keygen(output: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
     let root_secret = RootSecret::from_rng(&mut SysRng::new());
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
         .open(output)
         .with_context(|| format!("Failed to create {}", output.display()))?;
     let hex = hex::encode(root_secret.expose_secret());
@@ -220,4 +229,17 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
         .with_context(|| format!("Failed to read {}", path.display()))?;
     serde_json::from_str(&json)
         .with_context(|| format!("Failed to parse {}", path.display()))
+}
+
+#[cfg(test)]
+mod test {
+    use clap::CommandFactory;
+
+    use super::Args;
+
+    /// Verify the clap command tree (arg ids, defaults, subcommand names).
+    #[test]
+    fn verify_cli() {
+        Args::command().debug_assert();
+    }
 }
