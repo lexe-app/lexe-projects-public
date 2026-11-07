@@ -58,6 +58,12 @@ in
         KillSignal = "SIGINT";
         TimeoutStopSec = "30s";
 
+        # Disable coredumps, which would write the TLS key to disk. Setting
+        # this to "1" (i.e., 1 byte) also prevents the `coredump_pipe` handler
+        # from running at all.
+        # https://github.com/torvalds/linux/blob/v7.2/fs/coredump.c#L981-L999
+        LimitCORE = "1";
+
         DynamicUser = true;
         SupplementaryGroups = [ "tss" ];
         DevicePolicy = "closed";
