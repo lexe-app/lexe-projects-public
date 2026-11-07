@@ -4,11 +4,8 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
-    extract::{
-        Path, Query, State,
-        rejection::{JsonRejection, PathRejection, QueryRejection},
-    },
+    Router,
+    extract::State,
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -20,11 +17,11 @@ use lexe_cloud_core::{
     measure::Sha256Digest,
 };
 use lexe_sha256::sha256;
-use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     desktop::{self, Vnc},
+    extract::{LxJson, LxPath, LxQuery},
     platform::Platform,
     session::{self, Sessions},
     tenants::{TenantError, Tenants},
@@ -33,7 +30,7 @@ use crate::{
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Release {
-    pub version: Version,
+    pub version: semver::Version,
     /// The image has operator access (`debug-access.nix`). Informational: a
     /// verifier learns it from the release its measurements match.
     pub debug: bool,
@@ -72,17 +69,15 @@ struct AttestQuery {
 
 async fn attest(
     State(state): State<RouterState>,
-    query: Result<Query<AttestQuery>, QueryRejection>,
-) -> Result<Json<AttestationDoc>, HostdApiError> {
-    let Query(AttestQuery { nonce }) =
-        query.map_err(|e| HostdApiError::BadRequest(e.body_text()))?;
+    LxQuery(AttestQuery { nonce }): LxQuery<AttestQuery>,
+) -> Result<LxJson<AttestationDoc>, HostdApiError> {
     let qualifying_data = attest::qualifying_data(&nonce, &state.tls_cert);
     let evidence = state
         .platform
         .evidence(&qualifying_data)
         .await
         .map_err(HostdApiError::Unavailable)?;
-    Ok(Json(AttestationDoc {
+    Ok(LxJson(AttestationDoc {
         version: AttestationDoc::VERSION,
         release: state.release.version.clone(),
         nonce,
@@ -91,40 +86,36 @@ async fn attest(
     }))
 }
 
-async fn health(State(state): State<RouterState>) -> Json<Release> {
-    Json(state.release.as_ref().clone())
+async fn health(State(state): State<RouterState>) -> LxJson<Release> {
+    LxJson(state.release.as_ref().clone())
 }
 
 async fn provision(
     State(state): State<RouterState>,
-    request: Result<Json<ProvisionRequest>, JsonRejection>,
-) -> Result<Json<TenantStatus>, HostdApiError> {
-    let Json(request) =
-        request.map_err(|e| HostdApiError::BadRequest(e.body_text()))?;
+    LxJson(request): LxJson<ProvisionRequest>,
+) -> Result<LxJson<TenantStatus>, HostdApiError> {
     let status = state.tenants.provision(&request).await?;
     let owner = request.root_secret.derive_user_pk();
     state.sessions.set_owner(request.tenant_id, owner);
-    Ok(Json(status))
+    Ok(LxJson(status))
 }
 
 async fn tenants(
     State(state): State<RouterState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<TenantStatus>>, HostdApiError> {
+) -> Result<LxJson<Vec<TenantStatus>>, HostdApiError> {
     check_control_token(&state, &headers)?;
-    Ok(Json(state.tenants.list().await))
+    Ok(LxJson(state.tenants.list().await))
 }
 
 async fn sleep(
     State(state): State<RouterState>,
     headers: HeaderMap,
-    tenant_id: Result<Path<TenantId>, PathRejection>,
-) -> Result<Json<Empty>, HostdApiError> {
+    LxPath(tenant_id): LxPath<TenantId>,
+) -> Result<LxJson<Empty>, HostdApiError> {
     check_control_token(&state, &headers)?;
-    let Path(tenant_id) =
-        tenant_id.map_err(|e| HostdApiError::BadRequest(e.body_text()))?;
     state.tenants.sleep(&tenant_id).await?;
-    Ok(Json(Empty {}))
+    Ok(LxJson(Empty {}))
 }
 
 /// Checks that the request has the control plane's bearer token.
@@ -149,7 +140,6 @@ fn check_control_token(
 }
 
 enum HostdApiError {
-    BadRequest(String),
     /// No or the wrong control-plane bearer token.
     Unauthorized,
     /// hostd has no control token, so nothing may list or sleep tenants.
@@ -169,7 +159,6 @@ impl From<TenantError> for HostdApiError {
 impl IntoResponse for HostdApiError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
-            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "Missing or wrong control token".to_owned(),
@@ -194,7 +183,7 @@ impl IntoResponse for HostdApiError {
                 (StatusCode::SERVICE_UNAVAILABLE, err.to_string())
             }
         };
-        (status, Json(ErrorResponse { error })).into_response()
+        (status, LxJson(ErrorResponse { error })).into_response()
     }
 }
 
@@ -225,7 +214,7 @@ mod test {
         router(RouterState {
             platform: Arc::new(Platform::Fake),
             release: Arc::new(Release {
-                version: Version::new(0, 1, 2),
+                version: semver::Version::new(0, 1, 2),
                 debug: true,
             }),
             tls_cert: Sha256Digest::new([8; 32]),
@@ -295,7 +284,7 @@ mod test {
 
         let doc = serde_json::from_value::<AttestationDoc>(json).unwrap();
         assert_eq!(doc.version, AttestationDoc::VERSION);
-        assert_eq!(doc.release, Version::new(0, 1, 2));
+        assert_eq!(doc.release, semver::Version::new(0, 1, 2));
         assert_eq!(doc.nonce, Nonce::new([7; 32]));
         let Evidence::AzureCvm(evidence) = doc.evidence else {
             panic!("not Azure-shaped");

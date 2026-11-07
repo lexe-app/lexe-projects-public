@@ -12,6 +12,7 @@ mod api;
 mod azure;
 mod command;
 mod desktop;
+mod extract;
 mod platform;
 mod runner;
 mod session;

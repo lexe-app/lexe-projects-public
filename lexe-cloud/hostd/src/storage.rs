@@ -13,7 +13,7 @@
 use std::{
     fs::{self, DirBuilder, File, Permissions},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{self as unix_fs, DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -186,7 +186,7 @@ pub async fn open_home(
     // The bind into the container is idmapped, so host uid 1000 is the
     // tenant's `agent` whichever slot it runs in.
     let mountpoint = &home.mountpoint;
-    std::os::unix::fs::chown(mountpoint, Some(AGENT_UID), Some(AGENT_UID))
+    unix_fs::chown(mountpoint, Some(AGENT_UID), Some(AGENT_UID))
         .context("Failed to chown the home")?;
     fs::set_permissions(mountpoint, Permissions::from_mode(0o700))
         .context("Failed to chmod the home")?;

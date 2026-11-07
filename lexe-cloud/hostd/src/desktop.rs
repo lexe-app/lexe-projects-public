@@ -9,8 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use anyhow::{Context, bail};
 use axum::{
     extract::{
-        Path, Query, State,
-        rejection::{PathRejection, QueryRejection},
+        State,
         ws::{
             CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code,
             rejection::WebSocketUpgradeRejection,
@@ -31,6 +30,7 @@ use tokio::{
 
 use crate::{
     api::RouterState,
+    extract::{LxPath, LxQuery},
     session::{Opener, Sealer, SessionError},
 };
 
@@ -61,14 +61,10 @@ pub struct DesktopQuery {
 /// `GET /tenants/{tenant_id}/desktop?session=<id>`
 pub async fn desktop(
     State(state): State<RouterState>,
-    tenant_id: Result<Path<TenantId>, PathRejection>,
-    query: Result<Query<DesktopQuery>, QueryRejection>,
+    LxPath(tenant_id): LxPath<TenantId>,
+    LxQuery(DesktopQuery { session }): LxQuery<DesktopQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
-    let Path(tenant_id) =
-        tenant_id.map_err(|e| SessionError::BadRequest(e.body_text()))?;
-    let Query(DesktopQuery { session }) =
-        query.map_err(|e| SessionError::BadRequest(e.body_text()))?;
     let upgrade =
         upgrade.map_err(|e| SessionError::BadRequest(e.body_text()))?;
 
@@ -193,7 +189,6 @@ mod test {
         session::{SessionRequest, SessionResponse},
     };
     use ring::signature::KeyPair;
-    use semver::Version;
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::{
         self, protocol::frame::coding::CloseCode,
@@ -239,7 +234,7 @@ mod test {
         let router = api::router(RouterState {
             platform: Arc::new(Platform::Fake),
             release: Arc::new(Release {
-                version: Version::new(0, 1, 2),
+                version: semver::Version::new(0, 1, 2),
                 debug: true,
             }),
             tls_cert: Sha256Digest::new([8; 32]),
@@ -267,8 +262,7 @@ mod test {
     #[tokio::test]
     async fn desktop_round_trip_and_tampering() {
         let (addr, host_key_pk) = fake_host().await;
-        let root_secret = root_secret(1);
-        let (request, secret) = client(&root_secret);
+        let (request, secret) = client(&root_secret(1));
 
         // Before the tenant is provisioned, nobody owns it.
         let response = post(format!("http://{addr}/session"), &request).await;
@@ -279,7 +273,7 @@ mod test {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             expect_existing: false,
-            root_secret: crate::session::test::root_secret(1),
+            root_secret: root_secret(1),
         };
         let response = post(format!("http://{addr}/provision"), &provision);
         assert_eq!(response.await.status(), 200);

@@ -9,8 +9,7 @@ use std::{
 };
 
 use axum::{
-    Json,
-    extract::{State, rejection::JsonRejection},
+    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -32,7 +31,7 @@ use ring::{
 };
 use secrecy::ExposeSecret;
 
-use crate::api::RouterState;
+use crate::{api::RouterState, extract::LxJson};
 
 /// How long an agreed session may wait to be opened.
 const SESSION_TTL: Duration = Duration::from_secs(60);
@@ -183,14 +182,12 @@ impl Sessions {
 /// `POST /session`
 pub async fn session(
     State(state): State<RouterState>,
-    request: Result<Json<SessionRequest>, JsonRejection>,
-) -> Result<Json<SessionResponse>, SessionError> {
-    let Json(request) =
-        request.map_err(|e| SessionError::BadRequest(e.body_text()))?;
+    LxJson(request): LxJson<SessionRequest>,
+) -> Result<LxJson<SessionResponse>, SessionError> {
     let response = state.sessions.agree(&request)?;
     let tenant_id = &request.tenant_id;
     tracing::info!("Agreed desktop session for tenant {tenant_id}");
-    Ok(Json(response))
+    Ok(LxJson(response))
 }
 
 impl IntoResponse for SessionError {
@@ -205,7 +202,7 @@ impl IntoResponse for SessionError {
             }
         };
         let error = self.to_string();
-        (status, Json(ErrorResponse { error })).into_response()
+        (status, LxJson(ErrorResponse { error })).into_response()
     }
 }
 
