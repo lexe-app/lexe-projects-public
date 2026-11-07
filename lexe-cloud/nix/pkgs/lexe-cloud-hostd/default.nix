@@ -12,6 +12,7 @@ rustPlatform.buildRustPackage {
       ../../../Cargo.toml
       ../../../Cargo.lock
       ../../../attest
+      ../../../client
       ../../../core
       ../../../hostd
       ../../../log

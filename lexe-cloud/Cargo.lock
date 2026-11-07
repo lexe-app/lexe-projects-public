@@ -1552,6 +1552,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexe-cloud-client"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dcap-qvl",
+ "lexe-byte-array",
+ "lexe-cloud-attest",
+ "lexe-cloud-core",
+ "lexe-crypto",
+ "lexe-hex",
+ "lexe-sha256",
+ "lexe-tls-core",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-webpki",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "lexe-cloud-core"
 version = "0.0.0"
 dependencies = [
@@ -2260,6 +2284,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
