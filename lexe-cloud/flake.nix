@@ -50,11 +50,12 @@
       ];
 
       # The test host `agentvm-nixos-cvm`, switched in place on Lexe's base
-      # image.
+      # image. It has no user data, so its control token is a file.
       lexe-cloud-host = lib.nixosSystem {
         modules = hostModules ++ [
           self.nixosModules.base-disk
           self.nixosModules.debug-access
+          { lexe-cloud.hostd.controlTokenFile = "/var/lib/lexe-cloud/control-token"; }
         ];
       };
 

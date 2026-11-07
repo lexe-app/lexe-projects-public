@@ -68,7 +68,8 @@ struct Args {
     #[arg(long, default_value = "/dev/disk/azure/scsi1")]
     data_disks: PathBuf,
     /// The control plane's bearer token, which sleeping a tenant takes.
-    /// Without it, nothing may sleep tenants.
+    /// Without it, an Azure host reads it from its user data; without
+    /// either, nothing may sleep tenants.
     #[arg(long)]
     control_token_file: Option<PathBuf>,
     /// With `--platform none`: the VNC server that every tenant's desktop
@@ -106,20 +107,6 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let kind = if release.debug { "debug" } else { "production" };
     tracing::info!("Release {version}, {kind} image");
 
-    let control_token = match &args.control_token_file {
-        Some(path) => {
-            let token = fs::read_to_string(path)
-                .context("Failed to read the control token file")?;
-            let token = token.trim();
-            ensure!(!token.is_empty(), "Empty control token file");
-            Some(sha256::digest(token.as_bytes()))
-        }
-        None => {
-            tracing::warn!("No --control-token-file: tenants cannot sleep");
-            None
-        }
-    };
-
     let (platform, runner, vnc) = match args.platform {
         PlatformArg::AzureCvm => {
             let ca_bundle = args.azure_vtpm_ca.expect("clap requires it");
@@ -137,6 +124,28 @@ async fn run(args: Args) -> anyhow::Result<()> {
             (Platform::Fake, runner, Vnc::Fake(args.fake_desktop))
         }
     };
+
+    // The control plane's token is in the user data it created the VM
+    // with, unless a file gives it.
+    let control_token = match (&args.control_token_file, &platform) {
+        (Some(path), _) => {
+            let token = fs::read_to_string(path)
+                .context("Failed to read the control token file")?;
+            let token = token.trim();
+            ensure!(!token.is_empty(), "Empty control token file");
+            Some(token.to_owned())
+        }
+        (None, Platform::AzureCvm(azure)) => azure
+            .user_data()
+            .await
+            .context("Failed to read the VM's user data")?,
+        (None, Platform::Fake) => None,
+    };
+    let control_token =
+        control_token.map(|token| sha256::digest(token.as_bytes()));
+    if control_token.is_none() {
+        tracing::warn!("No control token: tenants cannot sleep");
+    }
     let platform = Arc::new(platform);
 
     // A previous hostd's tenants have no keys here anymore, so they go.

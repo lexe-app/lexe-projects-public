@@ -15,8 +15,6 @@
       slot3.uidBase = 262144;
       slot4.uidBase = 327680;
     };
-
-    hostd.controlTokenFile = "/var/lib/lexe-cloud/control-token";
   };
 
   # Matches Lexe's base image, which this host is switched onto.

@@ -39,8 +39,9 @@ in
       example = "/var/lib/lexe-cloud/control-token";
       description = ''
         The bearer token that sleeping a tenant takes. Made from 32 random
-        bytes at first start if missing, for an operator to read; the
-        control plane will provide it later. Null disables sleep.
+        bytes at first start if missing, for an operator to read. Null
+        reads it from the VM's user data, where the control plane puts it
+        when it creates the VM.
       '';
     };
   };

@@ -165,7 +165,8 @@ on `https://<host>:7443`:
   `running`, or `failed` with a `message`).
 - `POST /tenants/<tenant_id>/sleep` with `Authorization: Bearer <token>`:
   stops the tenant and closes its volumes. The token is read at start from
-  `--control-token-file`; without one, sleep is disabled.
+  `--control-token-file`, or else, on Azure, from the VM's user data, where
+  the control plane puts it; without one, sleep is disabled.
 - `POST /session` and `GET /tenants/<tenant_id>/desktop?session=<id>`: a
   tenant's desktop, for its owner (see "Desktop sessions").
 - `GET /health`: the release.
@@ -184,8 +185,9 @@ host's mount namespace, so the unit keeps only the hardening that needs no
 namespace of its own (`nix/modules/hostd.nix` lists what went). Nothing
 outlives it: at start it stops whatever a previous run left in the slots
 and deletes the instance volumes, and when it stops it sleeps every tenant.
-`lexe-cloud.hostd.controlTokenFile` makes a random control token at first
-start; on the test host it is `/var/lib/lexe-cloud/control-token`.
+The test host has no user data, so `lexe-cloud.hostd.controlTokenFile`
+makes it a random control token at first start, in
+`/var/lib/lexe-cloud/control-token`.
 
 Off a TEE, `--platform none` serves evidence that is fake on its face,
 tenants that exist only in memory (a data disk then opens only with the

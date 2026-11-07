@@ -5,7 +5,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use der::{Decode, Encode};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::hcl::HclReport;
@@ -47,6 +50,9 @@ impl AzureCvm {
     /// IMDS exchanges a TD report for a TD quote from the host's quoting
     /// enclave.
     const IMDS_TD_QUOTE_URL: &str = "http://169.254.169.254/acc/tdquote";
+    /// The user data the VM was created with, base64.
+    const IMDS_USER_DATA_URL: &str = "http://169.254.169.254/metadata/\
+        instance/compute/userData?api-version=2021-01-01&format=text";
     const IMDS_TIMEOUT: Duration = Duration::from_secs(30);
 
     /// `ca_bundle_pem`: the Azure vTPM root and intermediates.
@@ -86,6 +92,27 @@ impl AzureCvm {
             ak_cert_chain: boot.ak_cert_chain.clone(),
             tpm_quote,
         })
+    }
+
+    /// The user data the VM was created with, in which the control plane
+    /// puts its bearer token. `None` if it is empty.
+    pub async fn user_data(&self) -> anyhow::Result<Option<String>> {
+        let user_data = self
+            .imds
+            .get(Self::IMDS_USER_DATA_URL)
+            .header("Metadata", "true")
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let user_data = STANDARD
+            .decode(user_data.trim())
+            .context("User data is not base64")?;
+        let user_data =
+            String::from_utf8(user_data).context("User data is not UTF-8")?;
+        let user_data = user_data.trim();
+        Ok((!user_data.is_empty()).then(|| user_data.to_owned()))
     }
 
     /// Fetches the boot's evidence ahead of the first document.
