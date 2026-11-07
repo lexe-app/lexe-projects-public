@@ -11,12 +11,13 @@ use anyhow::Context;
 use clap::{Args, Parser};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_attest::{
-    Verified,
+    ReleasePolicy, Verified,
     fetch::{self, INTEL_PCS_URL},
     inspect,
 };
 use lexe_cloud_core::{
     attest::{AttestationDoc, Evidence, Nonce},
+    log::{LogPolicy, ReleaseProof},
     measure::{Measurements, Sha256Digest},
     release::{ReleaseManifest, VmPolicy},
 };
@@ -54,8 +55,19 @@ struct VerifyArgs {
     #[arg(long)]
     tls_cert: Sha256Digest,
     /// The release manifest (`releases.json`) whose releases to trust.
-    #[arg(long)]
-    manifest: PathBuf,
+    #[arg(long, required_unless_present = "release_proof")]
+    #[arg(conflicts_with = "release_proof")]
+    manifest: Option<PathBuf>,
+    /// Instead of a manifest: the host's proof that its release is in the
+    /// release log, from `lexe-cloud-log bundle`.
+    #[arg(long, requires = "log_policy")]
+    release_proof: Option<PathBuf>,
+    /// The release log's keys, witnesses and floor (a `LogPolicy`, JSON).
+    #[arg(long, requires = "release_proof")]
+    log_policy: Option<PathBuf>,
+    /// Proven revocations, from `lexe-cloud-log revocations`.
+    #[arg(long, requires = "release_proof")]
+    revocations: Option<PathBuf>,
     /// Also trust debug releases. Development only.
     #[arg(long)]
     allow_debug: bool,
@@ -83,6 +95,17 @@ struct FetchArgs {
     pccs: String,
 }
 
+/// The releases to trust, read from [`VerifyArgs`]' files.
+#[allow(clippy::large_enum_variant)] // Constructed once
+enum Trust {
+    Pinned(VmPolicy),
+    Logged {
+        policy: LogPolicy,
+        proof: ReleaseProof,
+        revocations: Vec<ReleaseProof>,
+    },
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let result = match Command::parse() {
@@ -106,11 +129,7 @@ fn run_inspect(path: &Path) -> anyhow::Result<ExitCode> {
 
 async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
     let doc = read_json::<AttestationDoc>(&args.doc)?;
-    let manifest = read_json::<ReleaseManifest>(&args.manifest)?;
-    let policy = VmPolicy {
-        allow_debug: args.allow_debug,
-        ..VmPolicy::from_manifest(&manifest)
-    };
+    let trust = Trust::read(&args)?;
     let collateral = match &args.collateral {
         Some(path) => read_json::<QuoteCollateralV3>(path)?,
         None => fetch(&args.pccs, td_quote(&doc)).await?,
@@ -120,7 +139,7 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
         &doc,
         &args.nonce,
         &args.tls_cert,
-        &policy,
+        trust.policy(),
         &collateral,
         SystemTime::now(),
     );
@@ -171,6 +190,10 @@ fn print_verified(verified: &Verified) {
         println!("revision: {}", release.revision);
         println!("debug: {}", release.debug);
     }
+    if let Some(floor) = &verified.floor {
+        let (version, tree_size) = (&floor.version, floor.tree_size);
+        println!("floor: release {version} at tree size {tree_size}");
+    }
     match &verified.measurements {
         Measurements::AzureCvm(m) => {
             println!("platform: azure-cvm");
@@ -191,6 +214,50 @@ fn print_verified(verified: &Verified) {
     println!("advisories: {}", quote.advisory_ids.join(", "));
     println!("ppid: {}", hex::display(&quote.pck.ppid));
     println!("fmspc: {}", hex::display(&quote.pck.fmspc));
+}
+
+impl Trust {
+    fn read(args: &VerifyArgs) -> anyhow::Result<Self> {
+        let paths = (&args.manifest, &args.release_proof, &args.log_policy);
+        match paths {
+            (Some(manifest), _, _) => {
+                let manifest = read_json::<ReleaseManifest>(manifest)?;
+                Ok(Self::Pinned(VmPolicy {
+                    allow_debug: args.allow_debug,
+                    ..VmPolicy::from_manifest(&manifest)
+                }))
+            }
+            (None, Some(proof), Some(policy)) => {
+                let mut policy = read_json::<LogPolicy>(policy)?;
+                policy.allow_debug |= args.allow_debug;
+                let revocations = match &args.revocations {
+                    Some(path) => read_json(path)?,
+                    None => Vec::new(),
+                };
+                Ok(Self::Logged {
+                    policy,
+                    proof: read_json(proof)?,
+                    revocations,
+                })
+            }
+            _ => unreachable!("clap requires a manifest or a release proof"),
+        }
+    }
+
+    fn policy(&self) -> ReleasePolicy<'_> {
+        match self {
+            Self::Pinned(policy) => ReleasePolicy::Pinned(policy),
+            Self::Logged {
+                policy,
+                proof,
+                revocations,
+            } => ReleasePolicy::Logged {
+                policy,
+                proof,
+                revocations,
+            },
+        }
+    }
 }
 
 fn td_quote(doc: &AttestationDoc) -> &[u8] {
