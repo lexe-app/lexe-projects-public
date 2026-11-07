@@ -16,7 +16,7 @@ use lexe_cloud_attest::{
     inspect,
 };
 use lexe_cloud_core::{
-    attest::{AttestationDoc, Evidence, Nonce},
+    attest::{AttestationDoc, Nonce},
     log::{LogPolicy, ReleaseProof},
     measure::{Measurements, Sha256Digest},
     release::{ReleaseManifest, VmPolicy},
@@ -132,7 +132,7 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
     let trust = Trust::read(&args)?;
     let collateral = match &args.collateral {
         Some(path) => read_json::<QuoteCollateralV3>(path)?,
-        None => fetch(&args.pccs, td_quote(&doc)).await?,
+        None => fetch(&args.pccs, doc.evidence.td_quote()).await?,
     };
 
     let result = lexe_cloud_attest::verify(
@@ -157,7 +157,10 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
 
 async fn run_fetch_collateral(args: FetchArgs) -> anyhow::Result<ExitCode> {
     let td_quote = match (&args.doc, &args.quote) {
-        (Some(doc), _) => td_quote(&read_json(doc)?).to_vec(),
+        (Some(doc), _) => read_json::<AttestationDoc>(doc)?
+            .evidence
+            .td_quote()
+            .to_vec(),
         (None, Some(quote)) => fs::read(quote)
             .with_context(|| format!("Failed to read {}", quote.display()))?,
         (None, None) => unreachable!("clap requires one"),
@@ -257,13 +260,6 @@ impl Trust {
                 revocations,
             },
         }
-    }
-}
-
-fn td_quote(doc: &AttestationDoc) -> &[u8] {
-    match &doc.evidence {
-        Evidence::AzureCvm(evidence) => &evidence.td_quote,
-        Evidence::Tdx(evidence) => &evidence.td_quote,
     }
 }
 

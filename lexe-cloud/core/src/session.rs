@@ -33,12 +33,6 @@ use crate::{
     release::ReleaseManifest,
 };
 
-/// Prefixes what the user key signs in a [`SessionRequest`].
-const REQUEST_DOMAIN: &[u8] = b"lexe.cloud/session/v1";
-
-/// Prefixes the [`transcript`] that hostd signs.
-const TRANSCRIPT_DOMAIN: &[u8] = b"lexe.cloud session v1";
-
 /// A session hostd agreed and has not opened yet: 16 random bytes,
 /// serialized as a 32-character hex string.
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
@@ -124,7 +118,7 @@ impl SessionRequest {
         client_pk: SessionPk,
         nonce: Nonce,
     ) -> Self {
-        let message = signed_message(&tenant_id, &client_pk, &nonce);
+        let message = Self::signed_message(&tenant_id, &client_pk, &nonce);
         Self {
             tenant_id,
             client_pk,
@@ -139,36 +133,38 @@ impl SessionRequest {
         owner: &UserPk,
     ) -> Result<(), ed25519::InvalidSignature> {
         let message =
-            signed_message(&self.tenant_id, &self.client_pk, &self.nonce);
+            Self::signed_message(&self.tenant_id, &self.client_pk, &self.nonce);
         ed25519::verify::signed_bytes_by_signer(
             owner.as_ed25519(),
             &message,
             &self.user_sig,
         )
     }
-}
 
-/// What the user key signs: the domain, the nonce, the tenant id and the
-/// client's key.
-fn signed_message(
-    tenant_id: &TenantId,
-    client_pk: &SessionPk,
-    nonce: &Nonce,
-) -> Vec<u8> {
-    [
-        REQUEST_DOMAIN,
-        nonce.as_slice(),
-        tenant_id.as_slice(),
-        client_pk.as_slice(),
-    ]
-    .concat()
+    /// What the user key signs: the domain, the nonce, the tenant id and the
+    /// client's key.
+    fn signed_message(
+        tenant_id: &TenantId,
+        client_pk: &SessionPk,
+        nonce: &Nonce,
+    ) -> Vec<u8> {
+        const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud/session/v1";
+        [
+            DOMAIN_SEPARATOR,
+            nonce.as_slice(),
+            tenant_id.as_slice(),
+            client_pk.as_slice(),
+        ]
+        .concat()
+    }
 }
 
 /// What hostd signs and both ends derive the key with: the domain, the
 /// attestation nonce, the tenant id, then the client's and hostd's keys.
 pub fn transcript(request: &SessionRequest, host_pk: &SessionPk) -> Vec<u8> {
+    const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud session v1";
     [
-        TRANSCRIPT_DOMAIN,
+        DOMAIN_SEPARATOR,
         request.nonce.as_slice(),
         request.tenant_id.as_slice(),
         request.client_pk.as_slice(),

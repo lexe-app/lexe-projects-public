@@ -28,9 +28,6 @@ use crate::{
 
 // --- Signed requests --- //
 
-/// How far a [`SignedRequest`]'s `issued_at` may be from the server's clock.
-pub const MAX_CLOCK_SKEW_SECS: u64 = 5 * 60;
-
 /// The body of `POST /api/v1/signup` and `POST /api/v1/auth`: a
 /// [`SignedPayload`] and the user's signature over it.
 #[serde_as]
@@ -60,7 +57,7 @@ pub struct SignupRequest {
     /// Unix seconds.
     pub issued_at: u64,
     /// For receipts and notices, if the user wants them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
 }
 
@@ -84,13 +81,17 @@ pub enum InvalidRequest {
     #[error("The payload's user_pk is not the signer's")]
     SignerMismatch,
     #[error(
-        "Stale request: issued_at must be within {MAX_CLOCK_SKEW_SECS} \
-         seconds of the server's clock"
+        "Stale request: issued_at must be within {} seconds of the server's \
+         clock",
+        SignedRequest::MAX_CLOCK_SKEW_SECS
     )]
     Stale,
 }
 
 impl SignedRequest {
+    /// How far `issued_at` may be from the server's clock.
+    pub const MAX_CLOCK_SKEW_SECS: u64 = 5 * 60;
+
     /// Signs `payload` with `key_pair`, the user key pair.
     pub fn sign(key_pair: &ed25519::KeyPair, payload: &SignedPayload) -> Self {
         let json = serde_json::to_string(payload).expect("Payloads serialize");
@@ -103,7 +104,7 @@ impl SignedRequest {
     }
 
     /// The payload, if `user_pk` signed it, it names `user_pk`, and it was
-    /// issued within [`MAX_CLOCK_SKEW_SECS`] of `now` (unix seconds).
+    /// issued within [`Self::MAX_CLOCK_SKEW_SECS`] of `now` (unix seconds).
     pub fn verify(&self, now: u64) -> Result<SignedPayload, InvalidRequest> {
         let payload = serde_json::from_str::<SignedPayload>(&self.payload)
             .map_err(|e| InvalidRequest::Malformed(e.to_string()))?;
@@ -122,7 +123,7 @@ impl SignedRequest {
         if user_pk != self.user_pk {
             return Err(InvalidRequest::SignerMismatch);
         }
-        if issued_at.abs_diff(now) > MAX_CLOCK_SKEW_SECS {
+        if issued_at.abs_diff(now) > Self::MAX_CLOCK_SKEW_SECS {
             return Err(InvalidRequest::Stale);
         }
         Ok(payload)
@@ -152,7 +153,7 @@ impl AuthRequest {
 // --- Account --- //
 
 /// `POST /api/v1/auth`'s response.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AuthResponse {
     /// 32 random bytes, base64url without padding.
     pub token: String,
@@ -551,6 +552,15 @@ pub struct NwcPayRequest {
     pub uri: String,
 }
 
+/// Redacts the token.
+impl fmt::Debug for AuthResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthResponse")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Redacts the URI, which holds the connection's secret.
 impl fmt::Debug for NwcPayRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -612,7 +622,7 @@ mod test {
         let payload = auth(user_pk(), NOW);
         let req = SignedRequest::sign(&key_pair(), &payload);
         assert_eq!(req.verify(NOW).unwrap(), payload);
-        let skew = MAX_CLOCK_SKEW_SECS;
+        let skew = SignedRequest::MAX_CLOCK_SKEW_SECS;
         assert_eq!(req.verify(NOW + skew).unwrap(), payload);
         assert_eq!(req.verify(NOW - skew).unwrap(), payload);
 
@@ -631,7 +641,7 @@ mod test {
     #[test]
     fn verify_rejects() {
         let req = SignedRequest::sign(&key_pair(), &auth(user_pk(), NOW));
-        let skew = MAX_CLOCK_SKEW_SECS;
+        let skew = SignedRequest::MAX_CLOCK_SKEW_SECS;
         assert_eq!(req.verify(NOW + skew + 1), Err(InvalidRequest::Stale));
         assert_eq!(req.verify(NOW - skew - 1), Err(InvalidRequest::Stale));
 

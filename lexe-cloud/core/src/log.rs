@@ -157,9 +157,10 @@ impl Cosignature {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let bytes = <&[u8; Self::LEN]>::try_from(bytes).ok()?;
-        let (timestamp, signature) = bytes.split_at(8);
+        let (timestamp, signature) =
+            bytes.split_first_chunk::<8>().expect("LEN is 8 + 64 bytes");
         Some(Self {
-            timestamp: u64::from_be_bytes(timestamp.try_into().ok()?),
+            timestamp: u64::from_be_bytes(*timestamp),
             signature: ed25519::Signature::try_from(signature).ok()?,
         })
     }

@@ -67,6 +67,16 @@ pub enum Evidence {
     Tdx(TdxEvidence),
 }
 
+impl Evidence {
+    /// The TD quote, which Intel's collateral is fetched for.
+    pub fn td_quote(&self) -> &[u8] {
+        match self {
+            Self::AzureCvm(evidence) => &evidence.td_quote,
+            Self::Tdx(evidence) => &evidence.td_quote,
+        }
+    }
+}
+
 /// Evidence from an Azure CVM. Raw blobs are base64 in serialized form.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AzureCvmEvidence {

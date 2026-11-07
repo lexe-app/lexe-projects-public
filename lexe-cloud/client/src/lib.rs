@@ -19,7 +19,7 @@ use anyhow::{Context, anyhow};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_attest::{Verified, fetch};
 use lexe_cloud_core::{
-    attest::{AttestationDoc, Evidence, Nonce},
+    attest::{AttestationDoc, Nonce},
     hostd_api::{Empty, ErrorResponse, ProvisionRequest, TenantStatus},
     ids::TenantId,
     release::VmPolicy,
@@ -83,9 +83,13 @@ impl HostClient {
                     .timeout(TIMEOUT)
                     .build()
                     .context("Failed to build the PCS client")?;
-                fetch::fetch_collateral(&client, &pccs_url, td_quote(&doc))
-                    .await
-                    .context("Failed to fetch collateral")?
+                fetch::fetch_collateral(
+                    &client,
+                    &pccs_url,
+                    doc.evidence.td_quote(),
+                )
+                .await
+                .context("Failed to fetch collateral")?
             }
             Collateral::Given(collateral) => collateral,
         };
@@ -168,11 +172,4 @@ async fn send<T: DeserializeOwned>(
         Err(_) => "no error message".to_owned(),
     };
     Err(anyhow!("{status}: {error}"))
-}
-
-fn td_quote(doc: &AttestationDoc) -> &[u8] {
-    match &doc.evidence {
-        Evidence::AzureCvm(evidence) => &evidence.td_quote,
-        Evidence::Tdx(evidence) => &evidence.td_quote,
-    }
 }
