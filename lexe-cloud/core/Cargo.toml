@@ -1,0 +1,21 @@
+[package]
+name = "lexe-cloud-core"
+description = "lexe.cloud: types shared by the host, the verifier and the control plane"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[dependencies]
+
+# --- WORKSPACE --- #
+
+hex = { workspace = true }
+ring = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_with = { workspace = true, features = ["base64", "hex"] }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

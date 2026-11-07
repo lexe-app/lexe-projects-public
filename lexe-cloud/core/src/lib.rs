@@ -1,0 +1,16 @@
+//! Types shared by every part of lexe.cloud: the daemon in the host image,
+//! the verifier in clients, and the control plane. No I/O; serialization and
+//! key derivation only.
+//!
+//! - [`ids`]: identifiers for hosts, instances, tenants and data disks.
+//! - [`measure`]: what a platform measures and the digests involved.
+//! - [`release`]: the release manifest and the policy for trusting a host.
+//! - [`attest`]: the attestation document a host serves and its freshness
+//!   binding.
+//! - [`keys`]: the root secret `R` and the keys derived from it.
+
+pub mod attest;
+pub mod ids;
+pub mod keys;
+pub mod measure;
+pub mod release;

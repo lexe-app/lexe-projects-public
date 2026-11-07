@@ -1,0 +1,26 @@
+# lexe.cloud public workspace. Recipes run in this directory.
+
+# Local Rust CI for AIs to quickly check their work.
+ai-rust-ci:
+    just cargo-check
+    just cargo-fmt-check
+    just cargo-doc
+    just cargo-clippy
+
+cargo-check *args:
+    cargo check --workspace --all-targets {{ args }}
+
+cargo-clippy *args:
+    cargo clippy --workspace --all-targets {{ args }} -- --deny=warnings
+
+cargo-doc *args:
+    RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" cargo doc --workspace --document-private-items {{ args }}
+
+cargo-fmt:
+    rustup run nightly-2025-10-16 cargo fmt --all
+
+cargo-fmt-check:
+    rustup run nightly-2025-10-16 cargo fmt --all -- --check
+
+cargo-test *args:
+    RUST_LOG="${RUST_LOG:-off}" cargo test {{ args }}

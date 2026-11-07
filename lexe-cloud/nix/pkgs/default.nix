@@ -1,0 +1,9 @@
+# lexe.cloud's own packages. The flake exposes them as `packages`, and the
+# modules import this file with their own `pkgs`, so they need no overlay.
+{ pkgs }:
+{
+  claude-code = pkgs.callPackage ./claude-code { };
+  lexe-cloud-tenant = pkgs.callPackage ./lexe-cloud-tenant { };
+  maple-proxy = pkgs.callPackage ./maple-proxy { };
+  tinfoil-proxy = pkgs.callPackage ./tinfoil-proxy { };
+}

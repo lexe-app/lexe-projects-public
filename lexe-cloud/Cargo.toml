@@ -1,0 +1,17 @@
+# The public lexe.cloud workspace: everything that runs inside a host image
+# or verifies one. Separate from the private workspace at the repo root so
+# the image builds from these sources and this lockfile alone.
+[workspace]
+members = ["attest", "core", "hostd"]
+resolver = "2"
+
+[workspace.dependencies]
+anyhow = "1"
+hex = "0.4"
+ring = "0.17"
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1" }
+serde_json = "1"
+serde_with = { version = "3", default-features = false, features = ["macros"] }
+thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }

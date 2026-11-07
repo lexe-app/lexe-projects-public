@@ -1,0 +1,16 @@
+[package]
+name = "lexe-cloud-attest"
+description = "lexe.cloud: verify that a host is a TEE in a known cloud running a trusted image"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[dependencies]
+
+# --- LEXE --- #
+
+lexe-cloud-core = { path = "../core" }
+
+# --- WORKSPACE --- #
+
+thiserror = { workspace = true }
