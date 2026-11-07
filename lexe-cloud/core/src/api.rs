@@ -11,6 +11,8 @@
 //!
 //! [`RootSecret::derive_user_key_pair`]: crate::keys::RootSecret::derive_user_key_pair
 
+use std::fmt;
+
 use lexe_crypto::ed25519;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
@@ -311,6 +313,140 @@ pub struct UserRow {
     pub desktops: u64,
     /// Unix seconds.
     pub created_at: u64,
+}
+
+// --- Credits --- //
+
+/// `GET /api/v1/credits`: the caller's prepaid credit, in USD cents.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Credits {
+    /// The sum of the ledger's entries. Usage stops at zero, so it is
+    /// negative only after an adjustment.
+    pub balance_cents: i64,
+    /// The latest entries, newest first.
+    pub entries: Vec<LedgerEntry>,
+    pub prices: Prices,
+    /// The providers this deployment can take a top-up through.
+    pub providers: Vec<TopupProvider>,
+    /// Whether the desktop sleeps until a top-up lets it wake.
+    pub sleeping_for_balance: bool,
+}
+
+/// A line of the credit ledger, which is append-only.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LedgerEntry {
+    pub id: i64,
+    /// Positive for credit, negative for charges.
+    pub cents: i64,
+    pub kind: LedgerKind,
+    /// Who was paid, for a top-up.
+    pub provider: Option<TopupProvider>,
+    /// What it was for, e.g. "Awake 5 min".
+    pub note: Option<String>,
+    /// Unix seconds.
+    pub created_at: u64,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerKind {
+    /// A paid [`Topup`].
+    Topup,
+    /// What a desktop used: awake time or disk.
+    Usage,
+    /// Made by Lexe by hand, either way.
+    Adjustment,
+}
+
+/// What lexe.cloud charges, in USD cents.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Prices {
+    /// Per hour a desktop is awake.
+    pub awake_hour_cents: u32,
+    /// Per GB of data disk per 30-day month, awake or asleep.
+    pub disk_gb_month_cents: u32,
+}
+
+/// Who a top-up pays.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopupProvider {
+    /// Fake money, in dev: paid at the press of a button.
+    Fake,
+    /// A card, on Stripe's hosted Checkout page.
+    Stripe,
+    /// A Lightning invoice from Lexe's node, paid from the Lexe app or any
+    /// wallet.
+    Lexe,
+    /// The same invoice, paid by the user's wallet over Nostr Wallet
+    /// Connect.
+    Nwc,
+}
+
+/// `POST /api/v1/credits/topup`: starts a top-up of `cents`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TopupRequest {
+    pub provider: TopupProvider,
+    /// From [`Self::MIN_CENTS`] to [`Self::MAX_CENTS`].
+    pub cents: u32,
+}
+
+impl TopupRequest {
+    pub const MIN_CENTS: u32 = 100;
+    pub const MAX_CENTS: u32 = 100_000;
+}
+
+/// A top-up and how to pay it: the response of `POST /api/v1/credits/topup`
+/// and `GET /api/v1/credits/topup/{id}`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Topup {
+    pub id: i64,
+    pub provider: TopupProvider,
+    pub cents: u32,
+    pub state: TopupState,
+    pub checkout: Checkout,
+    /// Unix seconds.
+    pub created_at: u64,
+    /// When it can no longer be paid. Unix seconds.
+    pub expires_at: u64,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopupState {
+    Pending,
+    /// Credited to the ledger.
+    Paid,
+    /// Unpaid at its expiry. A payment that lands anyway is still credited.
+    Expired,
+}
+
+/// How the client pays a top-up, by provider, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Checkout {
+    /// `POST /api/v1/credits/topup/{id}/fake-pay` pays it.
+    Fake,
+    /// Open `url`, Stripe's Checkout page, which returns to the app.
+    Stripe { url: String },
+    /// A BOLT11 invoice for `sats`: pay it from any wallet, or have an NWC
+    /// wallet pay it with `POST /api/v1/credits/topup/{id}/nwc`.
+    Lightning { invoice: String, sats: u64 },
+}
+
+/// `POST /api/v1/credits/topup/{id}/nwc`: has a wallet pay the top-up's
+/// invoice. The connection is used for this payment and not kept.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NwcPayRequest {
+    /// A `nostr+walletconnect:` URI allowed to `pay_invoice`. Secret.
+    pub uri: String,
+}
+
+/// Redacts the URI, which holds the connection's secret.
+impl fmt::Debug for NwcPayRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NwcPayRequest").finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]
