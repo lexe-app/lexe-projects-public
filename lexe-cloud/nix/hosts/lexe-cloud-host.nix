@@ -1,4 +1,5 @@
-# The Azure TDX test host (`agentvm-nixos-cvm`) and its tenants.
+# The Azure TDX test host and its tenants: `agentvm-nixos-cvm`, and the
+# measured image built from the same system.
 {
   networking.hostName = "lexe-cloud-host";
 

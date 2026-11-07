@@ -11,14 +11,18 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
 - `attest/`: `lexe-cloud-attest`, the verifier library and CLI.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
 - `nix/`: the host image. `flake.nix` builds `lexe-cloud-host`, a NixOS host
-  for a confidential VM that runs one NixOS container per tenant.
+  for a confidential VM that runs one NixOS container per tenant, and the
+  measured image of that host (see "Building the image").
 
 The crates form their own Cargo workspace with their own lockfile, separate
 from the private one at the repo root, so an image builds from this
 directory alone. `just lexe-cloud ai-rust-ci` from the repo root checks it.
 
-- `nix/modules/azure.nix`: boot and networking on Azure, matching Lexe's
-  Gen2 base image.
+- `nix/modules/azure.nix`: boot and networking on Azure, for any disk layout.
+- `nix/modules/image.nix`: the measured image: a UKI and a dm-verity erofs
+  `/nix/store`, `/` on tmpfs, `/var` created on first boot.
+- `nix/modules/base-disk.nix`: the mutable layout of Lexe's Gen2 base image,
+  for the test host that is switched in place.
 - `nix/modules/host.nix`: `lexe-cloud.tenants.<name>` becomes a container with
   its own uid range, veth, firewall, cgroup limits and LUKS home volume.
 - `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Chrome,
@@ -30,7 +34,8 @@ directory alone. `just lexe-cloud ai-rust-ci` from the repo root checks it.
   hosts only.
 - `nix/hosts/lexe-cloud-host.nix`: the Azure test host and its tenants.
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
-  Max's dotfiles), the `lexe-cloud-tenant` CLI and `lexe-cloud-hostd`.
+  Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`, and
+  `lexe-cloud-measure`, which predicts a UKI's Azure PCRs.
 
 ## Build and deploy
 
@@ -48,6 +53,96 @@ nix shell nixpkgs#nixos-rebuild-ng -c nixos-rebuild switch \
 `path:` copies the directory as is: new files need not be committed, but a
 Cargo `target/` in it is copied too, so build with `CARGO_TARGET_DIR` elsewhere.
 `nix flake check path:./public/lexe-cloud` builds the host and checks formatting.
+
+## Building the image
+
+`nix/modules/image.nix` turns the host above into a measured image. The
+firmware boots a UKI (systemd-stub, kernel, initrd, command line) straight
+from the ESP, with no boot loader, and `/nix/store` is an erofs partition
+under dm-verity whose root hash is on the command line. On an Azure CVM,
+vTPM PCR 4 is the UKI's Authenticode hash, PCR 9 the command line and
+initrd as the kernel receives them, and PCR 11 the UKI's sections plus
+systemd's boot phases; together they pin the whole OS. `/` is a tmpfs, and
+`/var`, created in the disk's free space on first boot, is the only
+persistent writable filesystem.
+
+| Output (`x86_64-linux`) | What |
+|---|---|
+| `image-azure` | `lexe-cloud.vhd`: a fixed VHD for a Gen2 CVM, Secure Boot off, vTPM on |
+| `image-efi` | `lexe-cloud.efi`: the UKI alone, for direct TD boot |
+| `manifest` | the `ImageRelease` (`core/src/release.rs`): `image-id` is the UKI's SHA-256, `azure-cvm` its predicted PCRs, `revision` the git commit (`dirty` unless built from a clean checkout) |
+| `*-debug` | the same for the debug image, which adds `debug-access.nix` and nothing else |
+| `checks.x86_64-linux.image` | builds both, checks each manifest against the UKI on its ESP |
+
+Build on an x86_64-linux machine such as `lexe-dev-hetzner` (the Mac
+cannot); unprivileged user namespaces are not needed:
+
+```sh
+rsync -a --delete --exclude=target public/lexe-cloud/ dev@167.235.130.194:lexe-cloud-image/
+ssh dev@167.235.130.194 'bash -lc "cd lexe-cloud-image && nix build --print-out-paths path:.#image-azure path:.#manifest"'
+```
+
+To check that a build is reproducible, rebuild it in place; `--rebuild`
+fails if any output differs. On another machine, compare `sha256sum`s.
+
+```sh
+nix build --rebuild path:.#nixosConfigurations.lexe-cloud-image.config.system.build.{initialRamdisk,intermediateImage,uki,image,azureImage}
+```
+
+To boot it on Azure, upload the VHD into a standard disk (Azure takes
+direct uploads only for those), copy that into a confidential OS disk
+grown to make room for `/var`, and create the VM. Run `azcopy` where the
+VHD is; the SAS grants write access to that one disk for an hour.
+
+```sh
+g=LEXE-DEV vhd=/nix/store/...-lexe-cloud-azure/lexe-cloud.vhd
+az disk create -g $g -n img-upload --upload-type Upload \
+  --upload-size-bytes $(stat -c %s $vhd) --sku StandardSSD_LRS \
+  --os-type Linux --hyper-v-generation V2
+sas=$(az disk grant-access -g $g -n img-upload --access-level Write \
+  --duration-in-seconds 3600 --query accessSAS -o tsv)
+azcopy copy $vhd "$sas" --blob-type PageBlob
+az disk revoke-access -g $g -n img-upload
+az disk create -g $g -n img-os --source img-upload --size-gb 64 \
+  --sku Premium_LRS --os-type Linux --hyper-v-generation V2 \
+  --security-type ConfidentialVM_VMGuestStateOnlyEncryptedWithPlatformKey
+az vm create -g $g -n lexe-cloud-img-test --size Standard_DC2es_v6 \
+  --attach-os-disk img-os --os-type linux --security-type ConfidentialVM \
+  --os-disk-security-encryption-type VMGuestStateOnly \
+  --enable-secure-boot false --enable-vtpm true --public-ip-address "" --nsg "" \
+  --subnet "$(az network vnet subnet show -g $g --vnet-name lexe-dev-vnet -n lexe-dev-subnet1 --query id -o tsv)"
+# Boot diagnostics apply from the next boot.
+az vm boot-diagnostics enable -g $g -n lexe-cloud-img-test
+az vm restart -g $g -n lexe-cloud-img-test
+```
+
+The image prints its UKI's SHA-256 and live PCR 4, 9 and 11 on the serial
+console, so the comparison needs no login:
+
+```sh
+az vm boot-diagnostics get-boot-log -g $g -n lexe-cloud-img-test | jq -r . | grep -a 'lexe-cloud:'
+jq '{"image-id", "azure-cvm"}' result    # the manifest
+```
+
+The debug image also takes SSH on 22022 as `deploy` through the jump host;
+its event logs are `/sys/kernel/security/tpm0/binary_bios_measurements`
+(firmware, kernel stub) and `/run/log/systemd/tpm2-measure.log` (systemd).
+
+Things that matter for the prediction (`nix/pkgs/lexe-cloud-measure`):
+
+- systemd-stub 260 hands the kernel `.initrd` followed by a cpio of `.osrel`
+  (`/.extra/os-release`), and PCR 9 measures that whole initrd.
+- systemd-tpm2-setup measures the anchoring of NvPCRs into PCR 9 with a
+  per-VM secret, so the image masks every NvPCR; `measurements` fails if
+  systemd ships one that is not masked.
+- The predictor refuses UKIs with sections it does not model (`.ucode`,
+  `.pcrpkey`, profiles and others).
+
+What the image gives up against the switched test host: tenants have no
+`nix shell` or `nix profile`, since the host has no Nix daemon and no
+writable store, and waagent extensions (`az vm run-command`) are off. `/var`
+is neither encrypted nor measured: tenant roots and home volumes, whose keys
+still sit next to them, are readable and writable by whoever holds the disk.
 
 ## hostd
 

@@ -1,41 +1,12 @@
 # What a NixOS guest needs to boot and get networking on an Azure Gen2 VM,
-# laid out to match Lexe's Azure base image, so a host built from this flake
-# can be switched onto a VM that already runs that image. Mirrored from the
-# Lexe monorepo's nix/nixosModules/profiles/{azure-base,azure-gen2-vm,common}.nix,
+# whatever its disk layout: base-disk.nix for a host switched in place onto
+# Lexe's Azure base image, image.nix for the measured image. Mirrored from
+# the Lexe monorepo's nix/nixosModules/profiles/{azure-base,common}.nix,
 # keeping only what boot, networking and the Azure agent need. nixpkgs'
 # own virtualisation/azure-common.nix is not used: it turns on cloud-init,
 # which Lexe's image replaced with waagent alone.
 { lib, ... }:
 {
-  # Disk layout of Lexe's base image: an ESP labelled ESP and an ext4 root
-  # labelled nixos that grows to fill the disk on boot.
-  boot.loader = {
-    systemd-boot = {
-      enable = true;
-      editor = false;
-      configurationLimit = 3;
-    };
-    efi.canTouchEfiVariables = true;
-    timeout = 0;
-  };
-  fileSystems = {
-    "/boot" = {
-      device = "/dev/disk/by-label/ESP";
-      fsType = "vfat";
-      # Keeps /boot/loader/random-seed private.
-      options = [
-        "fmask=0077"
-        "dmask=0077"
-      ];
-    };
-    "/" = {
-      device = "/dev/disk/by-label/nixos";
-      fsType = "ext4";
-      autoResize = true;
-    };
-  };
-  boot.growPartition = true;
-
   boot.kernelParams = [
     "panic=1"
     "boot.panic_on_fail"

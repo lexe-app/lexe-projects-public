@@ -31,41 +31,150 @@
         };
       };
 
+      # The host on an unspecified disk: Azure boot and networking, the
+      # tenant host and its daemon, and the test host's tenants.
+      hostModules = [
+        self.nixosModules.azure
+        self.nixosModules.host
+        self.nixosModules.hostd
+        ./nix/hosts/lexe-cloud-host.nix
+        pinRegistry
+        {
+          nixpkgs.pkgs = pkgs;
+          lexe-cloud.tenantModule.imports = [
+            self.nixosModules.tenant
+            self.nixosModules.lexe-bot
+            pinRegistry
+          ];
+        }
+      ];
+
+      # The test host `agentvm-nixos-cvm`, switched in place on Lexe's base
+      # image.
       lexe-cloud-host = lib.nixosSystem {
-        modules = [
-          self.nixosModules.azure
-          self.nixosModules.host
-          self.nixosModules.hostd
+        modules = hostModules ++ [
+          self.nixosModules.base-disk
           self.nixosModules.debug-access
-          ./nix/hosts/lexe-cloud-host.nix
-          pinRegistry
-          {
-            nixpkgs.pkgs = pkgs;
-            lexe-cloud.tenantModule.imports = [
-              self.nixosModules.tenant
-              self.nixosModules.lexe-bot
-              pinRegistry
-            ];
-          }
         ];
       };
+
+      # The measured image and what is built from it. The debug variant adds
+      # operator SSH and is otherwise the same system.
+      mkImage =
+        debug:
+        let
+          nixos = lib.nixosSystem {
+            modules =
+              hostModules
+              ++ [
+                self.nixosModules.image
+                # Until hostd starts tenants, the image starts one at boot to
+                # show that tenants run on it.
+                { systemd.services."container@alice".wantedBy = [ "multi-user.target" ]; }
+              ]
+              ++ lib.optional debug self.nixosModules.debug-access;
+          };
+          inherit (nixos.config.system) build;
+          # The commit's date; a `path:` build has none.
+          date =
+            let
+              d = self.lastModifiedDate or null;
+            in
+            if d == null then
+              "unreleased"
+            else
+              "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
+        in
+        {
+          inherit nixos;
+          azure = build.azureImage;
+          efi = build.uki;
+          # The `ImageRelease` (core/src/release.rs): the UKI's hash and
+          # predicted measurements, and the commit it was built from. The
+          # release URL is filled in when a release is published.
+          manifest =
+            pkgs.runCommand "${nixos.config.image.baseName}-manifest.json" { nativeBuildInputs = [ pkgs.jq ]; }
+              ''
+                jq --arg revision ${self.rev or "dirty"} \
+                  --arg date ${date} \
+                  --argjson debug ${lib.boolToString debug} \
+                  '{
+                    "image-id": ."uki-sha256",
+                    revision: $revision,
+                    "release-date": $date,
+                    "release-url": "",
+                    debug: $debug,
+                    "azure-cvm": ."azure-cvm"
+                  }' ${build.measurements} > $out
+              '';
+        };
+      image = mkImage false;
+      image-debug = mkImage true;
     in
     {
       nixosModules = {
         lexe-bot = ./nix/modules/lexe-bot.nix;
         azure = ./nix/modules/azure.nix;
+        base-disk = ./nix/modules/base-disk.nix;
         debug-access = ./nix/modules/debug-access.nix;
         host = ./nix/modules/host.nix;
         hostd = ./nix/modules/hostd.nix;
+        image = ./nix/modules/image.nix;
         tenant = ./nix/modules/tenant.nix;
       };
 
-      nixosConfigurations = { inherit lexe-cloud-host; };
+      nixosConfigurations = {
+        inherit lexe-cloud-host;
+        lexe-cloud-image = image.nixos;
+        lexe-cloud-image-debug = image-debug.nixos;
+      };
 
-      packages.${system} = import ./nix/pkgs { inherit pkgs; };
+      packages.${system} = import ./nix/pkgs { inherit pkgs; } // {
+        image-azure = image.azure;
+        image-efi = image.efi;
+        manifest = image.manifest;
+        image-azure-debug = image-debug.azure;
+        image-efi-debug = image-debug.efi;
+        manifest-debug = image-debug.manifest;
+      };
 
       checks.${system} = {
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
+        # Both images build, and each manifest is complete and names the UKI
+        # on its image's ESP.
+        image =
+          pkgs.runCommand "lexe-cloud-image-check"
+            {
+              nativeBuildInputs = [
+                pkgs.jq
+                pkgs.mtools
+              ];
+            }
+            ''
+              export MTOOLS_SKIP_CHECK=1
+              check() {
+                local image=$1 manifest=$2 debug=$3 esp
+                esp=$(jq '.[] | select(.type == "esp") | .offset' "$image"/repart-output.json)
+                mcopy -i "$(echo "$image"/*.raw)@@$esp" ::EFI/BOOT/BOOTX64.EFI uki.efi
+                jq -e --arg id "$(sha256sum < uki.efi | cut -d ' ' -f 1)" --argjson debug "$debug" '
+                  ."image-id" == $id
+                  and .debug == $debug
+                  and (.revision | length > 0)
+                  and (."release-date" | length > 0)
+                  and (."release-url" | type == "string")
+                  and ([."azure-cvm" | .pcr4, .pcr9, .pcr11] | all(test("^[0-9a-f]{64}$")))
+                ' "$manifest"
+                rm uki.efi
+              }
+              check ${image.nixos.config.system.build.image} ${image.manifest} false
+              check ${image-debug.nixos.config.system.build.image} ${image-debug.manifest} true
+              test -s ${image.azure}/*.vhd -a -s ${image-debug.azure}/*.vhd
+
+              # A debug image differs in PCR 4, not only in its flag.
+              jq -e -n --slurpfile prod ${image.manifest} --slurpfile debug ${image-debug.manifest} \
+                '$prod[0]."azure-cvm".pcr4 != $debug[0]."azure-cvm".pcr4'
+              touch $out
+            '';
         nixfmt = pkgs.runCommand "nixfmt-check" { } ''
           find ${./.} -name '*.nix' -exec ${lib.getExe pkgs.nixfmt} --check {} +
           touch $out
