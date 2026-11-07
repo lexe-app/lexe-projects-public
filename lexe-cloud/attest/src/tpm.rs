@@ -99,8 +99,9 @@ pub fn verify_quote(
         .expect("the selection includes the OS PCRs"))
 }
 
-/// SHA-256 over the PCR values in index order.
-fn pcr_digest(pcrs: &BTreeMap<u8, Sha256Digest>) -> [u8; 32] {
+/// SHA-256 over the PCR values in index order: the PCR digest a quote over
+/// exactly these PCRs carries.
+pub fn pcr_digest(pcrs: &BTreeMap<u8, Sha256Digest>) -> [u8; 32] {
     pcrs.values()
         .fold(Sha256::new(), |hasher, value| hasher.chain_update(value))
         .finalize()

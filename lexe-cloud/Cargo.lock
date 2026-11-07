@@ -1577,15 +1577,17 @@ dependencies = [
  "axum-server",
  "base64 0.23.1",
  "clap",
- "hex",
+ "der 0.8.3",
  "lexe-byte-array",
+ "lexe-cloud-attest",
  "lexe-cloud-core",
+ "lexe-hex",
  "lexe-logger",
+ "lexe-sha256",
  "lexe-tls-core",
  "lexe-tokio",
  "rcgen",
  "reqwest",
- "ring",
  "rustls",
  "semver",
  "serde",
@@ -1594,6 +1596,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]

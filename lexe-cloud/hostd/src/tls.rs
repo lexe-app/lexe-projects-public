@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use anyhow::Context;
+use lexe_byte_array::ByteArray;
 use lexe_cloud_core::measure::Sha256Digest;
+use lexe_sha256::sha256;
 use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
-use ring::digest;
 use rustls::{
     ServerConfig,
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -23,9 +24,7 @@ pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest)> {
         .distinguished_name
         .push(DnType::CommonName, "lexe-cloud-hostd");
     let cert = params.self_signed(&key)?.der().clone();
-    let cert_hash = digest::digest(&digest::SHA256, &cert);
-    let cert_hash =
-        Sha256Digest::new(cert_hash.as_ref().try_into().expect("32 bytes"));
+    let cert_hash = Sha256Digest::new(sha256::digest(&cert).to_array());
     let key =
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
 

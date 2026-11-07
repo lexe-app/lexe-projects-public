@@ -5,20 +5,15 @@
 use std::{process::Stdio, time::Duration};
 
 use anyhow::{Context, bail, ensure};
-use lexe_byte_array::ByteArray;
+use lexe_cloud_attest::tpm::QuoteAttest;
 use lexe_cloud_core::{attest::TpmQuote, measure::Sha256Digest};
-use ring::digest;
+use lexe_hex::hex;
 use tokio::process::Command;
 
 /// The kernel's TPM resource manager, which lets processes share the TPM.
 const TCTI: &str = "device:/dev/tpmrm0";
 /// How long one TPM command may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
-
-/// `TPMS_ATTEST.magic`: the TPM made this structure.
-const TPM_GENERATED_VALUE: u32 = 0xff54_4347;
-/// `TPMS_ATTEST.type` of a quote.
-const TPM_ST_ATTEST_QUOTE: u16 = 0x8018;
 
 /// Reads a whole NV index with owner authorization, which Azure leaves
 /// empty.
@@ -95,71 +90,17 @@ fn check_quote(
     quote: &TpmQuote,
     qualifying_data: &[u8; 32],
 ) -> anyhow::Result<()> {
-    let (extra_data, pcr_digest) =
-        parse_quote_attest(&quote.attest).context("Malformed TPMS_ATTEST")?;
+    let attest =
+        QuoteAttest::parse(&quote.attest).context("Malformed TPMS_ATTEST")?;
     ensure!(
-        extra_data == qualifying_data,
+        attest.extra_data == qualifying_data,
         "The quote signs other extra data"
     );
-    // The PCR digest hashes the values in selection order, which is
-    // ascending, like the map's.
-    let mut ctx = digest::Context::new(&digest::SHA256);
-    quote
-        .pcrs
-        .values()
-        .for_each(|value| ctx.update(value.as_slice()));
     ensure!(
-        pcr_digest == ctx.finish().as_ref(),
+        attest.pcr_digest == lexe_cloud_attest::tpm::pcr_digest(&quote.pcrs),
         "PCRs changed during the quote"
     );
     Ok(())
-}
-
-/// The extra data and PCR digest of a marshalled `TPMS_ATTEST` from
-/// `TPM2_Quote`.
-fn parse_quote_attest(attest: &[u8]) -> Option<(&[u8], &[u8])> {
-    let mut reader = Reader(attest);
-    if reader.u32()? != TPM_GENERATED_VALUE
-        || reader.u16()? != TPM_ST_ATTEST_QUOTE
-    {
-        return None;
-    }
-    let _qualified_signer = reader.sized()?;
-    let extra_data = reader.sized()?;
-    let _clock_info_and_firmware_version = reader.take(17 + 8)?;
-    // TPMS_QUOTE_INFO: a TPML_PCR_SELECTION, then the PCR digest.
-    for _ in 0..reader.u32()? {
-        let _hash_alg = reader.u16()?;
-        let select_len = reader.take(1)?[0];
-        let _select = reader.take(select_len.into())?;
-    }
-    let pcr_digest = reader.sized()?;
-    Some((extra_data, pcr_digest))
-}
-
-/// Reads marshalled TPM structures, which are big-endian.
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.0.split_at_checked(len)?;
-        self.0 = rest;
-        Some(head)
-    }
-
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_be_bytes(self.take(2)?.try_into().ok()?))
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    /// A `TPM2B_*`: a 16-bit size, then that many bytes.
-    fn sized(&mut self) -> Option<&'a [u8]> {
-        let len = self.u16()?;
-        self.take(len.into())
-    }
 }
 
 /// Runs a `tpm2-tools` command and returns its stdout.
@@ -199,22 +140,6 @@ mod test {
                 .to_vec(),
             signature: Vec::new(),
             pcrs,
-        }
-    }
-
-    #[test]
-    fn parses_quote_attest() {
-        let quote = fixture();
-        let (extra_data, pcr_digest) =
-            parse_quote_attest(&quote.attest).unwrap();
-        assert_eq!(extra_data, [7; 32]);
-        assert_eq!(
-            hex::encode(pcr_digest),
-            "2733dca459c7aa8245f0b0919adef75d7405423a53055abd93327925ce37b23a"
-        );
-        // Truncated anywhere, it does not parse.
-        for len in 0..quote.attest.len() {
-            assert_eq!(parse_quote_attest(&quote.attest[..len]), None);
         }
     }
 

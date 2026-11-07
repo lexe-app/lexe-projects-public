@@ -7,12 +7,11 @@
 
 mod api;
 mod azure;
-mod der;
 mod platform;
 mod tls;
 mod tpm;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use axum_server::tls_rustls::RustlsConfig;
@@ -23,7 +22,7 @@ use lexe_tokio::{
 };
 
 use crate::{
-    api::{AppState, Release},
+    api::{Release, RouterState},
     azure::AzureCvm,
     platform::Platform,
 };
@@ -32,7 +31,7 @@ use crate::{
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
 
 #[derive(Parser)]
-#[command(about = "lexe.cloud host daemon")]
+#[command(version, about = "lexe.cloud host daemon")]
 struct Args {
     /// Where the evidence comes from. `none` serves fake evidence, for
     /// development off a TEE.
@@ -42,8 +41,10 @@ struct Args {
     /// intermediates above the vTPM's AK certificate.
     #[arg(long, required_if_eq("platform", "azure-cvm"))]
     azure_vtpm_ca: Option<PathBuf>,
+    /// The release the host runs, as JSON. The image's Nix module writes it.
     #[arg(long, default_value = "/etc/lexe-cloud/release.json")]
     release_file: PathBuf,
+    /// The socket address of the attested TLS endpoint.
     #[arg(long, default_value = "0.0.0.0:7443")]
     listen: SocketAddr,
 }
@@ -69,7 +70,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let mut shutdown = NotifyOnce::new();
     task::spawn_ctrlc_shutdown(&shutdown).detach();
 
-    let release = std::fs::read(&args.release_file)
+    let release = fs::read(&args.release_file)
         .context("Failed to read the release file")?;
     let release = serde_json::from_slice::<Release>(&release)
         .context("Malformed release file")?;
@@ -80,7 +81,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let platform = match args.platform {
         PlatformArg::AzureCvm => {
             let ca_bundle = args.azure_vtpm_ca.expect("clap requires it");
-            let ca_bundle = std::fs::read(&ca_bundle)
+            let ca_bundle = fs::read(&ca_bundle)
                 .context("Failed to read the Azure vTPM CA bundle")?;
             Platform::AzureCvm(AzureCvm::new(&ca_bundle)?)
         }
@@ -105,7 +106,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     let (tls_config, tls_cert) = tls::generate()?;
     tracing::info!("TLS certificate SHA-256: {tls_cert}");
-    let state = AppState {
+    let state = RouterState {
         platform,
         release: Arc::new(release),
         tls_cert,

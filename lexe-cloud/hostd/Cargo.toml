@@ -10,8 +10,11 @@ publish = false
 # --- LEXE --- #
 
 lexe-byte-array = { workspace = true }
+lexe-cloud-attest = { path = "../attest", default-features = false }
 lexe-cloud-core = { path = "../core" }
+lexe-hex = { workspace = true }
 lexe-logger = { workspace = true, features = ["subscriber"] }
+lexe-sha256 = { workspace = true }
 lexe-tls-core = { workspace = true }
 lexe-tokio = { workspace = true, features = ["ctrlc"] }
 
@@ -22,11 +25,10 @@ axum = { workspace = true }
 axum-server = { workspace = true }
 base64 = { workspace = true }
 clap = { workspace = true }
-hex = { workspace = true }
+der = { workspace = true }
 rcgen = { workspace = true }
 # IMDS is plain HTTP on a link-local address, so no TLS.
 reqwest = { workspace = true, features = ["json"] }
-ring = { workspace = true }
 rustls = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -41,6 +43,7 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tracing = { workspace = true }
+x509-cert = { workspace = true }
 
 [dev-dependencies]
 tower = { workspace = true, features = ["util"] }

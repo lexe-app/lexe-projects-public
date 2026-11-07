@@ -34,14 +34,14 @@ pub struct Release {
 }
 
 #[derive(Clone)]
-pub struct AppState {
+pub struct RouterState {
     pub platform: Arc<Platform>,
     pub release: Arc<Release>,
     /// SHA-256 of this endpoint's DER certificate.
     pub tls_cert: Sha256Digest,
 }
 
-pub fn router(state: AppState) -> Router {
+pub fn router(state: RouterState) -> Router {
     Router::new()
         .route("/attest", get(attest))
         .route("/health", get(health))
@@ -54,17 +54,17 @@ struct AttestQuery {
 }
 
 async fn attest(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     query: Result<Query<AttestQuery>, QueryRejection>,
-) -> Result<Json<AttestationDoc>, ApiError> {
+) -> Result<Json<AttestationDoc>, HostdApiError> {
     let Query(AttestQuery { nonce }) =
-        query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+        query.map_err(|e| HostdApiError::BadRequest(e.body_text()))?;
     let qualifying_data = attest::qualifying_data(&nonce, &state.tls_cert);
     let evidence = state
         .platform
         .evidence(&qualifying_data)
         .await
-        .map_err(ApiError::Unavailable)?;
+        .map_err(HostdApiError::Unavailable)?;
     Ok(Json(AttestationDoc {
         version: AttestationDoc::VERSION,
         release: state.release.version.clone(),
@@ -74,11 +74,11 @@ async fn attest(
     }))
 }
 
-async fn health(State(state): State<AppState>) -> Json<Release> {
+async fn health(State(state): State<RouterState>) -> Json<Release> {
     Json(state.release.as_ref().clone())
 }
 
-enum ApiError {
+enum HostdApiError {
     BadRequest(String),
     /// The platform could not produce evidence. Logged in full; the client
     /// sees only the outermost context.
@@ -90,7 +90,7 @@ struct ErrorBody {
     error: String,
 }
 
-impl IntoResponse for ApiError {
+impl IntoResponse for HostdApiError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
@@ -113,7 +113,7 @@ mod test {
     use crate::platform::FAKE_EVIDENCE;
 
     fn fake_router() -> Router {
-        router(AppState {
+        router(RouterState {
             platform: Arc::new(Platform::Fake),
             release: Arc::new(Release {
                 version: Version::new(0, 1, 2),
