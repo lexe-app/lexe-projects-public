@@ -165,13 +165,19 @@ on `https://<host>:7443`:
   slot and state (`provisioning`, `running`, or `failed` with a `message`).
 - `POST /tenants/<tenant_id>/sleep` with the same token: stops the tenant
   and closes its volumes.
+- `GET /load` with the same token: the host's CPU time, busy and in all,
+  and memory, from `/proc`, and each running slot's CPU time and memory,
+  from its container's cgroup
+  (`/sys/fs/cgroup/machine.slice/container@<slot>.service`). CPU times
+  only grow, so a reader takes rates between two reports.
 - `POST /session` and `GET /tenants/<tenant_id>/desktop?session=<id>`: a
   tenant's desktop, for its owner (see "Desktop sessions").
 - `GET /health`: the release.
 
 The control token is the control plane's. hostd reads it at start from
 `--control-token-file`, or else, on Azure, from the VM's user data, where
-the control plane puts it; without one, nothing may list or sleep tenants.
+the control plane puts it; without one, nothing may list or sleep tenants
+or read the load.
 
 The certificate is self-signed, made at start, and its key never leaves
 memory, so clients check the hash rather than a CA.

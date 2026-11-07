@@ -198,6 +198,7 @@ mod test {
     use super::*;
     use crate::{
         api::{self, Release},
+        load,
         platform::Platform,
         runner::{FakeRunner, Runner},
         session::{
@@ -245,6 +246,7 @@ mod test {
             control_token: None,
             sessions: Arc::new(Sessions::new(host_key)),
             vnc: Vnc::Fake(echo_server().await),
+            load: Arc::new(load::test::fixture()),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

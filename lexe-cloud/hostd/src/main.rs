@@ -6,13 +6,14 @@
 //! whose certificate the document binds ([`api`]), on provision opens a
 //! tenant's volumes ([`storage`]) and starts it in a slot ([`tenants`]), and
 //! serves each tenant's desktop to its owner end to end ([`session`],
-//! [`desktop`]).
+//! [`desktop`]). It reports its load to the control plane ([`load`]).
 
 mod api;
 mod azure;
 mod command;
 mod desktop;
 mod extract;
+mod load;
 mod platform;
 mod runner;
 mod session;
@@ -36,6 +37,7 @@ use crate::{
     api::{Release, RouterState},
     azure::AzureCvm,
     desktop::Vnc,
+    load::Load,
     platform::Platform,
     runner::{FakeRunner, Runner, SystemdRunner},
     session::Sessions,
@@ -149,6 +151,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
     }
     let platform = Arc::new(platform);
 
+    let load = Load::new("/".into(), args.slots.clone());
+
     // A previous hostd's tenants have no keys here anymore, so they go.
     let tenants = Arc::new(Tenants::new(args.slots, runner));
     tenants
@@ -178,6 +182,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         control_token,
         sessions: Arc::new(Sessions::new(tls_key)),
         vnc,
+        load: Arc::new(load),
     };
 
     let handle = axum_server::Handle::new();

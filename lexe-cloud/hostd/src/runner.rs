@@ -198,6 +198,6 @@ async fn systemctl(verb: &str, slot: &str) -> anyhow::Result<()> {
 }
 
 /// nixos-containers' unit for the container named after `slot`.
-fn container_unit(slot: &str) -> String {
+pub fn container_unit(slot: &str) -> String {
     format!("container@{slot}.service")
 }

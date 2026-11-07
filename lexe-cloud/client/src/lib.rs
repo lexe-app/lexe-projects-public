@@ -20,7 +20,9 @@ use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_attest::{Verified, fetch};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
-    hostd_api::{Empty, ErrorResponse, ProvisionRequest, TenantStatus},
+    hostd_api::{
+        Empty, ErrorResponse, LoadReport, ProvisionRequest, TenantStatus,
+    },
     ids::TenantId,
     release::VmPolicy,
 };
@@ -131,6 +133,16 @@ impl HostClient {
         control_token: &str,
     ) -> anyhow::Result<Vec<TenantStatus>> {
         let url = format!("{}/tenants", self.url);
+        send(self.client.get(url).bearer_auth(control_token)).await
+    }
+
+    /// What the host and its tenants use, with the host's control-plane
+    /// bearer token.
+    pub async fn load(
+        &self,
+        control_token: &str,
+    ) -> anyhow::Result<LoadReport> {
+        let url = format!("{}/load", self.url);
         send(self.client.get(url).bearer_auth(control_token)).await
     }
 

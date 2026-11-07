@@ -12,7 +12,9 @@ use axum::{
 };
 use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
-    hostd_api::{Empty, ErrorResponse, ProvisionRequest, TenantStatus},
+    hostd_api::{
+        Empty, ErrorResponse, LoadReport, ProvisionRequest, TenantStatus,
+    },
     ids::TenantId,
     measure::Sha256Digest,
 };
@@ -22,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     desktop::{self, Vnc},
     extract::{LxJson, LxPath, LxQuery},
+    load::Load,
     platform::Platform,
     session::{self, Sessions},
     tenants::{TenantError, Tenants},
@@ -48,6 +51,7 @@ pub struct RouterState {
     pub control_token: Option<sha256::Hash>,
     pub sessions: Arc<Sessions>,
     pub vnc: Vnc,
+    pub load: Arc<Load>,
 }
 
 pub fn router(state: RouterState) -> Router {
@@ -57,6 +61,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/provision", post(provision))
         .route("/tenants", get(tenants))
         .route("/tenants/{tenant_id}/sleep", post(sleep))
+        .route("/load", get(load))
         .route("/session", post(session::session))
         .route("/tenants/{tenant_id}/desktop", get(desktop::desktop))
         .with_state(state)
@@ -118,6 +123,14 @@ async fn sleep(
     Ok(LxJson(Empty {}))
 }
 
+async fn load(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+) -> Result<LxJson<LoadReport>, HostdApiError> {
+    check_control_token(&state, &headers)?;
+    state.load.read().map(LxJson).map_err(HostdApiError::Load)
+}
+
 /// Checks that the request has the control plane's bearer token.
 fn check_control_token(
     state: &RouterState,
@@ -148,6 +161,8 @@ enum HostdApiError {
     /// The platform could not produce evidence. Logged in full; the client
     /// sees only the outermost context.
     Unavailable(anyhow::Error),
+    /// The host's counters could not be read. Logged in full.
+    Load(anyhow::Error),
 }
 
 impl From<TenantError> for HostdApiError {
@@ -182,6 +197,10 @@ impl IntoResponse for HostdApiError {
                 tracing::error!("No evidence: {err:#}");
                 (StatusCode::SERVICE_UNAVAILABLE, err.to_string())
             }
+            Self::Load(err) => {
+                tracing::error!("No load: {err:#}");
+                (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"))
+            }
         };
         (status, LxJson(ErrorResponse { error })).into_response()
     }
@@ -198,6 +217,7 @@ mod test {
 
     use super::*;
     use crate::{
+        load,
         platform::FAKE_EVIDENCE,
         runner::{FakeRunner, Runner},
     };
@@ -223,6 +243,7 @@ mod test {
                 .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
             sessions: Arc::new(Sessions::new(session::test::host_key())),
             vnc: Vnc::Fake(([127, 0, 0, 1], 5901).into()),
+            load: Arc::new(load::test::fixture()),
         })
     }
 
@@ -271,6 +292,10 @@ mod test {
 
     fn tenants_request(token: Option<&str>) -> Request<Body> {
         control_request(Method::GET, "/tenants", token)
+    }
+
+    fn load_request(token: Option<&str>) -> Request<Body> {
+        control_request(Method::GET, "/load", token)
     }
 
     #[tokio::test]
@@ -363,11 +388,27 @@ mod test {
     }
 
     #[tokio::test]
+    async fn load_takes_the_control_token() {
+        let router = fake_router(true);
+        let (status, json) =
+            send(&router, load_request(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let report = serde_json::from_value::<LoadReport>(json).unwrap();
+        assert_eq!(report, load::test::fixture_report());
+
+        for token in [None, Some("wrong")] {
+            let (status, _) = send(&router, load_request(token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
     async fn control_needs_a_control_token() {
         let router = fake_router(false);
         let sleep = sleep_request(&"01".repeat(16), Some(CONTROL_TOKEN));
         let tenants = tenants_request(Some(CONTROL_TOKEN));
-        for request in [sleep, tenants] {
+        let load = load_request(Some(CONTROL_TOKEN));
+        for request in [sleep, tenants, load] {
             let (status, json) = send(&router, request).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
             assert!(json["error"].as_str().unwrap().contains("disabled"));

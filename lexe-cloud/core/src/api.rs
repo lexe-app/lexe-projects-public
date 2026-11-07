@@ -336,6 +336,8 @@ pub struct FleetTenant {
     pub state: TenantState,
     /// What hostd reports of it, once its client has provisioned it.
     pub provisioned: Option<hostd_api::TenantState>,
+    /// `None` until its host reports it, while it runs.
+    pub load: Option<TenantLoad>,
 }
 
 /// Whether a tenant is running.
@@ -356,6 +358,14 @@ pub struct HostLoad {
     pub cpu_percent: u8,
     pub mem_used_mib: u32,
     pub mem_total_mib: u32,
+}
+
+/// A tenant's resource use, as of its host's last report.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct TenantLoad {
+    /// Of its host's CPU.
+    pub cpu_percent: u8,
+    pub mem_used_mib: u32,
 }
 
 /// `GET /api/v1/admin/users`.

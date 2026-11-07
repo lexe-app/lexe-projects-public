@@ -8,6 +8,7 @@
 //!   `Vec<TenantStatus>`.
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
+//! - `GET /load`, with the control plane's bearer token: [`LoadReport`].
 //! - `POST /session`: [`SessionRequest`] → [`SessionResponse`], signed by the
 //!   tenant's owner.
 //! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the tenant's desktop, a
@@ -74,6 +75,31 @@ pub enum TenantState {
     },
 }
 
+/// What the host and its tenants' containers use, as the kernel counts it.
+/// CPU times only grow, so a reader takes rates between two reports.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LoadReport {
+    /// The host's CPU time since boot, summed over its CPUs, in
+    /// microseconds: busy, and in all.
+    pub cpu_busy_usec: u64,
+    pub cpu_total_usec: u64,
+    pub mem_total_bytes: u64,
+    /// What could be allocated without swapping, the kernel's
+    /// `MemAvailable`.
+    pub mem_available_bytes: u64,
+    /// Each slot whose container runs.
+    pub slots: Vec<SlotLoad>,
+}
+
+/// What a tenant slot's container uses, from its cgroup.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SlotLoad {
+    pub slot: String,
+    /// CPU time since the container started, in microseconds.
+    pub cpu_usec: u64,
+    pub mem_bytes: u64,
+}
+
 /// The body of every error response.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ErrorResponse {
@@ -116,6 +142,31 @@ mod test {
         assert!(parsed.expect_existing);
         assert_eq!(parsed.root_secret.expose_secret(), &[4; 32]);
         assert!(!format!("{parsed:?}").contains(&"04".repeat(32)));
+    }
+
+    #[test]
+    fn load_report_json_snapshot() {
+        let report = LoadReport {
+            cpu_busy_usec: 1,
+            cpu_total_usec: 2,
+            mem_total_bytes: 3,
+            mem_available_bytes: 4,
+            slots: vec![SlotLoad {
+                slot: "slot1".to_owned(),
+                cpu_usec: 5,
+                mem_bytes: 6,
+            }],
+        };
+        let json = serde_json::json!({
+            "cpu_busy_usec": 1,
+            "cpu_total_usec": 2,
+            "mem_total_bytes": 3,
+            "mem_available_bytes": 4,
+            "slots": [{ "slot": "slot1", "cpu_usec": 5, "mem_bytes": 6 }],
+        });
+        assert_eq!(serde_json::to_value(&report).unwrap(), json);
+        let parsed = serde_json::from_value::<LoadReport>(json).unwrap();
+        assert_eq!(parsed, report);
     }
 
     #[test]
