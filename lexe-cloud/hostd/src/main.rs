@@ -12,7 +12,7 @@ mod platform;
 mod tls;
 mod tpm;
 
-use std::{io::IsTerminal, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::Context;
 use axum_server::tls_rustls::RustlsConfig;
@@ -48,15 +48,8 @@ enum PlatformArg {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_ansi(std::io::stdout().is_terminal())
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::builder()
-                .with_default_directive(tracing::Level::INFO.into())
-                .from_env_lossy(),
-        )
-        .init();
     let args = Args::parse();
+    lexe_logger::init_with_default("info");
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

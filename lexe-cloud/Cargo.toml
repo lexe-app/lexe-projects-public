@@ -21,6 +21,7 @@ dcap-qvl = { version = "0.7.1", default-features = false, features = [
 ] }
 der = { version = "0.8", features = ["alloc", "pem"] }
 hex = "0.4"
+lexe-logger = "0.1.27"
 lexe-std = "0.1.27"
 percent-encoding = "2"
 rand = "0.8"
@@ -44,6 +45,5 @@ thiserror = "2"
 tokio = { version = "1" }
 tower = { version = "0.5" }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3" }
 x509-cert = { version = "0.3", default-features = false, features = ["pem"] }
 zeroize = { version = "1", features = ["derive"] }
