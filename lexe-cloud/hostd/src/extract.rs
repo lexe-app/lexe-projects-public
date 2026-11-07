@@ -2,6 +2,9 @@
 //! an [`ErrorResponse`] like every other error rather than as axum's plain
 //! text, after lexe-api's `LxJson` and `extract::{LxPath, LxQuery}`.
 
+// This is the only place where we are allowed to use e.g. `Json` and `Query`.
+#![allow(clippy::disallowed_types)]
+
 use axum::{
     extract::{
         FromRequest, FromRequestParts, Request,

@@ -23,6 +23,7 @@ use lexe_cloud_core::{
 };
 use lexe_cloud_log::{dir::LogDir, sign, witness};
 use lexe_crypto::ed25519;
+use lexe_tokio::task::LxTask;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -65,7 +66,8 @@ impl Setup {
             );
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(Arc::new(witness).serve(listener));
+            LxTask::spawn("witness", Arc::new(witness).serve(listener))
+                .detach();
             witnesses.push((url, witness_key));
         }
 

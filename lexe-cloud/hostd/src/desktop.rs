@@ -188,6 +188,7 @@ mod test {
         measure::Sha256Digest,
         session::{SessionRequest, SessionResponse},
     };
+    use lexe_tokio::task::LxTask;
     use ring::signature::KeyPair;
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::{
@@ -210,15 +211,17 @@ mod test {
     async fn echo_server() -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        LxTask::spawn("echo server", async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                tokio::spawn(async move {
+                LxTask::spawn("echo", async move {
                     let (mut rx, mut tx) = stream.split();
                     let _ = tokio::io::copy(&mut rx, &mut tx).await;
-                });
+                })
+                .detach();
             }
-        });
+        })
+        .detach();
         addr
     }
 
@@ -245,7 +248,10 @@ mod test {
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router).await });
+        LxTask::spawn("fake host", async move {
+            axum::serve(listener, router).await
+        })
+        .detach();
         (addr, host_key_pk)
     }
 

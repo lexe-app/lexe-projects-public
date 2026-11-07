@@ -1658,6 +1658,7 @@ dependencies = [
  "lexe-cloud-core",
  "lexe-crypto",
  "lexe-hex",
+ "lexe-tokio",
  "reqwest",
  "semver",
  "serde",

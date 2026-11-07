@@ -33,4 +33,5 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [dev-dependencies]
+lexe-tokio = { workspace = true }
 tempfile = { workspace = true }
