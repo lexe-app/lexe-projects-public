@@ -11,6 +11,7 @@ publish = false
 
 lexe-cloud-core = { path = "../core" }
 lexe-logger = { workspace = true, features = ["subscriber"] }
+lexe-tls-core = { workspace = true }
 
 # --- WORKSPACE --- #
 

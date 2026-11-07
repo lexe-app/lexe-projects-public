@@ -1502,6 +1502,7 @@ dependencies = [
  "hex",
  "lexe-cloud-core",
  "lexe-logger",
+ "lexe-tls-core",
  "rcgen",
  "reqwest",
  "ring",
@@ -1532,6 +1533,16 @@ name = "lexe-std"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da31ce6d76568e1006a9b9dea562d5a244cf427426421938f8aa068322256e7"
+
+[[package]]
+name = "lexe-tls-core"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fd0fed4f7df09eb4f4f06795e4ee6d97b880350cb1d2c2512eb0af6a2b241c7"
+dependencies = [
+ "rustls",
+ "rustls-webpki",
+]
 
 [[package]]
 name = "libc"
