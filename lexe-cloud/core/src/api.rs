@@ -382,6 +382,9 @@ pub struct UserRow {
     pub desktops: u64,
     /// Unix seconds.
     pub created_at: u64,
+    /// When an admin froze the account, in unix seconds: its desktop sleeps
+    /// and may not wake, and it takes no top-ups.
+    pub frozen_at: Option<u64>,
 }
 
 // --- Credits --- //
