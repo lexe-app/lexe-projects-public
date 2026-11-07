@@ -271,9 +271,7 @@ fn cert_fields(section: &mut Section, prefix: &str, der: &[u8]) {
 #[cfg(test)]
 mod test {
     use lexe_cloud_core::{
-        attest::{
-            ATTESTATION_DOC_VERSION, Nonce, TdxEvidence, qualifying_data,
-        },
+        attest::{AttestationDoc, Nonce, TdxEvidence, qualifying_data},
         measure::Sha256Digest,
     };
     use semver::Version;
@@ -322,7 +320,7 @@ mod test {
     #[test]
     fn shows_parse_errors() {
         let doc = AttestationDoc {
-            version: ATTESTATION_DOC_VERSION,
+            version: AttestationDoc::VERSION,
             release: Version::new(0, 1, 0),
             nonce: Nonce::new([1; 32]),
             tls_cert: Sha256Digest::new([2; 32]),

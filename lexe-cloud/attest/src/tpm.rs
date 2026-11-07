@@ -19,8 +19,6 @@ const TPM_ST_ATTEST_QUOTE: u16 = 0x8018;
 const TPM_ALG_SHA256: u16 = 0x000b;
 const TPM_ALG_RSASSA: u16 = 0x0014;
 const TPM_ALG_RSAPSS: u16 = 0x0016;
-/// The OS identity PCRs on an Azure CVM, see [`AzureCvmMeasurements`].
-const OS_PCRS: [u8; 3] = [4, 9, 11];
 
 /// A `TPMS_ATTEST` of type `TPM_ST_ATTEST_QUOTE`.
 #[derive(Debug)]
@@ -80,7 +78,9 @@ pub fn verify_quote(
     let [selection] = attest.pcr_selections.as_slice() else {
         return Err(VerifyError::PcrSelectionInvalid);
     };
-    let has_os_pcrs = OS_PCRS.iter().all(|pcr| selection.pcrs.contains(pcr));
+    let has_os_pcrs = AzureCvmMeasurements::PCRS
+        .iter()
+        .all(|pcr| selection.pcrs.contains(pcr));
     if selection.hash_alg != TPM_ALG_SHA256 || !has_os_pcrs {
         return Err(VerifyError::PcrSelectionInvalid);
     }
@@ -329,7 +329,9 @@ mod test {
     }
 
     fn os_pcrs() -> BTreeMap<u8, Sha256Digest> {
-        BTreeMap::from(OS_PCRS.map(|i| (i, Sha256Digest::new([i; 32]))))
+        let pcrs = AzureCvmMeasurements::PCRS
+            .map(|index| (index, Sha256Digest::new([index; 32])));
+        BTreeMap::from(pcrs)
     }
 
     fn quote(attest: Vec<u8>, pcrs: BTreeMap<u8, Sha256Digest>) -> TpmQuote {

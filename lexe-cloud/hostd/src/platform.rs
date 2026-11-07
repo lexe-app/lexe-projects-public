@@ -2,10 +2,10 @@
 
 use lexe_cloud_core::{
     attest::{AzureCvmEvidence, Evidence, TpmQuote},
-    measure::Sha256Digest,
+    measure::{AzureCvmMeasurements, Sha256Digest},
 };
 
-use crate::azure::{self, AzureCvm};
+use crate::azure::AzureCvm;
 
 /// Every blob of fake evidence, so that it reads as fake once decoded.
 pub const FAKE_EVIDENCE: &[u8] =
@@ -45,7 +45,7 @@ impl Platform {
 }
 
 fn fake_evidence() -> Evidence {
-    let pcrs = azure::QUOTE_PCRS
+    let pcrs = AzureCvmMeasurements::PCRS
         .into_iter()
         .map(|index| (index, Sha256Digest::new([0; 32])))
         .collect();

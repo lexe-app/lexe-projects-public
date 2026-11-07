@@ -19,8 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dcap_qvl::{QuoteCollateralV3, TcbStatus};
 use lexe_cloud_core::{
     attest::{
-        ATTESTATION_DOC_VERSION, AttestationDoc, AzureCvmEvidence, Evidence,
-        Nonce, TdxEvidence, qualifying_data,
+        AttestationDoc, AzureCvmEvidence, Evidence, Nonce, TdxEvidence,
+        qualifying_data,
     },
     measure::{Measurements, Sha256Digest, Sha384Digest, TdxMeasurements},
     release::{ImageRelease, UntrustedHost, VmPolicy},
@@ -122,7 +122,7 @@ pub fn verify(
     collateral: &QuoteCollateralV3,
     now: SystemTime,
 ) -> Result<Verified, VerifyError> {
-    if doc.version != ATTESTATION_DOC_VERSION {
+    if doc.version != AttestationDoc::VERSION {
         return Err(VerifyError::UnsupportedVersion(doc.version));
     }
     if doc.nonce != *expected_nonce {
@@ -140,7 +140,7 @@ pub fn verify(
             verify_tdx(evidence, &qualifying_data, collateral, now)?,
     };
 
-    let release = policy.trusted_release(&doc.release, &measurements)?;
+    let release = policy.verify(&doc.release, &measurements)?;
     Ok(Verified {
         version: doc.release.clone(),
         release: release.cloned(),
@@ -299,7 +299,7 @@ mod test {
         newer.version += 1;
         assert_eq!(
             verify_doc(&newer, &ANY_RELEASE, &collateral, now()).unwrap_err(),
-            VerifyError::UnsupportedVersion(ATTESTATION_DOC_VERSION + 1),
+            VerifyError::UnsupportedVersion(AttestationDoc::VERSION + 1),
         );
 
         let (nonce, tls_cert) = azure_3_challenge();
@@ -396,7 +396,9 @@ mod test {
         unknown.release = Version::new(0, 2, 0);
         assert_eq!(
             verify(&unknown, &policy(false, pcrs)),
-            Err(VerifyError::Untrusted(UntrustedHost::UnknownVersion)),
+            Err(VerifyError::Untrusted(UntrustedHost::UnknownVersion(
+                Version::new(0, 2, 0)
+            ))),
         );
 
         let other = AzureCvmMeasurements {

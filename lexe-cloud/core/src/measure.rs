@@ -67,6 +67,11 @@ pub enum Measurements {
     Tdx(TdxMeasurements),
 }
 
+impl AzureCvmMeasurements {
+    /// The PCRs, ascending.
+    pub const PCRS: [u8; 3] = [4, 9, 11];
+}
+
 impl Measurements {
     pub fn platform(&self) -> Platform {
         match self {

@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use lexe_cloud_core::attest::AzureCvmEvidence;
+use lexe_cloud_core::{
+    attest::AzureCvmEvidence, measure::AzureCvmMeasurements,
+};
 use ring::digest;
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
@@ -20,9 +22,6 @@ const HCL_REPORT_NV_INDEX: u32 = 0x0140_0001;
 const AK_CERT_NV_INDEX: u32 = 0x01c1_01d0;
 /// The persistent handle of the vTPM's attestation key (AK).
 const AK_HANDLE: u32 = 0x8100_0003;
-/// The PCRs that identify the OS, ascending. See
-/// [`lexe_cloud_core::measure::AzureCvmMeasurements`].
-pub const QUOTE_PCRS: [u8; 3] = [4, 9, 11];
 
 /// IMDS exchanges a TD report for a TD quote from the host's quoting
 /// enclave.
@@ -75,7 +74,7 @@ impl AzureCvm {
         let boot = self.boot_evidence().await?;
         let tpm_quote = {
             let _lock = self.quote_lock.lock().await;
-            tpm::quote(AK_HANDLE, &QUOTE_PCRS, qualifying_data)
+            tpm::quote(AK_HANDLE, &AzureCvmMeasurements::PCRS, qualifying_data)
                 .await
                 .context("TPM quote failed")?
         };

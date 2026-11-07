@@ -16,7 +16,7 @@ use axum::{
     routing::get,
 };
 use lexe_cloud_core::{
-    attest::{self, ATTESTATION_DOC_VERSION, AttestationDoc, Nonce},
+    attest::{self, AttestationDoc, Nonce},
     measure::Sha256Digest,
 };
 use semver::Version;
@@ -66,7 +66,7 @@ async fn attest(
         .await
         .map_err(ApiError::Unavailable)?;
     Ok(Json(AttestationDoc {
-        version: ATTESTATION_DOC_VERSION,
+        version: AttestationDoc::VERSION,
         release: state.release.version.clone(),
         nonce,
         tls_cert: state.tls_cert,
@@ -143,7 +143,7 @@ mod test {
         assert_eq!(json["evidence"]["platform"], "azure-cvm");
 
         let doc = serde_json::from_value::<AttestationDoc>(json).unwrap();
-        assert_eq!(doc.version, ATTESTATION_DOC_VERSION);
+        assert_eq!(doc.version, AttestationDoc::VERSION);
         assert_eq!(doc.release, Version::new(0, 1, 2));
         assert_eq!(doc.nonce, Nonce::new([7; 32]));
         let Evidence::AzureCvm(evidence) = doc.evidence else {

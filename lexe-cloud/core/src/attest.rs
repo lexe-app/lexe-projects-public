@@ -19,18 +19,10 @@ use std::collections::BTreeMap;
 use lexe_byte_array::ByteArray;
 use lexe_serde::{base64_or_bytes, hexstr_or_bytes};
 use lexe_sha256::sha256;
-use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::measure::{AzureCvmMeasurements, Sha256Digest};
-
-/// Domain separator for [`qualifying_data`].
-const QUALIFYING_DATA_LABEL: &[u8] = b"lexe.cloud attestation v1";
-
-/// Current [`AttestationDoc::version`]. Old clients fail closed on a newer
-/// one.
-pub const ATTESTATION_DOC_VERSION: u32 = 1;
 
 /// A client's freshness challenge: 32 random bytes. Serialized as a
 /// 64-character hex string.
@@ -41,7 +33,8 @@ pub struct Nonce(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 /// data on Azure, the first half of the TD report's `REPORT_DATA` on a
 /// directly booted TD.
 pub fn qualifying_data(nonce: &Nonce, tls_cert: &Sha256Digest) -> [u8; 32] {
-    let inputs = [QUALIFYING_DATA_LABEL, nonce.as_slice(), tls_cert.as_slice()];
+    const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud attestation v1";
+    let inputs = [DOMAIN_SEPARATOR, nonce.as_slice(), tls_cert.as_slice()];
     sha256::digest_many(&inputs).to_array()
 }
 
@@ -53,13 +46,18 @@ pub struct AttestationDoc {
     /// The image release the host believes it runs. The verifier checks the
     /// live measurements against this release's prediction; the claim on
     /// its own proves nothing.
-    pub release: Version,
+    pub release: semver::Version,
     /// The client's challenge, echoed.
     pub nonce: Nonce,
     /// SHA-256 of the DER certificate the host presents on its attested
     /// TLS endpoint.
     pub tls_cert: Sha256Digest,
     pub evidence: Evidence,
+}
+
+impl AttestationDoc {
+    /// The current [`Self::version`]. Old clients fail closed on a newer one.
+    pub const VERSION: u32 = 1;
 }
 
 /// Platform-specific proof that the host is a TEE running some image.
@@ -189,8 +187,8 @@ mod test {
     #[test]
     fn doc_round_trips() {
         let doc = AttestationDoc {
-            version: ATTESTATION_DOC_VERSION,
-            release: Version::new(0, 1, 0),
+            version: AttestationDoc::VERSION,
+            release: semver::Version::new(0, 1, 0),
             nonce: Nonce::new([7; 32]),
             tls_cert: Sha256Digest::new([8; 32]),
             evidence: Evidence::AzureCvm(AzureCvmEvidence {
