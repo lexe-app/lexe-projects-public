@@ -45,5 +45,9 @@ Made for these tests:
   It expires 2026-12-07; the tests pin their clock to just after the fetch.
 - `test-ak-key.pem`: an RSA-2048 key that stands in for a vTPM AK, to sign
   synthetic TPM quotes.
+- `azure-3-manifest.json`: the flake's `manifest` output for a release 0.1.0
+  that predicts `azure-3-doc.json`'s PCRs, which the release log tests publish.
+  That VM ran Ubuntu, so the image ID stands in: the SHA-256 of
+  `lexe-cloud-attest test image`.
 
 `../real_doc.rs` verifies any other document, such as one hostd serves.

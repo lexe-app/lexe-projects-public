@@ -2,7 +2,7 @@
 # or verifies one. Separate from the private workspace at the repo root so
 # the image builds from these sources and this lockfile alone.
 [workspace]
-members = ["attest", "core", "hostd"]
+members = ["attest", "core", "hostd", "log"]
 resolver = "2"
 
 [workspace.dependencies]

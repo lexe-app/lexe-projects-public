@@ -1,0 +1,36 @@
+[package]
+name = "lexe-cloud-log"
+description = "lexe.cloud: publish the release log and gather witness cosignatures"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[[bin]]
+name = "lexe-cloud-log"
+path = "src/main.rs"
+
+[dependencies]
+
+# --- LEXE --- #
+
+lexe-byte-array = { workspace = true }
+# The verifier alone, without the CLI or the collateral fetcher.
+lexe-cloud-attest = { path = "../attest", default-features = false }
+lexe-cloud-core = { path = "../core" }
+lexe-crypto = { workspace = true }
+lexe-hex = { workspace = true }
+
+# --- WORKSPACE --- #
+
+anyhow = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+clap = { workspace = true }
+reqwest = { workspace = true, features = ["rustls-tls"] }
+semver = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

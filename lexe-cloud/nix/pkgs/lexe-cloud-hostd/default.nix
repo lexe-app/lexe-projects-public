@@ -14,6 +14,7 @@ rustPlatform.buildRustPackage {
       ../../../attest
       ../../../core
       ../../../hostd
+      ../../../log
     ];
   };
   cargoLock.lockFile = ../../../Cargo.lock;

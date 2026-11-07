@@ -1,0 +1,13 @@
+{
+  "version": "0.1.0",
+  "image_id": "3bf11f63ca4daa99cda13c1614b3c49b20668ef936080ababc9b8a9868aa26a2",
+  "revision": "dirty",
+  "release_date": "2026-11-07",
+  "release_url": "",
+  "debug": false,
+  "azure_cvm": {
+    "pcr4": "b863cc12451d109d0339c3ece3cbf4ba06d52eb04f5a0939f9a85455c13478a5",
+    "pcr9": "2edb395df0b30eb9122629b1f38b1b00d0b96cf406c4524d8cdc6a4a686e5b07",
+    "pcr11": "63016abdb71b86cacf01e814c3e7afafd1b1e334a5cbf98fd97770fe39b4ad3e"
+  }
+}

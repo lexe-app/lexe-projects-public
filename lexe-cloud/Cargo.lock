@@ -1602,6 +1602,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexe-cloud-log"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "clap",
+ "lexe-byte-array",
+ "lexe-cloud-attest",
+ "lexe-cloud-core",
+ "lexe-crypto",
+ "lexe-hex",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "lexe-crypto"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

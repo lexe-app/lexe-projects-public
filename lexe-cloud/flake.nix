@@ -91,14 +91,17 @@
           efi = build.uki;
           # The `ImageRelease` (core/src/release.rs): the UKI's hash and
           # predicted measurements, and the commit it was built from. The
-          # release URL is filled in when a release is published.
+          # release URL is filled in when a release is published. Also the
+          # version the image claims, under which the release log records it.
           manifest =
             pkgs.runCommand "${nixos.config.image.baseName}-manifest.json" { nativeBuildInputs = [ pkgs.jq ]; }
               ''
                 jq --arg revision ${self.rev or "dirty"} \
+                  --arg version ${nixos.config.lexe-cloud.release.version} \
                   --arg date ${date} \
                   --argjson debug ${lib.boolToString debug} \
                   '{
+                    version: $version,
                     image_id: ."uki-sha256",
                     revision: $revision,
                     release_date: $date,
@@ -159,6 +162,7 @@
                 jq -e --arg id "$(sha256sum < uki.efi | cut -d ' ' -f 1)" --argjson debug "$debug" '
                   .image_id == $id
                   and .debug == $debug
+                  and (.version | length > 0)
                   and (.revision | length > 0)
                   and (.release_date | length > 0)
                   and (.release_url | type == "string")
