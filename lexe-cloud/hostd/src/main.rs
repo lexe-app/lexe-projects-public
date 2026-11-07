@@ -3,14 +3,18 @@
 //! disk keys, runs tenants and brokers desktop sessions.
 //!
 //! So far it serves the attestation document over its own TLS endpoint,
-//! whose certificate the document binds ([`api`]), and on provision opens a
-//! tenant's volumes ([`storage`]) and starts it in a slot ([`tenants`]).
+//! whose certificate the document binds ([`api`]), on provision opens a
+//! tenant's volumes ([`storage`]) and starts it in a slot ([`tenants`]), and
+//! serves each tenant's desktop to its owner end to end ([`session`],
+//! [`desktop`]).
 
 mod api;
 mod azure;
 mod command;
+mod desktop;
 mod platform;
 mod runner;
+mod session;
 mod storage;
 mod tenants;
 mod tls;
@@ -30,8 +34,10 @@ use lexe_tokio::{
 use crate::{
     api::{Release, RouterState},
     azure::AzureCvm,
+    desktop::Vnc,
     platform::Platform,
     runner::{FakeRunner, Runner, SystemdRunner},
+    session::Sessions,
     tenants::Tenants,
 };
 
@@ -65,6 +71,10 @@ struct Args {
     /// Without it, nothing may sleep tenants.
     #[arg(long)]
     control_token_file: Option<PathBuf>,
+    /// With `--platform none`: the VNC server that every tenant's desktop
+    /// shows.
+    #[arg(long, default_value = "127.0.0.1:5901")]
+    fake_desktop: SocketAddr,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -110,20 +120,21 @@ async fn run(args: Args) -> anyhow::Result<()> {
         }
     };
 
-    let (platform, runner) = match args.platform {
+    let (platform, runner, vnc) = match args.platform {
         PlatformArg::AzureCvm => {
             let ca_bundle = args.azure_vtpm_ca.expect("clap requires it");
             let ca_bundle = fs::read(&ca_bundle)
                 .context("Failed to read the Azure vTPM CA bundle")?;
             let platform = Platform::AzureCvm(AzureCvm::new(&ca_bundle)?);
             let runner = Runner::Systemd(SystemdRunner::new(args.data_disks));
-            (platform, runner)
+            (platform, runner, Vnc::Containers)
         }
         PlatformArg::None => {
             tracing::warn!(
                 "--platform none: serving FAKE evidence and tenants"
             );
-            (Platform::Fake, Runner::Fake(FakeRunner::default()))
+            let runner = Runner::Fake(FakeRunner::default());
+            (Platform::Fake, runner, Vnc::Fake(args.fake_desktop))
         }
     };
     let platform = Arc::new(platform);
@@ -147,7 +158,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
     })
     .detach();
 
-    let (tls_config, tls_cert) = tls::generate()?;
+    let (tls_config, tls_cert, tls_key) = tls::generate()?;
     tracing::info!("TLS certificate SHA-256: {tls_cert}");
     let state = RouterState {
         platform,
@@ -155,6 +166,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
         tls_cert,
         tenants: tenants.clone(),
         control_token,
+        sessions: Arc::new(Sessions::new(tls_key)),
+        vnc,
     };
 
     let handle = axum_server::Handle::new();

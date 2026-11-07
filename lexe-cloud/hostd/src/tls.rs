@@ -1,7 +1,8 @@
 //! The attested TLS endpoint's identity: an ECDSA P-256 key and a
 //! self-signed certificate, made at start and kept only in memory. Clients
 //! trust the certificate because the attestation document binds its hash,
-//! not because a CA signed it.
+//! not because a CA signed it. The key also signs desktop sessions, for
+//! clients that reach hostd through a relay rather than over its TLS.
 
 use std::sync::Arc;
 
@@ -10,13 +11,19 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_core::measure::Sha256Digest;
 use lexe_sha256::sha256;
 use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
+use ring::{
+    rand::SystemRandom,
+    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
+};
 use rustls::{
     ServerConfig,
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 
-/// A fresh TLS server config, and the SHA-256 of its DER certificate.
-pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest)> {
+/// A fresh TLS server config, the SHA-256 of its DER certificate, and its
+/// key.
+pub fn generate()
+-> anyhow::Result<(Arc<ServerConfig>, Sha256Digest, EcdsaKeyPair)> {
     // Browsers reject Ed25519 certificates, Lexe's usual TLS key type.
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let mut params = CertificateParams::default();
@@ -25,8 +32,14 @@ pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest)> {
         .push(DnType::CommonName, "lexe-cloud-hostd");
     let cert = params.self_signed(&key)?.der().clone();
     let cert_hash = Sha256Digest::new(sha256::digest(&cert).to_array());
-    let key =
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let pkcs8 = key.serialize_der();
+    let signer = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &pkcs8,
+        &SystemRandom::new(),
+    )
+    .map_err(|e| anyhow::anyhow!("Failed to load the TLS key: {e}"))?;
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8));
 
     let mut config = lexe_tls_core::server_config_builder()
         .with_no_client_auth()
@@ -35,5 +48,5 @@ pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest)> {
     config
         .alpn_protocols
         .clone_from(&lexe_tls_core::LEXE_ALPN_PROTOCOLS);
-    Ok((Arc::new(config), cert_hash))
+    Ok((Arc::new(config), cert_hash, signer))
 }

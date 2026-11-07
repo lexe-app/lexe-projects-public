@@ -24,7 +24,9 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    desktop::{self, Vnc},
     platform::Platform,
+    session::{self, Sessions},
     tenants::{TenantError, Tenants},
 };
 
@@ -47,6 +49,8 @@ pub struct RouterState {
     /// SHA-256 of the control plane's bearer token. Without one, nothing
     /// may sleep tenants.
     pub control_token: Option<sha256::Hash>,
+    pub sessions: Arc<Sessions>,
+    pub vnc: Vnc,
 }
 
 pub fn router(state: RouterState) -> Router {
@@ -56,6 +60,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/provision", post(provision))
         .route("/tenants", get(tenants))
         .route("/tenants/{tenant_id}/sleep", post(sleep))
+        .route("/session", post(session::session))
+        .route("/tenants/{tenant_id}/desktop", get(desktop::desktop))
         .with_state(state)
 }
 
@@ -96,6 +102,8 @@ async fn provision(
     let Json(request) =
         request.map_err(|e| HostdApiError::BadRequest(e.body_text()))?;
     let status = state.tenants.provision(&request).await?;
+    let owner = request.root_secret.derive_user_pk();
+    state.sessions.set_owner(request.tenant_id, owner);
     Ok(Json(status))
 }
 
@@ -208,6 +216,8 @@ mod test {
             tenants: Arc::new(tenants),
             control_token: sleep_enabled
                 .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
+            sessions: Arc::new(Sessions::new(session::test::host_key())),
+            vnc: Vnc::Fake(([127, 0, 0, 1], 5901).into()),
         })
     }
 

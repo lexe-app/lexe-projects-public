@@ -20,6 +20,7 @@ dcap-qvl = { version = "0.7.1", default-features = false, features = [
     "std",
 ] }
 der = { version = "0.8", features = ["alloc", "pem"] }
+futures-util = { version = "0.3", default-features = false }
 hex = "0.4"
 lexe-byte-array = "0.1.27"
 lexe-crypto = "0.1.27"
@@ -51,6 +52,8 @@ sha2 = { version = "0.10", features = ["oid"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1" }
+# axum's WebSocket implementation, as a client in tests.
+tokio-tungstenite = { version = "0.29", default-features = false }
 tower = { version = "0.5" }
 tracing = "0.1"
 # rustls' certificate verifier, for the client's own `ServerCertVerifier`s.

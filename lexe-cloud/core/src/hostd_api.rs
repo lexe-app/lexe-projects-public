@@ -7,6 +7,13 @@
 //! - `GET /tenants`: `Vec<TenantStatus>`.
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
+//! - `POST /session`: [`SessionRequest`] → [`SessionResponse`], signed by the
+//!   tenant's owner.
+//! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the tenant's desktop, a
+//!   WebSocket sealed under the session's key.
+//!
+//! [`SessionRequest`]: crate::session::SessionRequest
+//! [`SessionResponse`]: crate::session::SessionResponse
 //!
 //! A failed request answers with a 4xx or 5xx status and an
 //! [`ErrorResponse`].
