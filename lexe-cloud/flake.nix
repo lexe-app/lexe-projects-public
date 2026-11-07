@@ -99,12 +99,12 @@
                   --arg date ${date} \
                   --argjson debug ${lib.boolToString debug} \
                   '{
-                    "image-id": ."uki-sha256",
+                    image_id: ."uki-sha256",
                     revision: $revision,
-                    "release-date": $date,
-                    "release-url": "",
+                    release_date: $date,
+                    release_url: "",
                     debug: $debug,
-                    "azure-cvm": ."azure-cvm"
+                    azure_cvm: ."azure-cvm"
                   }' ${build.measurements} > $out
               '';
         };
@@ -157,12 +157,12 @@
                 esp=$(jq '.[] | select(.type == "esp") | .offset' "$image"/repart-output.json)
                 mcopy -i "$(echo "$image"/*.raw)@@$esp" ::EFI/BOOT/BOOTX64.EFI uki.efi
                 jq -e --arg id "$(sha256sum < uki.efi | cut -d ' ' -f 1)" --argjson debug "$debug" '
-                  ."image-id" == $id
+                  .image_id == $id
                   and .debug == $debug
                   and (.revision | length > 0)
-                  and (."release-date" | length > 0)
-                  and (."release-url" | type == "string")
-                  and ([."azure-cvm" | .pcr4, .pcr9, .pcr11] | all(test("^[0-9a-f]{64}$")))
+                  and (.release_date | length > 0)
+                  and (.release_url | type == "string")
+                  and ([.azure_cvm | .pcr4, .pcr9, .pcr11] | all(test("^[0-9a-f]{64}$")))
                 ' "$manifest"
                 rm uki.efi
               }
@@ -172,7 +172,7 @@
 
               # A debug image differs in PCR 4, not only in its flag.
               jq -e -n --slurpfile prod ${image.manifest} --slurpfile debug ${image-debug.manifest} \
-                '$prod[0]."azure-cvm".pcr4 != $debug[0]."azure-cvm".pcr4'
+                '$prod[0].azure_cvm.pcr4 != $debug[0].azure_cvm.pcr4'
               touch $out
             '';
         nixfmt = pkgs.runCommand "nixfmt-check" { } ''

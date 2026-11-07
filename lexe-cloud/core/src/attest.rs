@@ -40,7 +40,6 @@ pub fn qualifying_data(nonce: &Nonce, tls_cert: &Sha256Digest) -> [u8; 32] {
 
 /// What a host returns for `GET /attest?nonce=<hex>`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub struct AttestationDoc {
     pub version: u32,
     /// The image release the host believes it runs. The verifier checks the
@@ -62,7 +61,7 @@ impl AttestationDoc {
 
 /// Platform-specific proof that the host is a TEE running some image.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "platform", rename_all = "kebab-case")]
+#[serde(tag = "platform", rename_all = "snake_case")]
 pub enum Evidence {
     AzureCvm(AzureCvmEvidence),
     Tdx(TdxEvidence),
@@ -70,7 +69,6 @@ pub enum Evidence {
 
 /// Evidence from an Azure CVM. Raw blobs are base64 in serialized form.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub struct AzureCvmEvidence {
     /// The TDX quote (DCAP v4) over the HCL report, from IMDS.
     #[serde(with = "base64_or_bytes")]
@@ -92,7 +90,6 @@ pub struct AzureCvmEvidence {
 /// A `TPM2_Quote` result and the PCR values it covers.
 #[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub struct TpmQuote {
     /// The marshalled `TPMS_ATTEST` the TPM signed.
     #[serde(with = "base64_or_bytes")]
@@ -122,7 +119,6 @@ impl TpmQuote {
 /// Evidence from a directly booted TD: the quote's `REPORT_DATA` starts
 /// with [`qualifying_data`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub struct TdxEvidence {
     #[serde(with = "base64_or_bytes")]
     pub td_quote: Vec<u8>,

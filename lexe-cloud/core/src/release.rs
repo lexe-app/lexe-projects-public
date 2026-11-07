@@ -22,7 +22,6 @@ pub struct ReleaseManifest {
 /// One image release: provenance plus the predicted measurements on each
 /// platform the image was built for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub struct ImageRelease {
     /// SHA-256 of the UKI (`.efi`) that every platform boots.
     pub image_id: Sha256Digest,
@@ -155,12 +154,12 @@ mod test {
         let json = serde_json::json!({
             "releases": {
                 "0.1.0": {
-                    "image-id": "01".repeat(32),
+                    "image_id": "01".repeat(32),
                     "revision": "0".repeat(40),
-                    "release-date": "2026-11-07",
-                    "release-url": "https://example.invalid/v0.1.0",
+                    "release_date": "2026-11-07",
+                    "release_url": "https://example.invalid/v0.1.0",
                     "debug": false,
-                    "azure-cvm": {
+                    "azure_cvm": {
                         "pcr4": "04".repeat(32),
                         "pcr9": "09".repeat(32),
                         "pcr11": "0b".repeat(32),

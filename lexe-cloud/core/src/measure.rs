@@ -32,7 +32,7 @@ pub struct Sha384Digest([u8; 48]);
 /// The platforms a lexe.cloud image can boot on.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum Platform {
     /// An Azure confidential VM (DCesv6 and similar): TDX under Microsoft's
     /// paravisor, OS identity in the vTPM.
@@ -61,7 +61,7 @@ pub struct TdxMeasurements {
 
 /// A host's identity on whichever platform it runs on.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(tag = "platform", rename_all = "kebab-case")]
+#[serde(tag = "platform", rename_all = "snake_case")]
 pub enum Measurements {
     AzureCvm(AzureCvmMeasurements),
     Tdx(TdxMeasurements),
@@ -136,7 +136,7 @@ mod test {
             pcr11: Sha256Digest::new([11; 32]),
         });
         let json = serde_json::to_value(m).unwrap();
-        assert_eq!(json["platform"], "azure-cvm");
+        assert_eq!(json["platform"], "azure_cvm");
         assert_eq!(json["pcr4"], "04".repeat(32));
         assert_eq!(serde_json::from_value::<Measurements>(json).unwrap(), m);
     }

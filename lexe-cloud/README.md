@@ -70,7 +70,7 @@ persistent writable filesystem.
 |---|---|
 | `image-azure` | `lexe-cloud.vhd`: a fixed VHD for a Gen2 CVM, Secure Boot off, vTPM on |
 | `image-efi` | `lexe-cloud.efi`: the UKI alone, for direct TD boot |
-| `manifest` | the `ImageRelease` (`core/src/release.rs`): `image-id` is the UKI's SHA-256, `azure-cvm` its predicted PCRs, `revision` the git commit (`dirty` unless built from a clean checkout) |
+| `manifest` | the `ImageRelease` (`core/src/release.rs`): `image_id` is the UKI's SHA-256, `azure_cvm` its predicted PCRs, `revision` the git commit (`dirty` unless built from a clean checkout) |
 | `*-debug` | the same for the debug image, which adds `debug-access.nix` and nothing else |
 | `checks.x86_64-linux.image` | builds both, checks each manifest against the UKI on its ESP |
 
@@ -121,7 +121,7 @@ console, so the comparison needs no login:
 
 ```sh
 az vm boot-diagnostics get-boot-log -g $g -n lexe-cloud-img-test | jq -r . | grep -a 'lexe-cloud:'
-jq '{"image-id", "azure-cvm"}' result    # the manifest
+jq '{image_id, azure_cvm}' result    # the manifest
 ```
 
 The debug image also takes SSH on 22022 as `deploy` through the jump host;

@@ -139,8 +139,8 @@ mod test {
         let (status, json) = get(&format!("/attest?nonce={nonce}")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["nonce"], nonce);
-        assert_eq!(json["tls-cert"], "08".repeat(32));
-        assert_eq!(json["evidence"]["platform"], "azure-cvm");
+        assert_eq!(json["tls_cert"], "08".repeat(32));
+        assert_eq!(json["evidence"]["platform"], "azure_cvm");
 
         let doc = serde_json::from_value::<AttestationDoc>(json).unwrap();
         assert_eq!(doc.version, AttestationDoc::VERSION);
