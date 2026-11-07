@@ -16,7 +16,7 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
 
 The crates form their own Cargo workspace with their own lockfile, separate
 from the private one at the repo root, so an image builds from this
-directory alone. `just lexe-cloud ai-rust-ci` from the repo root checks it.
+directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks it.
 
 - `nix/modules/azure.nix`: boot and networking on Azure, for any disk layout.
 - `nix/modules/image.nix`: the measured image: a UKI and a dm-verity erofs
