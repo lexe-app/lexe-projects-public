@@ -11,6 +11,8 @@
 //!   binding.
 //! - [`keys`]: the root secret `R` and the keys derived from it.
 //! - [`hostd_api`]: the requests and responses of a host's API.
+//! - [`session`]: the end-to-end encrypted desktop session a web client opens
+//!   through the control plane's relay.
 
 pub mod api;
 pub mod attest;
@@ -20,3 +22,4 @@ pub mod keys;
 pub mod log;
 pub mod measure;
 pub mod release;
+pub mod session;
