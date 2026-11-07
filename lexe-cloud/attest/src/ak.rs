@@ -24,20 +24,17 @@ use x509_cert::{
     ext::pkix::{BasicConstraints, KeyUsage},
 };
 
-use crate::{VerifyError, pinned_root, unix_secs};
+use crate::{VerifyError, unix_secs};
 
-/// SHA-256 of the DER "Azure Virtual TPM Root Certificate Authority 2023",
-/// from <http://www.microsoft.com/pkiops/certs/Azure%20Virtual%20TPM%20Root%20Certificate%20Authority%202023.crt>.
-const AZURE_VTPM_ROOT_CA_SHA256: &str =
-    "e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95";
+/// The DER "Azure Virtual TPM Root Certificate Authority 2023", from
+/// <http://www.microsoft.com/pkiops/certs/Azure%20Virtual%20TPM%20Root%20Certificate%20Authority%202023.crt>.
+const AZURE_VTPM_ROOT_CA_DER: &[u8] =
+    include_bytes!("../data/azure-vtpm-root-ca-2023.der");
 
-pub(crate) static AZURE_VTPM_ROOT_CA: LazyLock<Certificate> =
-    LazyLock::new(|| {
-        pinned_root(
-            include_str!("../data/azure-vtpm-root-ca-2023.pem"),
-            AZURE_VTPM_ROOT_CA_SHA256,
-        )
-    });
+static AZURE_VTPM_ROOT_CA: LazyLock<Certificate> = LazyLock::new(|| {
+    Certificate::from_der(AZURE_VTPM_ROOT_CA_DER)
+        .expect("Failed to parse the Azure vTPM root CA")
+});
 
 /// The subject suffix of a confidential VM's AK certificate. The same root
 /// may also certify Trusted Launch (non-confidential) vTPMs, whose AK
@@ -196,7 +193,16 @@ mod test {
     use std::time::Duration;
 
     use super::*;
-    use crate::test_utils::*;
+    use crate::{sha256, test_utils::*};
+
+    #[test]
+    fn root_ca_is_microsofts() {
+        assert_eq!(
+            hex::encode(sha256(AZURE_VTPM_ROOT_CA_DER)),
+            "e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95",
+        );
+        LazyLock::force(&AZURE_VTPM_ROOT_CA);
+    }
 
     #[test]
     fn sample_chain_verifies() {

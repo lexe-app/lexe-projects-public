@@ -4,7 +4,7 @@
 //! signature, QE identity, TCB status, and the TD's attributes (no debug
 //! TDs).
 
-use std::{sync::LazyLock, time::SystemTime};
+use std::time::SystemTime;
 
 use dcap_qvl::{
     PckIdentity, QuoteCollateralV3, QuotePolicy, TcbStatus,
@@ -12,21 +12,13 @@ use dcap_qvl::{
     quote::{Quote, TDReport10},
     verify::QuoteVerifier,
 };
-use der::Encode;
 
-use crate::{VerifyError, pinned_root, unix_secs};
+use crate::{VerifyError, unix_secs};
 
-/// SHA-256 of the DER "Intel SGX Root CA", from
+/// The DER "Intel SGX Root CA", from
 /// <https://certificates.trustedservices.intel.com/Intel_SGX_Provisioning_Certification_RootCA.cer>.
-const INTEL_SGX_ROOT_CA_SHA256: &str =
-    "44a0196b2b99f889b8e149e95b807a350e7424964399e885a7cbb8ccfab674d3";
-
-/// DER, as `dcap-qvl` takes it.
-pub(crate) static INTEL_SGX_ROOT_CA: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    let pem = include_str!("../data/intel-sgx-root-ca.pem");
-    let root = pinned_root(pem, INTEL_SGX_ROOT_CA_SHA256);
-    root.to_der().expect("root encodes")
-});
+const INTEL_SGX_ROOT_CA_DER: &[u8] =
+    include_bytes!("../data/intel-sgx-root-ca.der");
 
 /// The TCB statuses we accept, as the Lexe node verifier does. Anything
 /// else needs a platform update first; `Revoked` never passes.
@@ -64,7 +56,7 @@ pub fn verify_quote(
     };
     // `claims_only` adds no checks of its own; ours follow.
     let now = unix_secs(now);
-    let root = INTEL_SGX_ROOT_CA.clone();
+    let root = INTEL_SGX_ROOT_CA_DER.to_vec();
     let claims = QuoteVerifier::<RustCryptoConfig>::new_with_config(root)
         .verify_with_policy(
             raw,
@@ -92,7 +84,15 @@ mod test {
     use std::time::Duration;
 
     use super::*;
-    use crate::test_utils::*;
+    use crate::{sha256, test_utils::*};
+
+    #[test]
+    fn root_ca_is_intels() {
+        assert_eq!(
+            hex::encode(sha256(INTEL_SGX_ROOT_CA_DER)),
+            "44a0196b2b99f889b8e149e95b807a350e7424964399e885a7cbb8ccfab674d3",
+        );
+    }
 
     #[test]
     fn azure_quotes_verify() {

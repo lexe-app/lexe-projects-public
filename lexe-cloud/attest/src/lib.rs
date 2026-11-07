@@ -17,7 +17,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dcap_qvl::{QuoteCollateralV3, TcbStatus};
-use der::{DecodePem, Encode};
 use lexe_cloud_core::{
     attest::{
         ATTESTATION_DOC_VERSION, AttestationDoc, AzureCvmEvidence, Evidence,
@@ -28,7 +27,6 @@ use lexe_cloud_core::{
 };
 use semver::Version;
 use sha2::{Digest, Sha256};
-use x509_cert::Certificate;
 
 use crate::{hcl::HclReport, tdx::VerifiedQuote};
 
@@ -198,19 +196,6 @@ fn verify_tdx(
     Ok((quote, measurements))
 }
 
-/// Parses a vendored root certificate and checks it against its pinned
-/// SHA-256, so the PEM file can't silently change the trust anchor.
-fn pinned_root(pem: &str, sha256_hex: &str) -> Certificate {
-    let cert = Certificate::from_pem(pem).expect("vendored root parses");
-    let der = cert.to_der().expect("vendored root encodes");
-    assert_eq!(
-        hex::encode(sha256(&der)),
-        sha256_hex,
-        "vendored root changed"
-    );
-    cert
-}
-
 fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
@@ -224,7 +209,7 @@ mod test_utils;
 
 #[cfg(test)]
 mod test {
-    use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
+    use std::{collections::BTreeMap, time::Duration};
 
     use lexe_cloud_core::{
         measure::AzureCvmMeasurements, release::ReleaseManifest,
@@ -473,11 +458,5 @@ mod test {
                 .unwrap_err(),
             VerifyError::ReportDataMismatch,
         );
-    }
-
-    #[test]
-    fn pinned_roots_match_their_pins() {
-        LazyLock::force(&tdx::INTEL_SGX_ROOT_CA);
-        LazyLock::force(&ak::AZURE_VTPM_ROOT_CA);
     }
 }
