@@ -18,9 +18,10 @@ mod tpm;
 
 use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use axum_server::tls_rustls::RustlsConfig;
 use clap::{Parser, ValueEnum};
+use lexe_sha256::sha256;
 use lexe_tokio::{
     notify_once::NotifyOnce,
     task::{self, LxTask},
@@ -60,6 +61,10 @@ struct Args {
     /// The directory of attached data disks, one entry per disk.
     #[arg(long, default_value = "/dev/disk/azure/scsi1")]
     data_disks: PathBuf,
+    /// The control plane's bearer token, which sleeping a tenant takes.
+    /// Without it, nothing may sleep tenants.
+    #[arg(long)]
+    control_token_file: Option<PathBuf>,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -90,6 +95,20 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let version = &release.version;
     let kind = if release.debug { "debug" } else { "production" };
     tracing::info!("Release {version}, {kind} image");
+
+    let control_token = match &args.control_token_file {
+        Some(path) => {
+            let token = fs::read_to_string(path)
+                .context("Failed to read the control token file")?;
+            let token = token.trim();
+            ensure!(!token.is_empty(), "Empty control token file");
+            Some(sha256::digest(token.as_bytes()))
+        }
+        None => {
+            tracing::warn!("No --control-token-file: tenants cannot sleep");
+            None
+        }
+    };
 
     let (platform, runner) = match args.platform {
         PlatformArg::AzureCvm => {
@@ -134,6 +153,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
         platform,
         release: Arc::new(release),
         tls_cert,
+        tenants: tenants.clone(),
+        control_token,
     };
 
     let handle = axum_server::Handle::new();

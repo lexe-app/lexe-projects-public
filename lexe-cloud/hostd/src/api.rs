@@ -1,28 +1,32 @@
-//! The HTTP API on the attested TLS endpoint.
-//!
-//! - `GET /attest?nonce=<64 hex chars>`: an [`AttestationDoc`] whose evidence
-//!   signs the nonce and this endpoint's TLS certificate.
-//! - `GET /health`: the [`Release`] the host runs.
-//!
-//! Errors render as `{"error": "<message>"}`.
+//! The HTTP API on the attested TLS endpoint, as `lexe_cloud_core::hostd_api`
+//! describes it.
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Query, State, rejection::QueryRejection},
-    http::StatusCode,
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+    },
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
+    hostd_api::{Empty, ErrorResponse, ProvisionRequest, TenantStatus},
+    ids::TenantId,
     measure::Sha256Digest,
 };
+use lexe_sha256::sha256;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::platform::Platform;
+use crate::{
+    platform::Platform,
+    tenants::{TenantError, Tenants},
+};
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -39,12 +43,19 @@ pub struct RouterState {
     pub release: Arc<Release>,
     /// SHA-256 of this endpoint's DER certificate.
     pub tls_cert: Sha256Digest,
+    pub tenants: Arc<Tenants>,
+    /// SHA-256 of the control plane's bearer token. Without one, nothing
+    /// may sleep tenants.
+    pub control_token: Option<sha256::Hash>,
 }
 
 pub fn router(state: RouterState) -> Router {
     Router::new()
         .route("/attest", get(attest))
         .route("/health", get(health))
+        .route("/provision", post(provision))
+        .route("/tenants", get(tenants))
+        .route("/tenants/{tenant_id}/sleep", post(sleep))
         .with_state(state)
 }
 
@@ -78,28 +89,91 @@ async fn health(State(state): State<RouterState>) -> Json<Release> {
     Json(state.release.as_ref().clone())
 }
 
+async fn provision(
+    State(state): State<RouterState>,
+    request: Result<Json<ProvisionRequest>, JsonRejection>,
+) -> Result<Json<TenantStatus>, HostdApiError> {
+    let Json(request) =
+        request.map_err(|e| HostdApiError::BadRequest(e.body_text()))?;
+    let status = state.tenants.provision(&request).await?;
+    Ok(Json(status))
+}
+
+async fn tenants(State(state): State<RouterState>) -> Json<Vec<TenantStatus>> {
+    Json(state.tenants.list().await)
+}
+
+async fn sleep(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    tenant_id: Result<Path<TenantId>, PathRejection>,
+) -> Result<Json<Empty>, HostdApiError> {
+    let Some(control_token) = &state.control_token else {
+        return Err(HostdApiError::SleepDisabled);
+    };
+    let bearer = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or(HostdApiError::Unauthorized)?;
+    // Compared as hashes, so the comparison's timing reveals nothing about
+    // the token.
+    if sha256::digest(bearer.as_bytes()) != *control_token {
+        return Err(HostdApiError::Unauthorized);
+    }
+
+    let Path(tenant_id) =
+        tenant_id.map_err(|e| HostdApiError::BadRequest(e.body_text()))?;
+    state.tenants.sleep(&tenant_id).await?;
+    Ok(Json(Empty {}))
+}
+
 enum HostdApiError {
     BadRequest(String),
+    /// No or the wrong control-plane bearer token.
+    Unauthorized,
+    /// hostd has no control token (`--control-token-file`).
+    SleepDisabled,
+    Tenant(TenantError),
     /// The platform could not produce evidence. Logged in full; the client
     /// sees only the outermost context.
     Unavailable(anyhow::Error),
 }
 
-#[derive(Serialize)]
-struct ErrorBody {
-    error: String,
+impl From<TenantError> for HostdApiError {
+    fn from(e: TenantError) -> Self {
+        Self::Tenant(e)
+    }
 }
 
 impl IntoResponse for HostdApiError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            Self::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "Missing or wrong control token".to_owned(),
+            ),
+            Self::SleepDisabled => (
+                StatusCode::NOT_FOUND,
+                "Sleep is disabled: hostd has no control token".to_owned(),
+            ),
+            Self::Tenant(err) => {
+                let status = match &err {
+                    TenantError::WrongRootSecret => StatusCode::FORBIDDEN,
+                    TenantError::NotFound(_) => StatusCode::NOT_FOUND,
+                    TenantError::Conflict(_) => StatusCode::CONFLICT,
+                    TenantError::NoFreeSlot => StatusCode::SERVICE_UNAVAILABLE,
+                    TenantError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                };
+                (status, format!("{err:#}"))
+            }
             Self::Unavailable(err) => {
                 tracing::error!("No evidence: {err:#}");
                 (StatusCode::SERVICE_UNAVAILABLE, err.to_string())
             }
         };
-        (status, Json(ErrorBody { error })).into_response()
+        (status, Json(ErrorResponse { error })).into_response()
     }
 }
 
@@ -110,9 +184,20 @@ mod test {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::platform::FAKE_EVIDENCE;
+    use crate::{
+        platform::FAKE_EVIDENCE,
+        runner::{FakeRunner, Runner},
+    };
 
-    fn fake_router() -> Router {
+    const CONTROL_TOKEN: &str = "control-token";
+
+    /// A fake host with one slot. Sleep takes [`CONTROL_TOKEN`] if
+    /// `sleep_enabled`.
+    fn fake_router(sleep_enabled: bool) -> Router {
+        let tenants = Tenants::new(
+            vec!["slot1".to_owned()],
+            Runner::Fake(FakeRunner::default()),
+        );
         router(RouterState {
             platform: Arc::new(Platform::Fake),
             release: Arc::new(Release {
@@ -120,17 +205,43 @@ mod test {
                 debug: true,
             }),
             tls_cert: Sha256Digest::new([8; 32]),
+            tenants: Arc::new(tenants),
+            control_token: sleep_enabled
+                .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
         })
     }
 
-    async fn get(uri: &str) -> (StatusCode, serde_json::Value) {
-        let request = Request::get(uri).body(Body::empty()).unwrap();
-        let response = fake_router().oneshot(request).await.unwrap();
+    async fn send(
+        router: &Router,
+        request: Request<Body>,
+    ) -> (StatusCode, serde_json::Value) {
+        let response = router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
         (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    async fn get(uri: &str) -> (StatusCode, serde_json::Value) {
+        let request = Request::get(uri).body(Body::empty()).unwrap();
+        send(&fake_router(false), request).await
+    }
+
+    fn post_json(uri: &str, json: serde_json::Value) -> Request<Body> {
+        Request::post(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap()
+    }
+
+    fn sleep_request(tenant_id: &str, token: Option<&str>) -> Request<Body> {
+        let mut request = Request::post(format!("/tenants/{tenant_id}/sleep"));
+        if let Some(token) = token {
+            request =
+                request.header("authorization", format!("Bearer {token}"));
+        }
+        request.body(Body::empty()).unwrap()
     }
 
     #[tokio::test]
@@ -167,6 +278,65 @@ mod test {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
             assert!(json["error"].is_string(), "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn provision_list_and_sleep() {
+        let router = fake_router(true);
+        let tenant_id = "01".repeat(16);
+        let provision = |root_secret: &str| {
+            post_json(
+                "/provision",
+                serde_json::json!({
+                    "tenant_id": tenant_id,
+                    "instance_id": "02".repeat(16),
+                    "data_disk_id": "03".repeat(16),
+                    "root_secret": root_secret,
+                }),
+            )
+        };
+
+        let (status, json) = send(&router, provision(&"04".repeat(32))).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["slot"], "slot1");
+        assert_eq!(json["state"], "running");
+        let request = Request::get("/tenants").body(Body::empty()).unwrap();
+        let (status, list) = send(&router, request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list, serde_json::json!([json]));
+
+        let (status, json) = send(&router, provision(&"05".repeat(32))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            json["error"]
+                .as_str()
+                .unwrap()
+                .contains("Wrong root secret")
+        );
+        let (status, _) = send(&router, provision("not hex")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        for token in [None, Some("wrong")] {
+            let (status, _) =
+                send(&router, sleep_request(&tenant_id, token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let sleep = sleep_request(&tenant_id, Some(CONTROL_TOKEN));
+        let (status, json) = send(&router, sleep).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json, serde_json::json!({}));
+        let sleep = sleep_request(&tenant_id, Some(CONTROL_TOKEN));
+        let (status, _) = send(&router, sleep).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn sleep_needs_a_control_token() {
+        let router = fake_router(false);
+        let sleep = sleep_request(&"01".repeat(16), Some(CONTROL_TOKEN));
+        let (status, json) = send(&router, sleep).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(json["error"].as_str().unwrap().contains("disabled"));
     }
 
     #[tokio::test]
