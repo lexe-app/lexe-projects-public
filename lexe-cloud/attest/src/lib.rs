@@ -152,15 +152,7 @@ pub fn verify<'a>(
     collateral: &QuoteCollateralV3,
     now: SystemTime,
 ) -> Result<Verified, VerifyError> {
-    if doc.version != AttestationDoc::VERSION {
-        return Err(VerifyError::UnsupportedVersion(doc.version));
-    }
-    if doc.nonce != *expected_nonce {
-        return Err(VerifyError::NonceMismatch);
-    }
-    if doc.tls_cert != *expected_tls_cert {
-        return Err(VerifyError::TlsCertMismatch);
-    }
+    check_binding(doc, expected_nonce, expected_tls_cert)?;
 
     // A logged release is then trusted as if a manifest pinned it alone.
     let (policy, floor) = match policy.into() {
@@ -198,6 +190,26 @@ pub fn verify<'a>(
         measurements,
         quote,
     })
+}
+
+/// The checks of [`verify`] that need no evidence: the document is of a
+/// version this verifier reads, and answers `expected_nonce` on the
+/// connection that presented `expected_tls_cert`.
+pub fn check_binding(
+    doc: &AttestationDoc,
+    expected_nonce: &Nonce,
+    expected_tls_cert: &Sha256Digest,
+) -> Result<(), VerifyError> {
+    if doc.version != AttestationDoc::VERSION {
+        return Err(VerifyError::UnsupportedVersion(doc.version));
+    }
+    if doc.nonce != *expected_nonce {
+        return Err(VerifyError::NonceMismatch);
+    }
+    if doc.tls_cert != *expected_tls_cert {
+        return Err(VerifyError::TlsCertMismatch);
+    }
+    Ok(())
 }
 
 /// Azure: the AK is Microsoft-certified, the TD quote vouches for it

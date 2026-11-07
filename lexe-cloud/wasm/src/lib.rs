@@ -109,7 +109,7 @@ pub fn verify_at(
     let release_policy = match &policy {
         // Fake evidence proves nothing, so only the binding is checked.
         TrustPolicy::Fake => {
-            check_binding(&doc, &nonce, &tls_cert)?;
+            lexe_cloud_attest::check_binding(&doc, &nonce, &tls_cert)?;
             return Ok(Verified {
                 release: doc.release,
                 platform: None,
@@ -167,25 +167,6 @@ pub fn verify_at(
         floor: verified.floor,
         tls_spki,
     })
-}
-
-/// The checks [`lexe_cloud_attest::verify`] makes before the evidence: the
-/// document answers this challenge on this certificate.
-fn check_binding(
-    doc: &AttestationDoc,
-    nonce: &Nonce,
-    tls_cert: &Sha256Digest,
-) -> Result<(), VerifyError> {
-    if doc.version != AttestationDoc::VERSION {
-        return Err(VerifyError::UnsupportedVersion(doc.version));
-    }
-    if doc.nonce != *nonce {
-        return Err(VerifyError::NonceMismatch);
-    }
-    if doc.tls_cert != *tls_cert {
-        return Err(VerifyError::TlsCertMismatch);
-    }
-    Ok(())
 }
 
 /// The certificate's SubjectPublicKeyInfo, DER, hex.
