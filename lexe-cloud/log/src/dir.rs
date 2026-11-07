@@ -249,6 +249,12 @@ impl LogDir {
         &self.leaves
     }
 
+    /// Every entry, in log order, as signed and as parsed. Only [`Self::check`]
+    /// ties them to the checkpoint; nothing here checks their signatures.
+    pub fn entries(&self) -> &[(SignedEntry, LogEntry)] {
+        &self.entries
+    }
+
     fn events(&self) -> impl Iterator<Item = (u64, &LogEvent)> {
         let events = self.entries.iter().map(|(_, entry)| &entry.event);
         (0..).zip(events)

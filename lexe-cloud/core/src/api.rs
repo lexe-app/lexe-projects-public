@@ -21,6 +21,7 @@ use crate::{
     hostd_api,
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     keys::UserPk,
+    log::{LogEntry, SignedNote},
     measure::{Measurements, Sha256Digest},
     release::ImageRelease,
 };
@@ -385,6 +386,42 @@ pub struct UserRow {
     /// When an admin froze the account, in unix seconds: its desktop sleeps
     /// and may not wake, and it takes no top-ups.
     pub frozen_at: Option<u64>,
+}
+
+// --- Transparency --- //
+
+/// `GET /api/v1/transparency`: the release log (`BUILD.md` section 6), as the
+/// control plane read and verified it: the checkpoint signed by the log key,
+/// every cosignature by the policy's witnesses, every entry signed by the
+/// release key and in the checkpoint's tree.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TransparencyLog {
+    /// The checkpoint note as served, signatures included.
+    pub checkpoint: SignedNote,
+    /// The log's name, which also names its key.
+    pub origin: String,
+    pub tree_size: u64,
+    pub root_hash: Sha256Digest,
+    pub log_key: ed25519::PublicKey,
+    pub release_key: ed25519::PublicKey,
+    /// How many distinct witnesses must cosign a checkpoint before clients
+    /// trust its releases.
+    pub witness_threshold: usize,
+    pub witnesses: Vec<LogWitness>,
+    /// Every entry, oldest first, so an entry's index is its position.
+    pub entries: Vec<LogEntry>,
+    /// When the control plane read the log, in unix seconds.
+    pub read_at: u64,
+}
+
+/// A witness that clients trust, and its cosignature on the checkpoint.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LogWitness {
+    pub name: String,
+    pub key: ed25519::PublicKey,
+    /// When it cosigned the checkpoint, in unix seconds; `None` if it has
+    /// not.
+    pub cosigned_at: Option<u64>,
 }
 
 // --- Credits --- //
