@@ -69,6 +69,7 @@ in
         DevicePolicy = "closed";
         DeviceAllow = [ "/dev/tpmrm0 rw" ];
 
+        # Hardening
         CapabilityBoundingSet = "";
         LockPersonality = true;
         MemoryDenyWriteExecute = true;

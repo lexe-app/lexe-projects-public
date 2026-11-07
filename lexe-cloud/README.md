@@ -148,14 +148,15 @@ still sit next to them, are readable and writable by whoever holds the disk.
 
 `lexe-cloud-hostd` serves `GET /attest?nonce=<64 hex chars>` on
 `https://<host>:7443`: an `AttestationDoc` (`core/src/attest.rs`) whose
-evidence signs the nonce and the SHA-256 of the endpoint's certificate. The
-certificate is self-signed, made at start, and its key never leaves memory,
-so clients check the hash rather than a CA. On Azure the TD quote, HCL
-report and AK certificate chain are fixed for a boot and read once at start
-(vTPM NV indices, IMDS, and the intermediates in `hostd/azure-vtpm-ca.pem`),
-kept in memory only; each request
-gets a fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for
-now. TPM or IMDS failures are 503s. `GET /health` returns the release.
+evidence signs the nonce and the SHA-256 of the endpoint's certificate.
+The certificate is self-signed, made at start, and its key never leaves
+memory, so clients check the hash rather than a CA.
+On Azure the TD quote, HCL report and AK certificate chain are fixed for a
+boot and read once at start (vTPM NV indices, IMDS, and the intermediates
+in `hostd/azure-vtpm-ca.pem`), kept in memory only; each request gets a
+fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for now.
+TPM or IMDS failures are 503s.
+`GET /health` returns the release.
 Off a TEE, `--platform none` serves evidence that is fake on its face:
 
 ```sh
@@ -191,10 +192,10 @@ For the agent stack, put `TINFOIL_API_KEY=...` in the tenant's
 
 ## Verify a host
 
-`lexe-cloud-attest` checks a host's attestation document against a release
-manifest: the TD quote against Intel's root, the vTPM AK certificate against
-Microsoft's (the proof of cloud), and the AK-signed TPM quote over the nonce
-and PCRs 4, 9, 11.
+`lexe-cloud-attest` checks a host's attestation document against the newest
+two releases in a release manifest: the TD quote against Intel's root, the
+vTPM AK certificate against Microsoft's (the proof of cloud), and the
+AK-signed TPM quote over the nonce and PCRs 4, 9, 11.
 
 ```sh
 cargo run -p lexe-cloud-attest -- inspect doc.json
