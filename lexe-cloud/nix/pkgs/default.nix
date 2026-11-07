@@ -3,6 +3,7 @@
 { pkgs }:
 {
   claude-code = pkgs.callPackage ./claude-code { };
+  lexe-cloud-hostd = pkgs.callPackage ./lexe-cloud-hostd { };
   lexe-cloud-tenant = pkgs.callPackage ./lexe-cloud-tenant { };
   maple-proxy = pkgs.callPackage ./maple-proxy { };
   tinfoil-proxy = pkgs.callPackage ./tinfoil-proxy { };

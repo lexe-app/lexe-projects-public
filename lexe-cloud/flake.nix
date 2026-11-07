@@ -35,6 +35,7 @@
         modules = [
           self.nixosModules.azure
           self.nixosModules.host
+          self.nixosModules.hostd
           self.nixosModules.debug-access
           ./nix/hosts/lexe-cloud-host.nix
           pinRegistry
@@ -55,6 +56,7 @@
         azure = ./nix/modules/azure.nix;
         debug-access = ./nix/modules/debug-access.nix;
         host = ./nix/modules/host.nix;
+        hostd = ./nix/modules/hostd.nix;
         tenant = ./nix/modules/tenant.nix;
       };
 

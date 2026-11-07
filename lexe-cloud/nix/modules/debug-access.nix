@@ -47,4 +47,6 @@
 
   # `deploy` pushes unsigned closures with `nix copy` / `nixos-rebuild`.
   nix.settings.trusted-users = [ "@wheel" ];
+
+  lexe-cloud.release.debug = true;
 }

@@ -24,11 +24,13 @@ directory alone. `just lexe-cloud ai-rust-ci` from the repo root checks it.
 - `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Chrome,
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
+- `nix/modules/hostd.nix`: runs `lexe-cloud-hostd` and writes
+  `/etc/lexe-cloud/release.json` from `lexe-cloud.release`.
 - `nix/modules/debug-access.nix`: sshd on 22022 and the `deploy` user. Debug
   hosts only.
 - `nix/hosts/lexe-cloud-host.nix`: the Azure test host and its tenants.
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
-  Max's dotfiles) and the `lexe-cloud-tenant` CLI.
+  Max's dotfiles), the `lexe-cloud-tenant` CLI and `lexe-cloud-hostd`.
 
 ## Build and deploy
 
@@ -43,8 +45,29 @@ nix shell nixpkgs#nixos-rebuild-ng -c nixos-rebuild switch \
   --sudo --use-substitutes
 ```
 
-`path:` copies the directory as is, so new files need not be committed.
+`path:` copies the directory as is: new files need not be committed, but a
+Cargo `target/` in it is copied too, so build with `CARGO_TARGET_DIR` elsewhere.
 `nix flake check path:./public/lexe-cloud` builds the host and checks formatting.
+
+## hostd
+
+`lexe-cloud-hostd` serves `GET /attest?nonce=<64 hex chars>` on
+`https://<host>:7443`: an `AttestationDoc` (`core/src/attest.rs`) whose
+evidence signs the nonce and the SHA-256 of the endpoint's certificate. The
+certificate is self-signed, made at start, and its key never leaves memory,
+so clients check the hash rather than a CA. On Azure the TD quote, HCL
+report and AK certificate chain are fixed for a boot and read once at start
+(vTPM NV indices, IMDS, and the intermediates in `hostd/azure-vtpm-ca.pem`),
+kept in memory only; each request
+gets a fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for
+now. TPM or IMDS failures are 503s. `GET /health` returns the release.
+Off a TEE, `--platform none` serves evidence that is fake on its face:
+
+```sh
+cargo run -p lexe-cloud-hostd -- --platform none --listen 127.0.0.1:7443 \
+  --release-file <(echo '{"version": "0.0.0", "debug": true}')
+curl -k "https://localhost:7443/attest?nonce=$(openssl rand -hex 32)"
+```
 
 ## Tenants
 
