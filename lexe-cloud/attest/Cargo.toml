@@ -5,6 +5,24 @@ edition = "2024"
 version = "0.0.0"
 publish = false
 
+[[bin]]
+name = "lexe-cloud-attest"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+# Native only: the Intel PCS collateral fetcher and the CLI. Without them the
+# verifier does no I/O and is meant to build for wasm32.
+default = ["cli"]
+cli = ["fetch", "dep:clap", "tokio/macros", "tokio/rt"]
+fetch = [
+    "dep:anyhow",
+    "dep:percent-encoding",
+    "dep:reqwest",
+    "dep:tokio",
+    "serde_json/raw_value",
+]
+
 [dependencies]
 
 # --- LEXE --- #
@@ -13,4 +31,23 @@ lexe-cloud-core = { path = "../core" }
 
 # --- WORKSPACE --- #
 
+anyhow = { workspace = true, optional = true }
+base64 = { workspace = true }
+clap = { workspace = true, optional = true }
+dcap-qvl = { workspace = true }
+der = { workspace = true }
+hex = { workspace = true }
+percent-encoding = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+rsa = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, optional = true }
+x509-cert = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }
+rsa = { workspace = true, features = ["pem"] }

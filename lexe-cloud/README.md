@@ -71,6 +71,23 @@ ssh -N -o ExitOnForwardFailure=yes -p 22022 -J azureuser@104.42.47.113 \
 For the agent stack, put `TINFOIL_API_KEY=...` in the tenant's
 `/home/agent/env/sensitive.sh`; the router starts when the file changes.
 
+## Verify a host
+
+`lexe-cloud-attest` checks a host's attestation document against a release
+manifest: the TD quote against Intel's root, the vTPM AK certificate against
+Microsoft's (the proof of cloud), and the AK-signed TPM quote over the nonce
+and PCRs 4, 9, 11.
+
+```sh
+cargo run -p lexe-cloud-attest -- inspect doc.json
+cargo run -p lexe-cloud-attest -- verify doc.json --nonce <hex> \
+  --tls-cert <sha256 hex> --manifest releases.json [--allow-debug]
+```
+
+`verify` fetches the TD quote's collateral from Intel PCS unless given
+`--collateral` (written by `fetch-collateral`), and exits 0 for a trusted
+host, or 1 naming the failed check.
+
 ## Notes
 
 Findings from bringing this up on `agentvm-nixos-cvm` (Standard_DC2es_v6,
