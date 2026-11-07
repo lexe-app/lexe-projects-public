@@ -38,7 +38,7 @@ dcap-qvl = { workspace = true }
 der = { workspace = true }
 hex = { workspace = true }
 percent-encoding = { workspace = true, optional = true }
-reqwest = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true, features = ["rustls-tls"] }
 rsa = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
