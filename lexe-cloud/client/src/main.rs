@@ -73,6 +73,10 @@ struct ProvisionArgs {
     instance_id: InstanceId,
     #[arg(long)]
     data_disk_id: DataDiskId,
+    /// The data disk was provisioned before: fail rather than have the host
+    /// format a blank disk in its place.
+    #[arg(long)]
+    expect_existing: bool,
 }
 
 #[derive(Args)]
@@ -129,6 +133,7 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
         tenant_id: args.tenant_id,
         instance_id: args.instance_id,
         data_disk_id: args.data_disk_id,
+        expect_existing: args.expect_existing,
         root_secret,
     };
 

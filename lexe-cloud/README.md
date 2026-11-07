@@ -214,7 +214,8 @@ A tenant has two LUKS2 volumes with ext4 inside, keyed from `R`
 Provisioning opens the attached disk (`/dev/disk/azure/scsi1/lun<n>`)
 labelled with the request's `data_disk_id`. If there is none and exactly
 one attached disk is blank, it formats that one and labels it once it has
-a filesystem; otherwise it refuses (409). It creates the instance volume if
+a filesystem; otherwise, or if the request has `expect_existing` (the
+client provisioned this disk before), it refuses (409). It creates the instance volume if
 the host has none for the instance yet. A slot's container unit asserts
 that both volumes are mounted, so nothing a tenant writes reaches `/var` in
 the clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
@@ -242,7 +243,8 @@ only over TLS pinned to that certificate. Ids are 16 random bytes, hex
 ```sh
 lexe-cloud keygen -o r.hex    # R, hex; the file must not exist
 lexe-cloud provision https://<host>:7443 --manifest releases.json \
-  --root-secret-file r.hex --tenant-id <id> --instance-id <id> --data-disk-id <id>
+  --root-secret-file r.hex --tenant-id <id> --instance-id <id> --data-disk-id <id> \
+  [--expect-existing]    # once the data disk has been provisioned
 lexe-cloud status https://<host>:7443 --manifest releases.json
 lexe-cloud sleep https://<host>:7443 --manifest releases.json \
   --tenant-id <id> --control-token-file token

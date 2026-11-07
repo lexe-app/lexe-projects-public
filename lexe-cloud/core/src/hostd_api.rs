@@ -35,6 +35,9 @@ pub struct ProvisionRequest {
     /// The tenant's home. hostd finds the attached disk whose LUKS label is
     /// this id, or else formats the one blank disk attached.
     pub data_disk_id: DataDiskId,
+    /// The data disk was provisioned before, so a blank one in its place is
+    /// refused rather than formatted into an empty home.
+    pub expect_existing: bool,
     /// Both volume keys derive from it. hostd holds it only while it opens
     /// the volumes.
     pub root_secret: RootSecret,
@@ -95,18 +98,21 @@ mod test {
             tenant_id: TenantId::from_array([1; 16]),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
+            expect_existing: true,
             root_secret: RootSecret::new(Secret::new([4; 32])),
         };
         let json = serde_json::json!({
             "tenant_id": "01".repeat(16),
             "instance_id": "02".repeat(16),
             "data_disk_id": "03".repeat(16),
+            "expect_existing": true,
             "root_secret": "04".repeat(32),
         });
         assert_eq!(serde_json::to_value(&request).unwrap(), json);
 
         let parsed = serde_json::from_value::<ProvisionRequest>(json).unwrap();
         assert_eq!(parsed.data_disk_id, request.data_disk_id);
+        assert!(parsed.expect_existing);
         assert_eq!(parsed.root_secret.expose_secret(), &[4; 32]);
         assert!(!format!("{parsed:?}").contains(&"04".repeat(32)));
     }

@@ -316,6 +316,7 @@ mod test {
             tenant_id: TenantId::from_array([n; 16]),
             instance_id: InstanceId::from_array([n; 16]),
             data_disk_id: DataDiskId::from_array([n; 16]),
+            expect_existing: false,
             root_secret: RootSecret::new(Secret::new([root_secret; 32])),
         }
     }
@@ -354,6 +355,23 @@ mod test {
         assert_eq!(second.slot, "slot2");
         let err = tenants.provision(&request(3, 3)).await.unwrap_err();
         assert!(matches!(err, TenantError::NoFreeSlot), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_disk_expected_to_exist_is_never_made() {
+        let tenants = tenants(&["slot1"]);
+        let mut req = request(1, 1);
+        req.expect_existing = true;
+        let err = tenants.provision(&req).await.unwrap_err();
+        assert!(matches!(err, TenantError::Conflict(_)), "{err}");
+        assert_eq!(tenants.list().await, []);
+
+        // Once made, it is found.
+        req.expect_existing = false;
+        tenants.provision(&req).await.unwrap();
+        tenants.sleep(&req.tenant_id).await.unwrap();
+        req.expect_existing = true;
+        tenants.provision(&req).await.unwrap();
     }
 
     #[tokio::test]

@@ -278,6 +278,7 @@ mod test {
             tenant_id: tenant(),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
+            expect_existing: false,
             root_secret: crate::session::test::root_secret(1),
         };
         let response = post(format!("http://{addr}/provision"), &provision);
@@ -336,6 +337,7 @@ mod test {
             tenant_id: tenant(),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
+            expect_existing: false,
             root_secret: root_secret(1),
         };
         let response = post(format!("http://{addr}/provision"), &provision);

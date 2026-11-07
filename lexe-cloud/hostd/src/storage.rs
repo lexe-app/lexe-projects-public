@@ -115,11 +115,12 @@ pub async fn attached_disks(dir: &Path) -> anyhow::Result<Vec<AttachedDisk>> {
     Ok(disks)
 }
 
-/// Picks the disk labelled `id`, or else the only blank one. Otherwise
-/// explains why there is none.
+/// Picks the disk labelled `id`, or else, unless `expect_existing`, the
+/// only blank one. Otherwise explains why there is none.
 pub fn select_data_disk(
     disks: &[AttachedDisk],
     id: &DataDiskId,
+    expect_existing: bool,
 ) -> Result<DataDisk, String> {
     let label = id.to_string();
     let mut labelled = Vec::new();
@@ -135,6 +136,10 @@ pub fn select_data_disk(
 
     match (labelled.as_slice(), blank.as_slice()) {
         ([disk], _) => Ok(DataDisk::Labelled(disk.clone())),
+        ([], _) if expect_existing => Err(format!(
+            "No attached disk is labelled {label}, and the request expects \
+             one"
+        )),
         ([], [disk]) => Ok(DataDisk::Blank(disk.clone())),
         ([], blank) => Err(format!(
             "No attached disk is labelled {label}, and {} are blank",
@@ -423,16 +428,20 @@ mod test {
 
         let disks =
             [disk(0, other()), disk(1, Signature::Blank), disk(2, mine())];
-        assert_eq!(
-            select_data_disk(&disks, &id),
-            Ok(DataDisk::Labelled(disks[2].path.clone())),
-        );
+        for expect_existing in [false, true] {
+            assert_eq!(
+                select_data_disk(&disks, &id, expect_existing),
+                Ok(DataDisk::Labelled(disks[2].path.clone())),
+            );
+        }
 
+        // A blank disk only for a request that expects none.
         let disks = [disk(0, other()), disk(1, Signature::Blank)];
         assert_eq!(
-            select_data_disk(&disks, &id),
+            select_data_disk(&disks, &id, false),
             Ok(DataDisk::Blank(disks[1].path.clone())),
         );
+        select_data_disk(&disks, &id, true).unwrap_err();
 
         for disks in [
             vec![],
@@ -440,7 +449,7 @@ mod test {
             vec![disk(0, Signature::Blank), disk(1, Signature::Blank)],
             vec![disk(0, mine()), disk(1, mine())],
         ] {
-            select_data_disk(&disks, &id).unwrap_err();
+            select_data_disk(&disks, &id, false).unwrap_err();
         }
     }
 }

@@ -150,8 +150,12 @@ impl SystemdRunner {
         req: &ProvisionRequest,
     ) -> Result<DataDisk, TenantError> {
         let disks = storage::attached_disks(&self.data_disks).await?;
-        storage::select_data_disk(&disks, &req.data_disk_id)
-            .map_err(TenantError::Conflict)
+        storage::select_data_disk(
+            &disks,
+            &req.data_disk_id,
+            req.expect_existing,
+        )
+        .map_err(TenantError::Conflict)
     }
 }
 
@@ -161,6 +165,12 @@ impl FakeRunner {
         let key_hash = sha256::digest(key.expose_secret());
         let mut disks = self.disks.lock().unwrap();
         match disks.entry(req.data_disk_id) {
+            Entry::Vacant(_) if req.expect_existing => {
+                let id = req.data_disk_id;
+                Err(TenantError::Conflict(format!(
+                    "No data disk {id}, and the request expects one"
+                )))
+            }
             Entry::Vacant(entry) => {
                 entry.insert(key_hash);
                 Ok(())

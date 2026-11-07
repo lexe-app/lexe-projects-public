@@ -301,6 +301,7 @@ mod test {
                     "tenant_id": tenant_id,
                     "instance_id": "02".repeat(16),
                     "data_disk_id": "03".repeat(16),
+                    "expect_existing": false,
                     "root_secret": root_secret,
                 }),
             )
