@@ -1,13 +1,14 @@
 # The shared confidential host: tenant slots, each a NixOS container
 # (systemd-nspawn) declared under `lexe-cloud.tenantSlots.<slot>`. Each slot
 # gets its own user namespace (container root is an unprivileged 65536-wide
-# host uid range), a private veth with NAT and a firewall that only lets it
-# reach the internet, and cgroup limits. hostd (hostd.nix) puts a
-# provisioned tenant in a free slot: it opens the tenant's two LUKS2
-# volumes, mounts the instance volume as the container's root and the data
-# disk at /run/lexe-cloud/homes/<slot>, which the container binds at
-# /home/agent, then starts the container. Nothing starts a slot at boot.
-# What runs inside comes from `lexe-cloud.tenantModule`.
+# host uid range), a private veth with NAT, an egress policy that lets it
+# reach the internet and nothing else, a bandwidth ceiling, and cgroup
+# limits. hostd (hostd.nix) puts a provisioned tenant in a free slot: it
+# opens the tenant's two LUKS2 volumes, mounts the instance volume as the
+# container's root and the data disk at /run/lexe-cloud/homes/<slot>, which
+# the container binds at /home/agent, then starts the container. Nothing
+# starts a slot at boot. What runs inside comes from
+# `lexe-cloud.tenantModule`.
 #
 # Containers see the host's /nix/store and nix-daemon socket read-only.
 # The socket still accepts connections, so a tenant can build and
@@ -32,7 +33,7 @@ let
   homesDir = "/run/lexe-cloud/homes";
 
   # Tenants never reach the host's network, each other, or link-local
-  # services such as cloud metadata endpoints.
+  # services such as cloud metadata endpoints (IMDS, 169.254.169.254).
   deniedNetworks = [
     "10.0.0.0/8"
     "100.64.0.0/10"
@@ -46,6 +47,12 @@ let
   # Each uid range also picks the slot's /24: uid base 131072 is
   # 10.231.2.0/24, with .1 on the host's side of the veth.
   subnet = slot: "10.231.${toString (slot.uidBase / 65536)}";
+  gateway = slot: "${subnet slot}.1";
+
+  # Each slot's veth and the address the host serves it DNS on.
+  dnsListeners = lib.concatStringsSep ", " (
+    lib.mapAttrsToList (name: s: ''"ve-${name}" . ${gateway s}'') cfg.tenantSlots
+  );
 
   slotOptions = {
     options = {
@@ -72,6 +79,11 @@ let
         default = 4096;
         description = "TasksMax of the slot's container.";
       };
+      bandwidth = mkOption {
+        type = types.ints.positive;
+        default = 100;
+        description = "Ceiling on the slot's traffic each way, in Mbit/s; its desktop stream to hostd is exempt.";
+      };
     };
   };
 
@@ -91,10 +103,6 @@ in
       type = types.deferredModule;
       default = { };
       description = "NixOS configuration of every tenant container.";
-    };
-    tenantNameservers = mkOption {
-      type = types.nonEmptyListOf types.str;
-      description = "DNS servers tenants use; they may reach these on port 53 only.";
     };
     tenantDeniedNetworks = mkOption {
       type = types.listOf types.str;
@@ -135,7 +143,7 @@ in
     containers = lib.mapAttrs (name: s: {
       autoStart = false;
       privateNetwork = true;
-      hostAddress = "${subnet s}.1";
+      hostAddress = gateway s;
       localAddress = "${subnet s}.2";
       privateUsers = s.uidBase;
       extraFlags = [
@@ -149,7 +157,7 @@ in
         imports = [ cfg.tenantModule ];
         # Reuse the host's package set, and with it its unfree allowlist.
         nixpkgs.pkgs = pkgs;
-        networking.nameservers = cfg.tenantNameservers;
+        networking.nameservers = [ (gateway s) ];
         system.stateVersion = config.system.stateVersion;
       };
     }) cfg.tenantSlots;
@@ -172,6 +180,26 @@ in
         preStart = lib.mkAfter ''
           install -d -o 0 -g 0 -m 755 ${root}/home ${root}/nix ${root}/nix/var ${root}/nix/var/nix
         '';
+        # The bandwidth ceiling, on the host's end of the veth, which tenant
+        # root can't reconfigure. Downloads leave the host through it and
+        # are shaped, with cake's RTT for long paths so that single flows
+        # fill it. Uploads arrive through it, where they can only be policed,
+        # with 50 ms of burst; they arrive GSO-sized, so the policer's MTU is
+        # the largest GSO packet. The desktop stream to hostd is the user's
+        # own and exempt.
+        postStart =
+          let
+            dev = "ve-${name}";
+            rate = "${toString s.bandwidth}mbit";
+          in
+          lib.mkAfter ''
+            tc qdisc replace dev ${dev} root cake bandwidth ${rate} rtt 300ms
+            tc qdisc replace dev ${dev} clsact
+            tc filter replace dev ${dev} ingress pref 1 protocol ip \
+              flower dst_ip ${gateway s} ip_proto tcp src_port 5901 action pass
+            tc filter replace dev ${dev} ingress pref 2 matchall action police \
+              rate ${rate} burst ${toString (s.bandwidth * 6250)} mtu 64kb conform-exceed drop/ok
+          '';
         serviceConfig = {
           MemoryMax = s.memory;
           CPUQuota = s.cpu;
@@ -193,26 +221,57 @@ in
       tables.lexe-cloud = {
         family = "inet";
         content = ''
-          # Tenants may reach the internet and their nameservers, nothing
-          # else. No IPv6 is routed to them.
+          # Tenants reach the internet, except outbound mail and DNS
+          # resolvers other than the host's. Nothing reaches a tenant through
+          # the host but replies. No IPv6 is routed to them.
           chain forward {
             type filter hook forward priority filter - 10; policy accept;
             iifname "ve-*" oifname "ve-*" drop
-            iifname "ve-*" ip daddr { ${lib.concatStringsSep ", " cfg.tenantNameservers} } meta l4proto { tcp, udp } th dport 53 accept
+            oifname "ve-*" ct state established,related accept
+            oifname "ve-*" drop
             iifname "ve-*" ip daddr { ${lib.concatStringsSep ", " deniedNetworks} } drop
+            iifname "ve-*" tcp dport { 25, 465, 587 } drop
+            iifname "ve-*" meta l4proto { tcp, udp } th dport { 53, 853 } drop
             iifname "ve-*" meta nfproto ipv6 drop
           }
 
-          # Nothing on the host listens for tenants; the host may still
-          # connect to them (e.g. to tunnel a desktop).
+          # The host serves tenants DNS, each at its gateway address, and
+          # nothing else; the host may still connect to them (e.g. hostd to
+          # a desktop).
           chain input {
             type filter hook input priority filter - 10; policy accept;
             iifname "ve-*" ct state established,related accept
+            iifname . ip daddr { ${dnsListeners} } meta l4proto { tcp, udp } th dport 53 accept
             iifname "ve-*" drop
           }
         '';
       };
     };
+
+    # NixOS containers address their veths themselves. Keep networkd's
+    # default for container veths (a DHCP server, link-local and pool
+    # addresses, router advertisements) off them, so the host has one
+    # address towards each tenant: its gateway.
+    systemd.network.networks."10-lexe-cloud-tenants" = {
+      matchConfig.Name = "ve-*";
+      linkConfig.Unmanaged = true;
+    };
+
+    # Tenants resolve through the host's resolver at their gateway, which
+    # resolved binds with IP_FREEBIND before the slot's veth exists. The NixOS
+    # firewall lets DNS in on the veths; the `input` chain above narrows it to
+    # each slot's own gateway.
+    services.resolved = {
+      enable = true;
+      settings.Resolve.DNSStubListenerExtra = lib.mapAttrsToList (_: gateway) cfg.tenantSlots;
+    };
+    networking.firewall.interfaces = lib.mapAttrs' (
+      name: _:
+      lib.nameValuePair "ve-${name}" {
+        allowedTCPPorts = [ 53 ];
+        allowedUDPPorts = [ 53 ];
+      }
+    ) cfg.tenantSlots;
 
     # The kernel log is host-wide; keep it from tenant root.
     boot.kernel.sysctl."kernel.dmesg_restrict" = 1;

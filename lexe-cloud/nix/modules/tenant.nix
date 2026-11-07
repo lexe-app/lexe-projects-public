@@ -44,8 +44,8 @@ in
   };
   security.sudo.wheelNeedsPassword = false;
 
-  # eth0's static address comes from the host, and so do the nameservers
-  # resolved uses.
+  # eth0's static address comes from the host, and so does the nameserver
+  # resolved uses: the host's resolver, at the gateway.
   networking.useHostResolvConf = false;
   services.resolved = {
     enable = true;

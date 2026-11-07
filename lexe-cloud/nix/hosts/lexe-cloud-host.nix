@@ -4,9 +4,8 @@
   networking.hostName = "lexe-cloud-host";
 
   lexe-cloud = {
-    # Azure's recursive resolver, which also serves as the wire server
-    # (168.63.129.16): DNS only.
-    tenantNameservers = [ "168.63.129.16" ];
+    # Azure's wire server, also its recursive resolver, which tenants reach
+    # only through the host's.
     tenantDeniedNetworks = [ "168.63.129.16/32" ];
 
     tenantSlots = {

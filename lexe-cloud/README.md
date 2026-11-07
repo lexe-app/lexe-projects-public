@@ -29,8 +29,8 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/base-disk.nix`: the mutable layout of Lexe's Gen2 base image,
   for the test host that is switched in place.
 - `nix/modules/host.nix`: `lexe-cloud.tenantSlots.<slot>` becomes a container
-  with its own uid range, veth, firewall and cgroup limits, which hostd
-  starts for a provisioned tenant.
+  with its own uid range, veth, egress policy, bandwidth ceiling and cgroup
+  limits, which hostd starts for a provisioned tenant.
 - `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Chrome,
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
@@ -235,6 +235,14 @@ The host's tenant slots are `lexe-cloud.tenantSlots` in
 (a fresh multiple of 65536; it also picks the slot's subnet, here
 10.231.6.0/24) and deploy. A host with one slot is a dedicated host.
 
+A tenant reaches the internet and nothing else: not the host, other
+tenants, private or link-local ranges (the VNet, IMDS) or Azure's wire
+server, no outbound mail (ports 25, 465 and 587), and DNS only through the
+host's resolver at its gateway, `10.231.<n>.1` (DNS over HTTPS looks like
+any other HTTPS, so it gets through). Its traffic is capped at the slot's
+`bandwidth`, 100 Mbit/s each way by default, except its desktop stream to
+hostd. `lexe-cloud/proto/egress-test.sh` probes all of it on a test host.
+
 The `lexe-cloud` CLI (`client/`) provisions tenants. Every host command
 first fetches `/attest` with a fresh nonce over TLS that records the
 certificate the host presents, verifies the document as
@@ -419,13 +427,16 @@ TDX) on 2026-11-06, in addition to the shell prototype's:
   renamed `eth0`, and the host runs no DHCP server. Each tenant's /24 is
   derived from its uid base. The copied `/etc/resolv.conf` points at the
   host's resolved stub, which is unreachable from the tenant, so tenants
-  run their own resolved against Azure's resolver.
+  run their own resolved against the host's, at their gateway.
+- Under networkd, systemd's `80-container-ve.network` also configured the
+  tenants' veths: a DHCP server, router advertisements, and link-local and
+  `192.168.x.x/28` addresses, from the first of which the host connected
+  to tenants. `host.nix` leaves `ve-*` unmanaged.
 - nftables matches interfaces with `ve-*`; iptables' `ve-+` matches
   nothing. The policy is stricter than the prototype's, which let tenants
   reach the host's own sshd (through their gateway address) and every
-  other VM in the VNet. Now only the internet and DNS are reachable.
-  Probed: bob, the host's sshd via either gateway, 10.3.1.4, IMDS and the
-  wire server time out; DNS and HTTPS work.
+  other VM in the VNet. Now only the internet is reachable (see
+  "Tenants").
 - nixpkgs' `azure-common.nix` turns on cloud-init, so `azure.nix` mirrors
   Lexe's waagent-only profile instead. waagent's run-command runs anything
   an Azure RBAC holder sends as root (it is how this VM was first keyed),
