@@ -7,6 +7,10 @@ publish = false
 
 [dependencies]
 
+# --- LEXE --- #
+
+lexe-std = { workspace = true }
+
 # --- WORKSPACE --- #
 
 hex = { workspace = true }

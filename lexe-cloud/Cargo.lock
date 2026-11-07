@@ -1489,6 +1489,7 @@ name = "lexe-cloud-core"
 version = "0.0.0"
 dependencies = [
  "hex",
+ "lexe-std",
  "ring",
  "semver",
  "serde",
@@ -1522,6 +1523,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "lexe-std"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da31ce6d76568e1006a9b9dea562d5a244cf427426421938f8aa068322256e7"
 
 [[package]]
 name = "libc"

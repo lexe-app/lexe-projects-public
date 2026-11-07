@@ -21,6 +21,7 @@ dcap-qvl = { version = "0.7.1", default-features = false, features = [
 ] }
 der = { version = "0.8", features = ["alloc", "pem"] }
 hex = "0.4"
+lexe-std = "0.1.27"
 percent-encoding = "2"
 rand = "0.8"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
