@@ -1,7 +1,9 @@
 # The NixOS system inside each tenant container, replacing proto's
 # debootstrapped Ubuntu base: the `agent` user (uid 1000, password-less
 # sudo, home on the tenant's LUKS volume), an Xfce desktop on TigerVNC's
-# Xvnc served by noVNC on port 6080, Google Chrome, and a basic toolbox.
+# Xvnc on port 5901, Google Chrome, and a basic toolbox. Only the host
+# reaches the VNC port: hostd serves it to the tenant's owner, end to end
+# encrypted (hostd/src/desktop.rs).
 # The agent installs its own toolchains (rustup, nvm, ...): nix-ld runs
 # their generic Linux binaries, and the host's nix-daemon serves
 # `nix shell` / `nix profile`.
@@ -49,7 +51,7 @@ in
     enable = true;
     settings.Resolve.LLMNR = false;
   };
-  networking.firewall.allowedTCPPorts = [ 6080 ];
+  networking.firewall.allowedTCPPorts = [ 5901 ];
 
   services.xserver.desktopManager.xfce = {
     enable = true;
@@ -57,10 +59,10 @@ in
   };
   fonts.enableDefaultPackages = true;
 
-  # Xvnc on :1 (localhost only), an Xfce session on it, and noVNC on 6080,
-  # which only the host can reach.
+  # Xvnc on :1 and port 5901, without authentication since only hostd
+  # reaches it, and an Xfce session on it.
   systemd.services.lexe-cloud-desktop = {
-    description = "lexe.cloud desktop (Xvnc + Xfce + noVNC on :6080)";
+    description = "lexe.cloud desktop (Xvnc on :5901 + Xfce)";
     wantedBy = [ "multi-user.target" ];
     wants = [ "user@${toString uid}.service" ];
     after = [
@@ -86,15 +88,15 @@ in
       fi
 
       ${lib.getExe' pkgs.tigervnc "Xvnc"} :1 -geometry 1440x900 -depth 24 \
-        -SecurityTypes None -localhost -rfbport 5901 -AlwaysShared &
+        -SecurityTypes None -rfbport 5901 -AlwaysShared &
+      xvnc=$!
       for _ in $(seq 50); do
         ${lib.getExe pkgs.xdpyinfo} >/dev/null 2>&1 && break
         sleep 0.2
       done
       ${lib.getExe' pkgs.dbus "dbus-launch"} --exit-with-session \
         ${lib.getExe' pkgs.xfce4-session "xfce4-session"} &
-      exec ${lib.getExe pkgs.python3Packages.websockify} \
-        --web=${pkgs.novnc}/share/webapps/novnc 0.0.0.0:6080 localhost:5901
+      wait "$xvnc"
     '';
   };
 

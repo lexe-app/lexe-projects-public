@@ -1,4 +1,4 @@
-# Usage: lexe-cloud-tenant <status|ip|run|desktop-url> <slot> [args...]
+# Usage: lexe-cloud-tenant <status|ip|run|vnc> <slot> [args...]
 #
 #   run <slot> [systemd-run options] <cmd...>
 #       Runs <cmd> inside the slot's tenant, as root unless given
@@ -7,7 +7,7 @@
 # hostd starts and stops tenants; `lexe-cloud status` shows which slot a
 # tenant is in. Run as root on the host.
 
-usage="usage: lexe-cloud-tenant <status|ip|run|desktop-url> <slot> [args...]"
+usage="usage: lexe-cloud-tenant <status|ip|run|vnc> <slot> [args...]"
 cmd=${1:?$usage}
 name=${2:?$usage}
 shift 2
@@ -38,8 +38,9 @@ run)
   exec systemd-run -q -M "$name" --wait --pipe --collect \
     --property=ExecSearchPath=$path --setenv=PATH=$path "$@"
   ;;
-desktop-url)
-  echo "http://$(tenant_ip):6080/vnc.html?autoconnect=1&resize=scale"
+vnc)
+  # The desktop's VNC server, which only the host reaches.
+  echo "$(tenant_ip):5901"
   ;;
 *)
   echo "$usage" >&2

@@ -257,14 +257,16 @@ On the host, `lexe-cloud-tenant` reaches into a slot:
 `sudo lexe-cloud-tenant run slot1 --uid=agent -- id`,
 `lexe-cloud-tenant ip slot1`.
 
-To view a desktop from your machine: `lexe-cloud/ops/desktop-tunnel.sh slot1` (set
-`SSH_OPTS` for your keys), then <http://localhost:6080/vnc.html?autoconnect=1&resize=scale>.
-Without the script, tunnel by hand (a slot at uid base `n * 65536` lives
-at `10.231.<n>.2`, so slot1 is `10.231.2.2`, slot3 `10.231.4.2`):
+Each tenant's Xvnc listens on port 5901, which only the host reaches;
+users open their desktop through hostd (see "Desktop sessions"). To debug
+one with a VNC viewer: `lexe-cloud/ops/desktop-tunnel.sh slot1` (set
+`SSH_OPTS` for your keys), then `vncviewer localhost:5901`. Without the
+script, tunnel by hand (a slot at uid base `n * 65536` lives at
+`10.231.<n>.2`, so slot1 is `10.231.2.2`, slot3 `10.231.4.2`):
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -p 22022 -J azureuser@104.42.47.113 \
-  -L 6080:10.231.4.2:6080 deploy@10.3.1.7
+  -L 5901:10.231.4.2:5901 deploy@10.3.1.7
 ```
 For the agent stack, put `TINFOIL_API_KEY=...` in the tenant's
 `/home/agent/env/sensitive.sh`; the router starts when the file changes.
