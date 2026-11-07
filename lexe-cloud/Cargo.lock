@@ -1535,6 +1535,7 @@ dependencies = [
  "der 0.8.3",
  "lexe-byte-array",
  "lexe-cloud-core",
+ "lexe-crypto",
  "lexe-hex",
  "lexe-sha256",
  "percent-encoding",

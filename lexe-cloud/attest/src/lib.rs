@@ -1,6 +1,7 @@
-//! Verifies a host's [`AttestationDoc`] against a [`VmPolicy`]: the
+//! Verifies a host's [`AttestationDoc`] against a [`ReleasePolicy`]: the
 //! platform evidence is genuine and fresh, the host is in a known cloud,
-//! and its live measurements match a trusted release.
+//! and its live measurements match a trusted release, pinned by a manifest
+//! or proven to be in the release log.
 //!
 //! - [`tdx`]: the TD quote, against Intel's root and the caller's collateral.
 //! - [`hcl`]: Azure's HCL report, which binds the vTPM's attestation key (AK)
@@ -8,13 +9,18 @@
 //! - [`ak`]: the AK certificate chain to Microsoft's vTPM root, the proof of
 //!   cloud.
 //! - [`tpm`]: the AK-signed TPM quote, which carries the nonce and the PCRs.
+//! - [`log`]: a release proof from the release log.
 //! - [`inspect`]: every field of a document, unverified, for humans.
 //! - `fetch` (feature `fetch`): collateral from Intel PCS.
 //!
 //! [`AttestationDoc`]: lexe_cloud_core::attest::AttestationDoc
 //! [`VmPolicy`]: lexe_cloud_core::release::VmPolicy
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use dcap_qvl::{QuoteCollateralV3, TcbStatus};
 use lexe_cloud_core::{
@@ -22,19 +28,41 @@ use lexe_cloud_core::{
         AttestationDoc, AzureCvmEvidence, Evidence, Nonce, TdxEvidence,
         qualifying_data,
     },
+    log::{Floor, LogPolicy, ReleaseProof},
     measure::{Measurements, Sha256Digest, Sha384Digest, TdxMeasurements},
     release::{ImageRelease, UntrustedHost, VmPolicy},
 };
 
-use crate::{hcl::HclReport, tdx::VerifiedQuote};
+use crate::{hcl::HclReport, log::LogError, tdx::VerifiedQuote};
 
 pub mod ak;
 #[cfg(feature = "fetch")]
 pub mod fetch;
 pub mod hcl;
 pub mod inspect;
+pub mod log;
 pub mod tdx;
 pub mod tpm;
+
+/// Which releases a verifier trusts.
+#[derive(Copy, Clone, Debug)]
+pub enum ReleasePolicy<'a> {
+    /// The releases a manifest pins.
+    Pinned(&'a VmPolicy),
+    /// The release the host proves is in the log, unless a proven
+    /// revocation names its image.
+    Logged {
+        policy: &'a LogPolicy,
+        proof: &'a ReleaseProof,
+        revocations: &'a [ReleaseProof],
+    },
+}
+
+impl<'a> From<&'a VmPolicy> for ReleasePolicy<'a> {
+    fn from(policy: &'a VmPolicy) -> Self {
+        Self::Pinned(policy)
+    }
+}
 
 /// A host that passed every check.
 #[derive(Clone, Debug)]
@@ -44,6 +72,8 @@ pub struct Verified {
     /// The trusted release its measurements match; `None` if the policy
     /// trusts any measurements.
     pub release: Option<ImageRelease>,
+    /// The client's new floor, if the release came from the log.
+    pub floor: Option<Floor>,
     /// The host's live measurements.
     pub measurements: Measurements,
     /// The TD quote: the Intel platform that signed it and its TCB.
@@ -102,6 +132,8 @@ pub enum VerifyError {
     #[error("PCR values do not hash to the TPM quote's PCR digest")]
     PcrDigestMismatch,
 
+    #[error("Release proof rejected: {0}")]
+    Log(#[from] LogError),
     #[error("Untrusted host: {0}")]
     Untrusted(#[from] UntrustedHost),
 }
@@ -112,11 +144,11 @@ pub enum VerifyError {
 /// `collateral` is Intel's collateral for the document's TD quote, which
 /// the caller supplies (see `fetch`). Every certificate and the collateral
 /// must be valid at `now`.
-pub fn verify(
+pub fn verify<'a>(
     doc: &AttestationDoc,
     expected_nonce: &Nonce,
     expected_tls_cert: &Sha256Digest,
-    policy: &VmPolicy,
+    policy: impl Into<ReleasePolicy<'a>>,
     collateral: &QuoteCollateralV3,
     now: SystemTime,
 ) -> Result<Verified, VerifyError> {
@@ -130,6 +162,26 @@ pub fn verify(
         return Err(VerifyError::TlsCertMismatch);
     }
 
+    // A logged release is then trusted as if a manifest pinned it alone.
+    let (policy, floor) = match policy.into() {
+        ReleasePolicy::Pinned(policy) => (Cow::Borrowed(policy), None),
+        ReleasePolicy::Logged {
+            policy,
+            proof,
+            revocations,
+        } => {
+            let logged = log::verify_release(proof, policy, revocations)?;
+            let pinned = VmPolicy {
+                allow_debug: policy.allow_debug,
+                trusted_releases: Some(BTreeMap::from([(
+                    logged.version,
+                    logged.image,
+                )])),
+            };
+            (Cow::Owned(pinned), Some(logged.floor))
+        }
+    };
+
     let qualifying_data = qualifying_data(expected_nonce, expected_tls_cert);
     let (quote, measurements) = match &doc.evidence {
         Evidence::AzureCvm(evidence) =>
@@ -142,6 +194,7 @@ pub fn verify(
     Ok(Verified {
         version: doc.release.clone(),
         release: release.cloned(),
+        floor,
         measurements,
         quote,
     })
