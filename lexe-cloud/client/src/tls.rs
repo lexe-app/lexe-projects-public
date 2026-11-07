@@ -2,8 +2,8 @@
 //! no CA vouches for it; the host's attestation document binds its SHA-256
 //! instead.
 //!
-//! - [`RecordingVerifier`] accepts any certificate and records its hash, for
-//!   fetching the document.
+//! - [`RecordingVerifier`] accepts any certificate and records it, for fetching
+//!   the document.
 //! - [`PinnedVerifier`] accepts only the certificate a verified document binds.
 //!
 //! Both check the handshake signature, so the host holds the certificate's
@@ -33,12 +33,12 @@ static SIGNATURE_ALGORITHMS: WebPkiSupportedAlgorithms =
         )],
     };
 
-/// Accepts the certificate the host presents and records its SHA-256. A
-/// second, different certificate is refused, so that what it records is
-/// the certificate of every connection it verified.
+/// Accepts the certificate the host presents and records it. A second,
+/// different certificate is refused, so that what it records is the
+/// certificate of every connection it verified.
 #[derive(Debug, Default)]
 pub struct RecordingVerifier {
-    presented: Mutex<Option<Sha256Digest>>,
+    presented: Mutex<Option<CertificateDer<'static>>>,
 }
 
 /// Accepts only the certificate whose SHA-256 is `pinned`.
@@ -59,10 +59,15 @@ pub fn client_config(verifier: Arc<dyn ServerCertVerifier>) -> ClientConfig {
     config
 }
 
+/// The certificate hash an attestation document binds: SHA-256 of the DER.
+pub fn cert_hash(cert: &CertificateDer<'_>) -> Sha256Digest {
+    Sha256Digest::new(sha256::digest(cert).to_array())
+}
+
 impl RecordingVerifier {
-    /// The SHA-256 of the certificate the host presented, if any.
-    pub fn presented(&self) -> Option<Sha256Digest> {
-        *self.presented.lock().unwrap()
+    /// The DER certificate the host presented, if any.
+    pub fn presented(&self) -> Option<CertificateDer<'static>> {
+        self.presented.lock().unwrap().clone()
     }
 }
 
@@ -81,14 +86,14 @@ impl ServerCertVerifier for RecordingVerifier {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let cert = cert_hash(end_entity);
         let mut presented = self.presented.lock().unwrap();
-        match *presented {
-            Some(recorded) if recorded != cert => Err(rustls::Error::General(
-                "The host presented a second certificate".to_owned(),
-            )),
+        match &*presented {
+            Some(recorded) if recorded != end_entity =>
+                Err(rustls::Error::General(
+                    "The host presented a second certificate".to_owned(),
+                )),
             _ => {
-                *presented = Some(cert);
+                *presented = Some(end_entity.clone().into_owned());
                 Ok(ServerCertVerified::assertion())
             }
         }
@@ -157,11 +162,6 @@ impl ServerCertVerifier for PinnedVerifier {
     }
 }
 
-/// The certificate hash an attestation document binds: SHA-256 of the DER.
-fn cert_hash(cert: &CertificateDer<'_>) -> Sha256Digest {
-    Sha256Digest::new(sha256::digest(cert).to_array())
-}
-
 fn verify_tls13_signature(
     message: &[u8],
     cert: &CertificateDer<'_>,
@@ -207,9 +207,9 @@ mod test {
         assert_eq!(recorder.presented(), None);
         verify(&recorder, &a).unwrap();
         verify(&recorder, &a).unwrap();
-        assert_eq!(recorder.presented(), Some(cert_hash(&a)));
+        assert_eq!(recorder.presented(), Some(a.clone()));
         verify(&recorder, &b).unwrap_err();
-        assert_eq!(recorder.presented(), Some(cert_hash(&a)));
+        assert_eq!(recorder.presented(), Some(a));
     }
 
     #[test]

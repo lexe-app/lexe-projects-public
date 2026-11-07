@@ -74,6 +74,7 @@ impl HostClient {
             .context("Failed to fetch the attestation document")?;
         let tls_cert = recorder
             .presented()
+            .map(|cert| tls::cert_hash(&cert))
             .context("The host presented no certificate")?;
 
         let collateral = match collateral {
