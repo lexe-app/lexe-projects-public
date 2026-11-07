@@ -187,11 +187,11 @@ fn verify_tdx(
     }
 
     let measurements = Measurements::Tdx(TdxMeasurements {
-        mrtd: Sha384Digest(report.mr_td),
-        rtmr0: Sha384Digest(report.rt_mr0),
-        rtmr1: Sha384Digest(report.rt_mr1),
-        rtmr2: Sha384Digest(report.rt_mr2),
-        rtmr3: Sha384Digest(report.rt_mr3),
+        mrtd: Sha384Digest::new(report.mr_td),
+        rtmr0: Sha384Digest::new(report.rt_mr0),
+        rtmr1: Sha384Digest::new(report.rt_mr1),
+        rtmr2: Sha384Digest::new(report.rt_mr2),
+        rtmr3: Sha384Digest::new(report.rt_mr3),
     });
     Ok((quote, measurements))
 }
@@ -241,7 +241,7 @@ mod test {
     /// Trusts release 0.1.0 with `pcrs` on Azure.
     fn policy(debug: bool, pcrs: AzureCvmMeasurements) -> VmPolicy {
         let release = ImageRelease {
-            image_id: Sha256Digest([1; 32]),
+            image_id: Sha256Digest::new([1; 32]),
             revision: "0".repeat(40),
             release_date: "2026-11-07".to_owned(),
             release_url: "https://example.invalid/v0.1.0".to_owned(),
@@ -282,6 +282,14 @@ mod test {
         );
     }
 
+    /// Pins the wire format: the real document re-serializes as it came.
+    #[test]
+    fn real_azure_doc_json_is_stable() {
+        let json = serde_json::from_str::<serde_json::Value>(AZURE_3_DOC_JSON);
+        let reserialized = serde_json::to_value(azure_3_doc());
+        assert_eq!(reserialized.unwrap(), json.unwrap());
+    }
+
     #[test]
     fn document_must_answer_the_challenge() {
         let collateral = azure_collateral();
@@ -295,8 +303,8 @@ mod test {
         );
 
         let (nonce, tls_cert) = azure_3_challenge();
-        let other_nonce = Nonce([0; 32]);
-        let other_cert = Sha256Digest([0; 32]);
+        let other_nonce = Nonce::new([0; 32]);
+        let other_cert = Sha256Digest::new([0; 32]);
         let verify = |doc, nonce, cert| {
             verify(doc, nonce, cert, &ANY_RELEASE, &collateral, now())
         };
@@ -336,7 +344,7 @@ mod test {
         azure_evidence(&mut doc)
             .tpm_quote
             .pcrs
-            .insert(9, Sha256Digest([0; 32]));
+            .insert(9, Sha256Digest::new([0; 32]));
         assert_eq!(verify(&doc), VerifyError::PcrDigestMismatch);
 
         let mut doc = azure_3_doc();
@@ -392,7 +400,7 @@ mod test {
         );
 
         let other = AzureCvmMeasurements {
-            pcr9: Sha256Digest([9; 32]),
+            pcr9: Sha256Digest::new([9; 32]),
             ..pcrs
         };
         assert_eq!(

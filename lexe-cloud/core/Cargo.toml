@@ -9,17 +9,19 @@ publish = false
 
 # --- LEXE --- #
 
+lexe-byte-array = { workspace = true }
+lexe-serde = { workspace = true }
 lexe-std = { workspace = true }
 
 # --- WORKSPACE --- #
 
-hex = { workspace = true }
 ring = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_with = { workspace = true, features = ["base64", "hex"] }
+serde_with = { workspace = true, features = ["alloc"] }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+lexe-hex = { workspace = true }
 serde_json = { workspace = true }

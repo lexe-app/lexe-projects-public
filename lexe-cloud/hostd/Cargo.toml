@@ -9,6 +9,7 @@ publish = false
 
 # --- LEXE --- #
 
+lexe-byte-array = { workspace = true }
 lexe-cloud-core = { path = "../core" }
 lexe-logger = { workspace = true, features = ["subscriber"] }
 lexe-tls-core = { workspace = true }

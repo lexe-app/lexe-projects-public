@@ -25,7 +25,7 @@ pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest)> {
     let cert = params.self_signed(&key)?.der().clone();
     let cert_hash = digest::digest(&digest::SHA256, &cert);
     let cert_hash =
-        Sha256Digest(cert_hash.as_ref().try_into().expect("32 bytes"));
+        Sha256Digest::new(cert_hash.as_ref().try_into().expect("32 bytes"));
     let key =
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
 

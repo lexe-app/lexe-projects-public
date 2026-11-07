@@ -47,7 +47,7 @@ impl Platform {
 fn fake_evidence() -> Evidence {
     let pcrs = azure::QUOTE_PCRS
         .into_iter()
-        .map(|index| (index, Sha256Digest([0; 32])))
+        .map(|index| (index, Sha256Digest::new([0; 32])))
         .collect();
     Evidence::AzureCvm(AzureCvmEvidence {
         td_quote: FAKE_EVIDENCE.to_vec(),

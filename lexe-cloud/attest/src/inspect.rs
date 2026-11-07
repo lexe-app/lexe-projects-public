@@ -48,7 +48,7 @@ pub fn inspect(doc: &AttestationDoc) -> Vec<Section> {
     let mut document = Section::new("Document");
     document.add("version", doc.version);
     document.add("release", &doc.release);
-    document.add("nonce", hex::encode(doc.nonce.0));
+    document.add("nonce", doc.nonce);
     document.add("tls-cert", doc.tls_cert);
 
     let evidence = match &doc.evidence {
@@ -324,8 +324,8 @@ mod test {
         let doc = AttestationDoc {
             version: ATTESTATION_DOC_VERSION,
             release: Version::new(0, 1, 0),
-            nonce: Nonce([1; 32]),
-            tls_cert: Sha256Digest([2; 32]),
+            nonce: Nonce::new([1; 32]),
+            tls_cert: Sha256Digest::new([2; 32]),
             evidence: Evidence::Tdx(TdxEvidence {
                 td_quote: AZURE_2_QUOTE[..100].to_vec(),
             }),

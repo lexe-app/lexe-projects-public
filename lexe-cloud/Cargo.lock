@@ -219,6 +219,12 @@ checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
 
 [[package]]
 name = "base64"
+version = "0.21.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
+
+[[package]]
+name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
@@ -1501,6 +1507,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexe-byte-array"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39da99c99e0bcec80cf37ad91ec074993b319efd41b3ed5076769b72199e1a93"
+dependencies = [
+ "lexe-hex",
+]
+
+[[package]]
 name = "lexe-cloud-attest"
 version = "0.0.0"
 dependencies = [
@@ -1528,7 +1543,9 @@ dependencies = [
 name = "lexe-cloud-core"
 version = "0.0.0"
 dependencies = [
- "hex",
+ "lexe-byte-array",
+ "lexe-hex",
+ "lexe-serde",
  "lexe-std",
  "ring",
  "semver",
@@ -1549,6 +1566,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "hex",
+ "lexe-byte-array",
  "lexe-cloud-core",
  "lexe-logger",
  "lexe-tls-core",
@@ -1567,6 +1585,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexe-hex"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacacb488371f55cf66b41f7afab2eb3a4b4e7a7c45c0e73c47282d8850b44c2"
+
+[[package]]
 name = "lexe-logger"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1576,6 +1600,17 @@ dependencies = [
  "http",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "lexe-serde"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ad79ca568af58fe45cf2590bd753016391367469cd8cf7fa2a8754cd1dee022"
+dependencies = [
+ "base64 0.21.7",
+ "lexe-hex",
+ "serde_core",
 ]
 
 [[package]]

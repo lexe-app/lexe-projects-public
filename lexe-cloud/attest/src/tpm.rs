@@ -102,7 +102,7 @@ pub fn verify_quote(
 /// SHA-256 over the PCR values in index order.
 fn pcr_digest(pcrs: &BTreeMap<u8, Sha256Digest>) -> [u8; 32] {
     pcrs.values()
-        .fold(Sha256::new(), |hasher, value| hasher.chain_update(value.0))
+        .fold(Sha256::new(), |hasher, value| hasher.chain_update(value))
         .finalize()
         .into()
 }
@@ -329,7 +329,7 @@ mod test {
     }
 
     fn os_pcrs() -> BTreeMap<u8, Sha256Digest> {
-        BTreeMap::from(OS_PCRS.map(|i| (i, Sha256Digest([i; 32]))))
+        BTreeMap::from(OS_PCRS.map(|i| (i, Sha256Digest::new([i; 32]))))
     }
 
     fn quote(attest: Vec<u8>, pcrs: BTreeMap<u8, Sha256Digest>) -> TpmQuote {
@@ -352,9 +352,9 @@ mod test {
         let key = test_key();
         let attest = attest_bytes(&QD, &os_pcrs());
         let expected = AzureCvmMeasurements {
-            pcr4: Sha256Digest([4; 32]),
-            pcr9: Sha256Digest([9; 32]),
-            pcr11: Sha256Digest([11; 32]),
+            pcr4: Sha256Digest::new([4; 32]),
+            pcr9: Sha256Digest::new([9; 32]),
+            pcr11: Sha256Digest::new([11; 32]),
         };
         let max_salt = 256 - 32 - 2;
         for signature in [
@@ -372,7 +372,7 @@ mod test {
 
         // More PCRs than the OS ones are fine, if all are given.
         let mut pcrs = os_pcrs();
-        pcrs.insert(7, Sha256Digest([7; 32]));
+        pcrs.insert(7, Sha256Digest::new([7; 32]));
         let quote = quote(attest_bytes(&QD, &pcrs), pcrs);
         assert_eq!(verify(&quote).unwrap(), expected);
     }
@@ -460,7 +460,7 @@ mod test {
         let attest = attest_bytes(&QD, &os_pcrs());
 
         let mut pcrs = os_pcrs();
-        pcrs.insert(9, Sha256Digest([0; 32]));
+        pcrs.insert(9, Sha256Digest::new([0; 32]));
         assert_eq!(
             verify(&quote(attest.clone(), pcrs)),
             Err(VerifyError::PcrDigestMismatch)
@@ -469,7 +469,7 @@ mod test {
         let mut missing = os_pcrs();
         missing.remove(&9);
         let mut extra = os_pcrs();
-        extra.insert(0, Sha256Digest([0; 32]));
+        extra.insert(0, Sha256Digest::new([0; 32]));
         for pcrs in [missing, extra] {
             assert_eq!(
                 verify(&quote(attest.clone(), pcrs)),

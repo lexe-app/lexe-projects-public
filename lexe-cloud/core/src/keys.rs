@@ -6,6 +6,7 @@
 //! `label || id` as info, so a disk opens on any trusted host and the salt
 //! and labels must never change for the life of a disk.
 
+use lexe_byte_array::ByteArray;
 use lexe_std::array;
 use ring::hkdf;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -30,12 +31,12 @@ impl RootSecret {
 
     /// The key for a user's portable data disk.
     pub fn derive_data_disk_key(&self, id: &DataDiskId) -> DiskKey {
-        self.derive(b"data disk", id.as_bytes())
+        self.derive(b"data disk", id.as_array())
     }
 
     /// The key for an instance's disposable state.
     pub fn derive_instance_key(&self, id: &InstanceId) -> DiskKey {
-        self.derive(b"instance", id.as_bytes())
+        self.derive(b"instance", id.as_array())
     }
 
     fn derive(&self, label: &[u8], id: &[u8; 16]) -> DiskKey {
@@ -67,14 +68,16 @@ impl hkdf::KeyType for DiskKeyLen {
 
 #[cfg(test)]
 mod test {
+    use lexe_hex::hex;
+
     use super::*;
 
     #[test]
     fn derived_keys_are_distinct_per_label_and_id() {
         let r = RootSecret::from_bytes([1; 32]);
-        let a = DataDiskId::from_bytes([1; 16]);
-        let b = DataDiskId::from_bytes([2; 16]);
-        let same_bytes_as_a = InstanceId::from_bytes([1; 16]);
+        let a = DataDiskId::from_array([1; 16]);
+        let b = DataDiskId::from_array([2; 16]);
+        let same_bytes_as_a = InstanceId::from_array([1; 16]);
         let ka = r.derive_data_disk_key(&a);
         assert_eq!(ka.expose(), r.derive_data_disk_key(&a).expose());
         assert_ne!(ka.expose(), r.derive_data_disk_key(&b).expose());
@@ -90,7 +93,7 @@ mod test {
     #[test]
     fn data_disk_key_vector() {
         let r = RootSecret::from_bytes([0; 32]);
-        let id = DataDiskId::from_bytes([0; 16]);
+        let id = DataDiskId::from_array([0; 16]);
         let key = r.derive_data_disk_key(&id);
         let hex = hex::encode(key.expose());
         // Recomputed independently with an HMAC-based HKDF in Python.

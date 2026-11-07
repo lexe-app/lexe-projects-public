@@ -118,15 +118,15 @@ mod test {
 
     fn release(debug: bool) -> ImageRelease {
         ImageRelease {
-            image_id: Sha256Digest([1; 32]),
+            image_id: Sha256Digest::new([1; 32]),
             revision: "0".repeat(40),
             release_date: "2026-11-07".to_owned(),
             release_url: "https://example.invalid/v0.1.0".to_owned(),
             debug,
             azure_cvm: Some(AzureCvmMeasurements {
-                pcr4: Sha256Digest([4; 32]),
-                pcr9: Sha256Digest([9; 32]),
-                pcr11: Sha256Digest([11; 32]),
+                pcr4: Sha256Digest::new([4; 32]),
+                pcr9: Sha256Digest::new([9; 32]),
+                pcr11: Sha256Digest::new([11; 32]),
             }),
             tdx: None,
         }
@@ -147,18 +147,18 @@ mod test {
             Err(UntrustedHost::UnknownVersion)
         );
         let mut wrong = release(false);
-        wrong.azure_cvm.as_mut().unwrap().pcr11 = Sha256Digest([0; 32]);
+        wrong.azure_cvm.as_mut().unwrap().pcr11 = Sha256Digest::new([0; 32]);
         let wrong = wrong.measurements(Platform::AzureCvm).unwrap();
         assert_eq!(
             policy.trusted_release(&v, &wrong),
             Err(UntrustedHost::MeasurementMismatch)
         );
         let tdx = Measurements::Tdx(TdxMeasurements {
-            mrtd: Sha384Digest([0; 48]),
-            rtmr0: Sha384Digest([0; 48]),
-            rtmr1: Sha384Digest([0; 48]),
-            rtmr2: Sha384Digest([0; 48]),
-            rtmr3: Sha384Digest([0; 48]),
+            mrtd: Sha384Digest::new([0; 48]),
+            rtmr0: Sha384Digest::new([0; 48]),
+            rtmr1: Sha384Digest::new([0; 48]),
+            rtmr2: Sha384Digest::new([0; 48]),
+            rtmr3: Sha384Digest::new([0; 48]),
         });
         assert_eq!(
             policy.trusted_release(&v, &tdx),

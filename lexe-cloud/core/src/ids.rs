@@ -1,79 +1,61 @@
-//! Identifiers. All are 16 random bytes, shown as hex, and are public: they
-//! name things in the control plane and in HKDF labels, so none may be
-//! derived from a secret.
+//! Identifiers. All are 16 random bytes, serialized as 32-character hex
+//! strings, and are public: they name things in the control plane and in
+//! HKDF labels, so none may be derived from a secret.
 
-use std::{fmt, str::FromStr};
-
+use lexe_byte_array::ByteArray;
+use lexe_serde::hexstr_or_bytes;
 use serde::{Deserialize, Serialize};
-use serde_with::{hex::Hex, serde_as};
 
-macro_rules! id_type {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[serde_as]
-        #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-        #[derive(Serialize, Deserialize)]
-        pub struct $name(#[serde_as(as = "Hex")] [u8; 16]);
+/// A physical or virtual confidential host: one measured boot of one
+/// image. A rebooted host is a new host.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct HostId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
-        impl $name {
-            pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-                Self(bytes)
-            }
+/// One tenant's computer as the user sees it. Deleting and recreating
+/// it yields a new instance; its state is disposable.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct InstanceId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
-            pub const fn as_bytes(&self) -> &[u8; 16] {
-                &self.0
-            }
-        }
+/// A tenant: the container (or, on the dedicated tier, the whole host)
+/// an instance currently runs in.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct TenantId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&hex::encode(self.0))
-            }
-        }
+/// A user's data disk. Outlives instances; names the HKDF label its key
+/// derives from, so it must never change for the life of the disk.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct DataDiskId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
-        impl FromStr for $name {
-            type Err = hex::FromHexError;
+// --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
 
-            fn from_str(s: &str) -> Result<Self, Self::Err> {
-                let mut bytes = [0u8; 16];
-                hex::decode_to_slice(s, &mut bytes)?;
-                Ok(Self(bytes))
-            }
-        }
-    };
-}
+lexe_byte_array::impl_byte_array!(HostId, 16);
+lexe_byte_array::impl_byte_array!(InstanceId, 16);
+lexe_byte_array::impl_byte_array!(TenantId, 16);
+lexe_byte_array::impl_byte_array!(DataDiskId, 16);
 
-id_type! {
-    /// A physical or virtual confidential host: one measured boot of one
-    /// image. A rebooted host is a new host.
-    HostId
-}
+lexe_byte_array::impl_fromstr_fromhex!(HostId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(InstanceId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(TenantId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(DataDiskId, 16);
 
-id_type! {
-    /// One tenant's computer as the user sees it. Deleting and recreating
-    /// it yields a new instance; its state is disposable.
-    InstanceId
-}
-
-id_type! {
-    /// A tenant: the container (or, on the dedicated tier, the whole host)
-    /// an instance currently runs in.
-    TenantId
-}
-
-id_type! {
-    /// A user's data disk. Outlives instances; names the HKDF label its key
-    /// derives from, so it must never change for the life of the disk.
-    DataDiskId
-}
+lexe_byte_array::impl_debug_display_as_hex!(HostId);
+lexe_byte_array::impl_debug_display_as_hex!(InstanceId);
+lexe_byte_array::impl_debug_display_as_hex!(TenantId);
+lexe_byte_array::impl_debug_display_as_hex!(DataDiskId);
 
 #[cfg(test)]
 mod test {
+    use std::str::FromStr;
+
     use super::*;
 
     #[test]
     fn ids_round_trip_as_hex() {
-        let id = DataDiskId::from_bytes([0xab; 16]);
+        let id = DataDiskId::from_array([0xab; 16]);
         let s = id.to_string();
         assert_eq!(s, "ab".repeat(16));
         assert_eq!(DataDiskId::from_str(&s).unwrap(), id);

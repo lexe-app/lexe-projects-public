@@ -21,7 +21,10 @@ dcap-qvl = { version = "0.7.1", default-features = false, features = [
 ] }
 der = { version = "0.8", features = ["alloc", "pem"] }
 hex = "0.4"
+lexe-byte-array = "0.1.27"
+lexe-hex = "0.1.27"
 lexe-logger = "0.1.27"
+lexe-serde = "0.1.27"
 lexe-std = "0.1.27"
 lexe-tls-core = "0.1.27"
 lexe-tokio = "0.1.27"

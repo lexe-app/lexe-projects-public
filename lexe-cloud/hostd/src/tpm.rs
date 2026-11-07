@@ -5,6 +5,7 @@
 use std::{process::Stdio, time::Duration};
 
 use anyhow::{Context, bail, ensure};
+use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{attest::TpmQuote, measure::Sha256Digest};
 use ring::digest;
 use tokio::process::Command;
@@ -71,7 +72,10 @@ pub async fn quote(
         .iter()
         .zip(values.chunks_exact(32))
         .map(|(&index, value)| {
-            (index, Sha256Digest(value.try_into().expect("32 bytes")))
+            (
+                index,
+                Sha256Digest::new(value.try_into().expect("32 bytes")),
+            )
         })
         .collect();
 
@@ -100,7 +104,10 @@ fn check_quote(
     // The PCR digest hashes the values in selection order, which is
     // ascending, like the map's.
     let mut ctx = digest::Context::new(&digest::SHA256);
-    quote.pcrs.values().for_each(|value| ctx.update(&value.0));
+    quote
+        .pcrs
+        .values()
+        .for_each(|value| ctx.update(value.as_slice()));
     ensure!(
         pcr_digest == ctx.finish().as_ref(),
         "PCRs changed during the quote"
@@ -185,7 +192,7 @@ mod test {
         let pcrs = [4, 9, 11]
             .into_iter()
             .zip(values.chunks_exact(32))
-            .map(|(i, v)| (i, Sha256Digest(v.try_into().unwrap())))
+            .map(|(i, v)| (i, Sha256Digest::new(v.try_into().unwrap())))
             .collect::<BTreeMap<_, _>>();
         TpmQuote {
             attest: include_bytes!("../tests/fixtures/azure-quote-attest.bin")
@@ -216,7 +223,7 @@ mod test {
         let mut quote = fixture();
         check_quote(&quote, &[7; 32]).unwrap();
         check_quote(&quote, &[8; 32]).unwrap_err();
-        quote.pcrs.insert(11, Sha256Digest([1; 32]));
+        quote.pcrs.insert(11, Sha256Digest::new([1; 32]));
         check_quote(&quote, &[7; 32]).unwrap_err();
     }
 }

@@ -16,10 +16,12 @@
 
 use std::collections::BTreeMap;
 
+use lexe_byte_array::ByteArray;
+use lexe_serde::{base64_or_bytes, hexstr_or_bytes};
 use ring::digest;
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use serde_with::{DisplayFromStr, base64::Base64, hex::Hex, serde_as};
+use serde_with::{DisplayFromStr, serde_as};
 
 use crate::measure::{AzureCvmMeasurements, Sha256Digest};
 
@@ -30,10 +32,10 @@ const QUALIFYING_DATA_LABEL: &[u8] = b"lexe.cloud attestation v1";
 /// one.
 pub const ATTESTATION_DOC_VERSION: u32 = 1;
 
-/// A client's freshness challenge: 32 random bytes.
-#[serde_as]
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Nonce(#[serde_as(as = "Hex")] pub [u8; 32]);
+/// A client's freshness challenge: 32 random bytes. Serialized as a
+/// 64-character hex string.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Nonce(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 
 /// The 32 bytes the platform evidence must sign: the TPM quote's extra
 /// data on Azure, the first half of the TD report's `REPORT_DATA` on a
@@ -41,8 +43,8 @@ pub struct Nonce(#[serde_as(as = "Hex")] pub [u8; 32]);
 pub fn qualifying_data(nonce: &Nonce, tls_cert: &Sha256Digest) -> [u8; 32] {
     let mut ctx = digest::Context::new(&digest::SHA256);
     ctx.update(QUALIFYING_DATA_LABEL);
-    ctx.update(&nonce.0);
-    ctx.update(&tls_cert.0);
+    ctx.update(nonce.as_slice());
+    ctx.update(tls_cert.as_slice());
     let mut out = [0u8; 32];
     out.copy_from_slice(ctx.finish().as_ref());
     out
@@ -74,21 +76,20 @@ pub enum Evidence {
 }
 
 /// Evidence from an Azure CVM. Raw blobs are base64 in serialized form.
-#[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct AzureCvmEvidence {
     /// The TDX quote (DCAP v4) over the HCL report, from IMDS.
-    #[serde_as(as = "Base64")]
+    #[serde(with = "base64_or_bytes")]
     pub td_quote: Vec<u8>,
     /// The paravisor's HCL report from vTPM NV index `0x01400001`: the TD
     /// report plus runtime claims that carry the vTPM attestation key.
-    #[serde_as(as = "Base64")]
+    #[serde(with = "base64_or_bytes")]
     pub hcl_report: Vec<u8>,
     /// The vTPM attestation key's certificate chain, DER, leaf first,
     /// ending below Microsoft's "Azure Virtual TPM Root Certificate
     /// Authority 2023". The leaf comes from NV index `0x01C101D0`.
-    #[serde_as(as = "Vec<Base64>")]
+    #[serde(with = "base64_or_bytes_vec")]
     pub ak_cert_chain: Vec<Vec<u8>>,
     /// A fresh `TPM2_Quote` over the PCRs in [`AzureCvmMeasurements`], with
     /// [`qualifying_data`] as extra data.
@@ -101,13 +102,15 @@ pub struct AzureCvmEvidence {
 #[serde(rename_all = "kebab-case")]
 pub struct TpmQuote {
     /// The marshalled `TPMS_ATTEST` the TPM signed.
-    #[serde_as(as = "Base64")]
+    #[serde(with = "base64_or_bytes")]
     pub attest: Vec<u8>,
     /// The marshalled `TPMT_SIGNATURE` over `attest`.
-    #[serde_as(as = "Base64")]
+    #[serde(with = "base64_or_bytes")]
     pub signature: Vec<u8>,
     /// SHA-256 bank values of the selected PCRs, by index. The verifier
     /// recomputes the PCR digest in `attest` from these.
+    // Inside the internally tagged `Evidence`, serde buffers the JSON keys as
+    // strings, which a `u8` key only deserializes from via `DisplayFromStr`.
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
     pub pcrs: BTreeMap<u8, Sha256Digest>,
 }
@@ -125,12 +128,49 @@ impl TpmQuote {
 
 /// Evidence from a directly booted TD: the quote's `REPORT_DATA` starts
 /// with [`qualifying_data`].
-#[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct TdxEvidence {
-    #[serde_as(as = "Base64")]
+    #[serde(with = "base64_or_bytes")]
     pub td_quote: Vec<u8>,
+}
+
+impl Nonce {
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+// --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
+
+lexe_byte_array::impl_byte_array!(Nonce, 32);
+lexe_byte_array::impl_fromstr_fromhex!(Nonce, 32);
+lexe_byte_array::impl_debug_display_as_hex!(Nonce);
+
+/// [`base64_or_bytes`] for a list of byte strings.
+mod base64_or_bytes_vec {
+    use lexe_serde::base64_or_bytes;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize)]
+    struct BytesRef<'a>(#[serde(with = "base64_or_bytes")] &'a [u8]);
+
+    #[derive(Deserialize)]
+    struct Bytes(#[serde(with = "base64_or_bytes")] Vec<u8>);
+
+    pub(super) fn serialize<S: Serializer>(
+        list: &[Vec<u8>],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(list.iter().map(|bytes| BytesRef(bytes)))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Vec<u8>>, D::Error> {
+        let list = Vec::<Bytes>::deserialize(deserializer)?;
+        Ok(list.into_iter().map(|Bytes(bytes)| bytes).collect())
+    }
 }
 
 #[cfg(test)]
@@ -139,11 +179,11 @@ mod test {
 
     #[test]
     fn qualifying_data_is_domain_separated() {
-        let nonce = Nonce([1; 32]);
-        let cert = Sha256Digest([2; 32]);
+        let nonce = Nonce::new([1; 32]);
+        let cert = Sha256Digest::new([2; 32]);
         let qd = qualifying_data(&nonce, &cert);
-        assert_ne!(qd, qualifying_data(&Nonce([3; 32]), &cert));
-        assert_ne!(qd, qualifying_data(&nonce, &Sha256Digest([3; 32])));
+        assert_ne!(qd, qualifying_data(&Nonce::new([3; 32]), &cert));
+        assert_ne!(qd, qualifying_data(&nonce, &Sha256Digest::new([3; 32])));
         // Not a plain hash of the concatenation.
         let plain =
             digest::digest(&digest::SHA256, &[[1u8; 32], [2; 32]].concat());
@@ -155,8 +195,8 @@ mod test {
         let doc = AttestationDoc {
             version: ATTESTATION_DOC_VERSION,
             release: Version::new(0, 1, 0),
-            nonce: Nonce([7; 32]),
-            tls_cert: Sha256Digest([8; 32]),
+            nonce: Nonce::new([7; 32]),
+            tls_cert: Sha256Digest::new([8; 32]),
             evidence: Evidence::AzureCvm(AzureCvmEvidence {
                 td_quote: vec![1, 2, 3],
                 hcl_report: vec![4, 5],
@@ -165,9 +205,9 @@ mod test {
                     attest: vec![9],
                     signature: vec![10],
                     pcrs: BTreeMap::from([
-                        (4, Sha256Digest([4; 32])),
-                        (9, Sha256Digest([9; 32])),
-                        (11, Sha256Digest([11; 32])),
+                        (4, Sha256Digest::new([4; 32])),
+                        (9, Sha256Digest::new([9; 32])),
+                        (11, Sha256Digest::new([11; 32])),
                     ]),
                 },
             }),
@@ -179,7 +219,7 @@ mod test {
         };
         assert_eq!(
             ev.tpm_quote.azure_cvm_measurements().unwrap().pcr11,
-            Sha256Digest([11; 32])
+            Sha256Digest::new([11; 32])
         );
     }
 }

@@ -15,23 +15,19 @@
 //! A release manifest predicts these values from the image alone; a host
 //! is trusted when its live values equal a prediction the policy accepts.
 
-use std::fmt;
+use lexe_byte_array::ByteArray;
+use lexe_serde::hexstr_or_bytes;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use serde::{Deserialize, Serialize};
-use serde_with::{hex::Hex, serde_as};
-
-/// A SHA-256 digest, hex in serialized form.
-#[serde_as]
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+/// A SHA-256 digest. Serialized as a 64-character hex string.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[derive(Serialize, Deserialize)]
-pub struct Sha256Digest(#[serde_as(as = "Hex")] pub [u8; 32]);
+pub struct Sha256Digest(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 
-/// A SHA-384 digest, hex in serialized form. TDX measurement registers are
-/// SHA-384.
-#[serde_as]
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-#[derive(Serialize, Deserialize)]
-pub struct Sha384Digest(#[serde_as(as = "Hex")] pub [u8; 48]);
+/// A SHA-384 digest, as TDX measurement registers are. Serialized as a
+/// 96-character hex string.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub struct Sha384Digest([u8; 48]);
 
 /// The platforms a lexe.cloud image can boot on.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -80,29 +76,48 @@ impl Measurements {
     }
 }
 
-impl fmt::Debug for Sha256Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Sha256Digest({})", hex::encode(self.0))
+impl Sha256Digest {
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
     }
 }
 
-impl fmt::Display for Sha256Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex::encode(self.0))
+impl Sha384Digest {
+    pub const fn new(bytes: [u8; 48]) -> Self {
+        Self(bytes)
     }
 }
 
-impl fmt::Debug for Sha384Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Sha384Digest({})", hex::encode(self.0))
+// serde implements its traits only for arrays of up to 32 elements, so
+// `#[serde(with = "hexstr_or_bytes")]` can't take a `[u8; 48]` field.
+impl Serialize for Sha384Digest {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        hexstr_or_bytes::serialize(self.as_slice(), serializer)
     }
 }
 
-impl fmt::Display for Sha384Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex::encode(self.0))
+impl<'de> Deserialize<'de> for Sha384Digest {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let bytes = hexstr_or_bytes::deserialize::<_, Vec<u8>>(deserializer)?;
+        Self::try_from_vec(bytes).map_err(de::Error::custom)
     }
 }
+
+// --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
+
+lexe_byte_array::impl_byte_array!(Sha256Digest, 32);
+lexe_byte_array::impl_byte_array!(Sha384Digest, 48);
+
+lexe_byte_array::impl_fromstr_fromhex!(Sha256Digest, 32);
+lexe_byte_array::impl_fromstr_fromhex!(Sha384Digest, 48);
+
+lexe_byte_array::impl_debug_display_as_hex!(Sha256Digest);
+lexe_byte_array::impl_debug_display_as_hex!(Sha384Digest);
 
 #[cfg(test)]
 mod test {
@@ -111,9 +126,9 @@ mod test {
     #[test]
     fn measurements_serialize_tagged_by_platform() {
         let m = Measurements::AzureCvm(AzureCvmMeasurements {
-            pcr4: Sha256Digest([4; 32]),
-            pcr9: Sha256Digest([9; 32]),
-            pcr11: Sha256Digest([11; 32]),
+            pcr4: Sha256Digest::new([4; 32]),
+            pcr9: Sha256Digest::new([9; 32]),
+            pcr11: Sha256Digest::new([11; 32]),
         });
         let json = serde_json::to_value(m).unwrap();
         assert_eq!(json["platform"], "azure-cvm");

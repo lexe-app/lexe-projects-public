@@ -21,9 +21,11 @@ pub(crate) const TEE_FAIL_QUOTE: &[u8] =
     include_bytes!("../tests/fixtures/tee-fail-quote.bin");
 
 /// A complete document from a live VM; it answers [`azure_3_challenge`].
+pub(crate) const AZURE_3_DOC_JSON: &str =
+    include_str!("../tests/fixtures/azure-3-doc.json");
+
 pub(crate) fn azure_3_doc() -> AttestationDoc {
-    serde_json::from_str(include_str!("../tests/fixtures/azure-3-doc.json"))
-        .unwrap()
+    serde_json::from_str(AZURE_3_DOC_JSON).unwrap()
 }
 
 /// The challenge `azure-3-doc.json` answers: a nonce and a stand-in TLS
@@ -35,10 +37,10 @@ pub(crate) fn azure_3_challenge() -> (Nonce, Sha256Digest) {
         out
     };
     (
-        Nonce(hex32(
+        Nonce::new(hex32(
             "537b95660b3d877b0756f5699daf2f0b633b568e2803570d78826180b1469ab1",
         )),
-        Sha256Digest(hex32(
+        Sha256Digest::new(hex32(
             "750b4f33676b7ab91f404a066e89abde7a1c39fc366e69c0eaf702d0abab6067",
         )),
     )

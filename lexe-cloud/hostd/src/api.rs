@@ -119,7 +119,7 @@ mod test {
                 version: Version::new(0, 1, 2),
                 debug: true,
             }),
-            tls_cert: Sha256Digest([8; 32]),
+            tls_cert: Sha256Digest::new([8; 32]),
         })
     }
 
@@ -145,7 +145,7 @@ mod test {
         let doc = serde_json::from_value::<AttestationDoc>(json).unwrap();
         assert_eq!(doc.version, ATTESTATION_DOC_VERSION);
         assert_eq!(doc.release, Version::new(0, 1, 2));
-        assert_eq!(doc.nonce, Nonce([7; 32]));
+        assert_eq!(doc.nonce, Nonce::new([7; 32]));
         let Evidence::AzureCvm(evidence) = doc.evidence else {
             panic!("not Azure-shaped");
         };

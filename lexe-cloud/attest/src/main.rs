@@ -117,8 +117,8 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
 
     let result = lexe_cloud_attest::verify(
         &doc,
-        &Nonce(args.nonce),
-        &Sha256Digest(args.tls_cert),
+        &Nonce::new(args.nonce),
+        &Sha256Digest::new(args.tls_cert),
         &policy,
         &collateral,
         SystemTime::now(),
