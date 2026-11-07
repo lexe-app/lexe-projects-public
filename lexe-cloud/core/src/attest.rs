@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use lexe_byte_array::ByteArray;
 use lexe_serde::{base64_or_bytes, hexstr_or_bytes};
-use ring::digest;
+use lexe_sha256::sha256;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
@@ -41,13 +41,8 @@ pub struct Nonce(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 /// data on Azure, the first half of the TD report's `REPORT_DATA` on a
 /// directly booted TD.
 pub fn qualifying_data(nonce: &Nonce, tls_cert: &Sha256Digest) -> [u8; 32] {
-    let mut ctx = digest::Context::new(&digest::SHA256);
-    ctx.update(QUALIFYING_DATA_LABEL);
-    ctx.update(nonce.as_slice());
-    ctx.update(tls_cert.as_slice());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(ctx.finish().as_ref());
-    out
+    let inputs = [QUALIFYING_DATA_LABEL, nonce.as_slice(), tls_cert.as_slice()];
+    sha256::digest_many(&inputs).to_array()
 }
 
 /// What a host returns for `GET /attest?nonce=<hex>`.
@@ -175,19 +170,20 @@ mod base64_or_bytes_vec {
 
 #[cfg(test)]
 mod test {
+    use lexe_hex::hex;
+
     use super::*;
 
+    /// Pins the binding, which verifiers in other languages reimplement.
+    /// Recomputed independently with Python's `hashlib`.
     #[test]
-    fn qualifying_data_is_domain_separated() {
+    fn qualifying_data_snapshot() {
         let nonce = Nonce::new([1; 32]);
-        let cert = Sha256Digest::new([2; 32]);
-        let qd = qualifying_data(&nonce, &cert);
-        assert_ne!(qd, qualifying_data(&Nonce::new([3; 32]), &cert));
-        assert_ne!(qd, qualifying_data(&nonce, &Sha256Digest::new([3; 32])));
-        // Not a plain hash of the concatenation.
-        let plain =
-            digest::digest(&digest::SHA256, &[[1u8; 32], [2; 32]].concat());
-        assert_ne!(qd.as_slice(), plain.as_ref());
+        let tls_cert = Sha256Digest::new([2; 32]);
+        assert_eq!(
+            hex::encode(&qualifying_data(&nonce, &tls_cert)),
+            "9e76f340281f2be2df4113143fbfbcf5232cb2d24aeb54ae62c84f156222317f",
+        );
     }
 
     #[test]
