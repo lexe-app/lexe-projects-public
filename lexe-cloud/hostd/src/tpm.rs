@@ -2,13 +2,15 @@
 //! here, so it can move to `tss-esapi` or a pure-Rust TPM command marshaller
 //! without touching its callers.
 
-use std::{process::Stdio, time::Duration};
+use std::time::Duration;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use lexe_cloud_attest::tpm::QuoteAttest;
 use lexe_cloud_core::{attest::TpmQuote, measure::Sha256Digest};
 use lexe_hex::hex;
 use tokio::process::Command;
+
+use crate::command;
 
 /// The kernel's TPM resource manager, which lets processes share the TPM.
 const TCTI: &str = "device:/dev/tpmrm0";
@@ -21,7 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub async fn nv_read(index: u32) -> anyhow::Result<Vec<u8>> {
     let mut cmd = Command::new("tpm2_nvread");
     cmd.args(["--tcti", TCTI, "--hierarchy", "o", &format!("{index:#x}")]);
-    run(cmd).await
+    command::run(cmd, None, TIMEOUT).await
 }
 
 /// `TPM2_Quote` with the key at persistent `handle` over the SHA-256 bank of
@@ -52,7 +54,7 @@ pub async fn quote(
         .arg(&signature_path)
         .arg("--pcr")
         .arg(&values_path);
-    run(cmd).await?;
+    command::run(cmd, None, TIMEOUT).await?;
 
     let attest = tokio::fs::read(&attest_path).await?;
     let signature = tokio::fs::read(&signature_path).await?;
@@ -101,23 +103,6 @@ fn check_quote(
         "PCRs changed during the quote"
     );
     Ok(())
-}
-
-/// Runs a `tpm2-tools` command and returns its stdout.
-async fn run(mut cmd: Command) -> anyhow::Result<Vec<u8>> {
-    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
-    cmd.stdin(Stdio::null()).kill_on_drop(true);
-    let output = tokio::time::timeout(TIMEOUT, cmd.output())
-        .await
-        .with_context(|| format!("{program} timed out"))?
-        .with_context(|| format!("Failed to run {program}"))?;
-    let status = output.status;
-    if !status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stderr = stderr.trim();
-        bail!("{program} failed ({status}): {stderr}");
-    }
-    Ok(output.stdout)
 }
 
 #[cfg(test)]

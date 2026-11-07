@@ -1,0 +1,193 @@
+//! What runs tenants: containers on a real host, or nothing at all off one.
+
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    path::PathBuf,
+    sync::Mutex,
+    time::Duration,
+};
+
+use lexe_cloud_core::{hostd_api::ProvisionRequest, ids::DataDiskId};
+use lexe_sha256::sha256;
+use secrecy::ExposeSecret;
+use tokio::process::Command;
+
+use crate::{
+    command,
+    storage::{self, DataDisk, OpenError},
+    tenants::TenantError,
+};
+
+/// How long starting or stopping a container may take.
+const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub enum Runner {
+    /// The slots' containers (`host.nix`), on volumes from [`storage`].
+    Systemd(SystemdRunner),
+    /// For `--platform none`: tenants that exist only in hostd's memory.
+    Fake(FakeRunner),
+}
+
+pub struct SystemdRunner {
+    /// Where the attached data disks are (`--data-disks`).
+    data_disks: PathBuf,
+}
+
+/// Each data disk is made on first use and then opens only with the key it
+/// was made with, so wrong root secrets fail as on a real host.
+#[derive(Default)]
+pub struct FakeRunner {
+    /// Each data disk's key, hashed.
+    disks: Mutex<BTreeMap<DataDiskId, sha256::Hash>>,
+}
+
+impl Runner {
+    /// Stops whatever a previous hostd left in `slots` and deletes the
+    /// instance volumes, so hostd starts as a fresh host.
+    pub async fn reset(&self, slots: &[String]) -> anyhow::Result<()> {
+        match self {
+            Self::Systemd(_) => {
+                for slot in slots {
+                    self.stop(slot).await?;
+                }
+                storage::remove_instance_volumes()
+            }
+            Self::Fake(_) => Ok(()),
+        }
+    }
+
+    /// Opens the volumes of `req`'s tenant and starts its container in
+    /// `slot`, which must be stopped.
+    pub async fn start(
+        &self,
+        slot: &str,
+        req: &ProvisionRequest,
+    ) -> Result<(), TenantError> {
+        match self {
+            Self::Systemd(systemd) => systemd.start(slot, req).await,
+            Self::Fake(fake) => fake.open(req),
+        }
+    }
+
+    /// Checks that `req`'s root secret opens its tenant's data disk, which is
+    /// open already.
+    pub async fn check_key(
+        &self,
+        req: &ProvisionRequest,
+    ) -> Result<(), TenantError> {
+        match self {
+            Self::Systemd(systemd) => systemd.check_key(req).await,
+            Self::Fake(fake) => fake.open(req),
+        }
+    }
+
+    /// Stops the container in `slot` and closes its volumes, as far as they
+    /// run and are open.
+    pub async fn stop(&self, slot: &str) -> anyhow::Result<()> {
+        match self {
+            Self::Systemd(_) => {
+                systemctl("stop", slot).await?;
+                storage::close(slot).await
+            }
+            Self::Fake(_) => Ok(()),
+        }
+    }
+
+    pub async fn is_running(&self, slot: &str) -> anyhow::Result<bool> {
+        match self {
+            Self::Systemd(_) => {
+                let mut cmd = Command::new("systemctl");
+                cmd.args(["is-active", "--quiet", &container_unit(slot)]);
+                let output =
+                    command::output(cmd, None, SYSTEMCTL_TIMEOUT).await?;
+                Ok(output.status.success())
+            }
+            Self::Fake(_) => Ok(true),
+        }
+    }
+}
+
+impl SystemdRunner {
+    pub fn new(data_disks: PathBuf) -> Self {
+        Self { data_disks }
+    }
+
+    async fn start(
+        &self,
+        slot: &str,
+        req: &ProvisionRequest,
+    ) -> Result<(), TenantError> {
+        // The data disk first: whether it opens is what shows a wrong root
+        // secret, before anything else is touched.
+        let disk = self.find_data_disk(req).await?;
+        let key = req.root_secret.derive_data_disk_key(&req.data_disk_id);
+        storage::open_home(slot, &disk, &req.data_disk_id, &key).await?;
+
+        let key = req.root_secret.derive_instance_key(&req.instance_id);
+        storage::open_root(slot, &req.instance_id, &key).await?;
+
+        systemctl("start", slot).await?;
+        Ok(())
+    }
+
+    async fn check_key(
+        &self,
+        req: &ProvisionRequest,
+    ) -> Result<(), TenantError> {
+        let DataDisk::Labelled(disk) = self.find_data_disk(req).await? else {
+            let id = &req.data_disk_id;
+            return Err(TenantError::Conflict(format!(
+                "The running tenant's data disk {id} is no longer attached"
+            )));
+        };
+        let key = req.root_secret.derive_data_disk_key(&req.data_disk_id);
+        storage::test_key(&disk, &key).await?;
+        Ok(())
+    }
+
+    async fn find_data_disk(
+        &self,
+        req: &ProvisionRequest,
+    ) -> Result<DataDisk, TenantError> {
+        let disks = storage::attached_disks(&self.data_disks).await?;
+        storage::select_data_disk(&disks, &req.data_disk_id)
+            .map_err(TenantError::Conflict)
+    }
+}
+
+impl FakeRunner {
+    fn open(&self, req: &ProvisionRequest) -> Result<(), TenantError> {
+        let key = req.root_secret.derive_data_disk_key(&req.data_disk_id);
+        let key_hash = sha256::digest(key.expose_secret());
+        let mut disks = self.disks.lock().unwrap();
+        match disks.entry(req.data_disk_id) {
+            Entry::Vacant(entry) => {
+                entry.insert(key_hash);
+                Ok(())
+            }
+            Entry::Occupied(entry) if *entry.get() == key_hash => Ok(()),
+            Entry::Occupied(_) => Err(TenantError::WrongRootSecret),
+        }
+    }
+}
+
+impl From<OpenError> for TenantError {
+    fn from(e: OpenError) -> Self {
+        match e {
+            OpenError::WrongKey => Self::WrongRootSecret,
+            OpenError::Failed(e) => Self::Failed(e),
+        }
+    }
+}
+
+async fn systemctl(verb: &str, slot: &str) -> anyhow::Result<()> {
+    let mut cmd = Command::new("systemctl");
+    cmd.args([verb, &container_unit(slot)]);
+    command::run(cmd, None, SYSTEMCTL_TIMEOUT).await?;
+    Ok(())
+}
+
+/// nixos-containers' unit for the container named after `slot`.
+fn container_unit(slot: &str) -> String {
+    format!("container@{slot}.service")
+}

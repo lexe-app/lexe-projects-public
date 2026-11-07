@@ -3,11 +3,16 @@
 //! disk keys, runs tenants and brokers desktop sessions.
 //!
 //! So far it serves the attestation document over its own TLS endpoint,
-//! whose certificate the document binds ([`api`]).
+//! whose certificate the document binds ([`api`]), and on provision opens a
+//! tenant's volumes ([`storage`]) and starts it in a slot ([`tenants`]).
 
 mod api;
 mod azure;
+mod command;
 mod platform;
+mod runner;
+mod storage;
+mod tenants;
 mod tls;
 mod tpm;
 
@@ -25,6 +30,8 @@ use crate::{
     api::{Release, RouterState},
     azure::AzureCvm,
     platform::Platform,
+    runner::{FakeRunner, Runner, SystemdRunner},
+    tenants::Tenants,
 };
 
 /// How long in-flight requests may take to finish once shutdown starts.
@@ -47,6 +54,12 @@ struct Args {
     /// The socket address of the attested TLS endpoint.
     #[arg(long, default_value = "0.0.0.0:7443")]
     listen: SocketAddr,
+    /// A tenant slot: a container the host declares. Repeated for each.
+    #[arg(long = "slot")]
+    slots: Vec<String>,
+    /// The directory of attached data disks, one entry per disk.
+    #[arg(long, default_value = "/dev/disk/azure/scsi1")]
+    data_disks: PathBuf,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -78,19 +91,30 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let kind = if release.debug { "debug" } else { "production" };
     tracing::info!("Release {version}, {kind} image");
 
-    let platform = match args.platform {
+    let (platform, runner) = match args.platform {
         PlatformArg::AzureCvm => {
             let ca_bundle = args.azure_vtpm_ca.expect("clap requires it");
             let ca_bundle = fs::read(&ca_bundle)
                 .context("Failed to read the Azure vTPM CA bundle")?;
-            Platform::AzureCvm(AzureCvm::new(&ca_bundle)?)
+            let platform = Platform::AzureCvm(AzureCvm::new(&ca_bundle)?);
+            let runner = Runner::Systemd(SystemdRunner::new(args.data_disks));
+            (platform, runner)
         }
         PlatformArg::None => {
-            tracing::warn!("--platform none: serving FAKE evidence");
-            Platform::Fake
+            tracing::warn!(
+                "--platform none: serving FAKE evidence and tenants"
+            );
+            (Platform::Fake, Runner::Fake(FakeRunner::default()))
         }
     };
     let platform = Arc::new(platform);
+
+    // A previous hostd's tenants have no keys here anymore, so they go.
+    let tenants = Arc::new(Tenants::new(args.slots, runner));
+    tenants
+        .reset()
+        .await
+        .context("Failed to reset the tenant slots")?;
 
     // The boot's evidence is fetched now so the first client needn't wait,
     // and again on demand if this fails.
@@ -125,9 +149,14 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     let listen = args.listen;
     tracing::info!("Listening on https://{listen}");
-    axum_server::bind_rustls(listen, RustlsConfig::from_config(tls_config))
-        .handle(handle)
-        .serve(api::router(state).into_make_service())
-        .await
-        .context("Server error")
+    let served =
+        axum_server::bind_rustls(listen, RustlsConfig::from_config(tls_config))
+            .handle(handle)
+            .serve(api::router(state).into_make_service())
+            .await
+            .context("Server error");
+
+    // Tenants live only as long as hostd.
+    tenants.sleep_all().await;
+    served
 }

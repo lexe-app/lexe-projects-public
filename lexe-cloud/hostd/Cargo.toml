@@ -30,12 +30,15 @@ rcgen = { workspace = true }
 # IMDS is plain HTTP on a link-local address, so no TLS.
 reqwest = { workspace = true, features = ["json"] }
 rustls = { workspace = true }
+secrecy = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = [
     "fs",
+    "io-util",
     "macros",
     "process",
     "rt-multi-thread",
