@@ -5,13 +5,19 @@
 //! the control plane stores it. Every disk key is HKDF-SHA256 of `R` with
 //! `label || id` as info, so a disk opens on any trusted host and the salt
 //! and labels must never change for the life of a disk.
+//!
+//! The user key pair derives the same way, under its own label, and its
+//! public key is the account: [`UserPk`]. Browsers reimplement the
+//! derivation, so it must never change either.
 
 use std::fmt;
 
 use lexe_byte_array::ByteArray;
-use lexe_crypto::hkdf;
+use lexe_crypto::{ed25519, hkdf};
+use lexe_serde::hexstr_or_bytes;
 use lexe_std::array;
 use secrecy::{ExposeSecret, Secret};
+use serde::{Deserialize, Serialize};
 
 use crate::ids::{DataDiskId, InstanceId};
 
@@ -20,6 +26,12 @@ pub struct RootSecret(Secret<[u8; 32]>);
 
 /// A LUKS2 volume key: 64 bytes, used as the key file for a single disk.
 pub struct DiskKey(Secret<[u8; 64]>);
+
+/// A lexe.cloud account: the ed25519 public key of the user key pair
+/// derived from `R`. Serialized as a 64-character hex string.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct UserPk(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 
 impl RootSecret {
     /// We salt the HKDF for domain separation purposes.
@@ -37,6 +49,21 @@ impl RootSecret {
     /// The key for an instance's disposable state.
     pub fn derive_instance_key(&self, id: &InstanceId) -> DiskKey {
         self.derive_disk_key(b"instance", id.as_array())
+    }
+
+    /// The key pair behind the user's [`UserPk`], which signs their
+    /// requests to the control plane.
+    pub fn derive_user_key_pair(&self) -> ed25519::KeyPair {
+        let prk = hkdf::Prk::extract(&Self::HKDF_SALT, self.0.expose_secret());
+        let mut seed = [0u8; 32];
+        prk.expand(&[b"user key pair"], &mut seed);
+        let seed = Secret::new(seed);
+        ed25519::KeyPair::from_seed(seed.expose_secret())
+    }
+
+    /// Convenience function to derive the [`UserPk`].
+    pub fn derive_user_pk(&self) -> UserPk {
+        UserPk::from(*self.derive_user_key_pair().public_key())
     }
 
     fn derive_disk_key(&self, label: &[u8], id: &[u8; 16]) -> DiskKey {
@@ -66,6 +93,28 @@ impl fmt::Debug for DiskKey {
         f.write_str("DiskKey(..)")
     }
 }
+
+impl UserPk {
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_ed25519(&self) -> &ed25519::PublicKey {
+        ed25519::PublicKey::from_ref(&self.0)
+    }
+}
+
+impl From<ed25519::PublicKey> for UserPk {
+    fn from(pk: ed25519::PublicKey) -> Self {
+        Self(pk.to_array())
+    }
+}
+
+// --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
+
+lexe_byte_array::impl_byte_array!(UserPk, 32);
+lexe_byte_array::impl_fromstr_fromhex!(UserPk, 32);
+lexe_byte_array::impl_debug_display_as_hex!(UserPk);
 
 #[cfg(test)]
 mod test {
@@ -115,5 +164,20 @@ mod test {
             "e0948ae80e612176bd99e96e31cd4a3c729fbb57b753bd72239fd7a4fec748b9\
              04c35653059c539a0b63a0aeed4c8a2ddb1070e682e0630dc6e36753a24a55fa",
         );
+    }
+
+    /// Pins the user key: a change here would orphan every account. The
+    /// value was recomputed independently with Python's `hmac` and
+    /// `cryptography`, and the frontend's `keys.test.ts` pins it too.
+    #[test]
+    fn user_pk_snapshot() {
+        let user_pk = root_secret(0).derive_user_pk();
+        assert_eq!(
+            user_pk.to_string(),
+            "7b3e843cd481ce58fa75aeea6274c7ed7716cf836c24348a7e865488fd506d1e",
+        );
+        let json = serde_json::to_string(&user_pk).unwrap();
+        assert_eq!(json, format!("\"{user_pk}\""));
+        assert_eq!(serde_json::from_str::<UserPk>(&json).unwrap(), user_pk);
     }
 }

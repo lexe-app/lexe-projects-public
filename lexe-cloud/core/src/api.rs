@@ -1,0 +1,424 @@
+//! The control plane's HTTP API models, under `/api/v1`.
+//!
+//! A user proves they hold `R` by signing with the key pair derived from it
+//! ([`RootSecret::derive_user_key_pair`]): a signed signup creates the
+//! account, and a signed auth request mints a short-lived bearer token,
+//! which every other endpoint takes as `Authorization: Bearer <token>`.
+//!
+//! Signatures cover plain bytes, not a canonical serialization, so that any
+//! language can produce them: an ed25519 signature over the payload's
+//! [`domain`](SignedPayload::domain) followed by its JSON exactly as sent.
+//!
+//! [`RootSecret::derive_user_key_pair`]: crate::keys::RootSecret::derive_user_key_pair
+
+use lexe_crypto::ed25519;
+use serde::{Deserialize, Serialize};
+use serde_with::{DisplayFromStr, serde_as};
+
+use crate::{
+    ids::{DataDiskId, HostId, InstanceId, TenantId},
+    keys::UserPk,
+    measure::{Measurements, Sha256Digest},
+    release::ImageRelease,
+};
+
+// --- Signed requests --- //
+
+/// How far a [`SignedRequest`]'s `issued_at` may be from the server's clock.
+pub const MAX_CLOCK_SKEW_SECS: u64 = 5 * 60;
+
+/// The body of `POST /api/v1/signup` and `POST /api/v1/auth`: a
+/// [`SignedPayload`] and the user's signature over it.
+#[serde_as]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignedRequest {
+    pub user_pk: UserPk,
+    /// A [`SignedPayload`] as JSON: the exact string that was signed.
+    pub payload: String,
+    /// `user_pk`'s signature over the payload's domain followed by
+    /// `payload`. Hex.
+    #[serde_as(as = "DisplayFromStr")]
+    pub sig: ed25519::Signature,
+}
+
+/// What a [`SignedRequest`] asks for, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SignedPayload {
+    Signup(SignupRequest),
+    Auth(AuthRequest),
+}
+
+/// Creates the account for `user_pk`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignupRequest {
+    pub user_pk: UserPk,
+    /// Unix seconds.
+    pub issued_at: u64,
+    /// For receipts and notices, if the user wants them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+/// Mints a bearer token for `user_pk`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuthRequest {
+    pub user_pk: UserPk,
+    /// Unix seconds.
+    pub issued_at: u64,
+    /// How long the token lives, at most [`Self::MAX_LIFETIME_SECS`].
+    pub lifetime_secs: u32,
+}
+
+/// Why a [`SignedRequest`] was rejected.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidRequest {
+    #[error("Malformed payload: {0}")]
+    Malformed(String),
+    #[error("Invalid signature")]
+    BadSignature,
+    #[error("The payload's user_pk is not the signer's")]
+    SignerMismatch,
+    #[error(
+        "Stale request: issued_at must be within {MAX_CLOCK_SKEW_SECS} \
+         seconds of the server's clock"
+    )]
+    Stale,
+}
+
+impl SignedRequest {
+    /// Signs `payload` with `key_pair`, the user key pair.
+    pub fn sign(key_pair: &ed25519::KeyPair, payload: &SignedPayload) -> Self {
+        let json = serde_json::to_string(payload).expect("Payloads serialize");
+        let sig = key_pair.sign_raw(&payload.signed_message(&json));
+        Self {
+            user_pk: UserPk::from(*key_pair.public_key()),
+            payload: json,
+            sig,
+        }
+    }
+
+    /// The payload, if `user_pk` signed it, it names `user_pk`, and it was
+    /// issued within [`MAX_CLOCK_SKEW_SECS`] of `now` (unix seconds).
+    pub fn verify(&self, now: u64) -> Result<SignedPayload, InvalidRequest> {
+        let payload = serde_json::from_str::<SignedPayload>(&self.payload)
+            .map_err(|e| InvalidRequest::Malformed(e.to_string()))?;
+        let message = payload.signed_message(&self.payload);
+        ed25519::verify::signed_bytes_by_signer(
+            self.user_pk.as_ed25519(),
+            &message,
+            &self.sig,
+        )
+        .map_err(|_| InvalidRequest::BadSignature)?;
+
+        let (user_pk, issued_at) = match &payload {
+            SignedPayload::Signup(req) => (req.user_pk, req.issued_at),
+            SignedPayload::Auth(req) => (req.user_pk, req.issued_at),
+        };
+        if user_pk != self.user_pk {
+            return Err(InvalidRequest::SignerMismatch);
+        }
+        if issued_at.abs_diff(now) > MAX_CLOCK_SKEW_SECS {
+            return Err(InvalidRequest::Stale);
+        }
+        Ok(payload)
+    }
+}
+
+impl SignedPayload {
+    /// Prefixes the signed bytes, so that a signature over one kind of
+    /// payload never verifies as another.
+    pub fn domain(&self) -> &'static [u8] {
+        match self {
+            Self::Signup(_) => b"lexe.cloud/signup/v1",
+            Self::Auth(_) => b"lexe.cloud/auth/v1",
+        }
+    }
+
+    /// What the user signs: the domain, then the payload's JSON.
+    fn signed_message(&self, json: &str) -> Vec<u8> {
+        [self.domain(), json.as_bytes()].concat()
+    }
+}
+
+impl AuthRequest {
+    pub const MAX_LIFETIME_SECS: u32 = 10 * 60;
+}
+
+// --- Account --- //
+
+/// `POST /api/v1/auth`'s response.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuthResponse {
+    /// 32 random bytes, base64url without padding.
+    pub token: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+/// `GET /api/v1/me`: the caller's account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub user_pk: UserPk,
+    pub email: Option<String>,
+    /// Whether the account may use the admin endpoints.
+    pub admin: bool,
+    /// Unix seconds.
+    pub created_at: u64,
+}
+
+/// `GET /api/v1/desktop`: the caller's desktop.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Desktop {
+    pub instance_id: InstanceId,
+    pub data_disk_id: DataDiskId,
+    pub tier: Tier,
+    pub state: DesktopState,
+    /// Where it runs, once a host has taken it.
+    pub placement: Option<Placement>,
+    /// Unix seconds.
+    pub created_at: u64,
+}
+
+/// How a desktop is isolated from others.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    /// A container on a host shared with other tenants.
+    Shared,
+    /// A host of its own.
+    Dedicated,
+}
+
+/// Where a desktop is in its life.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopState {
+    /// The account has a desktop, but it cannot be opened yet.
+    ComingSoon,
+}
+
+/// The host and tenant a desktop runs as.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Placement {
+    pub host_id: HostId,
+    pub tenant_id: TenantId,
+}
+
+// --- Admin --- //
+
+/// `GET /api/v1/admin/fleet`: every host and the releases they run.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FleetResponse {
+    pub hosts: Vec<FleetHost>,
+    /// Newest first.
+    pub releases: Vec<FleetRelease>,
+}
+
+/// A host as the control plane sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FleetHost {
+    pub host_id: HostId,
+    pub tier: Tier,
+    /// The release the host booted, whose prediction its `measurements`
+    /// should equal.
+    pub release: semver::Version,
+    pub measurements: Measurements,
+    /// How many tenants it can hold: 1 on the dedicated tier.
+    pub capacity: u32,
+    pub tenants: Vec<FleetTenant>,
+    pub load: HostLoad,
+    /// Unix seconds.
+    pub booted_at: u64,
+}
+
+/// A release, and how far it has rolled through the fleet.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FleetRelease {
+    pub version: semver::Version,
+    /// As in [`ImageRelease`].
+    pub image_id: Sha256Digest,
+    pub release_date: String,
+    pub debug: bool,
+    /// How many hosts run it.
+    pub hosts: u32,
+}
+
+impl FleetRelease {
+    pub fn new(
+        version: semver::Version,
+        release: &ImageRelease,
+        hosts: u32,
+    ) -> Self {
+        Self {
+            version,
+            image_id: release.image_id,
+            release_date: release.release_date.clone(),
+            debug: release.debug,
+            hosts,
+        }
+    }
+}
+
+/// A tenant on a [`FleetHost`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FleetTenant {
+    pub tenant_id: TenantId,
+    pub instance_id: InstanceId,
+    pub user_pk: UserPk,
+    pub state: TenantState,
+}
+
+/// Whether a tenant is running.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TenantState {
+    Awake,
+    Asleep,
+}
+
+/// A host's resource use, as of its last report.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct HostLoad {
+    pub cpu_percent: u8,
+    pub mem_used_mib: u32,
+    pub mem_total_mib: u32,
+}
+
+/// `GET /api/v1/admin/users`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UsersResponse {
+    pub counts: UserCounts,
+    /// Newest first.
+    pub users: Vec<UserRow>,
+}
+
+/// Signups, in all and recently.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct UserCounts {
+    pub total: u64,
+    pub last_day: u64,
+    pub last_week: u64,
+    pub with_email: u64,
+}
+
+/// An account, for the admin users table.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UserRow {
+    pub user_pk: UserPk,
+    pub email: Option<String>,
+    pub admin: bool,
+    pub desktops: u64,
+    /// Unix seconds.
+    pub created_at: u64,
+}
+
+#[cfg(test)]
+mod test {
+    use secrecy::Secret;
+
+    use super::*;
+    use crate::keys::RootSecret;
+
+    const NOW: u64 = 1_700_000_000;
+
+    fn key_pair() -> ed25519::KeyPair {
+        RootSecret::new(Secret::new([0; 32])).derive_user_key_pair()
+    }
+
+    fn user_pk() -> UserPk {
+        UserPk::from(*key_pair().public_key())
+    }
+
+    fn auth(user_pk: UserPk, issued_at: u64) -> SignedPayload {
+        SignedPayload::Auth(AuthRequest {
+            user_pk,
+            issued_at,
+            lifetime_secs: 600,
+        })
+    }
+
+    /// Pins the signed bytes, which clients in other languages reproduce.
+    /// Recomputed independently with Python's `cryptography`; the
+    /// frontend's `keys.test.ts` checks the same signature.
+    #[test]
+    fn signed_request_snapshot() {
+        let req = SignedRequest::sign(&key_pair(), &auth(user_pk(), NOW));
+        assert_eq!(
+            req.payload,
+            "{\"kind\":\"auth\",\
+             \"user_pk\":\"7b3e843cd481ce58fa75aeea6274c7ed7716cf836c24348a7e865488fd506d1e\",\
+             \"issued_at\":1700000000,\"lifetime_secs\":600}",
+        );
+        assert_eq!(
+            req.sig.to_string(),
+            "d5a381c042c2da538ca2140b7632348a191470635ff6eb87edebdb370cd5db8b\
+             e30361a615491b75394401df620293e5393c6e0988ca67320ce64da51e61bd06",
+        );
+
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["user_pk"], req.user_pk.to_string());
+        assert_eq!(json["sig"], req.sig.to_string());
+        assert_eq!(serde_json::from_value::<SignedRequest>(json).unwrap(), req);
+    }
+
+    #[test]
+    fn verify_accepts_fresh_signed_payloads() {
+        let payload = auth(user_pk(), NOW);
+        let req = SignedRequest::sign(&key_pair(), &payload);
+        assert_eq!(req.verify(NOW).unwrap(), payload);
+        let skew = MAX_CLOCK_SKEW_SECS;
+        assert_eq!(req.verify(NOW + skew).unwrap(), payload);
+        assert_eq!(req.verify(NOW - skew).unwrap(), payload);
+
+        // Clients may serialize however they like, e.g. in another field
+        // order.
+        let mut req = SignedRequest::sign(&key_pair(), &payload);
+        req.payload = format!(
+            "{{\"lifetime_secs\":600,\"issued_at\":{NOW},\"kind\":\"auth\",\
+             \"user_pk\":\"{}\"}}",
+            req.user_pk,
+        );
+        req.sig = key_pair().sign_raw(&payload.signed_message(&req.payload));
+        assert_eq!(req.verify(NOW).unwrap(), payload);
+    }
+
+    #[test]
+    fn verify_rejects() {
+        let req = SignedRequest::sign(&key_pair(), &auth(user_pk(), NOW));
+        let skew = MAX_CLOCK_SKEW_SECS;
+        assert_eq!(req.verify(NOW + skew + 1), Err(InvalidRequest::Stale));
+        assert_eq!(req.verify(NOW - skew - 1), Err(InvalidRequest::Stale));
+
+        // Another signer, or a tampered payload.
+        let mut other = req.clone();
+        other.user_pk = UserPk::new([1; 32]);
+        assert_eq!(other.verify(NOW), Err(InvalidRequest::BadSignature));
+        let mut tampered = req.clone();
+        tampered.payload = tampered.payload.replace("600", "601");
+        assert_eq!(tampered.verify(NOW), Err(InvalidRequest::BadSignature));
+
+        // A signature over the same JSON in another kind's domain.
+        let signup = SignedPayload::Signup(SignupRequest {
+            user_pk: req.user_pk,
+            issued_at: NOW,
+            email: None,
+        });
+        let mut cross_kind = req.clone();
+        cross_kind.sig =
+            key_pair().sign_raw(&signup.signed_message(&req.payload));
+        assert_eq!(cross_kind.verify(NOW), Err(InvalidRequest::BadSignature));
+
+        // Signed by the user, but naming someone else.
+        let someone_else = auth(UserPk::new([1; 32]), NOW);
+        let req = SignedRequest::sign(&key_pair(), &someone_else);
+        assert_eq!(req.verify(NOW), Err(InvalidRequest::SignerMismatch));
+
+        let mut garbage = req;
+        garbage.payload = "{\"kind\":\"logout\"}".to_owned();
+        assert!(matches!(
+            garbage.verify(NOW),
+            Err(InvalidRequest::Malformed(_))
+        ));
+    }
+}
