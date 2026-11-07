@@ -1554,6 +1554,7 @@ dependencies = [
 name = "lexe-cloud-core"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "lexe-byte-array",
  "lexe-crypto",
  "lexe-hex",

@@ -6,6 +6,7 @@
 //! - [`ids`]: identifiers for hosts, instances, tenants and data disks.
 //! - [`measure`]: what a platform measures and the digests involved.
 //! - [`release`]: the release manifest and the policy for trusting a host.
+//! - [`log`]: the release log a client trusts releases from, and its proofs.
 //! - [`attest`]: the attestation document a host serves and its freshness
 //!   binding.
 //! - [`keys`]: the root secret `R` and the keys derived from it.
@@ -14,5 +15,6 @@ pub mod api;
 pub mod attest;
 pub mod ids;
 pub mod keys;
+pub mod log;
 pub mod measure;
 pub mod release;

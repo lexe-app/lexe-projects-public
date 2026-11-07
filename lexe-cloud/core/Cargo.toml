@@ -17,6 +17,7 @@ lexe-std = { workspace = true }
 
 # --- WORKSPACE --- #
 
+base64 = { workspace = true }
 secrecy = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
