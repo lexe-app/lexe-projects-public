@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use lexe_cloud_attest::fetch::INTEL_PCS_URL;
 use lexe_cloud_client::{Collateral, HostClient};
 use lexe_cloud_core::{
-    hostd_api::ProvisionRequest,
+    hostd_api::{ControlToken, ProvisionRequest},
     ids::{DataDiskId, InstanceId, TenantId},
     keys::RootSecret,
     release::{ReleaseManifest, VmPolicy},
@@ -213,10 +213,10 @@ async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
     Ok(host)
 }
 
-fn read_control_token(path: &Path) -> anyhow::Result<String> {
+fn read_control_token(path: &Path) -> anyhow::Result<ControlToken> {
     let token = fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
-    Ok(token.trim().to_owned())
+    Ok(ControlToken::new(token.trim().to_owned()))
 }
 
 fn print_json(value: &impl serde::Serialize) -> anyhow::Result<()> {

@@ -20,12 +20,23 @@
 //! A failed request answers with a 4xx or 5xx status and an
 //! [`ErrorResponse`].
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use lexe_crypto::rng::{Crng, RngExt};
+use secrecy::{ExposeSecret, Secret};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     ids::{DataDiskId, InstanceId, TenantId},
     keys::RootSecret,
 };
+
+/// The control plane's bearer token for one host, which listing and
+/// sleeping its tenants and reading its load take. hostd keeps only its
+/// SHA-256. Serialized as the string it is.
+#[derive(Clone)]
+pub struct ControlToken(Secret<String>);
 
 /// Starts a tenant on the host. Sent only over a TLS connection whose
 /// certificate a verified attestation document binds, as it carries the
@@ -110,12 +121,67 @@ pub struct ErrorResponse {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Empty {}
 
+impl ControlToken {
+    pub fn new(token: String) -> Self {
+        Self(Secret::new(token))
+    }
+
+    /// A fresh token: 32 random bytes, base64url without padding.
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self::new(BASE64_URL_SAFE_NO_PAD.encode(rng.gen_bytes::<32>()))
+    }
+}
+
+impl ExposeSecret<String> for ControlToken {
+    fn expose_secret(&self) -> &String {
+        self.0.expose_secret()
+    }
+}
+
+impl Serialize for ControlToken {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.expose_secret())
+    }
+}
+
+impl<'de> Deserialize<'de> for ControlToken {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::new)
+    }
+}
+
+impl fmt::Debug for ControlToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Avoid formatting secrets.
+        f.write_str("ControlToken(..)")
+    }
+}
+
 #[cfg(test)]
 mod test {
     use lexe_byte_array::ByteArray;
-    use secrecy::{ExposeSecret, Secret};
+    use lexe_crypto::rng::SysRng;
 
     use super::*;
+
+    /// A control token serializes as the plain string it is, and never
+    /// formats.
+    #[test]
+    fn control_token_is_a_plain_string_that_never_formats() {
+        let token = ControlToken::from_rng(&mut SysRng::new());
+        let plain = token.expose_secret().clone();
+        assert_eq!(plain.len(), 43);
+        let json = serde_json::to_value(&token).unwrap();
+        assert_eq!(json, serde_json::json!(plain));
+        let parsed = serde_json::from_value::<ControlToken>(json).unwrap();
+        assert_eq!(parsed.expose_secret(), &plain);
+        assert_eq!(format!("{token:?}"), "ControlToken(..)");
+    }
 
     /// Pins the wire format, which the control plane and the web client
     /// read.

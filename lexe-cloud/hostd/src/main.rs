@@ -27,11 +27,13 @@ use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{Context, ensure};
 use axum_server::tls_rustls::RustlsConfig;
 use clap::{Parser, ValueEnum};
+use lexe_cloud_core::hostd_api::ControlToken;
 use lexe_sha256::sha256;
 use lexe_tokio::{
     notify_once::NotifyOnce,
     task::{self, LxTask},
 };
+use secrecy::ExposeSecret;
 
 use crate::{
     api::{Release, RouterState},
@@ -136,16 +138,17 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 .context("Failed to read the control token file")?;
             let token = token.trim();
             ensure!(!token.is_empty(), "Empty control token file");
-            Some(token.to_owned())
+            Some(ControlToken::new(token.to_owned()))
         }
         (None, Platform::AzureCvm(azure)) => azure
             .user_data()
             .await
-            .context("Failed to read the VM's user data")?,
+            .context("Failed to read the VM's user data")?
+            .map(ControlToken::new),
         (None, Platform::Fake) => None,
     };
-    let control_token =
-        control_token.map(|token| sha256::digest(token.as_bytes()));
+    let control_token = control_token
+        .map(|token| sha256::digest(token.expose_secret().as_bytes()));
     if control_token.is_none() {
         tracing::warn!("No control token: nothing may list or sleep tenants");
     }

@@ -21,12 +21,14 @@ use lexe_cloud_attest::{Verified, fetch};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{
-        Empty, ErrorResponse, LoadReport, ProvisionRequest, TenantStatus,
+        ControlToken, Empty, ErrorResponse, LoadReport, ProvisionRequest,
+        TenantStatus,
     },
     ids::TenantId,
     release::VmPolicy,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
+use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
 
 use crate::tls::{PinnedVerifier, RecordingVerifier};
@@ -148,20 +150,22 @@ impl HostClient {
     /// Every tenant on the host, with the host's control-plane bearer token.
     pub async fn tenants(
         &self,
-        control_token: &str,
+        control_token: &ControlToken,
     ) -> anyhow::Result<Vec<TenantStatus>> {
         let url = format!("{}/tenants", self.url);
-        send(self.client.get(url).bearer_auth(control_token)).await
+        let token = control_token.expose_secret();
+        send(self.client.get(url).bearer_auth(token)).await
     }
 
     /// What the host and its tenants use, with the host's control-plane
     /// bearer token.
     pub async fn load(
         &self,
-        control_token: &str,
+        control_token: &ControlToken,
     ) -> anyhow::Result<LoadReport> {
         let url = format!("{}/load", self.url);
-        send(self.client.get(url).bearer_auth(control_token)).await
+        let token = control_token.expose_secret();
+        send(self.client.get(url).bearer_auth(token)).await
     }
 
     /// Stops a tenant and closes its volumes, with the host's control-plane
@@ -169,10 +173,11 @@ impl HostClient {
     pub async fn sleep(
         &self,
         tenant_id: &TenantId,
-        control_token: &str,
+        control_token: &ControlToken,
     ) -> anyhow::Result<()> {
         let url = format!("{}/tenants/{tenant_id}/sleep", self.url);
-        let request = self.client.post(url).bearer_auth(control_token);
+        let token = control_token.expose_secret();
+        let request = self.client.post(url).bearer_auth(token);
         send::<Empty>(request).await.map(|Empty {}| ())
     }
 }
