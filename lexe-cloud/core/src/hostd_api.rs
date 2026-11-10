@@ -18,7 +18,7 @@
 //! [`SessionResponse`]: crate::session::SessionResponse
 //!
 //! A failed request answers with a 4xx or 5xx status and an
-//! [`ErrorResponse`].
+//! [`ErrorResponse`] whose code is a [`HostdErrorKind`].
 
 use std::fmt;
 
@@ -111,15 +111,70 @@ pub struct SlotLoad {
     pub mem_bytes: u64,
 }
 
-/// The body of every error response.
+/// The body of every error response, serialized as lexe-api's
+/// `ErrorResponse` is, which depends on C bindings this crate can't take.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ErrorResponse {
-    pub error: String,
+    /// A [`HostdErrorKind`].
+    pub code: ErrorCode,
+    pub msg: String,
+}
+
+/// lexe-api's `ErrorCode`.
+pub type ErrorCode = u16;
+
+/// What failed, as an [`ErrorResponse`]'s code. lexe-api's common kinds keep
+/// their codes. hostd's own start at 200, clear of the control plane's, as
+/// its relay passes hostd's errors through.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum HostdErrorKind {
+    /// lexe-api's `Rejection`: a malformed request.
+    Rejection = 7,
+    /// lexe-api's `AtCapacity`: too many requests wait; retry later.
+    AtCapacity = 8,
+    /// No or the wrong control token.
+    Unauthorized = 200,
+    /// hostd has no control token, so nothing may list or sleep tenants.
+    ControlDisabled = 201,
+    /// Not the root secret that provisioned the tenant or its disk.
+    WrongRootSecret = 202,
+    TenantNotFound = 203,
+    /// The request conflicts with the host's tenants or disks.
+    Conflict = 204,
+    NoFreeSlot = 205,
+    /// The tenant failed to start or stop.
+    TenantFailed = 206,
+    /// The platform produced no evidence.
+    NoEvidence = 207,
+    /// The host's counters could not be read.
+    NoLoad = 208,
+    /// Not signed by the tenant's owner, or no such tenant.
+    NotOwner = 209,
+    /// No such session to open.
+    NoSession = 210,
+    NotRunning = 211,
+    /// The tenant's desktop could not be reached.
+    NoDesktop = 212,
 }
 
 /// An empty body: `{}`.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Empty {}
+
+impl ErrorResponse {
+    pub fn new(kind: HostdErrorKind, msg: impl Into<String>) -> Self {
+        Self {
+            code: kind.code(),
+            msg: msg.into(),
+        }
+    }
+}
+
+impl HostdErrorKind {
+    pub const fn code(self) -> ErrorCode {
+        self as ErrorCode
+    }
+}
 
 impl ControlToken {
     pub fn new(token: String) -> Self {
@@ -168,6 +223,17 @@ mod test {
     use lexe_crypto::rng::SysRng;
 
     use super::*;
+
+    /// Pins the error shape, lexe-api's, which the control plane, the
+    /// client and the web client read.
+    #[test]
+    fn error_response_json_snapshot() {
+        let error = ErrorResponse::new(HostdErrorKind::NoSession, "No session");
+        let json = serde_json::json!({ "code": 210, "msg": "No session" });
+        assert_eq!(serde_json::to_value(&error).unwrap(), json);
+        let parsed = serde_json::from_value::<ErrorResponse>(json).unwrap();
+        assert_eq!(parsed, error);
+    }
 
     /// A control token serializes as the plain string it is, and never
     /// formats.

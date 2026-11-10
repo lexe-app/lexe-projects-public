@@ -10,12 +10,11 @@ use std::{
 
 use axum::{
     extract::State,
-    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
-    hostd_api::ErrorResponse,
+    hostd_api::HostdErrorKind,
     ids::TenantId,
     keys::UserPk,
     session::{
@@ -31,7 +30,10 @@ use ring::{
 };
 use secrecy::ExposeSecret;
 
-use crate::{api::RouterState, extract::LxJson};
+use crate::{
+    api::{self, RouterState},
+    extract::LxJson,
+};
 
 /// How long an agreed session may wait to be opened.
 const SESSION_TTL: Duration = Duration::from_secs(60);
@@ -192,17 +194,17 @@ pub async fn session(
 
 impl IntoResponse for SessionError {
     fn into_response(self) -> Response {
-        let status = match &self {
-            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::NotOwner | Self::NoSession => StatusCode::FORBIDDEN,
-            Self::NotRunning(_) => StatusCode::NOT_FOUND,
+        let kind = match &self {
+            Self::BadRequest(_) => HostdErrorKind::Rejection,
+            Self::NotOwner => HostdErrorKind::NotOwner,
+            Self::NoSession => HostdErrorKind::NoSession,
+            Self::NotRunning(_) => HostdErrorKind::NotRunning,
             Self::NoDesktop(err) => {
                 tracing::warn!("{self}: {err:#}");
-                StatusCode::BAD_GATEWAY
+                HostdErrorKind::NoDesktop
             }
         };
-        let error = self.to_string();
-        (status, LxJson(ErrorResponse { error })).into_response()
+        api::error_response(kind, self.to_string())
     }
 }
 

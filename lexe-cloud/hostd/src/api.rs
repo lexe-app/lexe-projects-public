@@ -14,7 +14,8 @@ use axum::{
 use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
     hostd_api::{
-        Empty, ErrorResponse, LoadReport, ProvisionRequest, TenantStatus,
+        Empty, ErrorResponse, HostdErrorKind, LoadReport, ProvisionRequest,
+        TenantStatus,
     },
     ids::TenantId,
     measure::Sha256Digest,
@@ -205,41 +206,56 @@ impl From<TenantError> for HostdApiError {
 
 impl IntoResponse for HostdApiError {
     fn into_response(self) -> Response {
-        let (status, error) = match self {
+        let (kind, msg) = match self {
             Self::Unauthorized => (
-                StatusCode::UNAUTHORIZED,
+                HostdErrorKind::Unauthorized,
                 "Missing or wrong control token".to_owned(),
             ),
             Self::ControlDisabled => (
-                StatusCode::NOT_FOUND,
+                HostdErrorKind::ControlDisabled,
                 "Tenant control is disabled: hostd has no control token"
                     .to_owned(),
             ),
             Self::Tenant(err) => {
-                let status = match &err {
-                    TenantError::WrongRootSecret => StatusCode::FORBIDDEN,
-                    TenantError::NotFound(_) => StatusCode::NOT_FOUND,
-                    TenantError::Conflict(_) => StatusCode::CONFLICT,
-                    TenantError::NoFreeSlot => StatusCode::SERVICE_UNAVAILABLE,
-                    TenantError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                let kind = match &err {
+                    TenantError::WrongRootSecret =>
+                        HostdErrorKind::WrongRootSecret,
+                    TenantError::NotFound(_) => HostdErrorKind::TenantNotFound,
+                    TenantError::Conflict(_) => HostdErrorKind::Conflict,
+                    TenantError::NoFreeSlot => HostdErrorKind::NoFreeSlot,
+                    TenantError::Failed(_) => HostdErrorKind::TenantFailed,
                 };
-                (status, format!("{err:#}"))
+                (kind, format!("{err:#}"))
             }
             Self::Unavailable(err) => {
                 tracing::error!("No evidence: {err:#}");
-                (StatusCode::SERVICE_UNAVAILABLE, err.to_string())
+                (HostdErrorKind::NoEvidence, err.to_string())
             }
             Self::Load(err) => {
                 tracing::error!("No load: {err:#}");
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"))
+                (HostdErrorKind::NoLoad, format!("{err:#}"))
             }
-            Self::AtCapacity => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Busy; retry later".to_owned(),
-            ),
+            Self::AtCapacity =>
+                (HostdErrorKind::AtCapacity, "Busy; retry later".to_owned()),
         };
-        (status, LxJson(ErrorResponse { error })).into_response()
+        error_response(kind, msg)
     }
+}
+
+/// `kind`'s status, with an [`ErrorResponse`].
+pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
+    use HostdErrorKind::*;
+    let status = match kind {
+        Rejection => StatusCode::BAD_REQUEST,
+        AtCapacity | NoFreeSlot | NoEvidence => StatusCode::SERVICE_UNAVAILABLE,
+        Unauthorized => StatusCode::UNAUTHORIZED,
+        WrongRootSecret | NotOwner | NoSession => StatusCode::FORBIDDEN,
+        ControlDisabled | TenantNotFound | NotRunning => StatusCode::NOT_FOUND,
+        Conflict => StatusCode::CONFLICT,
+        TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
+        NoDesktop => StatusCode::BAD_GATEWAY,
+    };
+    (status, LxJson(ErrorResponse::new(kind, msg))).into_response()
 }
 
 #[cfg(test)]
@@ -397,7 +413,7 @@ mod test {
         let shed = tokio::time::timeout(Duration::from_secs(1), attest());
         let (status, json) = into_parts(shed.await.unwrap().unwrap()).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(json["error"].as_str().unwrap().contains("Busy"), "{json}");
+        assert_eq!(json["code"], HostdErrorKind::AtCapacity.code(), "{json}");
         assert_eq!(shed_at.elapsed(), Duration::ZERO);
 
         drop(held);
@@ -418,7 +434,8 @@ mod test {
         ] {
             let (status, json) = get(&uri).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
-            assert!(json["error"].is_string(), "{uri}");
+            assert_eq!(json["code"], HostdErrorKind::Rejection.code(), "{uri}");
+            assert!(json["msg"].is_string(), "{uri}");
         }
     }
 
@@ -450,12 +467,8 @@ mod test {
 
         let (status, json) = send(&router, provision(&"05".repeat(32))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(
-            json["error"]
-                .as_str()
-                .unwrap()
-                .contains("Wrong root secret")
-        );
+        assert_eq!(json["code"], HostdErrorKind::WrongRootSecret.code());
+        assert!(json["msg"].as_str().unwrap().contains("Wrong root secret"));
         let (status, _) = send(&router, provision("not hex")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
@@ -499,7 +512,8 @@ mod test {
         for request in [sleep, tenants, load] {
             let (status, json) = send(&router, request).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
-            assert!(json["error"].as_str().unwrap().contains("disabled"));
+            assert_eq!(json["code"], HostdErrorKind::ControlDisabled.code());
+            assert!(json["msg"].as_str().unwrap().contains("disabled"));
         }
     }
 

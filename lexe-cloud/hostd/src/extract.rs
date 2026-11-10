@@ -1,5 +1,5 @@
 //! axum's JSON body, path and query extractors, whose rejections render as
-//! an [`ErrorResponse`] like every other error rather than as axum's plain
+//! an `ErrorResponse` like every other error rather than as axum's plain
 //! text, after lexe-api's `LxJson` and `extract::{LxPath, LxQuery}`.
 
 // This is the only place where we are allowed to use e.g. `Json` and `Query`.
@@ -10,11 +10,13 @@ use axum::{
         FromRequest, FromRequestParts, Request,
         rejection::{JsonRejection, PathRejection, QueryRejection},
     },
-    http::{StatusCode, request::Parts},
+    http::request::Parts,
     response::{IntoResponse, Response},
 };
-use lexe_cloud_core::hostd_api::ErrorResponse;
+use lexe_cloud_core::hostd_api::HostdErrorKind;
 use serde::{Serialize, de::DeserializeOwned};
+
+use crate::api;
 
 /// [`axum::Json`], as an extractor or as a response.
 pub struct LxJson<T>(pub T);
@@ -25,7 +27,8 @@ pub struct LxPath<T>(pub T);
 /// [`axum::extract::Query`].
 pub struct LxQuery<T>(pub T);
 
-/// A request the extractors rejected: 400 with the rejection's text.
+/// A request the extractors rejected: a [`HostdErrorKind::Rejection`] with
+/// the rejection's text.
 pub struct LxRejection(String);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for LxJson<T> {
@@ -98,7 +101,6 @@ impl From<QueryRejection> for LxRejection {
 
 impl IntoResponse for LxRejection {
     fn into_response(self) -> Response {
-        let body = ErrorResponse { error: self.0 };
-        (StatusCode::BAD_REQUEST, LxJson(body)).into_response()
+        api::error_response(HostdErrorKind::Rejection, self.0)
     }
 }

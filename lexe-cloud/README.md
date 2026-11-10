@@ -174,6 +174,10 @@ on `https://<host>:7443`:
   tenant's desktop, for its owner (see "Desktop sessions").
 - `GET /health`: the release.
 
+Errors answer `{ code, msg }`, as lexe-api's `ErrorResponse` does, with
+`code` a `HostdErrorKind` (`core/src/hostd_api.rs`): lexe-api's common
+kinds keep their codes, and hostd's own start at 200.
+
 The control token is the control plane's. hostd reads it at start from
 `--control-token-file`, or else, on Azure, from the VM's user data, where
 the control plane puts it; without one, nothing may list or sleep tenants

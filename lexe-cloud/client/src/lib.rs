@@ -209,9 +209,9 @@ async fn read<T: DeserializeOwned>(
     if status.is_success() {
         return response.json::<T>().await.context("Malformed response");
     }
-    let error = match response.json::<ErrorResponse>().await {
-        Ok(ErrorResponse { error }) => error,
+    let msg = match response.json::<ErrorResponse>().await {
+        Ok(ErrorResponse { msg, .. }) => msg,
         Err(_) => "no error message".to_owned(),
     };
-    Err(anyhow!("{status}: {error}"))
+    Err(anyhow!("{status}: {msg}"))
 }

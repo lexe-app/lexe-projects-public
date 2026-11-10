@@ -220,7 +220,7 @@ mod test {
     use futures_util::{SinkExt, StreamExt};
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
-        hostd_api::{ErrorResponse, ProvisionRequest},
+        hostd_api::{ErrorResponse, HostdErrorKind, ProvisionRequest},
         ids::{DataDiskId, InstanceId},
         measure::Sha256Digest,
         session::{SessionRequest, SessionResponse},
@@ -400,7 +400,8 @@ mod test {
         assert_eq!(response.status(), 403);
         let body = response.into_body().unwrap();
         let body = serde_json::from_slice::<ErrorResponse>(&body).unwrap();
-        assert!(body.error.contains("No such session"), "{}", body.error);
+        assert_eq!(body.code, HostdErrorKind::NoSession.code());
+        assert!(body.msg.contains("No such session"), "{}", body.msg);
     }
 
     /// A client that goes silent without closing, as a relay does when its
@@ -460,7 +461,11 @@ mod test {
         let response = post(format!("http://{addr}/session"), &request).await;
         assert_eq!(response.status(), 403);
         let body = response.json::<ErrorResponse>().await.unwrap();
-        assert_eq!(body.error, "Not signed by the tenant's owner");
+        let not_owner = ErrorResponse::new(
+            HostdErrorKind::NotOwner,
+            "Not signed by the tenant's owner",
+        );
+        assert_eq!(body, not_owner);
 
         // The right request for an unknown tenant reads the same.
         let (mut request, _) = client(&root_secret(1));
