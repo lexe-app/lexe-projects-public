@@ -21,8 +21,8 @@ use lexe_cloud_attest::{Verified, fetch};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{
-        ControlToken, Empty, ErrorResponse, LoadReport, ProvisionRequest,
-        TenantStatus,
+        ControlToken, Empty, ErrorResponse, HostdErrorKind, LoadReport,
+        ProvisionRequest, TenantStatus,
     },
     ids::TenantId,
     release::VmPolicy,
@@ -67,6 +67,9 @@ pub enum ConnectError {
     /// Nothing answered: the host is down or still booting.
     #[error("Failed to reach the host")]
     Unreachable(#[source] anyhow::Error),
+    /// The host sheds `/attest` load: too many requests wait for its TPM.
+    #[error("The host is busy")]
+    Busy(#[source] anyhow::Error),
     /// The host answered, but did not pass attestation, or could not be
     /// verified.
     #[error(transparent)]
@@ -93,7 +96,7 @@ impl HostClient {
             .map_err(|e| ConnectError::Unreachable(e.into()))?;
         let doc = read::<AttestationDoc>(response)
             .await
-            .context("Failed to fetch the attestation document")?;
+            .map_err(fetch_failed)?;
         let tls_cert = recorder
             .presented()
             .map(|cert| tls::cert_hash(&cert))
@@ -201,7 +204,7 @@ async fn send<T: DeserializeOwned>(
     read(request.send().await?).await
 }
 
-/// Parses `response`, or hostd's error.
+/// Parses `response`, or hostd's error, a [`HostdError`] if it has one.
 async fn read<T: DeserializeOwned>(
     response: reqwest::Response,
 ) -> anyhow::Result<T> {
@@ -209,9 +212,49 @@ async fn read<T: DeserializeOwned>(
     if status.is_success() {
         return response.json::<T>().await.context("Malformed response");
     }
-    let msg = match response.json::<ErrorResponse>().await {
-        Ok(ErrorResponse { msg, .. }) => msg,
-        Err(_) => "no error message".to_owned(),
-    };
-    Err(anyhow!("{status}: {msg}"))
+    match response.json::<ErrorResponse>().await {
+        Ok(error) => Err(HostdError { status, error }.into()),
+        Err(_) => Err(anyhow!("{status}: no error message")),
+    }
+}
+
+/// Why fetching the attestation document failed: busy if hostd shed the
+/// request.
+fn fetch_failed(e: anyhow::Error) -> ConnectError {
+    let busy = e
+        .downcast_ref::<HostdError>()
+        .is_some_and(|e| e.error.code == HostdErrorKind::AtCapacity.code());
+    let e = e.context("Failed to fetch the attestation document");
+    if busy {
+        ConnectError::Busy(e)
+    } else {
+        ConnectError::Failed(e)
+    }
+}
+
+/// hostd's error response, with its status.
+#[derive(Debug, thiserror::Error)]
+#[error("{status}: {}", error.msg)]
+struct HostdError {
+    status: reqwest::StatusCode,
+    error: ErrorResponse,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Only hostd's `AtCapacity` makes a host busy, whatever its message.
+    #[test]
+    fn shed_attest_is_busy() {
+        let fetch = |kind| {
+            let status = reqwest::StatusCode::SERVICE_UNAVAILABLE;
+            let error = ErrorResponse::new(kind, "Busy; retry later");
+            fetch_failed(HostdError { status, error }.into())
+        };
+        let busy = fetch(HostdErrorKind::AtCapacity);
+        assert!(matches!(busy, ConnectError::Busy(_)), "{busy:?}");
+        let failed = fetch(HostdErrorKind::NoEvidence);
+        assert!(matches!(failed, ConnectError::Failed(_)), "{failed:?}");
+    }
 }
