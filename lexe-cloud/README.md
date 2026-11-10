@@ -190,8 +190,9 @@ boot and read once at start (vTPM NV indices, IMDS, and the intermediates
 in `hostd/azure-vtpm-ca.pem`), kept in memory only; each request gets a
 fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for now.
 TPM or IMDS failures are 503s. Quotes are made one at a time, and `/attest`
-answers 503 at once while four more requests wait for the TPM, rather than
-queueing without bound.
+answers 503 `AtCapacity` at once while four more requests wait for the TPM,
+rather than queueing without bound. `/provision` does the same while four
+wait for the one in progress, one for each slot of a shared host.
 
 hostd runs as root, since it opens LUKS volumes, mounts them where the
 containers see them and starts the containers; its mounts must land in the

@@ -160,6 +160,12 @@ impl Tenants {
         }
     }
 
+    /// Holds the lock that provisioning takes, as a long provision does.
+    #[cfg(test)]
+    pub(crate) async fn hold_ops(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.ops.lock().await
+    }
+
     /// Every tenant on the host. A running tenant whose container has
     /// stopped is marked failed.
     pub async fn list(&self) -> Vec<TenantStatus> {

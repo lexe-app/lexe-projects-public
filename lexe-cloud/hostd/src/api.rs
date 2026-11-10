@@ -36,6 +36,12 @@ use crate::{
 /// How many `/attest` requests may wait while the TPM quotes for another.
 /// The rest are answered 503 at once, rather than queueing without bound.
 const ATTEST_QUEUE: usize = 4;
+/// How many `/provision` requests may wait while the host provisions
+/// another, which takes the tenants' lock: as many as a shared host has
+/// slots (`lexe-cloud.tenantSlots`), so that every tenant's client can
+/// provision at once, as when a new host takes a tier's desktops. The rest
+/// are answered 503 at once.
+const PROVISION_QUEUE: usize = 4;
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -63,9 +69,9 @@ pub struct RouterState {
 
 pub fn router(state: RouterState) -> Router {
     Router::new()
-        .route("/attest", shed_load(get(attest)))
+        .route("/attest", shed_load(get(attest), ATTEST_QUEUE))
         .route("/health", get(health))
-        .route("/provision", post(provision))
+        .route("/provision", shed_load(post(provision), PROVISION_QUEUE))
         .route("/tenants", get(tenants))
         .route("/tenants/{tenant_id}/sleep", post(sleep))
         .route("/load", get(load))
@@ -74,12 +80,12 @@ pub fn router(state: RouterState) -> Router {
         .with_state(state)
 }
 
-/// Bounds `route` with the layers lexe-api's `LayerConfig` puts around a
-/// whole service: one request at a time, as TPM quotes are serialized
-/// anyway, [`ATTEST_QUEUE`] waiting, and the rest answered 503 at once.
-/// Requests share the bound only once the router has its state: until
-/// `Router::with_state`, axum layers a handler anew for every request.
-fn shed_load<S>(route: MethodRouter<S>) -> MethodRouter<S>
+/// Bounds `route`, whose work is serialized anyway, with the layers
+/// lexe-api's `LayerConfig` puts around a whole service: one request at a
+/// time, `queue` waiting, and the rest answered 503 at once. Requests share
+/// the bound only once the router has its state: until `Router::with_state`,
+/// axum layers a handler anew for every request.
+fn shed_load<S>(route: MethodRouter<S>, queue: usize) -> MethodRouter<S>
 where
     S: Clone + Send + Sync + 'static,
 {
@@ -93,7 +99,7 @@ where
             // Fails at once when the buffer is full.
             .load_shed()
             // Holds the requests that wait, but one, which its worker holds.
-            .buffer(ATTEST_QUEUE - 1)
+            .buffer(queue - 1)
             .concurrency_limit(1),
     )
 }
@@ -283,11 +289,15 @@ mod test {
     /// A fake host with one slot. Listing and sleeping tenants take
     /// [`CONTROL_TOKEN`] if `control_enabled`.
     fn fake_router(control_enabled: bool) -> Router {
+        router(fake_state(control_enabled))
+    }
+
+    fn fake_state(control_enabled: bool) -> RouterState {
         let tenants = Tenants::new(
             vec!["slot1".to_owned()],
             Runner::Fake(FakeRunner::default()),
         );
-        router(RouterState {
+        RouterState {
             platform: Arc::new(Platform::Fake),
             release: Arc::new(Release {
                 version: semver::Version::new(0, 1, 2),
@@ -300,7 +310,7 @@ mod test {
             sessions: Arc::new(Sessions::new(session::test::host_key())),
             vnc: Vnc::Fake(([127, 0, 0, 1], 5901).into()),
             load: Arc::new(load::test::fixture()),
-        })
+        }
     }
 
     async fn send(
@@ -321,6 +331,20 @@ mod test {
     async fn get(uri: &str) -> (StatusCode, serde_json::Value) {
         let request = Request::get(uri).body(Body::empty()).unwrap();
         send(&fake_router(false), request).await
+    }
+
+    /// Provisions tenant `01…` with `root_secret`.
+    fn provision_request(root_secret: &str) -> Request<Body> {
+        post_json(
+            "/provision",
+            serde_json::json!({
+                "tenant_id": "01".repeat(16),
+                "instance_id": "02".repeat(16),
+                "data_disk_id": "03".repeat(16),
+                "expect_existing": false,
+                "root_secret": root_secret,
+            }),
+        )
     }
 
     fn post_json(uri: &str, json: serde_json::Value) -> Request<Body> {
@@ -393,24 +417,46 @@ mod test {
             }
         };
         // With its state, as `router` is, so that requests share the bound.
-        let route = shed_load(axum::routing::get(quote));
+        let route = shed_load(axum::routing::get(quote), ATTEST_QUEUE);
         let router = Router::new().route("/attest", route).with_state(());
-        let attest = || {
-            let request = Request::get("/attest").body(Body::empty()).unwrap();
-            router.clone().oneshot(request)
-        };
+        let attest = || Request::get("/attest").body(Body::empty()).unwrap();
+        assert_sheds_load(router, attest, ATTEST_QUEUE, held).await;
+    }
 
-        // One waits on the TPM and the rest in the queue, until it is full.
+    /// With a provision holding the tenants' lock, `/provision` requests past
+    /// the bound are answered 503 at once, and the ones waiting succeed once
+    /// it is released.
+    #[tokio::test(start_paused = true)]
+    async fn provision_sheds_load() {
+        let state = fake_state(false);
+        let tenants = state.tenants.clone();
+        let held = tenants.hold_ops().await;
+        let provision = || provision_request(&"04".repeat(32));
+        let router = router(state);
+        assert_sheds_load(router, provision, PROVISION_QUEUE, held).await;
+    }
+
+    /// With the route's work `held`, one request waits on it and `queue` in
+    /// the queue, the next is answered 503 `AtCapacity` at once, and the
+    /// waiting ones succeed once `held` is dropped.
+    async fn assert_sheds_load<H>(
+        router: Router,
+        request: impl Fn() -> Request<Body>,
+        queue: usize,
+        held: H,
+    ) {
+        let send = || router.clone().oneshot(request());
+
         // Each settles before the next: paused time advances once every task
         // waits.
         let mut waiting = Vec::new();
-        for _ in 0..1 + ATTEST_QUEUE {
-            waiting.push(LxTask::spawn("attest", attest()));
+        for _ in 0..1 + queue {
+            waiting.push(LxTask::spawn("request", send()));
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
 
         let shed_at = Instant::now();
-        let shed = tokio::time::timeout(Duration::from_secs(1), attest());
+        let shed = tokio::time::timeout(Duration::from_secs(1), send());
         let (status, json) = into_parts(shed.await.unwrap().unwrap()).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(json["code"], HostdErrorKind::AtCapacity.code(), "{json}");
@@ -418,8 +464,9 @@ mod test {
 
         drop(held);
         for request in waiting {
-            let response = request.await.unwrap().unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
+            let (status, json) =
+                into_parts(request.await.unwrap().unwrap()).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
         }
     }
 
@@ -443,20 +490,9 @@ mod test {
     async fn provision_list_and_sleep() {
         let router = fake_router(true);
         let tenant_id = "01".repeat(16);
-        let provision = |root_secret: &str| {
-            post_json(
-                "/provision",
-                serde_json::json!({
-                    "tenant_id": tenant_id,
-                    "instance_id": "02".repeat(16),
-                    "data_disk_id": "03".repeat(16),
-                    "expect_existing": false,
-                    "root_secret": root_secret,
-                }),
-            )
-        };
 
-        let (status, json) = send(&router, provision(&"04".repeat(32))).await;
+        let (status, json) =
+            send(&router, provision_request(&"04".repeat(32))).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["slot"], "slot1");
         assert_eq!(json["state"], "running");
@@ -465,11 +501,12 @@ mod test {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list, serde_json::json!([json]));
 
-        let (status, json) = send(&router, provision(&"05".repeat(32))).await;
+        let (status, json) =
+            send(&router, provision_request(&"05".repeat(32))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["code"], HostdErrorKind::WrongRootSecret.code());
         assert!(json["msg"].as_str().unwrap().contains("Wrong root secret"));
-        let (status, _) = send(&router, provision("not hex")).await;
+        let (status, _) = send(&router, provision_request("not hex")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         for token in [None, Some("wrong")] {
