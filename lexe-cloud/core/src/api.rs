@@ -399,6 +399,17 @@ pub struct UserRow {
     pub frozen_at: Option<u64>,
 }
 
+// --- Site --- //
+
+/// `GET /api/v1/site`: the deployment serving the site, for anyone.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Site {
+    /// `dev`, `staging` or `prod`, as in `DEPLOY_ENVIRONMENT`: `dev` fakes
+    /// the fleet and the money, `staging` runs the real fleet on fake money,
+    /// and `prod` is real.
+    pub deploy_env: String,
+}
+
 // --- Transparency --- //
 
 /// `GET /api/v1/transparency`: the release log (`BUILD.md` section 6), as the
