@@ -330,6 +330,9 @@ relay is untrusted and sees only ciphertext:
    key, with the nonce `direction || counter`: one byte, 0 from the client
    and 1 from hostd, then the message's index in its direction as 11 bytes
    big-endian. A message that fails to open closes the socket (1008).
+   hostd closes the socket, and the VNC connection behind it, once the
+   client has sent nothing, not even a ping, for a minute; the relay pings
+   every 30 seconds.
 
 Build the module for the browser with `just wasm-build <dir>` (here) or
 `just lexe-cloud frontend-wasm`, which puts it where the web client loads
