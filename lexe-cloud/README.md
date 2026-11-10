@@ -185,7 +185,9 @@ On Azure the TD quote, HCL report and AK certificate chain are fixed for a
 boot and read once at start (vTPM NV indices, IMDS, and the intermediates
 in `hostd/azure-vtpm-ca.pem`), kept in memory only; each request gets a
 fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for now.
-TPM or IMDS failures are 503s.
+TPM or IMDS failures are 503s. Quotes are made one at a time, and `/attest`
+answers 503 at once while four more requests wait for the TPM, rather than
+queueing without bound.
 
 hostd runs as root, since it opens LUKS volumes, mounts them where the
 containers see them and starts the containers; its mounts must land in the

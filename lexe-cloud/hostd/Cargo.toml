@@ -47,6 +47,8 @@ tokio = { workspace = true, features = [
     "sync",
     "time",
 ] }
+# `/attest`'s load shedding, as lexe-api's `LayerConfig` stack.
+tower = { workspace = true, features = ["buffer", "limit", "load-shed"] }
 tracing = { workspace = true }
 x509-cert = { workspace = true }
 

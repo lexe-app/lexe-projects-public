@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use axum::{
     Router,
+    error_handling::HandleErrorLayer,
     extract::State,
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
@@ -20,6 +21,7 @@ use lexe_cloud_core::{
 };
 use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
+use tower::{BoxError, ServiceBuilder};
 
 use crate::{
     desktop::{self, Vnc},
@@ -29,6 +31,10 @@ use crate::{
     session::{self, Sessions},
     tenants::{TenantError, Tenants},
 };
+
+/// How many `/attest` requests may wait while the TPM quotes for another.
+/// The rest are answered 503 at once, rather than queueing without bound.
+const ATTEST_QUEUE: usize = 4;
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -56,7 +62,7 @@ pub struct RouterState {
 
 pub fn router(state: RouterState) -> Router {
     Router::new()
-        .route("/attest", get(attest))
+        .route("/attest", shed_load(get(attest)))
         .route("/health", get(health))
         .route("/provision", post(provision))
         .route("/tenants", get(tenants))
@@ -65,6 +71,30 @@ pub fn router(state: RouterState) -> Router {
         .route("/session", post(session::session))
         .route("/tenants/{tenant_id}/desktop", get(desktop::desktop))
         .with_state(state)
+}
+
+/// Bounds `route` with the layers lexe-api's `LayerConfig` puts around a
+/// whole service: one request at a time, as TPM quotes are serialized
+/// anyway, [`ATTEST_QUEUE`] waiting, and the rest answered 503 at once.
+/// Requests share the bound only once the router has its state: until
+/// `Router::with_state`, axum layers a handler anew for every request.
+fn shed_load<S>(route: MethodRouter<S>) -> MethodRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    route.layer(
+        ServiceBuilder::new()
+            // Handles errors from the load shed, buffer and concurrency
+            // layers.
+            .layer(HandleErrorLayer::new(|_: BoxError| async {
+                HostdApiError::AtCapacity
+            }))
+            // Fails at once when the buffer is full.
+            .load_shed()
+            // Holds the requests that wait, but one, which its worker holds.
+            .buffer(ATTEST_QUEUE - 1)
+            .concurrency_limit(1),
+    )
 }
 
 #[derive(Deserialize)]
@@ -163,6 +193,8 @@ enum HostdApiError {
     Unavailable(anyhow::Error),
     /// The host's counters could not be read. Logged in full.
     Load(anyhow::Error),
+    /// Too many requests wait already.
+    AtCapacity,
 }
 
 impl From<TenantError> for HostdApiError {
@@ -201,6 +233,10 @@ impl IntoResponse for HostdApiError {
                 tracing::error!("No load: {err:#}");
                 (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"))
             }
+            Self::AtCapacity => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Busy; retry later".to_owned(),
+            ),
         };
         (status, LxJson(ErrorResponse { error })).into_response()
     }
@@ -208,11 +244,15 @@ impl IntoResponse for HostdApiError {
 
 #[cfg(test)]
 mod test {
+    use std::time::Duration;
+
     use axum::{
         body::Body,
         http::{Method, Request},
     };
     use lexe_cloud_core::attest::Evidence;
+    use lexe_tokio::task::LxTask;
+    use tokio::time::Instant;
     use tower::ServiceExt;
 
     use super::*;
@@ -251,7 +291,10 @@ mod test {
         router: &Router,
         request: Request<Body>,
     ) -> (StatusCode, serde_json::Value) {
-        let response = router.clone().oneshot(request).await.unwrap();
+        into_parts(router.clone().oneshot(request).await.unwrap()).await
+    }
+
+    async fn into_parts(response: Response) -> (StatusCode, serde_json::Value) {
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -317,6 +360,51 @@ mod test {
         assert_eq!(evidence.td_quote, FAKE_EVIDENCE);
         assert_eq!(evidence.tpm_quote.attest, FAKE_EVIDENCE);
         assert!(evidence.tpm_quote.azure_cvm_measurements().is_some());
+    }
+
+    /// With the TPM held, `/attest` requests past the bound are answered 503
+    /// at once, and the ones waiting succeed once it is released.
+    #[tokio::test(start_paused = true)]
+    async fn attest_sheds_load() {
+        // A route that holds the TPM as `/attest` does.
+        let tpm = Arc::new(tokio::sync::Mutex::new(()));
+        let held = tpm.clone().lock_owned().await;
+        let quote = move || {
+            let tpm = tpm.clone();
+            async move {
+                let _tpm = tpm.lock().await;
+                LxJson(Empty {})
+            }
+        };
+        // With its state, as `router` is, so that requests share the bound.
+        let route = shed_load(axum::routing::get(quote));
+        let router = Router::new().route("/attest", route).with_state(());
+        let attest = || {
+            let request = Request::get("/attest").body(Body::empty()).unwrap();
+            router.clone().oneshot(request)
+        };
+
+        // One waits on the TPM and the rest in the queue, until it is full.
+        // Each settles before the next: paused time advances once every task
+        // waits.
+        let mut waiting = Vec::new();
+        for _ in 0..1 + ATTEST_QUEUE {
+            waiting.push(LxTask::spawn("attest", attest()));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+
+        let shed_at = Instant::now();
+        let shed = tokio::time::timeout(Duration::from_secs(1), attest());
+        let (status, json) = into_parts(shed.await.unwrap().unwrap()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(json["error"].as_str().unwrap().contains("Busy"), "{json}");
+        assert_eq!(shed_at.elapsed(), Duration::ZERO);
+
+        drop(held);
+        for request in waiting {
+            let response = request.await.unwrap().unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
     }
 
     #[tokio::test]
