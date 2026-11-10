@@ -27,7 +27,7 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/image.nix`: the measured image: a UKI and a dm-verity erofs
   `/nix/store`, `/` on tmpfs, `/var` created on first boot.
 - `nix/modules/base-disk.nix`: the mutable layout of Lexe's Gen2 base image,
-  for the test host that is switched in place.
+  for a machine switched in place onto it, as lexe.cloud's control VMs are.
 - `nix/modules/host.nix`: `lexe-cloud.tenantSlots.<slot>` becomes a container
   with its own uid range, veth, egress policy, bandwidth ceiling and cgroup
   limits, which hostd starts for a provisioned tenant.
@@ -38,27 +38,17 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   `/etc/lexe-cloud/release.json` from `lexe-cloud.release`.
 - `nix/modules/debug-access.nix`: sshd on 22022 and the `deploy` user. Debug
   hosts only.
-- `nix/hosts/lexe-cloud-host.nix`: the Azure test host and its tenant slots.
+- `nix/hosts/lexe-cloud-host.nix`: the host and its tenant slots.
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
   Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`, and
   `lexe-cloud-measure`, which predicts a UKI's Azure PCRs.
 
-## Build and deploy
+## Build
 
-The test host is `agentvm-nixos-cvm` (10.3.1.7, no public IP), reached
-through `agentvm-tdx-test`. Evaluate locally, build on the host:
-
-```sh
-export NIX_SSHOPTS="-p 22022 -J azureuser@104.42.47.113"
-nix shell nixpkgs#nixos-rebuild-ng -c nixos-rebuild switch \
-  --flake path:./public/lexe-cloud#lexe-cloud-host \
-  --build-host deploy@10.3.1.7 --target-host deploy@10.3.1.7 \
-  --sudo --use-substitutes
-```
-
-`path:` copies the directory as is: new files need not be committed, but a
-Cargo `target/` in it is copied too, so build with `CARGO_TARGET_DIR` elsewhere.
-`nix flake check path:./public/lexe-cloud` builds the host and checks formatting.
+`nix flake check path:./public/lexe-cloud` builds the host and checks
+formatting. `path:` copies the directory as is: new files need not be
+committed, but a Cargo `target/` in it is copied too, so build with
+`CARGO_TARGET_DIR` elsewhere.
 
 ## Building the image
 
@@ -101,7 +91,7 @@ grown to make room for `/var`, and create the VM. Run `azcopy` where the
 VHD is; the SAS grants write access to that one disk for an hour.
 
 ```sh
-g=lexe-cloud vhd=/nix/store/...-lexe-cloud-azure/lexe-cloud.vhd
+g=lexe-cloud-staging-fleet vhd=/nix/store/...-lexe-cloud-azure/lexe-cloud.vhd
 az disk create -g $g -n img-upload --upload-type Upload \
   --upload-size-bytes $(stat -c %s $vhd) --sku StandardSSD_LRS \
   --os-type Linux --hyper-v-generation V2
@@ -116,7 +106,7 @@ az vm create -g $g -n lexe-cloud-img-test --size Standard_DC2es_v6 \
   --attach-os-disk img-os --os-type linux --security-type ConfidentialVM \
   --os-disk-security-encryption-type VMGuestStateOnly \
   --enable-secure-boot false --enable-vtpm true --public-ip-address "" --nsg "" \
-  --subnet "$(az network vnet subnet show -g $g --vnet-name lexe-cloud-vnet -n lexe-cloud-subnet1 --query id -o tsv)"
+  --subnet "$(az network vnet subnet show -g lexe-cloud-staging --vnet-name lexe-cloud-staging-vnet -n hosts --query id -o tsv)"
 # Boot diagnostics apply from the next boot.
 az vm boot-diagnostics enable -g $g -n lexe-cloud-img-test
 az vm restart -g $g -n lexe-cloud-img-test
@@ -130,8 +120,8 @@ az vm boot-diagnostics get-boot-log -g $g -n lexe-cloud-img-test | jq -r . | gre
 jq '{image_id, azure_cvm}' result    # the manifest
 ```
 
-The debug image also takes SSH on 22022 as `deploy` through the jump host;
-its event logs are `/sys/kernel/security/tpm0/binary_bios_measurements`
+The debug image also takes SSH on 22022 as `deploy`, where its network lets
+it; its event logs are `/sys/kernel/security/tpm0/binary_bios_measurements`
 (firmware, kernel stub) and `/run/log/systemd/tpm2-measure.log` (systemd).
 
 Things that matter for the prediction (`nix/pkgs/lexe-cloud-measure`):
@@ -144,7 +134,7 @@ Things that matter for the prediction (`nix/pkgs/lexe-cloud-measure`):
 - The predictor refuses UKIs with sections it does not model (`.ucode`,
   `.pcrpkey`, profiles and others).
 
-What the image gives up against the switched test host: tenants have no
+What the image gives up against a host switched in place: tenants have no
 `nix shell` or `nix profile`, since the host has no Nix daemon and no
 writable store, and waagent extensions (`az vm run-command`) are off. `/var`
 is neither encrypted nor measured, so it holds tenant data only as
@@ -200,9 +190,9 @@ host's mount namespace, so the unit keeps only the hardening that needs no
 namespace of its own (`nix/modules/hostd.nix` lists what went). Nothing
 outlives it: at start it stops whatever a previous run left in the slots
 and deletes the instance volumes, and when it stops it sleeps every tenant.
-The test host has no user data, so `lexe-cloud.hostd.controlTokenFile`
-makes it a random control token at first start, in
-`/var/lib/lexe-cloud/control-token`.
+A host switched in place has no user data, so
+`lexe-cloud.hostd.controlTokenFile` makes it a random control token at
+first start, in `/var/lib/lexe-cloud/control-token`.
 
 Off a TEE, `--platform none` serves evidence that is fake on its face,
 tenants that exist only in memory (a data disk then opens only with the
@@ -237,8 +227,8 @@ the clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
 host's root, which is a tmpfs on the image. To give a host a data disk:
 
 ```sh
-az disk create -g lexe-cloud -n <disk> --size-gb 8 --sku Premium_LRS
-az vm disk attach -g lexe-cloud --vm-name <vm> --name <disk>
+az disk create -g lexe-cloud-staging-fleet -n <disk> --size-gb 8 --sku Premium_LRS
+az vm disk attach -g lexe-cloud-staging-fleet --vm-name <vm> --name <disk>
 ```
 
 ## Tenants
@@ -254,7 +244,7 @@ server, no outbound mail (ports 25, 465 and 587), and DNS only through the
 host's resolver at its gateway, `10.231.<n>.1` (DNS over HTTPS looks like
 any other HTTPS, so it gets through). Its traffic is capped at the slot's
 `bandwidth`, 100 Mbit/s each way by default, except its desktop stream to
-hostd. `lexe-cloud/proto/egress-test.sh` probes all of it on a test host.
+hostd. `lexe-cloud/proto/egress-test.sh` probes all of it on a host.
 
 The `lexe-cloud` CLI (`client/`) provisions tenants. Every host command
 first fetches `/attest` with a fresh nonce over TLS that records the
@@ -274,7 +264,7 @@ lexe-cloud sleep https://<host>:7443 --manifest releases.json \
   --tenant-id <id> --control-token-file token
 ```
 
-The switched test host matches no published release, and its PCR 9 covers
+A host switched in place matches no published release, and its PCR 9 covers
 the kernel command line, which names the system generation, so it changes
 whenever a new generation boots. To test against it, make a debug manifest
 from a document it serves, pass `--allow-debug`, and redo it after a deploy
@@ -428,7 +418,7 @@ it cosigned, and keeps that state in memory.
 
 ## Notes
 
-Findings from bringing this up on `agentvm-nixos-cvm` (Standard_DC2es_v6,
+Findings from bringing this up on a host switched in place (Standard_DC2es_v6,
 TDX) on 2026-11-06, in addition to the shell prototype's:
 
 - `privateUsers = <uid base>` alone leaves the container's root directory
@@ -492,7 +482,7 @@ TDX) on 2026-11-06, in addition to the shell prototype's:
 - A reboot comes back in 14 s on the new generation (kernel 6.18.59, TDX
   active). Tenants don't autostart.
 - The first deploy took about 25 minutes: 10 copying 6,300 `.drv` files
-  through the jump host, about 8 compiling `maple-proxy` on 2 vCPUs, and
+  through a jump host, about 8 compiling `maple-proxy` on 2 vCPUs, and
   the rest substituting 2 GiB. Incremental deploys take 20 s. Chrome is
   unfree, so it is not in cache.nixos.org and is fetched from
   dl.google.com, which drops old versions; pin or cache it before relying
