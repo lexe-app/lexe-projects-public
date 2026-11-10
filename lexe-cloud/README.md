@@ -101,7 +101,7 @@ grown to make room for `/var`, and create the VM. Run `azcopy` where the
 VHD is; the SAS grants write access to that one disk for an hour.
 
 ```sh
-g=LEXE-DEV vhd=/nix/store/...-lexe-cloud-azure/lexe-cloud.vhd
+g=lexe-cloud vhd=/nix/store/...-lexe-cloud-azure/lexe-cloud.vhd
 az disk create -g $g -n img-upload --upload-type Upload \
   --upload-size-bytes $(stat -c %s $vhd) --sku StandardSSD_LRS \
   --os-type Linux --hyper-v-generation V2
@@ -116,7 +116,7 @@ az vm create -g $g -n lexe-cloud-img-test --size Standard_DC2es_v6 \
   --attach-os-disk img-os --os-type linux --security-type ConfidentialVM \
   --os-disk-security-encryption-type VMGuestStateOnly \
   --enable-secure-boot false --enable-vtpm true --public-ip-address "" --nsg "" \
-  --subnet "$(az network vnet subnet show -g $g --vnet-name lexe-dev-vnet -n lexe-dev-subnet1 --query id -o tsv)"
+  --subnet "$(az network vnet subnet show -g $g --vnet-name lexe-cloud-vnet -n lexe-cloud-subnet1 --query id -o tsv)"
 # Boot diagnostics apply from the next boot.
 az vm boot-diagnostics enable -g $g -n lexe-cloud-img-test
 az vm restart -g $g -n lexe-cloud-img-test
@@ -230,8 +230,8 @@ the clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
 host's root, which is a tmpfs on the image. To give a host a data disk:
 
 ```sh
-az disk create -g LEXE-DEV -n <disk> --size-gb 8 --sku Premium_LRS
-az vm disk attach -g LEXE-DEV --vm-name <vm> --name <disk>
+az disk create -g lexe-cloud -n <disk> --size-gb 8 --sku Premium_LRS
+az vm disk attach -g lexe-cloud --vm-name <vm> --name <disk>
 ```
 
 ## Tenants
