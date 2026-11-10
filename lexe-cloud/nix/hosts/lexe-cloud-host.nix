@@ -1,9 +1,11 @@
-# The Azure TDX test host and its tenant slots: `agentvm-nixos-cvm`, and
-# the measured image built from the same system.
+# The lexe.cloud host and its tenant slots: the system a host switched in
+# place runs, and the one the measured image is built from.
 {
   networking.hostName = "lexe-cloud-host";
 
   lexe-cloud = {
+    release.version = "0.1.0";
+
     # Azure's wire server, also its recursive resolver, which tenants reach
     # only through the host's.
     tenantDeniedNetworks = [ "168.63.129.16/32" ];
