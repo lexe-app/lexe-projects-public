@@ -36,6 +36,9 @@ pub mod tls;
 /// How long one request may take. Provisioning a new data disk formats it
 /// and boots a container.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// How long connecting to a host may take. A host still booting may drop the
+/// attempt rather than refuse it.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A host whose attestation verified, over TLS pinned to the attested
 /// certificate.
@@ -56,22 +59,37 @@ pub enum Collateral {
     Given(QuoteCollateralV3),
 }
 
+/// Why [`HostClient::connect`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    /// Nothing answered: the host is down or still booting.
+    #[error("Failed to reach the host")]
+    Unreachable(#[source] anyhow::Error),
+    /// The host answered, but did not pass attestation, or could not be
+    /// verified.
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
+}
+
 impl HostClient {
     /// Verifies the host at `url` (`https://<host>:7443`) against `policy`.
     pub async fn connect(
         url: &str,
         policy: &VmPolicy,
         collateral: Collateral,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, ConnectError> {
         let url = url.trim_end_matches('/').to_owned();
 
         // The document, over TLS that records the host's certificate.
         let nonce = Nonce::new(SysRng::new().gen_bytes());
         let recorder = Arc::new(RecordingVerifier::default());
-        let request = build_client(recorder.clone())?
+        let response = build_client(recorder.clone())?
             .get(format!("{url}/attest"))
-            .query(&[("nonce", nonce.to_string())]);
-        let doc = send::<AttestationDoc>(request)
+            .query(&[("nonce", nonce.to_string())])
+            .send()
+            .await
+            .map_err(|e| ConnectError::Unreachable(e.into()))?;
+        let doc = read::<AttestationDoc>(response)
             .await
             .context("Failed to fetch the attestation document")?;
         let tls_cert = recorder
@@ -165,6 +183,7 @@ fn build_client(
     reqwest::Client::builder()
         .use_preconfigured_tls(tls::client_config(verifier))
         .https_only(true)
+        .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TIMEOUT)
         .build()
         .context("Failed to build the hostd client")
@@ -174,7 +193,13 @@ fn build_client(
 async fn send<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
 ) -> anyhow::Result<T> {
-    let response = request.send().await?;
+    read(request.send().await?).await
+}
+
+/// Parses `response`, or hostd's error.
+async fn read<T: DeserializeOwned>(
+    response: reqwest::Response,
+) -> anyhow::Result<T> {
     let status = response.status();
     if status.is_success() {
         return response.json::<T>().await.context("Malformed response");
