@@ -13,6 +13,8 @@
 //! - [`hostd_api`]: the requests and responses of a host's API.
 //! - [`session`]: the end-to-end encrypted desktop session a web client opens
 //!   through the control plane's relay.
+//! - [`provision`]: how a web client gives a host its root secret through the
+//!   control plane's relay, sealed to a key the host signed.
 
 pub mod api;
 pub mod attest;
@@ -21,5 +23,6 @@ pub mod ids;
 pub mod keys;
 pub mod log;
 pub mod measure;
+pub mod provision;
 pub mod release;
 pub mod session;

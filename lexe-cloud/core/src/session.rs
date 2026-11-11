@@ -21,6 +21,7 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, hkdf};
 use lexe_serde::hexstr_or_bytes;
 use lexe_std::array;
+use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_with::{DisplayFromStr, serde_as};
@@ -48,6 +49,11 @@ pub struct SessionPk([u8; 65]);
 /// s`, as WebCrypto verifies it. Serialized as a 128-character hex string.
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 pub struct HostSig([u8; 64]);
+
+/// A [`HostSig`] that does not verify.
+#[derive(Debug, thiserror::Error)]
+#[error("The host's signature does not verify")]
+pub struct BadHostSig;
 
 /// `POST /session` on hostd: the client's half of the key agreement.
 #[serde_as]
@@ -218,6 +224,18 @@ impl SessionPk {
 impl HostSig {
     pub const fn new(bytes: [u8; 64]) -> Self {
         Self(bytes)
+    }
+
+    /// Checks that `host_pk`, the key of hostd's certificate as an
+    /// uncompressed SEC1 P-256 point, signed `message`.
+    pub fn verify(
+        &self,
+        host_pk: &[u8],
+        message: &[u8],
+    ) -> Result<(), BadHostSig> {
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, host_pk)
+            .verify(message, self.as_slice())
+            .map_err(|_| BadHostSig)
     }
 }
 

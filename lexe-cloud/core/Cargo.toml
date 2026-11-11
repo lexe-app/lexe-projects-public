@@ -10,7 +10,7 @@ publish = false
 # --- LEXE --- #
 
 lexe-byte-array = { workspace = true }
-lexe-crypto = { workspace = true }
+lexe-crypto = { workspace = true, features = ["hpke"] }
 lexe-hex = { workspace = true }
 lexe-serde = { workspace = true }
 lexe-sha256 = { workspace = true }
@@ -19,6 +19,8 @@ lexe-std = { workspace = true }
 # --- WORKSPACE --- #
 
 base64 = { workspace = true }
+# ECDSA P-256, which checks hostd's signatures (`HostSig`).
+ring = { workspace = true }
 secrecy = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

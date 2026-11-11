@@ -4,6 +4,11 @@
 //!   [`AttestationDoc`](crate::attest::AttestationDoc).
 //! - `GET /health`: the release the host runs.
 //! - `POST /provision`: [`ProvisionRequest`] → [`TenantStatus`].
+//! - `POST /provision/key`: [`ProvisionKeyRequest`] → [`ProvisionKeyResponse`],
+//!   a single-use key to seal a [`ProvisionRequest`] to, for clients that reach
+//!   hostd through the control plane's relay.
+//! - `POST /provision/sealed`: [`SealedProvisionRequest`] → [`TenantStatus`],
+//!   provisioned as by `POST /provision`.
 //! - `GET /tenants`, with the control plane's bearer token:
 //!   `Vec<TenantStatus>`.
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
@@ -14,6 +19,9 @@
 //! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the tenant's desktop, a
 //!   WebSocket sealed under the session's key.
 //!
+//! [`ProvisionKeyRequest`]: crate::provision::ProvisionKeyRequest
+//! [`ProvisionKeyResponse`]: crate::provision::ProvisionKeyResponse
+//! [`SealedProvisionRequest`]: crate::provision::SealedProvisionRequest
 //! [`SessionRequest`]: crate::session::SessionRequest
 //! [`SessionResponse`]: crate::session::SessionResponse
 //!
@@ -38,9 +46,10 @@ use crate::{
 #[derive(Clone)]
 pub struct ControlToken(Secret<String>);
 
-/// Starts a tenant on the host. Sent only over a TLS connection whose
-/// certificate a verified attestation document binds, as it carries the
-/// user's root secret.
+/// Starts a tenant on the host. As it carries the user's root secret, it is
+/// sent only over a TLS connection whose certificate a verified attestation
+/// document binds, or sealed to a key that certificate's key signed
+/// ([`provision`](crate::provision)).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProvisionRequest {
     pub tenant_id: TenantId,

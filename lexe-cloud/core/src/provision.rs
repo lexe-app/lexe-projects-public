@@ -1,0 +1,522 @@
+//! Provisioning through the control plane's relay: how a web client, which
+//! cannot pin hostd's self-signed certificate, still gives a host the user's
+//! root secret `R`, which the relay never sees. The CLI provisions over
+//! attested TLS instead (`POST /provision`).
+//!
+//! 1. The client verifies the host's attestation document for a fresh nonce,
+//!    which binds the certificate hostd presents, and so its P-256 key, as for
+//!    a desktop session ([`session`](crate::session)).
+//! 2. It asks hostd for a key to provision the desktop's ids with
+//!    ([`ProvisionKeyRequest`]). hostd answers with a fresh, single-use HPKE
+//!    key and what provisioning would do with the data disk, signed with the
+//!    certificate's key over the [`transcript`] ([`ProvisionKeyResponse`]).
+//! 3. The client checks the signature and seals a [`ProvisionRequest`] for the
+//!    same ids to the key, with the transcript as HPKE `info`
+//!    ([`SealedProvisionRequest`]). hostd opens it with the key, which it uses
+//!    once, and provisions as for `POST /provision`.
+//!
+//! HPKE is [`lexe_crypto::hpke`]: RFC 9180 single-shot base mode,
+//! DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305.
+//! [`ProvisionKeyResponse::seal`] is the client's half and [`ProvisionKey`]
+//! hostd's, so that the browser (through `lexe-cloud-wasm`) and hostd's tests
+//! share one implementation.
+
+use lexe_byte_array::ByteArray;
+use lexe_crypto::{hpke, rng::Crng};
+use lexe_serde::hexstr_or_bytes;
+use secrecy::{ExposeSecret, SecretVec};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    attest::Nonce,
+    hostd_api::ProvisionRequest,
+    ids::{DataDiskId, InstanceId, TenantId},
+    keys::RootSecret,
+    session::HostSig,
+};
+
+/// `POST /provision/key` on hostd: a key to seal a [`ProvisionRequest`] for
+/// these ids to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProvisionKeyRequest {
+    pub tenant_id: TenantId,
+    pub instance_id: InstanceId,
+    pub data_disk_id: DataDiskId,
+    /// The nonce the client verified the host's attestation document with.
+    pub nonce: Nonce,
+}
+
+/// hostd's answer to a [`ProvisionKeyRequest`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProvisionKeyResponse {
+    /// Opens one [`SealedProvisionRequest`] for the request's tenant, within
+    /// a minute.
+    pub provision_pk: hpke::PublicKey,
+    pub data_disk: DataDiskState,
+    /// Over the [`transcript`], by the key of the attested certificate.
+    pub sig: HostSig,
+}
+
+/// What provisioning would do with the request's data disk.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataDiskState {
+    /// Open the attached disk labelled with its id, or the running tenant's.
+    Existing,
+    /// Format the blank disk attached into a new, empty home.
+    Blank,
+}
+
+/// `POST /provision/sealed` on hostd: a [`ProvisionRequest`], as JSON,
+/// sealed to the tenant's provision key.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SealedProvisionRequest {
+    /// Whose provision key opens `sealed`.
+    pub tenant_id: TenantId,
+    /// HPKE's `enc || ct`. Hex.
+    #[serde(with = "hexstr_or_bytes")]
+    pub sealed: Vec<u8>,
+}
+
+/// hostd's single-use key for one [`ProvisionKeyRequest`].
+#[derive(Debug)]
+pub struct ProvisionKey {
+    request: ProvisionKeyRequest,
+    data_disk: DataDiskState,
+    key_pair: hpke::KeyPair,
+}
+
+/// Why the client didn't seal a provision request.
+#[derive(Debug, thiserror::Error)]
+pub enum SealError {
+    #[error("The host's provision key signature does not verify")]
+    BadSig,
+    #[error("Failed to seal the provision request: {0}")]
+    Hpke(#[from] hpke::Error),
+}
+
+/// Why hostd refused a sealed provision request.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error("The provision key is for another tenant")]
+    OtherTenant,
+    #[error("The sealed request does not open with the provision key")]
+    Hpke(#[from] hpke::Error),
+    /// Without serde's message, which may quote the request.
+    #[error("Malformed provision request")]
+    Malformed,
+    #[error("The sealed request is not for the provision key's ids")]
+    OtherIds,
+}
+
+/// What hostd signs and the client seals with as HPKE `info`: the domain,
+/// the attestation nonce, the tenant, instance and data disk ids, the
+/// provision key, and what provisioning would do with the data disk (one
+/// byte: 0 existing, 1 blank). Every field has a fixed length.
+pub fn transcript(
+    request: &ProvisionKeyRequest,
+    provision_pk: &hpke::PublicKey,
+    data_disk: DataDiskState,
+) -> Vec<u8> {
+    const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud provision v1";
+    let data_disk = match data_disk {
+        DataDiskState::Existing => 0u8,
+        DataDiskState::Blank => 1u8,
+    };
+    [
+        DOMAIN_SEPARATOR,
+        request.nonce.as_slice(),
+        request.tenant_id.as_slice(),
+        request.instance_id.as_slice(),
+        request.data_disk_id.as_slice(),
+        provision_pk.as_slice(),
+        &[data_disk],
+    ]
+    .concat()
+}
+
+impl ProvisionKeyResponse {
+    /// The client's half: checks that `host_pk`, the attested certificate's
+    /// key (an uncompressed SEC1 P-256 point), signed this answer to
+    /// `request`, then seals the [`ProvisionRequest`] for `request`'s ids
+    /// with `root_secret` to the provision key. It expects an existing data
+    /// disk if hostd found one, so that hostd never formats a blank disk in
+    /// its place.
+    pub fn seal(
+        &self,
+        rng: &mut impl Crng,
+        request: &ProvisionKeyRequest,
+        host_pk: &[u8],
+        root_secret: RootSecret,
+    ) -> Result<SealedProvisionRequest, SealError> {
+        let transcript =
+            transcript(request, &self.provision_pk, self.data_disk);
+        self.sig
+            .verify(host_pk, &transcript)
+            .map_err(|_| SealError::BadSig)?;
+
+        let provision = ProvisionRequest {
+            tenant_id: request.tenant_id,
+            instance_id: request.instance_id,
+            data_disk_id: request.data_disk_id,
+            expect_existing: self.data_disk == DataDiskState::Existing,
+            root_secret,
+        };
+        let plaintext = SecretVec::new(
+            serde_json::to_vec(&provision)
+                .expect("ProvisionRequest serializes to JSON"),
+        );
+        let sealed = self.provision_pk.seal(
+            rng,
+            &transcript,
+            &[],
+            plaintext.expose_secret(),
+        )?;
+        Ok(SealedProvisionRequest {
+            tenant_id: request.tenant_id,
+            sealed,
+        })
+    }
+}
+
+impl ProvisionKey {
+    /// A fresh key for `request`, for provisioning that would find
+    /// `data_disk`.
+    pub fn new(
+        rng: &mut impl Crng,
+        request: ProvisionKeyRequest,
+        data_disk: DataDiskState,
+    ) -> Self {
+        Self {
+            request,
+            data_disk,
+            key_pair: hpke::KeyPair::from_rng(rng),
+        }
+    }
+
+    pub fn request(&self) -> &ProvisionKeyRequest {
+        &self.request
+    }
+
+    /// What the certificate's key signs for this key.
+    pub fn transcript(&self) -> Vec<u8> {
+        transcript(&self.request, self.key_pair.public_key(), self.data_disk)
+    }
+
+    /// hostd's answer, with `sig` over the [`Self::transcript`].
+    pub fn response(&self, sig: HostSig) -> ProvisionKeyResponse {
+        ProvisionKeyResponse {
+            provision_pk: *self.key_pair.public_key(),
+            data_disk: self.data_disk,
+            sig,
+        }
+    }
+
+    /// hostd's half: opens `sealed`, which must be a [`ProvisionRequest`]
+    /// for this key's ids. Consumes the key, which opens one request.
+    pub fn open(
+        self,
+        sealed: &SealedProvisionRequest,
+    ) -> Result<ProvisionRequest, OpenError> {
+        if sealed.tenant_id != self.request.tenant_id {
+            return Err(OpenError::OtherTenant);
+        }
+        let plaintext = SecretVec::new(self.key_pair.open(
+            &self.transcript(),
+            &[],
+            &sealed.sealed,
+        )?);
+        let provision = serde_json::from_slice::<ProvisionRequest>(
+            plaintext.expose_secret(),
+        )
+        .map_err(|_| OpenError::Malformed)?;
+
+        let ids = &self.request;
+        let same_ids = provision.tenant_id == ids.tenant_id
+            && provision.instance_id == ids.instance_id
+            && provision.data_disk_id == ids.data_disk_id;
+        if !same_ids {
+            return Err(OpenError::OtherIds);
+        }
+        Ok(provision)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_crypto::rng::SysRng;
+    use lexe_hex::hex;
+    use ring::{
+        rand::SystemRandom,
+        signature::{
+            ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _,
+        },
+    };
+    use secrecy::Secret;
+
+    use super::*;
+
+    fn request() -> ProvisionKeyRequest {
+        ProvisionKeyRequest {
+            tenant_id: TenantId::from_array([1; 16]),
+            instance_id: InstanceId::from_array([2; 16]),
+            data_disk_id: DataDiskId::from_array([3; 16]),
+            nonce: Nonce::new([4; 32]),
+        }
+    }
+
+    fn root_secret() -> RootSecret {
+        RootSecret::new(Secret::new([5; 32]))
+    }
+
+    /// hostd's certificate key.
+    struct Host {
+        key: EcdsaKeyPair,
+        rng: SystemRandom,
+    }
+
+    impl Host {
+        fn new() -> Self {
+            let rng = SystemRandom::new();
+            let alg = &ECDSA_P256_SHA256_FIXED_SIGNING;
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+            let key =
+                EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap();
+            Self { key, rng }
+        }
+
+        fn pk(&self) -> &[u8] {
+            self.key.public_key().as_ref()
+        }
+
+        fn sign(&self, message: &[u8]) -> HostSig {
+            let sig = self.key.sign(&self.rng, message).unwrap();
+            HostSig::try_from_slice(sig.as_ref()).unwrap()
+        }
+
+        /// A key for `request`, and hostd's signed answer.
+        fn issue(
+            &self,
+            request: ProvisionKeyRequest,
+            data_disk: DataDiskState,
+        ) -> (ProvisionKey, ProvisionKeyResponse) {
+            let key = ProvisionKey::new(&mut SysRng::new(), request, data_disk);
+            let response = key.response(self.sign(&key.transcript()));
+            (key, response)
+        }
+    }
+
+    fn seal(
+        host: &Host,
+        response: &ProvisionKeyResponse,
+    ) -> Result<SealedProvisionRequest, SealError> {
+        response.seal(&mut SysRng::new(), &request(), host.pk(), root_secret())
+    }
+
+    /// Pins the wire format, which the relay and the web client read.
+    #[test]
+    fn provision_json_snapshots() {
+        let json = serde_json::json!({
+            "tenant_id": "01".repeat(16),
+            "instance_id": "02".repeat(16),
+            "data_disk_id": "03".repeat(16),
+            "nonce": "04".repeat(32),
+        });
+        assert_eq!(serde_json::to_value(request()).unwrap(), json);
+        let parsed = serde_json::from_value::<ProvisionKeyRequest>(json);
+        assert_eq!(parsed.unwrap(), request());
+
+        let response = ProvisionKeyResponse {
+            provision_pk: hpke::PublicKey::from_array([6; 32]),
+            data_disk: DataDiskState::Blank,
+            sig: HostSig::new([7; 64]),
+        };
+        let json = serde_json::json!({
+            "provision_pk": "06".repeat(32),
+            "data_disk": "blank",
+            "sig": "07".repeat(64),
+        });
+        assert_eq!(serde_json::to_value(&response).unwrap(), json);
+        let parsed = serde_json::from_value::<ProvisionKeyResponse>(json);
+        assert_eq!(parsed.unwrap(), response);
+        let existing = serde_json::to_value(DataDiskState::Existing).unwrap();
+        assert_eq!(existing, serde_json::json!("existing"));
+
+        let sealed = SealedProvisionRequest {
+            tenant_id: TenantId::from_array([1; 16]),
+            sealed: vec![8; 3],
+        };
+        let json = serde_json::json!({
+            "tenant_id": "01".repeat(16),
+            "sealed": "080808",
+        });
+        assert_eq!(serde_json::to_value(&sealed).unwrap(), json);
+        let parsed = serde_json::from_value::<SealedProvisionRequest>(json);
+        assert_eq!(parsed.unwrap(), sealed);
+    }
+
+    /// Pins the transcript, which hostd signs and both ends seal with.
+    #[test]
+    fn transcript_snapshot() {
+        let pk = hpke::PublicKey::from_array([6; 32]);
+        let expected = [
+            b"lexe.cloud provision v1".as_slice(),
+            &[4; 32],
+            &[1; 16],
+            &[2; 16],
+            &[3; 16],
+            &[6; 32],
+            &[1],
+        ]
+        .concat();
+        assert_eq!(transcript(&request(), &pk, DataDiskState::Blank), expected);
+        let existing = transcript(&request(), &pk, DataDiskState::Existing);
+        assert_eq!(existing.last(), Some(&0));
+        assert_eq!(
+            hex::encode(&existing[..23]),
+            hex::encode(b"lexe.cloud provision v1"),
+        );
+    }
+
+    /// The client's half seals what hostd's half opens, expecting an
+    /// existing data disk exactly when hostd found one.
+    #[test]
+    fn sealed_requests_open_with_their_key() {
+        let host = Host::new();
+        for data_disk in [DataDiskState::Existing, DataDiskState::Blank] {
+            let (key, response) = host.issue(request(), data_disk);
+            let sealed = seal(&host, &response).unwrap();
+            let opened = key.open(&sealed).unwrap();
+
+            assert_eq!(opened.tenant_id, request().tenant_id);
+            assert_eq!(opened.instance_id, request().instance_id);
+            assert_eq!(opened.data_disk_id, request().data_disk_id);
+            let expect_existing = data_disk == DataDiskState::Existing;
+            assert_eq!(opened.expect_existing, expect_existing);
+            assert_eq!(opened.root_secret.expose_secret(), &[5; 32]);
+        }
+    }
+
+    /// A changed nonce, id, key or data disk, or another host's signature,
+    /// fails the client's check of the signature.
+    #[test]
+    fn the_client_checks_the_signed_transcript() {
+        let host = Host::new();
+        let (_, response) = host.issue(request(), DataDiskState::Existing);
+        seal(&host, &response).unwrap();
+
+        let other_host = Host::new();
+        let (_, forged) = other_host.issue(request(), DataDiskState::Existing);
+        let err = seal(&host, &forged).unwrap_err();
+        assert!(matches!(err, SealError::BadSig), "{err}");
+
+        let mut other_key = response.clone();
+        other_key.provision_pk =
+            *hpke::KeyPair::from_rng(&mut SysRng::new()).public_key();
+        let mut other_disk = response.clone();
+        other_disk.data_disk = DataDiskState::Blank;
+        for tampered in [other_key, other_disk] {
+            let err = seal(&host, &tampered).unwrap_err();
+            assert!(matches!(err, SealError::BadSig), "{err}");
+        }
+
+        // Signed for other ids or another nonce.
+        let others = [
+            ProvisionKeyRequest {
+                nonce: Nonce::new([9; 32]),
+                ..request()
+            },
+            ProvisionKeyRequest {
+                tenant_id: TenantId::from_array([9; 16]),
+                ..request()
+            },
+            ProvisionKeyRequest {
+                instance_id: InstanceId::from_array([9; 16]),
+                ..request()
+            },
+            ProvisionKeyRequest {
+                data_disk_id: DataDiskId::from_array([9; 16]),
+                ..request()
+            },
+        ];
+        for other in others {
+            let (_, response) = host.issue(other, DataDiskState::Existing);
+            let err = seal(&host, &response).unwrap_err();
+            assert!(matches!(err, SealError::BadSig), "{err}");
+        }
+    }
+
+    /// hostd opens only what was sealed to its key for its transcript and
+    /// ids.
+    #[test]
+    fn hostd_opens_only_its_own_requests() {
+        let host = Host::new();
+        let (key, response) = host.issue(request(), DataDiskState::Existing);
+        let sealed = seal(&host, &response).unwrap();
+
+        // Another key, or the same one for another data disk state.
+        let (other, _) = host.issue(request(), DataDiskState::Existing);
+        let err = other.open(&sealed).unwrap_err();
+        assert!(matches!(err, OpenError::Hpke(_)), "{err}");
+        let blank = ProvisionKey {
+            data_disk: DataDiskState::Blank,
+            ..key
+        };
+        let err = blank.open(&sealed).unwrap_err();
+        assert!(matches!(err, OpenError::Hpke(_)), "{err}");
+
+        // Named for another tenant, or tampered with.
+        let (key, response) = host.issue(request(), DataDiskState::Existing);
+        let mut other_tenant = seal(&host, &response).unwrap();
+        other_tenant.tenant_id = TenantId::from_array([9; 16]);
+        let err = key.open(&other_tenant).unwrap_err();
+        assert!(matches!(err, OpenError::OtherTenant), "{err}");
+        let (key, response) = host.issue(request(), DataDiskState::Existing);
+        let mut tampered = seal(&host, &response).unwrap();
+        tampered.sealed[40] ^= 1;
+        let err = key.open(&tampered).unwrap_err();
+        assert!(matches!(err, OpenError::Hpke(_)), "{err}");
+    }
+
+    /// A sealed request for other ids than the key's is refused, though it
+    /// opens: hostd provisions only the ids it signed for.
+    #[test]
+    fn sealed_ids_must_be_the_key_requests() {
+        let host = Host::new();
+        let mut rng = SysRng::new();
+        let mismatched = [
+            |p: &mut ProvisionRequest| {
+                p.instance_id = InstanceId::from_array([9; 16])
+            },
+            |p: &mut ProvisionRequest| {
+                p.data_disk_id = DataDiskId::from_array([9; 16])
+            },
+            |p: &mut ProvisionRequest| {
+                p.tenant_id = TenantId::from_array([9; 16])
+            },
+        ];
+        for mismatch in mismatched {
+            let (key, _) = host.issue(request(), DataDiskState::Existing);
+            let mut provision = ProvisionRequest {
+                tenant_id: request().tenant_id,
+                instance_id: request().instance_id,
+                data_disk_id: request().data_disk_id,
+                expect_existing: true,
+                root_secret: root_secret(),
+            };
+            mismatch(&mut provision);
+            let plaintext = serde_json::to_vec(&provision).unwrap();
+            let sealed = key
+                .key_pair
+                .public_key()
+                .seal(&mut rng, &key.transcript(), &[], &plaintext)
+                .unwrap();
+            let sealed = SealedProvisionRequest {
+                tenant_id: request().tenant_id,
+                sealed,
+            };
+            let err = key.open(&sealed).unwrap_err();
+            assert!(matches!(err, OpenError::OtherIds), "{err}");
+        }
+    }
+}
