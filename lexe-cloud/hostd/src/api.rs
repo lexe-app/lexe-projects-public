@@ -21,6 +21,7 @@ use lexe_cloud_core::{
     measure::Sha256Digest,
 };
 use lexe_sha256::sha256;
+use lexe_tokio::task::LxTask;
 use serde::{Deserialize, Serialize};
 use tower::{BoxError, ServiceBuilder};
 
@@ -29,6 +30,7 @@ use crate::{
     extract::{LxJson, LxPath, LxQuery},
     load::Load,
     platform::Platform,
+    provision::{self, ProvisionKeyError, ProvisionKeys},
     session::{self, Sessions},
     tenants::{TenantError, Tenants},
 };
@@ -36,11 +38,11 @@ use crate::{
 /// How many `/attest` requests may wait while the TPM quotes for another.
 /// The rest are answered 503 at once, rather than queueing without bound.
 const ATTEST_QUEUE: usize = 4;
-/// How many `/provision` requests may wait while the host provisions
-/// another, which takes the tenants' lock: as many as a shared host has
-/// slots (`lexe-cloud.tenantSlots`), so that every tenant's client can
-/// provision at once, as when a new host takes a tier's desktops. The rest
-/// are answered 503 at once.
+/// How many requests to each of the `/provision` routes may wait while the
+/// host provisions another, which takes the tenants' lock: as many as a
+/// shared host has slots (`lexe-cloud.tenantSlots`), so that every tenant's
+/// client can provision at once, as when a new host takes a tier's desktops.
+/// The rest are answered 503 at once.
 const PROVISION_QUEUE: usize = 4;
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
@@ -63,6 +65,7 @@ pub struct RouterState {
     /// sleeping tenants take. Without one, nothing may.
     pub control_token: Option<sha256::Hash>,
     pub sessions: Arc<Sessions>,
+    pub provision_keys: Arc<ProvisionKeys>,
     pub vnc: Vnc,
     pub load: Arc<Load>,
 }
@@ -72,6 +75,14 @@ pub fn router(state: RouterState) -> Router {
         .route("/attest", shed_load(get(attest), ATTEST_QUEUE))
         .route("/health", get(health))
         .route("/provision", shed_load(post(provision), PROVISION_QUEUE))
+        .route(
+            "/provision/key",
+            shed_load(post(provision::provision_key), PROVISION_QUEUE),
+        )
+        .route(
+            "/provision/sealed",
+            shed_load(post(provision::provision_sealed), PROVISION_QUEUE),
+        )
         .route("/tenants", get(tenants))
         .route("/tenants/{tenant_id}/sleep", post(sleep))
         .route("/load", get(load))
@@ -136,10 +147,29 @@ async fn provision(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ProvisionRequest>,
 ) -> Result<LxJson<TenantStatus>, HostdApiError> {
-    let status = state.tenants.provision(&request).await?;
-    let owner = request.root_secret.derive_user_pk();
-    state.sessions.set_owner(request.tenant_id, owner);
-    Ok(LxJson(status))
+    provision_tenant(&state, request).await.map(LxJson)
+}
+
+/// Starts `request`'s tenant, whose owner is then the user key of its root
+/// secret, for `POST /provision` and `POST /provision/sealed` alike. It runs
+/// to the end even if the client goes, so that a tenant is never left half
+/// started.
+pub(crate) async fn provision_tenant(
+    state: &RouterState,
+    request: ProvisionRequest,
+) -> Result<TenantStatus, HostdApiError> {
+    let tenants = state.tenants.clone();
+    let sessions = state.sessions.clone();
+    let provision = LxTask::spawn("provision", async move {
+        let status = tenants.provision(&request).await?;
+        let owner = request.root_secret.derive_user_pk();
+        sessions.set_owner(request.tenant_id, owner);
+        Ok(status)
+    });
+    provision.await.unwrap_or_else(|e| {
+        let e = anyhow::Error::new(e).context("Provisioning panicked");
+        Err(HostdApiError::Tenant(TenantError::Failed(e)))
+    })
 }
 
 async fn tenants(
@@ -189,7 +219,7 @@ fn check_control_token(
     Ok(())
 }
 
-enum HostdApiError {
+pub(crate) enum HostdApiError {
     /// No or the wrong control-plane bearer token.
     Unauthorized,
     /// hostd has no control token, so nothing may list or sleep tenants.
@@ -202,11 +232,18 @@ enum HostdApiError {
     Load(anyhow::Error),
     /// Too many requests wait already.
     AtCapacity,
+    ProvisionKey(ProvisionKeyError),
 }
 
 impl From<TenantError> for HostdApiError {
     fn from(e: TenantError) -> Self {
         Self::Tenant(e)
+    }
+}
+
+impl From<ProvisionKeyError> for HostdApiError {
+    fn from(e: ProvisionKeyError) -> Self {
+        Self::ProvisionKey(e)
     }
 }
 
@@ -243,6 +280,15 @@ impl IntoResponse for HostdApiError {
             }
             Self::AtCapacity =>
                 (HostdErrorKind::AtCapacity, "Busy; retry later".to_owned()),
+            Self::ProvisionKey(err) => {
+                let kind = match &err {
+                    ProvisionKeyError::TooMany => HostdErrorKind::AtCapacity,
+                    ProvisionKeyError::NoKey(_) =>
+                        HostdErrorKind::NoProvisionKey,
+                    ProvisionKeyError::Open(_) => HostdErrorKind::Rejection,
+                };
+                (kind, err.to_string())
+            }
         };
         error_response(kind, msg)
     }
@@ -256,7 +302,8 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
         AtCapacity | NoFreeSlot | NoEvidence => StatusCode::SERVICE_UNAVAILABLE,
         Unauthorized => StatusCode::UNAUTHORIZED,
         WrongRootSecret | NotOwner | NoSession => StatusCode::FORBIDDEN,
-        ControlDisabled | TenantNotFound | NotRunning => StatusCode::NOT_FOUND,
+        ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey =>
+            StatusCode::NOT_FOUND,
         Conflict => StatusCode::CONFLICT,
         TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
         NoDesktop => StatusCode::BAD_GATEWAY,
@@ -272,8 +319,14 @@ mod test {
         body::Body,
         http::{Method, Request},
     };
-    use lexe_cloud_core::attest::Evidence;
-    use lexe_tokio::task::LxTask;
+    use lexe_byte_array::ByteArray;
+    use lexe_cloud_core::{
+        attest::Evidence,
+        ids::{DataDiskId, InstanceId},
+        provision::{DataDiskState, ProvisionKeyRequest, ProvisionKeyResponse},
+        session::{SessionPk, SessionRequest},
+    };
+    use lexe_crypto::rng::SysRng;
     use tokio::time::Instant;
     use tower::ServiceExt;
 
@@ -282,6 +335,7 @@ mod test {
         load,
         platform::FAKE_EVIDENCE,
         runner::{FakeRunner, Runner},
+        tls::HostKey,
     };
 
     const CONTROL_TOKEN: &str = "control-token";
@@ -289,10 +343,13 @@ mod test {
     /// A fake host with one slot. Listing and sleeping tenants take
     /// [`CONTROL_TOKEN`] if `control_enabled`.
     fn fake_router(control_enabled: bool) -> Router {
-        router(fake_state(control_enabled))
+        router(fake_state(control_enabled, session::test::host_key()))
     }
 
-    fn fake_state(control_enabled: bool) -> RouterState {
+    fn fake_state(
+        control_enabled: bool,
+        host_key: Arc<HostKey>,
+    ) -> RouterState {
         let tenants = Tenants::new(
             vec!["slot1".to_owned()],
             Runner::Fake(FakeRunner::default()),
@@ -307,7 +364,8 @@ mod test {
             tenants: Arc::new(tenants),
             control_token: control_enabled
                 .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
-            sessions: Arc::new(Sessions::new(session::test::host_key())),
+            sessions: Arc::new(Sessions::new(host_key.clone())),
+            provision_keys: Arc::new(ProvisionKeys::new(host_key)),
             vnc: Vnc::Fake(([127, 0, 0, 1], 5901).into()),
             load: Arc::new(load::test::fixture()),
         }
@@ -428,7 +486,7 @@ mod test {
     /// it is released.
     #[tokio::test(start_paused = true)]
     async fn provision_sheds_load() {
-        let state = fake_state(false);
+        let state = fake_state(false, session::test::host_key());
         let tenants = state.tenants.clone();
         let held = tenants.hold_ops().await;
         let provision = || provision_request(&"04".repeat(32));
@@ -523,6 +581,178 @@ mod test {
         let sleep = sleep_request(&tenant_id, Some(CONTROL_TOKEN));
         let (status, _) = send(&router, sleep).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// A key request for `tenant` on instance `02…` and data disk `03…`.
+    fn key_request(tenant: u8) -> ProvisionKeyRequest {
+        ProvisionKeyRequest {
+            tenant_id: TenantId::from_array([tenant; 16]),
+            instance_id: InstanceId::from_array([2; 16]),
+            data_disk_id: DataDiskId::from_array([3; 16]),
+            nonce: Nonce::new([7; 32]),
+        }
+    }
+
+    fn to_json<T: Serialize>(value: &T) -> serde_json::Value {
+        serde_json::to_value(value).unwrap()
+    }
+
+    /// The web client's sealed provisioning of `tenant` with `root_secret`,
+    /// checked against `host_key`: the key's answer, and the provision's.
+    async fn provision_sealed(
+        router: &Router,
+        host_key: &HostKey,
+        tenant: u8,
+        root_secret: u8,
+    ) -> (ProvisionKeyResponse, (StatusCode, serde_json::Value)) {
+        let request = key_request(tenant);
+        let key = post_json("/provision/key", to_json(&request));
+        let (status, json) = send(router, key).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let response =
+            serde_json::from_value::<ProvisionKeyResponse>(json).unwrap();
+
+        let sealed = response
+            .seal(
+                &mut SysRng::new(),
+                &request,
+                host_key.public_key(),
+                session::test::root_secret(root_secret),
+            )
+            .unwrap();
+        let sealed = post_json("/provision/sealed", to_json(&sealed));
+        (response, send(router, sealed).await)
+    }
+
+    /// Asks for a session for `tenant`, signed with `root_secret`'s user key.
+    async fn session(
+        router: &Router,
+        tenant: u8,
+        root_secret: u8,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = SessionRequest::sign(
+            &session::test::root_secret(root_secret).derive_user_key_pair(),
+            TenantId::from_array([tenant; 16]),
+            SessionPk::new([4; 65]),
+            Nonce::new([7; 32]),
+        );
+        send(router, post_json("/session", to_json(&request))).await
+    }
+
+    /// A sealed provision makes its root secret's user key the owner, as
+    /// `POST /provision` does: the owner's session gets as far as checking
+    /// its key, which is fake here, and a stranger's is refused.
+    #[tokio::test]
+    async fn sealed_provision_sets_the_owner() {
+        let host_key = session::test::host_key();
+        let router = router(fake_state(false, host_key.clone()));
+
+        let (key, (status, json)) =
+            provision_sealed(&router, &host_key, 1, 1).await;
+        assert_eq!(key.data_disk, DataDiskState::Blank);
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tenant_id"], "01".repeat(16));
+        assert_eq!(json["state"], "running");
+
+        let (status, json) = session(&router, 1, 1).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert!(json["msg"].as_str().unwrap().contains("client_pk"));
+        let (status, json) = session(&router, 1, 2).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["code"], HostdErrorKind::NotOwner.code());
+
+        // Again, as a client that lost the answer does: idempotent.
+        let (key, (status, again)) =
+            provision_sealed(&router, &host_key, 1, 1).await;
+        assert_eq!(key.data_disk, DataDiskState::Existing);
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["slot"], "slot1");
+    }
+
+    /// After a sleep, the data disk exists, and a wake's new tenant opens it
+    /// only with the root secret that made it. A wrong one is
+    /// `WrongRootSecret`, and leaves the tenant without an owner.
+    #[tokio::test]
+    async fn sealed_provision_needs_the_disks_root_secret() {
+        let host_key = session::test::host_key();
+        let router = router(fake_state(true, host_key.clone()));
+        let (_, (status, _)) = provision_sealed(&router, &host_key, 1, 1).await;
+        assert_eq!(status, StatusCode::OK);
+        let sleep = sleep_request(&"01".repeat(16), Some(CONTROL_TOKEN));
+        assert_eq!(send(&router, sleep).await.0, StatusCode::OK);
+
+        let (key, (status, json)) =
+            provision_sealed(&router, &host_key, 10, 2).await;
+        assert_eq!(key.data_disk, DataDiskState::Existing);
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["code"], HostdErrorKind::WrongRootSecret.code());
+        let (status, json) = session(&router, 10, 2).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["code"], HostdErrorKind::NotOwner.code());
+
+        let (_, (status, json)) =
+            provision_sealed(&router, &host_key, 10, 1).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let (status, _) = session(&router, 10, 1).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// A key is refused as provisioning would be: its slot is taken, or
+    /// another tenant uses its data disk.
+    #[tokio::test]
+    async fn provision_keys_are_refused_as_provisioning_is() {
+        let router = fake_router(false);
+        let (status, json) =
+            send(&router, provision_request(&"04".repeat(32))).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+
+        let other_disk = ProvisionKeyRequest {
+            data_disk_id: DataDiskId::from_array([9; 16]),
+            instance_id: InstanceId::from_array([9; 16]),
+            ..key_request(10)
+        };
+        let (status, json) =
+            send(&router, post_json("/provision/key", to_json(&other_disk)))
+                .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(json["code"], HostdErrorKind::NoFreeSlot.code());
+
+        let same_disk = key_request(10);
+        let (status, json) =
+            send(&router, post_json("/provision/key", to_json(&same_disk)))
+                .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(json["code"], HostdErrorKind::Conflict.code());
+
+        // The running tenant's own data disk exists.
+        let own = key_request(1);
+        let (status, json) =
+            send(&router, post_json("/provision/key", to_json(&own))).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["data_disk"], "existing");
+    }
+
+    /// A sealed request takes its tenant's key, which it must open with.
+    #[tokio::test]
+    async fn sealed_requests_need_their_key() {
+        let host_key = session::test::host_key();
+        let router = router(fake_state(false, host_key.clone()));
+        let no_key = serde_json::json!({
+            "tenant_id": "01".repeat(16),
+            "sealed": "00".repeat(64),
+        });
+        let (status, json) =
+            send(&router, post_json("/provision/sealed", no_key.clone())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json["code"], HostdErrorKind::NoProvisionKey.code());
+
+        let key = post_json("/provision/key", to_json(&key_request(1)));
+        assert_eq!(send(&router, key).await.0, StatusCode::OK);
+        let (status, json) =
+            send(&router, post_json("/provision/sealed", no_key)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["code"], HostdErrorKind::Rejection.code());
+        assert!(json["msg"].as_str().unwrap().contains("does not open"));
     }
 
     #[tokio::test]

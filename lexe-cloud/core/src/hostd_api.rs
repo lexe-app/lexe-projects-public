@@ -164,6 +164,9 @@ pub enum HostdErrorKind {
     NotRunning = 211,
     /// The tenant's desktop could not be reached.
     NoDesktop = 212,
+    /// No provision key for the tenant: none was issued, or it expired or
+    /// was used.
+    NoProvisionKey = 213,
 }
 
 /// An empty body: `{}`.

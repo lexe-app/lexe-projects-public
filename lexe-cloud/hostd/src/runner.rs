@@ -7,13 +7,16 @@ use std::{
     time::Duration,
 };
 
-use lexe_cloud_core::{hostd_api::ProvisionRequest, ids::DataDiskId};
+use lexe_cloud_core::{
+    hostd_api::ProvisionRequest, ids::DataDiskId, provision::DataDiskState,
+};
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 use tokio::process::Command;
 
 use crate::{
     command,
+    desktop::{self, Vnc},
     storage::{self, DataDisk, OpenError},
     tenants::TenantError,
 };
@@ -69,6 +72,30 @@ impl Runner {
         }
     }
 
+    /// What [`Self::start`] would do with data disk `id`: open the attached
+    /// disk labelled with it, or format the blank one. Refuses as `start`
+    /// would, before opening anything.
+    pub async fn data_disk(
+        &self,
+        id: &DataDiskId,
+    ) -> Result<DataDiskState, TenantError> {
+        match self {
+            Self::Systemd(systemd) =>
+                match systemd.find_data_disk(id, false).await? {
+                    DataDisk::Labelled(_) => Ok(DataDiskState::Existing),
+                    DataDisk::Blank(_) => Ok(DataDiskState::Blank),
+                },
+            Self::Fake(fake) => {
+                let exists = fake.disks.lock().unwrap().contains_key(id);
+                Ok(if exists {
+                    DataDiskState::Existing
+                } else {
+                    DataDiskState::Blank
+                })
+            }
+        }
+    }
+
     /// Checks that `req`'s root secret opens its tenant's data disk, which is
     /// open already.
     pub async fn check_key(
@@ -119,14 +146,18 @@ impl SystemdRunner {
     ) -> Result<(), TenantError> {
         // The data disk first: whether it opens is what shows a wrong root
         // secret, before anything else is touched.
-        let disk = self.find_data_disk(req).await?;
-        let key = req.root_secret.derive_data_disk_key(&req.data_disk_id);
-        storage::open_home(slot, &disk, &req.data_disk_id, &key).await?;
+        let id = &req.data_disk_id;
+        let disk = self.find_data_disk(id, req.expect_existing).await?;
+        let key = req.root_secret.derive_data_disk_key(id);
+        storage::open_home(slot, &disk, id, &key).await?;
 
         let key = req.root_secret.derive_instance_key(&req.instance_id);
         storage::open_root(slot, &req.instance_id, &key).await?;
 
         systemctl("start", slot).await?;
+        // The container is up before its desktop is; the tenant runs once
+        // its client can open the desktop.
+        desktop::wait_for_desktop(Vnc::Containers, slot).await?;
         Ok(())
     }
 
@@ -134,28 +165,24 @@ impl SystemdRunner {
         &self,
         req: &ProvisionRequest,
     ) -> Result<(), TenantError> {
-        let DataDisk::Labelled(disk) = self.find_data_disk(req).await? else {
-            let id = &req.data_disk_id;
-            return Err(TenantError::Conflict(format!(
-                "The running tenant's data disk {id} is no longer attached"
-            )));
+        let id = &req.data_disk_id;
+        let disk = self.find_data_disk(id, req.expect_existing).await?;
+        let DataDisk::Labelled(disk) = disk else {
+            return Err(detached(id));
         };
-        let key = req.root_secret.derive_data_disk_key(&req.data_disk_id);
+        let key = req.root_secret.derive_data_disk_key(id);
         storage::test_key(&disk, &key).await?;
         Ok(())
     }
 
     async fn find_data_disk(
         &self,
-        req: &ProvisionRequest,
+        id: &DataDiskId,
+        expect_existing: bool,
     ) -> Result<DataDisk, TenantError> {
         let disks = storage::attached_disks(&self.data_disks).await?;
-        storage::select_data_disk(
-            &disks,
-            &req.data_disk_id,
-            req.expect_existing,
-        )
-        .map_err(TenantError::Conflict)
+        storage::select_data_disk(&disks, id, expect_existing)
+            .map_err(TenantError::Conflict)
     }
 }
 
@@ -188,6 +215,13 @@ impl From<OpenError> for TenantError {
             OpenError::Failed(e) => Self::Failed(e),
         }
     }
+}
+
+/// The running tenant's data disk `id` is no longer attached.
+pub fn detached(id: &DataDiskId) -> TenantError {
+    TenantError::Conflict(format!(
+        "The running tenant's data disk {id} is no longer attached"
+    ))
 }
 
 async fn systemctl(verb: &str, slot: &str) -> anyhow::Result<()> {

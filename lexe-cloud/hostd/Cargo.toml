@@ -12,6 +12,7 @@ publish = false
 lexe-byte-array = { workspace = true }
 lexe-cloud-attest = { path = "../attest", default-features = false }
 lexe-cloud-core = { path = "../core" }
+lexe-crypto = { workspace = true }
 lexe-hex = { workspace = true }
 lexe-logger = { workspace = true, features = ["subscriber"] }
 lexe-sha256 = { workspace = true }

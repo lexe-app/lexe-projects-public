@@ -6,7 +6,9 @@
 //! whose certificate the document binds ([`api`]), on provision opens a
 //! tenant's volumes ([`storage`]) and starts it in a slot ([`tenants`]), and
 //! serves each tenant's desktop to its owner end to end ([`session`],
-//! [`desktop`]). It reports its load to the control plane ([`load`]).
+//! [`desktop`]). Clients that reach it through the control plane's relay
+//! provision with a request sealed to a key it signed ([`provision`]). It
+//! reports its load to the control plane ([`load`]).
 
 mod api;
 mod azure;
@@ -15,6 +17,7 @@ mod desktop;
 mod extract;
 mod load;
 mod platform;
+mod provision;
 mod runner;
 mod session;
 mod storage;
@@ -41,6 +44,7 @@ use crate::{
     desktop::Vnc,
     load::Load,
     platform::Platform,
+    provision::ProvisionKeys,
     runner::{FakeRunner, Runner, SystemdRunner},
     session::Sessions,
     tenants::Tenants,
@@ -175,15 +179,17 @@ async fn run(args: Args) -> anyhow::Result<()> {
     })
     .detach();
 
-    let (tls_config, tls_cert, tls_key) = tls::generate()?;
+    let (tls_config, tls_cert, host_key) = tls::generate()?;
     tracing::info!("TLS certificate SHA-256: {tls_cert}");
+    let host_key = Arc::new(host_key);
     let state = RouterState {
         platform,
         release: Arc::new(release),
         tls_cert,
         tenants: tenants.clone(),
         control_token,
-        sessions: Arc::new(Sessions::new(tls_key)),
+        sessions: Arc::new(Sessions::new(host_key.clone())),
+        provision_keys: Arc::new(ProvisionKeys::new(host_key)),
         vnc,
         load: Arc::new(load),
     };

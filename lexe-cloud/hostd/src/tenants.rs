@@ -10,10 +10,11 @@ use std::{
 
 use lexe_cloud_core::{
     hostd_api::{ProvisionRequest, TenantState, TenantStatus},
-    ids::TenantId,
+    ids::{DataDiskId, InstanceId, TenantId},
+    provision::{DataDiskState, ProvisionKeyRequest},
 };
 
-use crate::runner::Runner;
+use crate::runner::{self, Runner};
 
 pub struct Tenants {
     runner: Runner,
@@ -44,7 +45,7 @@ struct Slot {
     tenant: Option<TenantStatus>,
 }
 
-/// What a provision request gets in [`Tenants::claim_slot`].
+/// What a provision request gets in [`find_slot`].
 enum Claim {
     /// The tenant runs already.
     Running(TenantStatus),
@@ -120,6 +121,27 @@ impl Tenants {
             None => self.free(&slot),
         }
         Err(err)
+    }
+
+    /// What provisioning `req`'s ids would do with their data disk, or why
+    /// it would refuse them, before it opens anything.
+    pub async fn data_disk(
+        &self,
+        req: &ProvisionKeyRequest,
+    ) -> Result<DataDiskState, TenantError> {
+        let _ops = self.ops.lock().await;
+        let claim = find_slot(
+            &self.slots.lock().unwrap(),
+            &req.tenant_id,
+            &req.instance_id,
+            &req.data_disk_id,
+        )?;
+        let data_disk = self.runner.data_disk(&req.data_disk_id).await?;
+        match (claim, data_disk) {
+            (Claim::Running(_), DataDiskState::Blank) =>
+                Err(runner::detached(&req.data_disk_id)),
+            (_, data_disk) => Ok(data_disk),
+        }
     }
 
     /// Stops a tenant and closes its volumes, which frees its slot.
@@ -204,49 +226,27 @@ impl Tenants {
     /// runs already.
     fn claim_slot(&self, req: &ProvisionRequest) -> Result<Claim, TenantError> {
         let mut slots = self.slots.lock().unwrap();
-        let mut claimed = None;
-        for slot in slots.iter() {
-            let Some(tenant) = &slot.tenant else { continue };
-            let same_instance = tenant.instance_id == req.instance_id;
-            let same_disk = tenant.data_disk_id == req.data_disk_id;
-            if tenant.tenant_id != req.tenant_id {
-                if same_instance || same_disk {
-                    return Err(TenantError::Conflict(format!(
-                        "Tenant {} uses this instance or data disk",
-                        tenant.tenant_id
-                    )));
-                }
-                continue;
-            }
-
-            if !(same_instance && same_disk) {
-                return Err(TenantError::Conflict(format!(
-                    "Tenant {} is here with another instance or data disk; \
-                     sleep it first",
-                    req.tenant_id
-                )));
-            }
-            if tenant.state == TenantState::Running {
-                return Ok(Claim::Running(tenant.clone()));
-            }
-            // It failed, so it starts again where it was.
-            claimed = Some(slot.name.clone());
+        let claim = find_slot(
+            &slots,
+            &req.tenant_id,
+            &req.instance_id,
+            &req.data_disk_id,
+        )?;
+        if let Claim::Slot(name) = &claim {
+            let slot = slots
+                .iter_mut()
+                .find(|slot| slot.name == *name)
+                .expect("find_slot found it");
+            slot.tenant = Some(TenantStatus {
+                tenant_id: req.tenant_id,
+                instance_id: req.instance_id,
+                data_disk_id: req.data_disk_id,
+                slot: name.clone(),
+                state: TenantState::Provisioning,
+                since: now_ms(),
+            });
         }
-
-        let slot = match claimed {
-            Some(name) => slots.iter_mut().find(|slot| slot.name == name),
-            None => slots.iter_mut().find(|slot| slot.tenant.is_none()),
-        }
-        .ok_or(TenantError::NoFreeSlot)?;
-        slot.tenant = Some(TenantStatus {
-            tenant_id: req.tenant_id,
-            instance_id: req.instance_id,
-            data_disk_id: req.data_disk_id,
-            slot: slot.name.clone(),
-            state: TenantState::Provisioning,
-            since: now_ms(),
-        });
-        Ok(Claim::Slot(slot.name.clone()))
+        Ok(claim)
     }
 
     /// Sets the state of the tenant in `slot` and returns it.
@@ -292,6 +292,49 @@ impl Slot {
             .as_ref()
             .is_some_and(|t| t.tenant_id == *tenant_id)
     }
+}
+
+/// The slot a tenant with these ids gets: its own, where it runs or failed,
+/// or else a free one. Refuses ids another tenant here uses, and a tenant
+/// here with other ids.
+fn find_slot(
+    slots: &[Slot],
+    tenant_id: &TenantId,
+    instance_id: &InstanceId,
+    data_disk_id: &DataDiskId,
+) -> Result<Claim, TenantError> {
+    let mut failed = None;
+    for slot in slots {
+        let Some(tenant) = &slot.tenant else { continue };
+        let same_instance = tenant.instance_id == *instance_id;
+        let same_disk = tenant.data_disk_id == *data_disk_id;
+        if tenant.tenant_id != *tenant_id {
+            if same_instance || same_disk {
+                return Err(TenantError::Conflict(format!(
+                    "Tenant {} uses this instance or data disk",
+                    tenant.tenant_id
+                )));
+            }
+            continue;
+        }
+
+        if !(same_instance && same_disk) {
+            return Err(TenantError::Conflict(format!(
+                "Tenant {tenant_id} is here with another instance or data \
+                 disk; sleep it first",
+            )));
+        }
+        if tenant.state == TenantState::Running {
+            return Ok(Claim::Running(tenant.clone()));
+        }
+        // It failed, so it starts again where it was.
+        failed = Some(slot);
+    }
+
+    failed
+        .or_else(|| slots.iter().find(|slot| slot.tenant.is_none()))
+        .map(|slot| Claim::Slot(slot.name.clone()))
+        .ok_or(TenantError::NoFreeSlot)
 }
 
 fn now_ms() -> u64 {

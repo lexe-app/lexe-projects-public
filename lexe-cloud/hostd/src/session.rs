@@ -4,7 +4,7 @@
 
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -18,21 +18,21 @@ use lexe_cloud_core::{
     ids::TenantId,
     keys::UserPk,
     session::{
-        self, Direction, HostSig, SessionId, SessionKey, SessionPk,
-        SessionRequest, SessionResponse,
+        self, Direction, SessionId, SessionKey, SessionPk, SessionRequest,
+        SessionResponse,
     },
 };
 use ring::{
     aead::{self, AES_256_GCM, Aad, LessSafeKey, UnboundKey},
     agreement::{self, ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey},
     rand::{SecureRandom, SystemRandom},
-    signature::EcdsaKeyPair,
 };
 use secrecy::ExposeSecret;
 
 use crate::{
     api::{self, RouterState},
     extract::LxJson,
+    tls::HostKey,
 };
 
 /// How long an agreed session may wait to be opened.
@@ -40,7 +40,7 @@ const SESSION_TTL: Duration = Duration::from_secs(60);
 
 pub struct Sessions {
     /// The key of the attested TLS certificate, which signs transcripts.
-    host_key: EcdsaKeyPair,
+    host_key: Arc<HostKey>,
     rng: SystemRandom,
     /// Each tenant's owner: the user key of the `R` that provisioned it.
     owners: Mutex<HashMap<TenantId, UserPk>>,
@@ -92,7 +92,7 @@ pub struct Opener {
 pub struct BadFrame;
 
 impl Sessions {
-    pub fn new(host_key: EcdsaKeyPair) -> Self {
+    pub fn new(host_key: Arc<HostKey>) -> Self {
         Self {
             host_key,
             rng: SystemRandom::new(),
@@ -134,12 +134,7 @@ impl Sessions {
         .map_err(|_| {
             SessionError::BadRequest("client_pk is not a P-256 point".into())
         })?;
-        let sig = self
-            .host_key
-            .sign(&self.rng, &transcript)
-            .expect("ECDSA signing only fails without randomness");
-        let sig = HostSig::try_from_slice(sig.as_ref())
-            .expect("Fixed-length P-256 signatures are 64 bytes");
+        let sig = self.host_key.sign(&transcript);
 
         // Kept until the desktop opens with it, or it expires.
         let mut session_id = [0u8; 16];
@@ -268,10 +263,7 @@ fn aead_key(key: &SessionKey) -> LessSafeKey {
 #[cfg(test)]
 pub(crate) mod test {
     use lexe_cloud_core::{attest::Nonce, keys::RootSecret};
-    use ring::signature::{
-        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, KeyPair,
-        UnparsedPublicKey as SigPublicKey,
-    };
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
     use secrecy::Secret;
 
     use super::*;
@@ -286,19 +278,20 @@ pub(crate) mod test {
     }
 
     /// A fresh host key, as `tls::generate` makes.
-    pub(crate) fn host_key() -> EcdsaKeyPair {
+    pub(crate) fn host_key() -> Arc<HostKey> {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(
             &ECDSA_P256_SHA256_FIXED_SIGNING,
             &rng,
         )
         .unwrap();
-        EcdsaKeyPair::from_pkcs8(
+        let key = EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_FIXED_SIGNING,
             pkcs8.as_ref(),
             &rng,
         )
-        .unwrap()
+        .unwrap();
+        Arc::new(HostKey::new(key))
     }
 
     /// The web client's side: a request for [`tenant`] signed with
@@ -326,8 +319,9 @@ pub(crate) mod test {
         secret: EphemeralPrivateKey,
     ) -> SessionKey {
         let transcript = session::transcript(request, &response.host_pk);
-        SigPublicKey::new(&ECDSA_P256_SHA256_FIXED, host_key_pk)
-            .verify(&transcript, response.sig.as_slice())
+        response
+            .sig
+            .verify(host_key_pk, &transcript)
             .expect("hostd signed the transcript");
         let host_pk =
             UnparsedPublicKey::new(&ECDH_P256, response.host_pk.as_slice());
@@ -340,8 +334,7 @@ pub(crate) mod test {
     #[test]
     fn owner_agrees_a_key_signed_by_the_host() {
         let host_key = host_key();
-        let host_key_pk = host_key.public_key().as_ref().to_vec();
-        let sessions = Sessions::new(host_key);
+        let sessions = Sessions::new(host_key.clone());
         let (request, secret) = client(&root_secret(1));
 
         // Not provisioned yet, then provisioned by someone else.
@@ -353,7 +346,8 @@ pub(crate) mod test {
 
         sessions.set_owner(tenant(), root_secret(1).derive_user_pk());
         let response = sessions.agree(&request).unwrap();
-        let key = client_key(&host_key_pk, &request, &response, secret);
+        let key =
+            client_key(host_key.public_key(), &request, &response, secret);
         let host_side = sessions.open(&response.session_id, &tenant()).unwrap();
         assert_eq!(key.expose_secret(), host_side.expose_secret());
 

@@ -51,6 +51,12 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 /// hostd takes it for gone: twice the 30 s at which the control plane's
 /// relay pings (its `KEEPALIVE`).
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a tenant's VNC server may take to listen once its container
+/// runs: `tenant.nix` gives Xvnc 10 s to open its display.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often, and for how long each time, [`wait_for_desktop`] tries to
+/// connect.
+const START_POLL: Duration = Duration::from_millis(200);
 
 /// Where the tenants' VNC servers are.
 #[derive(Copy, Clone, Debug)]
@@ -102,8 +108,37 @@ pub async fn desktop(
     Ok(response)
 }
 
+/// Waits until the VNC server of the tenant in `slot` accepts connections,
+/// for at most [`START_TIMEOUT`].
+pub async fn wait_for_desktop(vnc: Vnc, slot: &str) -> anyhow::Result<()> {
+    let addr = vnc_addr(vnc, slot).await?;
+    let accepts = async {
+        loop {
+            let connect = TcpStream::connect(addr);
+            if let Ok(Ok(_)) = tokio::time::timeout(START_POLL, connect).await {
+                return;
+            }
+            tokio::time::sleep(START_POLL).await;
+        }
+    };
+    tokio::time::timeout(START_TIMEOUT, accepts)
+        .await
+        .with_context(|| {
+            let secs = START_TIMEOUT.as_secs();
+            format!("The desktop did not start within {secs} s")
+        })
+}
+
 /// Connects to the VNC server of the tenant in `slot`.
 async fn connect(vnc: Vnc, slot: &str) -> anyhow::Result<TcpStream> {
+    let addr = vnc_addr(vnc, slot).await?;
+    TcpStream::connect(addr)
+        .await
+        .with_context(|| format!("Failed to connect to {addr}"))
+}
+
+/// Where the VNC server of the tenant in `slot` listens.
+async fn vnc_addr(vnc: Vnc, slot: &str) -> anyhow::Result<SocketAddr> {
     let addr = match vnc {
         Vnc::Containers => {
             let path = format!("{CONTAINERS_CONF_DIR}/{slot}.conf");
@@ -122,9 +157,7 @@ async fn connect(vnc: Vnc, slot: &str) -> anyhow::Result<TcpStream> {
         }
         Vnc::Fake(addr) => addr,
     };
-    TcpStream::connect(addr)
-        .await
-        .with_context(|| format!("Failed to connect to {addr}"))
+    Ok(addr)
 }
 
 /// Carries the desktop until either end closes, the client goes silent for
@@ -226,7 +259,6 @@ mod test {
         session::{SessionRequest, SessionResponse},
     };
     use lexe_tokio::task::LxTask;
-    use ring::signature::KeyPair;
     use tokio::{net::TcpListener, time::Instant};
     use tokio_tungstenite::{
         MaybeTlsStream, WebSocketStream,
@@ -238,6 +270,7 @@ mod test {
         api::{self, Release},
         load,
         platform::Platform,
+        provision::ProvisionKeys,
         runner::{FakeRunner, Runner},
         session::{
             Sessions,
@@ -280,7 +313,7 @@ mod test {
 
     async fn fake_host() -> FakeHost {
         let host_key = host_key();
-        let host_key_pk = host_key.public_key().as_ref().to_vec();
+        let host_key_pk = host_key.public_key().to_vec();
         let vnc_closed = Arc::new(Notify::new());
         let tenants = Tenants::new(
             vec!["slot1".to_owned()],
@@ -295,7 +328,8 @@ mod test {
             tls_cert: Sha256Digest::new([8; 32]),
             tenants: Arc::new(tenants),
             control_token: None,
-            sessions: Arc::new(Sessions::new(host_key)),
+            sessions: Arc::new(Sessions::new(host_key.clone())),
+            provision_keys: Arc::new(ProvisionKeys::new(host_key)),
             vnc: Vnc::Fake(echo_server(vnc_closed.clone()).await),
             load: Arc::new(load::test::fixture()),
         });
@@ -402,6 +436,37 @@ mod test {
         let body = serde_json::from_slice::<ErrorResponse>(&body).unwrap();
         assert_eq!(body.code, HostdErrorKind::NoSession.code());
         assert!(body.msg.contains("No such session"), "{}", body.msg);
+    }
+
+    /// Waiting for a desktop returns once its VNC server accepts
+    /// connections.
+    #[tokio::test]
+    async fn waits_for_the_desktop_to_listen() {
+        // A free port, which nothing listens on until the test binds it.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let vnc = Vnc::Fake(addr);
+        let waiting = LxTask::spawn("wait", wait_for_desktop(vnc, "slot1"));
+        tokio::time::sleep(START_POLL * 3).await;
+        assert!(!waiting.is_finished());
+
+        let _listener = TcpListener::bind(addr).await.unwrap();
+        waiting.await.unwrap().unwrap();
+    }
+
+    /// A desktop that never listens fails to start.
+    #[tokio::test(start_paused = true)]
+    async fn a_desktop_that_never_listens_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let started = Instant::now();
+        let err = wait_for_desktop(Vnc::Fake(addr), "slot1")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("did not start"), "{err}");
+        assert!(started.elapsed() >= START_TIMEOUT);
     }
 
     /// A client that goes silent without closing, as a relay does when its

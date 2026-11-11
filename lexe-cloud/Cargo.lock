@@ -1709,6 +1709,7 @@ dependencies = [
  "lexe-byte-array",
  "lexe-cloud-attest",
  "lexe-cloud-core",
+ "lexe-crypto",
  "lexe-hex",
  "lexe-logger",
  "lexe-sha256",

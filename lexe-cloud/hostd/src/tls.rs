@@ -1,14 +1,15 @@
 //! The attested TLS endpoint's identity: an ECDSA P-256 key and a
 //! self-signed certificate, made at start and kept only in memory. Clients
 //! trust the certificate because the attestation document binds its hash,
-//! not because a CA signed it. The key also signs desktop sessions, for
-//! clients that reach hostd through a relay rather than over its TLS.
+//! not because a CA signed it. The key also signs desktop sessions and
+//! provision keys ([`HostKey`]), for clients that reach hostd through a
+//! relay rather than over its TLS.
 
 use std::sync::Arc;
 
 use anyhow::Context;
 use lexe_byte_array::ByteArray;
-use lexe_cloud_core::measure::Sha256Digest;
+use lexe_cloud_core::{measure::Sha256Digest, session::HostSig};
 use lexe_sha256::sha256;
 use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
 use ring::{
@@ -20,10 +21,17 @@ use rustls::{
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 
+/// The certificate's key, as it signs what hostd answers clients that
+/// reach it through a relay.
+pub struct HostKey {
+    key: EcdsaKeyPair,
+    rng: SystemRandom,
+}
+
 /// A fresh TLS server config, the SHA-256 of its DER certificate, and its
 /// key.
-pub fn generate()
--> anyhow::Result<(Arc<ServerConfig>, Sha256Digest, EcdsaKeyPair)> {
+pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest, HostKey)>
+{
     // Browsers reject Ed25519 certificates, Lexe's usual TLS key type.
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let mut params = CertificateParams::default();
@@ -48,5 +56,32 @@ pub fn generate()
     config
         .alpn_protocols
         .clone_from(&lexe_tls_core::LEXE_ALPN_PROTOCOLS);
-    Ok((Arc::new(config), cert_hash, signer))
+    Ok((Arc::new(config), cert_hash, HostKey::new(signer)))
+}
+
+impl HostKey {
+    pub fn new(key: EcdsaKeyPair) -> Self {
+        Self {
+            key,
+            rng: SystemRandom::new(),
+        }
+    }
+
+    /// The key's signature over `message`.
+    pub fn sign(&self, message: &[u8]) -> HostSig {
+        let sig = self
+            .key
+            .sign(&self.rng, message)
+            .expect("ECDSA signing only fails without randomness");
+        HostSig::try_from_slice(sig.as_ref())
+            .expect("Fixed-length P-256 signatures are 64 bytes")
+    }
+
+    /// The public key, an uncompressed SEC1 point, as clients check
+    /// signatures with it.
+    #[cfg(test)]
+    pub fn public_key(&self) -> &[u8] {
+        use ring::signature::KeyPair;
+        self.key.public_key().as_ref()
+    }
 }
