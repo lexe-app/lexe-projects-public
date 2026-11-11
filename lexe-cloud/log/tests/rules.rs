@@ -391,6 +391,43 @@ async fn older_than_the_floor_is_rejected() {
     );
 }
 
+/// Trust holds through a roll, as the relay serves each host its own
+/// release's proof from the live log: a browser whose floor is 0.1.0 keeps
+/// accepting 0.1.0 hosts once 0.2.0 is logged, its floor's tree size growing
+/// as its version stays, until it accepts a 0.2.0 host, and then refuses
+/// 0.1.0.
+#[tokio::test]
+async fn floor_holds_through_a_roll() {
+    let mut setup = Setup::new().await;
+    setup.append(v(1), image(1, false));
+    setup.cosign(2).await;
+    let mut policy = setup.policy();
+    let floor = |tree_size, version| Floor { tree_size, version };
+
+    let accepted = verify_release(&setup.bundle(&v(1)), &policy, &[]).unwrap();
+    assert_eq!(accepted.floor, floor(1, v(1)));
+    policy.floor = Some(accepted.floor);
+
+    // 0.2.0 is logged: 0.1.0's proof is at the bigger checkpoint now.
+    setup.append(v(2), image(2, false));
+    setup.cosign(2).await;
+    let accepted = verify_release(&setup.bundle(&v(1)), &policy, &[]).unwrap();
+    assert_eq!(accepted.floor, floor(2, v(1)));
+    policy.floor = Some(accepted.floor);
+
+    // Once it accepts a 0.2.0 host, 0.1.0 is a rollback.
+    let accepted = verify_release(&setup.bundle(&v(2)), &policy, &[]).unwrap();
+    assert_eq!(accepted.floor, floor(2, v(2)));
+    policy.floor = Some(accepted.floor);
+    assert_eq!(
+        verify_release(&setup.bundle(&v(1)), &policy, &[]),
+        Err(LogError::ReleaseRollback {
+            found: v(1),
+            floor: v(2),
+        }),
+    );
+}
+
 /// A tile edited on the CDN yields a proof that leads to another root.
 #[tokio::test]
 async fn tampered_tile_fails_inclusion() {
