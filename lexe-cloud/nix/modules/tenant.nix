@@ -1,9 +1,9 @@
 # The NixOS system inside each tenant container, replacing proto's
 # debootstrapped Ubuntu base: the `agent` user (uid 1000, password-less
 # sudo, home on the tenant's LUKS volume), an Xfce desktop on TigerVNC's
-# Xvnc on port 5901, Google Chrome, and a basic toolbox. Only the host
-# reaches the VNC port: hostd serves it to the tenant's owner, end to end
-# encrypted (hostd/src/desktop.rs).
+# Xvnc on port 5901 with Brave as its browser, and a basic toolbox. Only
+# the host reaches the VNC port: hostd serves it to the tenant's owner,
+# end to end encrypted (hostd/src/desktop.rs).
 # The agent installs its own toolchains (rustup, nvm, ...): nix-ld runs
 # their generic Linux binaries, and the host's nix-daemon serves
 # `nix shell` / `nix profile`.
@@ -16,16 +16,20 @@
 let
   uid = 1000;
 
-  # Chrome's own sandbox works in a tenant: renderers get nested user and
-  # pid namespaces with seccomp. /dev/shm in a container is small.
-  chrome = pkgs.writeShellScriptBin "chrome" ''
-    exec ${lib.getExe pkgs.google-chrome} --disable-dev-shm-usage --no-first-run "$@"
-  '';
-  chromeLauncher = pkgs.makeDesktopItem {
-    name = "chrome";
-    desktopName = "Google Chrome";
-    exec = "chrome %U";
-    icon = "google-chrome";
+  # Chromium's own sandbox works in a tenant: renderers get nested user
+  # and pid namespaces with seccomp. /dev/shm in a container is small.
+  # `--no-first-run` skips Brave's welcome, whose last step turns on crash
+  # reports. The flags are the package's, so they apply however Brave opens.
+  brave = pkgs.brave.override {
+    commandLineArgs = "--disable-dev-shm-usage --no-first-run";
+  };
+  # The desktop's launcher runs `brave` from PATH rather than a store path,
+  # so that it outlives the release that put it in the home.
+  braveLauncher = pkgs.makeDesktopItem {
+    name = "brave";
+    desktopName = "Brave";
+    exec = "brave %U";
+    icon = "brave-browser";
     categories = [
       "Network"
       "WebBrowser"
@@ -81,10 +85,12 @@ in
       . ${config.system.build.setEnvironment}
       export DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/${toString uid}
 
-      # A launcher on the desktop, put there once.
-      if [ ! -e ~/Desktop/chrome.desktop ]; then
-        install -D -m 755 ${chromeLauncher}/share/applications/chrome.desktop \
-          ~/Desktop/chrome.desktop
+      # A launcher on the desktop, put there once. Homes from 0.0.1 also
+      # have its Chrome launcher, which no longer runs.
+      rm -f ~/Desktop/chrome.desktop
+      if [ ! -e ~/Desktop/brave.desktop ]; then
+        install -D -m 755 ${braveLauncher}/share/applications/brave.desktop \
+          ~/Desktop/brave.desktop
       fi
 
       ${lib.getExe' pkgs.tigervnc "Xvnc"} :1 -geometry 1440x900 -depth 24 \
@@ -101,14 +107,12 @@ in
   };
 
   environment.systemPackages = with pkgs; [
-    chrome
-    chromeLauncher
+    brave
     curl
     file
     gcc
     git
     gnumake
-    google-chrome
     htop
     jq
     openssl

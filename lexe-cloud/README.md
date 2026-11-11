@@ -32,7 +32,7 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/host.nix`: `lexe-cloud.tenantSlots.<slot>` becomes a container
   with its own uid range, veth, egress policy, bandwidth ceiling and cgroup
   limits, which hostd starts for a provisioned tenant.
-- `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Chrome,
+- `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Brave,
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
 - `nix/modules/hostd.nix`: runs `lexe-cloud-hostd` as root and writes
@@ -503,9 +503,9 @@ TDX) on 2026-11-06, in addition to the shell prototype's:
 - Containers without `autoStart` are never restarted by a switch, so a
   slot's config changes apply to the next tenant hostd starts in it. A
   switch that restarts hostd sleeps every tenant.
-- Chrome's own sandbox works in a tenant: renderers run in a nested user
-  namespace and their own PID namespaces with seccomp. `--no-sandbox`
-  only stays until the desktop is tried without it.
+- Chromium's own sandbox works in a tenant, as tried with Chrome:
+  renderers run in a nested user namespace and their own PID namespaces
+  with seccomp.
 - The agent's freedom: `nix shell nixpkgs#sl` and `nix profile add` work
   through the host's nix-daemon (the first `nix shell` takes 40 s, mostly
   unpacking nixpkgs). nix-ld runs generic binaries (`rustup-init` ran).
@@ -530,7 +530,4 @@ TDX) on 2026-11-06, in addition to the shell prototype's:
   active). Tenants don't autostart.
 - The first deploy took about 25 minutes: 10 copying 6,300 `.drv` files
   through a jump host, about 8 compiling `maple-proxy` on 2 vCPUs, and
-  the rest substituting 2 GiB. Incremental deploys take 20 s. Chrome is
-  unfree, so it is not in cache.nixos.org and is fetched from
-  dl.google.com, which drops old versions; pin or cache it before relying
-  on rebuilds.
+  the rest substituting 2 GiB. Incremental deploys take 20 s.
