@@ -391,12 +391,31 @@ pub struct UserRow {
     pub user_pk: UserPk,
     pub email: Option<String>,
     pub admin: bool,
+    /// As in [`Credits::balance_cents`].
+    pub balance_cents: i64,
     pub desktops: u64,
     /// Unix seconds.
     pub created_at: u64,
     /// When an admin froze the account, in unix seconds: its desktop sleeps
     /// and may not wake, and it takes no top-ups.
     pub frozen_at: Option<u64>,
+}
+
+/// `POST /api/v1/admin/accounts/{pk}/adjust`: credits or debits the
+/// account by hand.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdjustRequest {
+    /// Positive to credit, negative to debit; not zero, and at most
+    /// [`Self::MAX_CENTS`] either way.
+    pub cents: i64,
+    /// Why, which the account sees in its ledger. Not empty, and at most
+    /// [`Self::MAX_NOTE_LEN`] characters.
+    pub note: String,
+}
+
+impl AdjustRequest {
+    pub const MAX_CENTS: i64 = 1_000_000;
+    pub const MAX_NOTE_LEN: usize = 200;
 }
 
 // --- Site --- //
