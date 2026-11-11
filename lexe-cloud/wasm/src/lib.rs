@@ -1,8 +1,10 @@
 //! The verifier for the web client, built for `wasm32` with `wasm-bindgen`:
 //! [`verify`] checks a host's attestation document as `lexe-cloud-attest
-//! verify` does. The browser gets everything it checks through the control
-//! plane's relay, which is untrusted: the document, the certificate the host
-//! presented to the relay, the Intel collateral, and the policy.
+//! verify` does, and [`seal_provision`] seals the user's root secret to the
+//! host it verified (`lexe_cloud_core::provision`). The browser gets
+//! everything it checks through the control plane's relay, which is
+//! untrusted: the document, the certificate the host presented to the
+//! relay, the Intel collateral, the policy, and hostd's provision key.
 
 use std::time::SystemTime;
 
@@ -12,16 +14,23 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{ReleasePolicy, VerifyError};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
+    keys::RootSecret,
     log::Floor,
     measure::{Measurements, Platform, Sha256Digest},
+    provision::{
+        ProvisionKeyRequest, ProvisionKeyResponse, SealError,
+        SealedProvisionRequest,
+    },
     release::{ImageRelease, VmPolicy},
     session::TrustPolicy,
 };
+use lexe_crypto::rng::{Crng, SysRng};
 use lexe_hex::hex;
 use lexe_sha256::sha256;
+use secrecy::Secret;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
-use x509_cert::Certificate;
+use x509_cert::{Certificate, spki::SubjectPublicKeyInfoRef};
 
 /// What the web client learns about a host that passed [`verify`].
 #[derive(Debug, Serialize)]
@@ -55,6 +64,8 @@ pub enum Error {
     NoCollateral,
     #[error(transparent)]
     Untrusted(#[from] VerifyError),
+    #[error(transparent)]
+    Seal(#[from] SealError),
 }
 
 /// Verifies `doc_json`, an `AttestationDoc` the host served for `nonce_hex`
@@ -169,6 +180,56 @@ pub fn verify_at(
     })
 }
 
+/// Seals `root_secret`, 32 bytes, to the provision key of the host [`verify`]
+/// accepted, whose certificate's key is `tls_spki_hex` (its
+/// [`Verified::tls_spki`]). `request_json` is the `ProvisionKeyRequest` the
+/// client sent, and `response_json` hostd's `ProvisionKeyResponse`. Returns
+/// the `SealedProvisionRequest` as JSON, or throws, sealing nothing, if the
+/// certificate's key didn't sign the response.
+#[wasm_bindgen]
+pub fn seal_provision(
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+    root_secret: &[u8],
+) -> Result<String, JsError> {
+    let sealed = seal_provision_with(
+        &mut SysRng::new(),
+        request_json,
+        response_json,
+        tls_spki_hex,
+        root_secret,
+    )?;
+    let sealed = serde_json::to_string(&sealed)
+        .expect("SealedProvisionRequest serializes to JSON");
+    Ok(sealed)
+}
+
+/// [`seal_provision`] with `rng`.
+pub fn seal_provision_with(
+    rng: &mut impl Crng,
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+    root_secret: &[u8],
+) -> Result<SealedProvisionRequest, Error> {
+    let request = serde_json::from_str::<ProvisionKeyRequest>(request_json)
+        .map_err(|e| Error::Malformed("key request", e.to_string()))?;
+    let response = serde_json::from_str::<ProvisionKeyResponse>(response_json)
+        .map_err(|e| Error::Malformed("provision key", e.to_string()))?;
+    let spki = hex::decode(tls_spki_hex)
+        .map_err(|e| Error::Malformed("certificate key", e.to_string()))?;
+    let spki = SubjectPublicKeyInfoRef::from_der(&spki)
+        .map_err(|e| Error::Malformed("certificate key", e.to_string()))?;
+    let root_secret = <[u8; 32]>::try_from(root_secret)
+        .map_err(|e| Error::Malformed("root secret", e.to_string()))?;
+    let root_secret = RootSecret::new(Secret::new(root_secret));
+
+    // The key is the SPKI's bit string: the uncompressed point.
+    let host_pk = spki.subject_public_key.raw_bytes();
+    Ok(response.seal(rng, &request, host_pk, root_secret)?)
+}
+
 /// The certificate's SubjectPublicKeyInfo, DER, hex.
 fn spki(cert_der: &[u8]) -> Result<String, Error> {
     let malformed =
@@ -201,10 +262,21 @@ mod test {
         time::{Duration, UNIX_EPOCH},
     };
 
-    use lexe_cloud_core::release::ReleaseManifest;
+    use lexe_byte_array::ByteArray;
+    use lexe_cloud_core::{
+        ids::{DataDiskId, InstanceId, TenantId},
+        provision::{DataDiskState, ProvisionKey},
+        release::ReleaseManifest,
+        session::HostSig,
+    };
     use rcgen::{
         CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PublicKeyData,
     };
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
+    };
+    use secrecy::ExposeSecret;
 
     use super::*;
 
@@ -228,6 +300,20 @@ mod test {
         let cert = CertificateParams::default().self_signed(&key).unwrap();
         let spki = hex::encode(&key.subject_public_key_info());
         (cert.der().to_vec(), spki)
+    }
+
+    /// A certificate key as hostd makes one: its SPKI, hex, and the key, as
+    /// hostd signs with it.
+    fn hostd_key() -> (String, EcdsaKeyPair) {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let spki = hex::encode(&key.subject_public_key_info());
+        let signer = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &key.serialize_der(),
+            &SystemRandom::new(),
+        )
+        .unwrap();
+        (spki, signer)
     }
 
     /// A fake host's document for nonce `[7; 32]`, bound to `cert_der`.
@@ -367,5 +453,45 @@ mod test {
         )
         .unwrap_err();
         assert!(matches!(err, Error::Malformed("certificate", _)), "{err}");
+    }
+
+    /// The browser's sealed request opens with hostd's key, and is sealed
+    /// only for the host whose certificate's key signed the key.
+    #[test]
+    fn seals_provisioning_for_the_verified_host() {
+        let (spki, signer) = hostd_key();
+        let request = ProvisionKeyRequest {
+            tenant_id: TenantId::from_array([1; 16]),
+            instance_id: InstanceId::from_array([2; 16]),
+            data_disk_id: DataDiskId::from_array([3; 16]),
+            nonce: Nonce::new([4; 32]),
+        };
+        let key = ProvisionKey::new(
+            &mut SysRng::new(),
+            request.clone(),
+            DataDiskState::Existing,
+        );
+        let sig = signer
+            .sign(&SystemRandom::new(), &key.transcript())
+            .unwrap();
+        let response =
+            key.response(HostSig::try_from_slice(sig.as_ref()).unwrap());
+        let request = serde_json::to_string(&request).unwrap();
+        let response = serde_json::to_string(&response).unwrap();
+        let seal = |spki: &str, root_secret: &[u8]| {
+            let rng = &mut SysRng::new();
+            seal_provision_with(rng, &request, &response, spki, root_secret)
+        };
+
+        let sealed = seal(&spki, &[5; 32]).unwrap();
+        let opened = key.open(&sealed).unwrap();
+        assert!(opened.expect_existing);
+        assert_eq!(opened.root_secret.expose_secret(), &[5; 32]);
+
+        let (other_spki, _) = hostd_key();
+        let err = seal(&other_spki, &[5; 32]).unwrap_err();
+        assert!(matches!(err, Error::Seal(SealError::BadSig)), "{err}");
+        let err = seal(&spki, &[5; 31]).unwrap_err();
+        assert!(matches!(err, Error::Malformed("root secret", _)), "{err}");
     }
 }
