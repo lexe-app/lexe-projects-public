@@ -63,6 +63,18 @@ in
   };
   fonts.enableDefaultPackages = true;
 
+  # Brave is the default browser. Xfce's Web Browser launchers follow
+  # helpers.rc, and `xdg-open` and other programs mimeapps.list. /etc/xdg
+  # comes before the helpers.rc Xfce ships, which names Firefox.
+  environment.etc."xdg/xfce4/helpers.rc".text = ''
+    WebBrowser=brave
+  '';
+  xdg.mime.defaultApplications = lib.genAttrs [
+    "text/html"
+    "x-scheme-handler/http"
+    "x-scheme-handler/https"
+  ] (_: "brave-browser.desktop");
+
   # Xvnc on :1 and port 5901, without authentication since only hostd
   # reaches it, and an Xfce session on it.
   systemd.services.lexe-cloud-desktop = {
@@ -124,6 +136,7 @@ in
     unzip
     vim
     wget
+    xdg-utils
     zip
   ];
   # Lets `pkg-config` find system libraries such as openssl for the
