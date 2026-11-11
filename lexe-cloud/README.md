@@ -13,8 +13,9 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
 - `client/`: `lexe-cloud-client`, which verifies a host and then talks to its
   hostd, and the `lexe-cloud` CLI.
 - `log/`: `lexe-cloud-log`, which publishes the release log (see "Releases").
-- `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client (see
-  "Desktop sessions").
+- `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client, which
+  also seals the root secret for a host it verified (see "Desktop sessions"
+  and "Provisioning from the browser").
 - `nix/`: the host image. `flake.nix` builds `lexe-cloud-host`, a NixOS host
   for a confidential VM that runs one NixOS container per tenant, and the
   measured image of that host (see "Building the image").
@@ -150,7 +151,12 @@ on `https://<host>:7443`:
   (`core/src/attest.rs`) whose evidence signs the nonce and the SHA-256 of
   the endpoint's certificate.
 - `POST /provision`: starts a tenant with the user's root secret `R` (see
-  "Tenants"); idempotent for a running tenant. A wrong `R` is a 403.
+  "Tenants"); idempotent for a running tenant. A wrong `R` is a 403. It
+  answers once the tenant's desktop accepts connections (15 seconds at
+  most, or the tenant fails), and finishes even if its client goes.
+- `POST /provision/key` and `POST /provision/sealed`: the same, for a
+  client that reaches hostd through the control plane's relay, with `R`
+  sealed to a key hostd signed (see "Provisioning from the browser").
 - `GET /tenants` with `Authorization: Bearer <token>`: each tenant's ids,
   slot and state (`provisioning`, `running`, or `failed` with a `message`).
 - `POST /tenants/<tenant_id>/sleep` with the same token: stops the tenant
@@ -181,8 +187,9 @@ in `hostd/azure-vtpm-ca.pem`), kept in memory only; each request gets a
 fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for now.
 TPM or IMDS failures are 503s. Quotes are made one at a time, and `/attest`
 answers 503 `AtCapacity` at once while four more requests wait for the TPM,
-rather than queueing without bound. `/provision` does the same while four
-wait for the one in progress, one for each slot of a shared host.
+rather than queueing without bound. Each of the `/provision` routes does
+the same while four wait for the one in progress, one for each slot of a
+shared host.
 
 hostd runs as root, since it opens LUKS volumes, mounts them where the
 containers see them and starts the containers; its mounts must land in the
@@ -246,9 +253,9 @@ any other HTTPS, so it gets through). Its traffic is capped at the slot's
 `bandwidth`, 100 Mbit/s each way by default, except its desktop stream to
 hostd. `lexe-cloud/proto/egress-test.sh` probes all of it on a host.
 
-The `lexe-cloud` CLI (`client/`) provisions tenants. Every host command
-first fetches `/attest` with a fresh nonce over TLS that records the
-certificate the host presents, verifies the document as
+The `lexe-cloud` CLI (`client/`) provisions tenants without a browser.
+Every host command first fetches `/attest` with a fresh nonce over TLS
+that records the certificate the host presents, verifies the document as
 `lexe-cloud-attest verify` does (same flags), and then talks to the host
 only over TLS pinned to that certificate. Ids are 16 random bytes, hex
 (`openssl rand -hex 16`).
@@ -336,6 +343,46 @@ Build the module for the browser with `just wasm-build <dir>` (here) or
 it. ring's C needs a clang that targets wasm32 and an archiver that
 indexes wasm objects; the recipe takes both, and the `wasm-bindgen` CLI that
 matches the crate, from the flake's nixpkgs.
+
+## Provisioning from the browser
+
+The browser can't pin hostd's certificate either, so it can't send `R`
+over attested TLS as the CLI does. It seals `R` to a single-use key that
+the attested certificate's key signed, and the relay forwards ciphertext
+(`core/src/provision.rs`). HPKE is `lexe_crypto::hpke`: RFC 9180
+single-shot base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
+ChaCha20-Poly1305.
+
+1. The browser verifies the host for a fresh nonce, as for a session.
+2. `POST /provision/key` with `{ tenant_id, instance_id, data_disk_id,
+   nonce }`. hostd refuses the ids as provisioning would (no free slot,
+   another tenant's instance or disk, no disk to use), then makes a fresh
+   X25519 key pair, keeps it for the tenant for at most a minute, in place
+   of any it had (at most 16 tenants' at once), and answers `{
+   provision_pk, data_disk, sig }`: `data_disk` is `existing` if an
+   attached disk is labelled with the id or the tenant runs already, and
+   `blank` if provisioning would format the blank disk attached; `sig` is
+   ECDSA P-256/SHA-256 (`r || s`) by the certificate's key over the
+   transcript `"lexe.cloud provision v1" || nonce || tenant_id ||
+   instance_id || data_disk_id || provision_pk || d`, where `d` is one
+   byte, 0 for `existing` and 1 for `blank`.
+3. The browser checks `sig` against the key of the certificate it
+   verified and seals the `ProvisionRequest` JSON for the same ids, with
+   `expect_existing` set if `data_disk` is `existing`, to `provision_pk`,
+   with the transcript as HPKE `info` and an empty `aad`. In the browser
+   this is `lexe-cloud-wasm`'s `seal_provision(request_json,
+   response_json, tls_spki_hex, root_secret)`, core's client half.
+4. `POST /provision/sealed` with `{ tenant_id, sealed }`, `sealed` being
+   HPKE's `enc || ct`, hex. hostd takes the tenant's key, which then opens
+   nothing else whether or not this succeeds (404 `NoProvisionKey` if it
+   has none, or it expired), opens the request (400 if it doesn't open or
+   names other ids than the key's) and provisions it as `POST /provision`
+   does, making `R`'s user key the tenant's owner.
+
+The relay can refuse service, but it can't learn `R`, nor get it sealed
+to any key but the attested host's, for other ids, or for a disk state
+the host didn't sign; and a sealed request opens once, within a minute,
+on the host that issued its key.
 
 ## Verify a host
 
