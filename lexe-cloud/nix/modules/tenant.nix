@@ -76,7 +76,10 @@ in
   ] (_: "brave-browser.desktop");
 
   # Xvnc on :1 and port 5901, without authentication since only hostd
-  # reaches it, and an Xfce session on it.
+  # reaches it, and an Xfce session on it. Xvnc shares the clipboard with
+  # the viewer, but not the primary selection: selecting text is not
+  # copying it. A paste from the viewer still sets both, for programs that
+  # paste the primary selection.
   systemd.services.lexe-cloud-desktop = {
     description = "lexe.cloud desktop (Xvnc on :5901 + Xfce)";
     wantedBy = [ "multi-user.target" ];
@@ -106,7 +109,7 @@ in
       fi
 
       ${lib.getExe' pkgs.tigervnc "Xvnc"} :1 -geometry 1440x900 -depth 24 \
-        -SecurityTypes None -rfbport 5901 -AlwaysShared &
+        -SecurityTypes None -rfbport 5901 -AlwaysShared -SendPrimary=0 &
       xvnc=$!
       for _ in $(seq 50); do
         ${lib.getExe pkgs.xdpyinfo} >/dev/null 2>&1 && break
