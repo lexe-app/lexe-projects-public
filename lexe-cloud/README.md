@@ -338,6 +338,13 @@ relay is untrusted and sees only ciphertext:
    client has sent nothing, not even a ping, for a minute; the relay pings
    every 30 seconds.
 
+The clipboard travels inside the session with the rest of the VNC stream,
+as text: Xvnc handles it itself. The web client puts what the desktop
+copies on the browser's clipboard, but sends the browser's clipboard to the
+desktop only when the user pastes into it, never on focus or a timer:
+every program in the desktop can read its clipboard, so text copied for
+something else must not arrive there unasked.
+
 Build the module for the browser with `just wasm-build <dir>` (here) or
 `just lexe-cloud frontend-wasm`, which puts it where the web client loads
 it. ring's C needs a clang that targets wasm32 and an archiver that
