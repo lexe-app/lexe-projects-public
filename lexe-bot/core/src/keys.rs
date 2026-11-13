@@ -14,6 +14,8 @@
 //!
 //! AgentSecret A ─┬─ "log key"             → LogKey: seals records, blobs
 //!                ├─ "agent key"           → the agent key pair
+//!                ├─ "home key" || home    → HomeKey: signs the cloud home's
+//!                │                          records
 //!                ├─ "session psk" || home → SessionPsk
 //!                └─ "cache secret"        → CacheSecret
 //! ```
@@ -21,8 +23,10 @@
 //! Every arrow but Argon2id's is HKDF-SHA256: extract with the source's
 //! salt, then expand with the label (and any id after it) as info. A device
 //! holds `S` while unlocked and so can derive everything; a home holds `A`
-//! and nothing above it. Data sealed under these keys outlives any release,
-//! so no salt, label or parameter here may ever change.
+//! and nothing above it. A machine home's [`HomeKey`] is random instead, so
+//! that nothing holding only `A` can write as it. Data sealed under these
+//! keys outlives any release, so no salt, label or parameter here may ever
+//! change.
 
 use std::{fmt, str::FromStr};
 
@@ -416,6 +420,13 @@ impl ExposeSecret<String> for RecoveryCode {
 /// Serialized as a 64-character hex string.
 pub struct AgentSecret(Secret<[u8; 32]>);
 
+/// A home's key pair, which signs what the home writes to the log. The
+/// cloud home's derives from `A`; a machine home's is random, made on that
+/// machine and never sent anywhere, so that nothing holding only `A` can
+/// write as it. Stored as its 32-byte seed, serialized as a 64-character hex
+/// string.
+pub struct HomeKey(ed25519::KeyPair);
+
 /// The Noise pre-shared key of agent sessions with one home.
 pub struct SessionPsk(Secret<[u8; 32]>);
 
@@ -453,6 +464,13 @@ impl AgentSecret {
         ed25519::KeyPair::from_seed(seed.expose_secret())
     }
 
+    /// The key of the cloud home `home`. A machine home's is random
+    /// ([`HomeKey::from_rng`]).
+    pub fn derive_home_key(&self, home: &HomeId) -> HomeKey {
+        let seed = Secret::new(self.derive(&[b"home key", home.as_slice()]));
+        HomeKey::new(seed)
+    }
+
     pub fn derive_session_psk(&self, home: &HomeId) -> SessionPsk {
         SessionPsk(Secret::new(self.derive(&[b"session psk", home.as_slice()])))
     }
@@ -463,6 +481,26 @@ impl AgentSecret {
 
     fn derive(&self, info: &[&[u8]]) -> [u8; 32] {
         helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), info)
+    }
+}
+
+impl HomeKey {
+    /// The key pair whose seed is `seed`.
+    pub fn new(seed: Secret<[u8; 32]>) -> Self {
+        Self(ed25519::KeyPair::from_seed(seed.expose_secret()))
+    }
+
+    /// A machine home's: a fresh key pair.
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self::new(Secret::new(rng.gen_bytes()))
+    }
+
+    pub fn key_pair(&self) -> &ed25519::KeyPair {
+        &self.0
+    }
+
+    pub fn public_key(&self) -> &ed25519::PublicKey {
+        self.0.public_key()
     }
 }
 
@@ -490,6 +528,13 @@ impl_expose_secret!(
     WalletSeed
 );
 
+/// The seed.
+impl ExposeSecret<[u8; 32]> for HomeKey {
+    fn expose_secret(&self) -> &[u8; 32] {
+        self.0.secret_key()
+    }
+}
+
 /// Hex `FromStr` and serde for the secrets that travel or are stored.
 macro_rules! impl_hex_secret {
     ($($secret:ident),*) => {
@@ -499,7 +544,7 @@ macro_rules! impl_hex_secret {
 
                 fn from_str(s: &str) -> Result<Self, Self::Err> {
                     <[u8; 32]>::from_hex(s)
-                        .map(|bytes| Self(Secret::new(bytes)))
+                        .map(|bytes| Self::new(Secret::new(bytes)))
                 }
             }
 
@@ -522,14 +567,14 @@ macro_rules! impl_hex_secret {
                     let bytes = hexstr_or_bytes::deserialize::<_, [u8; 32]>(
                         deserializer,
                     )?;
-                    Ok(Self(Secret::new(bytes)))
+                    Ok(Self::new(Secret::new(bytes)))
                 }
             }
         )*
     };
 }
 
-impl_hex_secret!(AgentSecret, AuthSecret);
+impl_hex_secret!(AgentSecret, AuthSecret, HomeKey);
 
 /// Debug impls that never format the secret.
 macro_rules! impl_debug_redacted {
@@ -549,6 +594,7 @@ impl_debug_redacted!(
     AuthSecret,
     BotSeed,
     CacheSecret,
+    HomeKey,
     RecoveryCode,
     SessionPsk,
     StretchedPassword,
@@ -814,9 +860,10 @@ mod test {
         );
     }
 
-    /// Pins `S → R → H → A`, down to the agent key: a change to any link
-    /// would cut every home off from its account. Recomputed independently
-    /// with Python's `hmac` and `cryptography`, from lexe.cloud's labels.
+    /// Pins `S → R → H → A`, down to the agent key and a cloud home's key: a
+    /// change to any link would cut every home off from its account.
+    /// Recomputed independently with Python's `hmac` and `cryptography`, from
+    /// lexe.cloud's labels.
     #[test]
     fn bot_seed_to_agent_key_snapshot() {
         let seed = BotSeed::new(Secret::new(std::array::from_fn(|i| i as u8)));
@@ -838,6 +885,15 @@ mod test {
         assert_eq!(
             agent.derive_agent_key_pair().public_key().to_string(),
             "eaf3db55848cd49b290e694df5e237d27cde0945fe0596f667308cb869573f45",
+        );
+        let home = agent.derive_home_key(&HomeId::from_array([1; 16]));
+        assert_eq!(
+            hex::encode(home.expose_secret()),
+            "072188465e6d0902f7c24d1e45aebffcec1e246d55defdf4100622d3965721e1",
+        );
+        assert_eq!(
+            home.public_key().to_string(),
+            "27c370bcee134687e2c37fbb1962364d61346793f42b636ee21a5210f7c85326",
         );
     }
 
@@ -888,6 +944,30 @@ mod test {
             a.derive_cache_secret().expose_secret(),
             a.derive_agent_key_pair().secret_key(),
         );
+        assert_ne!(
+            a.derive_home_key(&home1).public_key(),
+            a.derive_home_key(&home2).public_key(),
+        );
+        assert_ne!(
+            a.derive_home_key(&home1).public_key(),
+            a.derive_agent_key_pair().public_key(),
+        );
+    }
+
+    #[test]
+    fn home_keys_round_trip_as_their_seed() {
+        let key = HomeKey::from_rng(&mut FastRng::from_u64(1));
+        let seed = Secret::new(*key.expose_secret());
+        assert_eq!(HomeKey::new(seed).public_key(), key.public_key());
+
+        let hex = hex::encode(key.expose_secret());
+        let json = serde_json::to_string(&key).unwrap();
+        assert_eq!(json, format!("\"{hex}\""));
+        let parsed = serde_json::from_str::<HomeKey>(&json).unwrap();
+        assert_eq!(parsed.public_key(), key.public_key());
+        let parsed = HomeKey::from_str(&hex).unwrap();
+        assert_eq!(parsed.public_key(), key.public_key());
+        assert_eq!(format!("{key:?}"), "HomeKey(..)");
     }
 
     #[test]
