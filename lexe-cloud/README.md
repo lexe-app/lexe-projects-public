@@ -317,9 +317,9 @@ service lists for that name, and provisioning formats it, if it is blank,
 and labels it once it has a filesystem. hostd asks the instance metadata
 service at most once every 2 seconds, sharing the answer among the
 tenants waiting for their disks, well under its limit of 5 requests a
-second. The service lists a disk up to 45 seconds after its attach
-completes, though the disk is in `/dev` before then, so until then a new
-disk is `absent` to `/provision/key`. A failed answer says nothing: a
+second. The service has listed a disk 35 to 59 seconds after its attach
+completed, though the disk was in `/dev` before then. Until it is listed,
+a new disk is `absent` to `/provision/key`. A failed answer says nothing: a
 waiting tenant waits on, and `/provision/key` answers 503 `AtCapacity`, to
 be retried. Any other blank disk may be another tenant's, so hostd never
 takes one for being the only one. A
