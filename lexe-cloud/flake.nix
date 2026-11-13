@@ -198,11 +198,11 @@
             test -e ${running}
             touch $out
           '';
-        # The host's key service releases by staging's log, as the image
-        # bakes it, and holds at most 4,096 deposits, for 30 days each.
+        # The measured image's key service releases by staging's log, and
+        # holds at most 4,096 deposits, for 30 days each.
         key-service =
           let
-            etc = lexe-cloud-host.config.environment.etc;
+            etc = image.nixos.config.environment.etc;
             units = etc."systemd/system".source;
             policy = etc."lexe-cloud/key-service.json".source;
           in
