@@ -1,6 +1,7 @@
 //! The CLI: talks to a running `botd` over its local socket.
 
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeSet, VecDeque},
     io::{self, Write},
@@ -99,7 +100,7 @@ impl Connection {
             let message = self.read().await?.context("botd hung up")?;
             match &message {
                 ToCli::Local(LocalReply::Error { message }) =>
-                    bail!("{message}"),
+                    bail!("{}", helpers::shown(message)),
                 ToCli::Local(reply) =>
                     if let Some(picked) = pick(reply) {
                         return Ok(picked);
@@ -208,10 +209,10 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
     println!("account   {account}");
     println!("log       read to {seq}");
     if let Some(why) = halted {
-        println!("HALTED    {why}");
+        println!("HALTED    {}", helpers::shown(why));
     }
     if let Some(why) = log {
-        println!("LOG       {why}");
+        println!("LOG       {}", helpers::shown(why));
     }
     if *unauthentic > 0 {
         let last = unauthentic_last.iter().map(u64::to_string);
@@ -226,6 +227,7 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
             for run in runs {
                 let Run { chat, state, error } = run;
                 let error = error.map(|e| format!(": {e}")).unwrap_or_default();
+                let error = helpers::shown(&error);
                 println!("running   {chat} {state:?}{error}");
             }
             return Ok(());
@@ -245,7 +247,7 @@ pub async fn pair(socket: &Path) -> anyhow::Result<()> {
         })
         .await?;
     let minutes = expires_at.saturating_sub(time::now_secs()) / 60;
-    println!("Pairing code: {code}");
+    println!("Pairing code: {}", helpers::shown(&code));
     println!("Type it on the new device within {minutes} minutes.");
     Ok(())
 }
@@ -269,6 +271,7 @@ pub async fn chats(socket: &Path) -> anyhow::Result<()> {
         };
         let running = if chat.running { " [running]" } else { "" };
         let ChatSummary { chat, title, .. } = chat;
+        let title = helpers::shown(&title);
         println!("{chat}  {title}{here}{running}");
     }
     Ok(())
@@ -280,8 +283,10 @@ pub async fn logs(socket: &Path) -> anyhow::Result<()> {
     conn.send(LocalRequest::Logs).await?;
     while let Some(line) = conn.recv().await? {
         match line {
-            ToCli::Local(LocalReply::Log { line }) => println!("{line}"),
-            ToCli::Local(LocalReply::Error { message }) => bail!("{message}"),
+            ToCli::Local(LocalReply::Log { line }) =>
+                println!("{}", helpers::shown(&line)),
+            ToCli::Local(LocalReply::Error { message }) =>
+                bail!("{}", helpers::shown(&message)),
             _ => (),
         }
     }
@@ -311,7 +316,8 @@ pub async fn send(
                 view.show_new(&nodes);
                 view.end_line();
                 return match outcome {
-                    Outcome::Failed { message } => bail!("{message}"),
+                    Outcome::Failed { message } =>
+                        bail!("{}", helpers::shown(&message)),
                     _ => Ok(()),
                 };
             }
@@ -363,7 +369,7 @@ pub async fn chat(socket: &Path, chat: Option<ChatId>) -> anyhow::Result<()> {
                     outcome: Outcome::Failed { message }, ..
                 }) => {
                     view.end_line();
-                    println!("! {message}");
+                    println!("! {}", helpers::shown(&message));
                 }
                 _ => (),
             },
@@ -411,7 +417,7 @@ impl View {
                     print!("bot: ");
                     self.streaming = Some(item);
                 }
-                print!("{text}");
+                print!("{}", helpers::shown(&text));
                 let _ = io::stdout().flush();
             }
             ToClient::Item { chat, node } if Some(chat) == self.chat => {
@@ -445,12 +451,14 @@ impl View {
                 continue;
             }
             self.end_line();
+            let shown = helpers::shown;
             match &node.payload {
                 Payload::User { from: Some(re), .. }
                     if self.mine.contains(re) =>
                     (),
-                Payload::User { text, .. } => println!("you: {text}"),
-                Payload::Assistant { text, .. } => println!("bot: {text}"),
+                Payload::User { text, .. } => println!("you: {}", shown(text)),
+                Payload::Assistant { text, .. } =>
+                    println!("bot: {}", shown(text)),
                 Payload::ToolCall {
                     name, input, gate, ..
                 } => {
@@ -459,7 +467,7 @@ impl View {
                     } else {
                         ""
                     };
-                    println!("[{name} {input}]{gated}");
+                    println!("[{} {}]{gated}", shown(name), shown(input));
                 }
                 Payload::Approval { allow, .. } => {
                     let verdict = if *allow { "allowed" } else { "denied" };
@@ -477,11 +485,12 @@ impl View {
                         .collect::<Vec<_>>()
                         .join("");
                     let label = if *is_error { "error" } else { "result" };
-                    let text = text.trim_end();
-                    println!("[{label}] {text}");
+                    println!("[{label}] {}", shown(text.trim_end()));
                 }
-                Payload::Summary { text } => println!("[summary] {text}"),
-                Payload::Effect { what, .. } => println!("[effect] {what}"),
+                Payload::Summary { text } =>
+                    println!("[summary] {}", shown(text)),
+                Payload::Effect { what, .. } =>
+                    println!("[effect] {}", shown(what)),
                 Payload::Unknown => (),
             }
         }
@@ -494,12 +503,48 @@ impl View {
     }
 }
 
+mod helpers {
+    use super::*;
+
+    /// `text` as the terminal may show it: newlines and tabs as they are,
+    /// and every other control character as its escape, so that no text
+    /// from the model, a tool, a title or the daemon can drive the
+    /// terminal.
+    pub(super) fn shown(text: &str) -> Cow<'_, str> {
+        let drives = |c: char| c.is_control() && c != '\n' && c != '\t';
+        if !text.chars().any(drives) {
+            return Cow::Borrowed(text);
+        }
+        let mut shown = String::with_capacity(text.len());
+        for c in text.chars() {
+            match drives(c) {
+                true => shown.extend(c.escape_default()),
+                false => shown.push(c),
+            }
+        }
+        Cow::Owned(shown)
+    }
+}
+
 #[cfg(test)]
 mod test {
     use lexe_bot_core::ids::{AccountNumber, HomeId, WriterId};
     use lexe_byte_array::ByteArray;
 
     use super::*;
+
+    /// Control characters show as escapes, all but newline and tab.
+    #[test]
+    fn untrusted_text_drives_no_terminal() {
+        let shown = |text| helpers::shown(text).into_owned();
+        assert_eq!(shown("plain\ttext\n"), "plain\ttext\n");
+        assert!(matches!(helpers::shown("plain"), Cow::Borrowed(_)));
+        assert_eq!(
+            shown("\x1b[2J\x1b]52;c;aGk=\x07"),
+            "\\u{1b}[2J\\u{1b}]52;c;aGk=\\u{7}"
+        );
+        assert_eq!(shown("a\rb\u{9b}c"), "a\\rb\\u{9b}c");
+    }
 
     /// A reply waited for keeps what came before it, such as an answer.
     #[tokio::test]
