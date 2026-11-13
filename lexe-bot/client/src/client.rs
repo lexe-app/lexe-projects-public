@@ -22,11 +22,12 @@ use lexe_bot_core::{
     log::{Body, Gate, Payload, Record, Request},
     session::ToHome,
 };
-use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_crypto::rng::SysRng;
 
 use crate::{
     account::AccountState,
     intent::Intent,
+    keys::Keys,
     platform::{MaybeSendSync, Platform},
     update::Update,
     view::{
@@ -73,6 +74,9 @@ pub(crate) enum Effect {
 
 /// Where a client's effects go.
 pub(crate) trait Backend: MaybeSendSync {
+    /// Starts the client: reads what the device keeps.
+    fn start(&self, _inner: &Arc<Inner>) {}
+
     /// Starts `effect`, spawning what waits.
     fn run(&self, inner: &Arc<Inner>, effect: Effect);
 }
@@ -89,14 +93,14 @@ pub(crate) struct State {
 
 /// The account on this device.
 pub(crate) enum Session {
+    /// Reading what the device keeps.
+    Starting,
     SignedOut {
         error: Option<ErrorView>,
     },
     Working {
         task: SessionTask,
         step: SessionStep,
-        /// The account, while it unlocks.
-        account: Option<Box<Account>>,
     },
     /// A new account, until its recovery code is saved.
     RecoveryCode {
@@ -104,19 +108,20 @@ pub(crate) enum Session {
         account: Box<Account>,
     },
     Ready(Box<Account>),
+    /// The keys and the chats are forgotten until the password unlocks
+    /// them.
     Locked {
-        account: Box<Account>,
+        number: AccountNumber,
         error: Option<ErrorView>,
     },
 }
 
-/// A signed-in account.
+/// A signed-in, unlocked account.
 pub(crate) struct Account {
     pub number: AccountNumber,
     pub email: Option<String>,
     pub password_change: Option<TaskView>,
-    /// Signs approvals that a gate wants signed.
-    pub account_key: ed25519::KeyPair,
+    pub keys: Keys,
     pub state: AccountState,
 }
 
@@ -150,9 +155,14 @@ impl Client {
             state: Mutex::new(state),
             backend,
         };
-        Self {
-            inner: Arc::new(inner),
-        }
+        let inner = Arc::new(inner);
+        inner.backend.start(&inner);
+        Self { inner }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
     }
 
     /// Does what the user asked. What comes of it shows in the updates.
@@ -197,6 +207,11 @@ impl Inner {
         result
     }
 
+    /// Reads the state, changing nothing.
+    pub fn read<R>(&self, read: impl FnOnce(&State) -> R) -> R {
+        read(&self.lock())
+    }
+
     /// Changes the signed-in account's state, if there is one.
     pub fn update_account(&self, change: impl FnOnce(&mut Account)) {
         self.update(|state| {
@@ -215,6 +230,9 @@ impl Inner {
 impl State {
     /// Applies `intent`, at `now` in unix milliseconds.
     fn dispatch(&mut self, intent: Intent, now: u64) -> Vec<Effect> {
+        if let Session::Starting = self.session {
+            return Vec::new();
+        }
         match intent {
             Intent::SignUp { .. }
             | Intent::SignIn { .. }
@@ -246,6 +264,11 @@ impl State {
         }
     }
 
+    /// Shows `error` for a moment.
+    pub fn error(&mut self, error: ErrorView) {
+        self.once.push(Update::Error { error });
+    }
+
     /// Sends what changed since the views were last sent.
     fn emit(&mut self) {
         let views = self.render();
@@ -267,10 +290,11 @@ impl State {
 
     fn render(&mut self) -> Views {
         let session = match &self.session {
+            Session::Starting => SessionView::Starting,
             Session::SignedOut { error } => SessionView::SignedOut {
                 error: error.clone(),
             },
-            Session::Working { task, step, .. } => SessionView::Working {
+            Session::Working { task, step } => SessionView::Working {
                 task: *task,
                 step: *step,
             },
@@ -286,8 +310,8 @@ impl State {
                     password_change: account.password_change.clone(),
                 },
             },
-            Session::Locked { account, error } => SessionView::Locked {
-                account: account.number.to_string(),
+            Session::Locked { number, error } => SessionView::Locked {
+                account: number.to_string(),
                 error: error.clone(),
             },
         };
@@ -315,26 +339,28 @@ impl State {
 }
 
 impl Session {
-    /// The signed-in account, locked or not.
+    /// The unlocked account.
     pub fn account_mut(&mut self) -> Option<&mut Account> {
         match self {
-            Self::RecoveryCode { account, .. }
-            | Self::Ready(account)
-            | Self::Locked { account, .. } => Some(account),
-            Self::Working { account, .. } => account.as_deref_mut(),
-            Self::SignedOut { .. } => None,
+            Self::RecoveryCode { account, .. } | Self::Ready(account) =>
+                Some(account),
+            Self::Starting
+            | Self::SignedOut { .. }
+            | Self::Working { .. }
+            | Self::Locked { .. } => None,
         }
     }
 
-    /// Takes the signed-in account, leaving the session signed out.
+    /// Takes the unlocked account, leaving the session signed out.
     pub fn take_account(&mut self) -> Option<Box<Account>> {
         let session = std::mem::replace(self, Self::SignedOut { error: None });
         match session {
-            Self::RecoveryCode { account, .. }
-            | Self::Ready(account)
-            | Self::Locked { account, .. } => Some(account),
-            Self::Working { account, .. } => account,
-            Self::SignedOut { .. } => None,
+            Self::RecoveryCode { account, .. } | Self::Ready(account) =>
+                Some(account),
+            Self::Starting
+            | Self::SignedOut { .. }
+            | Self::Working { .. }
+            | Self::Locked { .. } => None,
         }
     }
 }
@@ -480,7 +506,7 @@ impl Account {
                 let sig = (*gate == Some(Gate::SignedApproval)).then(|| {
                     let message =
                         Request::approval_message(&node.id, allow, name, input);
-                    self.account_key.sign_raw(&message)
+                    self.keys.account.sign_raw(&message)
                 });
                 Request::Approve {
                     chat,

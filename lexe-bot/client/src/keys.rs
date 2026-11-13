@@ -1,0 +1,75 @@
+//! What an unlocked account derives from its seed, and the device's own
+//! identity.
+
+use lexe_bot_core::{
+    ids::WriterId,
+    keys::{AgentSecret, BotSeed},
+};
+use lexe_cloud_core::keys::RootSecret;
+use lexe_crypto::{
+    ed25519,
+    rng::{Crng, RngExt},
+};
+use secrecy::{ExposeSecret, Secret};
+use serde::{Deserialize, Serialize};
+
+/// The account's keys, while it is unlocked.
+pub(crate) struct Keys {
+    pub seed: BotSeed,
+    /// Signs to lexe.bot's backend, the log's records and approvals.
+    pub account: ed25519::KeyPair,
+    /// lexe.cloud's root secret, which makes the account a lexe.cloud user.
+    pub root: RootSecret,
+    /// What a home is given.
+    pub agent: AgentSecret,
+}
+
+/// This install of the client: the writer it is in the log, and the key it
+/// signs sessions with, which a machine home pairs with.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Device {
+    pub writer: WriterId,
+    #[serde(with = "lexe_serde::hexstr_or_bytes")]
+    key: [u8; 32],
+}
+
+impl Keys {
+    pub fn new(seed: BotSeed) -> Self {
+        let root = seed.derive_root_secret();
+        let agent = AgentSecret::from_host_secret(&root.derive_host_secret());
+        Self {
+            account: seed.derive_account_key_pair(),
+            root,
+            agent,
+            seed,
+        }
+    }
+
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self::new(BotSeed::from_rng(rng))
+    }
+
+    /// The seed's bytes, to keep where the platform keeps secrets.
+    pub fn seed_bytes(&self) -> &[u8; 32] {
+        self.seed.expose_secret()
+    }
+
+    pub fn from_seed_bytes(bytes: [u8; 32]) -> Self {
+        Self::new(BotSeed::new(Secret::new(bytes)))
+    }
+}
+
+impl Device {
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self {
+            writer: WriterId::from_rng(rng),
+            key: rng.gen_bytes(),
+        }
+    }
+
+    // TODO(ai): Remove once sessions sign with it.
+    #[allow(dead_code)]
+    pub fn key_pair(&self) -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&self.key)
+    }
+}

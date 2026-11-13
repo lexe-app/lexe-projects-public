@@ -260,6 +260,15 @@ impl AccountState {
         self.live.retain(|live| live.chat != chat);
     }
 
+    /// Forgets what `home`'s session said, once it ends.
+    pub fn session_ended(&mut self, home: HomeId) {
+        let chats = self.model.chats().filter(|chat| chat.home == home);
+        for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
+            self.runs.remove(&chat);
+            self.forget_live(chat);
+        }
+    }
+
     /// A record of this device's, for the outbox and the log.
     pub fn write(&mut self, at: u64, body: Body) -> Record {
         let next_n = self

@@ -39,7 +39,10 @@ use lexe_bot_core::{
     session::{ComputerState, DeltaField, Run, RunState, ToClient, ToHome},
 };
 use lexe_byte_array::ByteArray;
-use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_crypto::{
+    ed25519,
+    rng::{RngExt, SysRng},
+};
 use secrecy::ExposeSecret;
 use serde_json::json;
 
@@ -47,6 +50,7 @@ use crate::{
     account::AccountState,
     client::{Account, Backend, Client, Effect, Inner, Session},
     intent::Intent,
+    keys::Keys,
     platform::{BoxFuture, Platform},
     view::{
         ComputerView, CreditsView, ErrorKind, ErrorView, HomeState,
@@ -90,7 +94,9 @@ struct World {
     uploads: Vec<Record>,
     /// This device.
     device: WriterId,
-    /// Signs the devices' records.
+    /// The account's seed.
+    seed: [u8; 32],
+    /// Signs the devices' records: the seed's account key.
     account_key: ed25519::KeyPair,
     account: AccountNumber,
     email: Option<String>,
@@ -177,8 +183,9 @@ impl Ctx {
 
     async fn account(&self, intent: Intent) {
         match intent {
-            Intent::SignUp { password, email } =>
-                self.sign_up(password, email).await,
+            Intent::SignUp {
+                password, email, ..
+            } => self.sign_up(password, email).await,
             Intent::SignIn { account, password } =>
                 self.sign_in(account, password).await,
             Intent::Recover {
@@ -188,10 +195,10 @@ impl Ctx {
             } => self.recover(account, code, password).await,
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.update(|session| {
-                if let Session::Ready(_) = session {
-                    let account = session.take_account().expect("Ready");
+                if let Session::Ready(account) = session {
+                    let number = account.number;
                     *session = Session::Locked {
-                        account,
+                        number,
                         error: None,
                     };
                 }
@@ -269,31 +276,23 @@ impl Ctx {
     }
 
     async fn unlock(&self, password: String) {
+        let mut locked = None;
         self.update(|session| {
-            if let Session::Locked { .. } = session {
-                *session = Session::Working {
-                    task: SessionTask::Unlock,
-                    step: SessionStep::Stretching,
-                    account: session.take_account(),
-                };
+            if let Session::Locked { number, .. } = session {
+                locked = Some(*number);
             }
         });
-        self.platform.sleep(Duration::from_millis(1200)).await;
-        self.update(|session| {
-            let Some(account) = session.take_account() else {
-                return;
-            };
-            *session = match password == WRONG_PASSWORD {
-                true => Session::Locked {
-                    account,
-                    error: Some(ErrorView::new(
-                        ErrorKind::BadLogin,
-                        "Wrong password",
-                    )),
-                },
-                false => Session::Ready(account),
-            };
-        });
+        let Some(number) = locked else { return };
+        self.step(SessionTask::Unlock, SessionStep::Stretching)
+            .await;
+        if password == WRONG_PASSWORD {
+            let error = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
+            let error = Some(error);
+            return self.update(|session| {
+                *session = Session::Locked { number, error };
+            });
+        }
+        self.ready(number);
     }
 
     async fn change_password(&self, current: String, password: String) {
@@ -320,14 +319,7 @@ impl Ctx {
 
     /// Shows `step` of `task`, for as long as such a step takes.
     async fn step(&self, task: SessionTask, step: SessionStep) {
-        self.update(|session| {
-            let account = session.take_account();
-            *session = Session::Working {
-                task,
-                step,
-                account,
-            };
-        });
+        self.update(|session| *session = Session::Working { task, step });
         let millis = match step {
             SessionStep::Stretching => 1500,
             SessionStep::Contacting => 500,
@@ -1154,13 +1146,15 @@ impl World {
     /// An account with no homes.
     fn new(email: Option<String>) -> Self {
         let mut rng = SysRng::new();
+        let seed = rng.gen_bytes();
         Self {
             log: Vec::new(),
             counts: BTreeMap::new(),
             homes: BTreeMap::new(),
             uploads: Vec::new(),
             device: WriterId::from_rng(&mut rng),
-            account_key: ed25519::KeyPair::from_rng(&mut rng),
+            seed,
+            account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::from_rng(&mut rng),
             email,
             credits_cents: 1_000,
@@ -1367,9 +1361,7 @@ impl World {
             number: self.account,
             email: self.email.clone(),
             password_change: None,
-            account_key: ed25519::KeyPair::from_seed(
-                self.account_key.secret_key(),
-            ),
+            keys: Keys::from_seed_bytes(self.seed),
             state,
         }
     }
@@ -2077,6 +2069,7 @@ mod test {
         client.dispatch(Intent::SignUp {
             password: "password1".to_owned(),
             email: None,
+            invite: None,
         });
         ui.until("weak password", signed_out_with(ErrorKind::Password))
             .await;
@@ -2084,6 +2077,7 @@ mod test {
         client.dispatch(Intent::SignUp {
             password: "a long and unusual passphrase".to_owned(),
             email: None,
+            invite: None,
         });
         ui.until("code", |m| {
             matches!(m.session, Some(SessionView::RecoveryCode { .. }))

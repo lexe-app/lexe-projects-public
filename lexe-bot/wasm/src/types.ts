@@ -149,22 +149,29 @@ pending: boolean, };
 export type ComputerView = "absent" | "starting" | "ready" | "failed";
 
 /**
- * Where a client connects, and as what.
+ * Where a client connects, and what it trusts.
  */
-export type Config = { 
-/**
- * Which deployment: it decides the lexe.cloud release policy that the
- * cloud home's host must pass, which the client's build pins.
- */
-environment: Environment, 
+export type Config = { environment: Environment, 
 /**
  * lexe.bot's backend, e.g. `https://lexe.bot`, without a trailing slash.
  */
 backend_url: string, 
 /**
- * lexe.cloud's backend, whose relay reaches the cloud home's host.
+ * lexe.cloud's, whose relay reaches the cloud home's host.
  */
 cloud_url: string, 
+/**
+ * The release log whose releases a cloud home's host must prove it
+ * runs. `None` trusts a host whose evidence is fake, as in `dev`, and
+ * is refused elsewhere.
+ */
+release_log: unknown, 
+/**
+ * Where the cloud home's agent reaches the model provider: the
+ * verifying proxy that its host's image serves. The client writes it
+ * into the home's config.
+ */
+cloud_provider_url: string, 
 /**
  * This device's name, for the user to tell their devices apart, e.g.
  * "Phone" or "Firefox on Linux".
@@ -188,7 +195,7 @@ export type Environment = "dev" | "staging" | "prod";
 /**
  * What an `ErrorView` is about, so a UI can put it by the right field.
  */
-export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "rate_limited" | "network" | "other";
+export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "rate_limited" | "invite" | "network" | "other";
 
 /**
  * Something that failed, for the user.
@@ -229,7 +236,11 @@ export type Inline = { "kind": "text", text: string, } | { "kind": "code", text:
  * give: hex strings. An intent that makes no sense now, such as a send
  * while signed out, does nothing.
  */
-export type Intent = { "kind": "sign_up", password: string, email: string | null, } | { "kind": "sign_in", 
+export type Intent = { "kind": "sign_up", password: string, email: string | null, 
+/**
+ * The invite that signing up needs, except on a dev server.
+ */
+invite: string | null, } | { "kind": "sign_in", 
 /**
  * As typed: ten digits, spaces allowed.
  */
@@ -313,7 +324,7 @@ export type SessionTask = "sign_up" | "sign_in" | "recover" | "unlock";
 /**
  * The account on this device, tagged by its `kind`.
  */
-export type SessionView = { "kind": "signed_out", 
+export type SessionView = { "kind": "starting" } | { "kind": "signed_out", 
 /**
  * Why the last attempt failed.
  */

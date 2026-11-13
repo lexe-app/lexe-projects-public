@@ -16,6 +16,8 @@ use crate::markdown::MdBlock;
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionView {
+    /// Reading what this device keeps, at start.
+    Starting,
     /// No account on this device, so the UI offers sign-up, sign-in and
     /// recovery.
     SignedOut {
@@ -126,6 +128,8 @@ pub enum ErrorKind {
     BadLogin,
     /// Too many attempts; try again later.
     RateLimited,
+    /// Signing up needs an invite, and this one is wrong or used.
+    Invite,
     /// The server or the network failed.
     Network,
     /// Anything else.

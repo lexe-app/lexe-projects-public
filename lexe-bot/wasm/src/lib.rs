@@ -26,6 +26,29 @@ pub struct Subscription {
 
 #[wasm_bindgen]
 impl Client {
+    /// A client of staging's servers. `device_name` tells the user's devices
+    /// apart, e.g. "Firefox on Linux".
+    #[cfg(target_arch = "wasm32")]
+    pub fn staging(device_name: String) -> Client {
+        use lexe_bot_client::config::Config;
+        Self::with_config(Config::staging(device_name))
+    }
+
+    /// A client of a dev stack: lexe.bot's backend and lexe.cloud's at these
+    /// URLs, and the provider the cloud home's agent is configured with.
+    #[cfg(target_arch = "wasm32")]
+    pub fn dev(
+        backend_url: String,
+        cloud_url: String,
+        provider_url: String,
+        device_name: String,
+    ) -> Client {
+        use lexe_bot_client::config::Config;
+        let config =
+            Config::dev(backend_url, cloud_url, provider_url, device_name);
+        Self::with_config(config)
+    }
+
     /// A client of an in-memory account, with a scripted agent, for building
     /// and showing the UI with no server: signed out, or signed in if
     /// `signed_in`. See `lexe_bot_client::fake`.
@@ -38,6 +61,17 @@ impl Client {
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(WebPlatform::new());
         Self(client::Client::fake(platform, signed_in))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn with_config(config: lexe_bot_client::config::Config) -> Client {
+        use std::sync::Arc;
+
+        use lexe_bot_client::platform::web::WebPlatform;
+        // `Client` takes an `Arc` on every target.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let platform = Arc::new(WebPlatform::new());
+        Self(client::Client::new(config, platform))
     }
 
     /// Does what the user asked: `intent` is an `Intent`. Throws if it isn't

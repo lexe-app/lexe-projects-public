@@ -19,6 +19,8 @@ pub enum Intent {
     SignUp {
         password: String,
         email: Option<String>,
+        /// The invite that signing up needs, except on a dev server.
+        invite: Option<String>,
     },
     /// Signs in to an existing account on this device.
     SignIn {

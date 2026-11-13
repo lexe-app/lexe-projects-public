@@ -32,6 +32,12 @@ client.dispatch({ kind: "send", chat: null, text: "Look at my notes" });
 subscription.close();
 ```
 
+`Client.staging(deviceName)` makes a client of staging's servers, and
+`Client.dev(backendUrl, cloudUrl, providerUrl, deviceName)` one of a dev stack.
+In a browser, the client keeps its replica and the device's identity in
+IndexedDB, and the account's seed in memory only: after a reload, the account
+is `locked` until the password unlocks it.
+
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
 `just wasm-smoke` builds the module and drives the fake through a chat from
@@ -48,6 +54,16 @@ let platform = Arc::new(NativePlatform::new(runtime));
 let client = Client::fake(platform, true);
 let mut updates = client.subscribe(); // a `Stream` of `Update`s
 client.dispatch(Intent::Send { chat: None, text: "Hi".to_owned() });
+```
+
+A real client keeps its database in a directory, and its secrets in the OS
+keychain through the app's `SecretStore`, or else in the database, which only
+its user can read.
+It keeps the account's seed there too, so the app opens unlocked.
+
+```rust
+let platform = NativePlatform::open(runtime, &data_dir, Some(keychain))?;
+let client = Client::new(Config::staging("Phone".to_owned()), Arc::new(platform));
 ```
 
 ## Applying updates
@@ -99,7 +115,7 @@ those of the real client.
 
 | `kind` | Fields | What comes of it |
 |---|---|---|
-| `sign_up` | password, email | `session`: working, then `recovery_code` |
+| `sign_up` | password, email, invite | `session`: working, then `recovery_code` |
 | `sign_in` | account, password | `session`: working, then `ready` |
 | `recover` | account, code, password | as for `sign_in` |
 | `recovery_code_saved` | | `session`: `ready` |
@@ -123,12 +139,15 @@ those of the real client.
 | `pair` | home, code | `homes`: the machine home's pairing |
 
 An intent that names an unknown chat, node or home gives an `error` update.
+Every intent waits until the session has left `starting`.
+Attachments are not in v1: messages are sent without them, and the views'
+attachment lists are empty unless another client sent some.
 
 ## Updates
 
 | `kind` | Holds |
 |---|---|
-| `session` | `signed_out`, `working` (task, step), `recovery_code`, `ready` (account), `locked` |
+| `session` | `starting`, `signed_out`, `working` (task, step), `recovery_code`, `ready` (account), `locked` |
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

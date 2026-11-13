@@ -18,10 +18,17 @@ ts = ["dep:ts-rs"]
 
 lexe-bot-core = { path = "../core" }
 lexe-byte-array = { workspace = true }
+lexe-cloud-attest = { path = "../../lexe-cloud/attest", default-features = false }
+lexe-cloud-core = { workspace = true }
 lexe-crypto = { workspace = true }
+lexe-hex = { workspace = true }
+lexe-serde = { workspace = true }
+lexe-sha256 = { workspace = true }
 
 # --- WORKSPACE --- #
 
+dcap-qvl = { workspace = true }
+der = { workspace = true }
 futures-channel = { workspace = true }
 futures-core = { workspace = true }
 pulldown-cmark = { workspace = true }
@@ -30,6 +37,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 ts-rs = { workspace = true, optional = true }
+x509-cert = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-util = { workspace = true, features = ["sink", "std"] }
@@ -76,6 +84,8 @@ wasm-bindgen-test = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 futures-util = { workspace = true }
 proptest = { workspace = true }
+rcgen = { workspace = true }
+ring = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
     "io-util",

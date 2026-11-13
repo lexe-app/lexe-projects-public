@@ -1,0 +1,156 @@
+//! JSON over HTTP, for lexe.bot's backend and lexe.cloud's, which both answer
+//! a failure with lexe-api's `ErrorResponse`.
+
+use std::sync::Arc;
+
+use lexe_bot_core::api::{BotErrorKind, ErrorResponse};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::{
+    platform::{HttpRequest, Method, Platform},
+    view::{ErrorKind, ErrorView},
+};
+
+/// A server's API, under `base`.
+#[derive(Clone)]
+pub(crate) struct Http {
+    platform: Arc<dyn Platform>,
+    /// Without a trailing slash, e.g. `https://lexe.bot/v1`.
+    base: String,
+    /// Names the server in errors.
+    name: &'static str,
+}
+
+/// Why a request failed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ApiError {
+    /// No answer.
+    #[error("Can't reach {server}: {message}")]
+    Network {
+        server: &'static str,
+        message: String,
+    },
+    /// The server refused, with lexe-api's code.
+    #[error("{message}")]
+    Refused {
+        status: u16,
+        code: u16,
+        message: String,
+    },
+    /// An answer that doesn't parse.
+    #[error("{server} gave a malformed answer: {message}")]
+    Malformed {
+        server: &'static str,
+        message: String,
+    },
+}
+
+impl Http {
+    pub fn new(
+        platform: Arc<dyn Platform>,
+        base: String,
+        name: &'static str,
+    ) -> Self {
+        Self {
+            platform,
+            base,
+            name,
+        }
+    }
+
+    pub async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
+        self.send(Method::Get, path, None, token).await
+    }
+
+    pub async fn post<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
+        let body = serde_json::to_vec(body).expect("Requests serialize");
+        self.send(Method::Post, path, Some(body), token).await
+    }
+
+    pub async fn put<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
+        let body = serde_json::to_vec(body).expect("Requests serialize");
+        self.send(Method::Put, path, Some(body), token).await
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
+        let mut headers =
+            vec![("accept".to_owned(), "application/json".into())];
+        if body.is_some() {
+            headers.push(("content-type".into(), "application/json".into()));
+        }
+        if let Some(token) = token {
+            headers.push(("authorization".into(), format!("Bearer {token}")));
+        }
+        let request = HttpRequest {
+            method,
+            url: format!("{}{path}", self.base),
+            headers,
+            body,
+        };
+        let response = self.platform.fetch(request).await.map_err(|e| {
+            ApiError::Network {
+                server: self.name,
+                message: e.to_string(),
+            }
+        })?;
+        let malformed = |e: serde_json::Error| ApiError::Malformed {
+            server: self.name,
+            message: e.to_string(),
+        };
+        if (200..300).contains(&response.status) {
+            return serde_json::from_slice(&response.body).map_err(malformed);
+        }
+        let error = serde_json::from_slice::<ErrorResponse>(&response.body);
+        let error = error.unwrap_or_else(|_| ErrorResponse {
+            code: BotErrorKind::Server.code(),
+            msg: String::from_utf8_lossy(&response.body).into_owned(),
+        });
+        Err(ApiError::Refused {
+            status: response.status,
+            code: error.code,
+            message: error.msg,
+        })
+    }
+}
+
+impl ApiError {
+    /// lexe.bot's error kind, if it refused with one.
+    pub fn bot_kind(&self) -> Option<BotErrorKind> {
+        match self {
+            Self::Refused { code, .. } => BotErrorKind::from_code(*code),
+            Self::Network { .. } | Self::Malformed { .. } => None,
+        }
+    }
+
+    /// What to tell the user.
+    pub fn view(&self) -> ErrorView {
+        let kind = match (self, self.bot_kind()) {
+            (Self::Network { .. }, _) => ErrorKind::Network,
+            (_, Some(BotErrorKind::BadLogin)) => ErrorKind::BadLogin,
+            (_, Some(BotErrorKind::RateLimited)) => ErrorKind::RateLimited,
+            (_, Some(BotErrorKind::InviteRequired)) => ErrorKind::Invite,
+            _ => ErrorKind::Other,
+        };
+        ErrorView::new(kind, self.to_string())
+    }
+}
