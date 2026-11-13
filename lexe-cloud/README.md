@@ -164,8 +164,12 @@ on `https://<host>:7443`:
 - `GET /load` with the same token: the host's CPU time, busy and in all,
   and memory, from `/proc`, and each running slot's CPU time and memory,
   from its container's cgroup
-  (`/sys/fs/cgroup/machine.slice/container@<slot>.service`). CPU times
-  only grow, so a reader takes rates between two reports.
+  (`/sys/fs/cgroup/machine.slice/container@<slot>.service`), and how many
+  bytes it has sent, as the host's end of its veth received them
+  (`/sys/class/net/ve-<slot>/statistics/rx_bytes`): how much each tenant
+  sent, its desktop stream included, never what or to whom. CPU times only
+  grow, so a reader takes rates between two reports; the bytes sent grow
+  too, from zero at each start of the container.
 - `POST /session` and `GET /tenants/<tenant_id>/desktop?session=<id>`: a
   tenant's desktop, for its owner (see "Desktop sessions").
 - `GET /health`: the release.
