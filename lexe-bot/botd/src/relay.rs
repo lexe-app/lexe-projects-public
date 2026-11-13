@@ -1,11 +1,19 @@
 //! The relay's home end: the clients that reach this home through the
 //! backend, all on one WebSocket. Each client's agent session runs on a
 //! task of its own, with a queue of its own from the hub.
+//!
+//! What sessions hold is bounded: at most [`MAX_SESSIONS`] at once, of
+//! which at most [`MAX_UNAUTHENTICATED`] haven't yet passed their `Auth`,
+//! which each must within [`AUTH_DEADLINE`]. An `Open` past a cap is closed
+//! at once.
 
 use std::{
     collections::BTreeMap,
     future,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -33,6 +41,19 @@ const PING_INTERVAL: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
+/// How many sessions a home holds at once.
+const MAX_SESSIONS: usize = 64;
+/// How many of them may not yet have passed their `Auth`.
+const MAX_UNAUTHENTICATED: usize = 16;
+/// How long a session has for its handshake and its `Auth`.
+const AUTH_DEADLINE: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(10)
+};
+/// How many of a client's messages its session may queue.
+const SESSION_QUEUE: usize = 16;
+
 /// Holds the relay's home end for as long as the home runs, reconnecting
 /// as needed. A new connection drops every session of the old.
 pub async fn run(home: Arc<Home>) {
@@ -59,6 +80,7 @@ async fn serve(home: &Arc<Home>) -> Result<(), BackendError> {
     let (out_tx, mut out_rx) = mpsc::channel(SOCKET_QUEUE);
     // Each session's queue of the client's messages.
     let mut sessions = BTreeMap::<u32, mpsc::Sender<Vec<u8>>>::new();
+    let unauthenticated = Arc::new(AtomicUsize::new(0));
     let mut tasks = JoinSet::new();
     let mut ping = tokio::time::interval(PING_INTERVAL);
     let mut heard = Instant::now();
@@ -85,9 +107,20 @@ async fn serve(home: &Arc<Home>) -> Result<(), BackendError> {
                     };
                 match event {
                     RelayEvent::Open => {
-                        let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+                        let full = sessions.len() >= MAX_SESSIONS
+                            || unauthenticated.load(Ordering::SeqCst)
+                                >= MAX_UNAUTHENTICATED;
+                        if full {
+                            let event = RelayEvent::Close;
+                            let data = RelayMessage { conn, event }.encode();
+                            socket_tx.send(Message::Binary(data.into())).await?;
+                            continue;
+                        }
+                        let (tx, rx) = mpsc::channel(SESSION_QUEUE);
                         sessions.insert(conn, tx);
-                        let session = Session::new(home.clone(), conn, &out_tx);
+                        let pending = Pending::new(&unauthenticated);
+                        let session =
+                            Session::new(home.clone(), conn, &out_tx, pending);
                         tasks.spawn(session.run(rx));
                     }
                     // A client that floods its session is hung up on.
@@ -132,7 +165,25 @@ struct Session {
     out: mpsc::Sender<RelayMessage>,
     /// Once admitted: the client, and the hub's queue of its messages.
     client: Option<(ClientId, mpsc::Receiver<(ClientId, Outbound)>)>,
+    /// Until the client passes its `Auth`.
+    pending: Option<Pending>,
     rng: SysRng,
+}
+
+/// A session that hasn't passed its `Auth`, counted while it hasn't.
+struct Pending(Arc<AtomicUsize>);
+
+impl Pending {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// What a session takes next.
@@ -148,6 +199,7 @@ impl Session {
         home: Arc<Home>,
         conn: u32,
         out: &mpsc::Sender<RelayMessage>,
+        pending: Pending,
     ) -> Self {
         let paired = home
             .pairing
@@ -166,6 +218,7 @@ impl Session {
             session,
             out: out.clone(),
             client: None,
+            pending: Some(pending),
             rng,
         }
     }
@@ -173,8 +226,15 @@ impl Session {
     /// Runs the session on the client's messages, `inbound`, until either
     /// end hangs up or the hub closes the client.
     async fn run(mut self, mut inbound: mpsc::Receiver<Vec<u8>>) {
+        let deadline = tokio::time::Instant::now() + AUTH_DEADLINE;
         loop {
             let input = tokio::select! {
+                () = tokio::time::sleep_until(deadline),
+                    if self.pending.is_some() =>
+                {
+                    tracing::info!("Session {} didn't authenticate", self.conn);
+                    break;
+                }
                 data = inbound.recv() => match data {
                     Some(data) => Input::Client(data),
                     None => break,
@@ -224,6 +284,9 @@ impl Session {
             }
         };
         let Some(event) = event else { return true };
+        if let HomeEvent::Authenticated { .. } = event {
+            self.pending = None;
+        }
         match event {
             HomeEvent::Authenticated { admitted: true, .. } => self.admit(),
             HomeEvent::Authenticated {

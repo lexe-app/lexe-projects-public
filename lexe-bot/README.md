@@ -135,6 +135,10 @@ A model `botd` knows answers in up to 16k tokens, and its chats compact at
 
 Clients reach it through the backend's relay, in agent sessions, or on a
 machine through the local socket.
+A home holds at most 64 relay sessions, of which at most 16 may not yet
+have passed their `Auth`, which each must within 10 s; an `Open` past
+either cap is closed at once.
+A connection to the local socket must say something within 10 s.
 The local socket speaks the session's messages as JSON lines, plus `submit`
 (a request the home writes as its own, of itself only), `pair`, `chats`,
 `path` and `logs`, which only the CLI sends.

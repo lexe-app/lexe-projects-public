@@ -35,6 +35,23 @@ struct RelayClient {
 impl RelayClient {
     async fn connect(world: &World, device_key: ed25519::KeyPair) -> Self {
         let home = world.home;
+        let socket = Self::open(world).await;
+        let psk = world.account.agent_secret().derive_session_psk(&home);
+        let session = ClientSession::new(
+            &mut SysRng::new(),
+            &psk,
+            &home,
+            world.account.account_key(),
+            device_key,
+        );
+        let mut client = Self { socket, session };
+        client.flush().await;
+        client
+    }
+
+    /// A client's end of the relay to the home, which says nothing yet.
+    async fn open(world: &World) -> WebSocketStream<MaybeTlsStream<TcpStream>> {
+        let home = world.home;
         world
             .until("the relay", |_| {
                 world.backend.relay_connected(&home).then_some(())
@@ -49,17 +66,7 @@ impl RelayClient {
         };
         let token = serde_json::to_string(&token).unwrap();
         socket.send(Message::text(token)).await.unwrap();
-        let psk = world.account.agent_secret().derive_session_psk(&home);
-        let session = ClientSession::new(
-            &mut SysRng::new(),
-            &psk,
-            &home,
-            world.account.account_key(),
-            device_key,
-        );
-        let mut client = Self { socket, session };
-        client.flush().await;
-        client
+        socket
     }
 
     async fn flush(&mut self) {
@@ -117,6 +124,61 @@ fn device_key() -> ed25519::KeyPair {
 
 fn device_seed() -> [u8; 32] {
     SysRng::new().gen_bytes()
+}
+
+/// Whether `socket` closes within `within`.
+async fn closes(
+    socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+    within: Duration,
+) -> bool {
+    let closed = async {
+        loop {
+            match socket.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => (),
+            }
+        }
+    };
+    tokio::time::timeout(within, closed).await.is_ok()
+}
+
+/// The relay's sessions are bounded: once 16 haven't passed their `Auth`,
+/// another `Open` is closed at once, each of them is closed at its
+/// deadline, and a client that authenticates still gets in.
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_sessions_are_bounded() {
+    let world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut silent = Vec::new();
+    for _ in 0..16 {
+        silent.push(RelayClient::open(&world).await);
+    }
+    let mut over = RelayClient::open(&world).await;
+    assert!(closes(&mut over, Duration::from_millis(250)).await);
+    for socket in &mut silent {
+        assert!(closes(socket, Duration::from_secs(2)).await);
+    }
+
+    let mut client = RelayClient::connect(&world, device_key()).await;
+    assert!(matches!(client.event().await, ClientEvent::Open));
+    running.stop().await;
+}
+
+/// A connection to the local socket that says nothing is hung up on.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_local_socket_hangs_up_on_silence() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let mut lines = BufReader::new(stream).lines();
+    let read_all =
+        async { while lines.next_line().await.unwrap().is_some() {} };
+    let hung_up = tokio::time::timeout(Duration::from_secs(2), read_all);
+    assert!(hung_up.await.is_ok());
+    running.stop().await;
 }
 
 /// A client that starts watching mid-reply gets the reply so far, then the

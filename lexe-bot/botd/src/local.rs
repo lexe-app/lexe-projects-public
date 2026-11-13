@@ -8,6 +8,7 @@ use std::{
     fs, future, io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use lexe_bot_core::{
@@ -170,6 +171,13 @@ struct Conn {
 }
 
 impl Conn {
+    /// How long a connection has to say something.
+    const FIRST_LINE: Duration = if cfg!(test) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(10)
+    };
+
     /// Serves the CLI on `stream` until it hangs up.
     async fn serve(home: Arc<Home>, stream: UnixStream) {
         let (read, mut write) = stream.into_split();
@@ -188,6 +196,12 @@ impl Conn {
         if Self::write(&mut write, &ToCli::Local(about)).await.is_err() {
             return;
         }
+        // A connection takes a client of the hub only once it says something,
+        // which it must within the deadline.
+        let first = tokio::time::timeout(Self::FIRST_LINE, lines.next_line());
+        let Ok(Ok(Some(first))) = first.await else {
+            return;
+        };
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let client = home.hub.connect(tx);
         let mut conn = Self {
@@ -195,6 +209,11 @@ impl Conn {
             client,
             logs: None,
         };
+        for reply in conn.take(&first).await {
+            if Self::write(&mut write, &reply).await.is_err() {
+                return;
+            }
+        }
         loop {
             let replies = tokio::select! {
                 line = lines.next_line() => match line {

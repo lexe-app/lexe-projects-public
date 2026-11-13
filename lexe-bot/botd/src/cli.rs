@@ -194,6 +194,7 @@ impl From<ToHome> for FromCli {
 /// `botd status`.
 pub async fn status(socket: &Path) -> anyhow::Result<()> {
     let mut conn = Connection::open(socket).await?;
+    conn.send(ToHome::Watch { chat: None }).await?;
     let About {
         home,
         account,
@@ -325,8 +326,8 @@ pub async fn chat(socket: &Path, chat: Option<ChatId>) -> anyhow::Result<()> {
     let mut conn = Connection::open(socket).await?;
     let mut chat = chat;
     let mut view = View::new(chat);
+    conn.send(ToHome::Watch { chat }).await?;
     if let Some(chat) = chat {
-        conn.send(ToHome::Watch { chat: Some(chat) }).await?;
         let nodes = conn.path(chat).await?;
         view.show_new(&nodes);
     }
