@@ -4,7 +4,7 @@
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines
 //!   and blobs.
 //! - [`keys`]: the password, the seeds and every key derived from them.
-//! - [`log`]: the records of an account's log.
+//! - [`log`]: the records of an account's log, and the model they build.
 //! - [`seal`]: sealing records and blobs under the log key.
 
 pub mod ids;

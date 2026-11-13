@@ -4,15 +4,23 @@
 //! replica.
 //!
 //! Devices write *requests* (send this, rewind to there, fork here) and the
-//! account's homes and settings; a chat's home alone writes the chat: its
-//! nodes, its head and its title. A home takes the requests addressed to it
-//! in the log's order and answers each exactly once, with a record whose
-//! `re` names the request. A request with no answer after it is pending,
-//! and is how a home that just woke finds its work.
+//! account's homes and settings. A chat's home alone writes the chat: its
+//! nodes, its head, its title and model. A home takes the requests addressed
+//! to it in the log's order and answers each exactly once, with a record
+//! whose `re` names the request. A request with no answer after it is
+//! pending, and is how a home that just woke finds its work:
 //!
-//! Every record that changes something is the latest of its kind and wins,
-//! except nodes, which are immutable: a chat is a tree of nodes, and its
-//! head names the node it ends at.
+//! - A turn's requests (`new_chat`, `send`, `edit`, `regenerate`) are answered
+//!   by an `ack` when the turn ends. Until then the chat is running.
+//! - `set_head` is answered by a `head` record, `fork`, `rename` and
+//!   `set_model` by a `chat` record, `routine` by a `routine` record, and
+//!   `approve` by an approval node.
+//! - Any request may be answered by an `ack` that refuses it.
+//!
+//! Of each kind of record, the latest wins, except nodes, which are
+//! immutable. A chat grows only at its head: each node is a child of the
+//! head and becomes the head, and a `head` record moves the head elsewhere.
+//! [`model`] reads the log into what it says.
 
 use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
@@ -24,6 +32,8 @@ use serde_with::{DisplayFromStr, serde_as};
 use crate::ids::{
     BlobHash, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
 };
+
+pub mod model;
 
 /// A record's plaintext, as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

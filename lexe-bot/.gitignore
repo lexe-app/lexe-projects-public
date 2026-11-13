@@ -1,0 +1,3 @@
+# `core/src/log/` is the chat log's module, not the debugging logs the root
+# .gitignore keeps out.
+!/core/src/log/
