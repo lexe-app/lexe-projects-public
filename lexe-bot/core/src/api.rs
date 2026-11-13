@@ -1,0 +1,1079 @@
+//! The backend's HTTP API models, under `/v1`.
+//!
+//! A device proves it holds the account key, and a home its agent key, by
+//! signing: a signed signup creates the account, and a signed auth request
+//! mints a short-lived bearer token, which every other route takes as
+//! `Authorization: Bearer <token>`. The `auth_key` table ties each key to the
+//! account with a [`Scope`].
+//!
+//! Signatures cover plain bytes, not a canonical serialization, so that any
+//! language can produce them: an ed25519 signature over the payload's
+//! [`domain`](SignedPayload::domain) followed by its JSON exactly as sent.
+//!
+//! The routes, with the [`Scope`] each takes, and body → response:
+//!
+//! - `POST /v1/signup`, signed: [`SignedRequest`] of [`SignupRequest`] →
+//!   [`SignupResponse`].
+//! - `POST /v1/login/start`: [`LoginStartRequest`] → [`LoginStartResponse`].
+//! - `POST /v1/login/finish`: [`LoginFinishRequest`] → [`LoginFinishResponse`].
+//! - `POST /v1/auth`, signed: [`SignedRequest`] of [`AuthRequest`] →
+//!   [`AuthResponse`].
+//! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
+//! - `GET /v1/account`, account: → [`Account`].
+//! - `POST /v1/log/append`, account or agent: [`AppendRequest`] →
+//!   [`AppendResponse`].
+//! - `GET /v1/log/read`, account or agent: [`ReadQuery`] → [`ReadResponse`].
+//! - `GET /v1/log/live`, account or agent: a WebSocket of [`LiveStart`], then a
+//!   [`LogEntry`] per message.
+//! - `PUT` and `GET /v1/blob/{hash}`, account or agent: a sealed blob's bytes,
+//!   at most [`MAX_BLOB_LEN`](crate::seal::MAX_BLOB_LEN), whose SHA-256 the
+//!   server checks is `hash`.
+//! - `PUT /v1/homes/{home}`, account: [`PutHomeRequest`] → [`HomeStatus`].
+//! - `GET /v1/homes`, account: → [`HomesResponse`].
+//! - `POST /v1/homes/{home}/wake`, account: → [`HomeStatus`].
+//! - `POST /v1/home/start`, agent: [`HomeStartRequest`] →
+//!   [`HomeStartResponse`].
+//! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
+//! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
+//! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
+//!   [`TokenMessage`], then [`RelayMessage`]s.
+//! - `GET /v1/relay/client?home=<id>`, account: a WebSocket of
+//!   [`TokenMessage`], then the session's binary messages.
+//!
+//! Browsers can't set a WebSocket's headers, so its first message carries
+//! the token. A failed request answers with a 4xx or 5xx status and an
+//! [`ErrorResponse`] whose code is a [`BotErrorKind`].
+
+use std::{collections::BTreeMap, fmt};
+
+use lexe_cloud_core::api::{DesktopState, SignedRequest as CloudSignedRequest};
+use lexe_crypto::ed25519;
+use lexe_serde::base64_or_bytes;
+use serde::{Deserialize, Serialize};
+use serde_with::{DisplayFromStr, serde_as};
+
+use crate::{
+    ids::{AccountNumber, HomeId, ModelId},
+    keys::{AuthSecret, KdfParams, SealedSeed},
+    log::{HomeKind, Usage},
+};
+
+// --- Signed requests --- //
+
+/// The body of `POST /v1/signup` and `POST /v1/auth`: a [`SignedPayload`]
+/// and the signature over it.
+#[serde_as]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignedRequest {
+    /// The signer: the account key, or for `auth` the agent key.
+    pub pk: ed25519::PublicKey,
+    /// A [`SignedPayload`] as JSON: the exact string that was signed.
+    pub payload: String,
+    /// `pk`'s signature over the payload's domain followed by `payload`.
+    /// Hex.
+    #[serde_as(as = "DisplayFromStr")]
+    pub sig: ed25519::Signature,
+}
+
+/// What a [`SignedRequest`] asks for, tagged by its `kind`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
+pub enum SignedPayload {
+    Signup(SignupRequest),
+    Auth(AuthRequest),
+}
+
+/// Creates an account for the account key `pk`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupRequest {
+    pub pk: ed25519::PublicKey,
+    /// Unix seconds.
+    pub issued_at: u64,
+    /// The agent key, which gets the `agent` scope.
+    pub agent_pk: ed25519::PublicKey,
+    pub kdf: KdfParams,
+    /// The server stores its SHA-256.
+    pub auth_secret: AuthSecret,
+    pub sealed_seed: SealedSeed,
+    /// For receipts and notices, if the user wants them.
+    pub email: Option<String>,
+    /// Creates the cloud home and its desktop.
+    pub cloud: Option<CloudSignup>,
+}
+
+/// The cloud home a signup creates, and lexe.cloud's permission to create
+/// its desktop.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CloudSignup {
+    pub home: HomeId,
+    /// lexe.cloud's `sponsor_grant`, signed by the user key derived from
+    /// the account's root secret.
+    pub grant: CloudSignedRequest,
+}
+
+/// Mints a bearer token for `pk`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuthRequest {
+    pub pk: ed25519::PublicKey,
+    /// Unix seconds.
+    pub issued_at: u64,
+    /// How long the token lives, at most [`Self::MAX_LIFETIME_SECS`].
+    pub lifetime_secs: u32,
+}
+
+/// Why a [`SignedRequest`] was rejected.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidRequest {
+    #[error("Malformed payload: {0}")]
+    Malformed(String),
+    #[error("Invalid signature")]
+    BadSignature,
+    #[error("The payload's pk is not the signer's")]
+    SignerMismatch,
+    #[error(
+        "Stale request: issued_at must be within {} seconds of the server's \
+         clock",
+        SignedRequest::MAX_CLOCK_SKEW_SECS
+    )]
+    Stale,
+}
+
+/// What a key in the `auth_key` table may do for its account.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// The account key: everything.
+    Account,
+    /// The agent key: the routes a home calls, and the log and blobs.
+    Agent,
+}
+
+impl SignedRequest {
+    /// How far `issued_at` may be from the server's clock.
+    pub const MAX_CLOCK_SKEW_SECS: u64 = 5 * 60;
+
+    /// Signs `payload` with `key_pair`.
+    pub fn sign(key_pair: &ed25519::KeyPair, payload: &SignedPayload) -> Self {
+        let json = serde_json::to_string(payload).expect("Payloads serialize");
+        let sig = key_pair.sign_raw(&payload.signed_message(&json));
+        Self {
+            pk: *key_pair.public_key(),
+            payload: json,
+            sig,
+        }
+    }
+
+    /// The payload, if `pk` signed it, it names `pk`, and it was issued
+    /// within [`Self::MAX_CLOCK_SKEW_SECS`] of `now` (unix seconds).
+    pub fn verify(&self, now: u64) -> Result<SignedPayload, InvalidRequest> {
+        let payload = serde_json::from_str::<SignedPayload>(&self.payload)
+            .map_err(|e| InvalidRequest::Malformed(e.to_string()))?;
+        let message = payload.signed_message(&self.payload);
+        ed25519::verify::signed_bytes_by_signer(&self.pk, &message, &self.sig)
+            .map_err(|_| InvalidRequest::BadSignature)?;
+
+        let (pk, issued_at) = match &payload {
+            SignedPayload::Signup(req) => (req.pk, req.issued_at),
+            SignedPayload::Auth(req) => (req.pk, req.issued_at),
+        };
+        if pk != self.pk {
+            return Err(InvalidRequest::SignerMismatch);
+        }
+        if issued_at.abs_diff(now) > Self::MAX_CLOCK_SKEW_SECS {
+            return Err(InvalidRequest::Stale);
+        }
+        Ok(payload)
+    }
+}
+
+impl SignedPayload {
+    /// Prefixes the signed bytes, so that a signature over one kind of
+    /// payload never verifies as another, nor as lexe.cloud's.
+    pub fn domain(&self) -> &'static [u8] {
+        match self {
+            Self::Signup(_) => b"lexe.bot/signup/v1",
+            Self::Auth(_) => b"lexe.bot/auth/v1",
+        }
+    }
+
+    /// What the key signs: the domain, then the payload's JSON.
+    fn signed_message(&self, json: &str) -> Vec<u8> {
+        [self.domain(), json.as_bytes()].concat()
+    }
+}
+
+impl AuthRequest {
+    pub const MAX_LIFETIME_SECS: u32 = 10 * 60;
+}
+
+// --- Account --- //
+
+/// `POST /v1/signup`'s response.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignupResponse {
+    pub account: AccountNumber,
+}
+
+/// `POST /v1/login/start`: the first step of signing in with a password.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LoginStartRequest {
+    pub account: AccountNumber,
+}
+
+/// How to stretch the account's password. An unknown account gets
+/// parameters derived from a server secret, so that numbers can't be
+/// probed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LoginStartResponse {
+    pub kdf: KdfParams,
+}
+
+/// `POST /v1/login/finish`: proves the password. Rate limited per IP and
+/// per account.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LoginFinishRequest {
+    pub account: AccountNumber,
+    pub auth_secret: AuthSecret,
+}
+
+/// The account's seeds, sealed under the password's unlock key.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LoginFinishResponse {
+    pub sealed_seed: SealedSeed,
+    /// An embedded wallet's, if the account has one.
+    pub sealed_wallet_seed: Option<SealedSeed>,
+}
+
+/// `POST /v1/auth`'s response.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuthResponse {
+    /// 32 random bytes, base64url without padding. The server keeps its
+    /// SHA-256.
+    pub token: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+/// `PUT /v1/account/password`: a new password, or the old one after
+/// unlocking with the recovery code. Everything sealed under the old
+/// password is replaced at once.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetPasswordRequest {
+    pub kdf: KdfParams,
+    pub auth_secret: AuthSecret,
+    pub sealed_seed: SealedSeed,
+    pub sealed_wallet_seed: Option<SealedSeed>,
+}
+
+/// `GET /v1/account`: the caller's account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub account: AccountNumber,
+    pub email: Option<String>,
+    /// Prepaid credit in USD cents: the plan's credit less usage.
+    pub balance_cents: i64,
+    pub homes: Vec<HomeStatus>,
+}
+
+// --- Log --- //
+
+/// A sealed record ([`seal`](crate::seal)), base64 in JSON.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SealedRecord(#[serde(with = "base64_or_bytes")] pub Vec<u8>);
+
+/// `POST /v1/log/append`: appends `records` in order, all or none.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AppendRequest {
+    /// At most [`Self::MAX_RECORDS`], each at most
+    /// [`MAX_RECORD_LEN`](crate::seal::MAX_RECORD_LEN) bytes.
+    pub records: Vec<SealedRecord>,
+}
+
+/// Where the appended records went: `first_seq` onwards, with no gaps.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AppendResponse {
+    pub first_seq: u64,
+}
+
+/// `GET /v1/log/read?after=<seq>&limit=<n>`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReadQuery {
+    /// Read the records after this one: 0 for the whole log.
+    pub after: u64,
+    pub limit: u32,
+}
+
+/// The records after `after`, in order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReadResponse {
+    pub records: Vec<LogEntry>,
+    /// The log's last sequence number, so that a reader knows whether to
+    /// read on.
+    pub latest: u64,
+}
+
+/// A record as the server keeps it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// From 1, with no gaps.
+    pub seq: u64,
+    /// When the server appended it, in unix seconds.
+    pub at: u64,
+    pub data: SealedRecord,
+}
+
+/// The first message on `GET /v1/log/live`. The server then sends every
+/// record after `after`, and each new one as it is appended, one
+/// [`LogEntry`] per message.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LiveStart {
+    pub token: String,
+    pub after: u64,
+}
+
+impl AppendRequest {
+    pub const MAX_RECORDS: usize = 64;
+}
+
+// --- Homes --- //
+
+/// `PUT /v1/homes/{home}`: tells the server of a home that a device added
+/// to the log, so that it can route to it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PutHomeRequest {
+    pub kind: HomeKind,
+    pub name: String,
+}
+
+/// `GET /v1/homes`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomesResponse {
+    pub homes: Vec<HomeStatus>,
+}
+
+/// A home, as the server sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeStatus {
+    pub home: HomeId,
+    pub kind: HomeKind,
+    pub name: String,
+    /// Whether its `botd` holds the relay's home end.
+    pub connected: bool,
+    /// The cloud home's desktop, as lexe.cloud reports it; `None` for a
+    /// machine home.
+    pub desktop: Option<DesktopState>,
+}
+
+/// `POST /v1/home/start`: a starting `botd` asks for what it needs.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeStartRequest {
+    pub home: HomeId,
+}
+
+/// What a starting `botd` needs from the server.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeStartResponse {
+    pub provider: Provider,
+    /// When its routines next want it, in unix seconds.
+    pub alarm: Option<u64>,
+}
+
+/// What a home is started with besides its agent secret, which the client
+/// writes and the server never sees: on a cloud home, the config that the
+/// client provisions with the agent secret, and on a machine home, the file
+/// that `botd login` writes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeConfig {
+    pub backend_url: String,
+    pub home: HomeId,
+    pub account: AccountNumber,
+    /// The account key's, which signs clients' sessions and approvals. If
+    /// the server gave it, a server working with a host could swap it, and
+    /// then pass a machine home's check and forge approvals.
+    pub account_pk: ed25519::PublicKey,
+}
+
+/// The model provider a home calls: an OpenAI-style chat completions
+/// endpoint.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Provider {
+    pub base_url: String,
+    /// The home's own capped key. Secret.
+    pub key: String,
+    pub models: Vec<ModelId>,
+    /// The model a chat uses unless it or the settings name another.
+    pub default_model: ModelId,
+}
+
+/// `PUT /v1/home/alarm`: wake this home at `at`, with nobody present.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AlarmRequest {
+    pub home: HomeId,
+    /// Unix seconds; `None` for no alarm.
+    pub at: Option<u64>,
+}
+
+/// `POST /v1/home/usage`: what a home used since its last report, by model,
+/// for the usage page. Credits are charged from the provider's own meter.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UsageReport {
+    pub home: HomeId,
+    pub models: BTreeMap<ModelId, Usage>,
+}
+
+// --- Relay --- //
+
+/// `?home=<id>` on the relay's routes.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeQuery {
+    pub home: HomeId,
+}
+
+/// The first message on a WebSocket that authenticates in band.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TokenMessage {
+    pub token: String,
+}
+
+/// A binary message on the relay's home end: which client connection, and
+/// what happened on it. The relay numbers each client connection. A client's
+/// end carries the data alone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RelayMessage {
+    pub conn: u32,
+    pub event: RelayEvent,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RelayEvent {
+    /// A client connected.
+    Open,
+    /// A binary message from or for the client.
+    Data(Vec<u8>),
+    /// The client or the home hung up.
+    Close,
+}
+
+/// A relay message that isn't one.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+#[error("Malformed relay message")]
+pub struct MalformedRelayMessage;
+
+impl RelayMessage {
+    /// The connection number (4 bytes, big-endian), a type byte (0 open,
+    /// 1 data, 2 close), and for data the data.
+    pub fn encode(&self) -> Vec<u8> {
+        let (kind, data) = match &self.event {
+            RelayEvent::Open => (0u8, &[][..]),
+            RelayEvent::Data(data) => (1, data.as_slice()),
+            RelayEvent::Close => (2, &[][..]),
+        };
+        [&self.conn.to_be_bytes()[..], &[kind], data].concat()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, MalformedRelayMessage> {
+        let (conn, rest) = bytes
+            .split_first_chunk::<4>()
+            .ok_or(MalformedRelayMessage)?;
+        let (kind, data) = rest.split_first().ok_or(MalformedRelayMessage)?;
+        let event = match (kind, data.is_empty()) {
+            (0, true) => RelayEvent::Open,
+            (1, _) => RelayEvent::Data(data.to_vec()),
+            (2, true) => RelayEvent::Close,
+            _ => return Err(MalformedRelayMessage),
+        };
+        Ok(Self {
+            conn: u32::from_be_bytes(*conn),
+            event,
+        })
+    }
+}
+
+// --- Errors --- //
+
+/// The body of every error response, serialized as lexe-api's
+/// `ErrorResponse` is, which depends on C bindings this crate can't take.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ErrorResponse {
+    /// A [`BotErrorKind`].
+    pub code: ErrorCode,
+    pub msg: String,
+}
+
+/// lexe-api's `ErrorCode`.
+pub type ErrorCode = u16;
+
+/// What failed, as an [`ErrorResponse`]'s code: lexe-api's common kinds,
+/// then lexe.bot's own from 100.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[repr(u16)]
+pub enum BotErrorKind {
+    // --- Common --- //
+    /// Unknown Reqwest client error
+    UnknownReqwest = 1,
+    /// Error building the HTTP request
+    Building = 2,
+    /// Error connecting to a remote HTTP service
+    Connect = 3,
+    /// Request timed out
+    Timeout = 4,
+    /// Error decoding/deserializing the HTTP response body
+    Decode = 5,
+    /// General server error
+    Server = 6,
+    /// Client provided a bad request that the server rejected
+    Rejection = 7,
+    /// Server is at capacity; retry later
+    AtCapacity = 8,
+    /// Client authentication failed
+    ClientAuth = 9,
+    /// The key's [`Scope`] doesn't cover the route.
+    InsufficientScope = 10,
+    /// Error
+    General = 11,
+
+    // --- lexe.bot --- //
+    NotFound = 100,
+    /// No token, or an expired one.
+    Unauthorized = 101,
+    /// The [`SignedRequest`] doesn't verify.
+    BadSignedRequest = 102,
+    RateLimited = 103,
+    /// The account key already has an account.
+    AccountExists = 104,
+    /// The account or the password is wrong. The response doesn't say which.
+    BadLogin = 105,
+    /// A record or blob over its limit, or too many records.
+    TooLong = 106,
+    /// A blob's hash isn't its name.
+    WrongHash = 107,
+    /// The machine home's `botd` isn't connected.
+    NotConnected = 108,
+    /// The account has no credit left.
+    NoCredit = 109,
+    /// lexe.cloud refused or failed.
+    Cloud = 110,
+}
+
+/// An empty body: `{}`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Empty {}
+
+impl ErrorResponse {
+    pub fn new(kind: BotErrorKind, msg: impl Into<String>) -> Self {
+        Self {
+            code: kind.code(),
+            msg: msg.into(),
+        }
+    }
+
+    /// The kind, if this version knows the code.
+    pub fn kind(&self) -> Option<BotErrorKind> {
+        BotErrorKind::from_code(self.code)
+    }
+}
+
+impl BotErrorKind {
+    const ALL: [Self; 22] = [
+        Self::UnknownReqwest,
+        Self::Building,
+        Self::Connect,
+        Self::Timeout,
+        Self::Decode,
+        Self::Server,
+        Self::Rejection,
+        Self::AtCapacity,
+        Self::ClientAuth,
+        Self::InsufficientScope,
+        Self::General,
+        Self::NotFound,
+        Self::Unauthorized,
+        Self::BadSignedRequest,
+        Self::RateLimited,
+        Self::AccountExists,
+        Self::BadLogin,
+        Self::TooLong,
+        Self::WrongHash,
+        Self::NotConnected,
+        Self::NoCredit,
+        Self::Cloud,
+    ];
+
+    pub const fn code(self) -> ErrorCode {
+        self as ErrorCode
+    }
+
+    pub fn from_code(code: ErrorCode) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+}
+
+// --- Redacted Debug --- //
+
+/// Redacts the payload, which a signup's auth secret is in.
+impl fmt::Debug for SignedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedRequest")
+            .field("pk", &self.pk)
+            .field("sig", &self.sig)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the token.
+impl fmt::Debug for AuthResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthResponse")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the token.
+impl fmt::Debug for LiveStart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiveStart")
+            .field("after", &self.after)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the token.
+impl fmt::Debug for TokenMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenMessage").finish_non_exhaustive()
+    }
+}
+
+/// Redacts the key.
+impl fmt::Debug for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Provider")
+            .field("base_url", &self.base_url)
+            .field("models", &self.models)
+            .field("default_model", &self.default_model)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_byte_array::ByteArray;
+    use secrecy::{ExposeSecret, Secret};
+    use serde_json::json;
+
+    use super::*;
+    use crate::keys::BotSeed;
+
+    const NOW: u64 = 1_700_000_000;
+
+    fn key_pair() -> ed25519::KeyPair {
+        BotSeed::new(Secret::new([0; 32])).derive_account_key_pair()
+    }
+
+    fn pk() -> ed25519::PublicKey {
+        *key_pair().public_key()
+    }
+
+    fn auth(pk: ed25519::PublicKey, issued_at: u64) -> SignedPayload {
+        SignedPayload::Auth(AuthRequest {
+            pk,
+            issued_at,
+            lifetime_secs: 600,
+        })
+    }
+
+    fn signup() -> SignupRequest {
+        SignupRequest {
+            pk: pk(),
+            issued_at: NOW,
+            agent_pk: ed25519::PublicKey::new([2; 32]),
+            kdf: KdfParams {
+                salt: [3; 16],
+                m: 65536,
+                t: 3,
+                p: 1,
+            },
+            auth_secret: AuthSecret::new(Secret::new([4; 32])),
+            sealed_seed: SealedSeed(vec![5; 3]),
+            email: None,
+            cloud: None,
+        }
+    }
+
+    fn account() -> AccountNumber {
+        AccountNumber::new(1_234_567_890).unwrap()
+    }
+
+    fn assert_round_trips<T>(value: &T, json: serde_json::Value)
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
+    {
+        assert_eq!(serde_json::to_value(value).unwrap(), json);
+        assert_eq!(&serde_json::from_value::<T>(json).unwrap(), value);
+    }
+
+    /// Pins the signed bytes, which clients in other languages reproduce.
+    /// Recomputed independently with Python's `cryptography`.
+    #[test]
+    fn signed_request_snapshot() {
+        let req = SignedRequest::sign(&key_pair(), &auth(pk(), NOW));
+        assert_eq!(
+            req.payload,
+            "{\"kind\":\"auth\",\
+             \"pk\":\"761f1c1391ffe51656d2e0755c0492f1\
+             152813c8aa005bfedc1fa7b4bd080e83\",\
+             \"issued_at\":1700000000,\"lifetime_secs\":600}",
+        );
+        assert_eq!(
+            req.sig.to_string(),
+            "7ea0cda9d6bc642c63ec99de0ffbbff9a58337d5a0d92f776a7684c111002867\
+             be5841e2fdf358e7df4b811cb599fd67c1e4221c3ec083f6e0a319ce92d23203",
+        );
+
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["pk"], req.pk.to_string());
+        assert_eq!(json["sig"], req.sig.to_string());
+        assert_eq!(serde_json::from_value::<SignedRequest>(json).unwrap(), req);
+    }
+
+    #[test]
+    fn signup_payload_json_snapshot() {
+        let json = json!({
+            "kind": "signup",
+            "pk": pk().to_string(),
+            "issued_at": NOW,
+            "agent_pk": "02".repeat(32),
+            "kdf": { "salt": "03".repeat(16), "m": 65536, "t": 3, "p": 1 },
+            "auth_secret": "04".repeat(32),
+            "sealed_seed": "050505",
+            "email": null,
+            "cloud": null,
+        });
+        let payload = SignedPayload::Signup(signup());
+        assert_eq!(serde_json::to_value(&payload).unwrap(), json);
+        let parsed = serde_json::from_value::<SignedPayload>(json).unwrap();
+        let SignedPayload::Signup(parsed) = parsed else {
+            panic!("Not a signup");
+        };
+        assert_eq!(parsed.auth_secret.expose_secret(), &[4; 32]);
+        assert_eq!(parsed.kdf, signup().kdf);
+
+        let req = SignedRequest::sign(&key_pair(), &payload);
+        assert!(matches!(req.verify(NOW), Ok(SignedPayload::Signup(_))));
+        assert!(!format!("{payload:?}").contains(&"04".repeat(32)));
+        assert!(!format!("{req:?}").contains(&"04".repeat(32)));
+    }
+
+    #[test]
+    fn verify_accepts_fresh_signed_payloads() {
+        let req = SignedRequest::sign(&key_pair(), &auth(pk(), NOW));
+        let skew = SignedRequest::MAX_CLOCK_SKEW_SECS;
+        for now in [NOW, NOW + skew, NOW - skew] {
+            assert!(matches!(req.verify(now), Ok(SignedPayload::Auth(_))));
+        }
+
+        // Clients may serialize however they like, e.g. in another field
+        // order.
+        let mut req = req;
+        req.payload = format!(
+            "{{\"lifetime_secs\":600,\"issued_at\":{NOW},\"kind\":\"auth\",\
+             \"pk\":\"{}\"}}",
+            req.pk,
+        );
+        req.sig =
+            key_pair().sign_raw(&auth(pk(), NOW).signed_message(&req.payload));
+        let Ok(SignedPayload::Auth(auth)) = req.verify(NOW) else {
+            panic!("Doesn't verify");
+        };
+        assert_eq!(auth.pk, pk());
+    }
+
+    #[test]
+    fn verify_rejects() {
+        let req = SignedRequest::sign(&key_pair(), &auth(pk(), NOW));
+        let skew = SignedRequest::MAX_CLOCK_SKEW_SECS;
+        let err = |req: &SignedRequest| req.verify(NOW).unwrap_err();
+        assert_eq!(
+            req.verify(NOW + skew + 1).unwrap_err(),
+            InvalidRequest::Stale,
+        );
+        assert_eq!(
+            req.verify(NOW - skew - 1).unwrap_err(),
+            InvalidRequest::Stale,
+        );
+
+        // Another signer, or a tampered payload.
+        let mut other = req.clone();
+        other.pk = ed25519::PublicKey::new([1; 32]);
+        assert_eq!(err(&other), InvalidRequest::BadSignature);
+        let mut tampered = req.clone();
+        tampered.payload = tampered.payload.replace("600", "601");
+        assert_eq!(err(&tampered), InvalidRequest::BadSignature);
+
+        // A signature over the same JSON in another kind's domain, or in
+        // lexe.cloud's.
+        let mut cross_kind = req.clone();
+        cross_kind.sig = key_pair().sign_raw(
+            &[b"lexe.bot/signup/v1", req.payload.as_bytes()].concat(),
+        );
+        assert_eq!(err(&cross_kind), InvalidRequest::BadSignature);
+        let mut cloud = req.clone();
+        cloud.sig = key_pair().sign_raw(
+            &[b"lexe.cloud/auth/v1", req.payload.as_bytes()].concat(),
+        );
+        assert_eq!(err(&cloud), InvalidRequest::BadSignature);
+
+        // Signed by the account key, but naming another.
+        let someone_else = auth(ed25519::PublicKey::new([1; 32]), NOW);
+        let req = SignedRequest::sign(&key_pair(), &someone_else);
+        assert_eq!(err(&req), InvalidRequest::SignerMismatch);
+
+        let mut garbage = req;
+        garbage.payload = "{\"kind\":\"logout\"}".to_owned();
+        assert!(matches!(err(&garbage), InvalidRequest::Malformed(_)));
+    }
+
+    #[test]
+    fn account_json_snapshots() {
+        assert_round_trips(
+            &LoginStartRequest { account: account() },
+            json!({ "account": 1_234_567_890 }),
+        );
+        let finish = LoginFinishRequest {
+            account: account(),
+            auth_secret: AuthSecret::new(Secret::new([1; 32])),
+        };
+        let json =
+            json!({ "account": 1_234_567_890, "auth_secret": "01".repeat(32) });
+        assert_eq!(serde_json::to_value(&finish).unwrap(), json);
+        assert_round_trips(
+            &LoginFinishResponse {
+                sealed_seed: SealedSeed(vec![1]),
+                sealed_wallet_seed: None,
+            },
+            json!({ "sealed_seed": "01", "sealed_wallet_seed": null }),
+        );
+
+        let auth = AuthResponse {
+            token: "secret".to_owned(),
+            expires_at: NOW,
+        };
+        assert_round_trips(
+            &auth,
+            json!({ "token": "secret", "expires_at": NOW }),
+        );
+        assert!(!format!("{auth:?}").contains("secret"));
+
+        let home = HomeStatus {
+            home: HomeId::from_array([1; 16]),
+            kind: HomeKind::Cloud,
+            name: "Cloud".to_owned(),
+            connected: true,
+            desktop: Some(DesktopState::Awake),
+        };
+        let home_json = json!({
+            "home": "01".repeat(16),
+            "kind": "cloud",
+            "name": "Cloud",
+            "connected": true,
+            "desktop": "awake",
+        });
+        assert_round_trips(
+            &Account {
+                account: account(),
+                email: Some("max@example.com".to_owned()),
+                balance_cents: 500,
+                homes: vec![home.clone()],
+            },
+            json!({
+                "account": 1_234_567_890,
+                "email": "max@example.com",
+                "balance_cents": 500,
+                "homes": [home_json.clone()],
+            }),
+        );
+        assert_round_trips(
+            &HomesResponse { homes: vec![home] },
+            json!({ "homes": [home_json] }),
+        );
+        assert_round_trips(
+            &PutHomeRequest {
+                kind: HomeKind::Machine,
+                name: "Max's MacBook".to_owned(),
+            },
+            json!({ "kind": "machine", "name": "Max's MacBook" }),
+        );
+    }
+
+    #[test]
+    fn log_json_snapshots() {
+        assert_round_trips(
+            &AppendRequest {
+                records: vec![
+                    SealedRecord(vec![0, 1, 2]),
+                    SealedRecord(vec![]),
+                ],
+            },
+            json!({ "records": ["AAEC", ""] }),
+        );
+        assert_round_trips(
+            &AppendResponse { first_seq: 7 },
+            json!({ "first_seq": 7 }),
+        );
+        assert_round_trips(
+            &ReadResponse {
+                records: vec![LogEntry {
+                    seq: 7,
+                    at: NOW,
+                    data: SealedRecord(vec![0xff]),
+                }],
+                latest: 9,
+            },
+            json!({
+                "records": [{ "seq": 7, "at": NOW, "data": "/w==" }],
+                "latest": 9,
+            }),
+        );
+        assert_round_trips(
+            &ReadQuery {
+                after: 0,
+                limit: 100,
+            },
+            json!({ "after": 0, "limit": 100 }),
+        );
+        let live = LiveStart {
+            token: "secret".to_owned(),
+            after: 3,
+        };
+        assert_round_trips(&live, json!({ "token": "secret", "after": 3 }));
+        assert!(!format!("{live:?}").contains("secret"));
+    }
+
+    #[test]
+    fn home_json_snapshots() {
+        let home = HomeId::from_array([1; 16]);
+        assert_round_trips(
+            &HomeStartRequest { home },
+            json!({ "home": "01".repeat(16) }),
+        );
+        let provider = Provider {
+            base_url: "http://127.0.0.1:8080/v1".to_owned(),
+            key: "sk-secret".to_owned(),
+            models: vec![ModelId::from("glm-5.3")],
+            default_model: ModelId::from("glm-5.3"),
+        };
+        assert!(!format!("{provider:?}").contains("sk-secret"));
+        assert_round_trips(
+            &HomeConfig {
+                backend_url: "https://lexe.bot".to_owned(),
+                home,
+                account: account(),
+                account_pk: pk(),
+            },
+            json!({
+                "backend_url": "https://lexe.bot",
+                "home": "01".repeat(16),
+                "account": 1_234_567_890,
+                "account_pk": pk().to_string(),
+            }),
+        );
+        assert_round_trips(
+            &HomeStartResponse {
+                provider,
+                alarm: Some(NOW),
+            },
+            json!({
+                "provider": {
+                    "base_url": "http://127.0.0.1:8080/v1",
+                    "key": "sk-secret",
+                    "models": ["glm-5.3"],
+                    "default_model": "glm-5.3",
+                },
+                "alarm": NOW,
+            }),
+        );
+        assert_round_trips(
+            &AlarmRequest { home, at: None },
+            json!({ "home": "01".repeat(16), "at": null }),
+        );
+        let usage = Usage {
+            input_tokens: 10,
+            output_tokens: 2,
+            cached_tokens: 8,
+        };
+        assert_round_trips(
+            &UsageReport {
+                home,
+                models: BTreeMap::from([(ModelId::from("glm-5.3"), usage)]),
+            },
+            json!({
+                "home": "01".repeat(16),
+                "models": {
+                    "glm-5.3": {
+                        "input_tokens": 10,
+                        "output_tokens": 2,
+                        "cached_tokens": 8,
+                    },
+                },
+            }),
+        );
+        assert_round_trips(
+            &HomeQuery { home },
+            json!({ "home": "01".repeat(16) }),
+        );
+        let token = TokenMessage {
+            token: "secret".to_owned(),
+        };
+        assert_round_trips(&token, json!({ "token": "secret" }));
+        assert!(!format!("{token:?}").contains("secret"));
+        assert_eq!(serde_json::to_value(Scope::Agent).unwrap(), json!("agent"));
+    }
+
+    #[test]
+    fn relay_messages_round_trip() {
+        let cases = [
+            (RelayEvent::Open, vec![0, 0, 1, 2, 0]),
+            (RelayEvent::Data(vec![9, 9]), vec![0, 0, 1, 2, 1, 9, 9]),
+            (RelayEvent::Data(vec![]), vec![0, 0, 1, 2, 1]),
+            (RelayEvent::Close, vec![0, 0, 1, 2, 2]),
+        ];
+        for (event, bytes) in cases {
+            let message = RelayMessage {
+                conn: 0x0102,
+                event,
+            };
+            assert_eq!(message.encode(), bytes);
+            assert_eq!(RelayMessage::decode(&bytes).unwrap(), message);
+        }
+        let malformed: [&[u8]; 5] = [
+            &[],
+            &[0, 0, 1],
+            &[0, 0, 1, 2],
+            &[0, 0, 1, 2, 0, 9],
+            &[0, 0, 1, 2, 3],
+        ];
+        for bytes in malformed {
+            assert_eq!(RelayMessage::decode(bytes), Err(MalformedRelayMessage));
+        }
+    }
+
+    /// Pins the error shape, lexe-api's, and the codes clients switch on.
+    #[test]
+    fn error_response_json_snapshot() {
+        let error = ErrorResponse::new(BotErrorKind::BadLogin, "Bad login");
+        let json = json!({ "code": 105, "msg": "Bad login" });
+        assert_round_trips(&error, json);
+        assert_eq!(error.kind(), Some(BotErrorKind::BadLogin));
+        for kind in BotErrorKind::ALL {
+            assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
+        }
+        assert_eq!(BotErrorKind::Rejection.code(), 7);
+        assert_eq!(BotErrorKind::General.code(), 11);
+        assert_eq!(BotErrorKind::NotFound.code(), 100);
+        assert_eq!(BotErrorKind::from_code(12), None);
+        assert_eq!(BotErrorKind::from_code(999), None);
+    }
+}
