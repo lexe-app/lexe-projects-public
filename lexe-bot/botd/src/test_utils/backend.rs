@@ -67,7 +67,8 @@ struct Fake {
     lose: AtomicUsize,
     /// How many alarms to refuse.
     refuse_alarms: AtomicUsize,
-    provider: Provider,
+    /// What `home/start` gives.
+    provider: Mutex<Provider>,
 }
 
 #[derive(Default)]
@@ -115,7 +116,7 @@ impl FakeBackend {
             stalls: watch::channel(0).0,
             lose: AtomicUsize::new(0),
             refuse_alarms: AtomicUsize::new(0),
-            provider,
+            provider: Mutex::new(provider),
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
@@ -134,6 +135,11 @@ impl FakeBackend {
             axum::serve(listener, router).await.expect("Serves");
         });
         Self { url, state, server }
+    }
+
+    /// Gives `provider` from `home/start`, as for a real model.
+    pub fn set_provider(&self, provider: Provider) {
+        *self.state.provider.lock().unwrap() = provider;
     }
 
     /// The log's records, as sealed.
@@ -463,7 +469,7 @@ async fn home_start(
         .get(&request.home)
         .copied();
     let response = HomeStartResponse {
-        provider: fake.provider.clone(),
+        provider: fake.provider.lock().unwrap().clone(),
         alarm: alarm.flatten(),
     };
     Json(response).into_response()

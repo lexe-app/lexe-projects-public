@@ -3,6 +3,7 @@
 
 mod approvals;
 mod chats;
+mod real_model;
 mod refusals;
 mod restart;
 mod rollback;
@@ -51,6 +52,8 @@ struct World {
     computer: Arc<MemoryComputer>,
     /// A machine home's state directory, or a cloud home's credentials.
     dir: TempDir,
+    /// How long [`Self::until`] waits.
+    patience: Duration,
 }
 
 impl World {
@@ -81,6 +84,7 @@ impl World {
             kind,
             computer,
             dir,
+            patience: PATIENCE,
         }
     }
 
@@ -119,7 +123,7 @@ impl World {
 
     /// Waits until `f` finds what it looks for in the log.
     async fn until<T>(&self, what: &str, f: impl Fn(&Model) -> Option<T>) -> T {
-        let deadline = tokio::time::Instant::now() + PATIENCE;
+        let deadline = tokio::time::Instant::now() + self.patience;
         loop {
             let model = self.model();
             if let Some(found) = f(&model) {

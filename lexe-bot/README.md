@@ -112,10 +112,18 @@ with `/stop`, `/approve` and `/deny`), `send [--chat id] <text>` and `logs`.
 `RUST_LOG` sets the daemon's log levels.
 
 To try it without the backend, run the fake one that the tests use, which
-writes a machine home's state directory for it:
+writes a machine home's state directory for it.
+No model answers unless the environment has `TINFOIL_API_KEY`, and
+optionally `PROVIDER_URL` and `TINFOIL_MODEL`, for the fake to give out.
+The agent acts in `$HOME`, so give `botd run` a scratch one:
 
 ```sh
-cargo run -p lexe-bot-botd --features test-utils --example fake-backend -- /tmp/botd
-cargo run -p lexe-bot-botd -- --state-dir /tmp/botd run      # another terminal
-cargo run -p lexe-bot-botd -- --state-dir /tmp/botd chat     # and another
+cargo build -p lexe-bot-botd --features test-utils --bin botd --example fake-backend
+target/debug/examples/fake-backend /tmp/botd
+mkdir -p /tmp/botd-home
+HOME=/tmp/botd-home target/debug/botd --state-dir /tmp/botd run  # another terminal
+target/debug/botd --state-dir /tmp/botd chat                     # and another
 ```
+
+An ignored test runs a turn the same way, with a real model:
+`cargo test -p lexe-bot-botd real_model -- --ignored`.

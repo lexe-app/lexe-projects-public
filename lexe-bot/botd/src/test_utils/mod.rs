@@ -4,7 +4,7 @@
 
 pub mod backend;
 
-use std::{fs, path::Path, sync::Arc};
+use std::{env, fs, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
@@ -18,7 +18,7 @@ use lexe_bot_agent::{
 };
 use lexe_bot_core::{
     api::{self, HomeConfig, SealedRecord},
-    ids::{AccountNumber, HomeId, WriterId},
+    ids::{AccountNumber, HomeId, ModelId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey},
     log::{
         Body, Home, HomeKind, Prompt, Record, RecordRef, Request, Usage,
@@ -39,6 +39,8 @@ use crate::{
 /// The account of a test: its keys, all from fixed seeds.
 pub struct Account {
     pub number: AccountNumber,
+    /// The config's, which no provider listens at unless a test sets it.
+    pub provider_url: String,
     seed: BotSeed,
     agent: [u8; 32],
 }
@@ -47,6 +49,7 @@ impl Account {
     pub fn new() -> Self {
         Self {
             number: AccountNumber::new(1_234_567_890).expect("10 digits"),
+            provider_url: "http://127.0.0.1:1/v1".to_owned(),
             seed: BotSeed::new(Secret::new([1; 32])),
             agent: [2; 32],
         }
@@ -73,7 +76,7 @@ impl Account {
     pub fn config(&self, backend_url: &str, home: HomeId) -> HomeConfig {
         HomeConfig {
             backend_url: backend_url.to_owned(),
-            provider_url: "http://127.0.0.1:1/v1".to_owned(),
+            provider_url: self.provider_url.clone(),
             home,
             account: self.number,
             account_pk: *self.account_key().public_key(),
@@ -236,6 +239,24 @@ fn read(backend: &FakeBackend, account: &Account) -> (Model, Vec<Record>) {
 /// with.
 fn home_key(agent: &AgentSecret, home: &HomeId) -> HomeKey {
     agent.derive_home_key(home)
+}
+
+/// A real model's provider, from the environment: the key in
+/// `TINFOIL_API_KEY`, Tinfoil unless `PROVIDER_URL` names another, and
+/// GLM-5.3 unless `TINFOIL_MODEL` names another. Returns its URL, for the
+/// config, and what `home/start` gives for it.
+pub fn real_provider() -> Option<(String, api::Provider)> {
+    let key = env::var("TINFOIL_API_KEY").ok()?;
+    let url = env::var("PROVIDER_URL")
+        .unwrap_or_else(|_| "https://inference.tinfoil.sh/v1".to_owned());
+    let model = env::var("TINFOIL_MODEL");
+    let model = ModelId::from(model.as_deref().unwrap_or("glm-5-3"));
+    let provider = api::Provider {
+        key,
+        models: vec![model.clone()],
+        default_model: model,
+    };
+    Some((url, provider))
 }
 
 /// Gives a home a harness and a computer of the test's, and a provider that

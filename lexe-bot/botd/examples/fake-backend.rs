@@ -6,10 +6,13 @@
 //! botd --state-dir /tmp/botd run
 //! botd --state-dir /tmp/botd chat
 //! ```
+//!
+//! No model answers unless the environment names one, as
+//! `test_utils::real_provider` says.
 
 use std::{env, net::SocketAddr, path::PathBuf};
 
-use lexe_bot_botd::test_utils::{Account, Device, backend::FakeBackend};
+use lexe_bot_botd::test_utils::{self, Account, Device, backend::FakeBackend};
 use lexe_bot_core::{ids::HomeId, log::HomeKind};
 use lexe_crypto::rng::SysRng;
 
@@ -21,7 +24,13 @@ async fn main() {
         .unwrap_or_else(|| env::temp_dir().join("botd-fake"));
     let addr = SocketAddr::from(([127, 0, 0, 1], 0));
     let backend = FakeBackend::start_on(addr).await;
-    let account = Account::new();
+    let mut account = Account::new();
+    if let Some((url, provider)) = test_utils::real_provider() {
+        let model = &provider.default_model;
+        println!("Serving {model} from {url}");
+        account.provider_url = url;
+        backend.set_provider(provider);
+    }
     let home = HomeId::from_rng(&mut SysRng::new());
     Device::new(&account).add_home(
         &backend,
