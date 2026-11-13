@@ -9,7 +9,7 @@ use lexe_bot_botd::{
     agent::{self, RealWiring},
     cli, logging,
     run::Running,
-    start::{self, MachineFiles, Start},
+    start::{self, Limits, MachineFiles, Start},
 };
 use lexe_bot_core::ids::ChatId;
 use tokio::signal::{self, unix::SignalKind};
@@ -31,8 +31,12 @@ enum Command {
     Run {
         /// How many records that no writer signed, or that don't open, a
         /// machine home reads before it halts.
-        #[arg(long, default_value_t = Start::MAX_UNAUTHENTIC)]
+        #[arg(long, default_value_t = Limits::default().max_unauthentic)]
         max_unauthentic: u64,
+        /// How large a machine home's replica of the log may grow, in bytes,
+        /// before the home halts.
+        #[arg(long, default_value_t = Limits::default().max_replica_bytes)]
+        max_replica_bytes: u64,
     },
     /// Runs the tool server, which lets whoever reaches it act on this
     /// machine as its user.
@@ -69,9 +73,15 @@ fn main() -> anyhow::Result<()> {
     lexe_bot_botd::install_crypto();
     // Read before any thread starts, which `start::forget_env` needs.
     let start = match args.command {
-        Command::Run { max_unauthentic } => {
+        Command::Run {
+            max_unauthentic,
+            max_replica_bytes,
+        } => {
             let mut start = Start::from_env(args.state_dir.clone())?;
-            start.max_unauthentic = max_unauthentic;
+            start.limits = Limits {
+                max_unauthentic,
+                max_replica_bytes,
+            };
             // SAFETY: No other thread runs yet.
             unsafe { start::forget_env() };
             Some(start)

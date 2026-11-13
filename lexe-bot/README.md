@@ -96,7 +96,10 @@ key, and its own.
 `botd status` counts the records read that no writer signed, or that don't
 open, which only a writer's bug or the server's tampering makes.
 The replica keeps such a record's hash alone, and a machine home that has
-read more than 10,000 of them (`botd run --max-unauthentic <n>`) halts.
+read more than 10,000 of them (`botd run --max-unauthentic <n>`) halts, as
+does one whose replica the log would take past 2 GiB (`botd run
+--max-replica-bytes <n>`), above the backend's default quota for an
+account's log.
 What the backend sends is capped before it is decoded or kept: each body,
 and each message of the live log and the relay.
 A backend that sends more is broken, and the home connects again later; a

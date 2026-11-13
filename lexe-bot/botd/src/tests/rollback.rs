@@ -106,7 +106,7 @@ async fn unauthentic_records_fill_nothing() {
 
     // Started again with a bound of 4, it reads the 5 from the replica.
     let mut start = world.start_config();
-    start.max_unauthentic = 4;
+    start.limits.max_unauthentic = 4;
     let wiring = TestWiring {
         harness: Arc::new(ScriptedHarness::new(Vec::new())),
         computer: world.computer.clone(),
@@ -144,4 +144,28 @@ async fn a_rollback_while_away_halts_the_home() {
     let why = world.until("the halt", |_| log.halted()).await;
     assert!(why.contains("changed record"), "{why}");
     running.stop().await;
+}
+
+/// A log that would take a machine home's replica past its bound halts the
+/// home, saying why, however authentic its records.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_too_large_for_the_replica_halts_the_home() {
+    let mut world = World::new(HomeKind::Machine).await;
+    // Authentic, though the log rejects it, as no such chat exists.
+    world.send(chat_id(), &"x".repeat(100_000));
+
+    let mut start = world.start_config();
+    start.limits.max_replica_bytes = 50_000;
+    let wiring = TestWiring {
+        harness: Arc::new(ScriptedHarness::new(Vec::new())),
+        computer: world.computer.clone(),
+    };
+    let running = Running::start(start, &wiring).await.unwrap();
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let local = Connection::open(&socket).await.unwrap();
+    let halted = local.about.halted.clone().unwrap();
+    assert!(halted.contains("past 50000 bytes"), "{halted}");
+    running.stop().await;
+    let replica = world.dir.path().join(MachineFiles::REPLICA);
+    assert!(fs::metadata(replica).unwrap().len() <= 50_000);
 }

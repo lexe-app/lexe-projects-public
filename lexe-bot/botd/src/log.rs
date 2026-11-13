@@ -44,6 +44,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     backend::{Backend, BackendError, Backoff},
+    start::Limits,
     time,
 };
 
@@ -69,6 +70,8 @@ pub struct HomeLog {
     /// How many records a home with a replica reads that no writer signed,
     /// or that don't open, before it halts: the replica keeps their hashes.
     max_unauthentic: u64,
+    /// How large a home's replica may grow before it halts.
+    max_replica_bytes: u64,
     /// Why the home halted, once it has.
     halted: watch::Sender<Option<String>>,
     /// Set once the home stops, which ends every wait for the log.
@@ -203,8 +206,9 @@ impl HomeLog {
 
     /// Reads the log from the replica, if any, and then the backend, as
     /// writer `me`, which signs with `signer`. A home with a replica halts
-    /// once it read more than `max_unauthentic` records that no writer
-    /// signed, or that don't open.
+    /// once it read more than `limits.max_unauthentic` records that no
+    /// writer signed, or that don't open, or a log that would make its
+    /// replica pass `limits.max_replica_bytes`.
     pub async fn open(
         me: WriterId,
         signer: HomeKey,
@@ -212,8 +216,12 @@ impl HomeLog {
         account_pk: ed25519::PublicKey,
         backend: Arc<Backend>,
         replica: Option<Replica>,
-        max_unauthentic: u64,
+        limits: Limits,
     ) -> Result<Arc<Self>, BackendError> {
+        let Limits {
+            max_unauthentic,
+            max_replica_bytes,
+        } = limits;
         let (writes, writer) = mpsc::channel(Self::WRITES);
         let log = Self {
             me,
@@ -227,6 +235,7 @@ impl HomeLog {
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
             max_unauthentic,
+            max_replica_bytes,
             halted: watch::channel(None).0,
             closed: watch::channel(false).0,
             unavailable: watch::channel(Unavailable::default()).0,
@@ -765,7 +774,17 @@ impl HomeLog {
                 true => Kept::Record(data.to_vec()),
                 false => Kept::Hash(hash),
             };
-            if let Err(error) = replica.lock().unwrap().append(seq, &kept) {
+            let mut replica = replica.lock().unwrap();
+            if replica.len_after(&kept) > self.max_replica_bytes {
+                drop(replica);
+                drop(seen);
+                let max = self.max_replica_bytes;
+                let why = format!(
+                    "Record {seq} would take the replica past {max} bytes"
+                );
+                return self.halt(&why);
+            }
+            if let Err(error) = replica.append(seq, &kept) {
                 tracing::warn!("Failed to keep record {seq}: {error}");
             }
         }
@@ -888,6 +907,8 @@ impl Drop for Stuck<'_> {
 pub struct Replica {
     /// Opened to append.
     file: File,
+    /// How long the file is.
+    len: u64,
     /// The entries read when it was opened, until taken.
     entries: Vec<(u64, Kept)>,
 }
@@ -947,12 +968,22 @@ impl Replica {
             options.mode(0o600);
         }
         let file = options.open(path)?;
-        file.set_len(at as u64)?;
-        Ok(Self { file, entries })
+        let len = at as u64;
+        file.set_len(len)?;
+        Ok(Self { file, len, entries })
     }
 
     fn take_entries(&mut self) -> Vec<(u64, Kept)> {
         std::mem::take(&mut self.entries)
+    }
+
+    /// How long the file would be with `kept`.
+    fn len_after(&self, kept: &Kept) -> u64 {
+        let body = match kept {
+            Kept::Record(data) => data.len(),
+            Kept::Hash(hash) => hash.len(),
+        };
+        self.len + (Self::HEADER_LEN + body) as u64
     }
 
     fn append(&mut self, seq: u64, kept: &Kept) -> io::Result<()> {
@@ -966,7 +997,9 @@ impl Replica {
             .ok_or_else(|| io::Error::other("Too long to keep"))?;
         let len = (len | flag).to_be_bytes();
         let entry = [&seq.to_be_bytes()[..], &len, body].concat();
-        self.file.write_all(&entry)
+        self.file.write_all(&entry)?;
+        self.len += entry.len() as u64;
+        Ok(())
     }
 }
 

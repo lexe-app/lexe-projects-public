@@ -44,14 +44,29 @@ pub struct Start {
     /// Signs the home's records.
     pub home_key: HomeKey,
     pub place: Place,
-    /// How many records that no writer signed, or that don't open, a
-    /// machine home reads before it halts.
+    pub limits: Limits,
+}
+
+/// What a machine home reads before it halts.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Limits {
+    /// How many records that no writer signed, or that don't open.
     pub max_unauthentic: u64,
+    /// How large its replica may grow, in bytes.
+    pub max_replica_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_unauthentic: 10_000,
+            // Above the backend's default quota for an account's log.
+            max_replica_bytes: 2 << 30,
+        }
+    }
 }
 
 impl Start {
-    pub const MAX_UNAUTHENTIC: u64 = 10_000;
-
     /// As a tenant service if hostd set `$CREDENTIALS_DIRECTORY`, otherwise
     /// from the machine's state directory: `state_dir`, or the default.
     pub fn from_env(state_dir: Option<PathBuf>) -> anyhow::Result<Self> {
@@ -86,7 +101,7 @@ impl Start {
             config,
             home_key,
             place,
-            max_unauthentic: Self::MAX_UNAUTHENTIC,
+            limits: Limits::default(),
         })
     }
 
@@ -111,7 +126,7 @@ impl Start {
             config,
             home_key,
             place,
-            max_unauthentic: Self::MAX_UNAUTHENTIC,
+            limits: Limits::default(),
         })
     }
 }
