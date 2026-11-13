@@ -63,6 +63,9 @@ keystroke; natively it is `password::check_password`.
 `subscribe` calls back from the event loop, never during `dispatch`.
 `just wasm-smoke` builds the module and drives the fake through a chat from
 Node, with `../wasm/smoke.mjs`, which is also an example of applying updates.
+Node has no Web Locks, so it takes `Client.fakeForTests(signedIn)`, whose
+clients all get the account; elsewhere, a client without Web Locks shows
+`failed`.
 
 ## The app
 
@@ -188,7 +191,8 @@ One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does
 nothing until `use_here`, which on the web asks the one that has it to lock
 and let go. Natively, where processes can't ask, it only tries again.
-A client that can't read what the device keeps shows `failed`, with the
+A client that can't read what the device keeps, or a browser without Web
+Locks, which can't keep the account to one tab, shows `failed`, with the
 error, and ignores every intent; restarting it, or reloading the page, tries
 again.
 Attachments are not in v1: messages are sent without them, and the views'

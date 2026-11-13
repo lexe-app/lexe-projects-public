@@ -13,7 +13,7 @@ initSync({ module: readFileSync(join(dir, "lexe_bot_wasm_bg.wasm")) });
 // What the UI would hold: the latest of each view, and the open chat's blocks.
 const views = { blocks: new Map() };
 const waiters = [];
-const client = Client.fake(true);
+const client = Client.fakeForTests(true);
 client.subscribe((update) => {
   if (update.kind === "blocks") {
     if (update.keys) {

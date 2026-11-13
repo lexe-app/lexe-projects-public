@@ -35,6 +35,9 @@ use crate::platform::{
 pub struct WebPlatform {
     /// The database, once opened.
     db: Rc<RefCell<Option<IdbDatabase>>>,
+    /// Whether, where there are no Web Locks, every client gets a stand-in
+    /// lease, as a test asks for: [`Self::with_test_lease`].
+    test_lease: bool,
 }
 
 #[wasm_bindgen]
@@ -59,6 +62,15 @@ impl WebPlatform {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A platform for tests in Node, which has no Web Locks: there, every
+    /// client gets the lease, as none may in a browser.
+    pub fn with_test_lease() -> Self {
+        Self {
+            test_lease: true,
+            ..Self::default()
+        }
     }
 
     /// The page's Web Locks, where it has them.
@@ -558,14 +570,21 @@ impl Platform for WebPlatform {
     }
 
     /// A Web Lock, held until the promise its callback gives settles, which
-    /// dropping the lease does. Where there are no Web Locks, as in Node,
-    /// this client is the only one.
+    /// dropping the lease does. A browser without Web Locks is unsupported,
+    /// as it can't keep two tabs from writing as the same device.
     fn lease(
         &self,
     ) -> BoxFuture<'static, Result<Option<Lease>, PlatformError>> {
-        Box::pin(async {
+        let test_lease = self.test_lease;
+        Box::pin(async move {
             let Some(locks) = Self::locks() else {
-                return Ok(Some(Lease::new(())));
+                return match test_lease {
+                    true => Ok(Some(Lease::new(()))),
+                    false => Err(PlatformError::Unsupported(
+                        "Web Locks, without which this browser can't keep \
+                         the account open in one tab at a time",
+                    )),
+                };
             };
             let mut release = None;
             let held = Promise::new(&mut |resolve, _reject| {
@@ -791,11 +810,16 @@ mod test {
     }
 
     /// One client at a time holds the lease, where there are Web Locks, as
-    /// in a browser.
+    /// in a browser. Elsewhere, only a test gets one.
     #[wasm_bindgen_test]
     async fn leases_one_at_a_time() {
         let platform = WebPlatform::new();
         if WebPlatform::locks().is_none() {
+            let error = platform.lease().await.err();
+            assert!(matches!(error, Some(PlatformError::Unsupported(_))));
+            let test = WebPlatform::with_test_lease();
+            assert!(test.lease().await.unwrap().is_some());
+            assert!(test.lease().await.unwrap().is_some());
             return;
         }
         let lease = platform.lease().await.unwrap();

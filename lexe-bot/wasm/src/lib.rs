@@ -63,6 +63,20 @@ impl Client {
         Self(client::Client::fake(platform, signed_in))
     }
 
+    /// [`Client::fake`] for tests in Node, which has no Web Locks: every
+    /// such client gets the account, as no browser's may.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = fakeForTests)]
+    pub fn fake_for_tests(signed_in: bool) -> Client {
+        use std::sync::Arc;
+
+        use lexe_bot_client::platform::web::WebPlatform;
+        // `Client` takes an `Arc` on every target.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let platform = Arc::new(WebPlatform::with_test_lease());
+        Self(client::Client::fake(platform, signed_in))
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn with_config(config: lexe_bot_client::config::Config) -> Client {
         use std::sync::Arc;
