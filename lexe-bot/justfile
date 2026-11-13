@@ -52,13 +52,19 @@ wasm-smoke: (wasm-build "target/wasm-smoke")
 
 # Run the client's wasm32 tests in Node. With `WASM_BINDGEN_USE_BROWSER=1` and
 # `NO_HEADLESS=1`, the runner serves them to a browser instead.
-wasm-test:
+wasm-test *args:
     #!/usr/bin/env bash
     set -euo pipefail
     nixpkgs="github:NixOS/nixpkgs/$(jq -r .nodes.nixpkgs.locked.rev ../lexe-cloud/flake.lock)"
     cli=$(nix build --no-link --print-out-paths "$nixpkgs#wasm-bindgen-cli_0_2_126")
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$cli/bin/wasm-bindgen-test-runner" \
-        just _wasm test "-p lexe-bot-client"
+        just _wasm test "-p lexe-bot-client {{ args }}"
+
+# Time reading a replica of 100,000 records, as an account opens, in release.
+# In a browser, as above, it also times reading them from IndexedDB.
+wasm-bench:
+    just wasm-test --release --lib -- --include-ignored --nocapture \
+        reads_a_long_replica
 
 # Runs `cargo <command>` for wasm32. The tools come from the nixpkgs that
 # public/lexe-cloud's flake pins.

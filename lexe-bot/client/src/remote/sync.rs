@@ -402,3 +402,161 @@ mod helpers {
     }
 }
 
+/// What reading a long replica costs, as an account opens: `just
+/// wasm-bench`. In a browser it also reads the replica from IndexedDB.
+#[cfg(all(test, target_arch = "wasm32"))]
+mod bench {
+    use lexe_bot_core::{
+        ids::{ChatId, HomeId, ModelId, NodeId, WriterId},
+        log::{Body, Home, HomeKind, Node, Payload},
+    };
+    use lexe_crypto::ed25519;
+    use wasm_bindgen_test::{console_log, wasm_bindgen_test};
+
+    use super::*;
+    use crate::{
+        keys::Keys,
+        platform::{Platform, PlatformError, web::WebPlatform},
+    };
+
+    const RECORDS: u64 = 100_000;
+    const NODES_PER_CHAT: u64 = 100;
+
+    #[wasm_bindgen_test]
+    #[ignore]
+    async fn reads_a_long_replica() {
+        let keys = Keys::from_seed_bytes([7; 32]);
+        let log_key = keys.agent.derive_log_key();
+        let device = WriterId::from_array([1; 16]);
+        let home = HomeId::from_array([2; 16]);
+        let home_key = keys.agent.derive_home_key(&home);
+
+        // A home, then chats whose nodes take turns, as the home writes
+        // them.
+        let mut rng = SysRng::new();
+        let mut entries = Vec::new();
+        let mut seal = |writer, n, body, key| {
+            let record = Record {
+                v: Record::VERSION,
+                writer,
+                n,
+                at: 0,
+                body,
+            };
+            let sealed = log_key.seal_record(&mut rng, key, &record).unwrap();
+            let seq = entries.len() as u64 + 1;
+            let data = SealedRecord(sealed);
+            entries.push(LogEntry { seq, at: 0, data });
+        };
+        let pk = *home_key.public_key();
+        let body = Body::Home(Home {
+            home,
+            home_kind: HomeKind::Cloud,
+            name: "Cloud".to_owned(),
+            pk,
+            retired: false,
+        });
+        seal(device, 0, body, &keys.account);
+        let text =
+            "A sentence of the kind a chat has, give or take. ".repeat(8);
+        let mut parent = None;
+        for n in 0..RECORDS - 1 {
+            let chat = (n / NODES_PER_CHAT + 1) as u128;
+            let chat = ChatId::from_array(chat.to_be_bytes());
+            let body = match n % NODES_PER_CHAT {
+                0 => {
+                    parent = None;
+                    Body::Chat {
+                        chat,
+                        home,
+                        title: "A chat".to_owned(),
+                        model: None,
+                        re: None,
+                    }
+                }
+                i => {
+                    let payload = match i % 2 {
+                        1 => Payload::User {
+                            text: text.clone(),
+                            attachments: Vec::new(),
+                            author: home.into(),
+                            from: None,
+                        },
+                        _ => Payload::Assistant {
+                            text: text.clone(),
+                            reasoning: None,
+                            model: ModelId::from("glm-5.3"),
+                            usage: None,
+                        },
+                    };
+                    let id = NodeId::from_array((n as u128).to_be_bytes());
+                    let node = Node {
+                        id,
+                        chat,
+                        parent: parent.replace(id),
+                        at: 0,
+                        re: None,
+                        payload,
+                        harness: None,
+                    };
+                    Body::Node(node)
+                }
+            };
+            seal(home.into(), n, body, home_key.key_pair());
+        }
+        let bytes = entries.iter().map(|e| e.data.0.len()).sum::<usize>();
+        console_log!("{RECORDS} records, {bytes} bytes sealed");
+
+        let platform = WebPlatform::new();
+        let stored = match platform.clear().await {
+            Ok(()) => {
+                for page in entries.chunks(1000) {
+                    platform.append_log(page.to_vec()).await.unwrap();
+                }
+                true
+            }
+            Err(PlatformError::Unsupported(_)) => false,
+            Err(e) => panic!("{e}"),
+        };
+        if stored {
+            let start = js_sys::Date::now();
+            let mut after = 0;
+            loop {
+                let page =
+                    platform.load_log(after, Ctx::REPLICA_PAGE).await.unwrap();
+                let Some(last) = page.last() else { break };
+                after = last.seq;
+            }
+            assert_eq!(after, RECORDS);
+            let ms = js_sys::Date::now() - start;
+            console_log!("Read from IndexedDB: {ms} ms");
+            platform.clear().await.unwrap();
+        }
+
+        // The signature checks alone, which most of applying is.
+        let message = text.as_bytes();
+        let sig = home_key.key_pair().sign_raw(message);
+        let start = js_sys::Date::now();
+        for _ in 0..10_000 {
+            ed25519::verify::signed_bytes_by_signer(&pk, message, &sig)
+                .unwrap();
+        }
+        let ms = js_sys::Date::now() - start;
+        console_log!("10,000 signature checks: {ms} ms");
+
+        let mut state = AccountState::new(device, *keys.account.public_key());
+        let start = js_sys::Date::now();
+        let opened = helpers::open(&log_key, &entries);
+        let opening = js_sys::Date::now() - start;
+        helpers::apply(&mut state, opened);
+        let applying = js_sys::Date::now() - start - opening;
+        assert_eq!(state.model.seq(), RECORDS);
+        assert_eq!(state.model.rejected(), []);
+        assert_eq!(state.model.dropped().count, 0);
+        let per_record = (opening + applying) * 1000.0 / RECORDS as f64;
+        console_log!(
+            "Opened in {opening} ms, applied in {applying} ms: \
+             {per_record:.1} µs a record"
+        );
+    }
+}

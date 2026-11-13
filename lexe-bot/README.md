@@ -50,8 +50,9 @@ from the private one at the repo root, and use lexe.cloud's
 (`../lexe-cloud/`) by path.
 `just lexe-bot public ai-rust-ci` from the repo root checks it, including
 that what the web client runs builds for `wasm32-unknown-unknown`.
-`just wasm-build <dir>` builds the module and its bindings into `<dir>`, and
-`just wasm-smoke` drives the fake through a chat from Node.
+`just wasm-build <dir>` builds the module and its bindings into `<dir>`,
+`just wasm-smoke` drives the fake through a chat from Node, and
+`just wasm-bench` times reading a replica of 100,000 records in wasm.
 
 ## botd
 
