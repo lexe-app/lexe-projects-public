@@ -199,7 +199,7 @@
             touch $out
           '';
         # The host's key service releases by staging's log, as the image
-        # bakes it, and holds at most 4,096 deposits.
+        # bakes it, and holds at most 4,096 deposits, for 30 days each.
         key-service =
           let
             etc = lexe-cloud-host.config.environment.etc;
@@ -210,6 +210,7 @@
             hostd=${units}/lexe-cloud-hostd.service
             grep -qF -- '--key-service /etc/lexe-cloud/key-service.json' "$hostd"
             grep -qF -- '--max-deposits 4096' "$hostd"
+            grep -qF -- '--deposit-days 30' "$hostd"
             jq -e '.kind == "log"
               and .log_name == "staging.lexe.cloud/releases"
               and .allow_debug == false' ${policy}

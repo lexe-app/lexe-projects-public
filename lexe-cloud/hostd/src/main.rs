@@ -118,6 +118,9 @@ struct Args {
     /// The most deposits the key service holds at once.
     #[arg(long, default_value_t = 4096, requires = "key_service")]
     max_deposits: usize,
+    /// How many days the key service holds a deposit before it drops it.
+    #[arg(long, default_value_t = 30, requires = "key_service")]
+    deposit_days: u64,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -283,6 +286,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
             policy,
             release.version.clone(),
             args.max_deposits,
+            Duration::from_secs(args.deposit_days * 24 * 60 * 60),
         );
         Arc::new(key_service)
     });

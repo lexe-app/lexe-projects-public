@@ -166,6 +166,9 @@ pub struct DepositState {
     pub service: Option<String>,
     /// When the key host took it, in seconds since the Unix epoch.
     pub deposited_at: u64,
+    /// When the key host drops it, unreleased, in seconds since the Unix
+    /// epoch.
+    pub expires_at: u64,
 }
 
 /// The key host's answer to a [`SealedDeposit`]: the owner's deposit as it
@@ -722,6 +725,7 @@ mod test {
             data_disk_id: deposit.data_disk_id,
             service: deposit.service.as_ref().map(|s| s.name().to_owned()),
             deposited_at: 1,
+            expires_at: 2,
         }
     }
 

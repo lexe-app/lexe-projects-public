@@ -679,6 +679,7 @@ mod test {
             TargetPolicy::Fake,
             semver::Version::new(0, 1, 2),
             4096,
+            Duration::from_secs(3600),
         );
         let router = router(RouterState {
             key_service: Some(Arc::new(key_service)),
@@ -718,6 +719,7 @@ mod test {
                 lexe_cloud_core::key_service::TargetPolicy::Fake,
                 semver::Version::new(0, 1, 2),
                 4096,
+                Duration::from_secs(3600),
             );
             router(RouterState {
                 key_service: Some(Arc::new(key_service)),

@@ -641,9 +641,11 @@ A deposit:
    owner must have signed it (403 `NotOwner`). hostd holds the deposit in
    place of the owner's last one, or drops it, and answers `{ state, sig }`:
    the JSON of what it now holds for the owner, `{ instance_id,
-   data_disk_id, service, deposited_at }` or `null`, never the secret,
-   signed over the transcript. The client checks that it holds what was
-   sent. With `lexe-cloud.keyService.maxDeposits` deposits (default 4,096),
+   data_disk_id, service, deposited_at, expires_at }` or `null`, never the
+   secret, signed over the transcript. The client checks that it holds what
+   was sent. A deposit expires after `lexe-cloud.keyService.depositDays`
+   (default 30): hostd then drops it, unreleased, and its client leaves it
+   again before that. With `lexe-cloud.keyService.maxDeposits` deposits (default 4,096),
    a new owner's is refused, 503 `DepositsFull`, and none is dropped for
    it.
 
@@ -694,7 +696,7 @@ and hostd's restarts, but not a new VM. Deposits, records, the limits'
 counts, the floor and the keys and nonces issued are in hostd's memory
 only, and go when it stops; as the deposits go with them, a reset count
 releases nothing. A host secret is zeroized when its deposit is replaced,
-withdrawn or dropped, and so are the plaintexts it travels in: the sealed
+withdrawn, expires or is dropped, and so are the plaintexts it travels in: the sealed
 deposit as the key host opens it, and the provision request as it seals
 it. A tenant service's config, which may hold secrets, is not, as when
 hostd provisions a tenant.

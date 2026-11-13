@@ -839,6 +839,7 @@ mod test {
                 data_disk_id: opened.data_disk_id,
                 service: opened.service.as_ref().map(|s| s.name().to_owned()),
                 deposited_at: 1,
+                expires_at: 2,
             });
             let state = serde_json::to_string(&state).unwrap();
             let message = DepositResponse::signed_message(&transcript, &state);

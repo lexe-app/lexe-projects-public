@@ -67,6 +67,14 @@ in
           owner's deposit is refused; none is dropped for it.
         '';
       };
+      depositDays = mkOption {
+        type = types.ints.positive;
+        default = 30;
+        description = ''
+          How many days the key service holds a deposit before it drops it.
+          A client leaves it again before then.
+        '';
+      };
     };
   };
 
@@ -114,6 +122,7 @@ in
           ++ lib.optionals keyService [
             "--key-service /etc/${keyServiceFile}"
             "--max-deposits ${toString cfg.keyService.maxDeposits}"
+            "--deposit-days ${toString cfg.keyService.depositDays}"
           ]
         );
         Restart = "always";

@@ -67,6 +67,8 @@ pub struct KeyService {
     policy: TargetPolicy,
     /// The most deposits it holds at once.
     max_deposits: usize,
+    /// How long it holds a deposit before it drops it.
+    deposit_lifetime: Duration,
     state: Mutex<KeyState>,
 }
 
@@ -98,10 +100,12 @@ struct Owner {
     released: VecDeque<Instant>,
 }
 
-/// A deposit, and when it was taken.
+/// A deposit, and when it was taken and is dropped, in seconds since the
+/// Unix epoch.
 struct Held {
     deposit: Deposit,
     deposited_at: u64,
+    expires_at: u64,
 }
 
 /// A target that passed every check.
@@ -161,12 +165,14 @@ pub enum KeyServiceError {
 
 impl KeyService {
     /// A key service whose host runs `release`, which releases to hosts that
-    /// pass `policy`, and holds at most `max_deposits`.
+    /// pass `policy`, and holds at most `max_deposits`, each for
+    /// `deposit_lifetime`.
     pub fn new(
         host_key: Arc<HostKey>,
         policy: TargetPolicy,
         release: semver::Version,
         max_deposits: usize,
+        deposit_lifetime: Duration,
     ) -> Self {
         let floor = Floor {
             tree_size: 0,
@@ -183,6 +189,7 @@ impl KeyService {
             host_key,
             policy,
             max_deposits,
+            deposit_lifetime,
             state: Mutex::new(state),
         }
     }
@@ -230,6 +237,8 @@ impl KeyService {
             e => KeyServiceError::Open(e),
         })?;
 
+        let now = unix_secs(SystemTime::now());
+        state.drop_expired(now);
         match deposit {
             Some(deposit) => {
                 let holds = |o: &Owner| o.deposit.is_some();
@@ -240,7 +249,8 @@ impl KeyService {
                 }
                 let held = Held {
                     deposit,
-                    deposited_at: unix_secs(SystemTime::now()),
+                    deposited_at: now,
+                    expires_at: now + self.deposit_lifetime.as_secs(),
                 };
                 let service = held.deposit.service.as_ref().map(|s| s.name());
                 tracing::info!(%owner, ?service, "Took a deposit");
@@ -275,7 +285,8 @@ impl KeyService {
     ) -> Result<RecordsResponse, KeyServiceError> {
         request.verify().map_err(|_| KeyServiceError::NotOwner)?;
         let records = {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            state.drop_expired(unix_secs(SystemTime::now()));
             let owner = state.owners.get(&request.owner);
             Records {
                 deposit: owner
@@ -423,12 +434,28 @@ impl KeyService {
 }
 
 impl KeyState {
-    /// Checks that `owner` holds a deposit and is within its limit at `now`.
+    /// Drops every deposit that has expired at `now`, in seconds since the
+    /// Unix epoch.
+    fn drop_expired(&mut self, now: u64) {
+        let expired = |held: &Held| held.expires_at <= now;
+        for (owner, held) in &mut self.owners {
+            if held.deposit.as_ref().is_some_and(expired) {
+                held.deposit = None;
+                tracing::info!(%owner, "Dropped an expired deposit");
+            }
+        }
+        let empty = |o: &Owner| o.deposit.is_none() && o.records.is_empty();
+        self.owners.retain(|_, owner| !empty(owner));
+    }
+
+    /// Checks that `owner` holds a deposit, unexpired, and is within its
+    /// limit at `now`.
     fn check_owner(
         &mut self,
         owner: &UserPk,
         now: Instant,
     ) -> Result<(), KeyServiceError> {
+        self.drop_expired(unix_secs(SystemTime::now()));
         let held = self.owners.get_mut(owner).filter(|o| o.deposit.is_some());
         let held = held.ok_or(KeyServiceError::NoDeposit(*owner))?;
         if within_window(&mut held.released, now) >= RELEASES_PER_OWNER {
@@ -478,6 +505,7 @@ impl Held {
             data_disk_id: *data_disk_id,
             service: service.as_ref().map(|s| s.name().to_owned()),
             deposited_at: self.deposited_at,
+            expires_at: self.expires_at,
         }
     }
 }
@@ -686,6 +714,7 @@ mod test {
     };
 
     const ORIGIN: &str = "example.com/releases";
+    const DEPOSIT_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
     const AZURE_3_DOC: &str =
         include_str!("../../attest/tests/fixtures/azure-3-doc.json");
     const AZURE_3_MANIFEST: &str =
@@ -716,6 +745,7 @@ mod test {
                 policy,
                 release,
                 max_deposits,
+                DEPOSIT_LIFETIME,
             );
             Self { service, host_key }
         }
@@ -1075,6 +1105,26 @@ mod test {
         key_host.deposit(1, Some(&deposit(1))).unwrap();
         key_host.deposit(2, None).unwrap();
         key_host.deposit(3, Some(&deposit(3))).unwrap();
+    }
+
+    /// A deposit lasts its lifetime: its state says until when, and then it
+    /// is dropped, so no release of it begins.
+    #[test]
+    fn deposits_expire() {
+        let key_host = KeyHost::fake();
+        let state = key_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
+        let lifetime = DEPOSIT_LIFETIME.as_secs();
+        assert_eq!(state.expires_at, state.deposited_at + lifetime);
+        let begin = ReleaseBeginRequest { owner: owner_pk(1) };
+        key_host.service.begin(&begin).unwrap();
+
+        let mut held = key_host.service.state.lock().unwrap();
+        let owner = held.owners.get_mut(&owner_pk(1)).unwrap();
+        owner.deposit.as_mut().unwrap().expires_at = state.deposited_at;
+        drop(held);
+        let err = key_host.service.begin(&begin);
+        assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
+        assert_eq!(key_host.records(1), Records::default());
     }
 
     #[test]
