@@ -41,6 +41,9 @@ pub struct TooLong {
 /// Why a sealed record or blob didn't open. Never quotes the plaintext.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum OpenError {
+    /// Longer than its kind may take, so refused unread.
+    #[error("Too long to open")]
+    TooLong,
     /// The wrong key or kind, or tampered with or truncated.
     #[error("Does not open with the log key")]
     Decrypt,
@@ -94,7 +97,7 @@ impl LogKey {
         &self,
         sealed: &[u8],
     ) -> Result<SignedRecord, OpenError> {
-        let mut data = self.open(Self::RECORD_AAD, sealed)?;
+        let mut data = self.open(Self::RECORD_AAD, sealed, MAX_RECORD_LEN)?;
         let sig = data
             .first_chunk::<{ ed25519::Signature::LEN }>()
             .ok_or(OpenError::Malformed)?;
@@ -121,10 +124,13 @@ impl LogKey {
         hash: &BlobHash,
         sealed: &[u8],
     ) -> Result<Vec<u8>, OpenError> {
+        if sealed.len() > MAX_BLOB_LEN {
+            return Err(OpenError::TooLong);
+        }
         if sha256::digest(sealed).as_array() != hash.as_array() {
             return Err(OpenError::WrongHash);
         }
-        self.open(Self::BLOB_AAD, sealed)
+        self.open(Self::BLOB_AAD, sealed, MAX_BLOB_LEN)
     }
 
     fn seal<R: Crng>(
@@ -146,7 +152,17 @@ impl LogKey {
         Ok(sealed)
     }
 
-    fn open(&self, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, OpenError> {
+    /// Opens `sealed`, unless it is longer than `max`, which it refuses
+    /// unread.
+    fn open(
+        &self,
+        aad: &[u8],
+        sealed: &[u8],
+        max: usize,
+    ) -> Result<Vec<u8>, OpenError> {
+        if sealed.len() > max {
+            return Err(OpenError::TooLong);
+        }
         let plaintext = self
             .0
             .decrypt(&[aad], sealed.to_vec())
@@ -357,7 +373,8 @@ mod test {
             let aad = LogKey::BLOB_AAD;
             let sealed = key.seal(&mut rng, aad, &data, MAX_BLOB_LEN).unwrap();
             prop_assert_eq!(sealed.len(), frame::sealed_len(data.len()));
-            prop_assert_eq!(key.open(aad, &sealed).unwrap(), data);
+            let opened = key.open(aad, &sealed, MAX_BLOB_LEN).unwrap();
+            prop_assert_eq!(opened, data);
         }
     }
 
@@ -467,6 +484,27 @@ mod test {
         );
     }
 
+    /// What is longer than its kind may take is refused unread: a blob
+    /// before its hash is checked. What is at the limit is read, and here
+    /// doesn't decrypt.
+    #[test]
+    fn opening_refuses_what_is_too_long() {
+        let key = log_key(1);
+        let at_limit = vec![0; MAX_RECORD_LEN];
+        let err = key.open_record(&at_limit).unwrap_err();
+        assert_eq!(err, OpenError::Decrypt);
+        let over = vec![0; MAX_RECORD_LEN + 1];
+        assert_eq!(key.open_record(&over).unwrap_err(), OpenError::TooLong);
+
+        let at_limit = vec![0; MAX_BLOB_LEN];
+        let hash = BlobHash::from_array(sha256::digest(&at_limit).to_array());
+        let err = key.open_blob(&hash, &at_limit).unwrap_err();
+        assert_eq!(err, OpenError::Decrypt);
+        let over = vec![0; MAX_BLOB_LEN + 1];
+        let err = key.open_blob(&hash, &over).unwrap_err();
+        assert_eq!(err, OpenError::TooLong);
+    }
+
     /// Frames that a key holder could seal but no writer makes are refused:
     /// every reader must agree on what a record says.
     #[test]
@@ -482,7 +520,8 @@ mod test {
         let good = [&[0, 0, 0, 5][..], b"abcde", &[0]].concat();
         assert_eq!(good.len(), frame::padme(4 + 5));
         assert_eq!(
-            key.open(LogKey::BLOB_AAD, &seal_frame(&good)).unwrap(),
+            key.open(LogKey::BLOB_AAD, &seal_frame(&good), MAX_BLOB_LEN)
+                .unwrap(),
             b"abcde"
         );
 
@@ -499,7 +538,9 @@ mod test {
         ];
         for frame in malformed {
             let sealed = seal_frame(&frame);
-            let err = key.open(LogKey::BLOB_AAD, &sealed).unwrap_err();
+            let err = key
+                .open(LogKey::BLOB_AAD, &sealed, MAX_BLOB_LEN)
+                .unwrap_err();
             assert_eq!(err, OpenError::Padding, "{frame:?}");
         }
 
