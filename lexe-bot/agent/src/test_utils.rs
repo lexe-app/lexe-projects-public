@@ -1,0 +1,995 @@
+//! Stand-ins for other crates' tests: a harness that plays a script, a
+//! computer held in memory, and a sink that records what a turn makes.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::Range,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::Mutex,
+    task::{Context, Poll},
+};
+
+use async_trait::async_trait;
+use futures_channel::oneshot;
+use futures_core::Stream;
+use lexe_bot_core::{
+    ids::NodeId,
+    log::{Gate, Node, Part, Payload},
+    session::{ComputerState, DeltaField},
+};
+use lexe_byte_array::ByteArray;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    computer::{
+        Computer, ComputerError, DirEntry, EntryKind, Exec, ExecEvent,
+        ExecStream, ExitStatus,
+    },
+    harness::{
+        Control, Harness, HarnessError, SinkError, Turn, TurnControl, TurnEnd,
+        TurnSink,
+    },
+};
+
+// --- Harness --- //
+
+/// A harness that plays one script per turn, in order, keeps the turns it
+/// was given, and keeps [`Harness::run`]'s contract.
+///
+/// Before its script, it finishes what the path left open: a tool call
+/// that was interrupted, or a gated call whose approval `ctl` holds. Before
+/// each step, it takes what `ctl` holds: a stop ends the turn, and each
+/// steer is finished as a user node. What arrives during the last step
+/// stays.
+pub struct ScriptedHarness {
+    scripts: Mutex<VecDeque<Vec<Step>>>,
+    turns: Mutex<Vec<Turn>>,
+}
+
+/// A step of a [`ScriptedHarness`]'s script.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// Streams `deltas` of a new item, then finishes it as `payload`.
+    Item {
+        deltas: Vec<(DeltaField, String)>,
+        payload: Payload,
+    },
+    /// Calls the `shell` tool: stores the call, runs `argv` on the computer
+    /// once it is ready, and stores a result with its standard output.
+    Exec { call: String, argv: Vec<String> },
+    /// The same, with the call gated: it runs once approved.
+    GatedExec { call: String, argv: Vec<String> },
+    /// Waits for the next control.
+    Wait,
+}
+
+/// The `shell` tool's input.
+#[derive(Serialize, Deserialize)]
+struct ShellInput {
+    argv: Vec<String>,
+}
+
+impl ScriptedHarness {
+    pub fn new(scripts: impl IntoIterator<Item = Vec<Step>>) -> Self {
+        Self {
+            scripts: Mutex::new(scripts.into_iter().collect()),
+            turns: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The turns it ran, in order.
+    pub fn turns(&self) -> Vec<Turn> {
+        self.turns.lock().unwrap().clone()
+    }
+
+    /// Finishes what `path` left open: an interrupted call, as an error,
+    /// and a gated call, if `ctl` holds its approval.
+    async fn resume(
+        path: &[Node],
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        let Some(head) = path.last() else {
+            return Ok(None);
+        };
+        match &head.payload {
+            Payload::ToolCall {
+                call, gate: None, ..
+            } => Self::fail(out, call, "Interrupted; not run again").await?,
+            Payload::ToolCall {
+                call,
+                input,
+                gate: Some(_),
+                ..
+            } => {
+                let argv = serde_json::from_str::<ShellInput>(input)
+                    .map_err(|e| HarnessError::Invalid(e.to_string()))?
+                    .argv;
+                return Self::gate(computer, out, ctl, head.id, call, argv)
+                    .await;
+            }
+            Payload::Approval { call, allow, .. } => {
+                let call = path.iter().find_map(|node| match &node.payload {
+                    Payload::ToolCall { call: name, .. }
+                        if node.id == *call =>
+                        Some(name.clone()),
+                    _ => None,
+                });
+                let call = call.ok_or_else(|| {
+                    HarnessError::Invalid("An approval of no call".into())
+                })?;
+                let error = match allow {
+                    true => "Interrupted; not run again",
+                    false => "Denied",
+                };
+                Self::fail(out, &call, error).await?;
+            }
+            _ => (),
+        }
+        Ok(None)
+    }
+
+    /// Stores a `shell` call of `argv`, then runs it, at once if ungated.
+    async fn shell(
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+        call: String,
+        argv: Vec<String>,
+        gate: Option<Gate>,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        let input = ShellInput { argv };
+        let node = out.begin();
+        let payload = Payload::ToolCall {
+            call: call.clone(),
+            name: "shell".to_owned(),
+            input: serde_json::to_string(&input).expect("Serializes"),
+            gate,
+        };
+        out.finish(node, payload, None).await?;
+        match gate {
+            None => Self::exec(computer, out, call, input.argv).await?,
+            Some(_) =>
+                return Self::gate(computer, out, ctl, node, &call, input.argv)
+                    .await,
+        }
+        Ok(None)
+    }
+
+    /// At gated call `node`: stores its approval from `ctl`, then runs it
+    /// if allowed, or ends the turn to wait for one.
+    async fn gate(
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+        node: NodeId,
+        call: &str,
+        argv: Vec<String>,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        let Some(approval) = ctl.approval(&node) else {
+            return Ok(Some(TurnEnd::Approval { call: node }));
+        };
+        let payload = Payload::Approval {
+            call: node,
+            allow: approval.allow,
+            sig: approval.sig,
+        };
+        out.finish(approval.node, payload, None).await?;
+        match approval.allow {
+            true => Self::exec(computer, out, call.to_owned(), argv).await?,
+            false => Self::fail(out, call, "Denied").await?,
+        }
+        Ok(None)
+    }
+
+    /// Runs `argv` once the computer is ready, and stores its result.
+    async fn exec(
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        call: String,
+        argv: Vec<String>,
+    ) -> Result<(), HarnessError> {
+        computer.ready().await?;
+        let exec = Exec {
+            argv,
+            ..Exec::default()
+        };
+        let (stdout, _, status) = computer.exec(exec).await?.output().await;
+        let text = String::from_utf8_lossy(&stdout).into_owned();
+        let item = out.begin();
+        out.delta(item, DeltaField::ToolOutput, &text);
+        let payload = Payload::ToolResult {
+            call,
+            output: vec![Part::Text { text }],
+            is_error: status != ExitStatus::Code(0),
+        };
+        out.finish(item, payload, None).await?;
+        Ok(())
+    }
+
+    /// Stores an error result of `call`.
+    async fn fail(
+        out: &mut dyn TurnSink,
+        call: &str,
+        error: &str,
+    ) -> Result<(), HarnessError> {
+        let item = out.begin();
+        let payload = Payload::ToolResult {
+            call: call.to_owned(),
+            output: vec![Part::Text {
+                text: error.to_owned(),
+            }],
+            is_error: true,
+        };
+        out.finish(item, payload, None).await?;
+        Ok(())
+    }
+
+    /// Whether `control` stops the turn, finishing a steer as a user node.
+    /// An approval of no waiting call is dropped.
+    async fn take(
+        control: Control,
+        out: &mut dyn TurnSink,
+    ) -> Result<bool, HarnessError> {
+        match control {
+            Control::Stop => return Ok(true),
+            Control::Steer(steer) => {
+                let payload = Payload::User {
+                    text: steer.text,
+                    attachments: steer.attachments,
+                    author: steer.author,
+                    from: None,
+                };
+                out.finish(steer.node, payload, None).await?;
+            }
+            Control::Approval(_) => (),
+        }
+        Ok(false)
+    }
+}
+
+#[async_trait]
+impl Harness for ScriptedHarness {
+    async fn run(
+        &self,
+        turn: Turn,
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+    ) -> Result<TurnEnd, HarnessError> {
+        self.turns.lock().unwrap().push(turn.clone());
+        if let Some(end) = Self::resume(&turn.path, computer, out, ctl).await? {
+            return Ok(end);
+        }
+        let script = self.scripts.lock().unwrap().pop_front();
+        let script = script
+            .ok_or_else(|| HarnessError::Invalid("No script left".into()))?;
+
+        for step in script {
+            while let Some(control) = ctl.try_recv() {
+                if Self::take(control, out).await? {
+                    return Ok(TurnEnd::Stopped);
+                }
+            }
+            let end = match step {
+                Step::Item { deltas, payload } => {
+                    let item = out.begin();
+                    for (field, text) in deltas {
+                        out.delta(item, field, &text);
+                    }
+                    let entry = "{\"scripted\": true}".to_owned();
+                    out.finish(item, payload, Some(entry)).await?;
+                    None
+                }
+                Step::Exec { call, argv } =>
+                    Self::shell(computer, out, ctl, call, argv, None).await?,
+                Step::GatedExec { call, argv } => {
+                    let gate = Some(Gate::Approval);
+                    Self::shell(computer, out, ctl, call, argv, gate).await?
+                }
+                Step::Wait => match ctl.recv().await {
+                    Some(control) => Self::take(control, out)
+                        .await?
+                        .then_some(TurnEnd::Stopped),
+                    None => Some(TurnEnd::Stopped),
+                },
+            };
+            if let Some(end) = end {
+                return Ok(end);
+            }
+        }
+        Ok(TurnEnd::Done)
+    }
+
+    async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
+        let len = turn.path.len();
+        Ok(Payload::Summary {
+            text: format!("{len} nodes"),
+        })
+    }
+}
+
+/// A sink that keeps what a turn makes, in order, and hands out item ids
+/// `01…01`, `02…02` and so on.
+#[derive(Debug, Default)]
+pub struct RecordingSink {
+    begun: u8,
+    /// Fails to store any node while set.
+    pub refuse: bool,
+    pub events: Vec<SinkEvent>,
+}
+
+/// What a [`RecordingSink`] was given.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SinkEvent {
+    Begin(NodeId),
+    Delta(NodeId, DeltaField, String),
+    Finish(NodeId, Payload),
+}
+
+impl RecordingSink {
+    /// The finished nodes, in order.
+    pub fn finished(&self) -> Vec<(NodeId, &Payload)> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                SinkEvent::Finish(id, payload) => Some((*id, payload)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[async_trait]
+impl TurnSink for RecordingSink {
+    fn begin(&mut self) -> NodeId {
+        self.begun += 1;
+        let item = NodeId::from_array([self.begun; 16]);
+        self.events.push(SinkEvent::Begin(item));
+        item
+    }
+
+    fn delta(&mut self, item: NodeId, field: DeltaField, text: &str) {
+        let event = SinkEvent::Delta(item, field, text.to_owned());
+        self.events.push(event);
+    }
+
+    async fn finish(
+        &mut self,
+        item: NodeId,
+        payload: Payload,
+        _: Option<String>,
+    ) -> Result<(), SinkError> {
+        if self.refuse {
+            return Err(SinkError("Refused".to_owned()));
+        }
+        self.events.push(SinkEvent::Finish(item, payload));
+        Ok(())
+    }
+}
+
+// --- Computer --- //
+
+/// A computer held in memory: files in a map, and commands answered by a
+/// handler, each kept for the test to read.
+pub struct MemoryComputer(Mutex<Memory>);
+
+struct Memory {
+    state: ComputerState,
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    execs: Vec<Exec>,
+    handler: Option<ExecHandler>,
+    /// Woken when the state leaves `starting`.
+    waiters: Vec<oneshot::Sender<()>>,
+}
+
+type ExecHandler = Box<dyn Fn(&Exec) -> ExecOutput + Send>;
+
+/// What a [`MemoryComputer`]'s command prints and how it exits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub status: ExitStatus,
+}
+
+impl MemoryComputer {
+    /// A computer in `state`, whose commands print nothing and exit 0.
+    pub fn new(state: ComputerState) -> Self {
+        Self(Mutex::new(Memory {
+            state,
+            files: BTreeMap::new(),
+            execs: Vec::new(),
+            handler: None,
+            waiters: Vec::new(),
+        }))
+    }
+
+    /// Moves it to `state`, waking whoever waits for it to be ready.
+    pub fn set_state(&self, state: ComputerState) {
+        let mut memory = self.0.lock().unwrap();
+        memory.state = state;
+        if state != ComputerState::Starting {
+            for waiter in memory.waiters.drain(..) {
+                let _ = waiter.send(());
+            }
+        }
+    }
+
+    /// Answers each command with `handler`, which runs under the
+    /// computer's lock and so must not call it.
+    pub fn on_exec(
+        &self,
+        handler: impl Fn(&Exec) -> ExecOutput + Send + 'static,
+    ) {
+        self.0.lock().unwrap().handler = Some(Box::new(handler));
+    }
+
+    /// The commands run, in order.
+    pub fn execs(&self) -> Vec<Exec> {
+        self.0.lock().unwrap().execs.clone()
+    }
+
+    pub fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().files.get(path.as_ref()).cloned()
+    }
+}
+
+#[async_trait]
+impl Computer for MemoryComputer {
+    fn state(&self) -> ComputerState {
+        self.0.lock().unwrap().state
+    }
+
+    async fn ready(&self) -> Result<(), ComputerError> {
+        loop {
+            let waiter = {
+                let mut memory = self.0.lock().unwrap();
+                match memory.state {
+                    ComputerState::Ready => return Ok(()),
+                    ComputerState::Absent
+                    | ComputerState::Failed
+                    | ComputerState::Unknown =>
+                        return Err(ComputerError::Unavailable),
+                    ComputerState::Starting => {
+                        let (tx, rx) = oneshot::channel();
+                        memory.waiters.push(tx);
+                        rx
+                    }
+                }
+            };
+            let _ = waiter.await;
+        }
+    }
+
+    async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError> {
+        let mut memory = self.0.lock().unwrap();
+        if memory.state != ComputerState::Ready {
+            return Err(ComputerError::Unavailable);
+        }
+        let output = match &memory.handler {
+            Some(handler) => handler(&cmd),
+            None => ExecOutput {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                status: ExitStatus::Code(0),
+            },
+        };
+        memory.execs.push(cmd);
+        let events = VecDeque::from([
+            ExecEvent::Stdout(output.stdout),
+            ExecEvent::Stderr(output.stderr),
+            ExecEvent::Exit(output.status),
+        ]);
+        Ok(ExecStream::new(Events(events)))
+    }
+
+    async fn read(
+        &self,
+        path: &Path,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ComputerError> {
+        let memory = self.0.lock().unwrap();
+        let data = memory
+            .files
+            .get(path)
+            .ok_or_else(|| ComputerError::NotFound(path.to_owned()))?;
+        let Some(range) = range else {
+            return Ok(data.clone());
+        };
+        let len = data.len();
+        let clamp = |at: u64| usize::try_from(at).unwrap_or(len).min(len);
+        let (start, end) = (clamp(range.start), clamp(range.end));
+        Ok(data[start..end.max(start)].to_vec())
+    }
+
+    async fn write(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        let mut memory = self.0.lock().unwrap();
+        memory.files.insert(path.to_owned(), data.to_vec());
+        Ok(())
+    }
+
+    async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+        let memory = self.0.lock().unwrap();
+        let mut entries = Vec::new();
+        let mut dirs = BTreeSet::new();
+        for (file, data) in memory.files.range(path.to_owned()..) {
+            let Ok(rest) = file.strip_prefix(path) else {
+                break;
+            };
+            let mut components = rest.components();
+            let Some(name) = components.next() else {
+                continue;
+            };
+            let name = name.as_os_str().to_string_lossy().into_owned();
+            if components.next().is_some() {
+                dirs.insert(name);
+            } else {
+                entries.push(DirEntry {
+                    name,
+                    kind: EntryKind::File,
+                    size: data.len() as u64,
+                });
+            }
+        }
+        if entries.is_empty() && dirs.is_empty() {
+            return Err(ComputerError::NotFound(path.to_owned()));
+        }
+        entries.extend(dirs.into_iter().map(|name| DirEntry {
+            name,
+            kind: EntryKind::Dir,
+            size: 0,
+        }));
+        Ok(entries)
+    }
+}
+
+/// A command's events, all at once.
+struct Events(VecDeque<ExecEvent>);
+
+impl Stream for Events {
+    type Item = ExecEvent;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<ExecEvent>> {
+        Poll::Ready(self.0.pop_front())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use futures_executor::block_on;
+    use futures_util::future::{self, BoxFuture};
+    use lexe_bot_core::{
+        ids::{ChatId, ModelId, WriterId},
+        log::{Mode, Prompt},
+    };
+
+    use super::*;
+    use crate::harness::{Approval, Steer, TurnHandle};
+
+    fn turn(path: Vec<Node>) -> Turn {
+        Turn {
+            path,
+            prompt: Prompt {
+                system: "You are helpful.".to_owned(),
+                tools: Vec::new(),
+            },
+            model: ModelId::from("glm-5.3"),
+            mode: Mode::Ask,
+        }
+    }
+
+    fn assistant(text: &str) -> Payload {
+        Payload::Assistant {
+            text: text.to_owned(),
+            reasoning: None,
+            model: ModelId::from("glm-5.3"),
+            usage: None,
+        }
+    }
+
+    fn reply(text: &str) -> Step {
+        Step::Item {
+            deltas: vec![(DeltaField::Text, text.to_owned())],
+            payload: assistant(text),
+        }
+    }
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn exec(args: &[&str]) -> Step {
+        Step::Exec {
+            call: "call_1".to_owned(),
+            argv: argv(args),
+        }
+    }
+
+    fn steer() -> Steer {
+        Steer {
+            node: NodeId::from_array([0xf1; 16]),
+            text: "Also this".to_owned(),
+            attachments: Vec::new(),
+            author: WriterId::from_array([0xd0; 16]),
+        }
+    }
+
+    fn output(stdout: &str, code: i32) -> ExecOutput {
+        ExecOutput {
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            status: ExitStatus::Code(code),
+        }
+    }
+
+    /// A node of a path for a turn to run from.
+    fn path_node(byte: u8, payload: Payload) -> Node {
+        Node {
+            id: NodeId::from_array([byte; 16]),
+            chat: ChatId::from_array([2; 16]),
+            parent: (byte > 0xa0).then(|| NodeId::from_array([byte - 1; 16])),
+            at: 0,
+            re: None,
+            payload,
+            harness: None,
+        }
+    }
+
+    /// A path that ends in a `shell` call of `echo hi`.
+    fn path_to_call(gate: Option<Gate>) -> Vec<Node> {
+        let user = Payload::User {
+            text: "Say hi".to_owned(),
+            attachments: Vec::new(),
+            author: WriterId::from_array([0xd0; 16]),
+            from: None,
+        };
+        let call = Payload::ToolCall {
+            call: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            input: "{\"argv\":[\"echo\",\"hi\"]}".to_owned(),
+            gate,
+        };
+        vec![path_node(0xa0, user), path_node(0xa1, call)]
+    }
+
+    fn call_node() -> NodeId {
+        NodeId::from_array([0xa1; 16])
+    }
+
+    /// Runs `script` as one turn from `path`, and `during` beside it, which
+    /// gets the turn's handle.
+    fn run(
+        script: Vec<Step>,
+        path: Vec<Node>,
+        computer: &MemoryComputer,
+        during: impl FnOnce(TurnHandle) -> BoxFuture<'static, ()>,
+    ) -> (Result<TurnEnd, HarnessError>, RecordingSink, TurnControl) {
+        let harness = ScriptedHarness::new([script]);
+        let mut sink = RecordingSink::default();
+        let (mut ctl, handle) = TurnControl::new();
+        let turn = harness.run(turn(path), computer, &mut sink, &mut ctl);
+        let (end, ()) = block_on(future::join(turn, during(handle)));
+        (end, sink, ctl)
+    }
+
+    fn nothing(_: TurnHandle) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn result_text(payload: &Payload) -> (&str, bool) {
+        let Payload::ToolResult {
+            output, is_error, ..
+        } = payload
+        else {
+            panic!("Not a result: {payload:?}");
+        };
+        let [Part::Text { text }] = &output[..] else {
+            panic!("Not text: {output:?}");
+        };
+        (text, *is_error)
+    }
+
+    #[test]
+    fn a_turn_streams_items_and_finishes_them_in_order() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let script = vec![reply("Hello"), reply("Again")];
+        let (end, sink, _) = run(script, vec![], &computer, nothing);
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let (one, two) =
+            (NodeId::from_array([1; 16]), NodeId::from_array([2; 16]));
+        assert_eq!(
+            sink.events,
+            [
+                SinkEvent::Begin(one),
+                SinkEvent::Delta(one, DeltaField::Text, "Hello".to_owned()),
+                SinkEvent::Finish(one, assistant("Hello")),
+                SinkEvent::Begin(two),
+                SinkEvent::Delta(two, DeltaField::Text, "Again".to_owned()),
+                SinkEvent::Finish(two, assistant("Again")),
+            ]
+        );
+    }
+
+    /// A tool call made before the computer is ready waits for it.
+    #[test]
+    fn a_tool_call_waits_for_the_computer() {
+        let computer = MemoryComputer::new(ComputerState::Starting);
+        computer.on_exec(|exec| output(&exec.argv.join(" "), 0));
+        let harness = ScriptedHarness::new([vec![exec(&["echo", "hi"])]]);
+        let mut sink = RecordingSink::default();
+        let (mut ctl, _handle) = TurnControl::new();
+        let turn = harness.run(turn(vec![]), &computer, &mut sink, &mut ctl);
+        let start = async {
+            assert!(computer.execs().is_empty());
+            computer.set_state(ComputerState::Ready);
+        };
+        let (end, ()) = block_on(future::join(turn, start));
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        assert_eq!(computer.execs()[0].argv, ["echo", "hi"]);
+
+        let finished = sink.finished();
+        let Payload::ToolCall { name, input, .. } = finished[0].1 else {
+            panic!("Not a call");
+        };
+        assert_eq!(name, "shell");
+        assert_eq!(input, "{\"argv\":[\"echo\",\"hi\"]}");
+        assert_eq!(result_text(finished[1].1), ("echo hi", false));
+
+        // A failed computer fails the turn.
+        let computer = MemoryComputer::new(ComputerState::Failed);
+        let (end, _, _) = run(vec![exec(&[])], vec![], &computer, nothing);
+        assert!(matches!(
+            end,
+            Err(HarnessError::Computer(ComputerError::Unavailable)),
+        ));
+    }
+
+    /// A call whose node isn't stored doesn't run.
+    #[test]
+    fn a_tool_call_runs_only_once_stored() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let harness = ScriptedHarness::new([vec![exec(&["rm", "x"])]]);
+        let mut sink = RecordingSink {
+            refuse: true,
+            ..RecordingSink::default()
+        };
+        let (mut ctl, _handle) = TurnControl::new();
+        let end =
+            block_on(harness.run(turn(vec![]), &computer, &mut sink, &mut ctl));
+        assert!(matches!(end, Err(HarnessError::Sink(_))));
+        assert!(computer.execs().is_empty());
+    }
+
+    /// A call that may have started and has no result is finished as an
+    /// error, and never run again: an ungated call, or an allowed one.
+    #[test]
+    fn an_interrupted_call_is_not_run_again() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let allowed = Payload::Approval {
+            call: call_node(),
+            allow: true,
+            sig: None,
+        };
+        let mut approved = path_to_call(Some(Gate::Approval));
+        approved.push(path_node(0xa2, allowed));
+        for path in [path_to_call(None), approved] {
+            let (end, sink, _) =
+                run(vec![reply("Sorry")], path, &computer, nothing);
+            assert_eq!(end.unwrap(), TurnEnd::Done);
+            let finished = sink.finished();
+            let (text, is_error) = result_text(finished[0].1);
+            assert!(text.starts_with("Interrupted"), "{text}");
+            assert!(is_error);
+            assert_eq!(finished[1].1, &assistant("Sorry"));
+        }
+        assert!(computer.execs().is_empty());
+    }
+
+    /// A gated call ends the turn until its approval comes; the next turn
+    /// stores the approval under the id `botd` drew, then runs the call, or
+    /// doesn't if denied.
+    #[test]
+    fn a_gated_call_waits_for_its_approval() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        computer.on_exec(|_| output("hi", 0));
+        let gated = Step::GatedExec {
+            call: "call_1".to_owned(),
+            argv: argv(&["echo", "hi"]),
+        };
+        let (end, sink, _) = run(vec![gated], vec![], &computer, nothing);
+        let call = NodeId::from_array([1; 16]);
+        assert_eq!(end.unwrap(), TurnEnd::Approval { call });
+        assert!(matches!(
+            sink.finished()[0].1,
+            Payload::ToolCall {
+                gate: Some(Gate::Approval),
+                ..
+            },
+        ));
+        assert!(computer.execs().is_empty());
+
+        // From the same path, without an approval, it still waits.
+        let path = path_to_call(Some(Gate::Approval));
+        let (end, _, _) = run(vec![], path.clone(), &computer, nothing);
+        let call = call_node();
+        assert_eq!(end.unwrap(), TurnEnd::Approval { call });
+
+        for allow in [true, false] {
+            let approval = Approval {
+                node: NodeId::from_array([0xf2; 16]),
+                call,
+                allow,
+                sig: None,
+            };
+            let (end, sink, _) =
+                run(vec![reply("Done")], path.clone(), &computer, |handle| {
+                    assert!(handle.approve(approval));
+                    Box::pin(async {})
+                });
+            assert_eq!(end.unwrap(), TurnEnd::Done);
+            let finished = sink.finished();
+            assert_eq!(
+                finished[0],
+                (
+                    NodeId::from_array([0xf2; 16]),
+                    &Payload::Approval {
+                        call,
+                        allow,
+                        sig: None,
+                    }
+                )
+            );
+            let expected = match allow {
+                true => ("hi", false),
+                false => ("Denied", true),
+            };
+            assert_eq!(result_text(finished[1].1), expected);
+            assert_eq!(finished[2].1, &assistant("Done"));
+        }
+        assert_eq!(computer.execs().len(), 1);
+    }
+
+    #[test]
+    fn a_turn_stops_and_steers() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let script = || vec![reply("One"), Step::Wait, reply("Two")];
+
+        let (end, sink, _) = run(script(), vec![], &computer, |handle| {
+            Box::pin(async move { assert!(handle.stop()) })
+        });
+        assert_eq!(end.unwrap(), TurnEnd::Stopped);
+        assert_eq!(sink.finished().len(), 1);
+
+        // A steer lands where the turn takes it, under the id it came with.
+        let (end, sink, _) = run(script(), vec![], &computer, |handle| {
+            Box::pin(async move { assert!(handle.steer(steer())) })
+        });
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let finished = sink.finished();
+        assert_eq!(finished.len(), 3);
+        assert_eq!(
+            finished[1],
+            (
+                steer().node,
+                &Payload::User {
+                    text: "Also this".to_owned(),
+                    attachments: Vec::new(),
+                    author: steer().author,
+                    from: None,
+                }
+            )
+        );
+    }
+
+    /// A steer that comes during the turn's last step stays for the next
+    /// turn.
+    #[test]
+    fn a_late_steer_stays() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let (handle_tx, handle_rx) = std::sync::mpsc::channel::<TurnHandle>();
+        computer.on_exec(move |_| {
+            handle_rx.recv().unwrap().steer(steer());
+            output("", 1)
+        });
+        let (end, sink, mut ctl) =
+            run(vec![exec(&[])], vec![], &computer, |handle| {
+                handle_tx.send(handle).unwrap();
+                Box::pin(async {})
+            });
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        assert_eq!(result_text(sink.finished()[1].1), ("", true));
+        assert_eq!(ctl.try_recv(), Some(Control::Steer(steer())));
+    }
+
+    /// Taking an approval leaves the other controls in order.
+    #[test]
+    fn approvals_are_taken_out_of_order() {
+        let (mut ctl, handle) = TurnControl::new();
+        let approval = |byte| Approval {
+            node: NodeId::from_array([0xf0; 16]),
+            call: NodeId::from_array([byte; 16]),
+            allow: true,
+            sig: None,
+        };
+        handle.steer(steer());
+        handle.approve(approval(1));
+        handle.approve(approval(2));
+        handle.stop();
+        assert_eq!(
+            ctl.approval(&NodeId::from_array([2; 16])),
+            Some(approval(2))
+        );
+        assert_eq!(ctl.approval(&NodeId::from_array([3; 16])), None);
+        assert_eq!(ctl.try_recv(), Some(Control::Steer(steer())));
+        assert_eq!(ctl.try_recv(), Some(Control::Approval(approval(1))));
+        assert_eq!(block_on(ctl.recv()), Some(Control::Stop));
+        assert_eq!(ctl.try_recv(), None);
+
+        // A handle reports the control gone, not whether a turn runs.
+        drop(ctl);
+        assert!(!handle.stop());
+    }
+
+    #[test]
+    fn the_memory_computer_keeps_files() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let path = Path::new;
+        block_on(async {
+            computer.write(path("/home/a.txt"), b"hello").await.unwrap();
+            computer
+                .write(path("/home/docs/b.txt"), b"hi")
+                .await
+                .unwrap();
+            computer.write(path("/homes"), b"").await.unwrap();
+
+            let read = computer.read(path("/home/a.txt"), None).await;
+            assert_eq!(read.unwrap(), b"hello");
+            let read = computer.read(path("/home/a.txt"), Some(1..3)).await;
+            assert_eq!(read.unwrap(), b"el");
+            let read = computer.read(path("/home/a.txt"), Some(4..99)).await;
+            assert_eq!(read.unwrap(), b"o");
+            assert_eq!(
+                computer.read(path("/home/c.txt"), None).await,
+                Err(ComputerError::NotFound(path("/home/c.txt").to_owned())),
+            );
+
+            let entries = computer.list(path("/home")).await.unwrap();
+            assert_eq!(
+                entries,
+                [
+                    DirEntry {
+                        name: "a.txt".to_owned(),
+                        kind: EntryKind::File,
+                        size: 5,
+                    },
+                    DirEntry {
+                        name: "docs".to_owned(),
+                        kind: EntryKind::Dir,
+                        size: 0,
+                    },
+                ]
+            );
+            assert!(computer.list(path("/nowhere")).await.is_err());
+        });
+        assert_eq!(computer.file("/home/docs/b.txt").unwrap(), b"hi");
+
+        for state in [ComputerState::Absent, ComputerState::Unknown] {
+            let computer = MemoryComputer::new(state);
+            assert_eq!(
+                block_on(computer.ready()),
+                Err(ComputerError::Unavailable)
+            );
+            assert!(block_on(computer.exec(Exec::default())).is_err());
+        }
+    }
+}

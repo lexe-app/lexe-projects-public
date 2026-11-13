@@ -1,0 +1,235 @@
+//! The harness: the program that runs a turn of the agent's loop, calling
+//! the model, running the tools it asks for, and calling it again.
+//!
+//! The log is the harness's only store, so a session is never resumed.
+//! Instead, a turn runs from a path through the chat's tree ([`Turn`]), and
+//! what it makes goes back into the log as nodes, in order ([`TurnSink`]).
+//! While it runs, `botd` can stop it, steer it with a new user message, or
+//! hand it the answer to a gated tool call ([`TurnControl`]).
+
+use std::{collections::VecDeque, future, pin::Pin};
+
+use async_trait::async_trait;
+use futures_channel::mpsc;
+use futures_core::Stream;
+use lexe_bot_core::{
+    ids::{ModelId, NodeId, WriterId},
+    log::{BlobRef, Mode, Node, Payload, Prompt},
+    session::DeltaField,
+};
+use lexe_crypto::ed25519;
+
+use crate::computer::{Computer, ComputerError};
+
+/// Runs turns of the agent's loop.
+#[async_trait]
+pub trait Harness: Send + Sync {
+    /// Runs one turn: calls the model, runs the tool calls it makes on
+    /// `computer`, and so on, until the model stops, `ctl` stops the turn,
+    /// or a gated call waits for approval.
+    ///
+    /// Streams each item to `out` as it is made, and finishes each in the
+    /// order it goes on the path. Between steps, takes what `ctl` holds: a
+    /// stop ends the turn, and a steering message goes on the path as a
+    /// user node where it is taken. A steer the turn doesn't take stays in
+    /// `ctl`, for `botd` to run after it.
+    ///
+    /// A tool call runs at most once. The harness runs a call only once its
+    /// node is stored, and a gated call only once an approval node that
+    /// allows it is stored. So a path that ends in a call that may have
+    /// started, with no result after it, was interrupted: an ungated call
+    /// as the head, or a gated one under an approval that allows it. `run`
+    /// finishes such a call with an error result that says so, and never
+    /// runs it.
+    ///
+    /// At a gated call, the harness takes the call's [`Approval`] from
+    /// `ctl` and finishes it as the approval node, under the id `botd`
+    /// drew, then runs the call, or finishes an error result if denied.
+    /// Without one, it ends the turn with [`TurnEnd::Approval`], and `botd`
+    /// runs the next turn from the same path once it has the answer.
+    async fn run(
+        &self,
+        turn: Turn,
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+    ) -> Result<TurnEnd, HarnessError>;
+
+    /// Summarizes `turn`'s path for compaction. The caller writes the
+    /// summary node, which then stands for everything before it.
+    async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError>;
+}
+
+/// What a turn runs from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    /// The chat's nodes from a root to its head, which the turn continues
+    /// from. Each node carries the harness's own entry, for exact replay.
+    pub path: Vec<Node>,
+    /// What a chat starts from while its path has no entries of the
+    /// harness's.
+    pub prompt: Prompt,
+    pub model: ModelId,
+    /// Which tool calls are gated.
+    pub mode: Mode,
+}
+
+/// How a turn ended.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TurnEnd {
+    /// The model answered and stopped.
+    Done,
+    /// [`TurnControl`] stopped it.
+    Stopped,
+    /// Tool call `call`, the turn's last node, waits for approval. The
+    /// turn's request stays unanswered, and the chat running.
+    Approval { call: NodeId },
+}
+
+/// Where a turn puts what it makes. `botd` streams deltas to the clients
+/// that watch the chat, and appends each finished node to the log, at the
+/// chat's head.
+#[async_trait]
+pub trait TurnSink: Send {
+    /// Starts an item, returning the id that its deltas and its node carry.
+    fn begin(&mut self) -> NodeId;
+
+    /// More of item `item`'s `field`. Lossy: a client that misses a delta
+    /// catches up from the finished node.
+    fn delta(&mut self, item: NodeId, field: DeltaField, text: &str);
+
+    /// Stores item `item` as the next node on the path, and returns once
+    /// it is stored. `harness` is the harness's own entry for it, as JSON
+    /// text. A steering message or an approval is finished under the id
+    /// that `botd` gave it.
+    async fn finish(
+        &mut self,
+        item: NodeId,
+        payload: Payload,
+        harness: Option<String>,
+    ) -> Result<(), SinkError>;
+}
+
+/// A node that wasn't stored.
+#[derive(Debug, thiserror::Error)]
+#[error("Failed to store a node: {0}")]
+pub struct SinkError(pub String);
+
+/// What `botd` tells a running turn, through a [`TurnHandle`].
+#[derive(Debug)]
+pub struct TurnControl {
+    rx: mpsc::UnboundedReceiver<Control>,
+    /// Controls taken out of order by [`Self::approval`], in order.
+    held: VecDeque<Control>,
+}
+
+/// `botd`'s end of a [`TurnControl`].
+#[derive(Clone, Debug)]
+pub struct TurnHandle(mpsc::UnboundedSender<Control>);
+
+/// Something for a running turn.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    /// End the turn.
+    Stop,
+    /// A user message sent while the turn runs.
+    Steer(Steer),
+    /// The answer to a gated tool call.
+    Approval(Approval),
+}
+
+/// A user message for a running turn. `botd` drew the node id, so that it
+/// can tie the node to the request it answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Steer {
+    pub node: NodeId,
+    pub text: String,
+    pub attachments: Vec<BlobRef>,
+    pub author: WriterId,
+}
+
+/// The answer to gated tool call `call`, from an `approve` request. `botd`
+/// drew the approval node's id, so that it can tie the node to the request
+/// it answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Approval {
+    pub node: NodeId,
+    pub call: NodeId,
+    pub allow: bool,
+    /// The request's, for a signed approval.
+    pub sig: Option<ed25519::Signature>,
+}
+
+/// Why a turn failed. What it finished before stays on the path.
+#[derive(Debug, thiserror::Error)]
+pub enum HarnessError {
+    /// The model provider failed.
+    #[error("Provider: {0}")]
+    Provider(String),
+    #[error("Computer: {0}")]
+    Computer(#[from] ComputerError),
+    #[error(transparent)]
+    Sink(#[from] SinkError),
+    /// The path can't be run from, such as one with another harness's
+    /// entries.
+    #[error("Invalid turn: {0}")]
+    Invalid(String),
+}
+
+impl TurnControl {
+    /// A control and the handle that feeds it.
+    pub fn new() -> (Self, TurnHandle) {
+        let (tx, rx) = mpsc::unbounded();
+        let held = VecDeque::new();
+        (Self { rx, held }, TurnHandle(tx))
+    }
+
+    /// The next control, if one waits.
+    pub fn try_recv(&mut self) -> Option<Control> {
+        self.held.pop_front().or_else(|| self.rx.try_recv().ok())
+    }
+
+    /// Waits for the next control; `None` once every handle is dropped.
+    /// Cancel-safe, so a harness can race it against the model's stream.
+    pub async fn recv(&mut self) -> Option<Control> {
+        if let Some(control) = self.held.pop_front() {
+            return Some(control);
+        }
+        future::poll_fn(|cx| Pin::new(&mut self.rx).poll_next(cx)).await
+    }
+
+    /// Takes the approval of gated call `call`, if one waits, leaving the
+    /// other controls in order.
+    pub fn approval(&mut self, call: &NodeId) -> Option<Approval> {
+        while let Ok(control) = self.rx.try_recv() {
+            self.held.push_back(control);
+        }
+        let at = self.held.iter().position(|control| {
+            matches!(control, Control::Approval(approval) if approval.call == *call)
+        })?;
+        match self.held.remove(at) {
+            Some(Control::Approval(approval)) => Some(approval),
+            _ => None,
+        }
+    }
+}
+
+impl TurnHandle {
+    /// Asks the turn to stop. Returns `false` if its [`TurnControl`] is
+    /// gone.
+    pub fn stop(&self) -> bool {
+        self.0.unbounded_send(Control::Stop).is_ok()
+    }
+
+    /// Hands the turn a steering message. Returns `false` if its
+    /// [`TurnControl`] is gone, as the message is then for the next turn.
+    pub fn steer(&self, steer: Steer) -> bool {
+        self.0.unbounded_send(Control::Steer(steer)).is_ok()
+    }
+
+    /// Hands the turn the answer to a gated call. Returns `false` if its
+    /// [`TurnControl`] is gone.
+    pub fn approve(&self, approval: Approval) -> bool {
+        self.0.unbounded_send(Control::Approval(approval)).is_ok()
+    }
+}

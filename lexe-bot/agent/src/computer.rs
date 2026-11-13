@@ -1,0 +1,138 @@
+//! The computer: where the agent's tools act. On a cloud home it is the
+//! tenant's container, reached over TCP through its tool server. On a
+//! machine home it is the machine itself. The harness's loop runs apart from
+//! it, so a reply that needs no tool doesn't wait for it to start.
+
+use std::{
+    future,
+    ops::Range,
+    path::{Path, PathBuf},
+    pin::Pin,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use futures_core::Stream;
+use lexe_bot_core::session::ComputerState;
+
+/// The machine the agent's tools act on.
+#[async_trait]
+pub trait Computer: Send + Sync {
+    /// Where it is now.
+    fn state(&self) -> ComputerState;
+
+    /// Waits until it is ready, as a tool call made before then must. Fails
+    /// if it failed, or is absent with nothing starting it.
+    async fn ready(&self) -> Result<(), ComputerError>;
+
+    /// Starts `cmd`. Dropping the stream kills it.
+    async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError>;
+
+    /// The file at `path`, or the bytes of it in `range`.
+    async fn read(
+        &self,
+        path: &Path,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ComputerError>;
+
+    /// Writes `data` to `path`, replacing the file, and creating it and its
+    /// parent directories if missing.
+    async fn write(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError>;
+
+    /// What the directory at `path` holds.
+    async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError>;
+}
+
+/// A command to run.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Exec {
+    /// The program and its arguments, as for `execve`: a shell command is
+    /// `["sh", "-c", command]`.
+    pub argv: Vec<String>,
+    /// The working directory; `None` for the agent's home directory.
+    pub cwd: Option<PathBuf>,
+    /// Set on top of the computer's environment.
+    pub env: Vec<(String, String)>,
+    /// Written to its standard input, which is then closed.
+    pub stdin: Vec<u8>,
+    /// Killed after this long.
+    pub timeout: Option<Duration>,
+}
+
+/// A running command's output, then its exit. Nothing follows the exit.
+pub struct ExecStream(Pin<Box<dyn Stream<Item = ExecEvent> + Send>>);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExecEvent {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    Exit(ExitStatus),
+}
+
+/// How a command ended.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ExitStatus {
+    Code(i32),
+    /// Killed by a signal, or for its timeout.
+    Killed,
+}
+
+/// An entry of a directory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirEntry {
+    pub name: String,
+    pub kind: EntryKind,
+    /// In bytes, for a file.
+    pub size: u64,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+/// Why the computer couldn't do something.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ComputerError {
+    /// It failed, or is absent with nothing starting it.
+    #[error("The computer is unavailable")]
+    Unavailable,
+    #[error("No such file or directory: {0}")]
+    NotFound(PathBuf),
+    #[error("Permission denied: {0}")]
+    PermissionDenied(PathBuf),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl ExecStream {
+    pub fn new(events: impl Stream<Item = ExecEvent> + Send + 'static) -> Self {
+        Self(Box::pin(events))
+    }
+
+    /// The next output, or the exit; `None` after the exit.
+    pub async fn next(&mut self) -> Option<ExecEvent> {
+        future::poll_fn(|cx| self.0.as_mut().poll_next(cx)).await
+    }
+
+    /// Everything until the exit: standard output, standard error and the
+    /// exit status, which is `Killed` if the stream ends without one.
+    pub async fn output(mut self) -> (Vec<u8>, Vec<u8>, ExitStatus) {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        while let Some(event) = self.next().await {
+            match event {
+                ExecEvent::Stdout(data) => stdout.extend(data),
+                ExecEvent::Stderr(data) => stderr.extend(data),
+                ExecEvent::Exit(status) => return (stdout, stderr, status),
+            }
+        }
+        (stdout, stderr, ExitStatus::Killed)
+    }
+}

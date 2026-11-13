@@ -5,5 +5,30 @@ edition = "2024"
 version = "0.0.0"
 publish = false
 
+[features]
+# The scripted harness and the in-memory computer, for other crates' tests.
+test-utils = ["dep:lexe-byte-array", "dep:serde", "dep:serde_json"]
+
 [dependencies]
+
+# --- LEXE --- #
+
 lexe-bot-core = { path = "../core" }
+lexe-byte-array = { workspace = true, optional = true }
+lexe-crypto = { workspace = true }
+
+# --- WORKSPACE --- #
+
+async-trait = { workspace = true }
+futures-channel = { workspace = true }
+futures-core = { workspace = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+futures-executor = { workspace = true }
+futures-util = { workspace = true }
+lexe-byte-array = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
