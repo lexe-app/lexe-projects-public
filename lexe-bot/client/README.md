@@ -42,8 +42,9 @@ server has it, so it survives a reload or a spell offline.
 
 What the client reads off the network is capped by size before it is
 buffered, with one exception a page can't avoid: a browser takes a whole
-WebSocket message before the page sees it, so an over-long one closes the
-socket only once the browser holds it.
+WebSocket message before the page can measure it, so on the web the cap on a
+socket's messages is no bound on memory. An over-long one closes the socket,
+but only once the browser holds all of it.
 Messages wait for the client in a queue of 64, and a socket whose queue
 overflows closes; catching up on the log goes through pages that the client
 asks for at its own pace.
