@@ -423,6 +423,20 @@ impl AdjustRequest {
     pub const MAX_NOTE_LEN: usize = 200;
 }
 
+/// A disk, as the cloud lists it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CloudDisk {
+    pub size_gb: u32,
+    /// The cloud's name for its type, as `StandardSSD_LRS`.
+    pub sku: String,
+    /// The VM it is attached to, by name.
+    pub attached_to: Option<String>,
+    /// Unix seconds.
+    pub created_at: u64,
+    /// The user its tag names, as tagged.
+    pub tagged_user: Option<String>,
+}
+
 // --- Site --- //
 
 /// `GET /api/v1/site`: the deployment serving the site, for anyone.
