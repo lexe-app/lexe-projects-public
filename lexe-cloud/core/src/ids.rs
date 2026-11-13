@@ -30,6 +30,14 @@ pub struct TenantId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 #[derive(Serialize, Deserialize)]
 pub struct DataDiskId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
+impl DataDiskId {
+    /// The name of the Azure managed disk the control plane makes for it,
+    /// by which a host finds the disk before it has a label.
+    pub fn azure_disk_name(&self) -> String {
+        format!("lexe-cloud-disk-{self}")
+    }
+}
+
 // --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
 
 lexe_byte_array::impl_byte_array!(HostId, 16);

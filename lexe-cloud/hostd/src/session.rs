@@ -42,8 +42,6 @@ pub struct Sessions {
     /// The key of the attested TLS certificate, which signs transcripts.
     host_key: Arc<HostKey>,
     rng: SystemRandom,
-    /// Each tenant's owner: the user key of the `R` that provisioned it.
-    owners: Mutex<HashMap<TenantId, UserPk>>,
     /// Sessions agreed and not opened yet.
     pending: Mutex<HashMap<SessionId, Pending>>,
 }
@@ -96,24 +94,17 @@ impl Sessions {
         Self {
             host_key,
             rng: SystemRandom::new(),
-            owners: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Records who provisioned `tenant_id`; only they open its desktop.
-    pub fn set_owner(&self, tenant_id: TenantId, owner: UserPk) {
-        self.owners.lock().unwrap().insert(tenant_id, owner);
-    }
-
-    /// Agrees a session for `request`'s tenant with its owner.
+    /// Agrees a session for `request`'s tenant with its `owner`, if it has
+    /// one yet: only they may ask.
     pub fn agree(
         &self,
         request: &SessionRequest,
+        owner: Option<UserPk>,
     ) -> Result<SessionResponse, SessionError> {
-        // Only the tenant's owner may ask.
-        let owner =
-            self.owners.lock().unwrap().get(&request.tenant_id).copied();
         let owner = owner.ok_or(SessionError::NotOwner)?;
         request.verify(&owner).map_err(|_| SessionError::NotOwner)?;
 
@@ -181,7 +172,8 @@ pub async fn session(
     State(state): State<RouterState>,
     LxJson(request): LxJson<SessionRequest>,
 ) -> Result<LxJson<SessionResponse>, SessionError> {
-    let response = state.sessions.agree(&request)?;
+    let owner = state.tenants.owner(&request.tenant_id);
+    let response = state.sessions.agree(&request, owner)?;
     let tenant_id = &request.tenant_id;
     tracing::info!("Agreed desktop session for tenant {tenant_id}");
     Ok(LxJson(response))
@@ -338,14 +330,14 @@ pub(crate) mod test {
         let (request, secret) = client(&root_secret(1));
 
         // Not provisioned yet, then provisioned by someone else.
-        let err = sessions.agree(&request).unwrap_err();
+        let err = sessions.agree(&request, None).unwrap_err();
         assert!(matches!(err, SessionError::NotOwner), "{err}");
-        sessions.set_owner(tenant(), root_secret(2).derive_user_pk());
-        let err = sessions.agree(&request).unwrap_err();
+        let other = Some(root_secret(2).derive_user_pk());
+        let err = sessions.agree(&request, other).unwrap_err();
         assert!(matches!(err, SessionError::NotOwner), "{err}");
 
-        sessions.set_owner(tenant(), root_secret(1).derive_user_pk());
-        let response = sessions.agree(&request).unwrap();
+        let owner = Some(root_secret(1).derive_user_pk());
+        let response = sessions.agree(&request, owner).unwrap();
         let key =
             client_key(host_key.public_key(), &request, &response, secret);
         let host_side = sessions.open(&response.session_id, &tenant()).unwrap();
@@ -359,15 +351,15 @@ pub(crate) mod test {
     #[test]
     fn sessions_open_for_their_tenant_until_they_expire() {
         let sessions = Sessions::new(host_key());
-        sessions.set_owner(tenant(), root_secret(1).derive_user_pk());
+        let owner = Some(root_secret(1).derive_user_pk());
         let (request, _) = client(&root_secret(1));
 
-        let response = sessions.agree(&request).unwrap();
+        let response = sessions.agree(&request, owner).unwrap();
         let other = TenantId::from_array([2; 16]);
         let err = sessions.open(&response.session_id, &other).unwrap_err();
         assert!(matches!(err, SessionError::NoSession), "{err}");
 
-        let response = sessions.agree(&request).unwrap();
+        let response = sessions.agree(&request, owner).unwrap();
         let id = response.session_id;
         sessions
             .pending
@@ -384,14 +376,14 @@ pub(crate) mod test {
     fn bad_client_keys_are_refused() {
         let sessions = Sessions::new(host_key());
         let root_secret = root_secret(1);
-        sessions.set_owner(tenant(), root_secret.derive_user_pk());
+        let owner = Some(root_secret.derive_user_pk());
         let request = SessionRequest::sign(
             &root_secret.derive_user_key_pair(),
             tenant(),
             SessionPk::new([4; 65]),
             Nonce::new([3; 32]),
         );
-        let err = sessions.agree(&request).unwrap_err();
+        let err = sessions.agree(&request, owner).unwrap_err();
         assert!(matches!(err, SessionError::BadRequest(_)), "{err}");
     }
 

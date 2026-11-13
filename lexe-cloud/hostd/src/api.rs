@@ -15,7 +15,7 @@ use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
     hostd_api::{
         Empty, ErrorResponse, HostdErrorKind, LoadReport, ProvisionRequest,
-        TenantStatus,
+        ProvisionWait, TenantStatus,
     },
     ids::TenantId,
     measure::Sha256Digest,
@@ -23,6 +23,7 @@ use lexe_cloud_core::{
 use lexe_sha256::sha256;
 use lexe_tokio::task::LxTask;
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 use tower::{BoxError, ServiceBuilder};
 
 use crate::{
@@ -38,12 +39,20 @@ use crate::{
 /// How many `/attest` requests may wait while the TPM quotes for another.
 /// The rest are answered 503 at once, rather than queueing without bound.
 const ATTEST_QUEUE: usize = 4;
-/// How many requests to each of the `/provision` routes may wait while the
-/// host provisions another, which takes the tenants' lock: as many as a
-/// shared host has slots (`lexe-cloud.tenantSlots`), so that every tenant's
-/// client can provision at once, as when a new host takes a tier's desktops.
-/// The rest are answered 503 at once.
+/// How many requests to each of the `/provision` routes may wait beyond
+/// those in progress: as many as a shared host has slots
+/// (`lexe-cloud.tenantSlots`), so that every tenant's client can provision
+/// at once, as when a new host takes a tier's desktops. The rest are
+/// answered 503 at once.
 const PROVISION_QUEUE: usize = 4;
+/// How many `GET /tenants/{tenant_id}` requests, which anyone may send, may
+/// wait while hostd checks a tenant's container and service for another.
+const TENANT_QUEUE: usize = 4;
+/// How many requests to `/provision` and `/provision/sealed` may be in
+/// progress at once: one for each slot of a shared host, as each may wait
+/// minutes for its data disk. They take the tenants' lock only to start and
+/// stop what is in the slots, one at a time.
+const PROVISION_CONCURRENCY: usize = 4;
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -72,18 +81,29 @@ pub struct RouterState {
 
 pub fn router(state: RouterState) -> Router {
     Router::new()
-        .route("/attest", shed_load(get(attest), ATTEST_QUEUE))
+        .route("/attest", shed_load(get(attest), 1, ATTEST_QUEUE))
         .route("/health", get(health))
-        .route("/provision", shed_load(post(provision), PROVISION_QUEUE))
+        .route(
+            "/provision",
+            shed_load(post(provision), PROVISION_CONCURRENCY, PROVISION_QUEUE),
+        )
         .route(
             "/provision/key",
-            shed_load(post(provision::provision_key), PROVISION_QUEUE),
+            shed_load(post(provision::provision_key), 1, PROVISION_QUEUE),
         )
         .route(
             "/provision/sealed",
-            shed_load(post(provision::provision_sealed), PROVISION_QUEUE),
+            shed_load(
+                post(provision::provision_sealed),
+                PROVISION_CONCURRENCY,
+                PROVISION_QUEUE,
+            ),
         )
         .route("/tenants", get(tenants))
+        .route(
+            "/tenants/{tenant_id}",
+            shed_load(get(tenant), 1, TENANT_QUEUE),
+        )
         .route("/tenants/{tenant_id}/sleep", post(sleep))
         .route("/load", get(load))
         .route("/session", post(session::session))
@@ -92,11 +112,15 @@ pub fn router(state: RouterState) -> Router {
 }
 
 /// Bounds `route`, whose work is serialized anyway, with the layers
-/// lexe-api's `LayerConfig` puts around a whole service: one request at a
-/// time, `queue` waiting, and the rest answered 503 at once. Requests share
-/// the bound only once the router has its state: until `Router::with_state`,
-/// axum layers a handler anew for every request.
-fn shed_load<S>(route: MethodRouter<S>, queue: usize) -> MethodRouter<S>
+/// lexe-api's `LayerConfig` puts around a whole service: `concurrency`
+/// requests at a time, `queue` waiting, and the rest answered 503 at once.
+/// Requests share the bound only once the router has its state: until
+/// `Router::with_state`, axum layers a handler anew for every request.
+fn shed_load<S>(
+    route: MethodRouter<S>,
+    concurrency: usize,
+    queue: usize,
+) -> MethodRouter<S>
 where
     S: Clone + Send + Sync + 'static,
 {
@@ -111,7 +135,7 @@ where
             .load_shed()
             // Holds the requests that wait, but one, which its worker holds.
             .buffer(queue - 1)
-            .concurrency_limit(1),
+            .concurrency_limit(concurrency),
     )
 }
 
@@ -151,24 +175,31 @@ async fn provision(
 }
 
 /// Starts `request`'s tenant, whose owner is then the request's, for `POST
-/// /provision` and `POST /provision/sealed` alike. It runs
-/// to the end even if the client goes, so that a tenant is never left half
-/// started.
+/// /provision` and `POST /provision/sealed` alike, and answers as soon as
+/// the request's `wait` says. It runs to the end even if the client goes, so
+/// that a tenant is never left half started.
 pub(crate) async fn provision_tenant(
     state: &RouterState,
     request: ProvisionRequest,
 ) -> Result<TenantStatus, HostdApiError> {
+    let wait = request.wait;
     let tenants = state.tenants.clone();
-    let sessions = state.sessions.clone();
+    let (claimed_tx, claimed_rx) = oneshot::channel();
     let provision = LxTask::spawn("provision", async move {
-        let status = tenants.provision(&request).await?;
-        sessions.set_owner(request.tenant_id, request.owner);
-        Ok(status)
+        tenants.provision(&request, claimed_tx).await
     });
-    provision.await.unwrap_or_else(|e| {
+    // Without a claim, as for a running tenant or a refusal, the task says.
+    if wait == ProvisionWait::Claimed
+        && let Ok(status) = claimed_rx.await
+    {
+        provision.detach();
+        return Ok(status);
+    }
+    let provisioned = provision.await.unwrap_or_else(|e| {
         let e = anyhow::Error::new(e).context("Provisioning panicked");
-        Err(HostdApiError::Tenant(TenantError::Failed(e)))
-    })
+        Err(TenantError::Failed(e))
+    });
+    Ok(provisioned?)
 }
 
 async fn tenants(
@@ -177,6 +208,17 @@ async fn tenants(
 ) -> Result<LxJson<Vec<TenantStatus>>, HostdApiError> {
     check_control_token(&state, &headers)?;
     Ok(LxJson(state.tenants.list().await))
+}
+
+/// `GET /tenants/{tenant_id}`: one tenant's status, for anyone who knows
+/// its id, which is new at every wake.
+async fn tenant(
+    State(state): State<RouterState>,
+    LxPath(tenant_id): LxPath<TenantId>,
+) -> Result<LxJson<TenantStatus>, HostdApiError> {
+    let status = state.tenants.status(&tenant_id).await;
+    let status = status.ok_or(TenantError::NotFound(tenant_id))?;
+    Ok(LxJson(status))
 }
 
 async fn sleep(
@@ -263,6 +305,9 @@ impl IntoResponse for HostdApiError {
                     TenantError::WrongRootSecret =>
                         HostdErrorKind::WrongRootSecret,
                     TenantError::NotFound(_) => HostdErrorKind::TenantNotFound,
+                    TenantError::Slept(_) => HostdErrorKind::TenantSlept,
+                    TenantError::ShuttingDown => HostdErrorKind::ShuttingDown,
+                    TenantError::DiskLookup(_) => HostdErrorKind::AtCapacity,
                     TenantError::Conflict(_) => HostdErrorKind::Conflict,
                     TenantError::NoFreeSlot => HostdErrorKind::NoFreeSlot,
                     TenantError::UnknownService(_) =>
@@ -300,12 +345,14 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
     use HostdErrorKind::*;
     let status = match kind {
         Rejection | UnknownService => StatusCode::BAD_REQUEST,
-        AtCapacity | NoFreeSlot | NoEvidence => StatusCode::SERVICE_UNAVAILABLE,
+        AtCapacity | NoFreeSlot | NoEvidence | ShuttingDown =>
+            StatusCode::SERVICE_UNAVAILABLE,
         Unauthorized => StatusCode::UNAUTHORIZED,
         WrongRootSecret | NotOwner | NoSession => StatusCode::FORBIDDEN,
         ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey =>
             StatusCode::NOT_FOUND,
         Conflict => StatusCode::CONFLICT,
+        TenantSlept => StatusCode::GONE,
         TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
         NoDesktop => StatusCode::BAD_GATEWAY,
     };
@@ -477,10 +524,10 @@ mod test {
             }
         };
         // With its state, as `router` is, so that requests share the bound.
-        let route = shed_load(axum::routing::get(quote), ATTEST_QUEUE);
+        let route = shed_load(axum::routing::get(quote), 1, ATTEST_QUEUE);
         let router = Router::new().route("/attest", route).with_state(());
         let attest = || Request::get("/attest").body(Body::empty()).unwrap();
-        assert_sheds_load(router, attest, ATTEST_QUEUE, held).await;
+        assert_sheds_load(router, attest, 1 + ATTEST_QUEUE, held).await;
     }
 
     /// With a provision holding the tenants' lock, `/provision` requests past
@@ -493,25 +540,26 @@ mod test {
         let held = tenants.hold_ops().await;
         let provision = || provision_request(&"04".repeat(32));
         let router = router(state);
-        assert_sheds_load(router, provision, PROVISION_QUEUE, held).await;
+        let waiting = PROVISION_CONCURRENCY + PROVISION_QUEUE;
+        assert_sheds_load(router, provision, waiting, held).await;
     }
 
-    /// With the route's work `held`, one request waits on it and `queue` in
-    /// the queue, the next is answered 503 `AtCapacity` at once, and the
+    /// With the route's work `held`, `waiting` requests wait, in progress or
+    /// queued, the next is answered 503 `AtCapacity` at once, and the
     /// waiting ones succeed once `held` is dropped.
     async fn assert_sheds_load<H>(
         router: Router,
         request: impl Fn() -> Request<Body>,
-        queue: usize,
+        waiting: usize,
         held: H,
     ) {
         let send = || router.clone().oneshot(request());
 
         // Each settles before the next: paused time advances once every task
         // waits.
-        let mut waiting = Vec::new();
-        for _ in 0..1 + queue {
-            waiting.push(LxTask::spawn("request", send()));
+        let mut requests = Vec::new();
+        for _ in 0..waiting {
+            requests.push(LxTask::spawn("request", send()));
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
 
@@ -523,7 +571,7 @@ mod test {
         assert_eq!(shed_at.elapsed(), Duration::ZERO);
 
         drop(held);
-        for request in waiting {
+        for request in requests {
             let (status, json) =
                 into_parts(request.await.unwrap().unwrap()).await;
             assert_eq!(status, StatusCode::OK, "{json}");
@@ -759,6 +807,61 @@ mod test {
         assert_eq!(status, StatusCode::OK, "{json}");
         let (status, _) = session(&router, 10, 1).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// Before its data disk is attached, a desktop's key says it is absent,
+    /// signed as byte 2 of the transcript, which the client checks. A
+    /// sealed request that waits only for its claim is answered at once, and
+    /// the tenant's status, for anyone with its id, follows it from there.
+    #[tokio::test]
+    async fn provisions_ahead_of_the_disk() {
+        let host_key = session::test::host_key();
+        let state = fake_state(false, host_key.clone());
+        state.tenants.fake_runner().detach_all();
+        let router = router(state.clone());
+        let tenant_uri = format!("/tenants/{}", "01".repeat(16));
+        let get_tenant = || Request::get(&tenant_uri).body(Body::empty());
+        let (status, json) = send(&router, get_tenant().unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json["code"], HostdErrorKind::TenantNotFound.code());
+
+        let request = key_request(1);
+        let key = post_json("/provision/key", to_json(&request));
+        let (status, json) = send(&router, key).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["data_disk"], "absent");
+        let key = serde_json::from_value::<ProvisionKeyResponse>(json);
+        let key = key.unwrap();
+        let provision = ProvisionRequest {
+            wait: ProvisionWait::Claimed,
+            ..ProvisionRequest::new(
+                request.tenant_id,
+                request.instance_id,
+                request.data_disk_id,
+                &session::test::root_secret(1),
+            )
+        };
+        let rng = &mut SysRng::new();
+        let sealed = key
+            .seal(rng, &request, host_key.public_key(), provision)
+            .unwrap();
+        let sealed = post_json("/provision/sealed", to_json(&sealed));
+        let (status, json) = send(&router, sealed).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["state"], "waiting_for_disk");
+        let (status, json) = send(&router, get_tenant().unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["state"], "waiting_for_disk");
+
+        state.tenants.fake_runner().attach(request.data_disk_id);
+        for _ in 0..100 {
+            let (_, json) = send(&router, get_tenant().unwrap()).await;
+            if json["state"] == "running" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("Never ran");
     }
 
     /// A key is refused as provisioning would be: its slot is taken, or

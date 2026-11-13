@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -16,6 +16,7 @@ use secrecy::ExposeSecret;
 use tokio::process::Command;
 
 use crate::{
+    azure::AzureCvm,
     command,
     desktop::{self, Vnc},
     services::{ChildServices, ServiceStart, SystemdServices},
@@ -38,8 +39,11 @@ pub enum Runner {
 }
 
 pub struct SystemdRunner {
-    /// Where the attached data disks are (`--data-disks`).
+    /// Where the attached data disks are (`--data-disks`), `lun<n>` for the
+    /// disk at LUN `n`.
     data_disks: PathBuf,
+    /// Which disk Azure attached for which data disk id.
+    azure: Arc<AzureCvm>,
     services: SystemdServices,
 }
 
@@ -48,6 +52,8 @@ pub struct SystemdRunner {
 pub struct FakeRunner {
     /// Each data disk's key, hashed.
     disks: Mutex<BTreeMap<DataDiskId, sha256::Hash>>,
+    /// The data disks attached, or `None` if every one is.
+    attached: Mutex<Option<BTreeSet<DataDiskId>>>,
     /// The slots whose (imaginary) container runs.
     containers: Mutex<BTreeSet<String>>,
     services: ChildServices,
@@ -107,15 +113,17 @@ impl Runner {
         }
     }
 
-    /// Opens the volumes of `req`'s tenant and starts its container in
-    /// `slot`, which must be stopped.
+    /// Opens the volumes of `req`'s tenant, its data disk being `disk`, as
+    /// [`Self::find_data_disk`] found it, and starts its container in `slot`,
+    /// which must be stopped.
     pub async fn start(
         &self,
         slot: &str,
         req: &ProvisionRequest,
+        disk: &DataDisk,
     ) -> Result<(), TenantError> {
         match self {
-            Self::Systemd(systemd) => systemd.start(slot, req).await,
+            Self::Systemd(systemd) => systemd.start(slot, req, disk).await,
             Self::Fake(fake) => {
                 fake.open(req)?;
                 fake.containers.lock().unwrap().insert(slot.to_owned());
@@ -125,26 +133,35 @@ impl Runner {
     }
 
     /// What [`Self::start`] would do with data disk `id`: open the attached
-    /// disk labelled with it, or format the blank one. Refuses as `start`
-    /// would, before opening anything.
+    /// disk labelled with it, or format the blank one attached for it, or
+    /// neither while neither is attached. Refuses as `start` would, before
+    /// opening anything.
     pub async fn data_disk(
         &self,
         id: &DataDiskId,
     ) -> Result<DataDiskState, TenantError> {
+        let state = match self.find_data_disk(id).await? {
+            Some(DataDisk::Labelled(_)) => DataDiskState::Existing,
+            Some(DataDisk::Blank(_)) => DataDiskState::Blank,
+            None => DataDiskState::Absent,
+        };
+        Ok(state)
+    }
+
+    /// The attached disk labelled `id`, or else the one the cloud attached
+    /// for it, if it is blank. `None` while neither is attached, and
+    /// [`TenantError::DiskLookup`] while the cloud can't say which is which.
+    /// A fake host's disks have no paths.
+    pub async fn find_data_disk(
+        &self,
+        id: &DataDiskId,
+    ) -> Result<Option<DataDisk>, TenantError> {
         match self {
-            Self::Systemd(systemd) =>
-                match systemd.find_data_disk(id, false).await? {
-                    DataDisk::Labelled(_) => Ok(DataDiskState::Existing),
-                    DataDisk::Blank(_) => Ok(DataDiskState::Blank),
-                },
-            Self::Fake(fake) => {
-                let exists = fake.disks.lock().unwrap().contains_key(id);
-                Ok(if exists {
-                    DataDiskState::Existing
-                } else {
-                    DataDiskState::Blank
-                })
-            }
+            Self::Systemd(systemd) => systemd.find_data_disk(id).await,
+            Self::Fake(fake) if !fake.is_attached(id) => Ok(None),
+            Self::Fake(fake) if fake.disks.lock().unwrap().contains_key(id) =>
+                Ok(Some(DataDisk::Labelled(PathBuf::new()))),
+            Self::Fake(_) => Ok(Some(DataDisk::Blank(PathBuf::new()))),
         }
     }
 
@@ -203,9 +220,14 @@ impl Runner {
 }
 
 impl SystemdRunner {
-    pub fn new(data_disks: PathBuf, services: SystemdServices) -> Self {
+    pub fn new(
+        data_disks: PathBuf,
+        azure: Arc<AzureCvm>,
+        services: SystemdServices,
+    ) -> Self {
         Self {
             data_disks,
+            azure,
             services,
         }
     }
@@ -214,11 +236,23 @@ impl SystemdRunner {
         &self,
         slot: &str,
         req: &ProvisionRequest,
+        found: &DataDisk,
     ) -> Result<(), TenantError> {
         // The data disk first: whether it opens is what shows a wrong root
-        // secret, before anything else is touched.
+        // secret, before anything else is touched. It is looked for where it
+        // was found, which needs the cloud no more.
         let id = &req.data_disk_id;
-        let disk = self.find_data_disk(id, req.expect_existing).await?;
+        let disks = storage::attached_disks(&self.data_disks).await?;
+        let disk = match found {
+            DataDisk::Labelled(_) => storage::labelled_disk(&disks, id),
+            DataDisk::Blank(path) => storage::blank_disk(&disks, path, id),
+        };
+        let disk = match disk.map_err(TenantError::Conflict)? {
+            Some(DataDisk::Blank(_)) if req.expect_existing =>
+                return Err(blank_but_expected(id)),
+            Some(disk) => disk,
+            None => return Err(not_attached(id)),
+        };
         let key = req.host_secret.derive_data_disk_key(id);
         storage::open_home(slot, &disk, id, &key).await?;
 
@@ -237,8 +271,10 @@ impl SystemdRunner {
         req: &ProvisionRequest,
     ) -> Result<(), TenantError> {
         let id = &req.data_disk_id;
-        let disk = self.find_data_disk(id, req.expect_existing).await?;
-        let DataDisk::Labelled(disk) = disk else {
+        let disks = storage::attached_disks(&self.data_disks).await?;
+        let labelled = storage::labelled_disk(&disks, id)
+            .map_err(TenantError::Conflict)?;
+        let Some(DataDisk::Labelled(disk)) = labelled else {
             return Err(detached(id));
         };
         let key = req.host_secret.derive_data_disk_key(id);
@@ -246,14 +282,27 @@ impl SystemdRunner {
         Ok(())
     }
 
+    /// The attached disk labelled `id`, or else the one Azure attached
+    /// under `id`'s name, if it is blank. `None` while neither is attached.
     async fn find_data_disk(
         &self,
         id: &DataDiskId,
-        expect_existing: bool,
-    ) -> Result<DataDisk, TenantError> {
+    ) -> Result<Option<DataDisk>, TenantError> {
         let disks = storage::attached_disks(&self.data_disks).await?;
-        storage::select_data_disk(&disks, id, expect_existing)
-            .map_err(TenantError::Conflict)
+        let labelled = storage::labelled_disk(&disks, id)
+            .map_err(TenantError::Conflict)?;
+        if labelled.is_some() {
+            return Ok(labelled);
+        }
+
+        // A new disk has no label: it is the one the control plane named for
+        // the id. Any other blank disk may be another tenant's.
+        let lun = self.azure.data_disk_lun(&id.azure_disk_name()).await;
+        let Some(lun) = lun.map_err(TenantError::DiskLookup)? else {
+            return Ok(None);
+        };
+        let path = self.data_disks.join(format!("lun{lun}"));
+        storage::blank_disk(&disks, &path, id).map_err(TenantError::Conflict)
     }
 }
 
@@ -261,6 +310,7 @@ impl FakeRunner {
     pub fn new(services: ChildServices) -> Self {
         Self {
             disks: Mutex::new(BTreeMap::new()),
+            attached: Mutex::new(None),
             containers: Mutex::new(BTreeSet::new()),
             services,
             #[cfg(test)]
@@ -268,17 +318,37 @@ impl FakeRunner {
         }
     }
 
+    /// Detaches every data disk, so that each is attached only once
+    /// [`Self::attach`]ed.
+    #[cfg(test)]
+    pub fn detach_all(&self) {
+        *self.attached.lock().unwrap() = Some(BTreeSet::new());
+    }
+
+    #[cfg(test)]
+    pub fn attach(&self, id: DataDiskId) {
+        let mut attached = self.attached.lock().unwrap();
+        attached.as_mut().expect("Detached first").insert(id);
+    }
+
+    fn is_attached(&self, id: &DataDiskId) -> bool {
+        let attached = self.attached.lock().unwrap();
+        attached
+            .as_ref()
+            .is_none_or(|attached| attached.contains(id))
+    }
+
     fn open(&self, req: &ProvisionRequest) -> Result<(), TenantError> {
-        let key = req.host_secret.derive_data_disk_key(&req.data_disk_id);
+        let id = &req.data_disk_id;
+        if !self.is_attached(id) {
+            return Err(not_attached(id));
+        }
+        let key = req.host_secret.derive_data_disk_key(id);
         let key_hash = sha256::digest(key.expose_secret());
         let mut disks = self.disks.lock().unwrap();
-        match disks.entry(req.data_disk_id) {
-            Entry::Vacant(_) if req.expect_existing => {
-                let id = req.data_disk_id;
-                Err(TenantError::Conflict(format!(
-                    "No data disk {id}, and the request expects one"
-                )))
-            }
+        match disks.entry(*id) {
+            Entry::Vacant(_) if req.expect_existing =>
+                Err(blank_but_expected(id)),
             Entry::Vacant(entry) => {
                 entry.insert(key_hash);
                 Ok(())
@@ -302,6 +372,16 @@ impl From<OpenError> for TenantError {
 pub fn detached(id: &DataDiskId) -> TenantError {
     TenantError::Conflict(format!(
         "The running tenant's data disk {id} is no longer attached"
+    ))
+}
+
+fn not_attached(id: &DataDiskId) -> TenantError {
+    TenantError::Conflict(format!("Data disk {id} is not attached"))
+}
+
+fn blank_but_expected(id: &DataDiskId) -> TenantError {
+    TenantError::Conflict(format!(
+        "Data disk {id} is blank, and the request expects one with data"
     ))
 }
 

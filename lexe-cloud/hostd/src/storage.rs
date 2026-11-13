@@ -69,7 +69,7 @@ pub enum Signature {
 pub enum DataDisk {
     /// LUKS2 labelled with the tenant's data disk id.
     Labelled(PathBuf),
-    /// Blank, so it becomes the tenant's data disk.
+    /// Blank and attached for the tenant's data disk, so it becomes it.
     Blank(PathBuf),
 }
 
@@ -115,39 +115,46 @@ pub async fn attached_disks(dir: &Path) -> anyhow::Result<Vec<AttachedDisk>> {
     Ok(disks)
 }
 
-/// Picks the disk labelled `id`, or else, unless `expect_existing`, the
-/// only blank one. Otherwise explains why there is none.
-pub fn select_data_disk(
+/// The disk labelled `id`, if one is attached. Several are a conflict.
+pub fn labelled_disk(
     disks: &[AttachedDisk],
     id: &DataDiskId,
-    expect_existing: bool,
-) -> Result<DataDisk, String> {
+) -> Result<Option<DataDisk>, String> {
     let label = id.to_string();
-    let mut labelled = Vec::new();
-    let mut blank = Vec::new();
-    for disk in disks {
-        match &disk.signature {
-            Signature::Luks { label: Some(l) } if *l == label =>
-                labelled.push(disk.path.clone()),
-            Signature::Blank => blank.push(disk.path.clone()),
-            Signature::Luks { .. } | Signature::Other => (),
-        }
-    }
-
-    match (labelled.as_slice(), blank.as_slice()) {
-        ([disk], _) => Ok(DataDisk::Labelled(disk.clone())),
-        ([], _) if expect_existing => Err(format!(
-            "No attached disk is labelled {label}, and the request expects \
-             one"
-        )),
-        ([], [disk]) => Ok(DataDisk::Blank(disk.clone())),
-        ([], blank) => Err(format!(
-            "No attached disk is labelled {label}, and {} are blank",
-            blank.len()
-        )),
-        (labelled, _) => Err(format!(
+    let labelled = disks
+        .iter()
+        .filter(|disk| match &disk.signature {
+            Signature::Luks { label: Some(l) } => *l == label,
+            _ => false,
+        })
+        .collect::<Vec<_>>();
+    match labelled.as_slice() {
+        [] => Ok(None),
+        [disk] => Ok(Some(DataDisk::Labelled(disk.path.clone()))),
+        labelled => Err(format!(
             "{} attached disks are labelled {label}",
             labelled.len()
+        )),
+    }
+}
+
+/// The disk at `path`, which the cloud attached for data disk `id`, if it
+/// is attached yet. It must be blank, as `id` labels no attached disk.
+pub fn blank_disk(
+    disks: &[AttachedDisk],
+    path: &Path,
+    id: &DataDiskId,
+) -> Result<Option<DataDisk>, String> {
+    match disks.iter().find(|disk| disk.path == path) {
+        None => Ok(None),
+        Some(AttachedDisk {
+            signature: Signature::Blank,
+            ..
+        }) => Ok(Some(DataDisk::Blank(path.to_owned()))),
+        Some(_) => Err(format!(
+            "The disk attached for data disk {id}, {}, is neither blank nor \
+             labelled with its id",
+            path.display()
         )),
     }
 }
@@ -413,10 +420,12 @@ mod test {
     }
 
     #[test]
-    fn selects_the_labelled_disk_or_the_only_blank_one() {
+    fn selects_the_labelled_disk_or_the_blank_one_attached_for_it() {
         let id = DataDiskId::from_array([0xab; 16]);
+        let path =
+            |lun: u8| PathBuf::from(format!("/dev/disk/azure/scsi1/lun{lun}"));
         let disk = |lun: u8, signature| AttachedDisk {
-            path: PathBuf::from(format!("/dev/disk/azure/scsi1/lun{lun}")),
+            path: path(lun),
             signature,
         };
         let mine = || Signature::Luks {
@@ -428,28 +437,22 @@ mod test {
 
         let disks =
             [disk(0, other()), disk(1, Signature::Blank), disk(2, mine())];
-        for expect_existing in [false, true] {
-            assert_eq!(
-                select_data_disk(&disks, &id, expect_existing),
-                Ok(DataDisk::Labelled(disks[2].path.clone())),
-            );
-        }
-
-        // A blank disk only for a request that expects none.
-        let disks = [disk(0, other()), disk(1, Signature::Blank)];
         assert_eq!(
-            select_data_disk(&disks, &id, false),
-            Ok(DataDisk::Blank(disks[1].path.clone())),
+            labelled_disk(&disks, &id),
+            Ok(Some(DataDisk::Labelled(path(2)))),
         );
-        select_data_disk(&disks, &id, true).unwrap_err();
+        let twice = [disk(0, mine()), disk(1, mine())];
+        labelled_disk(&twice, &id).unwrap_err();
+        assert_eq!(labelled_disk(&disks[..2], &id), Ok(None));
 
-        for disks in [
-            vec![],
-            vec![disk(0, other()), disk(1, Signature::Other)],
-            vec![disk(0, Signature::Blank), disk(1, Signature::Blank)],
-            vec![disk(0, mine()), disk(1, mine())],
-        ] {
-            select_data_disk(&disks, &id, false).unwrap_err();
-        }
+        // Only the blank disk attached for it, never another blank one.
+        assert_eq!(
+            blank_disk(&disks, &path(1), &id),
+            Ok(Some(DataDisk::Blank(path(1)))),
+        );
+        assert_eq!(blank_disk(&disks, &path(3), &id), Ok(None));
+        blank_disk(&disks, &path(0), &id).unwrap_err();
+        let gpt = [disk(1, Signature::Other)];
+        blank_disk(&gpt, &path(1), &id).unwrap_err();
     }
 }

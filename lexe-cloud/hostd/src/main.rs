@@ -165,7 +165,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
             let ca_bundle = args.azure_vtpm_ca.expect("clap requires it");
             let ca_bundle = fs::read(&ca_bundle)
                 .context("Failed to read the Azure vTPM CA bundle")?;
-            let platform = Platform::AzureCvm(AzureCvm::new(&ca_bundle)?);
+            let azure = Arc::new(AzureCvm::new(&ca_bundle)?);
+            let platform = Platform::AzureCvm(azure.clone());
             let names = args
                 .services
                 .into_iter()
@@ -176,7 +177,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 })
                 .collect::<anyhow::Result<BTreeSet<_>>>()?;
             let services = SystemdServices::new(names);
-            let runner = SystemdRunner::new(args.data_disks, services);
+            let runner = SystemdRunner::new(args.data_disks, azure, services);
             (platform, Runner::Systemd(runner), Vnc::Containers)
         }
         PlatformArg::None => {

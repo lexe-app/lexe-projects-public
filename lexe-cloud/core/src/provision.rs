@@ -62,8 +62,10 @@ pub struct ProvisionKeyResponse {
 pub enum DataDiskState {
     /// Open the attached disk labelled with its id, or the running tenant's.
     Existing,
-    /// Format the blank disk attached into a new, empty home.
+    /// Format the blank disk attached for it into a new, empty home.
     Blank,
+    /// Wait for it: no disk labelled with its id or attached for it yet.
+    Absent,
 }
 
 /// `POST /provision/sealed` on hostd: a [`ProvisionRequest`], as JSON,
@@ -113,7 +115,7 @@ pub enum OpenError {
 /// What hostd signs and the client seals with as HPKE `info`: the domain,
 /// the attestation nonce, the tenant, instance and data disk ids, the
 /// provision key, and what provisioning would do with the data disk (one
-/// byte: 0 existing, 1 blank). Every field has a fixed length.
+/// byte: 0 existing, 1 blank, 2 absent). Every field has a fixed length.
 pub fn transcript(
     request: &ProvisionKeyRequest,
     provision_pk: &hpke::PublicKey,
@@ -123,6 +125,7 @@ pub fn transcript(
     let data_disk = match data_disk {
         DataDiskState::Existing => 0u8,
         DataDiskState::Blank => 1u8,
+        DataDiskState::Absent => 2u8,
     };
     [
         DOMAIN_SEPARATOR,
@@ -141,7 +144,8 @@ impl ProvisionKeyResponse {
     /// key (an uncompressed SEC1 P-256 point), signed this answer to
     /// `request`, then seals `provision`, which must be for `request`'s ids,
     /// to the provision key. It expects an existing data disk if hostd found
-    /// one, so that hostd never formats a blank disk in its place.
+    /// one, so that hostd never formats a blank disk in its place; for an
+    /// absent one, `provision` says whether to.
     pub fn seal(
         &self,
         rng: &mut impl Crng,
@@ -356,6 +360,8 @@ mod test {
         assert_eq!(parsed.unwrap(), response);
         let existing = serde_json::to_value(DataDiskState::Existing).unwrap();
         assert_eq!(existing, serde_json::json!("existing"));
+        let absent = serde_json::to_value(DataDiskState::Absent).unwrap();
+        assert_eq!(absent, serde_json::json!("absent"));
 
         let sealed = SealedProvisionRequest {
             tenant_id: TenantId::from_array([1; 16]),
@@ -387,6 +393,9 @@ mod test {
         assert_eq!(transcript(&request(), &pk, DataDiskState::Blank), expected);
         let existing = transcript(&request(), &pk, DataDiskState::Existing);
         assert_eq!(existing.last(), Some(&0));
+        let absent = transcript(&request(), &pk, DataDiskState::Absent);
+        assert_eq!(absent.last(), Some(&2));
+        assert_eq!(absent[..absent.len() - 1], expected[..expected.len() - 1]);
         assert_eq!(
             hex::encode(&existing[..23]),
             hex::encode(b"lexe.cloud provision v1"),
@@ -398,7 +407,12 @@ mod test {
     #[test]
     fn sealed_requests_open_with_their_key() {
         let host = Host::new();
-        for data_disk in [DataDiskState::Existing, DataDiskState::Blank] {
+        let states = [
+            DataDiskState::Existing,
+            DataDiskState::Blank,
+            DataDiskState::Absent,
+        ];
+        for data_disk in states {
             let (key, response) = host.issue(request(), data_disk);
             let sealed = seal(&host, &response).unwrap();
             let opened = key.open(&sealed).unwrap();
@@ -448,9 +462,11 @@ mod test {
         let mut other_key = response.clone();
         other_key.provision_pk =
             *hpke::KeyPair::from_rng(&mut SysRng::new()).public_key();
-        let mut other_disk = response.clone();
-        other_disk.data_disk = DataDiskState::Blank;
-        for tampered in [other_key, other_disk] {
+        let mut blank = response.clone();
+        blank.data_disk = DataDiskState::Blank;
+        let mut absent = response.clone();
+        absent.data_disk = DataDiskState::Absent;
+        for tampered in [other_key, blank, absent] {
             let err = seal(&host, &tampered).unwrap_err();
             assert!(matches!(err, SealError::BadSig), "{err}");
         }

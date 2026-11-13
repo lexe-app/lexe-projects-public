@@ -155,19 +155,24 @@ on `https://<host>:7443`:
 - `GET /attest?nonce=<64 hex chars>`: an `AttestationDoc`
   (`core/src/attest.rs`) whose evidence signs the nonce and the SHA-256 of
   the endpoint's certificate.
-- `POST /provision`: starts a tenant with the user's host secret `H` and
-  its owner, and its tenant service if it asks for one (see "Keys",
-  "Tenants" and "Tenant services"); idempotent for a running tenant. A
-  wrong `H` is a 403. It answers once the tenant's desktop accepts
-  connections (15 seconds at most, or the tenant fails), and finishes even
-  if its client goes.
+- `POST /provision`: provisions a tenant with the user's host secret `H`
+  and its owner, and its tenant service if it asks for one (see "Keys",
+  "Provisioning" and "Tenant services"); idempotent for a running tenant.
+  A wrong `H` is a 403. By default it answers once the tenant's desktop
+  accepts connections or the tenant fails; with `wait: "claimed"`, once the
+  tenant has its slot and its service has started. Either way it finishes
+  even if its client goes.
 - `POST /provision/key` and `POST /provision/sealed`: the same, for a
   client that reaches hostd through the control plane's relay, with the
   request sealed to a key hostd signed (see "Provisioning from the
   browser").
-- `GET /tenants` with `Authorization: Bearer <token>`: each tenant's ids,
-  slot, service, if any, with whether it runs, and state (`provisioning`,
-  `running`, or `failed` with a `message`).
+- `GET /tenants/<tenant_id>`: the tenant's ids, slot, service, if any, with
+  whether it runs, and state: `waiting_for_disk`, `starting` (its volumes,
+  container and desktop), `running`, or `failed` with a `message`. Tenant
+  ids are new at every wake, so the id is what it takes. It takes one
+  request at a time, with four waiting, as the `/provision` routes do.
+- `GET /tenants` with `Authorization: Bearer <token>`: every tenant, as
+  `GET /tenants/<tenant_id>` gives each.
 - `POST /tenants/<tenant_id>/sleep` with the same token: stops the
   tenant's service and then the tenant, and closes its volumes.
 - `GET /load` with the same token: the host's CPU time, busy and in all,
@@ -201,8 +206,10 @@ fresh `TPM2_Quote` over PCRs 4, 9 and 11, through `tpm2-tools` for now.
 TPM or IMDS failures are 503s. Quotes are made one at a time, and `/attest`
 answers 503 `AtCapacity` at once while four more requests wait for the TPM,
 rather than queueing without bound. Each of the `/provision` routes does
-the same while four wait for the one in progress, one for each slot of a
-shared host.
+the same while four wait beyond those in progress, one for each slot of a
+shared host. `/provision/key` takes one request at a time, and
+`/provision` and `/provision/sealed` four, as each may wait minutes for
+its tenant's data disk.
 
 hostd runs as root, since it opens LUKS volumes, mounts them where the
 containers see them and starts the containers; its mounts must land in the
@@ -252,6 +259,39 @@ would be lost. A provision request carries `H` and the tenant's owner,
 the user key of the same `R`, both of which its client derives; hostd
 never sees `R`.
 
+## Provisioning
+
+A provision request names the tenant's ids, its owner and `H` (see
+"Keys"), whether its data disk has been provisioned before
+(`expect_existing`), its tenant service, if any (see "Tenant services"),
+and how long to wait before hostd answers (`wait`). hostd provisions the
+tenant in steps, which `GET /tenants/<tenant_id>` shows:
+
+1. It claims a free slot for the tenant (`waiting_for_disk`), stops
+   whatever a failed tenant left there, and starts the tenant's service.
+2. It waits for the tenant's data disk to be attached (see "Storage").
+   Azure attaches a disk in seconds, but the control plane waits up to 10
+   minutes for an Azure operation, so hostd waits as long. A client may
+   thus provision as soon as its tenant is placed on a host, while the
+   disk attaches, and the service runs before the desktop can.
+3. It opens the data disk, or formats it if it is new, opens or creates
+   the instance volume, and starts the container (`starting`). The tenant
+   runs once its desktop accepts connections, within 15 seconds
+   (`running`).
+
+A tenant that fails at any step keeps its slot, `failed` with why, until
+it sleeps or is provisioned again, and nothing it started keeps running.
+Sleeping a tenant stops its service and then its container, and ends its
+wait for its disk. A request for a tenant that another request is
+provisioning waits until that one ends, and then goes on as if it had come
+then; with the same `H` and `wait: "claimed"`, it is answered at once.
+
+A tenant's id is new at every wake, so a tenant once slept is never
+provisioned again: hostd remembers the last 1024 it slept and refuses
+them, 410 `TenantSlept`, whether the request came after the sleep or
+waited on the tenant's provisioning. Once hostd starts to shut down, it
+claims no slot, 503 `ShuttingDown`.
+
 ## Storage
 
 A tenant has two LUKS2 volumes with ext4 inside, keyed from `H` (see
@@ -264,18 +304,29 @@ A tenant has two LUKS2 volumes with ext4 inside, keyed from `H` (see
 | instance volume | `/var/lib/lexe-cloud/instances/<instance_id>.img`, a sparse 8 GiB file; disposable | `derive_instance_key` | `/var/lib/nixos-containers/<slot>`, the container's root |
 
 Provisioning opens the attached disk (`/dev/disk/azure/scsi1/lun<n>`)
-labelled with the request's `data_disk_id`. If there is none and exactly
-one attached disk is blank, it formats that one and labels it once it has
-a filesystem; otherwise, or if the request has `expect_existing` (the
-client provisioned this disk before), it refuses (409). It creates the instance volume if
-the host has none for the instance yet. A slot's container unit asserts
-that both volumes are mounted, so nothing a tenant writes reaches `/var` in
-the clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
+labelled with the request's `data_disk_id`. A new disk has no label: it is
+the disk attached under the name the control plane gives it,
+`lexe-cloud-disk-<data_disk_id>`, at the LUN the instance metadata
+service lists for that name, and provisioning formats it, if it is blank,
+and labels it once it has a filesystem. hostd asks the instance metadata
+service at most once every 2 seconds, sharing the answer among the
+tenants waiting for their disks, well under its limit of 5 requests a
+second. A failed answer says nothing: a waiting tenant waits on, and
+`/provision/key` answers 503 `AtCapacity`, to be retried. Any other blank disk may be
+another tenant's, so hostd never takes one for being the only one. A
+blank disk for a request with `expect_existing` fails the tenant, as do
+two disks with its label or a disk under its name that is neither blank
+nor labelled with its id. Provisioning creates the instance volume if the
+host has none for the instance yet. A slot's container unit asserts that
+both volumes are mounted, so nothing a tenant writes reaches `/var` in the
+clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
 host's root, which is a tmpfs on the image. To give a host a data disk:
 
 ```sh
-az disk create -g lexe-cloud-staging-fleet -n <disk> --size-gb 8 --sku Premium_LRS
-az vm disk attach -g lexe-cloud-staging-fleet --vm-name <vm> --name <disk>
+az disk create -g lexe-cloud-staging-fleet -n lexe-cloud-disk-<data_disk_id> \
+  --size-gb 8 --sku Premium_LRS
+az vm disk attach -g lexe-cloud-staging-fleet --vm-name <vm> \
+  --name lexe-cloud-disk-<data_disk_id>
 ```
 
 ## Tenants
@@ -356,9 +407,9 @@ with `--service <name>`. A provision request may ask for one, as `service:
 most 16 KiB as its config. hostd refuses a service the host doesn't have,
 400 `UnknownService`.
 
-hostd starts the service as it provisions the tenant, before it opens the
-tenant's volumes, and stops it before the container when the tenant
-sleeps or fails to start: SIGTERM, then SIGKILL after 5 seconds. A service
+hostd starts the service as soon as it claims the tenant's slot, before
+the tenant's data disk is even attached (see "Provisioning"), and stops it
+before the container when the tenant sleeps or fails to start: SIGTERM, then SIGKILL after 5 seconds. A service
 whose container stops later runs on until the tenant sleeps. The service
 gets, on a real host as under `--platform none`:
 
@@ -452,23 +503,27 @@ ChaCha20-Poly1305.
 1. The browser verifies the host for a fresh nonce, as for a session.
 2. `POST /provision/key` with `{ tenant_id, instance_id, data_disk_id,
    nonce }`. hostd refuses the ids as provisioning would (no free slot,
-   another tenant's instance or disk, no disk to use), then makes a fresh
-   X25519 key pair, keeps it for the tenant for at most a minute, in place
-   of any it had (at most 16 tenants' at once), and answers `{
-   provision_pk, data_disk, sig }`: `data_disk` is `existing` if an
-   attached disk is labelled with the id or the tenant runs already, and
-   `blank` if provisioning would format the blank disk attached; `sig` is
-   ECDSA P-256/SHA-256 (`r || s`) by the certificate's key over the
-   transcript `"lexe.cloud provision v1" || nonce || tenant_id ||
-   instance_id || data_disk_id || provision_pk || d`, where `d` is one
-   byte, 0 for `existing` and 1 for `blank`.
+   another tenant's instance or disk), then makes a fresh X25519 key pair,
+   keeps it for the tenant for at most a minute, in place of any it had (at
+   most 16 tenants' at once), and answers `{ provision_pk, data_disk, sig
+   }`: `data_disk` is `existing` if an attached disk is labelled with the
+   id or the tenant runs already, `blank` if provisioning would format the
+   blank disk attached for it, and `absent` if neither is attached yet and
+   provisioning would wait for one (see "Storage"); `sig` is ECDSA
+   P-256/SHA-256 (`r || s`) by the certificate's key over the transcript
+   `"lexe.cloud provision v1" || nonce || tenant_id || instance_id ||
+   data_disk_id || provision_pk || d`, where `d` is one byte, 0 for
+   `existing`, 1 for `blank` and 2 for `absent`.
 3. The browser checks `sig` against the key of the certificate it
    verified and seals the `ProvisionRequest` JSON for the same ids, with
-   `expect_existing` set if `data_disk` is `existing`, to `provision_pk`,
-   with the transcript as HPKE `info` and an empty `aad`. In the browser
+   `expect_existing` set if `data_disk` is `existing` (for `absent`, the
+   client knows whether it provisioned the disk before), to
+   `provision_pk`, with the transcript as HPKE `info` and an empty `aad`.
+   In the browser
    this is `lexe-cloud-wasm`'s `seal_provision(request_json,
    response_json, tls_spki_hex, root_secret)`, core's client half, which
-   derives `H` and the owner from `R`.
+   derives `H` and the owner from `R`. It seals nothing for an `absent`
+   disk, as it can't say the disk is new.
 4. `POST /provision/sealed` with `{ tenant_id, sealed }`, `sealed` being
    HPKE's `enc || ct`, hex. hostd takes the tenant's key, which then opens
    nothing else whether or not this succeeds (404 `NoProvisionKey` if it

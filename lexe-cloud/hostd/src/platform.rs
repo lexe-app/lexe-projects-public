@@ -1,5 +1,7 @@
 //! Where the evidence in an attestation document comes from.
 
+use std::sync::Arc;
+
 use lexe_cloud_core::{
     attest::{AzureCvmEvidence, Evidence, TpmQuote},
     measure::{AzureCvmMeasurements, Sha256Digest},
@@ -11,10 +13,8 @@ use crate::azure::AzureCvm;
 pub const FAKE_EVIDENCE: &[u8] =
     b"FAKE: lexe-cloud-hostd --platform none, not evidence from a TEE";
 
-// One per process, so its size doesn't matter.
-#[allow(clippy::large_enum_variant)]
 pub enum Platform {
-    AzureCvm(AzureCvm),
+    AzureCvm(Arc<AzureCvm>),
     /// Development off a TEE (`--platform none`): Azure-shaped evidence made
     /// of [`FAKE_EVIDENCE`], which no verifier accepts.
     Fake,

@@ -2,7 +2,10 @@
 //! vTPM. The TD quote, HCL report and AK certificate chain are fixed for a
 //! boot, so they are fetched once; each document gets a fresh TPM quote.
 
-use std::time::Duration;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, ensure};
 use base64::{
@@ -27,6 +30,8 @@ pub struct AzureCvm {
     ca_bundle: Vec<Certificate>,
     boot: tokio::sync::OnceCell<BootEvidence>,
     imds: reqwest::Client,
+    /// The VM's data disks as IMDS last listed them, and when.
+    data_disks: tokio::sync::Mutex<Option<(Instant, Arc<StorageProfile>)>>,
     /// Serializes TPM quotes, so requests queue rather than load the vTPM.
     tpm_lock: tokio::sync::Mutex<()>,
 }
@@ -53,7 +58,14 @@ impl AzureCvm {
     /// The user data the VM was created with, base64.
     const IMDS_USER_DATA_URL: &str = "http://169.254.169.254/metadata/\
         instance/compute/userData?api-version=2021-01-01&format=text";
+    /// The VM's disks, its data disks with their names and LUNs among them.
+    const IMDS_STORAGE_PROFILE_URL: &str = "http://169.254.169.254/metadata/\
+        instance/compute/storageProfile?api-version=2021-02-01";
     const IMDS_TIMEOUT: Duration = Duration::from_secs(30);
+    /// How long one listing of the VM's data disks serves every caller:
+    /// with every slot's tenant waiting for its disk, a second apart, hostd
+    /// stays well under IMDS's limit of 5 requests a second.
+    const DATA_DISKS_TTL: Duration = Duration::from_secs(2);
 
     /// `ca_bundle_pem`: the Azure vTPM root and intermediates.
     pub fn new(ca_bundle_pem: &[u8]) -> anyhow::Result<Self> {
@@ -69,6 +81,7 @@ impl AzureCvm {
             ca_bundle,
             boot: tokio::sync::OnceCell::new(),
             imds,
+            data_disks: tokio::sync::Mutex::new(None),
             tpm_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -113,6 +126,40 @@ impl AzureCvm {
             String::from_utf8(user_data).context("User data is not UTF-8")?;
         let user_data = user_data.trim();
         Ok((!user_data.is_empty()).then(|| user_data.to_owned()))
+    }
+
+    /// The LUN of the data disk attached under `name`, if one is, as Azure
+    /// lists the VM's data disks. Azure's names are case-insensitive.
+    pub async fn data_disk_lun(
+        &self,
+        name: &str,
+    ) -> anyhow::Result<Option<u32>> {
+        // Callers within the TTL share a listing, and wait for the one being
+        // fetched.
+        let mut listed = self.data_disks.lock().await;
+        let profile = match &*listed {
+            Some((at, profile)) if at.elapsed() < Self::DATA_DISKS_TTL =>
+                profile.clone(),
+            _ => {
+                let profile = Arc::new(self.imds_storage_profile().await?);
+                *listed = Some((Instant::now(), profile.clone()));
+                profile
+            }
+        };
+        profile.lun(name)
+    }
+
+    async fn imds_storage_profile(&self) -> anyhow::Result<StorageProfile> {
+        let profile = self
+            .imds
+            .get(Self::IMDS_STORAGE_PROFILE_URL)
+            .header("Metadata", "true")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<StorageProfile>()
+            .await?;
+        Ok(profile)
     }
 
     /// Fetches the boot's evidence ahead of the first document.
@@ -190,6 +237,35 @@ impl AzureCvm {
     }
 }
 
+/// The instance metadata service's `storageProfile`, as far as hostd reads
+/// it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageProfile {
+    data_disks: Vec<ImdsDataDisk>,
+}
+
+/// A data disk as the instance metadata service lists it, its numbers as
+/// strings.
+#[derive(Deserialize)]
+struct ImdsDataDisk {
+    name: String,
+    lun: String,
+}
+
+impl StorageProfile {
+    fn lun(&self, name: &str) -> anyhow::Result<Option<u32>> {
+        self.data_disks
+            .iter()
+            .find(|disk| disk.name.eq_ignore_ascii_case(name))
+            .map(|disk| {
+                let lun = &disk.lun;
+                lun.parse().with_context(|| format!("Malformed LUN {lun}"))
+            })
+            .transpose()
+    }
+}
+
 /// The DER AK certificate chain, leaf first, up to and excluding the root.
 /// The NV index pads the leaf with zeros, so the leaf is the certificate at
 /// the start of `ak_cert_nv`. Each next certificate is the one in
@@ -230,6 +306,37 @@ mod test {
     const AK_CERT: &[u8] =
         include_bytes!("../tests/fixtures/azure-ak-cert.der");
     const CA_BUNDLE_PEM: &[u8] = include_bytes!("../azure-vtpm-ca.pem");
+
+    /// A data disk's LUN, by its name, from the shape IMDS serves.
+    #[test]
+    fn finds_data_disk_luns_by_name() {
+        let profile = serde_json::json!({
+            "dataDisks": [
+                {
+                    "caching": "None",
+                    "createOption": "Attach",
+                    "diskSizeGB": "32",
+                    "lun": "0",
+                    "managedDisk": { "id": "/subscriptions/x/disks/other" },
+                    "name": "other",
+                },
+                {
+                    "lun": "2",
+                    "name": "Lexe-Cloud-Disk-AB",
+                },
+            ],
+            "osDisk": { "name": "lexe-cloud-x-os" },
+        });
+        let profile =
+            serde_json::from_value::<StorageProfile>(profile).unwrap();
+        assert_eq!(profile.lun("lexe-cloud-disk-ab").unwrap(), Some(2));
+        assert_eq!(profile.lun("lexe-cloud-x-os").unwrap(), None);
+
+        let bad =
+            serde_json::json!({ "dataDisks": [{ "lun": "x", "name": "a" }] });
+        let bad = serde_json::from_value::<StorageProfile>(bad).unwrap();
+        bad.lun("a").unwrap_err();
+    }
 
     #[test]
     fn hcl_report_binds_its_claims() {

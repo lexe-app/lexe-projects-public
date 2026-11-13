@@ -1,31 +1,64 @@
 //! The host's tenant slots and the tenants in them. A slot is a container
-//! the host declares (`lexe-cloud.tenantSlots`); provisioning puts a tenant
-//! in a free one, with its tenant service if it asks for one. Nothing
-//! outlives hostd: it starts with every slot empty, and sleeps every tenant
-//! when it stops.
+//! the host declares (`lexe-cloud.tenantSlots`). Provisioning claims a free
+//! one for a tenant and starts its tenant service, if it asks for one, then
+//! waits for its data disk, opens its volumes and starts its container.
+//! Nothing outlives hostd: it starts with every slot empty, and sleeps every
+//! tenant when it stops.
 
 use std::{
-    sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use anyhow::anyhow;
 use lexe_cloud_core::{
     hostd_api::{ProvisionRequest, ServiceStatus, TenantState, TenantStatus},
     ids::{DataDiskId, InstanceId, TenantId},
+    keys::UserPk,
     provision::{DataDiskState, ProvisionKeyRequest},
 };
+use lexe_sha256::sha256;
+use secrecy::ExposeSecret;
+use tokio::sync::{oneshot, watch};
 
 use crate::{
     runner::{self, Runner},
     services::ServiceStart,
+    storage::DataDisk,
 };
+
+/// How long a claimed tenant waits for its data disk. Azure attaches a disk
+/// in seconds (8 s on staging, `lexe-cloud/doc/EXPERIMENTS.md`), but the
+/// control plane waits up to 10 minutes for an Azure operation.
+const DATA_DISK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How often a tenant waiting for its data disk looks for it.
+const DATA_DISK_POLL: Duration = Duration::from_secs(1);
+/// How many slept tenants hostd remembers, to refuse: far more than a host
+/// has wakes in flight.
+const MAX_SLEPT: usize = 1024;
 
 pub struct Tenants {
     runner: Runner,
     /// Every slot, with its tenant.
     slots: Mutex<Vec<Slot>>,
-    /// Serializes provisioning and sleeping, which pick slots and disks.
+    /// Serializes what starts and stops what is in the slots.
     ops: tokio::sync::Mutex<()>,
+    /// Sent whenever a tenant changes state, for whoever waits on one.
+    changed: watch::Sender<()>,
+    /// Numbers the claims, so that a provisioning task knows whether the
+    /// tenant in its slot is still the one it claimed.
+    claims: AtomicU64,
+    /// The latest [`MAX_SLEPT`] tenants slept. A tenant's id is new at every
+    /// wake, so a request for one of these comes from a wake that is over,
+    /// and is refused.
+    slept: Mutex<VecDeque<TenantId>>,
+    /// Set as hostd shuts down, under the `slots` lock, after which nothing
+    /// is claimed.
+    shutting_down: AtomicBool,
 }
 
 /// Why a tenant did not provision or sleep.
@@ -42,21 +75,46 @@ pub enum TenantError {
     NoFreeSlot,
     #[error("This host has no tenant service {0}")]
     UnknownService(String),
+    #[error("Tenant {0} was put to sleep; a new wake has a new tenant")]
+    Slept(TenantId),
+    #[error("hostd is shutting down")]
+    ShuttingDown,
+    /// The cloud couldn't say yet which attached disk is the data disk.
+    #[error("Failed to look up the data disk; retry")]
+    DiskLookup(#[source] anyhow::Error),
     #[error(transparent)]
     Failed(#[from] anyhow::Error),
 }
 
 struct Slot {
     name: String,
-    tenant: Option<TenantStatus>,
+    tenant: Option<Tenant>,
 }
 
-/// What a provision request gets in [`find_slot`].
+/// A tenant in its slot.
+struct Tenant {
+    status: TenantStatus,
+    /// Who opens its desktop, once it has run.
+    owner: Option<UserPk>,
+    /// The claim that put it in the slot.
+    claim: u64,
+    /// The SHA-256 of the host secret it was claimed with, which a request
+    /// for it while it provisions is told whether it has.
+    host_secret: sha256::Hash,
+}
+
+/// What a provision request gets in [`Tenants::claim_slot`].
 enum Claim {
     /// The tenant runs already.
     Running(TenantStatus),
-    /// This slot, now provisioning the tenant.
-    Slot(String),
+    /// Another request is provisioning the tenant, with the same host secret
+    /// or not.
+    InFlight {
+        status: TenantStatus,
+        same_secret: bool,
+    },
+    /// This slot, now claimed for the tenant.
+    Claimed { slot: String, claim: u64 },
 }
 
 impl Tenants {
@@ -69,6 +127,10 @@ impl Tenants {
             runner,
             slots: Mutex::new(slots),
             ops: tokio::sync::Mutex::new(()),
+            changed: watch::Sender::new(()),
+            claims: AtomicU64::new(0),
+            slept: Mutex::new(VecDeque::new()),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
@@ -84,78 +146,169 @@ impl Tenants {
         self.runner.reset(&names).await
     }
 
-    /// Starts `req`'s tenant in a free slot, or returns it if it runs
-    /// already.
+    /// Provisions `req`'s tenant: claims it a slot and starts its service,
+    /// tells `claimed`, then waits for its data disk, opens its volumes and
+    /// starts its container. Returns once it runs, or with why it doesn't.
+    ///
+    /// A tenant that runs already is returned as it is, once `req`'s host
+    /// secret opens its disk. A request for one that another provisions
+    /// waits until that ends, and then goes on as if it came then; it tells
+    /// `claimed` at once if it has the same host secret.
     pub async fn provision(
         &self,
         req: &ProvisionRequest,
+        claimed: oneshot::Sender<TenantStatus>,
     ) -> Result<TenantStatus, TenantError> {
         if let Some(service) = &req.service
             && !self.runner.has_service(service.name())
         {
             return Err(TenantError::UnknownService(service.name().to_owned()));
         }
-        let _ops = self.ops.lock().await;
-        let tenant_id = &req.tenant_id;
-        let slot = match self.claim_slot(req)? {
-            Claim::Running(status) => {
-                self.runner.check_key(req).await?;
-                return Ok(status);
+
+        let mut claimed = Some(claimed);
+        let mut changed = self.changed.subscribe();
+        let (slot, claim) = loop {
+            let _ops = self.ops.lock().await;
+            match self.claim_slot(req)? {
+                Claim::Running(status) => {
+                    self.runner.check_key(req).await?;
+                    self.set_owner(&status.slot, req.owner);
+                    return Ok(status);
+                }
+                Claim::InFlight {
+                    status,
+                    same_secret,
+                } => {
+                    drop(_ops);
+                    if same_secret && let Some(claimed) = claimed.take() {
+                        let _ = claimed.send(status);
+                    }
+                    let _ = changed.changed().await;
+                }
+                Claim::Claimed { slot, claim } => {
+                    let started = self.start_service(&slot, req).await;
+                    if let Err(err) = started {
+                        return Err(self.fail(&slot, claim, err).await);
+                    }
+                    break (slot, claim);
+                }
             }
-            Claim::Slot(slot) => slot,
         };
 
-        // The slot may still hold a failed tenant's service, container and
-        // volumes.
-        tracing::info!("Provisioning tenant {tenant_id} in {slot}");
-        let result = match self.runner.stop(&slot).await {
-            Ok(()) => self.start(&slot, req).await,
-            Err(e) => Err(e.into()),
-        };
-        let Err(err) = result else {
-            tracing::info!("Tenant {tenant_id} runs in {slot}");
-            return Ok(self.set_state(&slot, TenantState::Running));
-        };
-
-        // Stop whatever started, so that no key outlives the attempt. A
-        // refused request frees the slot; a failed one keeps it, to show why.
-        tracing::warn!("Tenant {tenant_id} failed to start: {err:#}");
-        let stopped = self.runner.stop(&slot).await;
-        self.set_service_running(&slot, false);
-        let message = match (&err, stopped) {
-            (TenantError::Failed(_), Ok(())) => Some(format!("{err:#}")),
-            (_, Ok(())) => None,
-            (_, Err(stop_err)) =>
-                Some(format!("{err:#}, then failed to stop: {stop_err:#}")),
-        };
-        match message {
-            Some(message) => {
-                self.set_state(&slot, TenantState::Failed { message });
-            }
-            None => self.free(&slot),
+        if let Some(claimed) = claimed
+            && let Some(status) = self.claimed_status(&slot, claim)
+        {
+            let _ = claimed.send(status);
         }
-        Err(err)
+        self.start(&slot, claim, req).await
     }
 
-    /// Starts `req`'s service in `slot`, if it has one, then opens its
-    /// volumes and starts its container.
-    async fn start(
+    /// Stops whatever a failed tenant left in `slot`, then starts `req`'s
+    /// service there, if it has one. The caller holds `ops`.
+    async fn start_service(
         &self,
         slot: &str,
         req: &ProvisionRequest,
     ) -> Result<(), TenantError> {
-        if let Some(service) = &req.service {
-            let secret = req.host_secret.derive_service_secret(service.name());
-            let start = ServiceStart {
-                slot,
-                tenant_id: &req.tenant_id,
-                service,
-                secret,
-            };
-            self.runner.start_service(start).await?;
-            self.set_service_running(slot, true);
+        let tenant_id = &req.tenant_id;
+        tracing::info!("Provisioning tenant {tenant_id} in {slot}");
+        self.runner.stop(slot).await?;
+        let Some(service) = &req.service else {
+            return Ok(());
+        };
+        let secret = req.host_secret.derive_service_secret(service.name());
+        let start = ServiceStart {
+            slot,
+            tenant_id,
+            service,
+            secret,
+        };
+        self.runner.start_service(start).await?;
+        self.set_service_running(slot, true);
+        Ok(())
+    }
+
+    /// Waits for the data disk of the tenant `claim` put in `slot`, then
+    /// opens its volumes and starts its container.
+    async fn start(
+        &self,
+        slot: &str,
+        claim: u64,
+        req: &ProvisionRequest,
+    ) -> Result<TenantStatus, TenantError> {
+        let found = self.wait_for_disk(slot, claim, req).await;
+        let _ops = self.ops.lock().await;
+        let disk = match found {
+            Ok(disk) => disk,
+            Err(err) => return Err(self.fail(slot, claim, err).await),
+        };
+        if !self.holds(slot, claim) {
+            return Err(TenantError::Slept(req.tenant_id));
         }
-        self.runner.start(slot, req).await
+
+        self.set_state(slot, TenantState::Starting);
+        if let Err(err) = self.runner.start(slot, req, &disk).await {
+            return Err(self.fail(slot, claim, err).await);
+        }
+        tracing::info!("Tenant {} runs in {slot}", req.tenant_id);
+        self.set_owner(slot, req.owner);
+        Ok(self.set_state(slot, TenantState::Running))
+    }
+
+    /// Waits until the data disk of `req`'s tenant, which `claim` put in
+    /// `slot`, is attached, for at most [`DATA_DISK_TIMEOUT`], unless the
+    /// tenant sleeps first, and returns it. A failed look-up in the cloud
+    /// says nothing yet, so the wait goes on.
+    async fn wait_for_disk(
+        &self,
+        slot: &str,
+        claim: u64,
+        req: &ProvisionRequest,
+    ) -> Result<DataDisk, TenantError> {
+        let id = &req.data_disk_id;
+        let deadline = tokio::time::Instant::now() + DATA_DISK_TIMEOUT;
+        loop {
+            if !self.holds(slot, claim) {
+                return Err(TenantError::Slept(req.tenant_id));
+            }
+            match self.runner.find_data_disk(id).await {
+                Ok(Some(disk)) => return Ok(disk),
+                Ok(None) => (),
+                Err(TenantError::DiskLookup(e)) =>
+                    tracing::warn!("Data disk {id}: {e:#}"),
+                Err(e) => return Err(e),
+            }
+            if tokio::time::Instant::now() >= deadline {
+                let minutes = DATA_DISK_TIMEOUT.as_secs() / 60;
+                let err =
+                    anyhow!("Data disk {id} not attached in {minutes} min");
+                return Err(err.into());
+            }
+            tokio::time::sleep(DATA_DISK_POLL).await;
+        }
+    }
+
+    /// Stops whatever `claim` started in `slot`, so that no key outlives
+    /// it, and marks its tenant failed, to show why, unless it slept first.
+    /// The caller holds `ops`. Returns `err`.
+    async fn fail(
+        &self,
+        slot: &str,
+        claim: u64,
+        err: TenantError,
+    ) -> TenantError {
+        if !self.holds(slot, claim) {
+            return err;
+        }
+        tracing::warn!("Tenant in {slot} failed to start: {err:#}");
+        let message = match self.runner.stop(slot).await {
+            Ok(()) => format!("{err:#}"),
+            Err(stop_err) =>
+                format!("{err:#}, then failed to stop: {stop_err:#}"),
+        };
+        self.set_service_running(slot, false);
+        self.set_state(slot, TenantState::Failed { message });
+        err
     }
 
     /// What provisioning `req`'s ids would do with their data disk, or why
@@ -165,32 +318,32 @@ impl Tenants {
         req: &ProvisionKeyRequest,
     ) -> Result<DataDiskState, TenantError> {
         let _ops = self.ops.lock().await;
-        let claim = find_slot(
-            &self.slots.lock().unwrap(),
-            &req.tenant_id,
-            &req.instance_id,
-            &req.data_disk_id,
-        )?;
-        let data_disk = self.runner.data_disk(&req.data_disk_id).await?;
-        match (claim, data_disk) {
-            (Claim::Running(_), DataDiskState::Blank) =>
-                Err(runner::detached(&req.data_disk_id)),
-            (_, data_disk) => Ok(data_disk),
+        let running = {
+            let slots = self.slots.lock().unwrap();
+            self.check_live(&req.tenant_id)?;
+            let ids = (&req.tenant_id, &req.instance_id, &req.data_disk_id);
+            let slot = &slots[find_slot(&slots, ids)?];
+            slot.tenant
+                .as_ref()
+                .is_some_and(|t| t.status.state == TenantState::Running)
+        };
+        match self.runner.data_disk(&req.data_disk_id).await? {
+            DataDiskState::Existing => Ok(DataDiskState::Existing),
+            _ if running => Err(runner::detached(&req.data_disk_id)),
+            data_disk => Ok(data_disk),
         }
     }
 
-    /// Stops a tenant and closes its volumes, which frees its slot.
+    /// Stops a tenant's service and container and closes its volumes, which
+    /// frees its slot. A tenant still waiting for its data disk stops
+    /// waiting.
     pub async fn sleep(&self, tenant_id: &TenantId) -> Result<(), TenantError> {
         let _ops = self.ops.lock().await;
         let slot = self
-            .slots
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|slot| slot.has(tenant_id))
-            .map(|slot| slot.name.clone())
+            .find(tenant_id, |tenant| tenant.status.slot.clone())
             .ok_or(TenantError::NotFound(*tenant_id))?;
 
+        self.remember_slept(tenant_id);
         if let Err(e) = self.runner.stop(&slot).await {
             let message = format!("Failed to sleep: {e:#}");
             self.set_state(&slot, TenantState::Failed { message });
@@ -201,15 +354,18 @@ impl Tenants {
         Ok(())
     }
 
-    /// Sleeps every tenant, for shutdown.
+    /// Sleeps every tenant, for shutdown, after which nothing is claimed:
+    /// so no provisioning still in progress takes a slot again.
     pub async fn sleep_all(&self) {
-        let tenant_ids = self
-            .slots
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|slot| slot.tenant.as_ref().map(|t| t.tenant_id))
-            .collect::<Vec<_>>();
+        let tenant_ids = {
+            let slots = self.slots.lock().unwrap();
+            self.shutting_down.store(true, Ordering::Relaxed);
+            slots
+                .iter()
+                .filter_map(|slot| slot.tenant.as_ref())
+                .map(|tenant| tenant.status.tenant_id)
+                .collect::<Vec<_>>()
+        };
         for tenant_id in tenant_ids {
             if let Err(e) = self.sleep(&tenant_id).await {
                 tracing::error!("Tenant {tenant_id} did not sleep: {e:#}");
@@ -223,108 +379,202 @@ impl Tenants {
         self.ops.lock().await
     }
 
-    /// Every tenant on the host, with whether its service runs. A running
-    /// tenant whose container has stopped is marked failed.
+    /// The fake host's runner, whose disks a test attaches.
+    #[cfg(test)]
+    pub(crate) fn fake_runner(&self) -> &runner::FakeRunner {
+        match &self.runner {
+            Runner::Fake(fake) => fake,
+            Runner::Systemd(_) => unreachable!("Tests run fake hosts"),
+        }
+    }
+
+    /// Every tenant on the host, as [`Self::status`] gives each.
     pub async fn list(&self) -> Vec<TenantStatus> {
-        let mut tenants = self
+        let tenants = self
             .slots
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|slot| slot.tenant.clone())
+            .filter_map(|slot| slot.tenant.as_ref())
+            .map(|tenant| tenant.status.clone())
             .collect::<Vec<_>>();
-
-        for tenant in &mut tenants {
-            if tenant.state == TenantState::Running {
-                self.check_container(tenant).await;
-            }
-            if let Some(service) = &mut tenant.service {
-                let slot = &tenant.slot;
-                match self.runner.service_running(slot, &service.name).await {
-                    Ok(running) => service.running = running,
-                    Err(e) => tracing::warn!(
-                        "Failed to check the service in {slot}: {e:#}"
-                    ),
-                }
-            }
+        let mut checked = Vec::with_capacity(tenants.len());
+        for tenant in tenants {
+            checked.push(self.check(tenant).await);
         }
-        tenants
+        checked
     }
 
-    /// Marks `running` failed if its container has stopped.
-    async fn check_container(&self, running: &mut TenantStatus) {
-        let slot = &running.slot;
-        match self.runner.is_running(slot).await {
-            Ok(true) => (),
-            Ok(false) => {
-                let failed = TenantState::Failed {
-                    message: "Container stopped".to_owned(),
-                };
-                if let Some(updated) = self.fail_running(running, failed) {
-                    *running = updated;
-                }
-            }
-            Err(e) =>
-                tracing::warn!("Failed to check the container in {slot}: {e:#}"),
-        }
+    /// The tenant, with whether its service runs. A running tenant whose
+    /// container has stopped is marked failed.
+    pub async fn status(&self, tenant_id: &TenantId) -> Option<TenantStatus> {
+        let tenant = self.find(tenant_id, |tenant| tenant.status.clone())?;
+        Some(self.check(tenant).await)
     }
 
-    /// Marks the slot `req`'s tenant gets as provisioning, unless the tenant
-    /// runs already.
+    /// Who opens the tenant's desktop, once it has run.
+    pub fn owner(&self, tenant_id: &TenantId) -> Option<UserPk> {
+        self.find(tenant_id, |tenant| tenant.owner).flatten()
+    }
+
+    /// Calls `f` with tenant `tenant_id`, if the host has it.
+    fn find<T>(
+        &self,
+        tenant_id: &TenantId,
+        f: impl FnOnce(&Tenant) -> T,
+    ) -> Option<T> {
+        let slots = self.slots.lock().unwrap();
+        slots
+            .iter()
+            .filter_map(|slot| slot.tenant.as_ref())
+            .find(|tenant| tenant.status.tenant_id == *tenant_id)
+            .map(f)
+    }
+
+    /// `tenant` with whether its service runs, and marked failed if it runs
+    /// but its container has stopped.
+    async fn check(&self, mut tenant: TenantStatus) -> TenantStatus {
+        let slot = &tenant.slot;
+        if tenant.state == TenantState::Running {
+            match self.runner.is_running(slot).await {
+                Ok(true) => (),
+                Ok(false) => {
+                    let failed = TenantState::Failed {
+                        message: "Container stopped".to_owned(),
+                    };
+                    if let Some(updated) = self.fail_running(&tenant, failed) {
+                        tenant = updated;
+                    }
+                }
+                Err(e) => tracing::warn!(
+                    "Failed to check the container in {slot}: {e:#}"
+                ),
+            }
+        }
+        if let Some(service) = &mut tenant.service {
+            let slot = &tenant.slot;
+            match self.runner.service_running(slot, &service.name).await {
+                Ok(running) => service.running = running,
+                Err(e) => tracing::warn!(
+                    "Failed to check the service in {slot}: {e:#}"
+                ),
+            }
+        }
+        tenant
+    }
+
+    /// Claims the slot `req`'s tenant gets, waiting for its data disk,
+    /// unless the tenant runs or provisions already.
     fn claim_slot(&self, req: &ProvisionRequest) -> Result<Claim, TenantError> {
+        let host_secret = sha256::digest(req.host_secret.expose_secret());
         let mut slots = self.slots.lock().unwrap();
-        let claim = find_slot(
-            &slots,
-            &req.tenant_id,
-            &req.instance_id,
-            &req.data_disk_id,
-        )?;
-        if let Claim::Slot(name) = &claim {
-            let slot = slots
-                .iter_mut()
-                .find(|slot| slot.name == *name)
-                .expect("find_slot found it");
-            let service = req.service.as_ref().map(|service| ServiceStatus {
-                name: service.name().to_owned(),
-                running: false,
-            });
-            slot.tenant = Some(TenantStatus {
-                tenant_id: req.tenant_id,
-                instance_id: req.instance_id,
-                data_disk_id: req.data_disk_id,
-                slot: name.clone(),
-                service,
-                state: TenantState::Provisioning,
-                since: now_ms(),
-            });
+        self.check_live(&req.tenant_id)?;
+        let ids = (&req.tenant_id, &req.instance_id, &req.data_disk_id);
+        let index = find_slot(&slots, ids)?;
+        let slot = &mut slots[index];
+        if let Some(tenant) = &slot.tenant {
+            let status = tenant.status.clone();
+            match &status.state {
+                TenantState::Running => return Ok(Claim::Running(status)),
+                TenantState::WaitingForDisk | TenantState::Starting => {
+                    let same_secret = tenant.host_secret == host_secret;
+                    return Ok(Claim::InFlight {
+                        status,
+                        same_secret,
+                    });
+                }
+                // It failed, so it starts again where it was.
+                TenantState::Failed { .. } => (),
+            }
         }
-        Ok(claim)
+
+        let claim = self.claims.fetch_add(1, Ordering::Relaxed);
+        let service = req.service.as_ref().map(|service| ServiceStatus {
+            name: service.name().to_owned(),
+            running: false,
+        });
+        let status = TenantStatus {
+            tenant_id: req.tenant_id,
+            instance_id: req.instance_id,
+            data_disk_id: req.data_disk_id,
+            slot: slot.name.clone(),
+            service,
+            state: TenantState::WaitingForDisk,
+            since: now_ms(),
+        };
+        slot.tenant = Some(Tenant {
+            status,
+            owner: None,
+            claim,
+            host_secret,
+        });
+        self.changed.send_replace(());
+        Ok(Claim::Claimed {
+            slot: slot.name.clone(),
+            claim,
+        })
     }
 
-    /// Sets the state of the tenant in `slot` and returns it.
+    /// Refuses a tenant slept before, and every tenant once hostd shuts
+    /// down. The caller holds the `slots` lock, under which hostd starts to
+    /// shut down.
+    fn check_live(&self, tenant_id: &TenantId) -> Result<(), TenantError> {
+        if self.shutting_down.load(Ordering::Relaxed) {
+            return Err(TenantError::ShuttingDown);
+        }
+        if self.slept.lock().unwrap().contains(tenant_id) {
+            return Err(TenantError::Slept(*tenant_id));
+        }
+        Ok(())
+    }
+
+    /// Adds `tenant_id` to the tenants [`Self::check_live`] refuses.
+    fn remember_slept(&self, tenant_id: &TenantId) {
+        let mut slept = self.slept.lock().unwrap();
+        if slept.len() == MAX_SLEPT {
+            slept.pop_front();
+        }
+        slept.push_back(*tenant_id);
+    }
+
+    /// The status of the tenant `claim` put in `slot`, unless it has slept.
+    fn claimed_status(&self, slot: &str, claim: u64) -> Option<TenantStatus> {
+        self.with_tenant(slot, |tenant| {
+            (tenant.claim == claim).then(|| tenant.status.clone())
+        })
+        .flatten()
+    }
+
+    /// Whether the tenant `claim` put in `slot` is still there, or has slept.
+    fn holds(&self, slot: &str, claim: u64) -> bool {
+        self.with_tenant(slot, |tenant| tenant.claim == claim)
+            .unwrap_or(false)
+    }
+
+    /// Sets the state of the tenant in `slot` and returns its status.
     fn set_state(&self, slot: &str, state: TenantState) -> TenantStatus {
-        let mut slots = self.slots.lock().unwrap();
-        let tenant = slots
-            .iter_mut()
-            .find(|s| s.name == slot)
-            .and_then(|s| s.tenant.as_mut())
+        let status = self
+            .with_tenant(slot, |tenant| {
+                tenant.status.state = state;
+                tenant.status.since = now_ms();
+                tenant.status.clone()
+            })
             .expect("Only called for occupied slots");
-        tenant.state = state;
-        tenant.since = now_ms();
-        tenant.clone()
+        self.changed.send_replace(());
+        status
     }
 
     /// Records whether the service of the tenant in `slot` runs.
     fn set_service_running(&self, slot: &str, running: bool) {
-        let mut slots = self.slots.lock().unwrap();
-        let service = slots
-            .iter_mut()
-            .find(|s| s.name == slot)
-            .and_then(|s| s.tenant.as_mut())
-            .and_then(|tenant| tenant.service.as_mut());
-        if let Some(service) = service {
-            service.running = running;
-        }
+        self.with_tenant(slot, |tenant| {
+            if let Some(service) = &mut tenant.status.service {
+                service.running = running;
+            }
+        });
+    }
+
+    fn set_owner(&self, slot: &str, owner: UserPk) {
+        self.with_tenant(slot, |tenant| tenant.owner = Some(owner));
     }
 
     /// Sets the state of `running`, if it still runs in its slot.
@@ -333,14 +583,21 @@ impl Tenants {
         running: &TenantStatus,
         state: TenantState,
     ) -> Option<TenantStatus> {
-        let mut slots = self.slots.lock().unwrap();
-        let tenant = slots
-            .iter_mut()
-            .filter_map(|slot| slot.tenant.as_mut())
-            .find(|t| *t == running)?;
-        tenant.state = state;
-        tenant.since = now_ms();
-        Some(tenant.clone())
+        let status = self
+            .with_tenant(&running.slot, |tenant| {
+                let still_running = tenant.status.tenant_id
+                    == running.tenant_id
+                    && tenant.status.state == TenantState::Running
+                    && tenant.status.since == running.since;
+                still_running.then(|| {
+                    tenant.status.state = state;
+                    tenant.status.since = now_ms();
+                    tenant.status.clone()
+                })
+            })
+            .flatten()?;
+        self.changed.send_replace(());
+        Some(status)
     }
 
     fn free(&self, slot: &str) {
@@ -348,29 +605,35 @@ impl Tenants {
         if let Some(slot) = slots.iter_mut().find(|s| s.name == slot) {
             slot.tenant = None;
         }
+        self.changed.send_replace(());
+    }
+
+    /// Calls `f` with the tenant in `slot`, if there is one.
+    fn with_tenant<T>(
+        &self,
+        slot: &str,
+        f: impl FnOnce(&mut Tenant) -> T,
+    ) -> Option<T> {
+        let mut slots = self.slots.lock().unwrap();
+        let slot = slots.iter_mut().find(|s| s.name == slot)?;
+        slot.tenant.as_mut().map(f)
     }
 }
 
-impl Slot {
-    fn has(&self, tenant_id: &TenantId) -> bool {
-        self.tenant
-            .as_ref()
-            .is_some_and(|t| t.tenant_id == *tenant_id)
-    }
-}
-
-/// The slot a tenant with these ids gets: its own, where it runs or failed,
-/// or else a free one. Refuses ids another tenant here uses, and a tenant
-/// here with other ids.
+/// The index of the slot a tenant with these ids (tenant, instance and data
+/// disk) has or gets: its own, or else a free one. Refuses ids another
+/// tenant here uses, and a tenant here with other ids.
 fn find_slot(
     slots: &[Slot],
-    tenant_id: &TenantId,
-    instance_id: &InstanceId,
-    data_disk_id: &DataDiskId,
-) -> Result<Claim, TenantError> {
-    let mut failed = None;
-    for slot in slots {
+    (tenant_id, instance_id, data_disk_id): (
+        &TenantId,
+        &InstanceId,
+        &DataDiskId,
+    ),
+) -> Result<usize, TenantError> {
+    for (index, slot) in slots.iter().enumerate() {
         let Some(tenant) = &slot.tenant else { continue };
+        let tenant = &tenant.status;
         let same_instance = tenant.instance_id == *instance_id;
         let same_disk = tenant.data_disk_id == *data_disk_id;
         if tenant.tenant_id != *tenant_id {
@@ -389,16 +652,12 @@ fn find_slot(
                  disk; sleep it first",
             )));
         }
-        if tenant.state == TenantState::Running {
-            return Ok(Claim::Running(tenant.clone()));
-        }
-        // It failed, so it starts again where it was.
-        failed = Some(slot);
+        return Ok(index);
     }
 
-    failed
-        .or_else(|| slots.iter().find(|slot| slot.tenant.is_none()))
-        .map(|slot| Claim::Slot(slot.name.clone()))
+    slots
+        .iter()
+        .position(|slot| slot.tenant.is_none())
         .ok_or(TenantError::NoFreeSlot)
 }
 
@@ -409,7 +668,7 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod test {
-    use std::{net::Ipv4Addr, path::Path};
+    use std::{net::Ipv4Addr, path::Path, sync::Arc};
 
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
@@ -417,6 +676,7 @@ mod test {
         ids::{DataDiskId, InstanceId},
         keys::RootSecret,
     };
+    use lexe_tokio::task::LxTask;
     use secrecy::{ExposeSecret, Secret};
 
     use super::*;
@@ -451,12 +711,38 @@ mod test {
         }
     }
 
+    /// Asserts that the host's one tenant failed, saying `why`.
+    async fn assert_failed(tenants: &Tenants, why: &str) {
+        let [tenant] = tenants.list().await.try_into().unwrap();
+        let TenantState::Failed { message } = tenant.state else {
+            panic!("{tenant:?} did not fail");
+        };
+        assert!(message.contains(why), "{message}");
+    }
+
     /// What stopped in the fake host's slots, in order.
     fn stopped(tenants: &Tenants) -> Vec<String> {
         let Runner::Fake(fake) = &tenants.runner else {
             unreachable!("A fake host");
         };
         std::mem::take(&mut fake.stopped.lock().unwrap())
+    }
+
+    /// Provisions `req`, waiting for its desktop.
+    async fn provision(
+        tenants: &Tenants,
+        req: &ProvisionRequest,
+    ) -> Result<TenantStatus, TenantError> {
+        tenants.provision(req, oneshot::channel().0).await
+    }
+
+    /// Tenant `n`'s desktop's next wake: a new tenant, on the same instance
+    /// and data disk as [`request`]'s.
+    fn rewoken(n: u8, root_secret: u8) -> ProvisionRequest {
+        ProvisionRequest {
+            tenant_id: TenantId::from_array([n | 0x80; 16]),
+            ..request(n, root_secret)
+        }
     }
 
     /// Tenant `n`'s request, with its own instance and data disk.
@@ -472,13 +758,13 @@ mod test {
     #[tokio::test]
     async fn provision_is_idempotent_and_checks_the_root_secret() {
         let tenants = tenants(&["slot1", "slot2"]);
-        let status = tenants.provision(&request(1, 1)).await.unwrap();
+        let status = provision(&tenants, &request(1, 1)).await.unwrap();
         assert_eq!(status.slot, "slot1");
         assert_eq!(status.state, TenantState::Running);
 
-        let again = tenants.provision(&request(1, 1)).await.unwrap();
+        let again = provision(&tenants, &request(1, 1)).await.unwrap();
         assert_eq!(again, status);
-        let err = tenants.provision(&request(1, 2)).await.unwrap_err();
+        let err = provision(&tenants, &request(1, 2)).await.unwrap_err();
         assert!(matches!(err, TenantError::WrongRootSecret), "{err}");
         assert_eq!(tenants.list().await, [status]);
     }
@@ -486,22 +772,22 @@ mod test {
     #[tokio::test]
     async fn tenants_get_their_own_slot_and_disk() {
         let tenants = tenants(&["slot1", "slot2"]);
-        tenants.provision(&request(1, 1)).await.unwrap();
+        provision(&tenants, &request(1, 1)).await.unwrap();
 
         // Another tenant on the first one's data disk.
         let mut req = request(2, 2);
         req.data_disk_id = DataDiskId::from_array([1; 16]);
-        let err = tenants.provision(&req).await.unwrap_err();
+        let err = provision(&tenants, &req).await.unwrap_err();
         assert!(matches!(err, TenantError::Conflict(_)), "{err}");
         // The first one with another instance.
         let mut req = request(1, 1);
         req.instance_id = InstanceId::from_array([9; 16]);
-        let err = tenants.provision(&req).await.unwrap_err();
+        let err = provision(&tenants, &req).await.unwrap_err();
         assert!(matches!(err, TenantError::Conflict(_)), "{err}");
 
-        let second = tenants.provision(&request(2, 2)).await.unwrap();
+        let second = provision(&tenants, &request(2, 2)).await.unwrap();
         assert_eq!(second.slot, "slot2");
-        let err = tenants.provision(&request(3, 3)).await.unwrap_err();
+        let err = provision(&tenants, &request(3, 3)).await.unwrap_err();
         assert!(matches!(err, TenantError::NoFreeSlot), "{err}");
     }
 
@@ -510,33 +796,37 @@ mod test {
         let tenants = tenants(&["slot1"]);
         let mut req = request(1, 1);
         req.expect_existing = true;
-        let err = tenants.provision(&req).await.unwrap_err();
+        let err = provision(&tenants, &req).await.unwrap_err();
         assert!(matches!(err, TenantError::Conflict(_)), "{err}");
-        assert_eq!(tenants.list().await, []);
+        assert_failed(&tenants, "is blank").await;
 
-        // Once made, it is found.
+        // Once made, it is found at the next wake.
         req.expect_existing = false;
-        tenants.provision(&req).await.unwrap();
+        provision(&tenants, &req).await.unwrap();
         tenants.sleep(&req.tenant_id).await.unwrap();
-        req.expect_existing = true;
-        tenants.provision(&req).await.unwrap();
+        let req = ProvisionRequest {
+            expect_existing: true,
+            ..rewoken(1, 1)
+        };
+        provision(&tenants, &req).await.unwrap();
     }
 
     #[tokio::test]
     async fn sleep_frees_the_slot_and_wake_needs_the_same_secret() {
         let tenants = tenants(&["slot1"]);
-        tenants.provision(&request(1, 1)).await.unwrap();
+        provision(&tenants, &request(1, 1)).await.unwrap();
         let tenant_id = TenantId::from_array([1; 16]);
         tenants.sleep(&tenant_id).await.unwrap();
         assert_eq!(tenants.list().await, []);
         let err = tenants.sleep(&tenant_id).await.unwrap_err();
         assert!(matches!(err, TenantError::NotFound(_)), "{err}");
 
-        // A wrong root secret leaves the slot free.
-        let err = tenants.provision(&request(1, 2)).await.unwrap_err();
+        // At the next wake, a wrong root secret fails the tenant, which
+        // starts again where it was with the right one.
+        let err = provision(&tenants, &rewoken(1, 2)).await.unwrap_err();
         assert!(matches!(err, TenantError::WrongRootSecret), "{err}");
-        assert_eq!(tenants.list().await, []);
-        let status = tenants.provision(&request(1, 1)).await.unwrap();
+        assert_failed(&tenants, "Wrong root secret").await;
+        let status = provision(&tenants, &rewoken(1, 1)).await.unwrap();
         assert_eq!(status.state, TenantState::Running);
 
         tenants.sleep_all().await;
@@ -550,7 +840,7 @@ mod test {
         let out = tempfile::tempdir().unwrap();
         let tenants = tenants_with_probe(out.path());
         let req = with_service(request(1, 1), "probe");
-        let status = tenants.provision(&req).await.unwrap();
+        let status = provision(&tenants, &req).await.unwrap();
         let running = ServiceStatus {
             name: "probe".to_owned(),
             running: true,
@@ -574,12 +864,12 @@ mod test {
     async fn a_failed_tenant_stops_its_service() {
         let out = tempfile::tempdir().unwrap();
         let tenants = tenants_with_probe(out.path());
-        tenants.provision(&request(1, 1)).await.unwrap();
+        provision(&tenants, &request(1, 1)).await.unwrap();
         tenants.sleep(&TenantId::from_array([1; 16])).await.unwrap();
         stopped(&tenants);
 
-        let req = with_service(request(1, 2), "probe");
-        let err = tenants.provision(&req).await.unwrap_err();
+        let req = with_service(rewoken(1, 2), "probe");
+        let err = provision(&tenants, &req).await.unwrap_err();
         assert!(matches!(err, TenantError::WrongRootSecret), "{err}");
         let stops = ["service slot1", "container slot1"];
         assert_eq!(stopped(&tenants), [stops, stops].concat());
@@ -591,9 +881,224 @@ mod test {
         let out = tempfile::tempdir().unwrap();
         let tenants = tenants_with_probe(out.path());
         let req = with_service(request(1, 1), "other");
-        let err = tenants.provision(&req).await.unwrap_err();
+        let err = provision(&tenants, &req).await.unwrap_err();
         assert!(matches!(err, TenantError::UnknownService(_)), "{err}");
         assert_eq!(tenants.list().await, []);
         assert_eq!(stopped(&tenants), Vec::<String>::new());
+    }
+
+    /// Provisions `req` in the background, and waits for its claim.
+    async fn provision_claimed(
+        tenants: &Arc<Tenants>,
+        req: ProvisionRequest,
+    ) -> (TenantStatus, LxTask<Result<TenantStatus, TenantError>>) {
+        let (claimed_tx, claimed_rx) = oneshot::channel();
+        let task = LxTask::spawn("provision", {
+            let tenants = tenants.clone();
+            async move { tenants.provision(&req, claimed_tx).await }
+        });
+        (claimed_rx.await.unwrap(), task)
+    }
+
+    /// A tenant whose data disk isn't attached yet has its slot and its
+    /// service at once, and starts once the disk arrives.
+    #[tokio::test]
+    async fn services_start_before_the_disk_arrives() {
+        let out = tempfile::tempdir().unwrap();
+        let tenants = Arc::new(tenants_with_probe(out.path()));
+        tenants.fake_runner().detach_all();
+        let req = with_service(request(1, 1), "probe");
+        let id = req.data_disk_id;
+        let tenant_id = req.tenant_id;
+
+        let (claimed, task) = provision_claimed(&tenants, req).await;
+        assert_eq!(claimed.state, TenantState::WaitingForDisk);
+        let running = ServiceStatus {
+            name: "probe".to_owned(),
+            running: true,
+        };
+        assert_eq!(claimed.service, Some(running.clone()));
+        services::test::probed(out.path()).await;
+        let status = tenants.status(&tenant_id).await.unwrap();
+        assert_eq!(status.state, TenantState::WaitingForDisk);
+        assert!(tenants.owner(&tenant_id).is_none());
+
+        tenants.fake_runner().attach(id);
+        let status = task.await.unwrap().unwrap();
+        assert_eq!(status.state, TenantState::Running);
+        assert_eq!(status.service, Some(running));
+        assert!(tenants.owner(&tenant_id).is_some());
+    }
+
+    /// A blank disk arriving for a request that expects one with data fails
+    /// the tenant, and stops its service.
+    #[tokio::test]
+    async fn a_blank_disk_fails_a_tenant_that_expects_data() {
+        let out = tempfile::tempdir().unwrap();
+        let tenants = Arc::new(tenants_with_probe(out.path()));
+        tenants.fake_runner().detach_all();
+        let req = ProvisionRequest {
+            expect_existing: true,
+            ..with_service(request(1, 1), "probe")
+        };
+        let id = req.data_disk_id;
+        let (_, task) = provision_claimed(&tenants, req).await;
+        services::test::probed(out.path()).await;
+        stopped(&tenants);
+
+        tenants.fake_runner().attach(id);
+        let err = task.await.unwrap().unwrap_err();
+        assert!(matches!(err, TenantError::Conflict(_)), "{err}");
+        assert_failed(&tenants, "is blank").await;
+        assert_eq!(stopped(&tenants), ["service slot1", "container slot1"]);
+        let status = tenants.list().await.remove(0);
+        assert_eq!(status.service.map(|s| s.running), Some(false));
+    }
+
+    /// A tenant put to sleep while it waits for its disk stops waiting, and
+    /// its service stops.
+    #[tokio::test]
+    async fn sleep_ends_the_wait_for_the_disk() {
+        let out = tempfile::tempdir().unwrap();
+        let tenants = Arc::new(tenants_with_probe(out.path()));
+        tenants.fake_runner().detach_all();
+        let req = with_service(request(1, 1), "probe");
+        let tenant_id = req.tenant_id;
+        let (_, task) = provision_claimed(&tenants, req).await;
+        stopped(&tenants);
+
+        tenants.sleep(&tenant_id).await.unwrap();
+        assert_eq!(stopped(&tenants), ["service slot1", "container slot1"]);
+        let err = task.await.unwrap().unwrap_err();
+        assert!(matches!(err, TenantError::Slept(_)), "{err}");
+        assert_eq!(tenants.list().await, []);
+        // Nothing of the attempt is left to stop.
+        assert_eq!(stopped(&tenants), Vec::<String>::new());
+    }
+
+    /// A disk that never arrives fails its tenant once its time is up.
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_the_disk_only_so_long() {
+        let tenants = tenants(&["slot1"]);
+        tenants.fake_runner().detach_all();
+        let err = provision(&tenants, &request(1, 1)).await.unwrap_err();
+        assert!(matches!(err, TenantError::Failed(_)), "{err}");
+        assert_failed(&tenants, "not attached in 10 min").await;
+    }
+
+    /// A request for a tenant that another provisions waits for it to end,
+    /// and is told it claimed at once if it has the same host secret.
+    #[tokio::test]
+    async fn requests_for_a_tenant_in_flight_wait_for_it() {
+        let tenants = Arc::new(tenants(&["slot1"]));
+        tenants.fake_runner().detach_all();
+        let id = request(1, 1).data_disk_id;
+        let (first, first_task) =
+            provision_claimed(&tenants, request(1, 1)).await;
+        let (again, again_task) =
+            provision_claimed(&tenants, request(1, 1)).await;
+        assert_eq!(again, first);
+
+        let (claimed_tx, mut claimed_rx) = oneshot::channel();
+        let wrong = LxTask::spawn("provision", {
+            let tenants = tenants.clone();
+            async move { tenants.provision(&request(1, 2), claimed_tx).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!wrong.is_finished());
+        claimed_rx.try_recv().unwrap_err();
+
+        tenants.fake_runner().attach(id);
+        let running = first_task.await.unwrap().unwrap();
+        assert_eq!(again_task.await.unwrap().unwrap(), running);
+        let err = wrong.await.unwrap().unwrap_err();
+        assert!(matches!(err, TenantError::WrongRootSecret), "{err}");
+    }
+
+    /// A tenant put to sleep stays asleep. Neither a request that waited on
+    /// its provisioning nor one that crossed its sleep starts it again.
+    #[tokio::test]
+    async fn slept_tenants_never_come_back() {
+        let out = tempfile::tempdir().unwrap();
+        let tenants = Arc::new(tenants_with_probe(out.path()));
+        tenants.fake_runner().detach_all();
+        let req = || with_service(request(1, 1), "probe");
+        let (_, first) = provision_claimed(&tenants, req()).await;
+        let waiting = LxTask::spawn("provision", {
+            let tenants = tenants.clone();
+            async move { provision(&tenants, &req()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished());
+        stopped(&tenants);
+
+        tenants.sleep(&req().tenant_id).await.unwrap();
+        for task in [first, waiting] {
+            let err = task.await.unwrap().unwrap_err();
+            assert!(matches!(err, TenantError::Slept(_)), "{err}");
+        }
+        let err = provision(&tenants, &req()).await.unwrap_err();
+        assert!(matches!(err, TenantError::Slept(_)), "{err}");
+        let key = ProvisionKeyRequest {
+            tenant_id: req().tenant_id,
+            instance_id: req().instance_id,
+            data_disk_id: req().data_disk_id,
+            nonce: lexe_cloud_core::attest::Nonce::new([0; 32]),
+        };
+        let err = tenants.data_disk(&key).await.unwrap_err();
+        assert!(matches!(err, TenantError::Slept(_)), "{err}");
+
+        // Only the sleep stopped anything, and nothing started since.
+        assert_eq!(tenants.list().await, []);
+        assert_eq!(stopped(&tenants), ["service slot1", "container slot1"]);
+    }
+
+    /// Once hostd shuts down, provisioning in progress takes no slot again,
+    /// and nothing new is claimed, so that no service outlives hostd.
+    #[tokio::test]
+    async fn nothing_is_claimed_once_shutting_down() {
+        let out = tempfile::tempdir().unwrap();
+        let tenants = Arc::new(tenants_with_probe(out.path()));
+        tenants.fake_runner().detach_all();
+        let req = || with_service(request(1, 1), "probe");
+        let (_, first) = provision_claimed(&tenants, req()).await;
+        let waiting = LxTask::spawn("provision", {
+            let tenants = tenants.clone();
+            async move { provision(&tenants, &req()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        tenants.sleep_all().await;
+        let err = first.await.unwrap().unwrap_err();
+        assert!(matches!(err, TenantError::Slept(_)), "{err}");
+        let err = waiting.await.unwrap().unwrap_err();
+        assert!(matches!(err, TenantError::ShuttingDown), "{err}");
+        let err = provision(&tenants, &request(2, 2)).await.unwrap_err();
+        assert!(matches!(err, TenantError::ShuttingDown), "{err}");
+        assert_eq!(tenants.list().await, []);
+        let running = tenants.runner.service_running("slot1", "probe").await;
+        assert!(!running.unwrap());
+    }
+
+    /// A service that exits shows as not running in its tenant's status.
+    #[tokio::test]
+    async fn a_crashed_service_shows_in_the_status() {
+        let commands = [("crash".to_owned(), "exit 3".to_owned())];
+        let localhost = Ipv4Addr::LOCALHOST.into();
+        let services = ChildServices::new(commands.into(), localhost).unwrap();
+        let runner = Runner::Fake(FakeRunner::new(services));
+        let tenants = Tenants::new(vec!["slot1".to_owned()], runner);
+        let req = with_service(request(1, 1), "crash");
+        provision(&tenants, &req).await.unwrap();
+
+        for _ in 0..100 {
+            let status = tenants.status(&req.tenant_id).await.unwrap();
+            assert_eq!(status.state, TenantState::Running);
+            if !status.service.unwrap().running {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("The service never showed as stopped");
     }
 }

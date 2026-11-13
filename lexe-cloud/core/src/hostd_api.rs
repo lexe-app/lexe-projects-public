@@ -11,6 +11,7 @@
 //!   provisioned as by `POST /provision`.
 //! - `GET /tenants`, with the control plane's bearer token:
 //!   `Vec<TenantStatus>`.
+//! - `GET /tenants/{tenant_id}`: that tenant's [`TenantStatus`].
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
 //! - `GET /load`, with the control plane's bearer token: [`LoadReport`].
@@ -54,8 +55,9 @@ pub struct ControlToken(Secret<String>);
 pub struct ProvisionRequest {
     pub tenant_id: TenantId,
     pub instance_id: InstanceId,
-    /// The tenant's home. hostd finds the attached disk whose LUKS label is
-    /// this id, or else formats the one blank disk attached.
+    /// The tenant's home: the attached disk whose LUKS label is this id, or
+    /// else the blank disk the cloud attached for it, which hostd formats.
+    /// hostd waits for one if neither is attached yet.
     pub data_disk_id: DataDiskId,
     /// The data disk was provisioned before, so a blank one in its place is
     /// refused rather than formatted into an empty home.
@@ -68,6 +70,22 @@ pub struct ProvisionRequest {
     pub host_secret: HostSecret,
     /// The tenant service to run for the tenant, if any.
     pub service: Option<TenantService>,
+    /// How long the request waits before hostd answers.
+    #[serde(default)]
+    pub wait: ProvisionWait,
+}
+
+/// How long a [`ProvisionRequest`] waits. Provisioning goes on to the end
+/// either way, even if its client goes.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvisionWait {
+    /// Until the tenant's desktop accepts connections, or it fails.
+    #[default]
+    Desktop,
+    /// Until the tenant has its slot and its service, if any, has started.
+    /// `GET /tenants/{tenant_id}` follows the rest.
+    Claimed,
 }
 
 /// A tenant service for hostd to run for a tenant, on the host and outside
@@ -127,8 +145,11 @@ pub struct TenantStatus {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum TenantState {
-    /// Opening its volumes and starting its container.
-    Provisioning,
+    /// It has its slot, and its service, if any, has started; its data disk
+    /// isn't attached yet.
+    WaitingForDisk,
+    /// Opening its volumes and starting its container and desktop.
+    Starting,
     Running,
     /// It failed to start or its container stopped. It keeps its slot until
     /// it is slept or provisioned again.
@@ -218,6 +239,10 @@ pub enum HostdErrorKind {
     NoProvisionKey = 213,
     /// The host has no tenant service by the request's name.
     UnknownService = 214,
+    /// The tenant was put to sleep. Its id, new at every wake, is no more.
+    TenantSlept = 215,
+    /// hostd is shutting down, so it starts nothing.
+    ShuttingDown = 216,
 }
 
 /// An empty body: `{}`.
@@ -250,6 +275,7 @@ impl ProvisionRequest {
             owner: root_secret.derive_user_pk(),
             host_secret: root_secret.derive_host_secret(),
             service: None,
+            wait: ProvisionWait::Desktop,
         }
     }
 }
@@ -407,6 +433,7 @@ mod test {
                 )
                 .unwrap(),
             ),
+            wait: ProvisionWait::Claimed,
         };
         let json = serde_json::json!({
             "tenant_id": "01".repeat(16),
@@ -416,6 +443,7 @@ mod test {
             "owner": "04".repeat(32),
             "host_secret": "05".repeat(32),
             "service": { "name": "botd", "config": { "model": "x" } },
+            "wait": "claimed",
         });
         assert_eq!(serde_json::to_value(&request).unwrap(), json);
 
@@ -425,7 +453,14 @@ mod test {
         assert_eq!(parsed.owner, request.owner);
         assert_eq!(parsed.host_secret.expose_secret(), &[5; 32]);
         assert_eq!(parsed.service, request.service);
+        assert_eq!(parsed.wait, ProvisionWait::Claimed);
         assert!(!format!("{parsed:?}").contains(&"05".repeat(32)));
+
+        // It waits for the desktop unless it says otherwise.
+        let mut json = serde_json::to_value(&parsed).unwrap();
+        json.as_object_mut().unwrap().remove("wait");
+        let parsed = serde_json::from_value::<ProvisionRequest>(json).unwrap();
+        assert_eq!(parsed.wait, ProvisionWait::Desktop);
     }
 
     /// A service's name is 1 to 32 of `[a-z0-9-]`, and its config at most
@@ -552,6 +587,14 @@ mod test {
         };
 
         let cases = [
+            (
+                TenantState::WaitingForDisk,
+                json(serde_json::json!({"state": "waiting_for_disk"})),
+            ),
+            (
+                TenantState::Starting,
+                json(serde_json::json!({"state": "starting"})),
+            ),
             (
                 TenantState::Running,
                 json(serde_json::json!({"state": "running"})),

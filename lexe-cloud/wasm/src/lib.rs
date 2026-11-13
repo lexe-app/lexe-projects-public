@@ -19,7 +19,7 @@ use lexe_cloud_core::{
     log::Floor,
     measure::{Measurements, Platform, Sha256Digest},
     provision::{
-        ProvisionKeyRequest, ProvisionKeyResponse, SealError,
+        DataDiskState, ProvisionKeyRequest, ProvisionKeyResponse, SealError,
         SealedProvisionRequest,
     },
     release::{ImageRelease, VmPolicy},
@@ -67,6 +67,11 @@ pub enum Error {
     Untrusted(#[from] VerifyError),
     #[error(transparent)]
     Seal(#[from] SealError),
+    /// The host doesn't see the data disk yet, so it would format whatever
+    /// blank disk arrived, which only a client that knows it never
+    /// provisioned this disk may allow.
+    #[error("The host doesn't see the data disk yet")]
+    DiskAbsent,
 }
 
 /// Verifies `doc_json`, an `AttestationDoc` the host served for `nonce_hex`
@@ -188,7 +193,8 @@ pub fn verify_at(
 /// `ProvisionKeyRequest` the client sent, and `response_json` hostd's
 /// `ProvisionKeyResponse`. Returns the `SealedProvisionRequest` as JSON, or
 /// throws, sealing nothing, if the certificate's key didn't sign the
-/// response.
+/// response, or if the host doesn't see the data disk yet: this client
+/// provisions only a disk the host found.
 #[wasm_bindgen]
 pub fn seal_provision(
     request_json: &str,
@@ -220,6 +226,9 @@ pub fn seal_provision_with(
         .map_err(|e| Error::Malformed("key request", e.to_string()))?;
     let response = serde_json::from_str::<ProvisionKeyResponse>(response_json)
         .map_err(|e| Error::Malformed("provision key", e.to_string()))?;
+    if response.data_disk == DataDiskState::Absent {
+        return Err(Error::DiskAbsent);
+    }
     let spki = hex::decode(tls_spki_hex)
         .map_err(|e| Error::Malformed("certificate key", e.to_string()))?;
     let spki = SubjectPublicKeyInfoRef::from_der(&spki)
@@ -507,5 +516,24 @@ mod test {
         assert!(matches!(err, Error::Seal(SealError::BadSig)), "{err}");
         let err = seal(&spki, &[5; 31]).unwrap_err();
         assert!(matches!(err, Error::Malformed("root secret", _)), "{err}");
+
+        // Nothing for a disk the host doesn't see: whatever blank disk
+        // arrived would be formatted.
+        let key = ProvisionKey::new(
+            &mut SysRng::new(),
+            serde_json::from_str(&request).unwrap(),
+            DataDiskState::Absent,
+        );
+        let sig = signer
+            .sign(&SystemRandom::new(), &key.transcript())
+            .unwrap();
+        let response =
+            key.response(HostSig::try_from_slice(sig.as_ref()).unwrap());
+        let response = serde_json::to_string(&response).unwrap();
+        let rng = &mut SysRng::new();
+        let err =
+            seal_provision_with(rng, &request, &response, &spki, &[5; 32])
+                .unwrap_err();
+        assert!(matches!(err, Error::DiskAbsent), "{err}");
     }
 }

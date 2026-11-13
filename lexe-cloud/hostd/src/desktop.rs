@@ -85,10 +85,9 @@ pub async fn desktop(
     let key = state.sessions.open(&session, &tenant_id)?;
     let slot = state
         .tenants
-        .list()
+        .status(&tenant_id)
         .await
-        .into_iter()
-        .find(|t| t.tenant_id == tenant_id && t.state == TenantState::Running)
+        .filter(|t| t.state == TenantState::Running)
         .map(|t| t.slot)
         .ok_or(SessionError::NotRunning(tenant_id))?;
     let vnc = connect(state.vnc, &slot)
