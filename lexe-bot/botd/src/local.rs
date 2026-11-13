@@ -14,7 +14,7 @@ use std::{
 use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId},
     log::{
-        Body, Node, Outcome, RecordRef, Request,
+        Body, Mode, Node, Outcome, RecordRef, Request,
         model::{Chat, Model},
     },
     session::{ToClient, ToHome},
@@ -112,6 +112,11 @@ pub struct About {
     pub halted: Option<String>,
     /// Why the log is unavailable now, if it is.
     pub log: Option<String>,
+    /// The mode the settings give, which gates the agent's calls.
+    pub mode: Mode,
+    /// Whether every command asks for approval whatever the mode, as on a
+    /// machine.
+    pub commands_ask: bool,
     /// How many records were read that no writer signed, or that don't
     /// open, which only a writer's bug or the server's tampering makes.
     pub unauthentic: u64,
@@ -182,7 +187,8 @@ impl Conn {
     async fn serve(home: Arc<Home>, stream: UnixStream) {
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
-        let seq = home.log.read(|model| model.seq());
+        let (seq, mode) =
+            home.log.read(|model| (model.seq(), Home::mode(model)));
         let unauthentic = home.log.read_unauthentic();
         let about = LocalReply::About(About {
             home: home.id(),
@@ -190,6 +196,8 @@ impl Conn {
             seq,
             halted: home.log.halted(),
             log: home.log.unavailable(),
+            mode,
+            commands_ask: home.commands_ask(),
             unauthentic: unauthentic.count,
             unauthentic_last: unauthentic.last.into(),
         });

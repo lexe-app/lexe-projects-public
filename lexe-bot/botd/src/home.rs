@@ -86,6 +86,21 @@ impl Home {
         stopped.contains(opener)
     }
 
+    /// The mode the account's settings give: `ask` unless they say `auto`.
+    pub fn mode(model: &Model) -> Mode {
+        match model.settings().map(|settings| settings.mode) {
+            Some(Mode::Auto) => Mode::Auto,
+            _ => Mode::Ask,
+        }
+    }
+
+    /// Whether every command asks for approval, whatever the mode: on a
+    /// machine, as the agent's processes can reach what `botd` keeps until
+    /// they run in a sandbox.
+    pub fn commands_ask(&self) -> bool {
+        matches!(self.place, Place::Machine { .. })
+    }
+
     /// Whether the home is stopping.
     pub fn stopping(&self) -> bool {
         *self.shutdown.borrow()
@@ -105,10 +120,7 @@ impl Home {
             .chat(chat)
             .and_then(|chat| chat.model.as_ref())
             .or_else(|| settings.and_then(|settings| settings.model.as_ref()));
-        let mode = match settings.map(|settings| settings.mode) {
-            Some(Mode::Auto) => Mode::Auto,
-            _ => Mode::Ask,
-        };
+        let mode = Self::mode(model);
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt).clone();
         Turn {
             path,

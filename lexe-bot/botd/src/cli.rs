@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, bail};
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{Node, Outcome, Part, Payload, RecordRef, Request},
+    log::{Mode, Node, Outcome, Part, Payload, RecordRef, Request},
     session::{DeltaField, Run, RunState, ToClient, ToHome},
 };
 use lexe_crypto::rng::SysRng;
@@ -202,12 +202,22 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
         seq,
         halted,
         log,
+        mode,
+        commands_ask,
         unauthentic,
         unauthentic_last,
     } = &conn.about;
     println!("home      {home}");
     println!("account   {account}");
     println!("log       read to {seq}");
+    let mode = match mode {
+        Mode::Auto => "auto: calls run without asking",
+        _ => "ask: calls that change things ask for approval",
+    };
+    println!("mode      {mode}");
+    if *commands_ask {
+        println!("          commands ask on this machine whatever the mode");
+    }
     if let Some(why) = halted {
         println!("HALTED    {}", helpers::shown(why));
     }
@@ -556,6 +566,8 @@ mod test {
             seq: 0,
             halted: None,
             log: None,
+            mode: Mode::Ask,
+            commands_ask: false,
             unauthentic: 0,
             unauthentic_last: Vec::new(),
         };

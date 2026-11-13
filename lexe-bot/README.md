@@ -125,6 +125,10 @@ It starts in one of two ways:
   they could read what `botd` keeps there.
   Nothing `botd` was given in confidence is in their environment, and its
   file tools and `search` refuse paths inside the state directory.
+  A command can read the directory all the same, so every command asks
+  for approval on a machine, even in `auto` mode, as `botd status` says;
+  a cloud home's commands run in the tenant's container, and ask as the
+  mode says.
 
 Nothing a home holds in confidence leaves it: the agent secret, the home
 key and the keys derived from them, the provider's key and the paired

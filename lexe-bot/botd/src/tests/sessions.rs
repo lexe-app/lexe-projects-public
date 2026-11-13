@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::TokenMessage,
     ids::WriterId,
-    log::{Body, HomeKind, Outcome},
+    log::{Body, HomeKind, Mode, Outcome},
     session::{
         ClientEvent, ClientSession, PairingCode, RunState, ToClient, ToHome,
     },
@@ -319,6 +319,9 @@ async fn the_local_socket() {
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let mut local = Connection::open(&socket).await.unwrap();
     assert_eq!(local.about.home, world.home);
+    // On a machine, commands ask whatever the mode.
+    assert_eq!(local.about.mode, Mode::Ask);
+    assert!(local.about.commands_ask);
 
     let c = chat_id();
     local.send(ToHome::Watch { chat: Some(c) }).await.unwrap();

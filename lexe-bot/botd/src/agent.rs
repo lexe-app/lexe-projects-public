@@ -104,17 +104,14 @@ impl Wiring for RealWiring {
         place: &Place,
     ) -> Arc<dyn Agent> {
         let models = models(tap.models());
-        // On a machine, `search` runs through `exec`, which no file guard
-        // sees, so it gets one of its own.
-        let builtin = tools::builtin().into_iter().map(|tool| match place {
-            Place::Machine { state_dir } if tool.name() == "search" => {
+        let builtin = match place {
+            Place::Machine { state_dir } => {
                 let dir = StateDir::new(self.home.clone(), state_dir);
-                let dir = Arc::new(dir);
-                Arc::new(GuardedSearch { search: tool, dir }) as Arc<dyn Tool>
+                helpers::on_machine(tools::builtin(), Arc::new(dir))
             }
-            _ => tool,
-        });
-        let tools = builtin.chain(tools).collect();
+            Place::Cloud { .. } => tools::builtin(),
+        };
+        let tools = builtin.into_iter().chain(tools).collect();
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
@@ -293,7 +290,51 @@ impl Computer for Guarded {
     }
 }
 
-// --- Search --- //
+// --- Tools on a machine --- //
+
+/// A tool that asks for approval whatever the mode: on a machine, one that
+/// runs a command, which no guard can check, as the agent's processes
+/// can reach what `botd` keeps until they run in a sandbox.
+struct AlwaysAsk(Arc<dyn Tool>);
+
+#[async_trait]
+impl Tool for AlwaysAsk {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+
+    fn schema(&self) -> Value {
+        self.0.schema()
+    }
+
+    fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
+        self.0.gate(mode, input).or(Some(Gate::Approval))
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        self.0.snippet()
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        self.0.guidelines()
+    }
+
+    fn cancellable(&self) -> bool {
+        self.0.cancellable()
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.0.run(input, cx).await
+    }
+}
 
 /// `search` on a machine: refuses a path inside the state directory, and
 /// drops each match in a file inside it, as when it searches above it.
@@ -468,6 +509,30 @@ impl StateDir {
 mod helpers {
     use super::*;
 
+    /// The tools that run a command, which no guard can check.
+    pub(super) const COMMANDS: [&str; 1] = ["shell"];
+
+    /// `tools` as a machine home has them, its state directory `dir`:
+    /// `search` guarded, as it runs through `exec`, which no file guard
+    /// sees, and each tool that runs a command asking for approval
+    /// whatever the mode.
+    pub(super) fn on_machine(
+        tools: Vec<Arc<dyn Tool>>,
+        dir: Arc<StateDir>,
+    ) -> Vec<Arc<dyn Tool>> {
+        let guarded = |tool: Arc<dyn Tool>| -> Arc<dyn Tool> {
+            match tool.name() {
+                "search" => Arc::new(GuardedSearch {
+                    search: tool,
+                    dir: dir.clone(),
+                }),
+                name if COMMANDS.contains(&name) => Arc::new(AlwaysAsk(tool)),
+                _ => tool,
+            }
+        };
+        tools.into_iter().map(guarded).collect()
+    }
+
     /// `path` as the agent's tools take it: `~` is the home, and a leading
     /// `@` goes.
     pub(super) fn tool_path(path: &str) -> PathBuf {
@@ -600,5 +665,23 @@ mod test {
             b"state/secret\x002:the hex\n./notes.txt\x001:the hex\n--\n";
         let kept = dir.kept(lines);
         assert_eq!(kept, b"./notes.txt\x001:the hex\n--\n");
+    }
+
+    /// On a machine, `shell` asks for approval even in `auto` mode, and
+    /// `search` is guarded; on a cloud home, they are as they come.
+    #[test]
+    fn machine_tools_ask_for_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = StateDir::new(temp.path().to_owned(), &temp.path().join("s"));
+        let machine = helpers::on_machine(tools::builtin(), Arc::new(dir));
+        let gate = |tools: &[Arc<dyn Tool>], name: &str, mode| {
+            let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+            tool.gate(mode, &serde_json::json!({ "command": "ls" }))
+        };
+        assert_eq!(gate(&machine, "shell", Mode::Auto), Some(Gate::Approval));
+        assert_eq!(gate(&machine, "shell", Mode::Ask), Some(Gate::Approval));
+        assert_eq!(gate(&tools::builtin(), "shell", Mode::Auto), None);
+        assert_eq!(gate(&machine, "read", Mode::Auto), None);
+        assert_eq!(machine.len(), tools::builtin().len());
     }
 }
