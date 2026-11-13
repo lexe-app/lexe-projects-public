@@ -15,7 +15,9 @@ use lexe_cloud_client::{Collateral, HostClient};
 use lexe_cloud_core::{
     hostd_api::{ControlToken, ProvisionRequest, ProvisionWait, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
+    key_service::{Deposit, DepositKeyRequest, RecordsRequest, TargetPolicy},
     keys::RootSecret,
+    log::LogPolicy,
     release::{ReleaseManifest, VmPolicy},
 };
 use lexe_crypto::rng::SysRng;
@@ -44,6 +46,51 @@ enum Command {
     Status(StatusArgs),
     /// Stop a tenant and close its volumes.
     Sleep(SleepArgs),
+    /// Leave the host secret with a host's key service, for wakes with
+    /// nobody present, take it back, or read what the service did with it.
+    #[command(subcommand)]
+    Keys(KeysCommand),
+}
+
+#[derive(Subcommand)]
+enum KeysCommand {
+    /// Deposit the host secret for a desktop, in place of any deposit.
+    Deposit(DepositArgs),
+    /// Withdraw the deposit, from any key host.
+    Withdraw(KeyHostArgs),
+    /// Print the deposit and the record of its releases.
+    Records(KeyHostArgs),
+}
+
+/// A key host, and the user whose deposit it is.
+#[derive(clap::Args)]
+struct KeyHostArgs {
+    #[command(flatten)]
+    host: HostArgs,
+    /// The user's root secret, hex, as `keygen` writes it.
+    #[arg(long)]
+    root_secret_file: PathBuf,
+}
+
+#[derive(clap::Args)]
+struct DepositArgs {
+    #[command(flatten)]
+    key_host: KeyHostArgs,
+    /// The release log's policy (`policy.json`) the key service must
+    /// release by.
+    #[arg(long)]
+    log_policy: PathBuf,
+    /// The desktop the host secret may be released for.
+    #[arg(long)]
+    instance_id: InstanceId,
+    #[arg(long)]
+    data_disk_id: DataDiskId,
+    /// A tenant service of the hosts' to run for the tenant, by name.
+    #[arg(long)]
+    service: Option<String>,
+    /// The service's config, a JSON file; `null` without one.
+    #[arg(long, requires = "service")]
+    service_config: Option<PathBuf>,
 }
 
 /// A host, and what it must prove before the client talks to it.
@@ -123,6 +170,9 @@ async fn main() -> ExitCode {
         Command::Provision(args) => provision(args).await,
         Command::Status(args) => status(args).await,
         Command::Sleep(args) => sleep(args).await,
+        Command::Keys(KeysCommand::Deposit(args)) => deposit(args).await,
+        Command::Keys(KeysCommand::Withdraw(args)) => withdraw(args).await,
+        Command::Keys(KeysCommand::Records(args)) => records(args).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -151,24 +201,8 @@ fn keygen(output: &Path) -> anyhow::Result<()> {
 }
 
 async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
-    let path = &args.root_secret_file;
-    let root_secret = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read {}", path.display()))?
-        .trim()
-        .parse::<RootSecret>()
-        .with_context(|| {
-            format!("Malformed root secret in {}", path.display())
-        })?;
-    let service = match args.service {
-        Some(name) => {
-            let config = match &args.service_config {
-                Some(path) => read_json(path)?,
-                None => serde_json::Value::Null,
-            };
-            Some(TenantService::new(name, config)?)
-        }
-        None => None,
-    };
+    let root_secret = read_root_secret(&args.root_secret_file)?;
+    let service = read_service(args.service, args.service_config.as_deref())?;
 
     // The host gets the root secret's host secret and user key, never `R`.
     let request = ProvisionRequest {
@@ -212,6 +246,67 @@ async fn sleep(args: SleepArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn deposit(args: DepositArgs) -> anyhow::Result<()> {
+    let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
+    let deposit = Deposit {
+        instance_id: args.instance_id,
+        data_disk_id: args.data_disk_id,
+        host_secret: root_secret.derive_host_secret(),
+        service: read_service(args.service, args.service_config.as_deref())?,
+    };
+    let trusted = TargetPolicy::Log(read_json::<LogPolicy>(&args.log_policy)?);
+    leave(&args.key_host, &root_secret, Some((&deposit, &trusted))).await
+}
+
+async fn withdraw(args: KeyHostArgs) -> anyhow::Result<()> {
+    let root_secret = read_root_secret(&args.root_secret_file)?;
+    leave(&args, &root_secret, None).await
+}
+
+/// Leaves a deposit with the key host, once it shows it releases by the
+/// policy the deposit comes with, or withdraws the user's for `None`.
+/// Prints what the key host then holds, as it signed it.
+async fn leave(
+    args: &KeyHostArgs,
+    root_secret: &RootSecret,
+    deposit: Option<(&Deposit, &TargetPolicy)>,
+) -> anyhow::Result<()> {
+    let host = connect(&args.host).await?;
+    let request = DepositKeyRequest {
+        owner: root_secret.derive_user_pk(),
+        nonce: *host.nonce(),
+    };
+    let response = host
+        .deposit_key(&request)
+        .await
+        .context("Failed to get a deposit key")?;
+    // A withdrawal goes to any key host, whatever it releases by.
+    let (deposit, trusted) = match deposit {
+        Some((deposit, trusted)) => (Some(deposit), trusted),
+        None => (None, &response.policy),
+    };
+    let user_key = root_secret.derive_user_key_pair();
+    let rng = &mut SysRng::new();
+    let host_pk = host.host_pk();
+    let sealed =
+        response.seal(rng, &request, host_pk, trusted, &user_key, deposit)?;
+    let answer = host.deposit(&sealed).await.context("Failed to deposit")?;
+    let state = response.check_answer(&request, host_pk, &answer, deposit)?;
+    print_json(&state)
+}
+
+async fn records(args: KeyHostArgs) -> anyhow::Result<()> {
+    let root_secret = read_root_secret(&args.root_secret_file)?;
+    let host = connect(&args.host).await?;
+    let user_key = root_secret.derive_user_key_pair();
+    let request = RecordsRequest::sign(&user_key, *host.nonce());
+    let response = host
+        .records(&request)
+        .await
+        .context("Failed to read the records")?;
+    print_json(&response.check(&request, host.host_pk())?)
+}
+
 /// Verifies the host, and says what it proved on stderr.
 async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
     let manifest = read_json::<ReleaseManifest>(&args.manifest)?;
@@ -246,6 +341,30 @@ fn parse_wait(name: &str) -> anyhow::Result<ProvisionWait> {
     serde_json::from_value(name.into()).with_context(|| {
         format!("Expected `desktop` or `claimed`, not `{name}`")
     })
+}
+
+fn read_root_secret(path: &Path) -> anyhow::Result<RootSecret> {
+    fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?
+        .trim()
+        .parse::<RootSecret>()
+        .with_context(|| format!("Malformed root secret in {}", path.display()))
+}
+
+/// The tenant service `name`, if any, with the config in `config_path`, or
+/// `null` without one.
+fn read_service(
+    name: Option<String>,
+    config_path: Option<&Path>,
+) -> anyhow::Result<Option<TenantService>> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let config = match config_path {
+        Some(path) => read_json(path)?,
+        None => serde_json::Value::Null,
+    };
+    Ok(Some(TenantService::new(name, config)?))
 }
 
 fn read_control_token(path: &Path) -> anyhow::Result<ControlToken> {

@@ -8,7 +8,8 @@
 //! 3. Talk to the host only over TLS pinned to that certificate, whose key the
 //!    attested host made and keeps in memory.
 //!
-//! The hostd API itself is `lexe_cloud_core::hostd_api`.
+//! The hostd API itself is `lexe_cloud_core::hostd_api`, and the key service's
+//! `lexe_cloud_core::key_service`.
 
 use std::{
     sync::Arc,
@@ -25,6 +26,10 @@ use lexe_cloud_core::{
         ProvisionRequest, TenantStatus,
     },
     ids::TenantId,
+    key_service::{
+        DepositKeyRequest, DepositKeyResponse, DepositResponse, RecordsRequest,
+        RecordsResponse, SealedDeposit,
+    },
     release::VmPolicy,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
@@ -49,6 +54,11 @@ pub struct HostClient {
     /// hostd's base URL, without a trailing slash.
     url: String,
     verified: Verified,
+    /// The nonce the host's document answered.
+    nonce: Nonce,
+    /// The attested certificate's key, which signs what hostd answers the
+    /// key service's clients.
+    host_pk: Vec<u8>,
 }
 
 /// Where the Intel collateral for the host's TD quote comes from.
@@ -97,10 +107,12 @@ impl HostClient {
         let doc = read::<AttestationDoc>(response)
             .await
             .map_err(fetch_failed)?;
-        let tls_cert = recorder
+        let cert = recorder
             .presented()
-            .map(|cert| tls::cert_hash(&cert))
             .context("The host presented no certificate")?;
+        let tls_cert = tls::cert_hash(&cert);
+        let host_pk = lexe_cloud_attest::cert_key(&cert)
+            .context("Malformed certificate")?;
 
         let collateral = match collateral {
             Collateral::Fetch { pccs_url } => {
@@ -133,6 +145,8 @@ impl HostClient {
             client,
             url,
             verified,
+            nonce,
+            host_pk,
         })
     }
 
@@ -141,12 +155,49 @@ impl HostClient {
         &self.verified
     }
 
+    /// The nonce the host's attestation document answered.
+    pub fn nonce(&self) -> &Nonce {
+        &self.nonce
+    }
+
+    /// The attested certificate's key, an uncompressed SEC1 P-256 point.
+    pub fn host_pk(&self) -> &[u8] {
+        &self.host_pk
+    }
+
     /// Starts a tenant, or returns it if it runs already.
     pub async fn provision(
         &self,
         request: &ProvisionRequest,
     ) -> anyhow::Result<TenantStatus> {
         let url = format!("{}/provision", self.url);
+        send(self.client.post(url).json(request)).await
+    }
+
+    /// A key to seal one deposit to, from the host's key service.
+    pub async fn deposit_key(
+        &self,
+        request: &DepositKeyRequest,
+    ) -> anyhow::Result<DepositKeyResponse> {
+        let url = format!("{}/keys/deposit/key", self.url);
+        send(self.client.post(url).json(request)).await
+    }
+
+    /// Leaves a deposit with the host's key service, or withdraws one.
+    pub async fn deposit(
+        &self,
+        sealed: &SealedDeposit,
+    ) -> anyhow::Result<DepositResponse> {
+        let url = format!("{}/keys/deposit", self.url);
+        send(self.client.post(url).json(sealed)).await
+    }
+
+    /// The owner's deposit and its releases, from the host's key service.
+    pub async fn records(
+        &self,
+        request: &RecordsRequest,
+    ) -> anyhow::Result<RecordsResponse> {
+        let url = format!("{}/keys/records", self.url);
         send(self.client.post(url).json(request)).await
     }
 
