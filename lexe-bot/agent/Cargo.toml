@@ -17,6 +17,7 @@ test-utils = ["dep:lexe-byte-array"]
 lexe-bot-core = { path = "../core" }
 lexe-byte-array = { workspace = true, optional = true }
 lexe-crypto = { workspace = true }
+lexe-serde = { workspace = true }
 
 # --- WORKSPACE --- #
 
@@ -30,14 +31,20 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
+    "fs",
     "io-util",
     "macros",
     "net",
+    "process",
     "rt",
     "sync",
     "time",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 futures-executor = { workspace = true }
 lexe-byte-array = { workspace = true }
+tempfile = { workspace = true }

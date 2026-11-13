@@ -1,0 +1,330 @@
+//! A computer reached over TCP, through the tool server on it.
+
+use std::{net::SocketAddr, ops::Range, path::Path, time::Duration};
+
+use async_trait::async_trait;
+use lexe_bot_core::session::ComputerState;
+use tokio::{net::TcpStream, sync::watch};
+
+use crate::computer::{
+    Computer, ComputerError, DirEntry, Exec, ExecStream,
+    protocol::{self, Call, Reply},
+};
+
+/// A client of the tool server at an address. Its state is whatever its
+/// owner last set, as the owner learns whether the computer has started.
+pub struct RemoteComputer {
+    addr: SocketAddr,
+    state: watch::Sender<ComputerState>,
+}
+
+impl RemoteComputer {
+    /// The computer whose tool server listens at `addr`, now in `state`.
+    pub fn new(addr: SocketAddr, state: ComputerState) -> Self {
+        let (state, _) = watch::channel(state);
+        Self { addr, state }
+    }
+
+    /// Moves it to `state`, waking whoever waits for it to be ready.
+    pub fn set_state(&self, state: ComputerState) {
+        self.state.send_replace(state);
+    }
+
+    /// Whether its tool server answers, and its computer is ready.
+    pub async fn ping(&self) -> Result<(), ComputerError> {
+        self.call_once(&Call::Ping).await.and_then(helpers::ok)
+    }
+
+    /// Opens a connection and sends `call` on it.
+    async fn call(&self, call: &Call) -> Result<TcpStream, ComputerError> {
+        let connect = TcpStream::connect(self.addr);
+        let mut stream =
+            tokio::time::timeout(helpers::CONNECT_TIMEOUT, connect)
+                .await
+                .map_err(|_| ComputerError::Unavailable)?
+                .map_err(|_| ComputerError::Unavailable)?;
+        protocol::send(&mut stream, call)
+            .await
+            .map_err(helpers::lost)?;
+        Ok(stream)
+    }
+
+    /// Makes `call`, and returns its one reply.
+    async fn call_once(&self, call: &Call) -> Result<Reply, ComputerError> {
+        let mut stream = self.call(call).await?;
+        helpers::reply(&mut stream).await
+    }
+}
+
+#[async_trait]
+impl Computer for RemoteComputer {
+    fn state(&self) -> ComputerState {
+        *self.state.borrow()
+    }
+
+    async fn ready(&self) -> Result<(), ComputerError> {
+        let mut state = self.state.subscribe();
+        // The sender lives in `self`, so it outlives the wait.
+        let state = state
+            .wait_for(|state| *state != ComputerState::Starting)
+            .await
+            .map_err(|_| ComputerError::Unavailable)?;
+        match *state {
+            ComputerState::Ready => Ok(()),
+            _ => Err(ComputerError::Unavailable),
+        }
+    }
+
+    async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError> {
+        let mut stream = self.call(&Call::from(cmd)).await?;
+        helpers::ok(helpers::reply(&mut stream).await?)?;
+        // Each reply is an event, until the exit. Dropping the stream hangs
+        // up, which kills the command.
+        let events =
+            futures_util::stream::unfold(Some(stream), |stream| async {
+                let mut stream = stream?;
+                let event = protocol::recv_reply(&mut stream)
+                    .await
+                    .ok()??
+                    .into_event()?;
+                Some((event, Some(stream)))
+            });
+        Ok(ExecStream::new(events))
+    }
+
+    async fn read(
+        &self,
+        path: &Path,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ComputerError> {
+        let call = Call::Read {
+            path: path.to_owned(),
+            range: range.map(|range| (range.start, range.end)),
+        };
+        match self.call_once(&call).await? {
+            Reply::Data { data } => Ok(data),
+            other => Err(helpers::unexpected(other)),
+        }
+    }
+
+    async fn write(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        let call = Call::Write {
+            path: path.to_owned(),
+            data: data.to_vec(),
+        };
+        self.call_once(&call).await.and_then(helpers::ok)
+    }
+
+    async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+        let call = Call::List {
+            path: path.to_owned(),
+        };
+        match self.call_once(&call).await? {
+            Reply::Entries { entries } =>
+                Ok(entries.into_iter().map(DirEntry::from).collect()),
+            other => Err(helpers::unexpected(other)),
+        }
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// How long the tool server may take to accept a call.
+    pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// The next reply on `stream`, or the error it carries.
+    pub(super) async fn reply(
+        stream: &mut TcpStream,
+    ) -> Result<Reply, ComputerError> {
+        match protocol::recv_reply(stream).await.map_err(lost)? {
+            Some(Reply::Error { error }) => Err(error.into()),
+            Some(reply) => Ok(reply),
+            None =>
+                Err(ComputerError::Other("The tool server hung up".to_owned())),
+        }
+    }
+
+    pub(super) fn ok(reply: Reply) -> Result<(), ComputerError> {
+        match reply {
+            Reply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    pub(super) fn unexpected(_: Reply) -> ComputerError {
+        let msg = "The tool server answered out of turn";
+        ComputerError::Other(msg.to_owned())
+    }
+
+    pub(super) fn lost(e: std::io::Error) -> ComputerError {
+        ComputerError::Other(format!("Lost the tool server: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::sync::Arc;
+
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::{
+        computer::{
+            ExecEvent, ExitStatus,
+            local::{
+                LocalComputer,
+                test::{check_computer, gone, sh},
+            },
+            server::serve,
+        },
+        test_utils::MemoryComputer,
+    };
+
+    /// A tool server for `computer` on a free loopback port.
+    async fn server(computer: Arc<dyn Computer>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, computer));
+        addr
+    }
+
+    /// Through a tool server, a remote computer does what the computer
+    /// behind it does.
+    #[tokio::test]
+    async fn the_remote_computer_acts_through_the_tool_server() {
+        let home = tempfile::tempdir().unwrap();
+        let local = LocalComputer::new(home.path().to_owned());
+        let addr = server(Arc::new(local)).await;
+        let remote = RemoteComputer::new(addr, ComputerState::Ready);
+        remote.ping().await.unwrap();
+        check_computer(&remote, home.path()).await;
+
+        // Hanging up mid-command kills it, once the server sees it.
+        let exec = sh("echo $$; sleep 30");
+        let mut events = remote.exec(exec).await.unwrap();
+        let Some(ExecEvent::Stdout(pid)) = events.next().await else {
+            panic!("No pid");
+        };
+        let pid = String::from_utf8(pid).unwrap().trim().parse().unwrap();
+        drop(events);
+        assert!(gone(pid).await, "{pid} still runs");
+    }
+
+    /// A computer whose reads take a while.
+    struct Slow;
+
+    #[async_trait]
+    impl Computer for Slow {
+        fn state(&self) -> ComputerState {
+            ComputerState::Ready
+        }
+
+        async fn ready(&self) -> Result<(), ComputerError> {
+            Ok(())
+        }
+
+        async fn exec(&self, _: Exec) -> Result<ExecStream, ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
+        async fn read(
+            &self,
+            _: &Path,
+            _: Option<Range<u64>>,
+        ) -> Result<Vec<u8>, ComputerError> {
+            tokio::time::sleep(protocol::PATIENCE * 4).await;
+            Ok(b"late".to_vec())
+        }
+
+        async fn write(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
+        async fn list(&self, _: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+    }
+
+    /// A call, or a command, that runs longer than a client waits to hear
+    /// from the server goes on, as the server's heartbeats say it still
+    /// runs. A server that goes quiet is given up on, and a client that
+    /// sends no call is dropped.
+    #[tokio::test]
+    async fn calls_have_deadlines() {
+        let addr = server(Arc::new(Slow)).await;
+        let remote = RemoteComputer::new(addr, ComputerState::Ready);
+        let read = remote.read(Path::new("a"), None).await;
+        assert_eq!(read.unwrap(), b"late");
+
+        let home = tempfile::tempdir().unwrap();
+        let local = LocalComputer::new(home.path().to_owned());
+        let addr = server(Arc::new(local)).await;
+        let remote = RemoteComputer::new(addr, ComputerState::Ready);
+        let exec = sh("sleep 0.3; echo hi");
+        let (stdout, _, status) =
+            remote.exec(exec).await.unwrap().output().await;
+        assert_eq!((&stdout[..], status), (&b"hi\n"[..], ExitStatus::Code(0)));
+
+        // A server that never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let quiet = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let remote = RemoteComputer::new(quiet, ComputerState::Ready);
+        let read = remote.read(Path::new("a"), None).await;
+        let Err(ComputerError::Other(msg)) = read else {
+            panic!("Not given up on: {read:?}");
+        };
+        assert!(msg.contains("quiet"), "{msg}");
+
+        // A client that sends no call.
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut buf = [0; 1];
+        let read = tokio::time::timeout(
+            protocol::PATIENCE * 10,
+            tokio::io::AsyncReadExt::read(&mut stream, &mut buf),
+        );
+        assert_eq!(read.await.unwrap().unwrap(), 0);
+    }
+
+    /// Its state is its owner's to set, and a call made before it is ready
+    /// waits for it.
+    #[tokio::test]
+    async fn the_remote_computer_waits_until_ready() {
+        let memory = Arc::new(MemoryComputer::new(ComputerState::Ready));
+        memory.on_exec(|_| crate::test_utils::ExecOutput {
+            stdout: b"hi".to_vec(),
+            stderr: Vec::new(),
+            status: ExitStatus::Code(0),
+        });
+        let addr = server(memory.clone()).await;
+        let remote = RemoteComputer::new(addr, ComputerState::Starting);
+        let wait = async {
+            remote.ready().await.unwrap();
+            remote.exec(sh("echo hi")).await.unwrap().output().await
+        };
+        let start = async { remote.set_state(ComputerState::Ready) };
+        let ((stdout, _, status), ()) = tokio::join!(wait, start);
+        assert_eq!((&stdout[..], status), (&b"hi"[..], ExitStatus::Code(0)));
+        assert_eq!(memory.execs().len(), 1);
+
+        remote.set_state(ComputerState::Failed);
+        assert_eq!(remote.ready().await, Err(ComputerError::Unavailable));
+
+        // No tool server. Port 1 has none, and is never given out to a test.
+        let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+        let remote = RemoteComputer::new(addr, ComputerState::Ready);
+        assert_eq!(remote.ping().await, Err(ComputerError::Unavailable));
+        let error = remote.read(Path::new("a"), None).await;
+        assert_eq!(error, Err(ComputerError::Unavailable));
+    }
+}

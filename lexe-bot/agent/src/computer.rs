@@ -1,7 +1,8 @@
 //! The computer: where the agent's tools act. On a cloud home it is the
-//! tenant's container, reached over TCP through its tool server. On a
-//! machine home it is the machine itself. The harness's loop runs apart from
-//! it, so a reply that needs no tool doesn't wait for it to start.
+//! tenant's container, reached over TCP through its tool server
+//! ([`remote`], [`server`]). On a machine home it is the machine itself
+//! ([`local`]). The harness's loop runs apart from it, so a reply that needs
+//! no tool doesn't wait for it to start.
 
 use std::{
     future,
@@ -14,6 +15,11 @@ use std::{
 use async_trait::async_trait;
 use futures_core::Stream;
 use lexe_bot_core::session::ComputerState;
+
+pub mod local;
+mod protocol;
+pub mod remote;
+pub mod server;
 
 /// The machine the agent's tools act on.
 #[async_trait]

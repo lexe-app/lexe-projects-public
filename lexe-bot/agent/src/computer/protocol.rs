@@ -1,0 +1,339 @@
+//! The tool server's protocol, between a [`RemoteComputer`] and [`serve`].
+//!
+//! Each call is one TCP connection. Both ends send frames: a 4-byte
+//! big-endian length, then that many bytes of JSON. The client sends one
+//! [`Call`], and the server answers with [`Reply`]s:
+//!
+//! - `ping`, `write`: `ok`.
+//! - `read`: `data`.
+//! - `list`: `entries`.
+//! - `exec`: `ok` once the command has started, then `stdout` and `stderr` as
+//!   it prints, then `exit`. The client hangs up to kill the command, and the
+//!   server kills it once the client has gone.
+//!
+//! Any call may be answered with `error` instead. Byte strings are base64.
+//!
+//! While a call runs, the server sends a `heartbeat` every [`HEARTBEAT`], and
+//! a client that hears nothing for [`PATIENCE`] gives up. The server drops a
+//! client that sends no call within [`PATIENCE`].
+//!
+//! [`RemoteComputer`]: crate::computer::remote::RemoteComputer
+//! [`serve`]: crate::computer::server::serve
+
+use std::{io, path::PathBuf, time::Duration};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::computer::{
+    ComputerError, DirEntry, EntryKind, Exec, ExecEvent, ExitStatus,
+};
+
+/// The longest frame: a read's data, base64, with room to spare.
+const MAX_FRAME: usize = 64 << 20;
+
+/// How often the server says it is there while a call runs.
+pub(super) const HEARTBEAT: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(5)
+};
+/// How long either side waits to hear from the other: three heartbeats.
+pub(super) const PATIENCE: Duration = HEARTBEAT.saturating_mul(3);
+
+/// What a client asks of the server, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Call {
+    /// Whether the computer is ready.
+    Ping,
+    Exec {
+        argv: Vec<String>,
+        cwd: Option<PathBuf>,
+        env: Vec<(String, String)>,
+        #[serde(with = "lexe_serde::base64_or_bytes")]
+        stdin: Vec<u8>,
+        timeout_ms: Option<u64>,
+    },
+    Read {
+        path: PathBuf,
+        /// From and to, in bytes.
+        range: Option<(u64, u64)>,
+    },
+    Write {
+        path: PathBuf,
+        #[serde(with = "lexe_serde::base64_or_bytes")]
+        data: Vec<u8>,
+    },
+    List {
+        path: PathBuf,
+    },
+}
+
+/// What the server answers, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Reply {
+    Ok,
+    /// The call still runs.
+    Heartbeat,
+    Data {
+        #[serde(with = "lexe_serde::base64_or_bytes")]
+        data: Vec<u8>,
+    },
+    Entries {
+        entries: Vec<Entry>,
+    },
+    Stdout {
+        #[serde(with = "lexe_serde::base64_or_bytes")]
+        data: Vec<u8>,
+    },
+    Stderr {
+        #[serde(with = "lexe_serde::base64_or_bytes")]
+        data: Vec<u8>,
+    },
+    /// The command's exit code, or `None` if it was killed.
+    Exit {
+        code: Option<i32>,
+    },
+    Error {
+        error: Error,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct Entry {
+    name: String,
+    kind: Kind,
+    size: u64,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+/// A [`ComputerError`], tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Error {
+    Unavailable,
+    NotFound { path: PathBuf },
+    PermissionDenied { path: PathBuf },
+    Other { message: String },
+}
+
+impl From<Exec> for Call {
+    fn from(exec: Exec) -> Self {
+        Self::Exec {
+            argv: exec.argv,
+            cwd: exec.cwd,
+            env: exec.env,
+            stdin: exec.stdin,
+            timeout_ms: exec.timeout.map(|timeout| {
+                u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
+            }),
+        }
+    }
+}
+
+impl From<ExecEvent> for Reply {
+    fn from(event: ExecEvent) -> Self {
+        match event {
+            ExecEvent::Stdout(data) => Self::Stdout { data },
+            ExecEvent::Stderr(data) => Self::Stderr { data },
+            ExecEvent::Exit(ExitStatus::Code(code)) =>
+                Self::Exit { code: Some(code) },
+            ExecEvent::Exit(ExitStatus::Killed) => Self::Exit { code: None },
+        }
+    }
+}
+
+impl Reply {
+    /// The exec event this is, if it is one.
+    pub(super) fn into_event(self) -> Option<ExecEvent> {
+        match self {
+            Self::Stdout { data } => Some(ExecEvent::Stdout(data)),
+            Self::Stderr { data } => Some(ExecEvent::Stderr(data)),
+            Self::Exit { code: Some(code) } =>
+                Some(ExecEvent::Exit(ExitStatus::Code(code))),
+            Self::Exit { code: None } =>
+                Some(ExecEvent::Exit(ExitStatus::Killed)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn entries(entries: Vec<DirEntry>) -> Self {
+        let entries = entries
+            .into_iter()
+            .map(|entry| Entry {
+                name: entry.name,
+                kind: match entry.kind {
+                    EntryKind::File => Kind::File,
+                    EntryKind::Dir => Kind::Dir,
+                    EntryKind::Symlink => Kind::Symlink,
+                    EntryKind::Other => Kind::Other,
+                },
+                size: entry.size,
+            })
+            .collect();
+        Self::Entries { entries }
+    }
+}
+
+impl From<Entry> for DirEntry {
+    fn from(entry: Entry) -> Self {
+        Self {
+            name: entry.name,
+            kind: match entry.kind {
+                Kind::File => EntryKind::File,
+                Kind::Dir => EntryKind::Dir,
+                Kind::Symlink => EntryKind::Symlink,
+                Kind::Other => EntryKind::Other,
+            },
+            size: entry.size,
+        }
+    }
+}
+
+impl From<ComputerError> for Error {
+    fn from(error: ComputerError) -> Self {
+        match error {
+            ComputerError::Unavailable => Self::Unavailable,
+            ComputerError::NotFound(path) => Self::NotFound { path },
+            ComputerError::PermissionDenied(path) =>
+                Self::PermissionDenied { path },
+            ComputerError::Other(message) => Self::Other { message },
+        }
+    }
+}
+
+impl From<Error> for ComputerError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Unavailable => Self::Unavailable,
+            Error::NotFound { path } => Self::NotFound(path),
+            Error::PermissionDenied { path } => Self::PermissionDenied(path),
+            Error::Other { message } => Self::Other(message),
+        }
+    }
+}
+
+/// Sends `message` as one frame.
+pub(super) async fn send(
+    stream: &mut (impl AsyncWrite + Unpin),
+    message: &impl Serialize,
+) -> io::Result<()> {
+    let json = serde_json::to_vec(message)?;
+    if json.len() > MAX_FRAME {
+        let len = json.len();
+        let msg = format!("A frame of {len} bytes is too long");
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
+    }
+    let len = u32::try_from(json.len()).expect("Checked above");
+    stream.write_all(&len.to_be_bytes()).await?;
+    stream.write_all(&json).await?;
+    stream.flush().await
+}
+
+/// Reads the next reply but for heartbeats, as a client does; `None` if the
+/// stream ends before one starts. Fails if the server goes quiet for
+/// [`PATIENCE`].
+pub(super) async fn recv_reply(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> io::Result<Option<Reply>> {
+    loop {
+        let reply = tokio::time::timeout(PATIENCE, recv(stream))
+            .await
+            .map_err(|_| {
+                let msg = "The tool server went quiet";
+                io::Error::new(io::ErrorKind::TimedOut, msg)
+            })??;
+        if reply != Some(Reply::Heartbeat) {
+            return Ok(reply);
+        }
+    }
+}
+
+/// Reads one frame; `None` if the stream ends before one starts.
+pub(super) async fn recv<T: DeserializeOwned>(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> io::Result<Option<T>> {
+    let mut len = [0; 4];
+    match stream.read_exact(&mut len).await {
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = usize::try_from(u32::from_be_bytes(len)).expect("usize ≥ u32");
+    if len > MAX_FRAME {
+        let msg = format!("A frame of {len} bytes is too long");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+    }
+    let mut json = vec![0; len];
+    stream.read_exact(&mut json).await?;
+    let message = serde_json::from_slice(&json)?;
+    Ok(Some(message))
+}
+
+#[cfg(test)]
+mod test {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn messages_are_tagged_json() {
+        let call = Call::Write {
+            path: PathBuf::from("a.txt"),
+            data: b"hi".to_vec(),
+        };
+        let json = serde_json::to_value(&call).unwrap();
+        assert_eq!(
+            json,
+            json!({ "kind": "write", "path": "a.txt", "data": "aGk=" })
+        );
+        assert_eq!(serde_json::from_value::<Call>(json).unwrap(), call);
+
+        let reply = Reply::Error {
+            error: ComputerError::NotFound(PathBuf::from("/x")).into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap(),
+            json!({
+                "kind": "error",
+                "error": { "kind": "not_found", "path": "/x" },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn frames_round_trip() {
+        let (mut client, mut server) = tokio::io::duplex(64);
+        let call = Call::Exec {
+            argv: vec!["cat".to_owned()],
+            cwd: None,
+            env: Vec::new(),
+            stdin: vec![0, 1, 2],
+            timeout_ms: Some(5),
+        };
+        let sent = call.clone();
+        let writer =
+            tokio::spawn(async move { send(&mut client, &sent).await });
+        assert_eq!(recv::<Call>(&mut server).await.unwrap(), Some(call));
+        writer.await.unwrap().unwrap();
+        // The client has gone.
+        assert_eq!(recv::<Call>(&mut server).await.unwrap(), None);
+
+        // A frame too long is refused unread.
+        let (mut client, mut server) = tokio::io::duplex(64);
+        let len = u32::try_from(MAX_FRAME + 1).unwrap();
+        client.write_all(&len.to_be_bytes()).await.unwrap();
+        let error = recv::<Call>(&mut server).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
