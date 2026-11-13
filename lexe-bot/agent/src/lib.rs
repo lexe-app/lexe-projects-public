@@ -1,9 +1,11 @@
-//! The interfaces `botd` drives an agent through: the [`harness`] that
-//! runs a turn of the agent's loop, the [`tools`] it calls, the
-//! [`computer`] they act on, and the model [`provider`] it calls.
+//! The agent: the interfaces `botd` drives it through, the [`harness`] that
+//! runs a turn of its loop and its implementation in [`agent`], the
+//! [`tools`] it calls, the [`computer`] they act on, and the model
+//! [`provider`] it calls.
 //! Behind the `test-utils` feature, `test_utils` has a scripted harness,
 //! an in-memory computer and a scripted endpoint for other crates' tests.
 
+pub mod agent;
 pub mod computer;
 pub mod harness;
 pub mod provider;

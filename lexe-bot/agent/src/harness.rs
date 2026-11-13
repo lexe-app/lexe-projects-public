@@ -7,7 +7,11 @@
 //! While it runs, `botd` can stop it, steer it with a new user message, or
 //! hand it the answer to a gated tool call ([`TurnControl`]).
 
-use std::{collections::VecDeque, future, pin::Pin};
+use std::{
+    collections::VecDeque,
+    future,
+    pin::{self, Pin},
+};
 
 use async_trait::async_trait;
 use futures_channel::mpsc;
@@ -216,7 +220,6 @@ impl TurnControl {
     }
 
     /// Whether a steer waits.
-    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn has_steer(&mut self) -> bool {
         while let Ok(control) = self.rx.try_recv() {
             self.held.push_back(control);
@@ -238,6 +241,55 @@ impl TurnControl {
             Some(Control::Approval(approval)) => Some(approval),
             _ => None,
         }
+    }
+
+    /// `future`'s output, unless a stop comes first, which this takes.
+    /// Other controls stay, in order.
+    pub(crate) async fn until_stopped<T>(
+        &mut self,
+        future: impl Future<Output = T>,
+    ) -> Option<T> {
+        if self.take_stop() {
+            return None;
+        }
+        let mut future = pin::pin!(future);
+        loop {
+            tokio::select! {
+                biased;
+                output = &mut future => return Some(output),
+                open = self.arrival() => {
+                    if self.take_stop() {
+                        return None;
+                    }
+                    if !open {
+                        return Some(future.await);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Waits for a control to arrive, and holds it for [`Self::try_recv`].
+    /// `false` once every handle is dropped, as none can arrive then.
+    /// Cancel-safe.
+    async fn arrival(&mut self) -> bool {
+        let control =
+            future::poll_fn(|cx| Pin::new(&mut self.rx).poll_next(cx)).await;
+        let arrived = control.is_some();
+        self.held.extend(control);
+        arrived
+    }
+
+    /// Takes a stop, if one waits, leaving the other controls in order.
+    fn take_stop(&mut self) -> bool {
+        while let Ok(control) = self.rx.try_recv() {
+            self.held.push_back(control);
+        }
+        let at = self
+            .held
+            .iter()
+            .position(|control| *control == Control::Stop);
+        at.and_then(|at| self.held.remove(at)).is_some()
     }
 }
 

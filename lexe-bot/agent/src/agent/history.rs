@@ -1,0 +1,837 @@
+//! A chat's path as the harness reads it: the model's messages, and the
+//! response whose calls it hasn't finished.
+//!
+//! A response with text and tool calls goes on the path as an assistant
+//! node, then each call's node and its result, one call at a time and in
+//! order, so that the `n`th call node after the assistant node is the
+//! response's `n`th call, whatever the ids. The assistant node's [`Entry`]
+//! keeps all of the response's calls, so that a path that stops between two
+//! of them still says what the rest are. A user node that lands among the
+//! calls reaches the model after the response's results, as the endpoint
+//! takes them.
+
+use lexe_bot_core::{
+    ids::NodeId,
+    log::{BlobRef, Gate, Node, Part, Payload, Prompt},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    harness::HarnessError,
+    provider::{Message, ToolCall},
+};
+
+/// What a call's result says when it never ran, as an earlier call of its
+/// response didn't complete.
+pub(super) const NOT_RUN: &str =
+    "Not run, as a call before it in this response didn't complete.";
+
+/// Leads a summary, which stands for the conversation before it.
+const SUMMARY_PREFIX: &str = "The conversation history before this point \
+                              was compacted into the following \
+                              summary:\n\n<summary>\n";
+const SUMMARY_SUFFIX: &str = "\n</summary>";
+
+/// A node of the path.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Item {
+    pub id: NodeId,
+    pub payload: Payload,
+    pub entry: Option<Entry>,
+}
+
+/// This harness's own entry on a node, as JSON.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Entry {
+    /// The format's version, which tells this harness's entries from
+    /// others'.
+    pub v: Version,
+    /// On an assistant node: the response's tool calls, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<Call>,
+    /// On an assistant node: the response hit its token limit, so its calls
+    /// may be cut off, and none is run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
+    /// On a chat's first assistant node: the prompt the chat runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+    /// On a result: its response's calls after it are not run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub halt: bool,
+}
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub(super) struct Version;
+
+/// A call of a response, as the model made it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Call {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub arguments: Arguments,
+    /// The arguments' length in bytes, if they were cut to fit the log, so
+    /// the call isn't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<usize>,
+}
+
+/// A call's arguments.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) enum Arguments {
+    /// As JSON, as they parsed.
+    #[serde(rename = "arguments")]
+    Json(Value),
+    /// As the model wrote them, as they aren't JSON.
+    #[serde(rename = "text")]
+    Text(String),
+}
+
+/// A response whose calls the path hasn't all finished.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Batch {
+    pub calls: Vec<BatchCall>,
+    /// The response hit its token limit.
+    pub cut: bool,
+    /// A call's result says the calls after it aren't run, or a user message
+    /// came among them.
+    pub halted: bool,
+}
+
+/// A call of a [`Batch`], and how far it got.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BatchCall {
+    pub call: Call,
+    /// Its node and gate, once stored.
+    pub node: Option<(NodeId, Option<Gate>)>,
+    /// Whether an approval node allowed it, if one answered it.
+    pub allowed: Option<bool>,
+    /// Whether it has a result.
+    pub done: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+impl TryFrom<u8> for Version {
+    type Error = String;
+
+    fn try_from(v: u8) -> Result<Self, String> {
+        match v {
+            1 => Ok(Self),
+            _ => Err(format!("Unknown version {v}")),
+        }
+    }
+}
+
+impl From<Version> for u8 {
+    fn from(_: Version) -> Self {
+        1
+    }
+}
+
+impl Entry {
+    /// A result's entry, which halts its response's calls.
+    pub(super) fn halt() -> Self {
+        Self {
+            halt: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&ToolCall> for Call {
+    fn from(call: &ToolCall) -> Self {
+        Self {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: Arguments::parse(&call.arguments),
+            cut: None,
+        }
+    }
+}
+
+impl From<&Call> for ToolCall {
+    fn from(call: &Call) -> Self {
+        Self {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.for_request(),
+        }
+    }
+}
+
+impl Arguments {
+    /// The arguments in `text`, as the model wrote them.
+    pub(super) fn parse(text: &str) -> Self {
+        // Some models send no text for no arguments.
+        if text.trim().is_empty() {
+            return Self::Json(json!({}));
+        }
+        serde_json::from_str(text)
+            .map_or_else(|_| Self::Text(text.to_owned()), Self::Json)
+    }
+
+    /// As text, as a call's node holds them.
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::Json(value) => value.to_string(),
+            Self::Text(text) => text.clone(),
+        }
+    }
+
+    /// As a request sends them back. An endpoint may refuse arguments that
+    /// aren't JSON, so an empty object stands in for them.
+    pub(super) fn for_request(&self) -> String {
+        match self {
+            Self::Json(value) => value.to_string(),
+            Self::Text(_) => "{}".to_owned(),
+        }
+    }
+
+    /// The input a tool runs on, or why there is none.
+    pub(super) fn input(&self) -> Result<Value, String> {
+        match self {
+            Self::Json(value) => Ok(value.clone()),
+            Self::Text(text) => match serde_json::from_str::<Value>(text) {
+                Ok(_) => unreachable!("Text is kept only if it isn't JSON"),
+                Err(e) => Err(format!("Invalid arguments: {e}")),
+            },
+        }
+    }
+}
+
+impl Batch {
+    /// The first call that has no node yet, and its place in the response.
+    pub(super) fn next(&self) -> Option<(usize, &Call)> {
+        self.calls
+            .iter()
+            .enumerate()
+            .find(|(_, call)| call.node.is_none())
+            .map(|(index, call)| (index, &call.call))
+    }
+}
+
+/// The path's nodes, with their entries read.
+pub(super) fn items(path: &[Node]) -> Result<Vec<Item>, HarnessError> {
+    path.iter()
+        .map(|node| {
+            let entry = node
+                .harness
+                .as_deref()
+                .map(serde_json::from_str::<Entry>)
+                .transpose()
+                .map_err(|e| {
+                    let id = node.id;
+                    HarnessError::Invalid(format!(
+                        "Node {id} has another harness's entry: {e}"
+                    ))
+                })?;
+            Ok(Item {
+                id: node.id,
+                payload: node.payload.clone(),
+                entry,
+            })
+        })
+        .collect()
+}
+
+/// The prompt the chat runs on, if the path has it.
+pub(super) fn prompt(items: &[Item]) -> Option<&Prompt> {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| item.entry.as_ref()?.prompt.as_ref())
+}
+
+/// Whether the path ends in an answer: the model's message, with no calls.
+pub(super) fn answered(items: &[Item]) -> bool {
+    let last = items.iter().rev().find(|item| {
+        !matches!(item.payload, Payload::Effect { .. } | Payload::Unknown)
+    });
+    matches!(
+        last,
+        Some(Item { payload: Payload::Assistant { .. }, entry, .. })
+            if entry.as_ref().is_none_or(|entry| entry.calls.is_empty())
+    )
+}
+
+/// The last summary's text, if the path has one.
+pub(super) fn summary(items: &[Item]) -> Option<&str> {
+    let at = helpers::context_start(items).checked_sub(1)?;
+    match &items[at].payload {
+        Payload::Summary { text } => Some(text),
+        _ => None,
+    }
+}
+
+/// The path's items after its last summary.
+pub(super) fn since_summary(items: &[Item]) -> &[Item] {
+    &items[helpers::context_start(items)..]
+}
+
+/// The response whose calls the path hasn't all finished, if there is one.
+pub(super) fn open_batch(items: &[Item]) -> Option<Batch> {
+    let at = items
+        .iter()
+        .rposition(|item| matches!(item.payload, Payload::Assistant { .. }))?;
+    let entry = items[at].entry.as_ref()?;
+    let mut batch = Batch {
+        calls: entry
+            .calls
+            .iter()
+            .map(|call| BatchCall {
+                call: call.clone(),
+                node: None,
+                allowed: None,
+                done: false,
+            })
+            .collect(),
+        cut: entry.cut,
+        halted: false,
+    };
+    // The calls with nodes so far, and the last of them.
+    let (mut stored, mut current) = (0, None);
+    for item in &items[at + 1..] {
+        match &item.payload {
+            Payload::ToolCall { gate, .. } => {
+                let Some(call) = batch.calls.get_mut(stored) else {
+                    continue;
+                };
+                call.node = Some((item.id, *gate));
+                current = Some(stored);
+                stored += 1;
+            }
+            Payload::Approval {
+                call: node, allow, ..
+            } => {
+                let Some(call) = current.map(|at| &mut batch.calls[at]) else {
+                    continue;
+                };
+                if call.node.is_some_and(|(id, _)| id == *node) {
+                    call.allowed = Some(*allow);
+                }
+            }
+            Payload::ToolResult { .. } => {
+                let Some(at) = current.take() else {
+                    continue;
+                };
+                batch.calls[at].done = true;
+                batch.halted |= item.entry.as_ref().is_some_and(|e| e.halt);
+            }
+            Payload::User { .. } => batch.halted = true,
+            _ => (),
+        }
+    }
+    let open = batch.calls.iter().any(|call| !call.done);
+    open.then_some(batch)
+}
+
+/// The model's messages for the path, after `system`.
+pub(super) fn messages(items: &[Item], system: &str) -> Vec<Message> {
+    let mut messages = vec![Message::System {
+        text: system.to_owned(),
+    }];
+    if let Some(summary) = summary(items) {
+        messages.push(Message::User {
+            text: format!("{SUMMARY_PREFIX}{summary}{SUMMARY_SUFFIX}"),
+        });
+    }
+
+    let mut response: Option<helpers::Response> = None;
+    for item in since_summary(items) {
+        match &item.payload {
+            Payload::User {
+                text, attachments, ..
+            } => {
+                let message = Message::User {
+                    text: user_text(text, attachments),
+                };
+                match &mut response {
+                    Some(response) => response.deferred.push(message),
+                    None => messages.push(message),
+                }
+            }
+            Payload::Assistant { text, .. } => {
+                if let Some(response) = response.take() {
+                    response.close(&mut messages);
+                }
+                let calls = item
+                    .entry
+                    .as_ref()
+                    .map(|entry| entry.calls.clone())
+                    .unwrap_or_default();
+                messages.push(Message::Assistant {
+                    text: text.clone(),
+                    calls: calls.iter().map(ToolCall::from).collect(),
+                });
+                if !calls.is_empty() {
+                    response = Some(helpers::Response::new(calls));
+                }
+            }
+            Payload::ToolCall { .. } =>
+                if let Some(response) = &mut response {
+                    response.stored += 1;
+                },
+            Payload::ToolResult { output, .. } =>
+                if let Some(response) = &mut response {
+                    response.result(output_text(output));
+                },
+            _ => (),
+        }
+    }
+    if let Some(response) = response {
+        response.close(&mut messages);
+    }
+    messages
+}
+
+/// The text of the user's latest message since the last summary, if any.
+pub(super) fn latest_message(items: &[Item]) -> Option<String> {
+    since_summary(items)
+        .iter()
+        .rev()
+        .find_map(|item| match &item.payload {
+            Payload::User {
+                text, attachments, ..
+            } => Some(user_text(text, attachments)),
+            _ => None,
+        })
+}
+
+/// A user message's text, with a line for each attachment, which the
+/// model can't open.
+pub(super) fn user_text(text: &str, attachments: &[BlobRef]) -> String {
+    let mut text = text.to_owned();
+    for attachment in attachments {
+        let name = attachment.name.as_deref().unwrap_or("unnamed");
+        let (kind, size) = (&attachment.media_type, attachment.size);
+        text.push_str(&format!(
+            "\n\n[Attached: {name} ({kind}, {size} bytes)]"
+        ));
+    }
+    text
+}
+
+/// A result's text.
+pub(super) fn output_text(output: &[Part]) -> String {
+    output
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text { text } => Some(text.clone()),
+            Part::Blob { blob } =>
+                Some(user_text("", std::slice::from_ref(blob))),
+            Part::Unknown => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The model's context, in tokens: the last response's usage, which
+/// counts everything before it, and an estimate of what came after.
+pub(super) fn context_tokens(items: &[Item], prompt: &Prompt) -> u64 {
+    let items = since_summary(items);
+    let last = items.iter().rposition(|item| {
+        matches!(item.payload, Payload::Assistant { usage: Some(_), .. })
+    });
+    let (base, rest) = match last {
+        Some(at) => {
+            let Payload::Assistant {
+                usage: Some(usage), ..
+            } = &items[at].payload
+            else {
+                unreachable!("Found above");
+            };
+            (usage.input_tokens + usage.output_tokens, &items[at + 1..])
+        }
+        None => {
+            let tools = prompt.tools.iter().map(|tool| tool.to_string().len());
+            let prompt_chars = prompt.system.len() + tools.sum::<usize>();
+            (helpers::estimate(prompt_chars), items)
+        }
+    };
+    let chars = rest.iter().map(helpers::chars).sum();
+    base + helpers::estimate(chars)
+}
+
+mod helpers {
+    use super::*;
+
+    /// The index of the item after the last summary: where the model's context
+    /// starts.
+    pub(super) fn context_start(items: &[Item]) -> usize {
+        items
+            .iter()
+            .rposition(|item| matches!(item.payload, Payload::Summary { .. }))
+            .map_or(0, |at| at + 1)
+    }
+
+    /// A response whose calls' results are being read, as [`messages`]
+    /// reads the path.
+    pub(super) struct Response {
+        calls: Vec<Call>,
+        results: Vec<Option<String>>,
+        /// How many of its calls have nodes so far.
+        pub stored: usize,
+        /// The user messages that came among its calls.
+        pub deferred: Vec<Message>,
+    }
+
+    impl Response {
+        pub(super) fn new(calls: Vec<Call>) -> Self {
+            let results = vec![None; calls.len()];
+            Self {
+                calls,
+                results,
+                stored: 0,
+                deferred: Vec::new(),
+            }
+        }
+
+        /// The result of the call stored last.
+        pub(super) fn result(&mut self, text: String) {
+            let at = self.stored.checked_sub(1);
+            if let Some(result) = at.map(|at| &mut self.results[at])
+                && result.is_none()
+            {
+                *result = Some(text);
+            }
+        }
+
+        /// Ends the response: each call's result, then the user messages
+        /// that came among them.
+        pub(super) fn close(self, messages: &mut Vec<Message>) {
+            for (call, result) in self.calls.into_iter().zip(self.results) {
+                messages.push(Message::Tool {
+                    call: call.id,
+                    text: result.unwrap_or_else(|| NOT_RUN.to_owned()),
+                });
+            }
+            messages.extend(self.deferred);
+        }
+    }
+
+    /// Tokens in `chars` characters, overestimated as Pi does: four a token.
+    pub(super) fn estimate(chars: usize) -> u64 {
+        u64::try_from(chars.div_ceil(4)).unwrap_or(u64::MAX)
+    }
+
+    /// The characters of an item the model reads.
+    pub(super) fn chars(item: &Item) -> usize {
+        match &item.payload {
+            Payload::User { text, .. } | Payload::Summary { text } =>
+                text.len(),
+            Payload::Assistant { text, .. } => {
+                let calls = item.entry.iter().flat_map(|entry| &entry.calls);
+                let arguments = calls.map(|call| call.arguments.text().len());
+                text.len() + arguments.sum::<usize>()
+            }
+            Payload::ToolResult { output, .. } => output_text(output).len(),
+            _ => 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::{
+        ids::{ModelId, WriterId},
+        log::Usage,
+    };
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+
+    fn item(byte: u8, payload: Payload, entry: Option<Entry>) -> Item {
+        Item {
+            id: NodeId::from_array([byte; 16]),
+            payload,
+            entry,
+        }
+    }
+
+    fn user(text: &str) -> Payload {
+        Payload::User {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            author: WriterId::from_array([1; 16]),
+            from: None,
+        }
+    }
+
+    fn assistant(text: &str) -> Payload {
+        Payload::Assistant {
+            text: text.to_owned(),
+            reasoning: Some("Hmm".to_owned()),
+            model: ModelId::from("m"),
+            usage: None,
+        }
+    }
+
+    fn call(id: &str) -> Call {
+        Call {
+            id: id.to_owned(),
+            name: "read".to_owned(),
+            arguments: Arguments::Json(json!({ "path": id })),
+            cut: None,
+        }
+    }
+
+    fn calls(ids: &[&str]) -> Option<Entry> {
+        Some(Entry {
+            calls: ids.iter().map(|id| call(id)).collect(),
+            ..Entry::default()
+        })
+    }
+
+    fn call_node(id: &str, gate: Option<Gate>) -> Payload {
+        Payload::ToolCall {
+            call: id.to_owned(),
+            name: "read".to_owned(),
+            input: call(id).arguments.text(),
+            gate,
+        }
+    }
+
+    fn result(id: &str, text: &str) -> Payload {
+        Payload::ToolResult {
+            call: id.to_owned(),
+            output: vec![Part::Text {
+                text: text.to_owned(),
+            }],
+            is_error: false,
+        }
+    }
+
+    fn tool(id: &str, text: &str) -> Message {
+        Message::Tool {
+            call: id.to_owned(),
+            text: text.to_owned(),
+        }
+    }
+
+    fn user_message(text: &str) -> Message {
+        Message::User {
+            text: text.to_owned(),
+        }
+    }
+
+    fn assistant_message(text: &str, ids: &[&str]) -> Message {
+        Message::Assistant {
+            text: text.to_owned(),
+            calls: ids.iter().map(|id| ToolCall::from(&call(id))).collect(),
+        }
+    }
+
+    #[test]
+    fn entries_are_versioned() {
+        let text = Call {
+            id: "b".to_owned(),
+            name: "write".to_owned(),
+            arguments: Arguments::Text("{\"path\": \"b".to_owned()),
+            cut: Some(9000),
+        };
+        let entry = Entry {
+            calls: vec![call("a"), text],
+            ..Entry::default()
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        let a = r#"{"id":"a","name":"read","arguments":{"path":"a"}}"#;
+        let b =
+            r#"{"id":"b","name":"write","text":"{\"path\": \"b","cut":9000}"#;
+        assert_eq!(json, format!(r#"{{"v":1,"calls":[{a},{b}]}}"#));
+        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), entry);
+        assert!(serde_json::from_str::<Entry>(r#"{"v":2}"#).is_err());
+        assert!(serde_json::from_str::<Entry>(r#"{"scripted":true}"#).is_err());
+    }
+
+    /// The model reads a response's results before a user message that
+    /// came among its calls, which halts the calls after it.
+    #[test]
+    fn a_message_among_calls_follows_the_results() {
+        let items = [
+            item(1, user("Read a and b"), None),
+            item(2, assistant("Reading"), calls(&["a", "b"])),
+            item(3, call_node("a", None), None),
+            item(4, result("a", "A"), None),
+            item(5, user("Also c"), None),
+            item(6, call_node("b", None), None),
+            item(7, result("b", "B"), None),
+            item(8, assistant("Done"), Some(Entry::default())),
+        ];
+        let expected = [
+            Message::System {
+                text: "Be brief".to_owned(),
+            },
+            user_message("Read a and b"),
+            assistant_message("Reading", &["a", "b"]),
+            tool("a", "A"),
+            tool("b", "B"),
+            user_message("Also c"),
+            assistant_message("Done", &[]),
+        ];
+        assert_eq!(messages(&items, "Be brief"), expected);
+        assert!(open_batch(&items).is_none());
+        assert!(answered(&items));
+
+        // Mid-batch: the open response, and what is left of it.
+        let batch = open_batch(&items[..4]).unwrap();
+        assert_eq!(batch.next(), Some((1, &call("b"))));
+        assert!(!batch.halted);
+        let batch = open_batch(&items[..5]).unwrap();
+        assert!(batch.halted);
+        let batch = open_batch(&items[..6]).unwrap();
+        let b = &batch.calls[1];
+        assert_eq!((b.node, b.done), (Some((items[5].id, None)), false));
+        assert_eq!(batch.next(), None);
+        assert!(!answered(&items[..6]));
+    }
+
+    /// Calls are matched to their nodes by place, so that two calls with one
+    /// id are two calls.
+    #[test]
+    fn calls_are_matched_by_place() {
+        let items = [
+            item(1, user("Go"), None),
+            item(2, assistant(""), calls(&["x", "x"])),
+            item(3, call_node("x", None), None),
+            item(4, result("x", "First"), None),
+        ];
+        let batch = open_batch(&items).unwrap();
+        assert!(batch.calls[0].done && !batch.calls[1].done);
+        assert_eq!(batch.next(), Some((1, &call("x"))));
+
+        let mut done = items.to_vec();
+        done.push(item(5, call_node("x", None), None));
+        done.push(item(6, result("x", "Second"), None));
+        assert!(open_batch(&done).is_none());
+        assert_eq!(
+            messages(&done, "")[3..],
+            [tool("x", "First"), tool("x", "Second"),]
+        );
+    }
+
+    /// Arguments that aren't JSON are kept as written, and a request sends an
+    /// empty object for them.
+    #[test]
+    fn arguments_that_arent_json_are_sent_as_an_empty_object() {
+        let arguments = Arguments::parse("{\"path\": ");
+        assert_eq!(arguments, Arguments::Text("{\"path\": ".to_owned()));
+        assert_eq!(arguments.text(), "{\"path\": ");
+        assert_eq!(arguments.for_request(), "{}");
+        assert!(
+            arguments
+                .input()
+                .unwrap_err()
+                .starts_with("Invalid arguments")
+        );
+
+        let arguments = Arguments::parse("{\"b\": 1, \"a\": [2.5]}");
+        assert_eq!(arguments.for_request(), "{\"a\":[2.5],\"b\":1}");
+        assert_eq!(Arguments::parse(" ").input().unwrap(), json!({}));
+    }
+
+    #[test]
+    fn a_gate_and_a_halt_are_read_from_the_path() {
+        let approval = Payload::Approval {
+            call: NodeId::from_array([3; 16]),
+            allow: false,
+            sig: None,
+        };
+        let items = [
+            item(1, user("Go"), None),
+            item(2, assistant(""), calls(&["a", "b"])),
+            item(3, call_node("a", Some(Gate::Approval)), None),
+        ];
+        let batch = open_batch(&items).unwrap();
+        let a = &batch.calls[0];
+        assert_eq!(a.node, Some((items[2].id, Some(Gate::Approval))));
+        assert_eq!(a.allowed, None);
+
+        let mut denied = items.to_vec();
+        denied.push(item(4, approval, None));
+        denied.push(item(5, result("a", "Denied"), Some(Entry::halt())));
+        let batch = open_batch(&denied).unwrap();
+        assert_eq!(batch.calls[0].allowed, Some(false));
+        assert!(batch.halted);
+        assert_eq!(batch.next(), Some((1, &call("b"))));
+        // Were the model asked now, `b` would read as not run.
+        let messages = messages(&denied, "");
+        assert_eq!(messages[3..], [tool("a", "Denied"), tool("b", NOT_RUN)]);
+    }
+
+    /// A summary stands for what came before it, and the prompt stays.
+    #[test]
+    fn a_summary_starts_the_context() {
+        let prompt = Prompt {
+            system: "Be brief".to_owned(),
+            tools: Vec::new(),
+        };
+        let first = Entry {
+            prompt: Some(prompt.clone()),
+            ..Entry::default()
+        };
+        let summary = Payload::Summary {
+            text: "We said hi".to_owned(),
+        };
+        let items = [
+            item(1, user("Hi"), None),
+            item(2, assistant("Hello"), Some(first)),
+            item(3, summary, None),
+            item(4, user("And now?"), None),
+        ];
+        assert_eq!(super::prompt(&items), Some(&prompt));
+        assert_eq!(
+            messages(&items, "Be brief")[1..],
+            [
+                user_message(&format!(
+                    "{SUMMARY_PREFIX}We said hi{SUMMARY_SUFFIX}"
+                )),
+                user_message("And now?"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_context_is_counted_from_the_last_usage() {
+        let prompt = Prompt {
+            system: "x".repeat(400),
+            tools: Vec::new(),
+        };
+        let mut items = vec![item(1, user(&"y".repeat(40)), None)];
+        assert_eq!(context_tokens(&items, &prompt), 110);
+        let usage = Some(Usage {
+            input_tokens: 1000,
+            output_tokens: 20,
+            cached_tokens: 0,
+        });
+        let answer = Payload::Assistant {
+            text: String::new(),
+            reasoning: None,
+            model: ModelId::from("m"),
+            usage,
+        };
+        items.push(item(2, answer, calls(&["a"])));
+        items.push(item(3, result("a", &"z".repeat(8)), None));
+        assert_eq!(context_tokens(&items, &prompt), 1022);
+    }
+
+    #[test]
+    fn attachments_are_named() {
+        let blob = BlobRef {
+            hash: lexe_bot_core::ids::BlobHash::from_array([0; 32]),
+            name: Some("cat.png".to_owned()),
+            media_type: "image/png".to_owned(),
+            size: 5,
+        };
+        assert_eq!(
+            user_text("Look", &[blob]),
+            "Look\n\n[Attached: cat.png (image/png, 5 bytes)]"
+        );
+    }
+}

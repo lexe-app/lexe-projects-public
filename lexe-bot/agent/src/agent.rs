@@ -1,0 +1,806 @@
+//! The agent's harness: the loop of model calls and tool calls, run from a
+//! chat's path alone, which keeps [`Harness::run`]'s contract.
+//!
+//! - A step is a model call, or a tool call. Between steps, the harness takes
+//!   what `ctl` holds; during one, a stop cancels it.
+//! - A response's calls run one at a time: each call's node is stored, then the
+//!   call runs, then its result is stored. A gated call without its approval
+//!   ends the turn, unless the user has sent a message instead.
+//! - Once a call of a response is denied or not approved, interrupted or
+//!   stopped, or finds the computer unavailable, or once the user sends a
+//!   message, the response's calls after it don't run. Each gets a result that
+//!   says so, and the model plans again.
+//! - Every node is cut, if it must be, to fit in a log record.
+//! - Before a model call, the path is compacted once the model's context
+//!   reaches its `compact_at` tokens, and once more if the model refuses the
+//!   request as too long.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use async_trait::async_trait;
+use lexe_bot_core::{
+    ids::{ModelId, NodeId},
+    log::{Gate, Mode, Node, Part, Payload, Prompt},
+    session::DeltaField,
+};
+use serde_json::{Map, Value};
+
+use crate::{
+    agent::history::{Batch, Call, Entry, Item, NOT_RUN},
+    computer::{Computer, ComputerError},
+    harness::{
+        Control, Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink,
+    },
+    provider::{Event, Message, Provider, ProviderError, Request, Stop},
+    tools::{self, Tool, ToolContext, ToolError},
+};
+
+mod compact;
+mod fit;
+mod history;
+#[cfg(test)]
+mod test;
+
+/// The harness. It calls the model through a [`Provider`], runs its
+/// [`Tool`]s, and keeps nothing between turns.
+pub struct AgentHarness {
+    provider: Arc<dyn Provider>,
+    tools: Vec<Arc<dyn Tool>>,
+    models: Models,
+}
+
+/// How the harness uses each model it may be asked to run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Models {
+    pub by_id: BTreeMap<ModelId, ModelConfig>,
+    /// For a model that isn't in `by_id`.
+    pub other: ModelConfig,
+}
+
+/// How the harness uses a model.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ModelConfig {
+    /// The most tokens a response may take, which every request asks for.
+    pub max_tokens: u32,
+    /// Compacts the path before a model call once the model's context
+    /// reaches this many tokens.
+    pub compact_at: Option<u64>,
+}
+
+impl AgentHarness {
+    /// What the system prompt starts with, after Pi's.
+    const PREAMBLE: &str = "You are an expert assistant operating inside \
+    lexe.bot, on a computer of your own. You help users by reading files, \
+    running commands, editing code, and using the tools available to you.";
+    /// The rules after the tools' own.
+    const RULES: [&str; 4] = [
+        "Paths that aren't absolute are relative to your home directory",
+        "Some tool calls wait for the user's approval. If one is denied, don't \
+         try to do the same another way without asking",
+        "Be concise in your responses",
+        "Show file paths clearly when working with files",
+    ];
+
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        tools: Vec<Arc<dyn Tool>>,
+        models: Models,
+    ) -> Self {
+        Self {
+            provider,
+            tools,
+            models,
+        }
+    }
+
+    /// What a new chat starts from: the tools' declarations, and a system
+    /// prompt of Pi's shape: what the agent is, its tools, the rules for
+    /// them, then each of `sections` under its name.
+    pub fn prompt(&self, sections: &[(&str, &str)]) -> Prompt {
+        let listed = self
+            .tools
+            .iter()
+            .filter_map(|tool| {
+                let (name, snippet) = (tool.name(), tool.snippet()?);
+                Some(format!("- {name}: {snippet}"))
+            })
+            .collect::<Vec<_>>();
+        let mut rules = Vec::<&str>::new();
+        let all = self.tools.iter().flat_map(|tool| tool.guidelines());
+        for rule in all.copied().chain(Self::RULES) {
+            if !rules.contains(&rule) {
+                rules.push(rule);
+            }
+        }
+        let rules = rules
+            .iter()
+            .map(|rule| format!("- {rule}"))
+            .collect::<Vec<_>>();
+
+        let (tools, rules) = (listed.join("\n"), rules.join("\n"));
+        let preamble = Self::PREAMBLE;
+        let mut system = format!(
+            "{preamble}\n\n<tools>\n{tools}\n</tools>\n\n\
+             <rules>\n{rules}\n</rules>"
+        );
+        for (name, content) in sections {
+            system.push_str(&format!("\n\n<{name}>\n{content}\n</{name}>"));
+        }
+        let tools = self
+            .tools
+            .iter()
+            .map(|tool| tools::declaration(&**tool))
+            .collect();
+        Prompt { system, tools }
+    }
+
+    /// The model request that `turn`'s next step makes, which `botd` sends
+    /// with one output token to fill the provider's cache ahead of it.
+    pub fn request(&self, turn: &Turn) -> Result<Request, HarnessError> {
+        let items = history::items(&turn.path)?;
+        let prompt = history::prompt(&items).unwrap_or(&turn.prompt);
+        let max_tokens = self.models.get(&turn.model).max_tokens;
+        Ok(helpers::request(
+            &items,
+            prompt,
+            &turn.model,
+            helpers::cache_key(&turn.path),
+            max_tokens,
+        ))
+    }
+
+    /// A summary of `items`, written by `model` in at most `max_tokens`.
+    async fn summarize(
+        &self,
+        items: &[Item],
+        model: &ModelId,
+        max_tokens: u32,
+    ) -> Result<String, HarnessError> {
+        let request = Request {
+            model: model.clone(),
+            messages: vec![
+                Message::System {
+                    text: compact::SYSTEM.to_owned(),
+                },
+                Message::User {
+                    text: compact::request(items),
+                },
+            ],
+            tools: Vec::new(),
+            max_tokens: Some(max_tokens),
+            cache_key: None,
+            params: Map::new(),
+        };
+        let stream = self.provider.stream(request).await;
+        let response = stream.map_err(helpers::provider)?.response().await;
+        let response = response.map_err(helpers::provider)?;
+        match response.stop {
+            Stop::Length => Err(HarnessError::Provider(
+                "The summary was cut off".to_owned(),
+            )),
+            _ if !response.calls.is_empty() => Err(HarnessError::Provider(
+                "The summary called a tool".to_owned(),
+            )),
+            _ => Ok(response.text),
+        }
+    }
+}
+
+impl Models {
+    /// `model`'s configuration.
+    pub fn get(&self, model: &ModelId) -> ModelConfig {
+        self.by_id.get(model).copied().unwrap_or(self.other)
+    }
+}
+
+#[async_trait]
+impl Harness for AgentHarness {
+    async fn run(
+        &self,
+        turn: Turn,
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+    ) -> Result<TurnEnd, HarnessError> {
+        let items = history::items(&turn.path)?;
+        let prompt = history::prompt(&items).cloned();
+        let run = Run {
+            harness: self,
+            config: self.models.get(&turn.model),
+            model: turn.model,
+            mode: turn.mode,
+            pin_prompt: prompt.is_none(),
+            prompt: prompt.unwrap_or(turn.prompt),
+            cache_key: helpers::cache_key(&turn.path),
+            items,
+            call_items: Vec::new(),
+            computer,
+            out,
+            ctl,
+        };
+        run.run().await
+    }
+
+    /// A summary would stand for any call still to run, so this refuses a
+    /// path whose last response has calls without results, as at a gate.
+    async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
+        let items = history::items(&turn.path)?;
+        if history::open_batch(&items).is_some() {
+            let msg = "The path ends among a response's calls";
+            return Err(HarnessError::Invalid(msg.to_owned()));
+        }
+        let max_tokens = self.models.get(&turn.model).max_tokens;
+        let text = self.summarize(&items, &turn.model, max_tokens).await?;
+        Ok(Payload::Summary { text })
+    }
+}
+
+/// How a call ended, as its result records it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Ended {
+    Ran,
+    Failed,
+    /// Failed, and the response's calls after it don't run.
+    Halted,
+}
+
+/// A turn being run.
+struct Run<'a> {
+    harness: &'a AgentHarness,
+    /// The turn's model's.
+    config: ModelConfig,
+    model: ModelId,
+    mode: Mode,
+    /// The prompt the chat runs on.
+    prompt: Prompt,
+    /// Whether the next assistant node carries the prompt, as nothing on
+    /// the path does yet.
+    pin_prompt: bool,
+    cache_key: Option<String>,
+    /// The path so far, with what the turn has stored.
+    items: Vec<Item>,
+    /// The items begun for the last response's calls as it streamed, by
+    /// the call's place, until each is stored.
+    call_items: Vec<Option<NodeId>>,
+    computer: &'a dyn Computer,
+    out: &'a mut dyn TurnSink,
+    ctl: &'a mut TurnControl,
+}
+
+impl Run<'_> {
+    async fn run(mut self) -> Result<TurnEnd, HarnessError> {
+        if self.items.is_empty() {
+            return Err(HarnessError::Invalid("The path is empty".to_owned()));
+        }
+        if let Some(end) = self.resume().await? {
+            return Ok(end);
+        }
+        loop {
+            // What arrives during the step that answers stays in `ctl`.
+            if history::answered(&self.items) {
+                return Ok(TurnEnd::Done);
+            }
+            if let Some(end) = self.take_controls().await? {
+                return Ok(end);
+            }
+            let end = match history::open_batch(&self.items) {
+                Some(batch) => self.next_call(batch).await?,
+                None => self.step().await?,
+            };
+            if let Some(end) = end {
+                return Ok(end);
+            }
+        }
+    }
+
+    /// Finishes the calls the path left with no result: a gated call at its
+    /// head with the approval `ctl` holds, and any other as interrupted, or
+    /// as denied or never approved.
+    async fn resume(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
+        let Some(batch) = history::open_batch(&self.items) else {
+            return Ok(None);
+        };
+        let head = self.items.last().map(|item| item.id);
+        for call in batch.calls.into_iter().filter(|call| !call.done) {
+            let Some((node, gate)) = call.node else {
+                continue;
+            };
+            let why = match (gate, call.allowed) {
+                (Some(gate), None) if Some(node) == head =>
+                    return match self.tool(&call.call) {
+                        Ok((tool, input)) =>
+                            self.gated(node, &call.call, gate, &*tool, input)
+                                .await,
+                        Err(why) => {
+                            self.result(None, &call.call, &why, Ended::Failed)
+                                .await?;
+                            Ok(None)
+                        }
+                    },
+                (Some(_), None) => reason::NEVER_APPROVED,
+                (_, Some(false)) => reason::DENIED,
+                (_, Some(true)) | (None, None) => reason::INTERRUPTED,
+            };
+            self.result(None, &call.call, why, Ended::Halted).await?;
+        }
+        Ok(None)
+    }
+
+    /// Takes what `ctl` holds: a stop ends the turn, and each steer goes on
+    /// the path, after the open response's calls that haven't run, which
+    /// then don't. An approval of no waiting call is dropped.
+    async fn take_controls(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
+        while let Some(control) = self.ctl.try_recv() {
+            match control {
+                Control::Stop => return self.stop().await.map(Some),
+                Control::Steer(steer) => {
+                    self.close(reason::MESSAGE).await?;
+                    let payload = Payload::User {
+                        text: steer.text,
+                        attachments: steer.attachments,
+                        author: steer.author,
+                        from: steer.from,
+                    };
+                    self.finish(steer.node, payload, None).await?;
+                }
+                Control::Approval(_) => (),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Ends the turn for a stop. The open response's calls that haven't
+    /// run never will.
+    async fn stop(&mut self) -> Result<TurnEnd, HarnessError> {
+        self.close(reason::TURN_STOPPED).await?;
+        Ok(TurnEnd::Stopped)
+    }
+
+    /// Gives each call of the open response that has no node one, and a
+    /// result of `why`.
+    async fn close(&mut self, why: &str) -> Result<(), HarnessError> {
+        while let Some(batch) = history::open_batch(&self.items) {
+            let Some((index, call)) = batch.next() else {
+                break;
+            };
+            let call = call.clone();
+            self.skip(index, &call, why, Ended::Halted).await?;
+        }
+        Ok(())
+    }
+
+    /// Stores, then runs, the open response's next call.
+    async fn next_call(
+        &mut self,
+        batch: Batch,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        let Some((index, call)) = batch.next() else {
+            let msg = "A call of the last response has no result";
+            return Err(HarnessError::Invalid(msg.to_owned()));
+        };
+        let call = call.clone();
+        if batch.cut {
+            let name = &call.name;
+            let why = format!(
+                "Tool call \"{name}\" was not executed: the response hit the \
+                 output token limit, so its arguments may be truncated. \
+                 Re-issue the tool call with complete arguments."
+            );
+            return self.skip(index, &call, &why, Ended::Failed).await;
+        }
+        if let Some(len) = call.cut {
+            let why = format!(
+                "Not run: its arguments were {len} bytes, too many to keep. \
+                 Do it in smaller pieces, such as writing a large file's \
+                 start, then adding the rest with edit or shell."
+            );
+            return self.skip(index, &call, &why, Ended::Failed).await;
+        }
+        if batch.halted {
+            return self.skip(index, &call, NOT_RUN, Ended::Halted).await;
+        }
+        let (tool, input) = match self.tool(&call) {
+            Ok(found) => found,
+            Err(why) =>
+                return self.skip(index, &call, &why, Ended::Failed).await,
+        };
+
+        let gate = tool.gate(self.mode, &input);
+        let node = self.finish_call(index, &call, gate).await?;
+        match gate {
+            None => self.run_call(&call, &*tool, input).await,
+            Some(gate) => self.gated(node, &call, gate, &*tool, input).await,
+        }
+    }
+
+    /// The tool `call` calls, and its input; or why it can't be run.
+    fn tool(&self, call: &Call) -> Result<(Arc<dyn Tool>, Value), String> {
+        let tool = self
+            .harness
+            .tools
+            .iter()
+            .find(|tool| tool.name() == call.name);
+        let name = &call.name;
+        let tool = tool.ok_or_else(|| format!("Tool {name} not found"))?;
+        Ok((tool.clone(), call.arguments.input()?))
+    }
+
+    /// At gated call `node`: stores its approval from `ctl`, then runs it if
+    /// allowed; or ends the turn to wait for one. If `ctl` holds a steer
+    /// instead, the call isn't run, and the steer follows its result.
+    async fn gated(
+        &mut self,
+        node: NodeId,
+        call: &Call,
+        gate: Gate,
+        tool: &dyn Tool,
+        input: Value,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        if gate == Gate::Unknown {
+            self.result(None, call, reason::UNKNOWN_GATE, Ended::Halted)
+                .await?;
+            return Ok(None);
+        }
+        let Some(approval) = self.ctl.approval(&node) else {
+            if self.ctl.has_steer() {
+                let why = reason::NOT_APPROVED;
+                self.result(None, call, why, Ended::Halted).await?;
+                return Ok(None);
+            }
+            return Ok(Some(TurnEnd::Approval { call: node }));
+        };
+        // `botd` checks a signature, so a signed gate's approval without one
+        // is no approval.
+        if gate == Gate::SignedApproval
+            && approval.allow
+            && approval.sig.is_none()
+        {
+            let msg = "A signed gate's approval has no signature";
+            return Err(HarnessError::Invalid(msg.to_owned()));
+        }
+        let payload = Payload::Approval {
+            call: node,
+            allow: approval.allow,
+            sig: approval.sig,
+        };
+        self.finish(approval.node, payload, None).await?;
+        match approval.allow {
+            true => self.run_call(call, tool, input).await,
+            false => {
+                self.result(None, call, reason::DENIED, Ended::Halted)
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Runs `call`, whose node is stored, and stores its result.
+    async fn run_call(
+        &mut self,
+        call: &Call,
+        tool: &dyn Tool,
+        input: Value,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        let item = self.out.begin();
+        let outcome = {
+            let mut cx = ToolContext::new(self.computer, &mut *self.out, item);
+            let run = tool.run(input, &mut cx);
+            match tool.cancellable() {
+                true => self.ctl.until_stopped(run).await,
+                // A stop waits for it, and ends the turn after it.
+                false => Some(run.await),
+            }
+        };
+        let (text, ended) = match outcome {
+            None => {
+                self.result(Some(item), call, reason::STOPPED, Ended::Halted)
+                    .await?;
+                return self.stop().await.map(Some);
+            }
+            Some(Ok(text)) => (text, Ended::Ran),
+            Some(Err(ToolError::Failed(text))) => (text, Ended::Failed),
+            Some(Err(ToolError::Computer(ComputerError::Unavailable))) => {
+                self.result(
+                    Some(item),
+                    call,
+                    reason::UNAVAILABLE,
+                    Ended::Halted,
+                )
+                .await?;
+                self.close(reason::UNAVAILABLE).await?;
+                return Err(ComputerError::Unavailable.into());
+            }
+            Some(Err(ToolError::Computer(e))) => (e.to_string(), Ended::Failed),
+        };
+        self.result(Some(item), call, &text, ended).await?;
+        Ok(None)
+    }
+
+    /// Stores `call`, the response's `index`th, and a result of `why`,
+    /// without running it.
+    async fn skip(
+        &mut self,
+        index: usize,
+        call: &Call,
+        why: &str,
+        ended: Ended,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        self.finish_call(index, call, None).await?;
+        self.result(None, call, why, ended).await?;
+        Ok(None)
+    }
+
+    /// A model call: compacts the path if it is due, then streams the
+    /// response and stores it. If the model refuses the request as too long,
+    /// compacts the path and asks once more.
+    async fn step(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
+        if let Some(end) = self.compact_if_due().await? {
+            return Ok(Some(end));
+        }
+        let mut compacted = false;
+        let mut stream = loop {
+            let request = helpers::request(
+                &self.items,
+                &self.prompt,
+                &self.model,
+                self.cache_key.clone(),
+                self.config.max_tokens,
+            );
+            let stream = self.harness.provider.stream(request);
+            let Some(stream) = self.ctl.until_stopped(stream).await else {
+                return Ok(Some(TurnEnd::Stopped));
+            };
+            match stream {
+                Ok(stream) => break stream,
+                Err(ProviderError::TooLong(_))
+                    if !compacted
+                        && !history::since_summary(&self.items).is_empty() =>
+                {
+                    compacted = true;
+                    if let Some(end) = self.compact().await? {
+                        return Ok(Some(end));
+                    }
+                }
+                Err(e) => return Err(helpers::provider(e)),
+            }
+        };
+        let item = self.out.begin();
+
+        let (mut text, mut reasoning) = (String::new(), String::new());
+        // The items begun for the response's calls, by index.
+        let mut call_items = Vec::new();
+        let response = loop {
+            let event = match self.ctl.until_stopped(stream.next()).await {
+                Some(Some(event)) => event.map_err(helpers::provider)?,
+                Some(None) => {
+                    let msg = "The response ended early";
+                    return Err(HarnessError::Provider(msg.to_owned()));
+                }
+                None => {
+                    self.keep_said(item, text, reasoning).await?;
+                    return Ok(Some(TurnEnd::Stopped));
+                }
+            };
+            match event {
+                Event::Text(delta) => {
+                    self.out.delta(item, DeltaField::Text, &delta);
+                    text.push_str(&delta);
+                }
+                Event::Reasoning(delta) => {
+                    self.out.delta(item, DeltaField::Reasoning, &delta);
+                    reasoning.push_str(&delta);
+                }
+                Event::ToolCall {
+                    index, arguments, ..
+                } => {
+                    if index == call_items.len() {
+                        call_items.push(self.out.begin());
+                    }
+                    if let Some(call_item) = call_items.get(index) {
+                        self.out.delta(
+                            *call_item,
+                            DeltaField::ToolInput,
+                            &arguments,
+                        );
+                    }
+                }
+                Event::Done(response) => break response,
+            }
+        };
+
+        self.call_items = call_items.into_iter().map(Some).collect();
+        let calls = response.calls.iter().map(Call::from).collect::<Vec<_>>();
+        let cut = response.stop == Stop::Length && !calls.is_empty();
+        let entry = self.entry(calls, cut);
+        let payload = Payload::Assistant {
+            text: response.text,
+            reasoning: response.reasoning,
+            model: response.model,
+            usage: response.usage,
+        };
+        self.finish(item, payload, Some(entry)).await?;
+        Ok(None)
+    }
+
+    /// Stores what a stopped response said before the stop, if anything.
+    async fn keep_said(
+        &mut self,
+        item: NodeId,
+        text: String,
+        reasoning: String,
+    ) -> Result<(), HarnessError> {
+        if text.is_empty() && reasoning.is_empty() {
+            return Ok(());
+        }
+        let payload = Payload::Assistant {
+            text,
+            reasoning: (!reasoning.is_empty()).then_some(reasoning),
+            model: self.model.clone(),
+            usage: None,
+        };
+        let entry = self.entry(Vec::new(), false);
+        self.finish(item, payload, Some(entry)).await
+    }
+
+    /// Stores a summary of the path, if its context has reached
+    /// `compact_at` tokens since the last one.
+    async fn compact_if_due(
+        &mut self,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        let Some(compact_at) = self.config.compact_at else {
+            return Ok(None);
+        };
+        let fresh = history::since_summary(&self.items).is_empty();
+        let tokens = history::context_tokens(&self.items, &self.prompt);
+        if fresh || tokens < compact_at {
+            return Ok(None);
+        }
+        self.compact().await
+    }
+
+    /// Stores a summary of the path since the last one. The model goes on
+    /// to answer the user's latest message, which the summary stands for, so
+    /// the summary ends with that message as the user wrote it.
+    async fn compact(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
+        let summary = self.harness.summarize(
+            &self.items,
+            &self.model,
+            self.config.max_tokens,
+        );
+        let Some(text) = self.ctl.until_stopped(summary).await else {
+            return Ok(Some(TurnEnd::Stopped));
+        };
+        let mut text = text?;
+        if let Some(latest) = history::latest_message(&self.items) {
+            text.push_str(&format!(
+                "\n\nThe user's latest message, verbatim:\n\n{latest}"
+            ));
+        }
+        let item = self.out.begin();
+        self.finish(item, Payload::Summary { text }, None).await?;
+        Ok(None)
+    }
+
+    /// An assistant node's entry, with the prompt if nothing on the path
+    /// has it yet.
+    fn entry(&mut self, calls: Vec<Call>, cut: bool) -> Entry {
+        let pin = std::mem::take(&mut self.pin_prompt);
+        Entry {
+            calls,
+            cut,
+            prompt: pin.then(|| self.prompt.clone()),
+            ..Entry::default()
+        }
+    }
+
+    /// Stores `item` as the path's next node, cut to fit in a record.
+    async fn finish(
+        &mut self,
+        item: NodeId,
+        payload: Payload,
+        entry: Option<Entry>,
+    ) -> Result<(), HarnessError> {
+        let (payload, entry) = fit::fit(item, payload, entry)?;
+        let json = entry
+            .as_ref()
+            .map(|entry| serde_json::to_string(entry).expect("Serializes"));
+        self.out.finish(item, payload.clone(), json).await?;
+        self.items.push(Item {
+            id: item,
+            payload,
+            entry,
+        });
+        Ok(())
+    }
+
+    /// Stores the node of `call`, the response's `index`th, under the item
+    /// its arguments streamed on.
+    async fn finish_call(
+        &mut self,
+        index: usize,
+        call: &Call,
+        gate: Option<Gate>,
+    ) -> Result<NodeId, HarnessError> {
+        let item = self.call_items.get_mut(index).and_then(Option::take);
+        let item = item.unwrap_or_else(|| self.out.begin());
+        let payload = Payload::ToolCall {
+            call: call.id.clone(),
+            name: call.name.clone(),
+            input: call.arguments.text(),
+            gate,
+        };
+        self.finish(item, payload, None).await?;
+        Ok(item)
+    }
+
+    /// Stores `call`'s result, `text`, under `item` if its output streamed
+    /// on one.
+    async fn result(
+        &mut self,
+        item: Option<NodeId>,
+        call: &Call,
+        text: &str,
+        ended: Ended,
+    ) -> Result<(), HarnessError> {
+        let item = item.unwrap_or_else(|| self.out.begin());
+        let payload = Payload::ToolResult {
+            call: call.id.clone(),
+            output: vec![Part::Text {
+                text: fit::safe(text.to_owned()),
+            }],
+            is_error: ended != Ended::Ran,
+        };
+        let entry = (ended == Ended::Halted).then(Entry::halt);
+        self.finish(item, payload, entry).await
+    }
+}
+
+/// What a call's result says when it didn't run to its end, or at all.
+mod reason {
+    pub(super) const INTERRUPTED: &str =
+        "Interrupted: it may have run in part, and isn't run again.";
+    pub(super) const DENIED: &str = "Denied by the user.";
+    pub(super) const NEVER_APPROVED: &str = "Not run: it was never approved.";
+    pub(super) const STOPPED: &str = "Stopped by the user before it finished.";
+    pub(super) const TURN_STOPPED: &str = "Not run: the user stopped the turn.";
+    pub(super) const UNAVAILABLE: &str =
+        "Not run: the computer is unavailable.";
+    pub(super) const UNKNOWN_GATE: &str =
+        "Not run: it waits for an approval this version can't take.";
+    pub(super) const NOT_APPROVED: &str =
+        "Not run: the user sent a message instead of approving it.";
+    pub(super) const MESSAGE: &str =
+        "Not run: the user sent a message before it ran.";
+}
+
+mod helpers {
+    use super::*;
+
+    /// The request for the model's next message after `items`.
+    pub(super) fn request(
+        items: &[Item],
+        prompt: &Prompt,
+        model: &ModelId,
+        cache_key: Option<String>,
+        max_tokens: u32,
+    ) -> Request {
+        Request {
+            model: model.clone(),
+            messages: history::messages(items, &prompt.system),
+            tools: prompt.tools.clone(),
+            max_tokens: Some(max_tokens),
+            cache_key,
+            params: Map::new(),
+        }
+    }
+
+    /// The key the provider caches the chat's prefix under: the path's root,
+    /// which the chat's forks share.
+    pub(super) fn cache_key(path: &[Node]) -> Option<String> {
+        path.first().map(|node| node.id.to_string())
+    }
+
+    pub(super) fn provider(e: ProviderError) -> HarnessError {
+        HarnessError::Provider(e.to_string())
+    }
+}

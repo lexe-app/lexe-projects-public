@@ -8,14 +8,14 @@ publish = false
 [features]
 # The scripted harness, the in-memory computer and the scripted endpoint, for
 # other crates' tests.
-test-utils = ["dep:lexe-byte-array"]
+test-utils = []
 
 [dependencies]
 
 # --- LEXE --- #
 
 lexe-bot-core = { path = "../core" }
-lexe-byte-array = { workspace = true, optional = true }
+lexe-byte-array = { workspace = true }
 lexe-crypto = { workspace = true }
 lexe-serde = { workspace = true }
 
@@ -47,5 +47,8 @@ libc = { workspace = true }
 
 [dev-dependencies]
 futures-executor = { workspace = true }
-lexe-byte-array = { workspace = true }
+# `test-utils` for `FastRng`, to seal a record as a home does; proptest with
+# `std`, which `test-utils` needs and leaves out.
+lexe-crypto = { workspace = true, features = ["test-utils"] }
+proptest = { workspace = true }
 tempfile = { workspace = true }

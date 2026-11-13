@@ -1,0 +1,1627 @@
+//! The harness against a scripted endpoint, through the OpenAI-style
+//! client, and an in-memory computer.
+
+use std::{
+    future::Future,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use lexe_bot_core::{
+    ids::{ChatId, WriterId},
+    keys::AgentSecret,
+    log::{Body, Record, RecordRef, Usage},
+    seal,
+    session::ComputerState,
+};
+use lexe_byte_array::ByteArray;
+use lexe_crypto::{ed25519, rng::FastRng};
+use secrecy::{Secret, SecretString};
+use serde_json::json;
+
+use super::*;
+use crate::{
+    computer::ExitStatus,
+    harness::{Approval, SinkError, Steer, TurnHandle},
+    provider::{ResponseStream, openai::OpenAi},
+    test_utils::{
+        ExecOutput, MemoryComputer, RecordingSink, SinkEvent,
+        endpoint::{Reply, ScriptedEndpoint},
+    },
+};
+
+const MODEL: &str = "glm-5-3";
+/// The tokens a response may take.
+const MAX_TOKENS: u32 = 4096;
+
+fn harness(endpoint: &ScriptedEndpoint) -> AgentHarness {
+    harness_with(endpoint, tools::builtin(), None)
+}
+
+fn harness_with(
+    endpoint: &ScriptedEndpoint,
+    tools: Vec<Arc<dyn Tool>>,
+    compact_at: Option<u64>,
+) -> AgentHarness {
+    let provider = Arc::new(OpenAi::new(endpoint.url(), None));
+    AgentHarness::new(provider, tools, models(compact_at))
+}
+
+/// Every model with [`MAX_TOKENS`], compacted at `compact_at`.
+fn models(compact_at: Option<u64>) -> Models {
+    Models {
+        by_id: BTreeMap::new(),
+        other: ModelConfig {
+            max_tokens: MAX_TOKENS,
+            compact_at,
+        },
+    }
+}
+
+fn user(text: &str) -> Payload {
+    Payload::User {
+        text: text.to_owned(),
+        attachments: Vec::new(),
+        author: WriterId::from_array([0xd0; 16]),
+        from: None,
+    }
+}
+
+/// `path` with a user node of `text`, under id `byte…byte`, after it.
+fn asked_after(path: &[Node], byte: u8, text: &str) -> Vec<Node> {
+    let mut path = path.to_vec();
+    path.push(Node {
+        id: NodeId::from_array([byte; 16]),
+        chat: ChatId::from_array([2; 16]),
+        parent: path.last().map(|node| node.id),
+        at: 0,
+        re: None,
+        payload: user(text),
+        harness: None,
+    });
+    path
+}
+
+/// A new chat's path: a user node of `text`.
+fn asked(text: &str) -> Vec<Node> {
+    asked_after(&[], 0xa0, text)
+}
+
+fn turn(harness: &AgentHarness, path: Vec<Node>, mode: Mode) -> Turn {
+    Turn {
+        path,
+        prompt: harness.prompt(&[]),
+        model: ModelId::from(MODEL),
+        mode,
+    }
+}
+
+/// Runs `turn` on `computer` into `sink`, with `during` beside it, which
+/// gets the turn's handle.
+async fn run<F: Future<Output = ()>>(
+    harness: &AgentHarness,
+    turn: Turn,
+    computer: &dyn Computer,
+    mut sink: RecordingSink,
+    during: impl FnOnce(TurnHandle) -> F,
+) -> (Result<TurnEnd, HarnessError>, RecordingSink, TurnControl) {
+    let (mut ctl, handle) = TurnControl::new();
+    let during = during(handle);
+    let run = harness.run(turn, computer, &mut sink, &mut ctl);
+    let (end, ()) = tokio::join!(run, during);
+    (end, sink, ctl)
+}
+
+async fn nothing(_: TurnHandle) {}
+
+/// A ready computer with `a.txt`, whose commands print themselves.
+fn computer() -> MemoryComputer {
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let write = computer.write(Path::new("a.txt"), b"A");
+    futures_executor::block_on(write).unwrap();
+    computer.on_exec(|exec| ExecOutput {
+        stdout: exec.argv[2].clone().into_bytes(),
+        stderr: Vec::new(),
+        status: ExitStatus::Code(0),
+    });
+    computer
+}
+
+fn shell(command: &str) -> String {
+    json!({ "command": command }).to_string()
+}
+
+fn read(path: &str) -> String {
+    json!({ "path": path }).to_string()
+}
+
+/// What `sink` stored after `path`.
+fn payloads(sink: &RecordingSink) -> Vec<Payload> {
+    sink.finished()
+        .into_iter()
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+/// The model's message, with the scripted endpoint's usage.
+fn assistant(text: &str) -> Payload {
+    let usage = Usage {
+        input_tokens: 100,
+        output_tokens: 10,
+        cached_tokens: 0,
+    };
+    answer(text, None, Some(usage))
+}
+
+fn answer(
+    text: &str,
+    reasoning: Option<&str>,
+    usage: Option<Usage>,
+) -> Payload {
+    Payload::Assistant {
+        text: text.to_owned(),
+        reasoning: reasoning.map(str::to_owned),
+        model: ModelId::from(MODEL),
+        usage,
+    }
+}
+
+fn call(id: &str, name: &str, input: &str, gate: Option<Gate>) -> Payload {
+    Payload::ToolCall {
+        call: id.to_owned(),
+        name: name.to_owned(),
+        input: input.to_owned(),
+        gate,
+    }
+}
+
+fn result(id: &str, text: &str, is_error: bool) -> Payload {
+    Payload::ToolResult {
+        call: id.to_owned(),
+        output: vec![Part::Text {
+            text: text.to_owned(),
+        }],
+        is_error,
+    }
+}
+
+/// The messages of the request `n`, without the system prompt.
+fn messages(endpoint: &ScriptedEndpoint, n: usize) -> Vec<Value> {
+    let request = &endpoint.requests()[n];
+    request["messages"].as_array().unwrap()[1..].to_vec()
+}
+
+fn tool_message(id: &str, text: &str) -> Value {
+    json!({ "role": "tool", "tool_call_id": id, "content": text })
+}
+
+/// An assistant message that calls `calls`: `(id, name, arguments)`.
+fn calling(text: &str, calls: &[(&str, &str, &str)]) -> Value {
+    let calls = calls
+        .iter()
+        .map(|(id, name, arguments)| {
+            json!({
+                "id": id,
+                "type": "function",
+                "function": { "name": name, "arguments": arguments },
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({ "role": "assistant", "content": text, "tool_calls": calls })
+}
+
+fn steer() -> Steer {
+    let author = WriterId::from_array([0xd0; 16]);
+    Steer {
+        node: NodeId::from_array([0xf1; 16]),
+        text: "Also this".to_owned(),
+        attachments: Vec::new(),
+        author,
+        from: Some(RecordRef {
+            writer: author,
+            n: 7,
+        }),
+    }
+}
+
+/// The user node of [`steer()`].
+fn steered() -> Payload {
+    let steer = steer();
+    Payload::User {
+        text: steer.text,
+        attachments: steer.attachments,
+        author: steer.author,
+        from: steer.from,
+    }
+}
+
+/// Waits until `endpoint` has had `n` requests.
+async fn requested(endpoint: &ScriptedEndpoint, n: usize) {
+    while endpoint.requests().len() < n {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_turn_streams_its_reply_and_keeps_its_prompt() {
+    let replies = [Reply::reasoned("Hmm", "Hello"), Reply::text("Again")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let prompt = harness.prompt(&[]);
+
+    let path = asked("Hi");
+    let turn1 = turn(&harness, path.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn1, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let one = NodeId::from_array([1; 16]);
+    let Payload::Assistant { usage, .. } = assistant("") else {
+        unreachable!("An answer");
+    };
+    let reply = answer("Hello", Some("Hmm"), usage);
+    assert_eq!(
+        sink.events,
+        [
+            SinkEvent::Begin(one),
+            SinkEvent::Delta(one, DeltaField::Reasoning, "Hmm".to_owned()),
+            SinkEvent::Delta(one, DeltaField::Text, "Hello".to_owned()),
+            SinkEvent::Finish(one, reply),
+        ]
+    );
+    let request = &endpoint.requests()[0];
+    assert_eq!(
+        request["messages"],
+        json!([
+            { "role": "system", "content": prompt.system },
+            { "role": "user", "content": "Hi" },
+        ])
+    );
+    assert_eq!(request["tools"], json!(prompt.tools));
+    assert_eq!(request["prompt_cache_key"], path[0].id.to_string());
+
+    // The chat goes on with the prompt it started with, though the home's
+    // has changed since.
+    let path = asked_after(&sink.path(&path), 0xb0, "Again?");
+    let mut turn2 = turn(&harness, path, Mode::Ask);
+    turn2.prompt = Prompt {
+        system: "Changed".to_owned(),
+        tools: Vec::new(),
+    };
+    let sink = RecordingSink::after(&sink);
+    let (end, _, _) = run(&harness, turn2, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let request = &endpoint.requests()[1];
+    assert_eq!(request["messages"][0]["content"], prompt.system);
+    assert_eq!(request["tools"], json!(prompt.tools));
+    assert_eq!(
+        messages(&endpoint, 1)[1..],
+        [
+            json!({ "role": "assistant", "content": "Hello" }),
+            json!({ "role": "user", "content": "Again?" }),
+        ]
+    );
+}
+
+/// A response's calls run one at a time, each once the computer is ready,
+/// with their input and output streamed.
+#[tokio::test]
+async fn calls_run_one_at_a_time_once_the_computer_is_ready() {
+    let calls = [
+        ("c1", "read", &*read("a.txt")),
+        ("c2", "shell", &*shell("echo hi")),
+    ];
+    let replies = [Reply::calls("Reading", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    computer.set_state(ComputerState::Starting);
+
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let start = |_| async {
+        requested(&endpoint, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(computer.execs().is_empty());
+        computer.set_state(ComputerState::Ready);
+    };
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, start).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&sink),
+        [
+            assistant("Reading"),
+            call("c1", "read", &read("a.txt"), None),
+            result("c1", "A", false),
+            call("c2", "shell", &shell("echo hi"), None),
+            result("c2", "echo hi", false),
+            assistant("Done"),
+        ]
+    );
+    assert_eq!(computer.execs().len(), 1);
+
+    // Each call's node is the item its input streamed on, and its result
+    // the item its output streamed on.
+    let item = |byte| NodeId::from_array([byte; 16]);
+    let streamed = |id, field| {
+        sink.events
+            .iter()
+            .filter_map(|event| match event {
+                SinkEvent::Delta(on, f, text) if *on == id && *f == field =>
+                    Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert_eq!(streamed(item(2), DeltaField::ToolInput), read("a.txt"));
+    assert_eq!(streamed(item(3), DeltaField::ToolInput), shell("echo hi"));
+    assert_eq!(sink.finished()[1].0, item(2));
+    assert_eq!(sink.finished()[3].0, item(3));
+    assert_eq!(streamed(item(5), DeltaField::ToolOutput), "echo hi");
+    assert_eq!(sink.finished()[4].0, item(5));
+
+    assert_eq!(
+        messages(&endpoint, 1)[1..],
+        [
+            calling("Reading", &calls),
+            tool_message("c1", "A"),
+            tool_message("c2", "echo hi"),
+        ]
+    );
+}
+
+/// A turn rebuilt from the nodes alone after each of its steps, as a
+/// restarted `botd` would, goes on as the turn would have: but for a call
+/// that may have started, which is never run again.
+#[tokio::test]
+async fn a_turn_restarted_after_any_step_goes_on_from_its_nodes() {
+    let calls = [
+        ("c1", "shell", &*shell("echo a")),
+        ("c2", "shell", &*shell("echo b")),
+    ];
+    let script = || vec![Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(script()).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let asked = asked("Go");
+    let whole = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, whole, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let path = sink.path(&asked);
+    let expected = payloads(&sink);
+    let requests = endpoint.requests();
+    assert_eq!((expected.len(), requests.len()), (6, 2));
+
+    for step in 0..=6 {
+        let replies = match step {
+            0 => script(),
+            6 => Vec::new(),
+            _ => script()[1..].to_vec(),
+        };
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let harness = self::harness(&endpoint);
+        let computer = self::computer();
+        let cut = path[..=step].to_vec();
+        let turn = turn(&harness, cut.clone(), Mode::Auto);
+        let sink = RecordingSink::after(&sink);
+        let (end, sink, _) =
+            run(&harness, turn, &computer, sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done, "From step {step}");
+        let after = sink.path(&cut)[1..]
+            .iter()
+            .map(|node| node.payload.clone())
+            .collect::<Vec<_>>();
+
+        // At a call's node, the call may have started.
+        let execs = computer.execs().len();
+        match step {
+            2 => {
+                let interrupted = result("c1", reason::INTERRUPTED, true);
+                assert_eq!(
+                    after[2..5],
+                    [
+                        interrupted,
+                        call("c2", "shell", &shell("echo b"), None),
+                        result("c2", NOT_RUN, true),
+                    ]
+                );
+                assert_eq!(execs, 0);
+            }
+            4 => {
+                assert_eq!(after[4], result("c2", reason::INTERRUPTED, true));
+                assert_eq!(execs, 0);
+            }
+            _ => {
+                assert_eq!(after, expected, "From step {step}");
+                let rest =
+                    &requests[requests.len() - endpoint.requests().len()..];
+                assert_eq!(endpoint.requests(), rest, "From step {step}");
+                let run = match step {
+                    0 | 1 => 2,
+                    3 => 1,
+                    _ => 0,
+                };
+                assert_eq!(execs, run, "From step {step}");
+            }
+        }
+    }
+}
+
+/// A gated call ends the turn until its approval comes, and the next turn
+/// stores the approval, then runs the call, or doesn't if denied.
+#[tokio::test]
+async fn a_gated_call_waits_for_its_approval() {
+    let calls = [
+        ("c1", "shell", &*shell("echo a")),
+        ("c2", "read", &*read("a.txt")),
+    ];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let asked = asked("Go");
+    let turn1 = turn(&harness, asked.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn1, &computer, sink, nothing).await;
+    let gated = sink.finished()[1].0;
+    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+    let gated_call =
+        call("c1", "shell", &shell("echo a"), Some(Gate::Approval));
+    assert_eq!(payloads(&sink)[1..], [gated_call]);
+    assert!(computer.execs().is_empty());
+    let path = sink.path(&asked);
+
+    // From the same path, without an approval, it still waits.
+    let again = turn(&harness, path.clone(), Mode::Ask);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, again, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+    assert!(after.finished().is_empty());
+
+    for allow in [true, false] {
+        let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+        let harness = self::harness(&endpoint);
+        let computer = self::computer();
+        let approval = Approval {
+            node: NodeId::from_array([0xf2; 16]),
+            call: gated,
+            allow,
+            sig: None,
+        };
+        let approve = |handle: TurnHandle| {
+            assert!(handle.approve(approval.clone()));
+            async {}
+        };
+        let next = turn(&harness, path.clone(), Mode::Ask);
+        let after = RecordingSink::after(&sink);
+        let (end, after, _) =
+            run(&harness, next, &computer, after, approve).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let (c1, c2) = match allow {
+            true => (result("c1", "echo a", false), result("c2", "A", false)),
+            false => (
+                result("c1", reason::DENIED, true),
+                result("c2", NOT_RUN, true),
+            ),
+        };
+        let approved = Payload::Approval {
+            call: gated,
+            allow,
+            sig: None,
+        };
+        assert_eq!(after.finished()[0], (approval.node, &approved));
+        assert_eq!(
+            payloads(&after)[1..],
+            [
+                c1,
+                call("c2", "read", &read("a.txt"), None),
+                c2,
+                assistant("Done"),
+            ]
+        );
+        assert_eq!(computer.execs().len(), usize::from(allow));
+
+        // A path that ends in the approval goes on from it: an allowed call
+        // may have started.
+        let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+        let harness = self::harness(&endpoint);
+        let computer = self::computer();
+        let cut = after.path(&path)[..path.len() + 1].to_vec();
+        let next = turn(&harness, cut, Mode::Ask);
+        let after = RecordingSink::after(&after);
+        let (end, after, _) =
+            run(&harness, next, &computer, after, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let c1 = match allow {
+            true => result("c1", reason::INTERRUPTED, true),
+            false => result("c1", reason::DENIED, true),
+        };
+        assert_eq!(
+            payloads(&after)[..3],
+            [
+                c1,
+                call("c2", "read", &read("a.txt"), None),
+                result("c2", NOT_RUN, true),
+            ]
+        );
+        assert!(computer.execs().is_empty());
+    }
+}
+
+/// A gated call whose turn starts with a steer and no approval isn't run:
+/// its result says so, the steer follows it, and the model plans again.
+#[tokio::test]
+async fn a_message_instead_of_an_approval_skips_the_call() {
+    let calls = [
+        ("c1", "shell", &*shell("echo a")),
+        ("c2", "read", &*read("a.txt")),
+    ];
+    let replies = [Reply::calls("", &calls), Reply::text("Fine")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let asked = asked("Go");
+    let gate = turn(&harness, asked.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, gate, &computer, sink, nothing).await;
+    assert!(matches!(end.unwrap(), TurnEnd::Approval { .. }));
+
+    let next = turn(&harness, sink.path(&asked), Mode::Ask);
+    let message = |handle: TurnHandle| {
+        assert!(handle.steer(steer()));
+        async {}
+    };
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, next, &computer, after, message).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&after),
+        [
+            result("c1", reason::NOT_APPROVED, true),
+            call("c2", "read", &read("a.txt"), None),
+            result("c2", reason::MESSAGE, true),
+            steered(),
+            assistant("Fine"),
+        ]
+    );
+    assert_eq!(after.finished()[3].0, steer().node);
+    assert!(computer.execs().is_empty());
+    assert_eq!(
+        messages(&endpoint, 1)[1..],
+        [
+            calling("", &calls),
+            tool_message("c1", reason::NOT_APPROVED),
+            tool_message("c2", reason::MESSAGE),
+            json!({ "role": "user", "content": "Also this" }),
+        ]
+    );
+}
+
+/// A turn run again from a path that ends in the model's reply, as after
+/// `botd` restarts before answering the turn's request, is done if the
+/// reply made no calls, and goes on with them if it did.
+#[tokio::test]
+async fn a_turn_from_a_reply_ends_or_runs_its_calls() {
+    let endpoint = ScriptedEndpoint::start([Reply::text("Hello")]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let asked = asked("Hi");
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (_, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    let again = turn(&harness, sink.path(&asked), Mode::Auto);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, again, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert!(after.events.is_empty());
+    assert_eq!(endpoint.requests().len(), 1);
+
+    let calls = [("c1", "read", &*read("a.txt"))];
+    let replies = [Reply::calls("Reading", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = self::harness(&endpoint);
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (_, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    // Cut after the reply, before its call's node.
+    let cut = sink.path(&asked)[..2].to_vec();
+    let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+    let harness = self::harness(&endpoint);
+    let again = turn(&harness, cut, Mode::Auto);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, again, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&after),
+        [
+            call("c1", "read", &read("a.txt"), None),
+            result("c1", "A", false),
+            assistant("Done"),
+        ]
+    );
+}
+
+/// A tool that runs until it is dropped.
+struct Hang(AtomicBool);
+
+#[async_trait]
+impl Tool for Hang {
+    fn name(&self) -> &str {
+        "hang"
+    }
+
+    fn description(&self) -> &str {
+        "Runs forever"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.0.store(true, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_turn_between_steps_or_during_one() {
+    // Before it starts.
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let stop = |handle: TurnHandle| {
+        assert!(handle.stop());
+        async {}
+    };
+    let turn1 = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn1, &computer, sink, stop).await;
+    assert_eq!(end.unwrap(), TurnEnd::Stopped);
+    assert!(sink.events.is_empty());
+    assert!(endpoint.requests().is_empty());
+
+    // During a model call, which is cancelled; what it said stays.
+    let endpoint = ScriptedEndpoint::start([Reply::stall("Thinking")]).await;
+    let harness = self::harness(&endpoint);
+    let endpoint = &endpoint;
+    let stop = |handle: TurnHandle| async move {
+        requested(endpoint, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(handle.stop());
+    };
+    let turn2 = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn2, &computer, sink, stop).await;
+    assert_eq!(end.unwrap(), TurnEnd::Stopped);
+    assert_eq!(payloads(&sink), [answer("Thinking", None, None)]);
+    endpoint.hangups(1).await;
+
+    // During a call, which is dropped; the calls after it don't run.
+    let calls = [("c1", "hang", "{}"), ("c2", "shell", &*shell("echo b"))];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let hang = Arc::new(Hang(AtomicBool::new(false)));
+    let mut tools = tools::builtin();
+    tools.push(hang.clone());
+    let harness = harness_with(&endpoint, tools, None);
+    let hanging = &hang.0;
+    let stop = |handle: TurnHandle| async move {
+        while !hanging.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(handle.stop());
+    };
+    let turn3 = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn3, &computer, sink, stop).await;
+    assert_eq!(end.unwrap(), TurnEnd::Stopped);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("c1", "hang", "{}", None),
+            result("c1", reason::STOPPED, true),
+            call("c2", "shell", &shell("echo b"), None),
+            result("c2", reason::TURN_STOPPED, true),
+        ]
+    );
+    assert!(computer.execs().is_empty());
+}
+
+/// A steer that arrives during a call halts the response's calls after it:
+/// each gets a result that says the user sent a message, the message
+/// follows, and the model plans again.
+#[tokio::test]
+async fn a_steer_halts_the_calls_after_it() {
+    let calls = [
+        ("c1", "shell", &*shell("echo a")),
+        ("c2", "shell", &*shell("echo b")),
+    ];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let handle = Arc::new(Mutex::new(None::<TurnHandle>));
+    let steerer = handle.clone();
+    computer.on_exec(move |exec| {
+        if exec.argv[2] == "echo a" {
+            let handle = steerer.lock().unwrap();
+            assert!(handle.as_ref().unwrap().steer(steer()));
+        }
+        ExecOutput {
+            stdout: exec.argv[2].clone().into_bytes(),
+            stderr: Vec::new(),
+            status: ExitStatus::Code(0),
+        }
+    });
+    let keep = |turn_handle| {
+        *handle.lock().unwrap() = Some(turn_handle);
+        async {}
+    };
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, keep).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("c1", "shell", &shell("echo a"), None),
+            result("c1", "echo a", false),
+            call("c2", "shell", &shell("echo b"), None),
+            result("c2", reason::MESSAGE, true),
+            steered(),
+            assistant("Done"),
+        ]
+    );
+    assert_eq!(sink.finished()[5].0, steer().node);
+    assert_eq!(computer.execs().len(), 1);
+    assert_eq!(
+        messages(&endpoint, 1)[1..],
+        [
+            calling("", &calls),
+            tool_message("c1", "echo a"),
+            tool_message("c2", reason::MESSAGE),
+            json!({ "role": "user", "content": "Also this" }),
+        ]
+    );
+}
+
+/// A provider that steers the turn as it is called, once.
+struct Steering {
+    inner: OpenAi,
+    handle: Mutex<Option<TurnHandle>>,
+}
+
+#[async_trait]
+impl Provider for Steering {
+    async fn stream(
+        &self,
+        request: Request,
+    ) -> Result<ResponseStream, ProviderError> {
+        if let Some(handle) = self.handle.lock().unwrap().take() {
+            assert!(handle.steer(steer()));
+        }
+        self.inner.stream(request).await
+    }
+}
+
+/// A steer during a model call is taken after it, and the response's calls
+/// don't run; unless the response is the turn's answer: then the steer
+/// stays, for the next turn.
+#[tokio::test]
+async fn a_steer_during_a_model_call_waits_for_it() {
+    for answer in [false, true] {
+        let replies = match answer {
+            true => vec![Reply::text("Hi")],
+            false => vec![
+                Reply::calls("", &[("c1", "read", &read("a.txt"))]),
+                Reply::text("Done"),
+            ],
+        };
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let steering = Arc::new(Steering {
+            inner: OpenAi::new(endpoint.url(), None),
+            handle: Mutex::new(None),
+        });
+        let harness =
+            AgentHarness::new(steering.clone(), tools::builtin(), models(None));
+        let computer = computer();
+        let keep = |handle| {
+            *steering.handle.lock().unwrap() = Some(handle);
+            async {}
+        };
+        let turn = turn(&harness, asked("Go"), Mode::Auto);
+        let sink = RecordingSink::default();
+        let (end, sink, mut ctl) =
+            run(&harness, turn, &computer, sink, keep).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let payloads = payloads(&sink);
+        match answer {
+            true => {
+                assert_eq!(payloads, [assistant("Hi")]);
+                assert_eq!(ctl.try_recv(), Some(Control::Steer(steer())));
+            }
+            false => {
+                assert_eq!(
+                    payloads[1..4],
+                    [
+                        call("c1", "read", &read("a.txt"), None),
+                        result("c1", reason::MESSAGE, true),
+                        steered(),
+                    ]
+                );
+                assert_eq!(ctl.try_recv(), None);
+            }
+        }
+    }
+}
+
+/// A computer that is unavailable fails the turn, once the calls it would
+/// have run have results.
+#[tokio::test]
+async fn an_unavailable_computer_fails_the_turn() {
+    let calls = [
+        ("c1", "read", &*read("a.txt")),
+        ("c2", "read", &*read("b.txt")),
+    ];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let harness = harness(&endpoint);
+    let computer = MemoryComputer::new(ComputerState::Failed);
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    assert!(matches!(
+        end,
+        Err(HarnessError::Computer(ComputerError::Unavailable))
+    ));
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("c1", "read", &read("a.txt"), None),
+            result("c1", reason::UNAVAILABLE, true),
+            call("c2", "read", &read("b.txt"), None),
+            result("c2", reason::UNAVAILABLE, true),
+        ]
+    );
+}
+
+/// A sink that won't store a tool call.
+struct NoCalls(RecordingSink);
+
+#[async_trait]
+impl TurnSink for NoCalls {
+    fn begin(&mut self) -> NodeId {
+        self.0.begin()
+    }
+
+    fn delta(&mut self, item: NodeId, field: DeltaField, text: &str) {
+        self.0.delta(item, field, text);
+    }
+
+    async fn finish(
+        &mut self,
+        item: NodeId,
+        payload: Payload,
+        harness: Option<String>,
+    ) -> Result<(), SinkError> {
+        if matches!(payload, Payload::ToolCall { .. }) {
+            return Err(SinkError("Refused".to_owned()));
+        }
+        self.0.finish(item, payload, harness).await
+    }
+}
+
+/// A call whose node isn't stored doesn't run.
+#[tokio::test]
+async fn a_call_runs_only_once_stored() {
+    let calls = [("c1", "shell", &*shell("rm x"))];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let mut sink = NoCalls(RecordingSink::default());
+    let (mut ctl, _handle) = TurnControl::new();
+    let end = harness.run(turn, &computer, &mut sink, &mut ctl).await;
+    assert!(matches!(end, Err(HarnessError::Sink(_))));
+    assert!(computer.execs().is_empty());
+}
+
+/// Calls that can't run, and the calls of a response cut off at its token
+/// limit, get error results, and the model plans again.
+#[tokio::test]
+async fn calls_that_cant_run_get_error_results() {
+    let calls = [
+        ("c1", "nope", "{}"),
+        ("c2", "shell", "{not json"),
+        ("c3", "read", &*read("a.txt")),
+    ];
+    let Reply::Stream(mut cut) =
+        Reply::calls("", &[("c4", "write", "{\"path\":\"b.txt\",\"con")])
+    else {
+        unreachable!("Streams");
+    };
+    for chunk in &mut cut {
+        if chunk["choices"][0]["finish_reason"] == "tool_calls" {
+            chunk["choices"][0]["finish_reason"] = json!("length");
+        }
+    }
+    let replies = [
+        Reply::calls("", &calls),
+        Reply::Stream(cut),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let payloads = payloads(&sink);
+    let results = payloads
+        .iter()
+        .filter_map(|payload| match payload {
+            Payload::ToolResult {
+                call,
+                output,
+                is_error,
+            } => Some((call.as_str(), history::output_text(output), *is_error)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results[0], ("c1", "Tool nope not found".to_owned(), true));
+    assert!(results[1].1.starts_with("Invalid arguments"), "{results:?}");
+    assert_eq!(results[2], ("c3", "A".to_owned(), false));
+    assert!(
+        results[3]
+            .1
+            .starts_with("Tool call \"write\" was not executed")
+    );
+    assert!(computer.file("b.txt").is_none());
+    assert_eq!(payloads.last(), Some(&assistant("Done")));
+
+    // A call whose arguments aren't JSON keeps them as written, and the
+    // next request sends an empty object, which the endpoint takes.
+    assert_eq!(payloads[3], call("c2", "shell", "{not json", None));
+    let calls = &endpoint.requests()[1]["messages"][2]["tool_calls"];
+    assert_eq!(calls[1]["function"]["arguments"], "{}");
+}
+
+#[tokio::test]
+async fn compact_summarizes_a_path() {
+    let endpoint =
+        ScriptedEndpoint::start([Reply::text("## Goal\nSay hi")]).await;
+    let harness = harness(&endpoint);
+    let summary = harness
+        .compact(turn(&harness, asked("Hi"), Mode::Ask))
+        .await;
+    assert_eq!(
+        summary.unwrap(),
+        Payload::Summary {
+            text: "## Goal\nSay hi".to_owned(),
+        }
+    );
+    let request = &endpoint.requests()[0];
+    assert_eq!(request["messages"][0]["content"], compact::SYSTEM);
+    let asked = request["messages"][1]["content"].as_str().unwrap();
+    assert!(asked.starts_with("<conversation>\n[User]: Hi\n</conversation>"));
+    assert!(request.get("tools").is_none());
+
+    // Not at a gate, whose call is still to run.
+    let calls = [("c1", "shell", &*shell("echo a"))];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let harness = self::harness(&endpoint);
+    let computer = computer();
+    let asked = self::asked("Go");
+    let gate = turn(&harness, asked.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (_, sink, _) = run(&harness, gate, &computer, sink, nothing).await;
+    let at_gate = turn(&harness, sink.path(&asked), Mode::Ask);
+    let refused = harness.compact(at_gate).await;
+    assert!(matches!(refused, Err(HarnessError::Invalid(_))));
+}
+
+/// Once the context reaches `compact_at`, a summary goes on the path before
+/// the next model call, which reads it in place of what it stands for.
+#[tokio::test]
+async fn the_path_is_compacted_when_due() {
+    let replies = [
+        Reply::text("Hello").with_usage(990, 20),
+        Reply::text("We said hi"),
+        Reply::text("Fine"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, Vec::new(), Some(1000));
+    let computer = computer();
+    let asked = asked("Hi");
+    let first = turn(&harness, asked.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(endpoint.requests().len(), 1);
+
+    let path = asked_after(&sink.path(&asked), 0xb0, "And now?");
+    let second = turn(&harness, path, Mode::Ask);
+    let sink = RecordingSink::after(&sink);
+    let (end, sink, _) = run(&harness, second, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let payloads = payloads(&sink);
+    assert_eq!(
+        payloads[0],
+        Payload::Summary {
+            text: "We said hi\n\nThe user's latest message, verbatim:\n\n\
+                   And now?"
+                .to_owned(),
+        }
+    );
+    assert_eq!(payloads[1], assistant("Fine"));
+    let summarize = &endpoint.requests()[1];
+    assert_eq!(summarize["messages"][0]["content"], compact::SYSTEM);
+    let after = messages(&endpoint, 2);
+    assert_eq!(after.len(), 1);
+    let summary = after[0]["content"].as_str().unwrap();
+    assert!(summary.contains(
+        "<summary>\nWe said hi\n\nThe user's latest message, verbatim:\n\n\
+         And now?\n</summary>"
+    ));
+}
+
+#[test]
+fn the_prompt_lists_the_tools_and_their_rules() {
+    let provider = Arc::new(OpenAi::new("http://127.0.0.1:1/v1", None));
+    let harness = AgentHarness::new(provider, tools::builtin(), models(None));
+    let prompt = harness.prompt(&[("memory", "Likes tea")]);
+    assert!(prompt.system.starts_with(AgentHarness::PREAMBLE));
+    assert!(prompt.system.contains(
+        "<tools>\n- read: Read file contents\n- shell: Execute bash commands"
+    ));
+    assert!(prompt.system.contains(
+        "<rules>\n- Use read to examine files instead of cat or sed.\n"
+    ));
+    assert!(
+        prompt
+            .system
+            .ends_with("</rules>\n\n<memory>\nLikes tea\n</memory>")
+    );
+    assert_eq!(prompt.tools.len(), 6);
+    assert_eq!(prompt.tools[0]["function"]["name"], "read");
+
+    // The request for a prefill is the next one a turn would make.
+    let turn = turn(&harness, asked("Hi"), Mode::Ask);
+    let request = harness.request(&turn).unwrap();
+    assert_eq!(
+        request.messages,
+        [
+            Message::System {
+                text: turn.prompt.system.clone(),
+            },
+            Message::User {
+                text: "Hi".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(request.tools, prompt.tools);
+    assert_eq!(request.cache_key, Some(turn.path[0].id.to_string()));
+}
+
+/// A tool whose calls wait for a signed approval if `signed`, and can't
+/// be cancelled once they run.
+struct Pay {
+    signed: bool,
+    started: AtomicBool,
+    paid: AtomicBool,
+}
+
+impl Pay {
+    fn new(signed: bool) -> Arc<Self> {
+        Arc::new(Self {
+            signed,
+            started: AtomicBool::new(false),
+            paid: AtomicBool::new(false),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for Pay {
+    fn name(&self) -> &str {
+        "pay"
+    }
+
+    fn description(&self) -> &str {
+        "Pays"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        self.signed.then_some(Gate::SignedApproval)
+    }
+
+    fn cancellable(&self) -> bool {
+        false
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.started.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        self.paid.store(true, Ordering::SeqCst);
+        Ok("Paid".to_owned())
+    }
+}
+
+/// A tool that answers with `0`.
+struct Says(String);
+
+#[async_trait]
+impl Tool for Says {
+    fn name(&self) -> &str {
+        "says"
+    }
+
+    fn description(&self) -> &str {
+        "Says something"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A stop waits for a call that can't be cancelled, then ends the turn.
+#[tokio::test]
+async fn a_stop_waits_for_a_call_that_cant_be_cancelled() {
+    let calls = [("p1", "pay", "{}"), ("c2", "shell", &*shell("echo b"))];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let pay = Pay::new(false);
+    let mut tools = tools::builtin();
+    tools.push(pay.clone());
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = computer();
+    let started = &pay.started;
+    let stop = |handle: TurnHandle| async move {
+        while !started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(handle.stop());
+    };
+    let turn = turn(&harness, asked("Pay"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, stop).await;
+    assert_eq!(end.unwrap(), TurnEnd::Stopped);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("p1", "pay", "{}", None),
+            result("p1", "Paid", false),
+            call("c2", "shell", &shell("echo b"), None),
+            result("c2", reason::TURN_STOPPED, true),
+        ]
+    );
+}
+
+/// A signed gate's approval without a signature is refused, and its call
+/// doesn't run.
+#[tokio::test]
+async fn a_signed_gate_needs_a_signature() {
+    let calls = [("p1", "pay", "{}")];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let pay = Pay::new(true);
+    let mut tools = tools::builtin();
+    tools.push(pay.clone());
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = computer();
+    let asked = asked("Pay");
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    let gated = sink.finished()[1].0;
+    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+
+    let path = sink.path(&asked);
+    for sig in [None, Some(ed25519::Signature::new([5; 64]))] {
+        let approval = Approval {
+            node: NodeId::from_array([0xf2; 16]),
+            call: gated,
+            allow: true,
+            sig,
+        };
+        let approve = |handle: TurnHandle| {
+            assert!(handle.approve(approval.clone()));
+            async {}
+        };
+        let next = turn(&harness, path.clone(), Mode::Auto);
+        let after = RecordingSink::after(&sink);
+        let (end, after, _) =
+            run(&harness, next, &computer, after, approve).await;
+        match sig {
+            None => {
+                assert!(matches!(end, Err(HarnessError::Invalid(_))));
+                assert!(after.finished().is_empty());
+                assert!(!pay.paid.load(Ordering::SeqCst));
+            }
+            Some(_) => {
+                assert_eq!(end.unwrap(), TurnEnd::Done);
+                assert_eq!(payloads(&after)[1], result("p1", "Paid", false));
+            }
+        }
+    }
+}
+
+/// Two calls of a response with one id are two calls. Each runs once, in
+/// auto mode or once approved, and the turn ends, through a stop or a
+/// restart as well.
+#[tokio::test]
+async fn calls_with_one_id_run_once_each() {
+    let calls = [
+        ("x", "shell", &*shell("echo a")),
+        ("x", "shell", &*shell("echo b")),
+    ];
+    let script = || [Reply::calls("", &calls), Reply::text("Done")];
+
+    // In auto mode, the second gets an id of its own.
+    let endpoint = ScriptedEndpoint::start(script()).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let turn1 = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, _, _) = run(&harness, turn1, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(computer.execs().len(), 2);
+    assert_eq!(
+        messages(&endpoint, 1)[2..],
+        [
+            tool_message("x", "echo a"),
+            tool_message("call_1", "echo b"),
+        ]
+    );
+
+    // In ask mode, each waits for its own approval.
+    let endpoint = ScriptedEndpoint::start(script()).await;
+    let harness = self::harness(&endpoint);
+    let computer = self::computer();
+    let mut path = asked("Go");
+    let mut sink = RecordingSink::default();
+    for n in 0..3 {
+        let next = turn(&harness, path.clone(), Mode::Ask);
+        let head = path.last().unwrap().id;
+        let approve = |handle: TurnHandle| {
+            if n > 0 {
+                let approval = Approval {
+                    node: NodeId::from_array([0xf0 + n; 16]),
+                    call: head,
+                    allow: true,
+                    sig: None,
+                };
+                assert!(handle.approve(approval));
+            }
+            async {}
+        };
+        let after = RecordingSink::after(&sink);
+        let (end, after, _) =
+            run(&harness, next, &computer, after, approve).await;
+        match n {
+            2 => assert_eq!(end.unwrap(), TurnEnd::Done),
+            _ => assert!(matches!(end.unwrap(), TurnEnd::Approval { .. })),
+        }
+        path = after.path(&path);
+        sink = after;
+    }
+    assert_eq!(computer.execs().len(), 2);
+
+    // A stop during the first leaves the second not run.
+    let calls = [("x", "hang", "{}"), ("x", "shell", &*shell("echo b"))];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let hang = Arc::new(Hang(AtomicBool::new(false)));
+    let mut tools = tools::builtin();
+    tools.push(hang.clone());
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = self::computer();
+    let hanging = &hang.0;
+    let stop = |handle: TurnHandle| async move {
+        while !hanging.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(handle.stop());
+    };
+    let turn2 = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn2, &computer, sink, stop).await;
+    assert_eq!(end.unwrap(), TurnEnd::Stopped);
+    assert_eq!(payloads(&sink).len(), 5);
+    assert!(computer.execs().is_empty());
+
+    // A path whose entry gives two calls one id, as no parser now does,
+    // restarted after the first call's result.
+    let entry = json!({
+        "v": 1,
+        "calls": [
+            {
+                "id": "x",
+                "name": "shell",
+                "arguments": { "command": "echo a" },
+            },
+            {
+                "id": "x",
+                "name": "shell",
+                "arguments": { "command": "echo b" },
+            },
+        ],
+    });
+    let mut path = asked("Go");
+    let nodes = [
+        (assistant(""), Some(entry.to_string())),
+        (call("x", "shell", &shell("echo a"), None), None),
+        (result("x", "echo a", false), None),
+    ];
+    for (byte, (payload, harness)) in (0xa1..).zip(nodes) {
+        path.push(Node {
+            id: NodeId::from_array([byte; 16]),
+            chat: ChatId::from_array([2; 16]),
+            parent: path.last().map(|node| node.id),
+            at: 0,
+            re: None,
+            payload,
+            harness,
+        });
+    }
+    let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+    let harness = self::harness(&endpoint);
+    let computer = self::computer();
+    let restart = turn(&harness, path, Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, restart, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&sink)[..2],
+        [
+            call("x", "shell", &shell("echo b"), None),
+            result("x", "echo b", false),
+        ]
+    );
+    assert_eq!(computer.execs().len(), 1);
+}
+
+/// Whether `node` seals into a record, as a home writes it.
+fn seals(node: &Node) -> bool {
+    let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+    let record = Record {
+        v: Record::VERSION,
+        writer: WriterId::from_array([1; 16]),
+        n: 0,
+        at: 0,
+        body: Body::Node(node.clone()),
+    };
+    key.seal_record(&mut FastRng::new(), &record).is_ok()
+}
+
+/// Every node the harness stores fits in a record. A call whose arguments
+/// don't is cut, marked, and not run, and its result says how big it was.
+/// A reply's reasoning is cut first. A tool's binary output is reported by
+/// its size, and output too long is cut.
+#[tokio::test]
+async fn what_is_stored_fits_in_a_record() {
+    let limit = seal::MAX_RECORD_LEN;
+    let write = json!({ "path": "big.txt", "content": "y".repeat(limit) });
+    let write = write.to_string();
+    let calls = [
+        ("c1", "write", &*write),
+        ("c2", "says", "{}"),
+        ("c3", "shell", &*shell("cat /bin/sh")),
+    ];
+    let Reply::Stream(mut chunks) = Reply::calls("Writing", &calls) else {
+        unreachable!("Streams");
+    };
+    let reasoning = json!({ "reasoning": "r".repeat(limit) });
+    let reasoning = json!({ "choices": [{ "index": 0, "delta": reasoning }] });
+    chunks.insert(1, reasoning);
+    let replies = [Reply::Stream(chunks), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let mut tools = tools::builtin();
+    tools.push(Arc::new(Says("z\u{7}".repeat(limit))));
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = computer();
+    computer.on_exec(|_| ExecOutput {
+        stdout: vec![0; 50 * 1024],
+        stderr: Vec::new(),
+        status: ExitStatus::Code(0),
+    });
+    let asked = asked("Write a big file");
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let path = sink.path(&asked);
+    assert!(path.iter().all(seals));
+
+    // The reasoning, cut first, and the text whole.
+    let Payload::Assistant {
+        text, reasoning, ..
+    } = &path[1].payload
+    else {
+        panic!("Not a reply");
+    };
+    assert_eq!(text, "Writing");
+    assert!(reasoning.as_ref().unwrap().ends_with("bytes kept.]"));
+
+    // The call too big to keep, cut in the entry and its node, not run.
+    let entry = path[1].harness.as_deref().unwrap();
+    assert!(entry.contains("\"cut\":"), "{entry}");
+    let Payload::ToolCall { input, .. } = &path[2].payload else {
+        panic!("Not a call");
+    };
+    let len = write.len();
+    let marker = format!("cut to fit the log: {len} bytes]");
+    assert!(input.ends_with(&marker), "{}", &input[input.len() - 60..]);
+    let (cut, _) = text_of(&path[3].payload);
+    let size = format!("Not run: its arguments were {len} bytes");
+    assert!(cut.starts_with(&size), "{cut}");
+    assert!(computer.file("big.txt").is_none());
+
+    // Output too long, cut; control characters replaced; binary output by
+    // its size.
+    let (said, _) = text_of(&path[5].payload);
+    assert!(said.starts_with("z\u{FFFD}z\u{FFFD}"));
+    assert!(said.ends_with("bytes kept.]"));
+    let (binary, _) = text_of(&path[7].payload);
+    assert_eq!(binary, "[Binary output: 50.0KB]");
+
+    // The cut call goes back to the model as an empty object.
+    let calls = &endpoint.requests()[1]["messages"][2]["tool_calls"];
+    assert_eq!(calls[0]["function"]["arguments"], "{}");
+}
+
+/// A result's text, and whether it is an error.
+fn text_of(payload: &Payload) -> (String, bool) {
+    match payload {
+        Payload::ToolResult {
+            output, is_error, ..
+        } => (history::output_text(output), *is_error),
+        other => panic!("Not a result: {other:?}"),
+    }
+}
+
+/// A request the model refuses as too long gets the path compacted, and is
+/// made once more. A second refusal fails the turn.
+#[tokio::test]
+async fn a_request_too_long_is_compacted_and_made_again() {
+    let replies = [
+        Reply::too_long(),
+        Reply::text("We said hi"),
+        Reply::text("Fine"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let first = turn(&harness, asked("Hi"), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let summary = "We said hi\n\nThe user's latest message, verbatim:\n\nHi";
+    assert_eq!(
+        payloads(&sink),
+        [
+            Payload::Summary {
+                text: summary.to_owned(),
+            },
+            assistant("Fine"),
+        ]
+    );
+    assert_eq!(endpoint.requests().len(), 3);
+
+    let replies = [Reply::too_long(), Reply::text("Hi"), Reply::too_long()];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = self::harness(&endpoint);
+    let again = turn(&harness, asked("Hi"), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, _, _) = run(&harness, again, &computer, sink, nothing).await;
+    let Err(HarnessError::Provider(e)) = end else {
+        panic!("Not refused: {end:?}");
+    };
+    assert!(e.starts_with("Too long"), "{e}");
+}
+
+/// A short real turn with one tool call, against Tinfoil. Takes the key
+/// from `TINFOIL_API_KEY`, and the model from `TINFOIL_MODEL`, by default
+/// GLM-5.3.
+#[tokio::test]
+#[ignore]
+async fn a_real_turn_on_tinfoil() {
+    let key = std::env::var("TINFOIL_API_KEY").expect("TINFOIL_API_KEY is set");
+    let model = std::env::var("TINFOIL_MODEL").unwrap_or(MODEL.to_owned());
+    let provider = OpenAi::new(
+        "https://inference.tinfoil.sh/v1",
+        Some(SecretString::new(key)),
+    );
+    let harness =
+        AgentHarness::new(Arc::new(provider), tools::builtin(), models(None));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let write = computer.write(Path::new("notes.txt"), b"Buy oat milk.\n");
+    write.await.unwrap();
+
+    let asked =
+        asked("What does notes.txt say? Read it, and answer in a few words.");
+    let mut first = turn(&harness, asked.clone(), Mode::Auto);
+    first.model = ModelId::from(model.as_str());
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    for (_, payload) in sink.finished() {
+        println!("{payload:?}");
+    }
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let payloads = payloads(&sink);
+    assert!(payloads.iter().any(|payload| matches!(
+        payload,
+        Payload::ToolCall { name, .. } if name == "read"
+    )));
+    let Some(Payload::Assistant { text, .. }) = payloads.last() else {
+        panic!("No answer");
+    };
+    assert!(text.to_lowercase().contains("oat milk"), "{text}");
+
+    // A next turn whose path holds a call whose arguments aren't JSON,
+    // which the request sends as an empty object.
+    let bad = "{\"path\": \"notes";
+    let entry = json!({
+        "v": 1,
+        "calls": [{ "id": "bad1", "name": "read", "text": bad }],
+    });
+    let mut path = sink.path(&asked);
+    let nodes = [
+        (answer("", None, None), Some(entry.to_string())),
+        (call("bad1", "read", bad, None), None),
+        (result("bad1", "Invalid arguments: EOF", true), None),
+        (user("Then say just its first word."), None),
+    ];
+    for (byte, (payload, harness)) in (0xc0..).zip(nodes) {
+        path.push(Node {
+            id: NodeId::from_array([byte; 16]),
+            chat: ChatId::from_array([2; 16]),
+            parent: path.last().map(|node| node.id),
+            at: 0,
+            re: None,
+            payload,
+            harness,
+        });
+    }
+    let mut second = turn(&harness, path, Mode::Auto);
+    second.model = ModelId::from(model.as_str());
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) =
+        run(&harness, second, &computer, after, nothing).await;
+    for (_, payload) in after.finished() {
+        println!("{payload:?}");
+    }
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+}

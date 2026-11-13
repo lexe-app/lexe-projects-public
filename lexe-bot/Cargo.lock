@@ -1170,6 +1170,7 @@ dependencies = [
  "lexe-crypto",
  "lexe-serde",
  "libc",
+ "proptest",
  "reqwest",
  "secrecy",
  "serde",

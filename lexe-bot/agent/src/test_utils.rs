@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use futures_channel::oneshot;
 use futures_core::Stream;
 use lexe_bot_core::{
-    ids::NodeId,
+    ids::{ChatId, NodeId},
     log::{Gate, Node, Part, Payload},
     session::{ComputerState, DeltaField},
 };
@@ -337,6 +337,8 @@ impl Harness for ScriptedHarness {
 #[derive(Debug, Default)]
 pub struct RecordingSink {
     begun: u8,
+    /// The harness's entries of the finished nodes.
+    entries: BTreeMap<NodeId, String>,
     /// Fails to store any node while set.
     pub refuse: bool,
     pub events: Vec<SinkEvent>,
@@ -351,6 +353,35 @@ pub enum SinkEvent {
 }
 
 impl RecordingSink {
+    /// A sink for the turn after `previous`'s, whose item ids follow on.
+    pub fn after(previous: &Self) -> Self {
+        Self {
+            begun: previous.begun,
+            ..Self::default()
+        }
+    }
+
+    /// `path`, then the nodes this sink stored, each under the last, as a
+    /// turn from `path` leaves the chat.
+    pub fn path(&self, path: &[Node]) -> Vec<Node> {
+        let mut path = path.to_vec();
+        let chat = path.first().map(|node| node.chat);
+        let chat = chat.unwrap_or(ChatId::from_array([0; 16]));
+        for (id, payload) in self.finished() {
+            let node = Node {
+                id,
+                chat,
+                parent: path.last().map(|node| node.id),
+                at: 0,
+                re: None,
+                payload: payload.clone(),
+                harness: self.entries.get(&id).cloned(),
+            };
+            path.push(node);
+        }
+        path
+    }
+
     /// The finished nodes, in order.
     pub fn finished(&self) -> Vec<(NodeId, &Payload)> {
         self.events
@@ -381,12 +412,13 @@ impl TurnSink for RecordingSink {
         &mut self,
         item: NodeId,
         payload: Payload,
-        _: Option<String>,
+        harness: Option<String>,
     ) -> Result<(), SinkError> {
         if self.refuse {
             return Err(SinkError("Refused".to_owned()));
         }
         self.events.push(SinkEvent::Finish(item, payload));
+        self.entries.extend(harness.map(|entry| (item, entry)));
         Ok(())
     }
 }

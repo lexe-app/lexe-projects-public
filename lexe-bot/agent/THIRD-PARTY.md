@@ -3,9 +3,10 @@
 ## Pi, and its Rust port
 
 The tools' descriptions, input schemas, output limits and messages
-(`src/tools/`), the edit tool's matching (`src/tools/edit.rs`), and the
-cutting of tool output (`src/tools/truncate.rs`) are taken from the
-`pi-coding-agent` crate, a Rust port of Pi by Open Secret, in
+(`src/tools/`), the edit tool's matching (`src/tools/edit.rs`), the cutting
+of tool output (`src/tools/truncate.rs`), and the system prompt's shape and
+the summary prompts (`src/agent.rs`, `src/agent/compact.rs`) are taken from
+the `pi-coding-agent` crate, a Rust port of Pi by Open Secret, in
 `apps/maple-agent/crates/` of
 <https://github.com/MaplePrivacyLabs/Maple> at revision
 `9604dc8f345bbd08882ce35aa8c254d581240540`.
