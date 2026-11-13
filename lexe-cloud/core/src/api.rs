@@ -423,6 +423,42 @@ impl AdjustRequest {
     pub const MAX_NOTE_LEN: usize = 200;
 }
 
+/// `GET /api/v1/admin/disks`: every disk in the fleet's resource group or
+/// the database, with what it belongs to, and whatever else is in the group
+/// that belongs to no host.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DisksResponse {
+    /// By name.
+    pub disks: Vec<FleetDisk>,
+    /// VMs and network interfaces no host accounts for.
+    pub strays: Vec<StrayResource>,
+}
+
+/// A disk, and what it belongs to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FleetDisk {
+    /// Its name in the cloud.
+    pub name: String,
+    /// `None` if nothing in the database accounts for it.
+    pub owner: Option<DiskOwner>,
+    /// `None` if the cloud has no such disk, though the database says its
+    /// desktop has one.
+    pub cloud: Option<CloudDisk>,
+}
+
+/// What a disk belongs to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiskOwner {
+    /// A desktop's data disk.
+    Desktop {
+        user_pk: UserPk,
+        instance_id: InstanceId,
+    },
+    /// A host's OS disk.
+    Host { host_id: HostId },
+}
+
 /// A disk, as the cloud lists it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CloudDisk {
@@ -435,6 +471,20 @@ pub struct CloudDisk {
     pub created_at: u64,
     /// The user its tag names, as tagged.
     pub tagged_user: Option<String>,
+}
+
+/// Something in the fleet's resource group that no host accounts for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StrayResource {
+    pub kind: StrayKind,
+    pub name: String,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrayKind {
+    Vm,
+    NetworkInterface,
 }
 
 // --- Site --- //
