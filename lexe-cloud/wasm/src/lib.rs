@@ -64,6 +64,9 @@ pub struct Verified {
     /// The public key of the certificate the document binds, as a DER
     /// SubjectPublicKeyInfo in hex: what verifies hostd's session signature.
     pub tls_spki: String,
+    /// The same key as its uncompressed P-256 point, in hex, as the CLI
+    /// prints a key host's: how a person tells key hosts apart.
+    pub cert_key: String,
     /// The host's VM, by its AK certificate, if its evidence names one.
     pub vm: Option<Sha256Digest>,
 }
@@ -139,6 +142,9 @@ pub fn verify_at(
             .map_err(|e| Error::Malformed("collateral", e.to_string()))?;
     let tls_cert = Sha256Digest::new(sha256::digest(cert_der).to_array());
     let tls_spki = spki(cert_der)?;
+    let cert_key = lexe_cloud_attest::cert_key(cert_der)
+        .map_err(|e| Error::Malformed("certificate", e.to_string()))?;
+    let cert_key = hex::encode(&cert_key);
 
     let pinned;
     let release_policy = match &policy {
@@ -154,6 +160,7 @@ pub fn verify_at(
                 tcb_status: None,
                 floor: None,
                 tls_spki,
+                cert_key,
                 vm: doc.evidence.vm(),
             });
         }
@@ -202,6 +209,7 @@ pub fn verify_at(
         tcb_status: Some(verified.quote.tcb_status.to_string()),
         floor: verified.floor,
         tls_spki,
+        cert_key,
         vm: doc.evidence.vm(),
     })
 }
@@ -596,6 +604,10 @@ mod test {
             verify_at(&doc, &nonce, &cert_der, fake, "null", now()).unwrap();
         assert_eq!(verified.platform, None);
         assert_eq!(verified.tls_spki, spki);
+        // The point ends the SPKI, after the P-256 key's fixed prefix.
+        assert_eq!(verified.cert_key.len(), 130);
+        assert!(verified.cert_key.starts_with("04"));
+        assert!(spki.ends_with(&verified.cert_key));
 
         let (other_cert, _) = hostd_cert();
         let err = verify_at(&doc, &nonce, &other_cert, fake, "null", now())

@@ -711,6 +711,9 @@ on the new one only if its user wants unattended wakes. `lexe-cloud keys
 deposit` prints the key host's identity, which `keys withdraw` and `keys
 records` take, and refuse any other; the web client shows each earlier
 copy until it expires (see `lexe-cloud/README.md`, "Unattended wakes").
+Both name a key host by its certificate key as the uncompressed P-256
+point in hex, `04…`, which a person can compare by eye: the CLI in full,
+the web client by its start. `--cert-key` also takes the key's SPKI.
 Pins live with the client that made them, and no registry of copies is
 kept. So a client with no pin, as a fresh browser, has no record of a
 deposit: it says that one made from another browser or app may last until

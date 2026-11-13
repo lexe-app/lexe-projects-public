@@ -86,9 +86,10 @@ struct KeyHostArgs {
 struct PinnedKeyHostArgs {
     #[command(flatten)]
     key_host: KeyHostArgs,
-    /// Its certificate key, hex: new at every start of its hostd, so it
-    /// names the very process that holds the deposit. Without it, the host
-    /// is any key host, and a deposit made elsewhere is beyond reach.
+    /// Its certificate key, as `keys deposit` printed it, or its SPKI in
+    /// hex: new at every start of its hostd, so it names the very process
+    /// that holds the deposit. Without it, the host is any key host, and a
+    /// deposit made elsewhere is beyond reach.
     #[arg(long)]
     cert_key: Option<String>,
 }
@@ -288,7 +289,7 @@ fn check_pinned(host: &HostClient, pinned: Option<&str>) -> anyhow::Result<()> {
         eprintln!("{NO_PIN}");
         return Ok(());
     };
-    let pinned = hex::decode(pinned).context("--cert-key is not hex")?;
+    let pinned = parse_cert_key(pinned)?;
     anyhow::ensure!(
         host.host_pk() == pinned.as_slice(),
         "This is not the key host that holds the deposit: its hostd \
@@ -297,6 +298,18 @@ fn check_pinned(host: &HostClient, pinned: Option<&str>) -> anyhow::Result<()> {
          printed."
     );
     Ok(())
+}
+
+/// A key host's certificate key, as `--cert-key` takes it: the uncompressed
+/// P-256 point, in hex, as `keys deposit` prints it and `/app` shows it, or
+/// the key's DER SPKI, which ends in it.
+fn parse_cert_key(cert_key: &str) -> anyhow::Result<Vec<u8>> {
+    /// A P-256 key's SPKI, before its point.
+    const SPKI_PREFIX: &str =
+        "3059301306072a8648ce3d020106082a8648ce3d030107034200";
+    let cert_key = cert_key.to_ascii_lowercase();
+    let point = cert_key.strip_prefix(SPKI_PREFIX).unwrap_or(&cert_key);
+    hex::decode(point).context("--cert-key is not hex")
 }
 
 async fn withdraw(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
@@ -441,7 +454,9 @@ mod test {
     use clap::{CommandFactory, Parser};
     use lexe_cloud_core::hostd_api::ProvisionWait;
 
-    use super::{Args, Command, KeysCommand, NO_PIN, parse_wait};
+    use super::{
+        Args, Command, KeysCommand, NO_PIN, parse_cert_key, parse_wait,
+    };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
     #[test]
@@ -465,6 +480,20 @@ mod test {
         assert_eq!(parse(&[]), None);
         assert_eq!(parse(&["--cert-key", "ab"]).as_deref(), Some("ab"));
         assert!(NO_PIN.contains("can only be withdrawn from where"));
+    }
+
+    /// `--cert-key` takes the point `keys deposit` prints, or the key's SPKI.
+    #[test]
+    fn cert_keys_parse_in_either_form() {
+        let point = format!("04{}", "ab".repeat(64));
+        let spki = format!(
+            "3059301306072a8648ce3d020106082a8648ce3d030107034200{point}"
+        );
+        let parsed = parse_cert_key(&point).unwrap();
+        assert_eq!(parsed.len(), 65);
+        assert_eq!(parse_cert_key(&spki).unwrap(), parsed);
+        assert_eq!(parse_cert_key(&point.to_uppercase()).unwrap(), parsed);
+        assert!(parse_cert_key("no").is_err());
     }
 
     /// `--wait` takes the API's names.
