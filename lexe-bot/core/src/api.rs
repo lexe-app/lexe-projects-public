@@ -36,6 +36,7 @@
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
+//! - `POST /v1/admin/invites`, admin: → [`InviteResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
 //! - `GET /v1/relay/client?home=<id>`, account: a WebSocket of
@@ -101,6 +102,9 @@ pub struct SignupRequest {
     pub email: Option<String>,
     /// Creates the cloud home and its desktop.
     pub cloud: Option<CloudSignup>,
+    /// An invite an admin made, which a signup needs where the server says
+    /// so ([`BotErrorKind::InviteRequired`]). Used once.
+    pub invite: Option<String>,
 }
 
 /// The cloud home a signup creates, and lexe.cloud's permission to create
@@ -445,6 +449,14 @@ pub struct UsageReport {
     pub models: BTreeMap<ModelId, Usage>,
 }
 
+// --- Admin --- //
+
+/// `POST /v1/admin/invites`: an invite, which one signup may use.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InviteResponse {
+    pub code: String,
+}
+
 // --- Relay --- //
 
 /// `?home=<id>` on the relay's routes.
@@ -577,6 +589,8 @@ pub enum BotErrorKind {
     NoCredit = 109,
     /// lexe.cloud refused or failed.
     Cloud = 110,
+    /// A signup needs an invite, and had none, or one already used.
+    InviteRequired = 111,
 }
 
 /// An empty body: `{}`.
@@ -598,7 +612,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -621,6 +635,7 @@ impl BotErrorKind {
         Self::NotConnected,
         Self::NoCredit,
         Self::Cloud,
+        Self::InviteRequired,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -659,6 +674,13 @@ impl fmt::Debug for LiveStart {
         f.debug_struct("LiveStart")
             .field("after", &self.after)
             .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the code.
+impl fmt::Debug for InviteResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InviteResponse").finish_non_exhaustive()
     }
 }
 
@@ -721,6 +743,7 @@ mod test {
             sealed_seed: SealedSeed(vec![5; 3]),
             email: None,
             cloud: None,
+            invite: None,
         }
     }
 
@@ -772,6 +795,7 @@ mod test {
             "sealed_seed": "050505",
             "email": null,
             "cloud": null,
+            "invite": null,
         });
         let payload = SignedPayload::Signup(signup());
         assert_eq!(serde_json::to_value(&payload).unwrap(), json);
