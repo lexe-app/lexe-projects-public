@@ -30,7 +30,7 @@ use std::{
 
 use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
-    keys::{BotSeed, validate_password},
+    keys::{BotSeed, HomeKey, validate_password},
     log::{
         Body, Gate, Home, HomeKind, Mode, Node, Outcome, Part, Payload, Record,
         RecordRef, Request, Settings, Usage,
@@ -101,6 +101,8 @@ struct World {
 struct FakeHome {
     id: HomeId,
     kind: HomeKind,
+    /// Its key, which its `home` record names.
+    key: HomeKey,
     /// Its own reading of the log.
     model: Model,
     /// The requests it took.
@@ -1274,6 +1276,7 @@ impl World {
         for (i, record) in self.log.iter().enumerate() {
             let _ = fake.model.apply(i as u64 + 1, record.clone());
         }
+        let pk = *fake.key.public_key();
         self.homes.insert(home, fake);
         let device = self.device;
         self.write(
@@ -1283,6 +1286,7 @@ impl World {
                 home,
                 home_kind: kind,
                 name: name.to_owned(),
+                pk,
                 retired: false,
             }),
         );
@@ -1361,6 +1365,7 @@ impl FakeHome {
         Self {
             id,
             kind,
+            key: HomeKey::from_rng(&mut SysRng::new()),
             model: Model::new(),
             taken: BTreeSet::new(),
             busy: BTreeSet::new(),

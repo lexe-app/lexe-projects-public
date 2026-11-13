@@ -448,6 +448,7 @@ mod test {
         session::{DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;
+    use lexe_crypto::ed25519;
 
     use super::*;
     use crate::view::{RunView, TurnOutcome};
@@ -462,6 +463,10 @@ mod test {
 
     fn home() -> HomeId {
         HomeId::from_array([0xa1; 16])
+    }
+
+    fn home_key() -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[0xa1; 32])
     }
 
     fn chat() -> ChatId {
@@ -494,6 +499,7 @@ mod test {
                     home: home(),
                     home_kind: HomeKind::Cloud,
                     name: "Cloud".to_owned(),
+                    pk: *home_key().public_key(),
                     retired: false,
                 }),
             );

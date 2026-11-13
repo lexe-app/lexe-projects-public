@@ -63,7 +63,7 @@ pub struct RecordRef {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
     /// From a device: a home of the account, or its retirement. The latest
-    /// for a home id wins.
+    /// for a home id wins, but for its key, which never changes.
     Home(Home),
     /// From a device: the account's preferences. The latest wins.
     Settings(Settings),
@@ -123,6 +123,9 @@ pub struct Home {
     pub home_kind: HomeKind,
     /// Shown to the user, e.g. "Cloud" or "Max's MacBook".
     pub name: String,
+    /// The home's key ([`HomeKey`](crate::keys::HomeKey)), which signs its
+    /// records.
+    pub pk: ed25519::PublicKey,
     /// Retiring a home is final. It cancels the home's pending requests,
     /// and its later records, and requests to it, are rejected.
     pub retired: bool,
@@ -647,6 +650,7 @@ mod test {
                     home: home(),
                     home_kind: HomeKind::Machine,
                     name: "Max's MacBook".to_owned(),
+                    pk: ed25519::PublicKey::new([12; 32]),
                     retired: false,
                 }),
                 json!({
@@ -654,6 +658,7 @@ mod test {
                     "home": "03".repeat(16),
                     "home_kind": "machine",
                     "name": "Max's MacBook",
+                    "pk": "0c".repeat(32),
                     "retired": false,
                 }),
             ),

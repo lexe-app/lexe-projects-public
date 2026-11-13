@@ -15,6 +15,8 @@
 //! - A chat's `chat`, `node` and `head` records are its home's, and a routine's
 //!   are its home's: another writer's are rejected. A home is a writer some
 //!   `home` record named.
+//! - A home's key never changes: a `home` record that names another for a known
+//!   home is rejected.
 //! - Retiring a home is final. It cancels the home's pending requests, and
 //!   records from the retired home, requests to it and a `home` record that
 //!   would bring it back are rejected.
@@ -165,6 +167,8 @@ pub enum Rejection {
     UnknownHome,
     #[error("The home is retired")]
     HomeRetired,
+    #[error("A home's key can't change")]
+    KeyChanged,
     #[error("No such chat")]
     UnknownChat,
     #[error("The chat is deleted")]
@@ -381,8 +385,13 @@ impl Model {
 
     /// Adds or changes a home, cancelling its requests if it retires.
     fn apply_home(&mut self, home: Home) -> Result<(), Rejection> {
-        if self.homes.get(&home.home).is_some_and(|old| old.retired) {
-            return Err(Rejection::HomeRetired);
+        if let Some(old) = self.homes.get(&home.home) {
+            if old.retired {
+                return Err(Rejection::HomeRetired);
+            }
+            if old.pk != home.pk {
+                return Err(Rejection::KeyChanged);
+            }
         }
         let (id, retired) = (home.home, home.retired);
         self.homes.insert(id, home);
@@ -810,6 +819,7 @@ impl Model {
 
 #[cfg(test)]
 mod test {
+    use lexe_crypto::ed25519;
     use proptest::prelude::*;
 
     use super::*;
@@ -835,12 +845,27 @@ mod test {
         NodeId::from_array([byte; 16])
     }
 
-    fn home_body(home: HomeId, retired: bool) -> Body {
-        Body::Home(Home {
+    /// The key `home` signs with.
+    fn home_key(home: HomeId) -> ed25519::KeyPair {
+        let seed = std::array::from_fn(|i| home.as_array()[i % 16]);
+        ed25519::KeyPair::from_seed(&seed)
+    }
+
+    /// `home` as a device adds it, with its key.
+    fn home_record(home: HomeId) -> Home {
+        Home {
             home,
             home_kind: HomeKind::Cloud,
             name: "Cloud".to_owned(),
+            pk: *home_key(home).public_key(),
+            retired: false,
+        }
+    }
+
+    fn home_body(home: HomeId, retired: bool) -> Body {
+        Body::Home(Home {
             retired,
+            ..home_record(home)
         })
     }
 
@@ -1337,6 +1362,37 @@ mod test {
         }
     }
 
+    /// A home's key never changes, though the latest `home` record wins for
+    /// its name and retiring.
+    #[test]
+    fn a_homes_key_never_changes() {
+        let mut log = Log::new();
+        let pk = *home_key(home()).public_key();
+        for retired in [false, true] {
+            let rekeyed = Home {
+                pk: *home_key(other_home()).public_key(),
+                retired,
+                ..home_record(home())
+            };
+            let rejection = log.rejects(device(), Body::Home(rekeyed));
+            assert_eq!(rejection, Rejection::KeyChanged);
+        }
+
+        let renamed = Home {
+            name: "Desktop".to_owned(),
+            ..home_record(home())
+        };
+        log.ok(device(), Body::Home(renamed.clone()));
+        assert_eq!(log.model.home(&home()), Some(&renamed));
+        let retired = Home {
+            retired: true,
+            ..renamed
+        };
+        log.ok(device(), Body::Home(retired.clone()));
+        assert_eq!(log.model.home(&home()), Some(&retired));
+        assert_eq!(retired.pk, pk);
+    }
+
     /// A writer's count that skips means the server withheld records.
     #[test]
     fn a_withheld_record_shows_as_a_skip() {
@@ -1802,8 +1858,18 @@ mod test {
             Just(HomeId::from_array([0xa3; 16])),
         ];
         prop_oneof![
-            (other_homes, any::<bool>())
-                .prop_map(|(home, retired)| home_body(home, retired)),
+            (other_homes, any::<bool>(), any::<bool>()).prop_map(
+                |(id, retired, rekeyed)| {
+                    let mut home = Home {
+                        retired,
+                        ..home_record(id)
+                    };
+                    if rekeyed {
+                        home.pk = *home_key(nobodys_home()).public_key();
+                    }
+                    Body::Home(home)
+                }
+            ),
             requests.prop_map(|request| Body::Request { request }),
             chats.clone().prop_map(|chat| Body::Delete { chat }),
             (chats.clone(), homes, prop::option::of(res.clone()))
