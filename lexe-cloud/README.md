@@ -389,7 +389,7 @@ lexe-cloud keys deposit https://<key host>:7443 --manifest releases.json \
   --root-secret-file r.hex --log-policy policy.json \
   --instance-id <id> --data-disk-id <id> [--service <name> ...]
 lexe-cloud keys records https://<key host>:7443 --manifest releases.json \
-  --root-secret-file r.hex --cert-key <as deposit printed it>
+  --root-secret-file r.hex [--cert-key <as deposit printed it>]
 lexe-cloud keys withdraw ...    # as records
 ```
 
@@ -711,6 +711,13 @@ on the new one only if its user wants unattended wakes. `lexe-cloud keys
 deposit` prints the key host's identity, which `keys withdraw` and `keys
 records` take, and refuse any other; the web client shows each earlier
 copy until it expires (see `lexe-cloud/README.md`, "Unattended wakes").
+Pins live with the client that made them, and no registry of copies is
+kept. So a client with no pin, as a fresh browser, has no record of a
+deposit: it says that one made from another browser or app may last until
+it expires, up to the deposit's days after it was made, and can only be
+withdrawn from where it was made, and never that unattended wakes are
+off. A sponsor's client should keep its pin where all of a user's devices
+see it, as lexe.bot's does in its own signed log.
 
 A release counts against two limits for an hour: 6 of an owner's deposit,
 and 16 to a host's VM, by its AK certificate, which survives its reboots

@@ -25,6 +25,12 @@ use lexe_hex::hex;
 use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
 
+/// What a client with no pin can't know of a user's deposits.
+const NO_PIN: &str = "Without --cert-key, this client has no record of a \
+    deposit. One made from another browser or app may last until it \
+    expires, up to 30 days after it was made, and can only be withdrawn \
+    from where it was made.";
+
 #[derive(Parser)]
 #[command(version, about = "Provision lexe.cloud tenants onto attested hosts")]
 struct Args {
@@ -81,9 +87,10 @@ struct PinnedKeyHostArgs {
     #[command(flatten)]
     key_host: KeyHostArgs,
     /// Its certificate key, hex: new at every start of its hostd, so it
-    /// names the very process that holds the deposit.
+    /// names the very process that holds the deposit. Without it, the host
+    /// is any key host, and a deposit made elsewhere is beyond reach.
     #[arg(long)]
-    cert_key: String,
+    cert_key: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -275,7 +282,12 @@ async fn deposit(args: DepositArgs) -> anyhow::Result<()> {
 
 /// Checks that `host` is the key host whose certificate key is `pinned`,
 /// hex, which holds the deposit: a signed answer counts from it alone.
-fn check_pinned(host: &HostClient, pinned: &str) -> anyhow::Result<()> {
+/// Without a pin, says what this client can't know.
+fn check_pinned(host: &HostClient, pinned: Option<&str>) -> anyhow::Result<()> {
+    let Some(pinned) = pinned else {
+        eprintln!("{NO_PIN}");
+        return Ok(());
+    };
     let pinned = hex::decode(pinned).context("--cert-key is not hex")?;
     anyhow::ensure!(
         host.host_pk() == pinned.as_slice(),
@@ -289,16 +301,17 @@ fn check_pinned(host: &HostClient, pinned: &str) -> anyhow::Result<()> {
 
 async fn withdraw(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
     let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
-    leave(&args.key_host, Some(&args.cert_key), &root_secret, None).await
+    let pinned = args.cert_key.as_deref();
+    leave(&args.key_host, Some(pinned), &root_secret, None).await
 }
 
 /// Leaves a deposit with the key host, once it shows it releases by the
 /// policy the deposit comes with, or withdraws the user's for `None` from
-/// the key host whose certificate key is `pinned`. Prints the key host's
-/// identity, and what it then holds, as it signed it.
+/// the key host, `pinned`, if `Some`, by its certificate key. Prints the key
+/// host's identity, and what it then holds, as it signed it.
 async fn leave(
     args: &KeyHostArgs,
-    pinned: Option<&str>,
+    pinned: Option<Option<&str>>,
     root_secret: &RootSecret,
     deposit: Option<(&Deposit, &TargetPolicy)>,
 ) -> anyhow::Result<()> {
@@ -335,7 +348,7 @@ async fn leave(
 async fn records(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
     let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
     let host = connect(&args.key_host.host).await?;
-    check_pinned(&host, &args.cert_key)?;
+    check_pinned(&host, args.cert_key.as_deref())?;
     let user_key = root_secret.derive_user_key_pair();
     let request = RecordsRequest::sign(&user_key, *host.nonce());
     let response = host
@@ -425,15 +438,33 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 
 #[cfg(test)]
 mod test {
-    use clap::CommandFactory;
+    use clap::{CommandFactory, Parser};
     use lexe_cloud_core::hostd_api::ProvisionWait;
 
-    use super::{Args, parse_wait};
+    use super::{Args, Command, KeysCommand, NO_PIN, parse_wait};
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
     #[test]
     fn verify_cli() {
         Args::command().debug_assert();
+    }
+
+    /// `withdraw` and `records` take the key host's identity, or none, in
+    /// which case they can't know of a deposit made elsewhere.
+    #[test]
+    fn the_pin_is_optional() {
+        let parse = |args: &[&str]| {
+            let base = ["lexe-cloud", "keys", "records", "https://h:7443"];
+            let rest = ["--manifest", "m.json", "--root-secret-file", "r.hex"];
+            let args = base.iter().chain(&rest).chain(args);
+            match Args::try_parse_from(args).unwrap().command {
+                Command::Keys(KeysCommand::Records(args)) => args.cert_key,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["--cert-key", "ab"]).as_deref(), Some("ab"));
+        assert!(NO_PIN.contains("can only be withdrawn from where"));
     }
 
     /// `--wait` takes the API's names.
