@@ -254,8 +254,10 @@ impl Ctx {
         }
 
         let url = format!("{}/v1/log/live", self.ws_base());
-        let Socket { tx, rx } =
-            self.platform.connect(url, Self::MAX_ENTRY_LEN).await?;
+        let connected =
+            self.platform
+                .connect(url, Self::MAX_ENTRY_LEN, Self::READ_IDLE);
+        let Socket { tx, rx } = connected.await?;
         let token = self.token().await?;
         let start = LiveStart { token, after: seq };
         let start = serde_json::to_string(&start).expect("Serializes");

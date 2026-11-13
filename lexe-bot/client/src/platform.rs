@@ -16,6 +16,11 @@ pub mod native;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+/// The longest an HTTP request may take, its body read.
+pub const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest opening a WebSocket may take.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// A boxed future: `Send`, except on wasm32.
 #[cfg(not(target_arch = "wasm32"))]
 pub type BoxFuture<'a, T> = futures_core::future::BoxFuture<'a, T>;
@@ -67,13 +72,15 @@ pub trait Platform: MaybeSendSync + 'static {
         request: HttpRequest,
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>>;
 
-    /// Opens a WebSocket to `url` (`wss://` or `ws://`), which closes, as if
-    /// the server had closed it, on a message longer than
-    /// `max_message_len`.
+    /// Opens a WebSocket to `url` (`wss://` or `ws://`), unless that takes
+    /// longer than [`CONNECT_TIMEOUT`]. It closes, as if the server had
+    /// closed it, on a message longer than `max_message_len`, and once it
+    /// has heard nothing for `read_idle`, as a dead connection doesn't.
     fn connect(
         &self,
         url: String,
         max_message_len: usize,
+        read_idle: Duration,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>>;
 
     // --- Storage --- //

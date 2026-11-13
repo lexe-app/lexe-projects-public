@@ -21,8 +21,8 @@ use tokio_tungstenite::{
 };
 
 use crate::platform::{
-    BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Method, Platform,
-    PlatformError, Socket, SocketMessage,
+    BoxFuture, CONNECT_TIMEOUT, HTTP_TIMEOUT, HttpRequest, HttpResponse, Kept,
+    KeptData, Method, Platform, PlatformError, Socket, SocketMessage,
 };
 
 /// The app's [`Platform`].
@@ -54,9 +54,6 @@ pub trait SecretStore: Send + Sync + 'static {
 }
 
 impl NativePlatform {
-    /// How long an HTTP request may take.
-    const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
-
     /// A platform that keeps everything in memory, as the fake client needs.
     /// Spawns on `runtime`, whose timer must be enabled.
     pub fn new(runtime: Handle) -> Self {
@@ -119,7 +116,7 @@ impl NativePlatform {
                 .with_no_client_auth();
         let http = reqwest::Client::builder()
             .use_preconfigured_tls(tls.clone())
-            .timeout(Self::HTTP_TIMEOUT)
+            .timeout(HTTP_TIMEOUT)
             .build()
             .expect("The HTTP client builds");
 
@@ -225,6 +222,7 @@ impl Platform for NativePlatform {
         &self,
         url: String,
         max_message_len: usize,
+        read_idle: Duration,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         let connector = Connector::Rustls(self.tls.clone());
         let runtime = self.runtime.clone();
@@ -233,12 +231,15 @@ impl Platform for NativePlatform {
             .max_frame_size(Some(max_message_len));
         Box::pin(async move {
             let connected = connect_async_tls_with_config(
-                url,
+                url.clone(),
                 Some(config),
                 true,
                 Some(connector),
             );
-            let (socket, _) = connected.await.map_err(network)?;
+            let connected = tokio::time::timeout(CONNECT_TIMEOUT, connected);
+            let slow = |_| network(format!("{url} took too long to open"));
+            let (socket, _) =
+                connected.await.map_err(slow)?.map_err(network)?;
             let (mut sink, mut stream) = socket.split();
             let (mut in_tx, in_rx) = mpsc::channel(Socket::QUEUE);
             let (out_tx, mut out_rx) = mpsc::unbounded::<SocketMessage>();
@@ -246,7 +247,12 @@ impl Platform for NativePlatform {
             // Hand on what arrives until the socket closes, or the client
             // stops listening or falls too far behind.
             runtime.spawn(async move {
-                while let Some(Ok(message)) = stream.next().await {
+                loop {
+                    // A ping counts as heard.
+                    let next = tokio::time::timeout(read_idle, stream.next());
+                    let Ok(Some(Ok(message))) = next.await else {
+                        break;
+                    };
                     let message = match message {
                         Message::Text(text) =>
                             SocketMessage::Text(text.as_str().to_owned()),
@@ -704,7 +710,10 @@ mod test {
         });
 
         let platform = NativePlatform::new(Handle::current());
-        let mut socket = platform.connect(url, 100).await.unwrap();
+        let mut socket = platform
+            .connect(url, 100, Duration::from_secs(60))
+            .await
+            .unwrap();
         let messages = [
             SocketMessage::Text("hi".to_owned()),
             SocketMessage::Binary(vec![1, 2]),
@@ -716,6 +725,27 @@ mod test {
         assert_eq!(echoed, messages);
         // The server's close ends the stream.
         assert_eq!(socket.rx.next().await, None);
+    }
+
+    /// A socket that hears nothing for its read idle, as a dead connection
+    /// doesn't, closes.
+    #[tokio::test]
+    async fn closes_a_silent_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket =
+                tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = socket.next().await;
+        });
+
+        let platform = NativePlatform::new(Handle::current());
+        let idle = Duration::from_millis(100);
+        let mut socket = platform.connect(url, 100, idle).await.unwrap();
+        let ended =
+            tokio::time::timeout(Duration::from_secs(5), socket.rx.next());
+        assert_eq!(ended.await.unwrap(), None);
     }
 
     /// A consumer that falls too far behind loses the socket, rather than
@@ -739,7 +769,10 @@ mod test {
         });
 
         let platform = NativePlatform::new(Handle::current());
-        let socket = platform.connect(url, 100).await.unwrap();
+        let socket = platform
+            .connect(url, 100, Duration::from_secs(60))
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         let taken = socket.rx.collect::<Vec<_>>().await;
         assert!(taken.len() <= Socket::QUEUE + 1, "{}", taken.len());
@@ -785,7 +818,10 @@ mod test {
             assert!(matches!(error, PlatformError::TooLong { max: 2 }));
         }
         let url = format!("ws://{addr}/");
-        let mut socket = platform.connect(url, 2).await.unwrap();
+        let mut socket = platform
+            .connect(url, 2, Duration::from_secs(60))
+            .await
+            .unwrap();
         assert_eq!(socket.rx.next().await, None);
     }
 }

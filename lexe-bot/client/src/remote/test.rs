@@ -846,6 +846,7 @@ impl Platform for TestPlatform {
         &self,
         url: String,
         _max_message_len: usize,
+        _read_idle: Duration,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         let servers = self.servers.clone();
         let (to_server, from_client) = mpsc::unbounded();

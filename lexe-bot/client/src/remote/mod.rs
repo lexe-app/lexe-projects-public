@@ -250,6 +250,9 @@ impl Remote {
 impl Ctx {
     /// The longest wait before connecting again.
     const MAX_BACKOFF: Duration = Duration::from_secs(60);
+    /// How long a socket may say nothing before it is taken for dead: two of
+    /// the backend's keepalives.
+    const READ_IDLE: Duration = Duration::from_secs(60);
     /// What the backend sends with each ping on a socket a client reads,
     /// which a page can see, unlike the ping: no entry, nor data.
     const KEEPALIVE: &str = r#"{"keepalive":true}"#;
@@ -491,6 +494,7 @@ impl Ctx {
             shared.token = None;
             shared.cloud_token = None;
             shared.sessions.clear();
+            shared.waking.clear();
             shared.outbox = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };

@@ -6,7 +6,11 @@
 //! It runs in a window, a worker, or Node, which has the same timers, clock,
 //! `fetch` and `WebSocket`, but no IndexedDB.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use futures_channel::mpsc;
 use futures_util::StreamExt;
@@ -14,15 +18,16 @@ use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    BinaryType, Headers, IdbCursor, IdbCursorDirection, IdbCursorWithValue,
-    IdbDatabase, IdbFactory, IdbKeyRange, IdbObjectStore, IdbRequest,
-    IdbTransaction, IdbTransactionMode, MessageChannel, MessageEvent,
-    ReadableStreamDefaultReader, Request, RequestInit, Response, WebSocket,
+    AbortSignal, BinaryType, Headers, IdbCursor, IdbCursorDirection,
+    IdbCursorWithValue, IdbDatabase, IdbFactory, IdbKeyRange, IdbObjectStore,
+    IdbRequest, IdbTransaction, IdbTransactionMode, MessageChannel,
+    MessageEvent, ReadableStreamDefaultReader, Request, RequestInit, Response,
+    WebSocket,
 };
 
 use crate::platform::{
-    BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Method, Platform,
-    PlatformError, Socket, SocketMessage,
+    BoxFuture, CONNECT_TIMEOUT, HTTP_TIMEOUT, HttpRequest, HttpResponse, Kept,
+    KeptData, Method, Platform, PlatformError, Socket, SocketMessage,
 };
 
 /// The browser's [`Platform`].
@@ -219,6 +224,9 @@ impl Platform for WebPlatform {
             if let Some(body) = &request.body {
                 init.set_body(&Uint8Array::from(body.as_slice()));
             }
+            // The deadline covers the body's read too.
+            let timeout = HTTP_TIMEOUT.as_millis() as u32;
+            init.set_signal(Some(&AbortSignal::timeout_with_u32(timeout)));
             let request = Request::new_with_str_and_init(&request.url, &init)
                 .map_err(network)?;
             let response = JsFuture::from(fetch_request(&request))
@@ -268,6 +276,7 @@ impl Platform for WebPlatform {
         &self,
         url: String,
         max_message_len: usize,
+        read_idle: Duration,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         Box::pin(async move {
             let socket = WebSocket::new(&url).map_err(network)?;
@@ -277,10 +286,13 @@ impl Platform for WebPlatform {
 
             // Hand on what arrives, and end the stream when the socket closes.
             let in_tx = Rc::new(RefCell::new(Some(in_tx)));
+            let heard = Rc::new(Cell::new(js_sys::Date::now()));
             let on_message = Closure::<dyn FnMut(MessageEvent)>::new({
                 let in_tx = in_tx.clone();
+                let heard = heard.clone();
                 let socket = socket.clone();
                 move |event: MessageEvent| {
+                    heard.set(js_sys::Date::now());
                     let data = event.data();
                     let too_long = || {
                         in_tx.borrow_mut().take();
@@ -320,8 +332,11 @@ impl Platform for WebPlatform {
                     }
                 }
             });
-            let on_close = Closure::<dyn FnMut(JsValue)>::new(move |_| {
-                in_tx.borrow_mut().take();
+            let on_close = Closure::<dyn FnMut(JsValue)>::new({
+                let in_tx = in_tx.clone();
+                move |_| {
+                    in_tx.borrow_mut().take();
+                }
             });
             socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
             socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
@@ -329,13 +344,34 @@ impl Platform for WebPlatform {
             let opened = Promise::new(&mut |resolve, reject| {
                 socket.set_onopen(Some(&resolve));
                 socket.set_onerror(Some(&reject));
+                set_timeout(&reject, CONNECT_TIMEOUT.as_millis() as f64);
             });
             if JsFuture::from(opened).await.is_err() {
                 let _ = socket.close();
-                return Err(PlatformError::Network(format!("{url} refused")));
+                let error = format!("{url} refused, or took too long to open");
+                return Err(PlatformError::Network(error));
             }
             socket.set_onopen(None);
             socket.set_onerror(None);
+
+            // A page sees no pings, so the server's keepalive messages are
+            // what it hears of a socket that is alive.
+            wasm_bindgen_futures::spawn_local({
+                let socket = socket.clone();
+                let read_idle = read_idle.as_millis() as f64;
+                async move {
+                    while in_tx.borrow().is_some() {
+                        let tick = Promise::new(&mut |resolve, _reject| {
+                            set_timeout(&resolve, read_idle / 2.0);
+                        });
+                        let _ = JsFuture::from(tick).await;
+                        if js_sys::Date::now() - heard.get() > read_idle {
+                            in_tx.borrow_mut().take();
+                            let _ = socket.close();
+                        }
+                    }
+                }
+            });
 
             // Send what the client sends, and close once it's done. The
             // callbacks live as long as this task.
@@ -641,7 +677,11 @@ mod test {
         };
         let error = platform.fetch(refused).await.unwrap_err();
         assert!(matches!(error, PlatformError::Network(_)), "{error}");
-        let refused = platform.connect("ws://127.0.0.1:1/".to_owned(), 100);
+        let refused = platform.connect(
+            "ws://127.0.0.1:1/".to_owned(),
+            100,
+            Duration::from_secs(60),
+        );
         let error = refused.await;
         assert!(matches!(error, Err(PlatformError::Network(_))));
     }

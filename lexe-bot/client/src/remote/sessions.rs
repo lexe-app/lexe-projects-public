@@ -209,8 +209,10 @@ impl Ctx {
         let token = self.token().await?;
         let base = self.ws_base();
         let url = format!("{base}/v1/relay/client?home={home}");
-        let Socket { tx, rx } =
-            self.platform.connect(url, Self::MAX_RELAYED).await?;
+        let connected =
+            self.platform
+                .connect(url, Self::MAX_RELAYED, Self::READ_IDLE);
+        let Socket { tx, rx } = connected.await?;
         let first = serde_json::to_string(&TokenMessage { token })
             .expect("A token serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(first));
