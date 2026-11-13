@@ -1,0 +1,62 @@
+//! What changed: [`Client::subscribe`](crate::client::Client::subscribe)
+//! streams [`Update`]s. Each holds the whole new value of what it names, so a
+//! UI applies one by replacing its copy. Only [`Update::Blocks`] is partial,
+//! leaving out the blocks that didn't change.
+//!
+//! A new subscriber first gets an update of each view, which together give
+//! the state as it is.
+
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
+use ts_rs::TS;
+
+use crate::view::{
+    Block, ChatSummary, ChatView, CreditsView, ErrorView, HomeView, SessionView,
+};
+
+/// A change to a view model, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Update {
+    Session {
+        session: SessionView,
+    },
+    /// Every chat, newest first.
+    Chats {
+        chats: Vec<ChatSummary>,
+    },
+    /// The open chat, or none.
+    Chat {
+        chat: Option<ChatView>,
+    },
+    /// The open chat's blocks: always after a `chat` update that opens
+    /// another chat, and whenever any change.
+    Blocks {
+        /// The open chat's id.
+        chat: String,
+        /// Every block's key, in order, if the keys changed. A block whose
+        /// key is missing is removed.
+        keys: Option<Vec<String>>,
+        /// The blocks that are new or changed, whole.
+        blocks: Vec<Block>,
+    },
+    /// Every home, retired ones left out.
+    Homes {
+        homes: Vec<HomeView>,
+    },
+    /// None until the account is read.
+    Credits {
+        credits: Option<CreditsView>,
+    },
+    /// Sets the composer's text, as a rewind does.
+    Composer {
+        /// The chat whose composer it is.
+        chat: String,
+        text: String,
+    },
+    /// Something failed that no view shows, for a moment's notice.
+    Error {
+        error: ErrorView,
+    },
+}

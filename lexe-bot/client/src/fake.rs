@@ -1,0 +1,2362 @@
+//! A fake backend: an in-memory account with a few chats, and a scripted
+//! `botd` on each of its homes, so that a UI can be built and shown with no
+//! server. [`Client::fake`] makes a client of it.
+//!
+//! It drives the same state and views as the real client: its homes take
+//! requests from an in-memory log as `botd` does, write their answers as
+//! records that the same reducer reads, and stream the same session messages,
+//! at about a model's pace.
+//!
+//! - Any account number and password sign in, unless the password is
+//!   [`WRONG_PASSWORD`], which fails as a wrong one would; likewise for
+//!   unlocking and changing the password. Signing up checks the password's
+//!   strength, then shows a real recovery code for a new, empty account.
+//!   Recovering takes any well-formed recovery code.
+//! - "Cloud" sleeps until a request, a focus or `wake` wakes it, through each
+//!   step of a wake. "Work laptop" is a machine home this device isn't paired
+//!   with: it answers requests, but streams nothing until paired with
+//!   [`PAIRING_CODE`].
+//! - The agent answers a message with reasoning, a markdown reply, a shell
+//!   command and its output, and a call to write a file that waits for
+//!   approval. A message with "quick" in it gets a short reply, "long" a long
+//!   one, and "fail" a turn that fails. A turn waiting for an approval goes on
+//!   once it is answered. `stop` stops a turn, waiting or not.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
+};
+
+use lexe_bot_core::{
+    ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
+    keys::{BotSeed, validate_password},
+    log::{
+        Body, Gate, Home, HomeKind, Mode, Node, Outcome, Part, Payload, Record,
+        RecordRef, Request, Settings, Usage,
+        model::{Model, PendingRequest},
+    },
+    session::{ComputerState, DeltaField, Run, RunState, ToClient, ToHome},
+};
+use lexe_crypto::{
+    ed25519,
+    rng::{RngExt, SysRng},
+};
+use secrecy::ExposeSecret;
+use serde_json::json;
+
+use crate::{
+    account::AccountState,
+    client::{Account, Backend, Client, Effect, Inner, Session},
+    intent::Intent,
+    platform::{BoxFuture, Platform},
+    view::{
+        ComputerView, CreditsView, ErrorKind, ErrorView, HomeState,
+        PairingState, SessionStep, SessionTask, TaskView, WakeStep,
+    },
+};
+
+/// The password that the fake treats as wrong.
+pub const WRONG_PASSWORD: &str = "wrong password";
+/// The code that pairs this device with the fake's machine home.
+pub const PAIRING_CODE: &str = "1234 5678";
+
+impl Client {
+    /// A client of the fake account on `platform`: signed out, or signed in
+    /// if `signed_in`. See the [module docs](self).
+    pub fn fake(platform: Arc<dyn Platform>, signed_in: bool) -> Self {
+        let world = World::seed(platform.now_ms());
+        let session = match signed_in {
+            true => Session::Ready(Box::new(world.account())),
+            false => Session::SignedOut { error: None },
+        };
+        let backend = FakeBackend {
+            world: Arc::new(Mutex::new(world)),
+        };
+        Self::with_backend(platform, session, Box::new(backend))
+    }
+}
+
+struct FakeBackend {
+    world: Arc<Mutex<World>>,
+}
+
+/// The fake server, and the fake homes it serves.
+struct World {
+    /// The log, from sequence number 1.
+    log: Vec<Record>,
+    /// Each writer's count of its records.
+    counts: BTreeMap<WriterId, u64>,
+    homes: BTreeMap<HomeId, FakeHome>,
+    /// The client's records, in order, on their way to the log.
+    uploads: Vec<Record>,
+    /// This device.
+    device: WriterId,
+    account: AccountNumber,
+    email: Option<String>,
+    credits_cents: i64,
+}
+
+/// A fake `botd`.
+struct FakeHome {
+    id: HomeId,
+    kind: HomeKind,
+    /// Its own reading of the log.
+    model: Model,
+    /// The requests it took.
+    taken: BTreeSet<RecordRef>,
+    /// The chats it works on, one request at a time.
+    busy: BTreeSet<ChatId>,
+    /// The chats whose turn `stop` interrupts.
+    stopping: BTreeSet<ChatId>,
+    /// A cloud home's desktop is awake.
+    awake: bool,
+    /// A cloud home's desktop is waking.
+    waking: bool,
+    /// This device has a session with it.
+    session: bool,
+    /// The chat this device watches.
+    watching: Option<ChatId>,
+    computer: ComputerState,
+    runs: BTreeMap<ChatId, RunState>,
+    /// What it streamed of each item not yet in the log.
+    streamed: BTreeMap<NodeId, (ChatId, Vec<(DeltaField, String)>)>,
+}
+
+/// `stop` interrupted the turn.
+struct Stopped;
+
+/// What a fake task works with.
+#[derive(Clone)]
+struct Ctx {
+    world: Arc<Mutex<World>>,
+    client: Weak<Inner>,
+    platform: Arc<dyn Platform>,
+}
+
+impl Backend for FakeBackend {
+    fn run(&self, inner: &Arc<Inner>, effect: Effect) {
+        let ctx = Ctx {
+            world: self.world.clone(),
+            client: Arc::downgrade(inner),
+            platform: inner.platform.clone(),
+        };
+        let task: BoxFuture<'static, ()> = match effect {
+            Effect::Account(intent) =>
+                Box::pin(async move { ctx.account(intent).await }),
+            Effect::Append(records) => {
+                ctx.lock().uploads.extend(records);
+                Box::pin(async move {
+                    ctx.platform.sleep(Ctx::LATENCY).await;
+                    ctx.upload();
+                })
+            }
+            Effect::Session { home, message } => {
+                // Handled now, so that no delta comes between the client
+                // forgetting what was streamed and the home's replay of it.
+                ctx.session_message(home, message);
+                return;
+            }
+            Effect::Wake(home) => Box::pin(async move { ctx.wake(home).await }),
+            Effect::Pair { home, code } =>
+                Box::pin(async move { ctx.pair(home, code).await }),
+        };
+        inner.platform.spawn(task);
+    }
+}
+
+// --- The account --- //
+
+impl Ctx {
+    /// How long the fake server takes to answer.
+    const LATENCY: Duration = Duration::from_millis(250);
+    /// How often the agent streams a piece.
+    const DELTA_INTERVAL: Duration = Duration::from_millis(30);
+
+    async fn account(&self, intent: Intent) {
+        match intent {
+            Intent::SignUp { password, email } =>
+                self.sign_up(password, email).await,
+            Intent::SignIn { account, password } =>
+                self.sign_in(account, password).await,
+            Intent::Recover {
+                account,
+                code,
+                password,
+            } => self.recover(account, code, password).await,
+            Intent::Unlock { password } => self.unlock(password).await,
+            Intent::Lock => self.update(|session| {
+                if let Session::Ready(_) = session {
+                    let account = session.take_account().expect("Ready");
+                    *session = Session::Locked {
+                        account,
+                        error: None,
+                    };
+                }
+            }),
+            Intent::SignOut => self.update(|session| {
+                *session = Session::SignedOut { error: None }
+            }),
+            Intent::ChangePassword { current, password } =>
+                self.change_password(current, password).await,
+            _ => (),
+        }
+    }
+
+    async fn sign_up(&self, password: String, email: Option<String>) {
+        let inputs = email.as_deref().into_iter().collect::<Vec<_>>();
+        if let Err(error) = helpers::check_password(&password, &inputs) {
+            return self.signed_out(error);
+        }
+        self.step(SessionTask::SignUp, SessionStep::Stretching)
+            .await;
+        self.step(SessionTask::SignUp, SessionStep::Contacting)
+            .await;
+
+        let code = BotSeed::from_rng(&mut SysRng::new()).recovery_code();
+        let code = code.expose_secret().clone();
+        let mut world = self.lock();
+        *world = World::new(email);
+        let cloud = HomeId::from_rng(&mut SysRng::new());
+        world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
+        // Holding the world, so no record reaches the client between reading
+        // the log and the change.
+        let account = Box::new(world.account());
+        self.update(|session| {
+            *session = Session::RecoveryCode { code, account };
+        });
+    }
+
+    async fn sign_in(&self, account: String, password: String) {
+        let number = match helpers::account_number(&account) {
+            Ok(number) => number,
+            Err(error) => return self.signed_out(error),
+        };
+        self.step(SessionTask::SignIn, SessionStep::Contacting)
+            .await;
+        self.step(SessionTask::SignIn, SessionStep::Stretching)
+            .await;
+        if password == WRONG_PASSWORD {
+            let message = "The account number or the password is wrong";
+            return self
+                .signed_out(ErrorView::new(ErrorKind::BadLogin, message));
+        }
+        self.step(SessionTask::SignIn, SessionStep::Unlocking).await;
+        self.step(SessionTask::SignIn, SessionStep::Syncing).await;
+        self.ready(number);
+    }
+
+    async fn recover(&self, account: String, code: String, password: String) {
+        let checked = helpers::account_number(&account).and_then(|number| {
+            BotSeed::from_recovery_code(&code).map_err(|e| {
+                ErrorView::new(ErrorKind::RecoveryCode, e.to_string())
+            })?;
+            helpers::check_password(&password, &[])?;
+            Ok(number)
+        });
+        let number = match checked {
+            Ok(number) => number,
+            Err(error) => return self.signed_out(error),
+        };
+        self.step(SessionTask::Recover, SessionStep::Contacting)
+            .await;
+        self.step(SessionTask::Recover, SessionStep::Stretching)
+            .await;
+        self.step(SessionTask::Recover, SessionStep::Syncing).await;
+        self.ready(number);
+    }
+
+    async fn unlock(&self, password: String) {
+        self.update(|session| {
+            if let Session::Locked { .. } = session {
+                *session = Session::Working {
+                    task: SessionTask::Unlock,
+                    step: SessionStep::Stretching,
+                    account: session.take_account(),
+                };
+            }
+        });
+        self.platform.sleep(Duration::from_millis(1200)).await;
+        self.update(|session| {
+            let Some(account) = session.take_account() else {
+                return;
+            };
+            *session = match password == WRONG_PASSWORD {
+                true => Session::Locked {
+                    account,
+                    error: Some(ErrorView::new(
+                        ErrorKind::BadLogin,
+                        "Wrong password",
+                    )),
+                },
+                false => Session::Ready(account),
+            };
+        });
+    }
+
+    async fn change_password(&self, current: String, password: String) {
+        let set = |task: TaskView| {
+            let client = self.client.upgrade();
+            if let Some(client) = client {
+                client.update_account(|account| {
+                    account.password_change = Some(task);
+                });
+            }
+        };
+        if let Err(error) = helpers::check_password(&password, &[]) {
+            return set(TaskView::Failed { error });
+        }
+        set(TaskView::Working);
+        self.platform.sleep(Duration::from_millis(1500)).await;
+        set(match current == WRONG_PASSWORD {
+            true => TaskView::Failed {
+                error: ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
+            },
+            false => TaskView::Done,
+        });
+    }
+
+    /// Shows `step` of `task`, for as long as such a step takes.
+    async fn step(&self, task: SessionTask, step: SessionStep) {
+        self.update(|session| {
+            let account = session.take_account();
+            *session = Session::Working {
+                task,
+                step,
+                account,
+            };
+        });
+        let millis = match step {
+            SessionStep::Stretching => 1500,
+            SessionStep::Contacting => 500,
+            SessionStep::Unlocking | SessionStep::Syncing => 400,
+        };
+        self.platform.sleep(Duration::from_millis(millis)).await;
+    }
+
+    fn signed_out(&self, error: ErrorView) {
+        let error = Some(error);
+        self.update(|session| *session = Session::SignedOut { error });
+    }
+
+    /// Signs in to the fake account as `number`.
+    fn ready(&self, number: AccountNumber) {
+        let mut world = self.lock();
+        world.account = number;
+        // Holding the world, as in `sign_up`.
+        let account = Box::new(world.account());
+        self.update(|session| *session = Session::Ready(account));
+    }
+}
+
+// --- Homes --- //
+
+impl Ctx {
+    /// Appends the client's uploads to the log, and gets its homes working.
+    fn upload(&self) {
+        let mut world = self.lock();
+        let uploads = std::mem::take(&mut world.uploads);
+        for record in uploads {
+            self.append(&mut world, record);
+        }
+        drop(world);
+        self.poke();
+    }
+
+    /// Starts each home on the requests it can take now, and wakes a cloud
+    /// home that has work.
+    fn poke(&self) {
+        let mut world = self.lock();
+        let mut work = Vec::new();
+        let mut wake = Vec::new();
+        for home in world.homes.values_mut() {
+            let pending = home.model.pending(&home.id).cloned();
+            for pending in pending.collect::<Vec<_>>() {
+                if home.kind == HomeKind::Cloud && !home.awake {
+                    wake.push(home.id);
+                    break;
+                }
+                let chat = pending.request.chat();
+                let busy = chat.is_some_and(|chat| home.busy.contains(&chat));
+                if home.taken.contains(&pending.re) || busy {
+                    continue;
+                }
+                home.taken.insert(pending.re);
+                home.busy.extend(chat);
+                work.push((home.id, pending));
+            }
+        }
+        drop(world);
+
+        for (home, pending) in work {
+            let ctx = self.clone();
+            self.platform.spawn(Box::pin(async move {
+                let chat = pending.request.chat();
+                ctx.handle(home, pending).await;
+                if let Some(chat) = chat {
+                    ctx.lock().home(home).busy.remove(&chat);
+                }
+                ctx.poke();
+            }));
+        }
+        for home in wake {
+            let ctx = self.clone();
+            self.platform
+                .spawn(Box::pin(async move { ctx.wake(home).await }));
+        }
+    }
+
+    /// Wakes a cloud home, through each step, then opens its session.
+    async fn wake(&self, home: HomeId) {
+        {
+            let mut world = self.lock();
+            let fake = world.home(home);
+            if fake.kind != HomeKind::Cloud || fake.awake || fake.waking {
+                return;
+            }
+            fake.waking = true;
+        }
+        let steps = [
+            (WakeStep::Placing, 1200),
+            (WakeStep::Verifying, 700),
+            (WakeStep::Provisioning, 600),
+            (WakeStep::Starting, 600),
+        ];
+        for (step, millis) in steps {
+            self.connection(home, HomeState::Waking { step });
+            self.platform.sleep(Duration::from_millis(millis)).await;
+        }
+        self.connection(home, HomeState::Connecting);
+        self.platform.sleep(Duration::from_millis(300)).await;
+        {
+            let mut world = self.lock();
+            let fake = world.home(home);
+            fake.waking = false;
+            fake.awake = true;
+            fake.computer = ComputerState::Starting;
+        }
+        self.open_session(home);
+        self.poke();
+
+        self.platform.sleep(Duration::from_millis(2500)).await;
+        let mut world = self.lock();
+        world.home(home).computer = ComputerState::Ready;
+        let status = world.home(home).status();
+        self.send(&mut world, home, status);
+    }
+
+    async fn pair(&self, home: HomeId, code: String) {
+        let digits = code.chars().filter(|c| *c != ' ').collect::<String>();
+        let paired = self.lock().home(home).session;
+        if paired {
+            return;
+        }
+        let well_formed =
+            digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_digit());
+        if !well_formed {
+            let error =
+                ErrorView::new(ErrorKind::Other, "A pairing code is 8 digits");
+            let pairing = PairingState::NeedsCode { error: Some(error) };
+            return self.connection(home, HomeState::Unpaired { pairing });
+        }
+        let pairing = PairingState::Checking;
+        self.connection(home, HomeState::Unpaired { pairing });
+        self.platform.sleep(Duration::from_millis(800)).await;
+        if digits != PAIRING_CODE.replace(' ', "") {
+            let error = ErrorView::new(ErrorKind::Other, "That code is wrong");
+            let pairing = PairingState::NeedsCode { error: Some(error) };
+            return self.connection(home, HomeState::Unpaired { pairing });
+        }
+        self.open_session(home);
+    }
+
+    /// Opens this device's session with `home`: it is online, and watches
+    /// the open chat.
+    fn open_session(&self, home: HomeId) {
+        let mut world = self.lock();
+        world.home(home).session = true;
+        let status = world.home(home).status();
+        let open = self.client.upgrade().and_then(|client| {
+            let mut open = None;
+            client.update_account(|account| {
+                let state = &mut account.state;
+                let computer = ComputerView::Absent;
+                state
+                    .connections
+                    .insert(home, HomeState::Online { computer });
+                open = state
+                    .open
+                    .filter(|chat| state.chat_home(chat) == Some(home));
+            });
+            open
+        });
+        self.send(&mut world, home, status);
+        if let Some(chat) = open {
+            self.watch(&mut world, home, Some(chat));
+        }
+    }
+
+    /// Takes a message from this device's session with `home`.
+    fn session_message(&self, home: HomeId, message: ToHome) {
+        let mut world = self.lock();
+        let fake = world.home(home);
+        let asleep = fake.kind == HomeKind::Cloud && !fake.awake;
+        if !fake.session {
+            if asleep && matches!(message, ToHome::Focus { .. }) {
+                let ctx = self.clone();
+                let wake = async move { ctx.wake(home).await };
+                self.platform.spawn(Box::pin(wake));
+            }
+            return;
+        }
+        match message {
+            ToHome::Watch { chat } => self.watch(&mut world, home, chat),
+            ToHome::Stop { chat } if fake.busy.contains(&chat) => {
+                fake.stopping.insert(chat);
+            }
+            // A turn waiting for an approval has nothing running to stop.
+            ToHome::Stop { chat } => {
+                let taken =
+                    |pending: &PendingRequest| fake.taken.contains(&pending.re);
+                let waiting = fake.model.open_turn(&chat).any(taken);
+                drop(world);
+                if waiting {
+                    self.end_turn(home, chat, Outcome::Stopped);
+                }
+            }
+            _ => (),
+        }
+    }
+
+    /// Streams `chat` to this device, first all of each item so far.
+    fn watch(&self, world: &mut World, home: HomeId, chat: Option<ChatId>) {
+        if let Some(client) = self.client.upgrade()
+            && let Some(chat) = chat
+        {
+            client.update_account(|account| account.state.forget_live(chat));
+        }
+        let fake = world.home(home);
+        fake.watching = chat;
+        let replay = fake
+            .streamed
+            .iter()
+            .filter(|(_, (c, _))| Some(*c) == chat)
+            .flat_map(|(item, (chat, fields))| {
+                fields.iter().map(|(field, text)| ToClient::Delta {
+                    chat: *chat,
+                    item: *item,
+                    field: *field,
+                    text: text.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        for delta in replay {
+            self.send(world, home, delta);
+        }
+    }
+
+    /// Sets how `home` shows to the client.
+    fn connection(&self, home: HomeId, state: HomeState) {
+        // Holding the world keeps this in order with the records it hands
+        // the client.
+        let _world = self.lock();
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                account.state.connections.insert(home, state);
+            });
+        }
+    }
+}
+
+// --- Requests --- //
+
+impl Ctx {
+    async fn handle(&self, home: HomeId, pending: PendingRequest) {
+        let re = pending.re;
+        self.platform.sleep(Ctx::LATENCY).await;
+        match pending.request {
+            Request::NewChat { .. }
+            | Request::Send { .. }
+            | Request::Edit { .. }
+            | Request::Regenerate { .. } => self.turn(home, pending).await,
+            Request::SetHead { chat, head } => {
+                self.write(
+                    home,
+                    Body::Head {
+                        chat,
+                        head,
+                        re: Some(re),
+                    },
+                );
+            }
+            Request::Fork {
+                chat,
+                from_chat,
+                head,
+                ..
+            } => {
+                let title = self.with_model(home, |model| {
+                    let from = model.chat(&from_chat);
+                    from.map(|from| format!("{} (fork)", from.title))
+                });
+                self.write(
+                    home,
+                    Body::Chat {
+                        chat,
+                        home,
+                        title: title.unwrap_or_else(|| "Fork".to_owned()),
+                        model: None,
+                        re: Some(re),
+                    },
+                );
+                if head.is_some() {
+                    self.write(
+                        home,
+                        Body::Head {
+                            chat,
+                            head,
+                            re: None,
+                        },
+                    );
+                }
+            }
+            Request::Rename { chat, title } => {
+                let model = self.with_model(home, |m| {
+                    m.chat(&chat).and_then(|chat| chat.model.clone())
+                });
+                self.write(
+                    home,
+                    Body::Chat {
+                        chat,
+                        home,
+                        title,
+                        model,
+                        re: Some(re),
+                    },
+                );
+            }
+            Request::SetModel { chat, model } => {
+                let title = self.with_model(home, |m| {
+                    m.chat(&chat).map(|chat| chat.title.clone())
+                });
+                self.write(
+                    home,
+                    Body::Chat {
+                        chat,
+                        home,
+                        title: title.unwrap_or_default(),
+                        model: Some(model),
+                        re: Some(re),
+                    },
+                );
+            }
+            Request::Approve {
+                chat,
+                call,
+                allow,
+                sig,
+            } => self.approve(home, re, chat, call, allow, sig).await,
+            Request::Routine(_) => {
+                let message = "The fake agent has no routines".to_owned();
+                let outcome = Outcome::Failed { message };
+                self.write(home, Body::Ack { re, outcome });
+            }
+            Request::Unknown => (),
+        }
+    }
+
+    /// Runs a turn for a `new_chat`, `send`, `edit` or `regenerate`.
+    async fn turn(&self, home: HomeId, pending: PendingRequest) {
+        let re = pending.re;
+        let (chat, text) = match pending.request {
+            Request::NewChat {
+                chat, text, model, ..
+            } => {
+                self.write(
+                    home,
+                    Body::Chat {
+                        chat,
+                        home,
+                        title: helpers::title(&text),
+                        model,
+                        re: None,
+                    },
+                );
+                self.user_node(home, chat, re, &text);
+                (chat, text)
+            }
+            Request::Send { chat, text, .. } => {
+                self.user_node(home, chat, re, &text);
+                (chat, text)
+            }
+            Request::Edit {
+                chat, node, text, ..
+            } => {
+                let parent = self.with_model(home, |model| {
+                    model.node(&node).and_then(|entry| entry.node.parent)
+                });
+                self.write(
+                    home,
+                    Body::Head {
+                        chat,
+                        head: parent,
+                        re: None,
+                    },
+                );
+                self.user_node(home, chat, re, &text);
+                (chat, text)
+            }
+            Request::Regenerate { chat, node } => {
+                let text = self.with_model(home, |model| {
+                    match model.node(&node).map(|entry| &entry.node.payload) {
+                        Some(Payload::User { text, .. }) => text.clone(),
+                        _ => String::new(),
+                    }
+                });
+                self.write(
+                    home,
+                    Body::Head {
+                        chat,
+                        head: Some(node),
+                        re: None,
+                    },
+                );
+                (chat, text)
+            }
+            _ => unreachable!("A turn's request"),
+        };
+
+        self.run(home, chat, RunState::Thinking);
+        match self.reply(home, chat, &text.to_lowercase()).await {
+            Some(outcome) => self.end_turn(home, chat, outcome),
+            // The turn goes on once the call is answered.
+            None => self.run(home, chat, RunState::WaitingApproval),
+        }
+    }
+
+    /// Ends `chat`'s turn: answers the turn requests it took with `outcome`.
+    fn end_turn(&self, home: HomeId, chat: ChatId, outcome: Outcome) {
+        let mut world = self.lock();
+        let fake = world.home(home);
+        let open = fake.model.open_turn(&chat).map(|pending| pending.re);
+        let taken = open.filter(|re| fake.taken.contains(re));
+        for re in taken.collect::<Vec<_>>() {
+            let outcome = outcome.clone();
+            self.write_locked(
+                &mut world,
+                home.into(),
+                Body::Ack { re, outcome },
+            );
+        }
+        drop(world);
+        self.run(home, chat, RunState::Idle);
+
+        let mut world = self.lock();
+        world.home(home).stopping.remove(&chat);
+        world.credits_cents -= World::TURN_CENTS;
+        let credits = world.credits();
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| account.state.credits = credits);
+        }
+    }
+
+    /// The agent's reply to `text`, as it decides from the words in it: how
+    /// the turn ended, or `None` if it waits for an approval.
+    async fn reply(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        text: &str,
+    ) -> Option<Outcome> {
+        let replied = if text.contains("fail") {
+            self.fail(home, chat).await
+        } else if text.contains("quick") {
+            self.say(home, chat, script::QUICK_REPLY).await
+        } else if text.contains("long") {
+            self.say(home, chat, &script::long_reply()).await
+        } else {
+            self.look_at_notes(home, chat).await
+        };
+        replied.unwrap_or(Some(Outcome::Stopped))
+    }
+
+    /// Replies with `text`, and nothing else.
+    async fn say(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        text: &str,
+    ) -> Result<Option<Outcome>, Stopped> {
+        self.assistant(home, chat, None, text).await?;
+        Ok(Some(Outcome::Done))
+    }
+
+    /// Starts on a reply, then fails.
+    async fn fail(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let reasoning = Some("This needs the provider to stay up.");
+        self.assistant(home, chat, reasoning, "Working on it…")
+            .await?;
+        let message = "The model's provider stopped answering. (The fake \
+                       agent fails any message with \"fail\" in it.)";
+        let outcome = Outcome::Failed {
+            message: message.to_owned(),
+        };
+        Ok(Some(outcome))
+    }
+
+    /// A reply, a shell command, and a call that waits for approval.
+    async fn look_at_notes(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let (reasoning, reply) = (script::REASONING, script::FIRST_REPLY);
+        self.assistant(home, chat, Some(reasoning), reply).await?;
+        let input = script::shell("ls -la ~/notes");
+        let call = self.tool_call(home, chat, "shell", &input, None).await?;
+        self.run(home, chat, RunState::Tool);
+        self.tool_result(home, chat, &call, script::LISTING, false)
+            .await?;
+        self.run(home, chat, RunState::Thinking);
+        self.assistant(home, chat, None, script::SECOND_REPLY)
+            .await?;
+        let (input, gate) = (script::summary_call(), Some(Gate::Approval));
+        self.tool_call(home, chat, "write_file", &input, gate)
+            .await?;
+        Ok(None)
+    }
+
+    /// Answers an `approve`, then goes on with the turn: runs the call or
+    /// doesn't, replies, and ends the turn.
+    async fn approve(
+        &self,
+        home: HomeId,
+        re: RecordRef,
+        chat: ChatId,
+        call: NodeId,
+        allow: bool,
+        sig: Option<ed25519::Signature>,
+    ) {
+        let waiting = self.with_model(home, |model| {
+            let head = model.chat(&chat).and_then(|chat| chat.head);
+            let node = model.node(&call).map(|entry| &entry.node.payload);
+            match (head == Some(call), node) {
+                (true, Some(Payload::ToolCall { call, .. })) =>
+                    Some(call.clone()),
+                _ => None,
+            }
+        });
+        let Some(provider_call) = waiting else {
+            let message = "This call no longer waits for an answer".to_owned();
+            let outcome = Outcome::Failed { message };
+            return self.write(home, Body::Ack { re, outcome });
+        };
+        let approval = Payload::Approval { call, allow, sig };
+        self.node(
+            home,
+            chat,
+            NodeId::from_rng(&mut SysRng::new()),
+            approval,
+            Some(re),
+        );
+
+        let (output, is_error, reply) = match allow {
+            true => (script::WROTE, false, script::SAVED_REPLY),
+            false => ("The user denied this call.", true, script::DENIED_REPLY),
+        };
+        self.run(home, chat, RunState::Tool);
+        let replied = async {
+            self.tool_result(home, chat, &provider_call, output, is_error)
+                .await?;
+            self.run(home, chat, RunState::Thinking);
+            self.assistant(home, chat, None, reply).await
+        };
+        let outcome = match replied.await {
+            Ok(()) => Outcome::Done,
+            Err(Stopped) => Outcome::Stopped,
+        };
+        self.end_turn(home, chat, outcome);
+    }
+
+    fn user_node(&self, home: HomeId, chat: ChatId, re: RecordRef, text: &str) {
+        let payload = Payload::User {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            author: re.writer,
+            from: Some(re),
+        };
+        self.node(
+            home,
+            chat,
+            NodeId::from_rng(&mut SysRng::new()),
+            payload,
+            None,
+        );
+    }
+
+    /// Streams and writes an assistant message, as far as it got.
+    async fn assistant(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        reasoning: Option<&str>,
+        text: &str,
+    ) -> Result<(), Stopped> {
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let (reasoning, mut ended) = match reasoning {
+            Some(reasoning) => {
+                let field = DeltaField::Reasoning;
+                let (reasoning, ended) =
+                    self.stream(home, chat, id, field, reasoning).await;
+                (Some(reasoning), ended)
+            }
+            None => (None, Ok(())),
+        };
+        let mut streamed = String::new();
+        if ended.is_ok() {
+            let field = DeltaField::Text;
+            (streamed, ended) = self.stream(home, chat, id, field, text).await;
+        }
+        let payload = Payload::Assistant {
+            text: streamed,
+            reasoning,
+            model: ModelId::from(script::MODEL),
+            usage: Some(Usage {
+                input_tokens: 2_000,
+                output_tokens: 200,
+                cached_tokens: 1_800,
+            }),
+        };
+        self.node(home, chat, id, payload, None);
+        ended
+    }
+
+    /// Streams and writes a tool call; returns the provider's id for it. A
+    /// call stopped while it is written isn't written.
+    async fn tool_call(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        name: &str,
+        input: &str,
+        gate: Option<Gate>,
+    ) -> Result<String, Stopped> {
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let field = DeltaField::ToolInput;
+        let (input, ended) = self.stream(home, chat, id, field, input).await;
+        ended?;
+        let call = format!("call_{}", &id.to_string()[..8]);
+        let payload = Payload::ToolCall {
+            call: call.clone(),
+            name: name.to_owned(),
+            input,
+            gate,
+        };
+        self.node(home, chat, id, payload, None);
+        Ok(call)
+    }
+
+    /// Streams and writes a tool's result, as far as it got.
+    async fn tool_result(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        call: &str,
+        output: &str,
+        is_error: bool,
+    ) -> Result<(), Stopped> {
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let field = DeltaField::ToolOutput;
+        let (mut text, ended) =
+            self.stream(home, chat, id, field, output).await;
+        if ended.is_err() {
+            text.push_str("\n[Interrupted]");
+        }
+        let payload = Payload::ToolResult {
+            call: call.to_owned(),
+            output: vec![Part::Text { text }],
+            is_error: is_error || ended.is_err(),
+        };
+        self.node(home, chat, id, payload, None);
+        ended
+    }
+
+    /// Streams `text` as `field` of `item`, a piece at a time: what it
+    /// streamed, and whether `stop` stopped it.
+    async fn stream(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        item: NodeId,
+        field: DeltaField,
+        text: &str,
+    ) -> (String, Result<(), Stopped>) {
+        let len = match field {
+            DeltaField::ToolInput | DeltaField::ToolOutput => 12,
+            _ if text.len() > 2_000 => 24,
+            _ => 6,
+        };
+        let mut streamed = String::new();
+        for piece in helpers::pieces(text, len) {
+            if self.stream_piece(home, chat, item, field, piece).is_err() {
+                return (streamed, Err(Stopped));
+            }
+            streamed.push_str(piece);
+            self.platform.sleep(Ctx::DELTA_INTERVAL).await;
+        }
+        (streamed, Ok(()))
+    }
+
+    /// Streams `piece` of `item`, unless `stop` stopped the chat's turn.
+    fn stream_piece(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        item: NodeId,
+        field: DeltaField,
+        piece: &str,
+    ) -> Result<(), Stopped> {
+        let mut world = self.lock();
+        let fake = world.home(home);
+        if fake.stopping.contains(&chat) {
+            return Err(Stopped);
+        }
+        let (_, fields) = fake
+            .streamed
+            .entry(item)
+            .or_insert_with(|| (chat, Vec::new()));
+        match fields.iter_mut().find(|(f, _)| *f == field) {
+            Some((_, so_far)) => so_far.push_str(piece),
+            None => fields.push((field, piece.to_owned())),
+        }
+        let text = piece.to_owned();
+        let delta = ToClient::Delta {
+            chat,
+            item,
+            field,
+            text,
+        };
+        self.send(&mut world, home, delta);
+        Ok(())
+    }
+
+    /// Writes a node at the chat's head, and tells the client it's done.
+    fn node(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        id: NodeId,
+        payload: Payload,
+        re: Option<RecordRef>,
+    ) {
+        let mut world = self.lock();
+        let parent = world.home(home).model.chat(&chat).and_then(|c| c.head);
+        let node = Node {
+            id,
+            chat,
+            parent,
+            at: self.platform.now_ms(),
+            re,
+            payload,
+            harness: None,
+        };
+        self.write_locked(&mut world, home.into(), Body::Node(node));
+        world.home(home).streamed.remove(&id);
+        self.send(&mut world, home, ToClient::Item { chat, node: id });
+    }
+
+    fn run(&self, home: HomeId, chat: ChatId, state: RunState) {
+        let mut world = self.lock();
+        world.home(home).runs.insert(chat, state);
+        let run = Run {
+            chat,
+            state,
+            error: None,
+        };
+        self.send(&mut world, home, ToClient::Run(run));
+    }
+}
+
+// --- Plumbing --- //
+
+impl Ctx {
+    fn lock(&self) -> MutexGuard<'_, World> {
+        self.world.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the client's session, if the client is still there.
+    fn update(&self, change: impl FnOnce(&mut Session)) {
+        if let Some(client) = self.client.upgrade() {
+            client.update(|state| change(&mut state.session));
+        }
+    }
+
+    fn with_model<R>(&self, home: HomeId, read: impl FnOnce(&Model) -> R) -> R {
+        read(&self.lock().home(home).model)
+    }
+
+    /// Writes `body` as `home`.
+    fn write(&self, home: HomeId, body: Body) {
+        let mut world = self.lock();
+        self.write_locked(&mut world, home.into(), body);
+    }
+
+    fn write_locked(&self, world: &mut World, writer: WriterId, body: Body) {
+        let n = world.counts.get(&writer).copied().unwrap_or(0);
+        let record = Record {
+            v: Record::VERSION,
+            writer,
+            n,
+            at: self.platform.now_ms(),
+            body,
+        };
+        self.append(world, record);
+    }
+
+    /// Appends `record` to the log, for the homes and the client.
+    fn append(&self, world: &mut World, record: Record) {
+        let seq = world.append(record.clone());
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| account.state.apply(seq, record));
+        }
+    }
+
+    /// Sends `message` on `home`'s session, if this device has one: a delta
+    /// only while it watches the chat.
+    fn send(&self, world: &mut World, home: HomeId, message: ToClient) {
+        let fake = world.home(home);
+        let watched = match &message {
+            ToClient::Delta { chat, .. } => fake.watching == Some(*chat),
+            _ => true,
+        };
+        if !fake.session || !watched {
+            return;
+        }
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                account.state.on_message(home, message);
+            });
+        }
+    }
+}
+
+impl World {
+    /// What a turn costs, in cents.
+    const TURN_CENTS: i64 = 3;
+
+    /// An account with no homes.
+    fn new(email: Option<String>) -> Self {
+        let mut rng = SysRng::new();
+        Self {
+            log: Vec::new(),
+            counts: BTreeMap::new(),
+            homes: BTreeMap::new(),
+            uploads: Vec::new(),
+            device: WriterId::from_rng(&mut rng),
+            account: AccountNumber::from_rng(&mut rng),
+            email,
+            credits_cents: 1_000,
+        }
+    }
+
+    /// The fake account, with two homes and three chats, as of `now`.
+    fn seed(now: u64) -> Self {
+        let mut world = Self::new(Some("user@example.com".to_owned()));
+        world.credits_cents = 1_234;
+        world.account = AccountNumber::new(1_234_567_890).expect("10 digits");
+        let mut rng = SysRng::new();
+        let other = WriterId::from_rng(&mut rng);
+        let device = world.device;
+        let cloud = HomeId::from_rng(&mut rng);
+        let laptop = HomeId::from_rng(&mut rng);
+        let hour = 60 * 60 * 1000;
+
+        let mut at = now - 50 * hour;
+        world.add_home(cloud, HomeKind::Cloud, "Cloud", at);
+        world.add_home(laptop, HomeKind::Machine, "Work laptop", at);
+        world.write(
+            other,
+            at,
+            Body::Settings(Settings {
+                model: None,
+                mode: Mode::Ask,
+                unattended: true,
+                wallet_budget: None,
+            }),
+        );
+
+        // A trip plan, in markdown.
+        let mut seed = Seeder::new(&mut world, cloud, at);
+        seed.new_chat(
+            other,
+            "Plan three days in Lisbon in March. I like \
+                              food and walking.",
+            "Three days in Lisbon",
+        );
+        seed.assistant(Some(script::LISBON_REASONING), script::LISBON);
+        seed.ack(Outcome::Done);
+
+        // Tidying files: tool calls and an approval.
+        at = now - 26 * hour;
+        let mut seed = Seeder::new(&mut world, cloud, at);
+        seed.new_chat(
+            other,
+            "Can you tidy my Downloads folder? Sort things \
+                              by type.",
+            "Tidy Downloads",
+        );
+        seed.assistant(
+            Some(script::TIDY_REASONING),
+            "Let me see what's there first.",
+        );
+        let ls =
+            seed.tool_call("shell", &script::shell("ls ~/Downloads"), None);
+        seed.tool_result(&ls, script::DOWNLOADS, false);
+        seed.assistant(None, script::TIDY_PLAN);
+        let mv =
+            seed.tool_call("shell", &script::tidy_call(), Some(Gate::Approval));
+        seed.approve(other, true);
+        seed.tool_result(&mv, "", false);
+        seed.assistant(None, script::TIDY_DONE);
+        seed.ack(Outcome::Done);
+
+        // A report from this device: an edit, a sent email, and a failure.
+        at = now - 3 * hour;
+        let mut seed = Seeder::new(&mut world, laptop, at);
+        seed.new_chat(
+            device,
+            "Draft the weekly report from notes.md",
+            "Weekly report",
+        );
+        seed.assistant(None, "Here's a first draft of");
+        seed.ack(Outcome::Failed {
+            message: "The model's provider didn't answer in time.".to_owned(),
+        });
+        let first = seed.user;
+        seed.edit(
+            device,
+            first,
+            "Draft the weekly report from notes.md, \
+                                  as bullet points, and email it to the team",
+        );
+        seed.assistant(Some(script::REPORT_REASONING), script::REPORT);
+        let email = seed.tool_call(
+            "send_email",
+            &script::email_call(),
+            Some(Gate::Approval),
+        );
+        seed.approve(device, true);
+        seed.node(Payload::Effect {
+            what: "Sent an email to team@example.com".to_owned(),
+            detail: json!({
+                "to": "team@example.com",
+                "subject": "Weekly report",
+            }),
+        });
+        seed.tool_result(&email, "Sent.", false);
+        seed.assistant(None, "Sent to **team@example.com**.");
+        seed.ack(Outcome::Done);
+        seed.send(device, "Post it to #team on Slack too");
+        seed.assistant(None, "Posting to Slack…");
+        seed.ack(Outcome::Failed {
+            message: "Slack isn't connected on this computer.".to_owned(),
+        });
+        world
+    }
+
+    fn add_home(&mut self, home: HomeId, kind: HomeKind, name: &str, at: u64) {
+        let mut fake = FakeHome::new(home, kind);
+        // The home reads the log from the start, as `botd` does.
+        for (i, record) in self.log.iter().enumerate() {
+            let _ = fake.model.apply(i as u64 + 1, record.clone());
+        }
+        self.homes.insert(home, fake);
+        let device = self.device;
+        self.write(
+            device,
+            at,
+            Body::Home(Home {
+                home,
+                home_kind: kind,
+                name: name.to_owned(),
+                retired: false,
+            }),
+        );
+    }
+
+    /// Appends `record` to the log; returns its sequence number.
+    fn append(&mut self, record: Record) -> u64 {
+        let count = self.counts.entry(record.writer).or_default();
+        *count = (*count).max(record.n + 1);
+        self.log.push(record.clone());
+        let seq = self.log.len() as u64;
+        for home in self.homes.values_mut() {
+            // A rejected record changes nothing; botd would log it.
+            let _ = home.model.apply(seq, record.clone());
+        }
+        seq
+    }
+
+    /// Writes `body` as `writer`, at `at`; returns its name.
+    fn write(&mut self, writer: WriterId, at: u64, body: Body) -> RecordRef {
+        let n = self.counts.get(&writer).copied().unwrap_or(0);
+        let record = Record {
+            v: Record::VERSION,
+            writer,
+            n,
+            at,
+            body,
+        };
+        let re = record.as_ref();
+        self.append(record);
+        re
+    }
+
+    /// `home`, or a stand-in for a home whose account a sign-up replaced
+    /// while its tasks still run. The stand-in has no session, and the
+    /// reducer rejects what it writes.
+    fn home(&mut self, home: HomeId) -> &mut FakeHome {
+        self.homes
+            .entry(home)
+            .or_insert_with(|| FakeHome::new(home, HomeKind::Machine))
+    }
+
+    fn credits(&self) -> Option<CreditsView> {
+        Some(CreditsView {
+            balance_cents: self.credits_cents,
+        })
+    }
+
+    /// The account as a client that just read the whole log has it.
+    fn account(&self) -> Account {
+        let mut state = AccountState::new(self.device);
+        for (i, record) in self.log.iter().enumerate() {
+            state.apply(i as u64 + 1, record.clone());
+        }
+        for home in self.homes.values() {
+            state.connections.insert(home.id, home.connection());
+            if home.session {
+                state.on_message(home.id, home.status());
+            }
+        }
+        state.credits = self.credits();
+        Account {
+            number: self.account,
+            email: self.email.clone(),
+            password_change: None,
+            account_key: ed25519::KeyPair::from_seed(
+                &SysRng::new().gen_bytes(),
+            ),
+            state,
+        }
+    }
+}
+
+impl FakeHome {
+    fn new(id: HomeId, kind: HomeKind) -> Self {
+        Self {
+            id,
+            kind,
+            model: Model::new(),
+            taken: BTreeSet::new(),
+            busy: BTreeSet::new(),
+            stopping: BTreeSet::new(),
+            awake: false,
+            waking: false,
+            session: false,
+            watching: None,
+            computer: match kind {
+                HomeKind::Cloud => ComputerState::Absent,
+                _ => ComputerState::Ready,
+            },
+            runs: BTreeMap::new(),
+            streamed: BTreeMap::new(),
+        }
+    }
+
+    /// How it shows to a client that just signed in.
+    fn connection(&self) -> HomeState {
+        match (self.kind, self.session) {
+            (_, true) => HomeState::Online {
+                computer: ComputerView::Absent,
+            },
+            (HomeKind::Cloud, false) => HomeState::Asleep,
+            (_, false) => HomeState::Unpaired {
+                pairing: PairingState::NeedsCode { error: None },
+            },
+        }
+    }
+
+    fn status(&self) -> ToClient {
+        let runs = self.runs.iter().map(|(chat, state)| Run {
+            chat: *chat,
+            state: *state,
+            error: None,
+        });
+        ToClient::Status {
+            computer: self.computer,
+            runs: runs.collect(),
+        }
+    }
+}
+
+/// Writes a seeded chat, one record after another, a few seconds apart.
+struct Seeder<'a> {
+    world: &'a mut World,
+    home: HomeId,
+    at: u64,
+    chat: ChatId,
+    /// The turn request open, which the next `ack` answers.
+    turn: Option<RecordRef>,
+    /// The last user node.
+    user: NodeId,
+    /// The last tool call, which `approve` answers.
+    call: Option<NodeId>,
+}
+
+impl<'a> Seeder<'a> {
+    fn new(world: &'a mut World, home: HomeId, at: u64) -> Self {
+        let mut rng = SysRng::new();
+        Self {
+            world,
+            home,
+            at,
+            chat: ChatId::from_rng(&mut rng),
+            turn: None,
+            user: NodeId::from_rng(&mut rng),
+            call: None,
+        }
+    }
+
+    fn write(&mut self, writer: WriterId, body: Body) -> RecordRef {
+        self.at += 4_000;
+        self.world.write(writer, self.at, body)
+    }
+
+    fn request(&mut self, writer: WriterId, request: Request) -> RecordRef {
+        self.write(writer, Body::Request { request })
+    }
+
+    fn new_chat(&mut self, writer: WriterId, text: &str, title: &str) {
+        let request = Request::NewChat {
+            chat: self.chat,
+            home: self.home,
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let re = self.request(writer, request);
+        self.write(
+            self.home.into(),
+            Body::Chat {
+                chat: self.chat,
+                home: self.home,
+                title: title.to_owned(),
+                model: None,
+                re: None,
+            },
+        );
+        self.user_node(re, text);
+    }
+
+    fn send(&mut self, writer: WriterId, text: &str) {
+        let request = Request::Send {
+            chat: self.chat,
+            text: text.to_owned(),
+            attachments: Vec::new(),
+        };
+        let re = self.request(writer, request);
+        self.user_node(re, text);
+    }
+
+    fn edit(&mut self, writer: WriterId, node: NodeId, text: &str) {
+        let request = Request::Edit {
+            chat: self.chat,
+            node,
+            text: text.to_owned(),
+            attachments: Vec::new(),
+        };
+        let re = self.request(writer, request);
+        let parent = self.world.homes[&self.home].model.node(&node);
+        let head = parent.and_then(|entry| entry.node.parent);
+        self.write(
+            self.home.into(),
+            Body::Head {
+                chat: self.chat,
+                head,
+                re: None,
+            },
+        );
+        self.user_node(re, text);
+    }
+
+    fn user_node(&mut self, re: RecordRef, text: &str) {
+        self.turn = Some(re);
+        self.user = self.node(Payload::User {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            author: re.writer,
+            from: Some(re),
+        });
+    }
+
+    fn assistant(&mut self, reasoning: Option<&str>, text: &str) {
+        self.node(Payload::Assistant {
+            text: text.to_owned(),
+            reasoning: reasoning.map(str::to_owned),
+            model: ModelId::from(script::MODEL),
+            usage: None,
+        });
+    }
+
+    fn tool_call(
+        &mut self,
+        name: &str,
+        input: &str,
+        gate: Option<Gate>,
+    ) -> String {
+        let call = format!("call_{}", self.world.log.len());
+        let id = self.node(Payload::ToolCall {
+            call: call.clone(),
+            name: name.to_owned(),
+            input: input.to_owned(),
+            gate,
+        });
+        self.call = Some(id);
+        call
+    }
+
+    fn tool_result(&mut self, call: &str, text: &str, is_error: bool) {
+        self.node(Payload::ToolResult {
+            call: call.to_owned(),
+            output: vec![Part::Text {
+                text: text.to_owned(),
+            }],
+            is_error,
+        });
+    }
+
+    fn approve(&mut self, writer: WriterId, allow: bool) {
+        let call = self.call.expect("A call to approve");
+        let request = Request::Approve {
+            chat: self.chat,
+            call,
+            allow,
+            sig: None,
+        };
+        let re = self.request(writer, request);
+        let approval = Payload::Approval {
+            call,
+            allow,
+            sig: None,
+        };
+        self.node_answering(approval, Some(re));
+    }
+
+    fn ack(&mut self, outcome: Outcome) {
+        let re = self.turn.take().expect("A turn to end");
+        self.write(self.home.into(), Body::Ack { re, outcome });
+    }
+
+    fn node(&mut self, payload: Payload) -> NodeId {
+        self.node_answering(payload, None)
+    }
+
+    fn node_answering(
+        &mut self,
+        payload: Payload,
+        re: Option<RecordRef>,
+    ) -> NodeId {
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let model = &self.world.homes[&self.home].model;
+        let parent = model.chat(&self.chat).and_then(|chat| chat.head);
+        let node = Node {
+            id,
+            chat: self.chat,
+            parent,
+            at: self.at + 4_000,
+            re,
+            payload,
+            harness: None,
+        };
+        self.write(self.home.into(), Body::Node(node));
+        id
+    }
+}
+
+/// What the fake agent says and does.
+mod script {
+    use serde_json::json;
+
+    /// The model the fake agent claims to be.
+    pub(super) const MODEL: &str = "deepseek-v4.1-flash";
+
+    pub(super) const REASONING: &str = "They want me to look into their \
+                                       notes. I'll list the folder first, \
+                                       then offer to save a summary.";
+
+    pub(super) const FIRST_REPLY: &str =
+        "Let me look at what's in `~/notes` first.";
+
+    pub(super) const LISTING: &str = "\
+total 24
+drwxr-xr-x  5 agent  staff   160 Nov 12 09:14 .
+-rw-r--r--  1 agent  staff  1204 Nov 12 09:14 ideas.md
+-rw-r--r--  1 agent  staff   311 Nov 11 18:02 todo.md
+-rw-r--r--  1 agent  staff  4096 Nov 10 07:45 trip.md
+";
+
+    pub(super) const SECOND_REPLY: &str = "\
+I found **3 notes**:
+
+| File | Size | Changed |
+|---|---:|---|
+| `ideas.md` | 1.2 KB | today |
+| `todo.md` | 311 B | yesterday |
+| `trip.md` | 4.0 KB | Monday |
+
+Your to-do list starts with:
+
+```markdown
+- [ ] Book flights
+- [x] Renew passport
+```
+
+I can save a one-page summary of all three to `~/notes/summary.md`.";
+
+    pub(super) const WROTE: &str = "Wrote 112 bytes to ~/notes/summary.md";
+
+    pub(super) const SAVED_REPLY: &str =
+        "Saved to `~/notes/summary.md`. Ask me any time to change it.";
+
+    pub(super) const DENIED_REPLY: &str = "Okay, I won't write the file.";
+
+    pub(super) const QUICK_REPLY: &str = "Sure! Here is a quick answer, with \
+                                         a [link](https://lexe.app) and some \
+                                         `code`.";
+
+    pub(super) const LISBON_REASONING: &str = "March in Lisbon: mild, some \
+                                              rain. Group the days by \
+                                              neighborhood to keep the walks \
+                                              short.";
+
+    pub(super) const LISBON: &str = "\
+## Three days in Lisbon
+
+March is mild, around **17 °C**, and quieter than summer, so the walking is \
+easy.
+
+### Day 1: Alfama and the castle
+- Morning: walk up to *Castelo de São Jorge* before the crowds.
+- Lunch: grilled sardines in Alfama.
+- Evening: fado in a small *casa de fados*.
+
+### Day 2: Belém
+1. Pastéis de Belém, early, while they're warm.
+2. The Jerónimos Monastery.
+3. Walk along the river to the MAAT.
+
+### Day 3: Markets and viewpoints
+
+| Stop | Why |
+|---|---|
+| Time Out Market | Many kitchens under one roof |
+| Miradouro da Senhora do Monte | The best view at sunset |
+| LX Factory | Books and coffee |
+
+> Buy a *Viva Viagem* card for the trams and the metro.";
+
+    pub(super) const TIDY_REASONING: &str = "Sorting by type: list the files, \
+                                            group them by extension, and ask \
+                                            before moving anything.";
+
+    pub(super) const DOWNLOADS: &str = "\
+invoice-october.pdf
+invoice-november.pdf
+IMG_2041.png
+IMG_2042.png
+screenshot.png
+setup.dmg
+notes.txt";
+
+    pub(super) const TIDY_PLAN: &str = "\
+There are 7 files. I'd sort them like this:
+
+- `pdfs/`: the 2 invoices
+- `images/`: the 3 pictures
+- `installers/`: `setup.dmg`
+
+`notes.txt` can stay where it is.";
+
+    pub(super) const TIDY_DONE: &str = "Done. Your Downloads folder now has \
+                                       `pdfs/`, `images/` and `installers/`.";
+
+    pub(super) const REPORT_REASONING: &str = "Bullet points from notes.md, \
+                                              then email it. Sending email \
+                                              needs approval.";
+
+    pub(super) const REPORT: &str = "\
+**Weekly report**
+
+- Shipped the new sign-in flow
+- Fixed 12 bugs, 3 of them crashes
+- Next week: the wallet's first screens
+
+I'll email this to the team.";
+
+    /// A shell call's input.
+    pub(super) fn shell(command: &str) -> String {
+        json!({ "command": command }).to_string()
+    }
+
+    pub(super) fn summary_call() -> String {
+        let content = "# Summary\n\n- Ideas: a reading list, and a garden \
+                       plan\n- To do: book flights\n- Trip: Lisbon, in March\n";
+        json!({ "path": "~/notes/summary.md", "content": content }).to_string()
+    }
+
+    pub(super) fn tidy_call() -> String {
+        shell(
+            "cd ~/Downloads && mkdir -p pdfs images installers && mv *.pdf \
+             pdfs/ && mv *.png images/ && mv *.dmg installers/",
+        )
+    }
+
+    pub(super) fn email_call() -> String {
+        let body = REPORT.lines().filter(|line| line.starts_with("- "));
+        let body = body.collect::<Vec<_>>().join("\n");
+        json!({
+            "to": "team@example.com",
+            "subject": "Weekly report",
+            "body": body,
+        })
+        .to_string()
+    }
+
+    /// A long reply, to test long messages.
+    pub(super) fn long_reply() -> String {
+        (1..=30)
+            .map(|i| {
+                format!(
+                    "## Part {i}\n\nThis is part {i} of a long reply. It has \
+                     a paragraph with **bold**, *italic* and `code`, a list, \
+                     and a code block.\n\n- The first point of part {i}\n- \
+                     The second point, a little longer, to wrap on a phone\n\n\
+                     ```rust\nfn part_{i}() -> u32 {{\n    {i}\n}}\n```\n\n"
+                )
+            })
+            .collect()
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    pub(super) fn account_number(
+        account: &str,
+    ) -> Result<AccountNumber, ErrorView> {
+        let message = "Not a 10-digit account number";
+        let error = || ErrorView::new(ErrorKind::AccountNumber, message);
+        account.parse().map_err(|_| error())
+    }
+
+    /// Checks a new password against the rules.
+    pub(super) fn check_password(
+        password: &str,
+        user_inputs: &[&str],
+    ) -> Result<(), ErrorView> {
+        validate_password(password, user_inputs)
+            .map_err(|e| ErrorView::new(ErrorKind::Password, e.to_string()))
+    }
+
+    /// A new chat's title, from its first message: its first few words.
+    pub(super) fn title(text: &str) -> String {
+        let words = text.split_whitespace().take(5).collect::<Vec<_>>();
+        match words.is_empty() {
+            true => "New chat".to_owned(),
+            false => words.join(" "),
+        }
+    }
+
+    /// `text` in pieces of about `len` bytes, cut after a space where one is
+    /// near.
+    pub(super) fn pieces(text: &str, len: usize) -> Vec<&str> {
+        let mut pieces = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut end = len.min(rest.len());
+            while !rest.is_char_boundary(end) {
+                end += 1;
+            }
+            // Run on to the end of a word, unless it is long.
+            let word_end = rest[end..]
+                .find(char::is_whitespace)
+                .map(|i| end + i + 1)
+                .filter(|word_end| *word_end <= end + len)
+                .unwrap_or(end);
+            let mut cut = word_end.min(rest.len());
+            while !rest.is_char_boundary(cut) {
+                cut += 1;
+            }
+            let (piece, after) = rest.split_at(cut);
+            pieces.push(piece);
+            rest = after;
+        }
+        pieces
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::{collections::HashMap, task};
+
+    use futures_util::StreamExt;
+    use tokio::{runtime::Handle, time::timeout};
+
+    use super::*;
+    use crate::{
+        client::Updates,
+        platform::native::NativePlatform,
+        update::Update,
+        view::{
+            ApprovalState, Block, BlockContent, ChatSummary, ChatView,
+            ErrorView, HomeView, RunView, SessionView, ToolStatus, TurnOutcome,
+        },
+    };
+
+    /// What a UI holds: the views, as it applies the updates.
+    #[derive(Debug, Default, PartialEq)]
+    struct Mirror {
+        session: Option<SessionView>,
+        chats: Vec<ChatSummary>,
+        chat: Option<ChatView>,
+        blocks: Vec<Block>,
+        homes: Vec<HomeView>,
+        credits: Option<CreditsView>,
+    }
+
+    /// A [`Mirror`] fed by a subscription, and what it was told once.
+    struct Ui {
+        mirror: Mirror,
+        updates: Updates,
+        composer: Option<(String, String)>,
+        errors: Vec<ErrorView>,
+    }
+
+    impl Mirror {
+        fn apply(&mut self, update: Update) {
+            match update {
+                Update::Session { session } => self.session = Some(session),
+                Update::Chats { chats } => self.chats = chats,
+                Update::Chat { chat } => {
+                    let id = |chat: &Option<ChatView>| {
+                        chat.as_ref().map(|chat| chat.id.clone())
+                    };
+                    if id(&chat) != id(&self.chat) {
+                        self.blocks.clear();
+                    }
+                    self.chat = chat;
+                }
+                Update::Blocks { chat, keys, blocks } => {
+                    assert_eq!(Some(&chat), self.chat.as_ref().map(|c| &c.id));
+                    let keys = keys.unwrap_or_else(|| {
+                        self.blocks.iter().map(|b| b.key.clone()).collect()
+                    });
+                    let mut by_key = self
+                        .blocks
+                        .drain(..)
+                        .map(|block| (block.key.clone(), block))
+                        .collect::<HashMap<_, _>>();
+                    for block in blocks {
+                        by_key.insert(block.key.clone(), block);
+                    }
+                    self.blocks = keys
+                        .iter()
+                        .map(|key| {
+                            by_key.remove(key).expect("Each key's block")
+                        })
+                        .collect();
+                }
+                Update::Homes { homes } => self.homes = homes,
+                Update::Credits { credits } => self.credits = credits,
+                Update::Composer { .. } | Update::Error { .. } =>
+                    unreachable!("Not a view"),
+            }
+        }
+
+        /// A new subscriber's views.
+        fn snapshot(client: &Client) -> Self {
+            let mut updates = client.subscribe();
+            let mut mirror = Self::default();
+            let waker = task::Waker::noop();
+            let mut cx = task::Context::from_waker(waker);
+            while let task::Poll::Ready(Some(update)) =
+                updates.poll_next_unpin(&mut cx)
+            {
+                mirror.apply(update);
+            }
+            mirror
+        }
+    }
+
+    impl Ui {
+        fn new(client: &Client) -> Self {
+            Self {
+                mirror: Mirror::default(),
+                updates: client.subscribe(),
+                composer: None,
+                errors: Vec::new(),
+            }
+        }
+
+        /// Applies updates, a change's at a time, until `done` holds of the
+        /// views.
+        async fn until(&mut self, what: &str, done: impl Fn(&Mirror) -> bool) {
+            while !done(&self.mirror) {
+                let next =
+                    timeout(Duration::from_secs(600), self.updates.next());
+                let update = next.await.unwrap_or_else(|_| panic!("No {what}"));
+                self.apply(update.expect("The client lives"));
+                // The rest of the change's updates, sent with it.
+                let waker = task::Waker::noop();
+                let mut cx = task::Context::from_waker(waker);
+                while let task::Poll::Ready(Some(update)) =
+                    self.updates.poll_next_unpin(&mut cx)
+                {
+                    self.apply(update);
+                }
+            }
+        }
+
+        fn apply(&mut self, update: Update) {
+            // Every update survives JSON, as the web client takes it.
+            let json = serde_json::to_string(&update).unwrap();
+            let update = serde_json::from_str::<Update>(&json).unwrap();
+            match update {
+                Update::Composer { chat, text } =>
+                    self.composer = Some((chat, text)),
+                Update::Error { error } => self.errors.push(error),
+                update => self.mirror.apply(update),
+            }
+        }
+    }
+
+    fn ready(mirror: &Mirror) -> bool {
+        matches!(mirror.session, Some(SessionView::Ready { .. }))
+    }
+
+    fn signed_out_with(kind: ErrorKind) -> impl Fn(&Mirror) -> bool {
+        move |mirror| match &mirror.session {
+            Some(SessionView::SignedOut { error: Some(e) }) => e.kind == kind,
+            _ => false,
+        }
+    }
+
+    fn has(mirror: &Mirror, found: impl Fn(&BlockContent) -> bool) -> bool {
+        mirror.blocks.iter().any(|block| found(&block.content))
+    }
+
+    fn finished_with(block: &BlockContent, text: &str) -> bool {
+        match block {
+            BlockContent::Assistant {
+                markdown,
+                streaming: false,
+                ..
+            } => serde_json::to_string(markdown).unwrap().contains(text),
+            _ => false,
+        }
+    }
+
+    fn client(signed_in: bool) -> Client {
+        let platform = Arc::new(NativePlatform::new(Handle::current()));
+        Client::fake(platform, signed_in)
+    }
+
+    fn sign_in(password: &str) -> Intent {
+        Intent::SignIn {
+            account: "1234 567 890".to_owned(),
+            password: password.to_owned(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn signs_in_locks_and_unlocks() {
+        let client = client(false);
+        let mut ui = Ui::new(&client);
+        ui.until("session", |m| m.session.is_some()).await;
+
+        client.dispatch(Intent::SignIn {
+            account: "123".to_owned(),
+            password: "x".to_owned(),
+        });
+        ui.until("bad number", signed_out_with(ErrorKind::AccountNumber))
+            .await;
+        client.dispatch(sign_in(WRONG_PASSWORD));
+        ui.until("bad login", signed_out_with(ErrorKind::BadLogin))
+            .await;
+
+        client.dispatch(sign_in("correct horse"));
+        ui.until("stretching", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::Working {
+                    step: SessionStep::Stretching,
+                    ..
+                })
+            )
+        })
+        .await;
+        ui.until("ready", ready).await;
+        let titles = ui.mirror.chats.iter().map(|chat| chat.title.as_str());
+        assert_eq!(
+            titles.collect::<Vec<_>>(),
+            ["Weekly report", "Tidy Downloads", "Three days in Lisbon",]
+        );
+        let credits = CreditsView {
+            balance_cents: 1_234,
+        };
+        assert_eq!(ui.mirror.credits, Some(credits));
+
+        client.dispatch(Intent::Lock);
+        ui.until("locked", |m| {
+            matches!(m.session, Some(SessionView::Locked { error: None, .. }))
+        })
+        .await;
+        assert!(ui.mirror.chats.is_empty());
+        client.dispatch(Intent::Unlock {
+            password: WRONG_PASSWORD.to_owned(),
+        });
+        ui.until("wrong password", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::Locked { error: Some(_), .. })
+            )
+        })
+        .await;
+        client.dispatch(Intent::Unlock {
+            password: "correct horse".to_owned(),
+        });
+        ui.until("unlocked", |m| ready(m) && m.chats.len() == 3)
+            .await;
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn signs_up_with_a_recovery_code() {
+        let client = client(false);
+        let mut ui = Ui::new(&client);
+        client.dispatch(Intent::SignUp {
+            password: "password1".to_owned(),
+            email: None,
+        });
+        ui.until("weak password", signed_out_with(ErrorKind::Password))
+            .await;
+
+        client.dispatch(Intent::SignUp {
+            password: "a long and unusual passphrase".to_owned(),
+            email: None,
+        });
+        ui.until("code", |m| {
+            matches!(m.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+        let Some(SessionView::RecoveryCode { code, .. }) = &ui.mirror.session
+        else {
+            unreachable!("Just matched");
+        };
+        BotSeed::from_recovery_code(code).unwrap();
+        client.dispatch(Intent::RecoveryCodeSaved);
+        ui.until("ready", ready).await;
+        assert!(ui.mirror.chats.is_empty());
+        assert_eq!(ui.mirror.homes.len(), 1);
+    }
+
+    /// A new chat wakes the cloud home, which streams a reply with a tool
+    /// call and asks for approval; the approval runs the call.
+    #[tokio::test(start_paused = true)]
+    async fn runs_a_chat() {
+        let client = client(true);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Look at my notes".to_owned(),
+        });
+        ui.until("pending send", |m| {
+            m.chat.as_ref().is_some_and(|chat| chat.pending)
+                && has(m, |b| matches!(b, BlockContent::PendingSend { .. }))
+        })
+        .await;
+        assert!(ui.mirror.chats[0].pending);
+        ui.until("waking", |m| {
+            let waking = |home: &HomeView| {
+                matches!(home.state, HomeState::Waking { .. })
+            };
+            m.homes.iter().any(waking)
+        })
+        .await;
+
+        // The home's user node replaces the pending send.
+        ui.until("user message", |m| {
+            has(m, |b| matches!(b, BlockContent::User { mine: true, .. }))
+                && !has(m, |b| matches!(b, BlockContent::PendingSend { .. }))
+        })
+        .await;
+        ui.until("streaming", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::Assistant {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+        ui.until("approval", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::Approval {
+                        state: ApprovalState::Asked { .. },
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+        let chat = ui.mirror.chat.clone().unwrap();
+        assert!(!chat.pending);
+        assert_eq!(chat.run, RunView::WaitingApproval);
+        assert_eq!(ui.mirror.chats[0].title, "Look at my notes");
+        assert!(ui.mirror.chats[0].running);
+        assert!(has(&ui.mirror, |b| matches!(
+            b,
+            BlockContent::ToolCall {
+                status: ToolStatus::Done,
+                ..
+            }
+        )));
+        let call = ui.mirror.blocks.iter().find_map(|b| match &b.content {
+            BlockContent::Approval { call, .. } => Some(call.clone()),
+            _ => None,
+        });
+
+        client.dispatch(Intent::Approve {
+            chat: chat.id.clone(),
+            call: call.unwrap(),
+            allow: true,
+        });
+        ui.until("saved", |m| {
+            has(m, |b| finished_with(b, "Saved"))
+                && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+        })
+        .await;
+        assert!(has(&ui.mirror, |b| matches!(
+            b,
+            BlockContent::Approval {
+                state: ApprovalState::Answered { allow: true },
+                ..
+            }
+        )));
+        assert!(ui.errors.is_empty());
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// The seeded report shows a failed turn, an effect and branches, and a
+    /// rewind puts a message back in the composer.
+    #[tokio::test(start_paused = true)]
+    async fn shows_branches_and_rewinds() {
+        let client = client(true);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let report = ui.mirror.chats[0].id.clone();
+        client.dispatch(Intent::OpenChat {
+            chat: Some(report.clone()),
+        });
+        ui.until("blocks", |m| !m.blocks.is_empty()).await;
+
+        let kinds = ui.mirror.blocks.iter().map(|b| {
+            let json = serde_json::to_value(&b.content).unwrap();
+            json["kind"].as_str().unwrap().to_owned()
+        });
+        assert_eq!(
+            kinds.collect::<Vec<_>>(),
+            [
+                "user",
+                "reasoning",
+                "assistant",
+                "tool_call",
+                "approval",
+                "effect",
+                "assistant",
+                "user",
+                "assistant",
+                "turn_end",
+            ]
+        );
+        let Some(BlockContent::User {
+            node: edited,
+            branches: Some(branches),
+            mine: true,
+            ..
+        }) = ui.mirror.blocks.first().map(|b| b.content.clone())
+        else {
+            panic!("Not an edited message");
+        };
+        assert_eq!((branches.index, branches.count), (1, 2));
+        assert!(matches!(
+            ui.mirror.blocks.last().map(|b| &b.content),
+            Some(BlockContent::TurnEnd {
+                outcome: TurnOutcome::Failed { .. }
+            })
+        ));
+
+        // The first branch, whose turn failed.
+        client.dispatch(Intent::ShowBranch {
+            chat: report.clone(),
+            node: branches.previous.unwrap(),
+        });
+        ui.until("the first branch", |m| m.blocks.len() == 3).await;
+        assert!(matches!(
+            ui.mirror.blocks[2].content,
+            BlockContent::TurnEnd {
+                outcome: TurnOutcome::Failed { .. }
+            }
+        ));
+        let Some(BlockContent::User { node: first, .. }) =
+            ui.mirror.blocks.first().map(|b| b.content.clone())
+        else {
+            panic!("Not a message");
+        };
+        assert_ne!(first, edited);
+
+        client.dispatch(Intent::Rewind {
+            chat: report.clone(),
+            node: first,
+        });
+        ui.until("rewound", |m| m.blocks.is_empty()).await;
+        let composer = ui.composer.clone().unwrap();
+        let text = "Draft the weekly report from notes.md";
+        assert_eq!(composer, (report, text.to_owned()));
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// The machine home streams once paired, and `stop` ends a turn early.
+    #[tokio::test(start_paused = true)]
+    async fn pairs_and_stops() {
+        let client = client(true);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let laptop = ui.mirror.homes.iter().find(|h| h.name == "Work laptop");
+        let laptop = laptop.unwrap().id.clone();
+        let laptop_state = |m: &Mirror| {
+            let home = m.homes.iter().find(|home| home.id == laptop);
+            home.unwrap().state.clone()
+        };
+
+        client.dispatch(Intent::Pair {
+            home: laptop.clone(),
+            code: "1111 1111".to_owned(),
+        });
+        ui.until("wrong code", |m| {
+            matches!(
+                laptop_state(m),
+                HomeState::Unpaired {
+                    pairing: PairingState::NeedsCode { error: Some(_) }
+                }
+            )
+        })
+        .await;
+        client.dispatch(Intent::Pair {
+            home: laptop.clone(),
+            code: PAIRING_CODE.to_owned(),
+        });
+        ui.until("paired", |m| {
+            matches!(laptop_state(m), HomeState::Online { .. })
+        })
+        .await;
+
+        client.dispatch(Intent::SelectHome { home: laptop });
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Write something long".to_owned(),
+        });
+        ui.until("streaming", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::Assistant {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+        let chat = ui.mirror.chat.clone().unwrap().id;
+        client.dispatch(Intent::Stop { chat });
+        ui.until("stopped", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::TurnEnd {
+                        outcome: TurnOutcome::Stopped
+                    }
+                )
+            })
+        })
+        .await;
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// `stop` ends a turn that waits for an approval.
+    #[tokio::test(start_paused = true)]
+    async fn stops_a_turn_at_an_approval() {
+        let client = client(true);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Look at my notes".to_owned(),
+        });
+        ui.until("approval", |m| {
+            m.chat
+                .as_ref()
+                .is_some_and(|chat| chat.run == RunView::WaitingApproval)
+        })
+        .await;
+
+        let chat = ui.mirror.chat.clone().unwrap().id;
+        client.dispatch(Intent::Stop { chat });
+        ui.until("stopped", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::TurnEnd {
+                        outcome: TurnOutcome::Stopped
+                    }
+                )
+            }) && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+        })
+        .await;
+        assert!(!ui.mirror.chats[0].running);
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    #[test]
+    fn pieces_cover_the_text() {
+        let long = script::long_reply();
+        for text in ["", "a", "Hello, wörld! ünïcode 🎉 text", &long] {
+            for len in [1, 3, 6, 24] {
+                assert_eq!(helpers::pieces(text, len).concat(), text);
+            }
+        }
+    }
+}

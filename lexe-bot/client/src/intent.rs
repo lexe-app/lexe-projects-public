@@ -1,0 +1,140 @@
+//! What a user can do: the UI sends each as an [`Intent`] to
+//! [`Client::dispatch`](crate::client::Client::dispatch), and sees what came of
+//! it in the [`Update`](crate::update::Update)s that follow.
+
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
+use ts_rs::TS;
+
+/// Something the user did, tagged by its `kind`. Ids are those the views
+/// give: hex strings. An intent that makes no sense now, such as a send
+/// while signed out, does nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Intent {
+    // --- Account --- //
+    /// Creates an account. A password that breaks the rules fails at once,
+    /// with an error of kind `password`.
+    SignUp {
+        password: String,
+        email: Option<String>,
+    },
+    /// Signs in to an existing account on this device.
+    SignIn {
+        /// As typed: ten digits, spaces allowed.
+        account: String,
+        password: String,
+    },
+    /// Signs in with the recovery code, and sets a new password.
+    Recover {
+        /// As typed: ten digits, spaces allowed.
+        account: String,
+        /// As typed: case, spaces and dashes don't matter.
+        code: String,
+        password: String,
+    },
+    /// The user wrote down the recovery code.
+    RecoveryCodeSaved,
+    Unlock {
+        password: String,
+    },
+    /// Forgets the keys until `unlock`.
+    Lock,
+    /// Forgets the account on this device.
+    SignOut,
+    ChangePassword {
+        current: String,
+        password: String,
+    },
+
+    // --- Chats --- //
+    /// Shows a chat, or none.
+    OpenChat {
+        chat: Option<String>,
+    },
+    /// Sends a message to `chat`, or to a new chat on the selected home,
+    /// which opens. One sent while a turn runs steers it or follows it.
+    Send {
+        chat: Option<String>,
+        text: String,
+    },
+    /// Interrupts the chat's turn.
+    Stop {
+        chat: String,
+    },
+    /// Rewinds to just before user message `node`, and puts its text back
+    /// in the composer.
+    Rewind {
+        chat: String,
+        node: String,
+    },
+    /// Sends `text` in place of user message `node`, as a new branch.
+    Edit {
+        chat: String,
+        node: String,
+        text: String,
+    },
+    /// Runs again from the user message `node` answers, or `node` itself,
+    /// as a new branch.
+    Regenerate {
+        chat: String,
+        node: String,
+    },
+    /// Shows the branch `node` is on: a sibling a block's `branches` names.
+    ShowBranch {
+        chat: String,
+        node: String,
+    },
+    /// A new chat on the same home that shares `chat`'s history up to
+    /// `node`, or none of it, and opens.
+    Fork {
+        chat: String,
+        node: Option<String>,
+    },
+    Rename {
+        chat: String,
+        title: String,
+    },
+    SetModel {
+        chat: String,
+        model: String,
+    },
+    /// Hides the chat for good.
+    Delete {
+        chat: String,
+    },
+    /// Answers the tool call `call` that an approval block asks about.
+    Approve {
+        chat: String,
+        call: String,
+        allow: bool,
+    },
+
+    // --- Hints --- //
+    /// The composer gained focus, in `chat` or a new chat's: the home
+    /// wakes and gets ready.
+    Focus {
+        chat: Option<String>,
+    },
+    /// The first keystroke in the composer: the home warms the model's
+    /// cache for `chat`.
+    Typing {
+        chat: Option<String>,
+    },
+
+    // --- Homes --- //
+    /// Where new chats go.
+    SelectHome {
+        home: String,
+    },
+    /// Wakes the cloud home.
+    Wake {
+        home: String,
+    },
+    /// Pairs this device with machine home `home`, with the code it shows.
+    Pair {
+        home: String,
+        code: String,
+    },
+}

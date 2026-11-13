@@ -1,0 +1,453 @@
+//! The view models: what a UI renders, as [`Update`](crate::update::Update)s
+//! hand them over. Plain data, so that both bindings take them as they are:
+//! ids are lowercase hex strings, times are unix milliseconds, and an enum
+//! with data is tagged by its `kind` in JSON.
+
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
+use ts_rs::TS;
+
+use crate::markdown::MdBlock;
+
+// --- Session --- //
+
+/// The account on this device, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionView {
+    /// No account on this device, so the UI offers sign-up, sign-in and
+    /// recovery.
+    SignedOut {
+        /// Why the last attempt failed.
+        error: Option<ErrorView>,
+    },
+    /// Signing up, signing in, recovering or unlocking.
+    Working {
+        task: SessionTask,
+        step: SessionStep,
+    },
+    /// A new account's recovery code, shown once. The UI asks the user to
+    /// write it down, then sends `recovery_code_saved`.
+    RecoveryCode {
+        /// The account number, as `1234 567 890`.
+        account: String,
+        /// The code, in groups of four letters and digits.
+        code: String,
+    },
+    /// Signed in and unlocked.
+    Ready { account: AccountView },
+    /// Signed in, but locked until `unlock` with the password.
+    Locked {
+        /// The account number, as `1234 567 890`.
+        account: String,
+        /// Why the last unlock failed.
+        error: Option<ErrorView>,
+    },
+}
+
+/// What a session that is `working` works on.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SessionTask {
+    SignUp,
+    SignIn,
+    Recover,
+    Unlock,
+}
+
+/// How far a `SessionTask` is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStep {
+    /// Talking to lexe.bot's server.
+    Contacting,
+    /// Stretching the password, which takes a few seconds on purpose.
+    Stretching,
+    /// Opening the account's keys.
+    Unlocking,
+    /// Reading the account's chats.
+    Syncing,
+}
+
+/// The unlocked account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct AccountView {
+    /// The account number, as `1234 567 890`.
+    pub number: String,
+    pub email: Option<String>,
+    /// The last `change_password`, until the next.
+    pub password_change: Option<TaskView>,
+}
+
+/// A task the user waits on, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskView {
+    Working,
+    Failed { error: ErrorView },
+    Done,
+}
+
+/// Something that failed, for the user.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ErrorView {
+    pub kind: ErrorKind,
+    /// What to tell the user.
+    pub message: String,
+}
+
+impl ErrorView {
+    pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+/// What an `ErrorView` is about, so a UI can put it by the right field.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    /// A new password breaks the rules: too short, too long, or too weak.
+    Password,
+    /// Not a 10-digit account number.
+    AccountNumber,
+    /// Not a recovery code, or another account's.
+    RecoveryCode,
+    /// The account number or the password is wrong.
+    BadLogin,
+    /// Too many attempts; try again later.
+    RateLimited,
+    /// The server or the network failed.
+    Network,
+    /// Anything else.
+    Other,
+}
+
+// --- Chats --- //
+
+/// A chat in the list of chats, newest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ChatSummary {
+    pub id: String,
+    /// The home it runs on.
+    pub home: String,
+    pub title: String,
+    /// The last thing that happened in it.
+    pub updated_at: u64,
+    /// A turn is under way.
+    pub running: bool,
+    /// Asked for, and not yet started by its home.
+    pub pending: bool,
+}
+
+/// The open chat. Its blocks come in `blocks` updates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ChatView {
+    pub id: String,
+    pub home: String,
+    pub title: String,
+    /// None for the account's default.
+    pub model: Option<String>,
+    pub run: RunView,
+    /// Asked for, and not yet started by its home.
+    pub pending: bool,
+}
+
+/// What the agent is doing in a chat.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RunView {
+    Idle,
+    /// A request waits for its home, which may be asleep.
+    Queued,
+    /// The model is answering.
+    Thinking,
+    /// A tool runs.
+    Tool,
+    /// A tool call waits for the user's approval.
+    WaitingApproval,
+    /// The computer is starting for a tool call.
+    Waking,
+}
+
+/// A block of the open chat. Its `key` is stable for as long as it is
+/// shown, so a UI redraws only the blocks an update names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct Block {
+    pub key: String,
+    /// When it was written; none while it streams.
+    pub at: Option<u64>,
+    pub content: BlockContent,
+}
+
+/// What a `Block` shows, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlockContent {
+    /// A message from the user.
+    User {
+        /// Rewind, edit, regenerate and fork name it.
+        node: String,
+        text: String,
+        attachments: Vec<AttachmentView>,
+        /// Sent from this device.
+        mine: bool,
+        branches: Option<Branches>,
+    },
+    /// A message sent and not yet in the chat. Its home's answer replaces
+    /// it with a `user` block.
+    PendingSend {
+        text: String,
+        attachments: Vec<AttachmentView>,
+    },
+    /// The agent's reply.
+    Assistant {
+        node: String,
+        markdown: Vec<MdBlock>,
+        /// Still being written.
+        streaming: bool,
+        /// The model that wrote it; empty while it streams.
+        model: String,
+        branches: Option<Branches>,
+    },
+    /// The agent's reasoning before its reply.
+    Reasoning {
+        node: String,
+        markdown: Vec<MdBlock>,
+        streaming: bool,
+    },
+    /// A tool call, with its result once there is one.
+    ToolCall {
+        node: String,
+        /// The tool; none while the call is still being written.
+        name: Option<String>,
+        /// The call's arguments, as JSON text.
+        input: String,
+        status: ToolStatus,
+        /// What it gave back so far.
+        output: Vec<OutputPart>,
+        branches: Option<Branches>,
+    },
+    /// The agent asks to run a tool call, which waits for the answer.
+    Approval {
+        /// The tool call's node, which `approve` names.
+        call: String,
+        name: String,
+        /// The call's arguments, as JSON text.
+        input: String,
+        state: ApprovalState,
+    },
+    /// Compaction: stands for everything before it.
+    Summary {
+        node: String,
+        markdown: Vec<MdBlock>,
+    },
+    /// Something the agent did that can't be taken back, such as a payment.
+    /// Rewinding or forking past it doesn't undo it.
+    Effect {
+        node: String,
+        what: String,
+        /// JSON text.
+        detail: String,
+    },
+    /// A turn that ended early.
+    TurnEnd { outcome: TurnOutcome },
+}
+
+/// A file attached to a message or given back by a tool.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct AttachmentView {
+    /// The sealed blob's hash.
+    pub hash: String,
+    pub name: Option<String>,
+    /// e.g. `image/png`.
+    pub media_type: String,
+    pub size: u64,
+}
+
+/// Where a block's node sits among its siblings: the other replies to the
+/// same message, as an edit or a regeneration makes. `show_branch` with
+/// `previous` or `next` shows another.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct Branches {
+    /// From 0.
+    pub index: u32,
+    pub count: u32,
+    pub previous: Option<String>,
+    pub next: Option<String>,
+}
+
+/// Where a tool call is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    /// The model is still writing the call.
+    Writing,
+    /// Waits for the user's approval.
+    Waiting,
+    /// The user denied it.
+    Denied,
+    Running,
+    Done,
+    Failed,
+}
+
+/// A piece of a tool's output, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OutputPart {
+    Text { text: String },
+    File { file: AttachmentView },
+}
+
+/// Where an approval is, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApprovalState {
+    /// Waits for `approve`.
+    Asked {
+        /// The answer must be signed, as for a payment, so this device must
+        /// be unlocked.
+        signed: bool,
+    },
+    /// This device answered, and the home hasn't taken it yet.
+    Answering {
+        allow: bool,
+    },
+    Answered {
+        allow: bool,
+    },
+}
+
+/// How a turn ended early, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TurnOutcome {
+    /// `stop` interrupted it.
+    Stopped,
+    /// It failed, or its home refused the request.
+    Failed { message: String },
+}
+
+// --- Homes --- //
+
+/// A home: one `botd`, on the cloud desktop or the user's machine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct HomeView {
+    pub id: String,
+    pub kind: HomeKind,
+    /// e.g. "Cloud" or "Work laptop".
+    pub name: String,
+    /// Where a new chat goes.
+    pub selected: bool,
+    pub state: HomeState,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HomeKind {
+    /// The account's lexe.cloud desktop.
+    Cloud,
+    /// The user's own machine.
+    Machine,
+}
+
+/// How a home is, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HomeState {
+    /// The cloud desktop sleeps. A request, or `wake`, wakes it.
+    Asleep,
+    /// The cloud desktop wakes.
+    Waking {
+        step: WakeStep,
+    },
+    /// The machine's `botd` isn't connected.
+    Offline,
+    /// Opening the session to its `botd`.
+    Connecting,
+    /// This device must pair with the machine before using it: `pair` with
+    /// the code the machine shows.
+    Unpaired {
+        pairing: PairingState,
+    },
+    Online {
+        computer: ComputerView,
+    },
+    Failed {
+        error: ErrorView,
+    },
+}
+
+/// How far waking the cloud desktop is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WakeStep {
+    /// lexe.cloud places the desktop on a host.
+    Placing,
+    /// Checking the host runs a release lexe.cloud published.
+    Verifying,
+    /// Handing the host the desktop's keys.
+    Provisioning,
+    /// `botd` starts.
+    Starting,
+}
+
+/// Where pairing with a machine is, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PairingState {
+    /// Waits for the code.
+    NeedsCode {
+        /// Why the last code failed.
+        error: Option<ErrorView>,
+    },
+    Checking,
+}
+
+/// The computer the agent's tools act on.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerView {
+    /// Asleep, or not started.
+    Absent,
+    Starting,
+    Ready,
+    Failed,
+}
+
+// --- Credits --- //
+
+/// The account's prepaid credit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CreditsView {
+    /// In US cents; negative once usage passes the plan's credit.
+    pub balance_cents: i64,
+}

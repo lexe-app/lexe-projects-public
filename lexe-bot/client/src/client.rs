@@ -1,0 +1,656 @@
+//! [`Client`]: takes the user's [`Intent`]s and streams [`Update`]s to the
+//! views.
+//!
+//! All state sits behind one lock, in `State`. An intent changes it at once,
+//! such as a send that shows before the log has it, and asks the backend for
+//! `Effect`s: what needs the network. The backend's tasks feed what comes
+//! back (records, session messages, progress) into the state the same way.
+//! After each change the views are rendered again, and the updates are what
+//! differs from those last sent.
+
+use std::{
+    collections::HashMap,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard},
+    task::{Context, Poll},
+};
+
+use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures_core::Stream;
+use lexe_bot_core::{
+    ids::{AccountNumber, ChatId, HomeId, ModelId},
+    log::{Body, Gate, Payload, Record, Request},
+    session::ToHome,
+};
+use lexe_crypto::{ed25519, rng::SysRng};
+
+use crate::{
+    account::AccountState,
+    intent::Intent,
+    platform::{MaybeSendSync, Platform},
+    update::Update,
+    view::{
+        AccountView, Block, ChatSummary, ChatView, CreditsView, ErrorKind,
+        ErrorView, HomeView, SessionStep, SessionTask, SessionView, TaskView,
+    },
+};
+
+/// The clients' core. Cloning it is cheap, and every clone is the same
+/// client.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+/// The [`Update`]s a [`Client`] streams.
+pub struct Updates(UnboundedReceiver<Update>);
+
+/// What a [`Client`] shares with its backend's tasks.
+pub(crate) struct Inner {
+    pub platform: Arc<dyn Platform>,
+    state: Mutex<State>,
+    backend: Box<dyn Backend>,
+}
+
+/// What needs the network, which the backend does.
+pub(crate) enum Effect {
+    /// One of the account's intents: sign up, in or out, recover, lock,
+    /// unlock, change the password.
+    Account(Intent),
+    /// Appends this device's records to the log.
+    Append(Vec<Record>),
+    /// Sends `message` on `home`'s session.
+    Session {
+        home: HomeId,
+        message: ToHome,
+    },
+    Wake(HomeId),
+    Pair {
+        home: HomeId,
+        code: String,
+    },
+}
+
+/// Where a client's effects go.
+pub(crate) trait Backend: MaybeSendSync {
+    /// Starts `effect`, spawning what waits.
+    fn run(&self, inner: &Arc<Inner>, effect: Effect);
+}
+
+/// Everything a client knows.
+pub(crate) struct State {
+    pub session: Session,
+    /// The views as last sent.
+    sent: Views,
+    subscribers: Vec<UnboundedSender<Update>>,
+    /// Updates to send once, after the next views: composers and errors.
+    once: Vec<Update>,
+}
+
+/// The account on this device.
+pub(crate) enum Session {
+    SignedOut {
+        error: Option<ErrorView>,
+    },
+    Working {
+        task: SessionTask,
+        step: SessionStep,
+        /// The account, while it unlocks.
+        account: Option<Box<Account>>,
+    },
+    /// A new account, until its recovery code is saved.
+    RecoveryCode {
+        code: String,
+        account: Box<Account>,
+    },
+    Ready(Box<Account>),
+    Locked {
+        account: Box<Account>,
+        error: Option<ErrorView>,
+    },
+}
+
+/// A signed-in account.
+pub(crate) struct Account {
+    pub number: AccountNumber,
+    pub email: Option<String>,
+    pub password_change: Option<TaskView>,
+    /// Signs approvals that a gate wants signed.
+    pub account_key: ed25519::KeyPair,
+    pub state: AccountState,
+}
+
+/// What the UI was last sent.
+#[derive(Default)]
+struct Views {
+    session: Option<SessionView>,
+    chats: Vec<ChatSummary>,
+    chat: Option<ChatView>,
+    /// The open chat's blocks; none without one.
+    blocks: Vec<Block>,
+    homes: Vec<HomeView>,
+    credits: Option<CreditsView>,
+}
+
+impl Client {
+    pub(crate) fn with_backend(
+        platform: Arc<dyn Platform>,
+        session: Session,
+        backend: Box<dyn Backend>,
+    ) -> Self {
+        let mut state = State {
+            session,
+            sent: Views::default(),
+            subscribers: Vec::new(),
+            once: Vec::new(),
+        };
+        state.emit();
+        let inner = Inner {
+            platform,
+            state: Mutex::new(state),
+            backend,
+        };
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    /// Does what the user asked. What comes of it shows in the updates.
+    pub fn dispatch(&self, intent: Intent) {
+        let now = self.inner.platform.now_ms();
+        let effects = self.inner.update(|state| state.dispatch(intent, now));
+        for effect in effects {
+            self.inner.backend.run(&self.inner, effect);
+        }
+    }
+
+    /// Streams the updates from now on, after an update of each view as it
+    /// is now.
+    pub fn subscribe(&self) -> Updates {
+        let (tx, rx) = mpsc::unbounded();
+        let mut state = self.inner.lock();
+        for update in state.sent.snapshot() {
+            let _ = tx.unbounded_send(update);
+        }
+        state.subscribers.push(tx);
+        Updates(rx)
+    }
+}
+
+impl Stream for Updates {
+    type Item = Update;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Update>> {
+        Pin::new(&mut self.0).poll_next(cx)
+    }
+}
+
+impl Inner {
+    /// Changes the state with `change`, then sends the updates.
+    pub fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
+        let mut state = self.lock();
+        let result = change(&mut state);
+        state.emit();
+        result
+    }
+
+    /// Changes the signed-in account's state, if there is one.
+    pub fn update_account(&self, change: impl FnOnce(&mut Account)) {
+        self.update(|state| {
+            if let Some(account) = state.session.account_mut() {
+                change(account);
+            }
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A panic while locked leaves no half-made change worth refusing.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl State {
+    /// Applies `intent`, at `now` in unix milliseconds.
+    fn dispatch(&mut self, intent: Intent, now: u64) -> Vec<Effect> {
+        match intent {
+            Intent::SignUp { .. }
+            | Intent::SignIn { .. }
+            | Intent::Recover { .. }
+            | Intent::Unlock { .. }
+            | Intent::Lock
+            | Intent::SignOut
+            | Intent::ChangePassword { .. } => vec![Effect::Account(intent)],
+            Intent::RecoveryCodeSaved => {
+                if let Session::RecoveryCode { .. } = self.session {
+                    let account = self.session.take_account();
+                    let account = account.expect("A new account");
+                    self.session = Session::Ready(account);
+                }
+                Vec::new()
+            }
+            intent => {
+                let Session::Ready(account) = &mut self.session else {
+                    return Vec::new();
+                };
+                match account.dispatch(intent, now, &mut self.once) {
+                    Ok(effects) => effects,
+                    Err(error) => {
+                        self.once.push(Update::Error { error });
+                        Vec::new()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends what changed since the views were last sent.
+    fn emit(&mut self) {
+        let views = self.render();
+        let mut updates = self.sent.diff(views);
+        updates.append(&mut self.once);
+        if let Some(account) = self.session.account_mut() {
+            let errors = account.state.errors.drain(..);
+            updates.extend(errors.map(|error| Update::Error { error }));
+        }
+        if updates.is_empty() {
+            return;
+        }
+        self.subscribers.retain(|subscriber| {
+            updates
+                .iter()
+                .all(|update| subscriber.unbounded_send(update.clone()).is_ok())
+        });
+    }
+
+    fn render(&mut self) -> Views {
+        let session = match &self.session {
+            Session::SignedOut { error } => SessionView::SignedOut {
+                error: error.clone(),
+            },
+            Session::Working { task, step, .. } => SessionView::Working {
+                task: *task,
+                step: *step,
+            },
+            Session::RecoveryCode { code, account } =>
+                SessionView::RecoveryCode {
+                    account: account.number.to_string(),
+                    code: code.clone(),
+                },
+            Session::Ready(account) => SessionView::Ready {
+                account: AccountView {
+                    number: account.number.to_string(),
+                    email: account.email.clone(),
+                    password_change: account.password_change.clone(),
+                },
+            },
+            Session::Locked { account, error } => SessionView::Locked {
+                account: account.number.to_string(),
+                error: error.clone(),
+            },
+        };
+        let Session::Ready(account) = &mut self.session else {
+            return Views {
+                session: Some(session),
+                ..Views::default()
+            };
+        };
+        let state = &mut account.state;
+        let chat = state.chat_view();
+        let blocks = match (state.open, &chat) {
+            (Some(open), Some(_)) => state.blocks(open),
+            _ => Vec::new(),
+        };
+        Views {
+            session: Some(session),
+            chats: state.chat_summaries(),
+            chat,
+            blocks,
+            homes: state.home_views(),
+            credits: state.credits.clone(),
+        }
+    }
+}
+
+impl Session {
+    /// The signed-in account, locked or not.
+    pub fn account_mut(&mut self) -> Option<&mut Account> {
+        match self {
+            Self::RecoveryCode { account, .. }
+            | Self::Ready(account)
+            | Self::Locked { account, .. } => Some(account),
+            Self::Working { account, .. } => account.as_deref_mut(),
+            Self::SignedOut { .. } => None,
+        }
+    }
+
+    /// Takes the signed-in account, leaving the session signed out.
+    pub fn take_account(&mut self) -> Option<Box<Account>> {
+        let session = std::mem::replace(self, Self::SignedOut { error: None });
+        match session {
+            Self::RecoveryCode { account, .. }
+            | Self::Ready(account)
+            | Self::Locked { account, .. } => Some(account),
+            Self::Working { account, .. } => account,
+            Self::SignedOut { .. } => None,
+        }
+    }
+}
+
+impl Account {
+    /// Applies one of the chats' and homes' intents.
+    fn dispatch(
+        &mut self,
+        intent: Intent,
+        now: u64,
+        once: &mut Vec<Update>,
+    ) -> Result<Vec<Effect>, ErrorView> {
+        let state = &mut self.state;
+        let request = match intent {
+            Intent::OpenChat { chat } => {
+                let chat = chat.as_deref().map(|chat| state.known_chat(chat));
+                return Ok(state.open_chat(chat.transpose()?));
+            }
+            Intent::Send { chat: None, text } => {
+                let chat = ChatId::from_rng(&mut SysRng::new());
+                let home = state.new_chat_home().ok_or_else(|| {
+                    ErrorView::new(
+                        ErrorKind::Other,
+                        "There is no home to chat with",
+                    )
+                })?;
+                let request = Request::NewChat {
+                    chat,
+                    home,
+                    text,
+                    attachments: Vec::new(),
+                    model: None,
+                };
+                let record = state.write(now, Body::Request { request });
+                let mut effects = state.open_chat(Some(chat));
+                effects.push(Effect::Append(vec![record]));
+                return Ok(effects);
+            }
+            Intent::Send {
+                chat: Some(chat),
+                text,
+            } => Request::Send {
+                chat: state.known_chat(&chat)?,
+                text,
+                attachments: Vec::new(),
+            },
+            Intent::Stop { chat } => {
+                let chat = state.known_chat(&chat)?;
+                let home = state.chat_home(&chat).expect("Known");
+                let message = ToHome::Stop { chat };
+                return Ok(vec![Effect::Session { home, message }]);
+            }
+            Intent::Rewind { chat, node } => {
+                let chat = state.known_chat(&chat)?;
+                let node = state.user_node(&node)?;
+                let Payload::User { text, .. } = &node.payload else {
+                    unreachable!("A user node");
+                };
+                once.push(Update::Composer {
+                    chat: chat.to_string(),
+                    text: text.clone(),
+                });
+                Request::SetHead {
+                    chat,
+                    head: node.parent,
+                }
+            }
+            Intent::Edit { chat, node, text } => Request::Edit {
+                chat: state.known_chat(&chat)?,
+                node: state.user_node(&node)?.id,
+                text,
+                attachments: Vec::new(),
+            },
+            Intent::Regenerate { chat, node } => {
+                let chat = state.known_chat(&chat)?;
+                let mut node = state.node(&node)?;
+                while !matches!(node.payload, Payload::User { .. }) {
+                    let parent = node.parent.and_then(|p| state.model.node(&p));
+                    node = &parent
+                        .ok_or_else(|| {
+                            ErrorView::new(ErrorKind::Other, "No message")
+                        })?
+                        .node;
+                }
+                Request::Regenerate {
+                    chat,
+                    node: node.id,
+                }
+            }
+            Intent::ShowBranch { chat, node } => {
+                let chat = state.known_chat(&chat)?;
+                let node = state.node(&node)?.id;
+                Request::SetHead {
+                    chat,
+                    head: Some(state.newest_leaf(chat, node)),
+                }
+            }
+            Intent::Fork { chat, node } => {
+                let from_chat = state.known_chat(&chat)?;
+                let head = node.map(|node| state.node(&node).map(|n| n.id));
+                let head = head.transpose()?;
+                let home = state.chat_home(&from_chat).expect("Known");
+                let chat = ChatId::from_rng(&mut SysRng::new());
+                let request = Request::Fork {
+                    chat,
+                    home,
+                    from_chat,
+                    head,
+                };
+                let record = state.write(now, Body::Request { request });
+                let mut effects = state.open_chat(Some(chat));
+                effects.push(Effect::Append(vec![record]));
+                return Ok(effects);
+            }
+            Intent::Rename { chat, title } => Request::Rename {
+                chat: state.known_chat(&chat)?,
+                title,
+            },
+            Intent::SetModel { chat, model } => Request::SetModel {
+                chat: state.known_chat(&chat)?,
+                model: ModelId(model),
+            },
+            Intent::Delete { chat } => {
+                let chat = state.known_chat(&chat)?;
+                if state.open == Some(chat) {
+                    state.open = None;
+                }
+                let record = state.write(now, Body::Delete { chat });
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
+            Intent::Approve { chat, call, allow } => {
+                let chat = state.known_chat(&chat)?;
+                let node = state.node(&call)?;
+                let Payload::ToolCall {
+                    name, input, gate, ..
+                } = &node.payload
+                else {
+                    let error = ErrorView::new(ErrorKind::Other, "Not a call");
+                    return Err(error);
+                };
+                let sig = (*gate == Some(Gate::SignedApproval)).then(|| {
+                    let message =
+                        Request::approval_message(&node.id, allow, name, input);
+                    self.account_key.sign_raw(&message)
+                });
+                Request::Approve {
+                    chat,
+                    call: node.id,
+                    allow,
+                    sig,
+                }
+            }
+            Intent::Focus { chat } => {
+                let chat = chat.as_deref().map(|chat| state.known_chat(chat));
+                let chat = chat.transpose()?;
+                let home = chat.and_then(|chat| state.chat_home(&chat));
+                let Some(home) = home.or_else(|| state.new_chat_home()) else {
+                    return Ok(Vec::new());
+                };
+                let message = ToHome::Focus { chat };
+                return Ok(vec![Effect::Session { home, message }]);
+            }
+            // A new chat has nothing to warm yet.
+            Intent::Typing { chat: None } => return Ok(Vec::new()),
+            Intent::Typing { chat: Some(chat) } => {
+                let chat = state.known_chat(&chat)?;
+                let home = state.chat_home(&chat).expect("Known");
+                let message = ToHome::Typing { chat };
+                return Ok(vec![Effect::Session { home, message }]);
+            }
+            Intent::SelectHome { home } => {
+                state.selected = Some(state.known_home(&home)?);
+                return Ok(Vec::new());
+            }
+            Intent::Wake { home } =>
+                return Ok(vec![Effect::Wake(state.known_home(&home)?)]),
+            Intent::Pair { home, code } => {
+                let home = state.known_home(&home)?;
+                return Ok(vec![Effect::Pair { home, code }]);
+            }
+            Intent::SignUp { .. }
+            | Intent::SignIn { .. }
+            | Intent::Recover { .. }
+            | Intent::RecoveryCodeSaved
+            | Intent::Unlock { .. }
+            | Intent::Lock
+            | Intent::SignOut
+            | Intent::ChangePassword { .. } =>
+                unreachable!("The session's intents"),
+        };
+        let record = state.write(now, Body::Request { request });
+        Ok(vec![Effect::Append(vec![record])])
+    }
+}
+
+impl AccountState {
+    /// Opens `chat`, or none, and watches it.
+    fn open_chat(&mut self, chat: Option<ChatId>) -> Vec<Effect> {
+        if self.open == chat {
+            return Vec::new();
+        }
+        self.open = chat;
+        let Some((chat, home)) =
+            chat.and_then(|chat| Some((chat, self.chat_home(&chat)?)))
+        else {
+            return Vec::new();
+        };
+        // The home's first delta per item will carry all of it.
+        self.forget_live(chat);
+        let message = ToHome::Watch { chat: Some(chat) };
+        vec![Effect::Session { home, message }]
+    }
+}
+
+impl Views {
+    /// The updates from these views to `next`, which they become.
+    fn diff(&mut self, next: Self) -> Vec<Update> {
+        let mut updates = Vec::new();
+        if self.session != next.session
+            && let Some(session) = next.session.clone()
+        {
+            updates.push(Update::Session { session });
+        }
+        if self.chats != next.chats {
+            updates.push(Update::Chats {
+                chats: next.chats.clone(),
+            });
+        }
+        let id = |chat: &Option<ChatView>| chat.as_ref().map(|c| c.id.clone());
+        let switched = id(&self.chat) != id(&next.chat);
+        if self.chat != next.chat {
+            updates.push(Update::Chat {
+                chat: next.chat.clone(),
+            });
+        }
+        if let Some(chat) = &next.chat {
+            let previous = (!switched).then_some(self.blocks.as_slice());
+            let blocks = Self::blocks_update(&chat.id, previous, &next.blocks);
+            updates.extend(blocks);
+        }
+        if self.homes != next.homes {
+            updates.push(Update::Homes {
+                homes: next.homes.clone(),
+            });
+        }
+        if self.credits != next.credits {
+            updates.push(Update::Credits {
+                credits: next.credits.clone(),
+            });
+        }
+        *self = next;
+        updates
+    }
+
+    /// An update of each view.
+    fn snapshot(&self) -> Vec<Update> {
+        let mut updates = Vec::new();
+        if let Some(session) = self.session.clone() {
+            updates.push(Update::Session { session });
+        }
+        updates.push(Update::Chats {
+            chats: self.chats.clone(),
+        });
+        updates.push(Update::Chat {
+            chat: self.chat.clone(),
+        });
+        if let Some(chat) = &self.chat {
+            updates.extend(Self::blocks_update(&chat.id, None, &self.blocks));
+        }
+        updates.push(Update::Homes {
+            homes: self.homes.clone(),
+        });
+        updates.push(Update::Credits {
+            credits: self.credits.clone(),
+        });
+        updates
+    }
+
+    /// The update from `previous`, the blocks last sent of the same chat, to
+    /// `blocks`, if any changed.
+    fn blocks_update(
+        chat: &str,
+        previous: Option<&[Block]>,
+        blocks: &[Block],
+    ) -> Option<Update> {
+        let keys = |blocks: &[Block]| {
+            blocks
+                .iter()
+                .map(|block| block.key.clone())
+                .collect::<Vec<_>>()
+        };
+        let Some(previous) = previous else {
+            return Some(Update::Blocks {
+                chat: chat.to_owned(),
+                keys: Some(keys(blocks)),
+                blocks: blocks.to_vec(),
+            });
+        };
+        let by_key = previous
+            .iter()
+            .map(|block| (block.key.as_str(), block))
+            .collect::<HashMap<_, _>>();
+        let changed = blocks
+            .iter()
+            .filter(|block| by_key.get(block.key.as_str()) != Some(block))
+            .cloned()
+            .collect::<Vec<_>>();
+        let same_keys = previous.len() == blocks.len()
+            && previous.iter().zip(blocks).all(|(a, b)| a.key == b.key);
+        if changed.is_empty() && same_keys {
+            return None;
+        }
+        Some(Update::Blocks {
+            chat: chat.to_owned(),
+            keys: (!same_keys).then(|| keys(blocks)),
+            blocks: changed,
+        })
+    }
+}

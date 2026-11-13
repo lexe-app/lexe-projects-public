@@ -1,0 +1,552 @@
+//! A signed-in account's state: the log's [`Model`], and what the client adds
+//! to it, which is this device's records not yet in the log, the turns that
+//! ended early, the homes' connections, and what their sessions stream. It
+//! does no I/O: the client feeds it records and session messages, and renders
+//! the views from it.
+
+use std::collections::{BTreeMap, HashMap};
+
+use lexe_bot_core::{
+    ids::{ChatId, HomeId, NodeId, WriterId},
+    log::{
+        Body, HomeKind as LogHomeKind, Node, Outcome, Payload, Record,
+        RecordRef, Request, model::Model,
+    },
+    session::{ComputerState, DeltaField, RunState, ToClient},
+};
+use lexe_byte_array::ByteArray;
+
+use crate::{
+    markdown::{MarkdownStream, MdBlock},
+    view::{
+        ChatSummary, ChatView, ComputerView, CreditsView, ErrorKind, ErrorView,
+        HomeKind, HomeState, HomeView, RunView, TurnOutcome,
+    },
+};
+
+/// See the [module docs](self).
+pub(crate) struct AccountState {
+    /// This device's writer id.
+    pub device: WriterId,
+    pub model: Model,
+    /// This device's records the log doesn't have yet, in order of `n`.
+    pub outbox: Vec<Record>,
+    /// The turns that ended early, by chat.
+    pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
+    /// When each chat last changed, by its records' times.
+    updated: BTreeMap<ChatId, u64>,
+    /// The items the homes stream that the log doesn't have yet, in the
+    /// order they started.
+    pub live: Vec<LiveItem>,
+    /// Each chat's run, as its home's session reports it.
+    runs: BTreeMap<ChatId, RunState>,
+    /// Each home's connection, as the backend reports it, with the computer
+    /// an online home's session reports.
+    pub connections: BTreeMap<HomeId, HomeState>,
+    pub open: Option<ChatId>,
+    /// Where a new chat goes, if the user chose.
+    pub selected: Option<HomeId>,
+    pub credits: Option<CreditsView>,
+    /// The finished nodes' markdown, parsed once.
+    pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
+    /// Errors to show once.
+    pub errors: Vec<ErrorView>,
+}
+
+/// A turn that ended early.
+#[derive(Clone, Debug)]
+pub(crate) struct TurnEnd {
+    /// The turn's request.
+    pub re: RecordRef,
+    /// The chat's head when it ended, after which it shows.
+    pub head: Option<NodeId>,
+    pub outcome: TurnOutcome,
+}
+
+/// An item a home streams, until the log has it.
+#[derive(Clone, Debug)]
+pub(crate) struct LiveItem {
+    /// The node it will be.
+    pub id: NodeId,
+    pub chat: ChatId,
+    pub text: MarkdownStream,
+    pub reasoning: MarkdownStream,
+    pub tool_input: String,
+    pub tool_output: String,
+    /// The home finished it; the log has it or will.
+    pub finished: bool,
+}
+
+/// A request not yet answered.
+pub(crate) struct Unanswered<'a> {
+    pub re: RecordRef,
+    pub request: &'a Request,
+    /// When it was written, if this device wrote it.
+    pub at: Option<u64>,
+    /// For a turn's request, the user node that names it, once written.
+    pub user_node: Option<NodeId>,
+}
+
+/// Which of a node's texts is markdown.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum MarkdownField {
+    Text,
+    Reasoning,
+}
+
+impl AccountState {
+    pub fn new(device: WriterId) -> Self {
+        Self {
+            device,
+            model: Model::new(),
+            outbox: Vec::new(),
+            turn_ends: BTreeMap::new(),
+            updated: BTreeMap::new(),
+            live: Vec::new(),
+            runs: BTreeMap::new(),
+            connections: BTreeMap::new(),
+            open: None,
+            selected: None,
+            credits: None,
+            markdown: HashMap::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    // --- Inputs --- //
+
+    /// Applies the log's record at `seq`.
+    pub fn apply(&mut self, seq: u64, record: Record) {
+        if record.writer == self.device {
+            self.outbox.retain(|mine| mine.n > record.n);
+        }
+        if let Some(chat) = helpers::record_chat(&record.body) {
+            let updated = self.updated.entry(chat).or_default();
+            *updated = (*updated).max(record.at);
+        }
+        if let Body::Ack { re, outcome } = &record.body {
+            self.note_ack(record.writer, *re, outcome);
+        }
+        if let Body::Node(node) = &record.body {
+            self.live.retain(|live| live.id != node.id);
+        }
+        // A rejected record changes nothing, and the model keeps why.
+        let _ = self.model.apply(seq, record);
+    }
+
+    /// Notes a turn that ended early, or a request of this device's that
+    /// was refused, before the ack answers it.
+    fn note_ack(&mut self, writer: WriterId, re: RecordRef, outcome: &Outcome) {
+        let home = HomeId::from_array(writer.to_array());
+        let Some(pending) = self.model.pending(&home).find(|p| p.re == re)
+        else {
+            return;
+        };
+        let outcome = match outcome {
+            Outcome::Stopped => TurnOutcome::Stopped,
+            Outcome::Failed { message } => TurnOutcome::Failed {
+                message: message.clone(),
+            },
+            Outcome::Done | Outcome::Unknown => return,
+        };
+        let chat = pending.request.chat();
+        let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
+        match (pending.request.is_turn(), chat, head) {
+            (true, Some(chat), Some(head)) => self
+                .turn_ends
+                .entry(chat)
+                .or_default()
+                .push(TurnEnd { re, head, outcome }),
+            _ if re.writer == self.device => {
+                let message = match outcome {
+                    TurnOutcome::Failed { message } => message,
+                    TurnOutcome::Stopped => "Stopped".to_owned(),
+                };
+                self.errors.push(ErrorView::new(ErrorKind::Other, message));
+            }
+            _ => (),
+        }
+    }
+
+    /// Takes a message from `home`'s session.
+    pub fn on_message(&mut self, home: HomeId, message: ToClient) {
+        match message {
+            ToClient::Status { computer, runs } => {
+                if let Some(HomeState::Online { computer: shown }) =
+                    self.connections.get_mut(&home)
+                {
+                    *shown = helpers::computer_view(computer);
+                }
+                let chats = self.model.chats().filter(|c| c.home == home);
+                for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
+                    self.runs.remove(&chat);
+                }
+                for run in runs {
+                    self.runs.insert(run.chat, run.state);
+                }
+            }
+            ToClient::Delta {
+                chat,
+                item,
+                field,
+                text,
+            } => {
+                // Drop deltas still in flight for a chat no longer open, and
+                // late ones for an item the log has.
+                if self.open != Some(chat) || self.model.node(&item).is_some() {
+                    return;
+                }
+                let live = match self.live.iter().position(|l| l.id == item) {
+                    Some(i) => &mut self.live[i],
+                    None => {
+                        self.live.push(LiveItem {
+                            id: item,
+                            chat,
+                            text: MarkdownStream::new(),
+                            reasoning: MarkdownStream::new(),
+                            tool_input: String::new(),
+                            tool_output: String::new(),
+                            finished: false,
+                        });
+                        self.live.last_mut().expect("Just pushed")
+                    }
+                };
+                match field {
+                    DeltaField::Text => live.text.push(&text),
+                    DeltaField::Reasoning => live.reasoning.push(&text),
+                    DeltaField::ToolInput => live.tool_input.push_str(&text),
+                    DeltaField::ToolOutput => live.tool_output.push_str(&text),
+                    DeltaField::Unknown => (),
+                }
+            }
+            ToClient::Item { node, .. } => {
+                if let Some(live) = self.live.iter_mut().find(|l| l.id == node)
+                {
+                    live.finished = true;
+                }
+            }
+            ToClient::Run(run) => {
+                // An item still unfinished when its run ends never will be.
+                if run.state == RunState::Idle {
+                    let chat = run.chat;
+                    self.live.retain(|l| l.chat != chat || l.finished);
+                }
+                self.runs.insert(run.chat, run.state);
+            }
+            ToClient::PairRequired
+            | ToClient::PairReply { .. }
+            | ToClient::Paired
+            | ToClient::PairFailed
+            | ToClient::Unknown => (),
+        }
+    }
+
+    /// Forgets what `chat`'s home streamed so far, before watching it
+    /// again: the home's first delta per item then carries all of it.
+    pub fn forget_live(&mut self, chat: ChatId) {
+        self.live.retain(|live| live.chat != chat);
+    }
+
+    /// A record of this device's, for the outbox and the log.
+    pub fn write(&mut self, at: u64, body: Body) -> Record {
+        let next_n = self
+            .outbox
+            .last()
+            .map_or(self.model.next_n(&self.device), |last| last.n + 1);
+        let record = Record {
+            v: Record::VERSION,
+            writer: self.device,
+            n: next_n,
+            at,
+            body,
+        };
+        self.outbox.push(record.clone());
+        record
+    }
+
+    // --- Reading --- //
+
+    /// The home of a chat that exists or that a request asks for.
+    pub fn chat_home(&self, chat: &ChatId) -> Option<HomeId> {
+        if let Some(chat) = self.model.chat(chat) {
+            return Some(chat.home);
+        }
+        self.unanswered().find_map(|asked| match asked.request {
+            Request::NewChat { chat: c, home, .. }
+            | Request::Fork { chat: c, home, .. }
+                if c == chat =>
+                Some(*home),
+            _ => None,
+        })
+    }
+
+    /// The requests not yet answered, the outbox's included, in log order.
+    pub fn unanswered(&self) -> impl Iterator<Item = Unanswered<'_>> {
+        let mut logged = self
+            .model
+            .homes()
+            .flat_map(|home| self.model.pending(&home.home))
+            .collect::<Vec<_>>();
+        logged.sort_by_key(|pending| pending.seq);
+        let logged = logged.into_iter().map(|pending| Unanswered {
+            re: pending.re,
+            request: &pending.request,
+            at: None,
+            user_node: pending.user_node,
+        });
+        let outbox =
+            self.outbox.iter().filter_map(|record| match &record.body {
+                Body::Request { request } => Some(Unanswered {
+                    re: record.as_ref(),
+                    request,
+                    at: Some(record.at),
+                    user_node: None,
+                }),
+                _ => None,
+            });
+        logged.chain(outbox)
+    }
+
+    /// Whether this device deleted `chat`, though the log may not have it.
+    fn deleting(&self, chat: &ChatId) -> bool {
+        let deletes = |record: &Record| match &record.body {
+            Body::Delete { chat: deleted } => deleted == chat,
+            _ => false,
+        };
+        self.outbox.iter().any(deletes)
+    }
+
+    /// The home a new chat goes to: the selected one, or the cloud home, or
+    /// any.
+    pub fn new_chat_home(&self) -> Option<HomeId> {
+        let live = self.model.homes().filter(|home| !home.retired);
+        let homes = live.collect::<Vec<_>>();
+        self.selected
+            .filter(|id| homes.iter().any(|home| home.home == *id))
+            .or_else(|| {
+                homes
+                    .iter()
+                    .find(|home| home.home_kind == LogHomeKind::Cloud)
+                    .or(homes.first())
+                    .map(|home| home.home)
+            })
+    }
+
+    /// What the agent is doing in `chat`.
+    fn run(&self, chat: &ChatId) -> RunView {
+        let reported = match self.runs.get(chat) {
+            Some(RunState::Thinking) => Some(RunView::Thinking),
+            Some(RunState::Tool) => Some(RunView::Tool),
+            Some(RunState::WaitingApproval) => Some(RunView::WaitingApproval),
+            Some(RunState::Waking) => Some(RunView::Waking),
+            Some(RunState::Idle | RunState::Unknown) | None => None,
+        };
+        let turn = self.unanswered().any(|asked| {
+            asked.request.is_turn() && asked.request.chat() == Some(*chat)
+        });
+        match (reported, turn) {
+            (Some(run), _) => run,
+            (None, true) => RunView::Queued,
+            (None, false) => RunView::Idle,
+        }
+    }
+
+    /// `chat`, if it exists or is asked for.
+    pub fn known_chat(&self, chat: &str) -> Result<ChatId, ErrorView> {
+        let id = helpers::parse_id::<ChatId>(chat)?;
+        match self.chat_home(&id) {
+            Some(_) => Ok(id),
+            None => Err(ErrorView::new(ErrorKind::Other, "No such chat")),
+        }
+    }
+
+    /// `home`, unless it is retired.
+    pub fn known_home(&self, home: &str) -> Result<HomeId, ErrorView> {
+        let id = helpers::parse_id::<HomeId>(home)?;
+        match self.model.home(&id) {
+            Some(home) if !home.retired => Ok(id),
+            _ => Err(ErrorView::new(ErrorKind::Other, "No such home")),
+        }
+    }
+
+    pub fn node(&self, node: &str) -> Result<&Node, ErrorView> {
+        let id = helpers::parse_id::<NodeId>(node)?;
+        let entry = self.model.node(&id);
+        entry
+            .map(|entry| &entry.node)
+            .ok_or_else(|| ErrorView::new(ErrorKind::Other, "No such message"))
+    }
+
+    pub fn user_node(&self, node: &str) -> Result<&Node, ErrorView> {
+        let node = self.node(node)?;
+        match node.payload {
+            Payload::User { .. } => Ok(node),
+            _ => Err(ErrorView::new(ErrorKind::Other, "Not a user's message")),
+        }
+    }
+
+    /// The newest node under `node` in `chat`, following the newest child.
+    pub fn newest_leaf(&self, chat: ChatId, node: NodeId) -> NodeId {
+        let mut leaf = node;
+        while let Some(child) = self.model.node(&leaf).and_then(|entry| {
+            entry.children.iter().rev().find(|child| {
+                self.model.node(child).is_some_and(|child| {
+                    child.node.chat == chat
+                        || child.node.chat == entry.node.chat
+                })
+            })
+        }) {
+            leaf = *child;
+        }
+        leaf
+    }
+
+    // --- Views --- //
+
+    /// Every chat, newest first: those created, and those requested.
+    pub fn chat_summaries(&self) -> Vec<ChatSummary> {
+        let mut chats = self
+            .model
+            .chats()
+            .filter(|chat| !self.deleting(&chat.id))
+            .map(|chat| ChatSummary {
+                id: chat.id.to_string(),
+                home: chat.home.to_string(),
+                title: chat.title.clone(),
+                updated_at: self.updated.get(&chat.id).copied().unwrap_or(0),
+                running: self.run(&chat.id) != RunView::Idle,
+                pending: false,
+            })
+            .collect::<Vec<_>>();
+        let requested = self.unanswered().filter_map(|asked| {
+            let (chat, home, title) = match asked.request {
+                Request::NewChat {
+                    chat, home, text, ..
+                } => (chat, home, helpers::pending_title(text)),
+                Request::Fork { chat, home, .. } =>
+                    (chat, home, "Fork".to_owned()),
+                _ => return None,
+            };
+            (self.model.chat(chat).is_none()).then(|| ChatSummary {
+                id: chat.to_string(),
+                home: home.to_string(),
+                title,
+                updated_at: asked.at.unwrap_or_default(),
+                running: true,
+                pending: true,
+            })
+        });
+        chats.extend(requested);
+        chats.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        chats
+    }
+
+    /// The open chat's header.
+    pub fn chat_view(&self) -> Option<ChatView> {
+        let id = self.open?;
+        if let Some(chat) = self.model.chat(&id) {
+            return Some(ChatView {
+                id: id.to_string(),
+                home: chat.home.to_string(),
+                title: chat.title.clone(),
+                model: chat.model.as_ref().map(|model| model.0.clone()),
+                run: self.run(&id),
+                pending: false,
+            });
+        }
+        let (title, model) =
+            self.unanswered().find_map(|asked| match asked.request {
+                Request::NewChat {
+                    chat, text, model, ..
+                } if *chat == id =>
+                    Some((helpers::pending_title(text), model.clone())),
+                Request::Fork { chat, .. } if *chat == id =>
+                    Some(("Fork".to_owned(), None)),
+                _ => None,
+            })?;
+        Some(ChatView {
+            id: id.to_string(),
+            home: self.chat_home(&id)?.to_string(),
+            title,
+            model: model.map(|model| model.0),
+            run: self.run(&id),
+            pending: true,
+        })
+    }
+
+    /// Every home but the retired.
+    pub fn home_views(&self) -> Vec<HomeView> {
+        let selected = self.new_chat_home();
+        self.model
+            .homes()
+            .filter(|home| !home.retired)
+            .filter_map(|home| {
+                let kind = match home.home_kind {
+                    LogHomeKind::Cloud => HomeKind::Cloud,
+                    LogHomeKind::Machine => HomeKind::Machine,
+                    LogHomeKind::Unknown => return None,
+                };
+                let state = match self.connections.get(&home.home) {
+                    Some(state) => state.clone(),
+                    None if kind == HomeKind::Cloud => HomeState::Asleep,
+                    None => HomeState::Offline,
+                };
+                Some(HomeView {
+                    id: home.home.to_string(),
+                    kind,
+                    name: home.name.clone(),
+                    selected: selected == Some(home.home),
+                    state,
+                })
+            })
+            .collect()
+    }
+}
+
+mod helpers {
+    use std::str::FromStr;
+
+    use super::*;
+
+    /// How long a pending chat's title is, from its first message.
+    const PENDING_TITLE_LEN: usize = 40;
+
+    /// The chat a record is about, if any.
+    pub(super) fn record_chat(body: &Body) -> Option<ChatId> {
+        match body {
+            Body::Request { request } => request.chat(),
+            Body::Chat { chat, .. } | Body::Head { chat, .. } => Some(*chat),
+            Body::Node(node) => Some(node.chat),
+            _ => None,
+        }
+    }
+
+    /// A pending chat's title: its first message's first line, shortened.
+    pub(super) fn pending_title(text: &str) -> String {
+        let line = text.lines().next().unwrap_or_default().trim();
+        match line.char_indices().nth(PENDING_TITLE_LEN) {
+            Some((end, _)) => format!("{}…", &line[..end]),
+            None => line.to_owned(),
+        }
+    }
+
+    pub(super) fn computer_view(computer: ComputerState) -> ComputerView {
+        match computer {
+            ComputerState::Starting => ComputerView::Starting,
+            ComputerState::Ready => ComputerView::Ready,
+            ComputerState::Failed => ComputerView::Failed,
+            ComputerState::Absent | ComputerState::Unknown =>
+                ComputerView::Absent,
+        }
+    }
+
+    pub(super) fn parse_id<T: FromStr>(id: &str) -> Result<T, ErrorView> {
+        let message = format!("Malformed id: {id}");
+        id.parse()
+            .map_err(|_| ErrorView::new(ErrorKind::Other, message))
+    }
+}

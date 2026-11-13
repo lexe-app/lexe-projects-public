@@ -1,0 +1,160 @@
+//! What differs between the app and the browser: tasks and time, the
+//! network, and storage. Everything else in the client compiles for both.
+//!
+//! - [`NativePlatform`](native::NativePlatform) is the app's, over tokio.
+//! - `web::WebPlatform`, on wasm32, is the browser's, over its event loop.
+//!
+//! Nothing here needs threads: on wasm32 the futures and the platform needn't
+//! be `Send`, and a task runs on the page's one thread.
+
+use std::time::Duration;
+
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use lexe_bot_core::api::LogEntry;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
+/// A boxed future: `Send`, except on wasm32.
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxFuture<'a, T> = futures_core::future::BoxFuture<'a, T>;
+/// A boxed future: `Send`, except on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub type BoxFuture<'a, T> = futures_core::future::LocalBoxFuture<'a, T>;
+
+/// `Send + Sync`, except on wasm32.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSendSync: Send + Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + Sync + ?Sized> MaybeSendSync for T {}
+/// `Send + Sync`, except on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSendSync {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSendSync for T {}
+
+/// The services a [`Client`](crate::client::Client) runs on.
+pub trait Platform: MaybeSendSync + 'static {
+    // --- Tasks and time --- //
+
+    /// Unix milliseconds.
+    fn now_ms(&self) -> u64;
+
+    /// Runs `task` to completion in the background.
+    fn spawn(&self, task: BoxFuture<'static, ()>);
+
+    /// Completes after `duration`.
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
+
+    // --- Network --- //
+
+    /// Makes an HTTP request.
+    fn fetch(
+        &self,
+        request: HttpRequest,
+    ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>>;
+
+    /// Opens a WebSocket to `url` (`wss://` or `ws://`).
+    fn connect(
+        &self,
+        url: String,
+    ) -> BoxFuture<'static, Result<Socket, PlatformError>>;
+
+    // --- Storage --- //
+
+    /// The replica: every record of the log stored so far, sealed, in
+    /// sequence order.
+    fn load_log(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<LogEntry>, PlatformError>>;
+
+    /// Adds `entries`, which follow those stored, to the replica.
+    fn append_log(
+        &self,
+        entries: Vec<LogEntry>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
+
+    /// A value the client stored under `key`, such as the device's id.
+    fn load(
+        &self,
+        key: &'static str,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>>;
+
+    /// Stores `value` under `key`, or deletes the key for `None`.
+    fn store(
+        &self,
+        key: &'static str,
+        value: Option<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
+
+    /// A secret the client stored under `key`, such as the device's key,
+    /// kept as safely as the platform allows: the OS keychain where there is
+    /// one.
+    fn load_secret(
+        &self,
+        key: &'static str,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>>;
+
+    /// Stores a secret under `key`, or deletes it for `None`.
+    fn store_secret(
+        &self,
+        key: &'static str,
+        value: Option<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
+
+    /// Deletes everything stored: the replica, values and secrets.
+    fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
+}
+
+/// An HTTP request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HttpRequest {
+    pub method: Method,
+    pub url: String,
+    /// e.g. `("authorization", "Bearer …")`.
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+}
+
+/// An HTTP response, whatever its status.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// An open WebSocket, as two channels.
+pub struct Socket {
+    /// Messages to send. Dropping it closes the socket.
+    pub tx: UnboundedSender<SocketMessage>,
+    /// Messages received. It ends when the socket closes.
+    pub rx: UnboundedReceiver<SocketMessage>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SocketMessage {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+/// Why a platform service failed.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum PlatformError {
+    /// No connection, or it broke.
+    #[error("Network error: {0}")]
+    Network(String),
+    #[error("Storage error: {0}")]
+    Storage(String),
+    /// This platform doesn't offer the service.
+    #[error("Not supported on this platform: {0}")]
+    Unsupported(&'static str),
+}

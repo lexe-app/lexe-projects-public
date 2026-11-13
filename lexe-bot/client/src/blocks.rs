@@ -1,0 +1,780 @@
+//! A chat's blocks: its path from the log, then what its home streams, then
+//! the messages sent and not yet in it.
+//!
+//! Keys: a node's block is keyed by the node's id, which a streamed item
+//! already has, so a block keeps its key as it moves from the stream to the
+//! log. A reasoning block adds `-reasoning` to its node's id, and an
+//! approval `-approval` to its call's. A request's blocks are keyed by its
+//! writer and count: `send-<writer>-<n>` for a pending send, and
+//! `end-<writer>-<n>` for how its turn ended.
+
+use std::collections::HashMap;
+
+use lexe_bot_core::{
+    ids::{ChatId, NodeId},
+    log::{BlobRef, Gate, Node, Part, Payload, RecordRef, Request},
+};
+
+use crate::{
+    account::{AccountState, LiveItem, MarkdownField},
+    markdown::{self, MdBlock},
+    view::{
+        ApprovalState, AttachmentView, Block, BlockContent, Branches,
+        OutputPart, ToolStatus,
+    },
+};
+
+impl AccountState {
+    /// `chat`'s blocks, in order.
+    pub fn blocks(&mut self, chat: ChatId) -> Vec<Block> {
+        let mut markdown = std::mem::take(&mut self.markdown);
+        let blocks = Renderer {
+            state: self,
+            markdown: &mut markdown,
+            chat,
+            blocks: Vec::new(),
+        }
+        .render();
+        self.markdown = markdown;
+        blocks
+    }
+}
+
+struct Renderer<'a> {
+    state: &'a AccountState,
+    /// [`AccountState::markdown`].
+    markdown: &'a mut HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
+    chat: ChatId,
+    blocks: Vec<Block>,
+}
+
+impl Renderer<'_> {
+    fn render(mut self) -> Vec<Block> {
+        let path = self.state.model.path(&self.chat);
+        self.turn_ends(None);
+        for (i, node) in path.iter().enumerate() {
+            self.node(node, &path[i + 1..]);
+            self.turn_ends(Some(node.id));
+        }
+
+        let (state, chat) = (self.state, self.chat);
+        for live in state.live.iter().filter(|live| live.chat == chat) {
+            self.live(live);
+        }
+
+        self.pending_sends();
+        self.blocks
+    }
+
+    /// The blocks of `node`, whose path goes on with `rest`.
+    fn node(&mut self, node: &Node, rest: &[&Node]) {
+        let at = Some(node.at);
+        let content = match &node.payload {
+            Payload::User {
+                text,
+                attachments,
+                author,
+                ..
+            } => BlockContent::User {
+                node: node.id.to_string(),
+                text: text.clone(),
+                attachments: attachments.iter().map(attachment).collect(),
+                mine: *author == self.state.device,
+                branches: self.branches(node),
+            },
+            Payload::Assistant {
+                text,
+                reasoning,
+                model,
+                ..
+            } => {
+                if let Some(reasoning) =
+                    reasoning.as_ref().filter(|r| !r.is_empty())
+                {
+                    let markdown = self.parsed(
+                        node.id,
+                        MarkdownField::Reasoning,
+                        reasoning,
+                    );
+                    self.push(
+                        reasoning_key(node.id),
+                        at,
+                        BlockContent::Reasoning {
+                            node: node.id.to_string(),
+                            markdown,
+                            streaming: false,
+                        },
+                    );
+                }
+                if text.is_empty() {
+                    return;
+                }
+                BlockContent::Assistant {
+                    node: node.id.to_string(),
+                    markdown: self.parsed(node.id, MarkdownField::Text, text),
+                    streaming: false,
+                    model: model.0.clone(),
+                    branches: self.branches(node),
+                }
+            }
+            Payload::ToolCall {
+                call,
+                name,
+                input,
+                gate,
+            } => return self.tool_call(node, rest, call, name, input, *gate),
+            Payload::Summary { text } => BlockContent::Summary {
+                node: node.id.to_string(),
+                markdown: self.parsed(node.id, MarkdownField::Text, text),
+            },
+            Payload::Effect { what, detail } => BlockContent::Effect {
+                node: node.id.to_string(),
+                what: what.clone(),
+                detail: serde_json::to_string_pretty(detail)
+                    .expect("A JSON value serializes"),
+            },
+            // Shown with their call.
+            Payload::Approval { .. } | Payload::ToolResult { .. } => return,
+            Payload::Unknown => return,
+        };
+        self.push(node.id.to_string(), at, content);
+    }
+
+    /// A tool call's block, with its result from `rest`, and its approval's
+    /// if it is gated.
+    fn tool_call(
+        &mut self,
+        node: &Node,
+        rest: &[&Node],
+        call: &str,
+        name: &str,
+        input: &str,
+        gate: Option<Gate>,
+    ) {
+        let allowed = rest.iter().find_map(|later| match &later.payload {
+            Payload::Approval { call, allow, .. } if *call == node.id =>
+                Some(*allow),
+            _ => None,
+        });
+        // Its result, before any later call that reuses the provider's id.
+        let result = rest
+            .iter()
+            .take_while(|later| match &later.payload {
+                Payload::ToolCall { call: later, .. } => later != call,
+                _ => true,
+            })
+            .find_map(|later| match &later.payload {
+                Payload::ToolResult {
+                    call: c,
+                    output,
+                    is_error,
+                } if c == call => Some((output, *is_error)),
+                _ => None,
+            });
+
+        let status = match (allowed, result, gate) {
+            (Some(false), ..) => ToolStatus::Denied,
+            (_, Some((_, true)), _) => ToolStatus::Failed,
+            (_, Some((_, false)), _) => ToolStatus::Done,
+            (None, None, Some(_)) => ToolStatus::Waiting,
+            (_, None, _) => ToolStatus::Running,
+        };
+        let output = result
+            .map(|(output, _)| output.iter().filter_map(output_part).collect())
+            .unwrap_or_default();
+        self.push(
+            node.id.to_string(),
+            Some(node.at),
+            BlockContent::ToolCall {
+                node: node.id.to_string(),
+                name: Some(name.to_owned()),
+                input: input.to_owned(),
+                status,
+                output,
+                branches: self.branches(node),
+            },
+        );
+
+        let Some(gate) = gate else { return };
+        let state = match allowed {
+            Some(allow) => ApprovalState::Answered { allow },
+            None => match self.answering(node.id) {
+                Some(allow) => ApprovalState::Answering { allow },
+                None => ApprovalState::Asked {
+                    signed: gate == Gate::SignedApproval,
+                },
+            },
+        };
+        self.push(
+            approval_key(node.id),
+            None,
+            BlockContent::Approval {
+                call: node.id.to_string(),
+                name: name.to_owned(),
+                input: input.to_owned(),
+                state,
+            },
+        );
+    }
+
+    /// How a pending `approve` of tool call `call` answers it, if one does.
+    fn answering(&self, call: NodeId) -> Option<bool> {
+        self.state
+            .unanswered()
+            .find_map(|asked| match asked.request {
+                Request::Approve {
+                    chat,
+                    call: c,
+                    allow,
+                    ..
+                } if *chat == self.chat && *c == call => Some(*allow),
+                _ => None,
+            })
+    }
+
+    /// The blocks of an item the chat's home streams.
+    fn live(&mut self, live: &LiveItem) {
+        let id = live.id;
+        let streaming = !live.finished;
+        if !live.reasoning.text().is_empty() {
+            self.push(
+                reasoning_key(id),
+                None,
+                BlockContent::Reasoning {
+                    node: id.to_string(),
+                    markdown: live.reasoning.blocks(),
+                    streaming,
+                },
+            );
+        }
+        if !live.text.text().is_empty() {
+            self.push(
+                id.to_string(),
+                None,
+                BlockContent::Assistant {
+                    node: id.to_string(),
+                    markdown: live.text.blocks(),
+                    streaming,
+                    model: String::new(),
+                    branches: None,
+                },
+            );
+        }
+        if !live.tool_input.is_empty() {
+            self.push(
+                id.to_string(),
+                None,
+                BlockContent::ToolCall {
+                    node: id.to_string(),
+                    name: None,
+                    input: live.tool_input.clone(),
+                    status: ToolStatus::Writing,
+                    output: Vec::new(),
+                    branches: None,
+                },
+            );
+        }
+        // A result being made goes with the last call that has none.
+        if !live.tool_output.is_empty() {
+            let call =
+                self.blocks
+                    .iter_mut()
+                    .rev()
+                    .find_map(|block| match &mut block.content {
+                        BlockContent::ToolCall { status, output, .. }
+                            if *status == ToolStatus::Running =>
+                            Some(output),
+                        _ => None,
+                    });
+            if let Some(output) = call {
+                output.push(OutputPart::Text {
+                    text: live.tool_output.clone(),
+                });
+            }
+        }
+    }
+
+    /// The chat's turn requests whose user node isn't written yet.
+    fn pending_sends(&mut self) {
+        let sends = self
+            .state
+            .unanswered()
+            .filter(|asked| asked.user_node.is_none())
+            .filter_map(|asked| match asked.request {
+                Request::NewChat {
+                    chat,
+                    text,
+                    attachments,
+                    ..
+                }
+                | Request::Send {
+                    chat,
+                    text,
+                    attachments,
+                }
+                | Request::Edit {
+                    chat,
+                    text,
+                    attachments,
+                    ..
+                } if *chat == self.chat => Some((
+                    asked.re,
+                    asked.at,
+                    BlockContent::PendingSend {
+                        text: text.clone(),
+                        attachments: attachments
+                            .iter()
+                            .map(attachment)
+                            .collect(),
+                    },
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (re, at, content) in sends {
+            self.push(request_key("send", re), at, content);
+        }
+    }
+
+    /// The turns that ended early when the chat's head was `head`.
+    fn turn_ends(&mut self, head: Option<NodeId>) {
+        let Some(ends) = self.state.turn_ends.get(&self.chat) else {
+            return;
+        };
+        let ends = ends.iter().filter(|end| end.head == head);
+        for end in ends.cloned().collect::<Vec<_>>() {
+            self.push(
+                request_key("end", end.re),
+                None,
+                BlockContent::TurnEnd {
+                    outcome: end.outcome,
+                },
+            );
+        }
+    }
+
+    /// Where `node` sits among the siblings of its chat.
+    fn branches(&self, node: &Node) -> Option<Branches> {
+        let model = &self.state.model;
+        let of_chat = |id: &&NodeId| {
+            model
+                .node(id)
+                .is_some_and(|entry| entry.node.chat == node.chat)
+        };
+        let siblings = match node.parent {
+            Some(parent) => model
+                .node(&parent)?
+                .children
+                .iter()
+                .filter(of_chat)
+                .copied()
+                .collect::<Vec<_>>(),
+            None => model
+                .chat(&node.chat)?
+                .nodes
+                .iter()
+                .filter(|id| {
+                    model.node(id).is_some_and(|e| e.node.parent.is_none())
+                })
+                .copied()
+                .collect(),
+        };
+        if siblings.len() < 2 {
+            return None;
+        }
+        let index = siblings.iter().position(|id| *id == node.id)?;
+        Some(Branches {
+            index: u32::try_from(index).ok()?,
+            count: u32::try_from(siblings.len()).ok()?,
+            previous: index.checked_sub(1).map(|i| siblings[i].to_string()),
+            next: siblings.get(index + 1).map(NodeId::to_string),
+        })
+    }
+
+    /// `text`, a finished node's, parsed once.
+    fn parsed(
+        &mut self,
+        node: NodeId,
+        field: MarkdownField,
+        text: &str,
+    ) -> Vec<MdBlock> {
+        self.markdown
+            .entry((node, field))
+            .or_insert_with(|| markdown::parse(text))
+            .clone()
+    }
+
+    fn push(&mut self, key: String, at: Option<u64>, content: BlockContent) {
+        self.blocks.push(Block { key, at, content });
+    }
+}
+
+fn reasoning_key(node: NodeId) -> String {
+    format!("{node}-reasoning")
+}
+
+fn approval_key(call: NodeId) -> String {
+    format!("{call}-approval")
+}
+
+fn request_key(prefix: &str, re: RecordRef) -> String {
+    format!("{prefix}-{}-{}", re.writer, re.n)
+}
+
+fn attachment(blob: &BlobRef) -> AttachmentView {
+    AttachmentView {
+        hash: blob.hash.to_string(),
+        name: blob.name.clone(),
+        media_type: blob.media_type.clone(),
+        size: blob.size,
+    }
+}
+
+fn output_part(part: &Part) -> Option<OutputPart> {
+    match part {
+        Part::Text { text } => Some(OutputPart::Text { text: text.clone() }),
+        Part::Blob { blob } => Some(OutputPart::File {
+            file: attachment(blob),
+        }),
+        Part::Unknown => None,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::{
+        ids::{HomeId, ModelId, WriterId},
+        log::{Body, Home, HomeKind, Outcome, Record},
+        session::{DeltaField, Run, RunState, ToClient},
+    };
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+    use crate::view::{RunView, TurnOutcome};
+
+    fn device() -> WriterId {
+        WriterId::from_array([0xd0; 16])
+    }
+
+    fn other_device() -> WriterId {
+        WriterId::from_array([0xd1; 16])
+    }
+
+    fn home() -> HomeId {
+        HomeId::from_array([0xa1; 16])
+    }
+
+    fn chat() -> ChatId {
+        ChatId::from_array([0xc1; 16])
+    }
+
+    fn id(byte: u8) -> NodeId {
+        NodeId::from_array([byte; 16])
+    }
+
+    /// A log as a server keeps it, read by this device's state.
+    struct Log {
+        state: AccountState,
+        seq: u64,
+        counts: HashMap<WriterId, u64>,
+    }
+
+    impl Log {
+        /// A log with a home, and a chat on it that this device asked for.
+        fn new() -> Self {
+            let mut log = Self {
+                state: AccountState::new(device()),
+                seq: 0,
+                counts: HashMap::new(),
+            };
+            log.state.open = Some(chat());
+            log.write(
+                other_device(),
+                Body::Home(Home {
+                    home: home(),
+                    home_kind: HomeKind::Cloud,
+                    name: "Cloud".to_owned(),
+                    retired: false,
+                }),
+            );
+            log
+        }
+
+        fn write(&mut self, writer: WriterId, body: Body) -> RecordRef {
+            let n = self.counts.entry(writer).or_default();
+            let record = Record {
+                v: Record::VERSION,
+                writer,
+                n: *n,
+                at: 1_000 * self.seq,
+                body,
+            };
+            *n += 1;
+            self.append(record)
+        }
+
+        fn append(&mut self, record: Record) -> RecordRef {
+            self.seq += 1;
+            let re = record.as_ref();
+            self.state.apply(self.seq, record);
+            re
+        }
+
+        /// Sends a message from this device: shown at once, logged later.
+        fn send(&mut self, text: &str) -> Record {
+            let request = Request::Send {
+                chat: chat(),
+                text: text.to_owned(),
+                attachments: Vec::new(),
+            };
+            let record = self.state.write(0, Body::Request { request });
+            self.counts.insert(device(), record.n + 1);
+            record
+        }
+
+        fn node(
+            &mut self,
+            id: NodeId,
+            payload: Payload,
+            re: Option<RecordRef>,
+        ) {
+            let parent = self.state.model.chat(&chat()).and_then(|c| c.head);
+            let node = Node {
+                id,
+                chat: chat(),
+                parent,
+                at: 0,
+                re,
+                payload,
+                harness: None,
+            };
+            self.write(home().into(), Body::Node(node));
+        }
+
+        fn user(&mut self, id: NodeId, text: &str, from: RecordRef) {
+            self.node(
+                id,
+                Payload::User {
+                    text: text.to_owned(),
+                    attachments: Vec::new(),
+                    author: from.writer,
+                    from: Some(from),
+                },
+                None,
+            );
+        }
+
+        fn assistant(&mut self, id: NodeId, text: &str, reasoning: &str) {
+            self.node(
+                id,
+                Payload::Assistant {
+                    text: text.to_owned(),
+                    reasoning: Some(reasoning.to_owned()),
+                    model: ModelId::from("glm-5.3"),
+                    usage: None,
+                },
+                None,
+            );
+        }
+
+        fn delta(&mut self, item: NodeId, field: DeltaField, text: &str) {
+            self.state.on_message(
+                home(),
+                ToClient::Delta {
+                    chat: chat(),
+                    item,
+                    field,
+                    text: text.to_owned(),
+                },
+            );
+        }
+
+        fn blocks(&mut self) -> Vec<Block> {
+            self.state.blocks(chat())
+        }
+
+        fn keys(&mut self) -> Vec<String> {
+            self.blocks().into_iter().map(|block| block.key).collect()
+        }
+    }
+
+    /// A chat created on its home, with a first exchange.
+    fn started() -> Log {
+        let mut log = Log::new();
+        let request = Request::NewChat {
+            chat: chat(),
+            home: home(),
+            text: "Hi".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let re = log.write(device(), Body::Request { request });
+        log.write(
+            home().into(),
+            Body::Chat {
+                chat: chat(),
+                home: home(),
+                title: "Hi".to_owned(),
+                model: None,
+                re: None,
+            },
+        );
+        log.user(id(1), "Hi", re);
+        log.assistant(id(2), "Hello", "");
+        log.write(
+            home().into(),
+            Body::Ack {
+                re,
+                outcome: Outcome::Done,
+            },
+        );
+        log
+    }
+
+    /// A send shows at once, stays while the log has only the request, and
+    /// the home's user node replaces it.
+    #[test]
+    fn a_send_is_corrected_by_the_home() {
+        let mut log = started();
+        let record = log.send("More");
+        let pending = format!("send-{}-{}", device(), record.n);
+        let keys = log.keys();
+        assert_eq!(
+            keys,
+            [id(1).to_string(), id(2).to_string(), pending.clone()]
+        );
+        assert_eq!(log.state.chat_view().unwrap().run, RunView::Queued);
+
+        let re = log.append(record);
+        assert_eq!(log.keys().last(), Some(&pending));
+        assert!(log.state.outbox.is_empty());
+
+        log.user(id(3), "More", re);
+        let blocks = log.blocks();
+        assert_eq!(blocks.len(), 3);
+        assert!(matches!(
+            &blocks[2].content,
+            BlockContent::User { mine: true, text, .. } if text == "More"
+        ));
+    }
+
+    /// A streamed item keeps its keys, and its markdown, when the log gets
+    /// it.
+    #[test]
+    fn a_streamed_item_keeps_its_keys() {
+        let mut log = started();
+        let record = log.send("Go on");
+        let re = log.append(record);
+        log.user(id(3), "Go on", re);
+        log.state.on_message(
+            home(),
+            ToClient::Run(Run {
+                chat: chat(),
+                state: RunState::Thinking,
+                error: None,
+            }),
+        );
+        log.delta(id(4), DeltaField::Reasoning, "Hmm");
+        log.delta(id(4), DeltaField::Text, "# Title\n\nSome ");
+        log.delta(id(4), DeltaField::Text, "*text*");
+        let streamed = log.blocks();
+        let keys = streamed.iter().map(|b| b.key.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            &keys[3..],
+            [format!("{}-reasoning", id(4)), id(4).to_string()]
+        );
+        let BlockContent::Assistant {
+            markdown: streamed_markdown,
+            streaming: true,
+            ..
+        } = &streamed[4].content
+        else {
+            panic!("Not streaming");
+        };
+        assert_eq!(log.state.chat_view().unwrap().run, RunView::Thinking);
+
+        // Deltas for another chat, as after switching, are dropped.
+        log.state.open = None;
+        log.delta(id(4), DeltaField::Text, " lost");
+        log.state.open = Some(chat());
+
+        log.state.on_message(
+            home(),
+            ToClient::Item {
+                chat: chat(),
+                node: id(4),
+            },
+        );
+        log.assistant(id(4), "# Title\n\nSome *text*", "Hmm");
+        let logged = log.blocks();
+        assert_eq!(
+            logged.iter().map(|b| b.key.clone()).collect::<Vec<_>>(),
+            keys
+        );
+        let BlockContent::Assistant {
+            markdown,
+            streaming: false,
+            ..
+        } = &logged[4].content
+        else {
+            panic!("Still streaming");
+        };
+        assert_eq!(markdown, streamed_markdown);
+        assert!(log.state.live.is_empty());
+    }
+
+    /// Another device's message shows, not as this device's, and a turn that
+    /// failed shows after where it got to.
+    #[test]
+    fn another_devices_failed_turn() {
+        let mut log = started();
+        let request = Request::Send {
+            chat: chat(),
+            text: "From my phone".to_owned(),
+            attachments: Vec::new(),
+        };
+        let re = log.write(other_device(), Body::Request { request });
+        let pending = log.blocks();
+        assert!(matches!(
+            pending.last().map(|b| &b.content),
+            Some(BlockContent::PendingSend { .. })
+        ));
+
+        log.user(id(3), "From my phone", re);
+        log.write(
+            home().into(),
+            Body::Ack {
+                re,
+                outcome: Outcome::Failed {
+                    message: "No credit".to_owned(),
+                },
+            },
+        );
+        let blocks = log.blocks();
+        assert!(matches!(
+            &blocks[2].content,
+            BlockContent::User { mine: false, .. }
+        ));
+        assert_eq!(blocks[3].key, format!("end-{}-{}", re.writer, re.n));
+        assert_eq!(
+            blocks[3].content,
+            BlockContent::TurnEnd {
+                outcome: TurnOutcome::Failed {
+                    message: "No credit".to_owned(),
+                },
+            }
+        );
+        assert_eq!(log.state.chat_view().unwrap().run, RunView::Idle);
+
+        // Rewound to before it, the failure isn't on the path.
+        log.write(
+            home().into(),
+            Body::Head {
+                chat: chat(),
+                head: Some(id(2)),
+                re: None,
+            },
+        );
+        assert_eq!(log.keys(), [id(1).to_string(), id(2).to_string()]);
+    }
+}

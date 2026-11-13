@@ -26,9 +26,12 @@ cargo-fmt-check:
 cargo-test *args:
     RUST_LOG="${RUST_LOG:-off}" cargo test {{ args }}
 
-# Check that `lexe-bot-core`, which the web client runs, builds for browsers.
-# The tools come from the nixpkgs that public/lexe-cloud's flake pins.
-wasm-check:
+# Check that what the web client runs builds for browsers.
+wasm-check: (_wasm "check" "-p lexe-bot-core -p lexe-bot-client")
+
+# Runs `cargo <command>` for wasm32. The tools come from the nixpkgs that
+# public/lexe-cloud's flake pins.
+_wasm command args:
     #!/usr/bin/env bash
     set -euo pipefail
     rustup target add wasm32-unknown-unknown >/dev/null
@@ -39,4 +42,4 @@ wasm-check:
     bintools=$(nix build --no-link --print-out-paths "$nixpkgs#llvmPackages.bintools-unwrapped")
     CC_wasm32_unknown_unknown="$clang/bin/clang" \
         AR_wasm32_unknown_unknown="$bintools/bin/llvm-ar" \
-        cargo check --target wasm32-unknown-unknown -p lexe-bot-core
+        cargo {{ command }} --target wasm32-unknown-unknown {{ args }}

@@ -13,6 +13,7 @@ futures-channel = "0.3"
 futures-core = "0.3"
 futures-executor = "0.3"
 futures-util = { version = "0.3", default-features = false }
+js-sys = "0.3"
 lexe-byte-array = "0.1.27"
 lexe-cloud-core = { path = "../lexe-cloud/core" }
 lexe-crypto = "0.1.27"
@@ -37,11 +38,16 @@ snow = { version = "0.10", default-features = false, features = [
 # Without `getrandom`: pairing takes its randomness from the caller.
 spake2 = { version = "0.4", default-features = false }
 thiserror = "2"
+tokio = { version = "1" }
 ts-rs = { version = "12", default-features = false, features = [
     "no-serde-warnings",
     "serde-compat",
 ] }
 unicode-normalization = { version = "0.1", default-features = false }
+# Exactly the version of the `wasm-bindgen` CLI that builds the bindings
+# (`just wasm-build`), from the nixpkgs public/lexe-cloud's flake pins.
+wasm-bindgen = "=0.2.126"
+wasm-bindgen-futures = "0.4"
 zxcvbn = "3"
 
 # Argon2 at lexe.bot's costs takes minutes unoptimized.

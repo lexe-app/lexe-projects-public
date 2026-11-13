@@ -2,6 +2,33 @@
 //! that render what it hands them. Compiled natively for the app, behind
 //! flutter_rust_bridge, and to wasm32 for the browser, behind lexe-bot-wasm.
 //!
+//! A UI makes a [`Client`](client::Client), sends it the user's
+//! [`Intent`](intent::Intent)s, and renders the view models of the
+//! [`Update`](update::Update)s it subscribes to. What a client runs on is a
+//! [`Platform`](platform::Platform).
+//!
+//! - [`client`]: the client.
+//! - [`config`]: what a client is built for.
+//! - [`intent`]: what a user can do.
+//! - [`update`]: what changed.
+//! - [`view`]: the view models.
 //! - [`markdown`]: messages parsed into blocks, as they stream.
+//! - [`platform`]: tasks, time, network and storage, natively or in a browser.
+//! - `fake`, with the `fake` feature: a client with an in-memory account and a
+//!   scripted agent, so that a UI can be built and shown with no server.
 
+// TODO(ai): Remove once the real backend makes clients.
+#![cfg_attr(not(feature = "fake"), allow(dead_code))]
+
+pub mod client;
+pub mod config;
+pub mod intent;
 pub mod markdown;
+pub mod platform;
+pub mod update;
+pub mod view;
+
+mod account;
+mod blocks;
+#[cfg(feature = "fake")]
+pub mod fake;
