@@ -4,7 +4,8 @@
 //! keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
-//! killed between two of its records, and then drop them unapplied.
+//! killed between two of its records, and then drop them unapplied, and
+//! can have a route send more than a home takes.
 
 use std::{
     collections::BTreeMap,
@@ -43,7 +44,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::time;
+use crate::{backend::Backend, time};
 
 /// The fake backend, serving until dropped.
 pub struct FakeBackend {
@@ -53,9 +54,19 @@ pub struct FakeBackend {
     server: JoinHandle<()>,
 }
 
+/// A route whose replies the fake can make too long for a home to take.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Route {
+    Read,
+    Live,
+    Relay,
+}
+
 /// What the routes share.
 struct Fake {
     inner: Mutex<Inner>,
+    /// Each route's calls so far, and how many more to make too long.
+    routes: Mutex<BTreeMap<Route, (usize, usize)>>,
     /// The log's last sequence number, for the live log.
     latest: watch::Sender<u64>,
     gate: watch::Sender<AppendGate>,
@@ -110,6 +121,7 @@ impl FakeBackend {
         };
         let state = Arc::new(Fake {
             inner: Mutex::new(Inner::default()),
+            routes: Mutex::new(BTreeMap::new()),
             latest: watch::channel(0).0,
             gate: watch::channel(AppendGate::default()).0,
             held: watch::channel(0).0,
@@ -151,6 +163,24 @@ impl FakeBackend {
     /// no ping.
     pub fn stall_live(&self) {
         self.state.stalls.send_modify(|stalls| *stalls += 1);
+    }
+
+    /// Makes the next `times` replies of `route` too long for a home to
+    /// take: a longer body, or a longer first message.
+    pub fn bloat(&self, route: Route, times: usize) {
+        self.state
+            .routes
+            .lock()
+            .unwrap()
+            .entry(route)
+            .or_default()
+            .1 = times;
+    }
+
+    /// How many times `route` was called.
+    pub fn calls(&self, route: Route) -> usize {
+        let routes = self.state.routes.lock().unwrap();
+        routes.get(&route).map_or(0, |(calls, _)| *calls)
     }
 
     /// Takes the next `appends` appends, but answers them as failed.
@@ -278,6 +308,17 @@ impl Fake {
         token
     }
 
+    /// Counts a call of `route`, returning whether to make its reply too
+    /// long.
+    fn call(&self, route: Route) -> bool {
+        let mut routes = self.routes.lock().unwrap();
+        let (calls, bloats) = routes.entry(route).or_default();
+        *calls += 1;
+        let bloat = *bloats > 0;
+        *bloats = bloats.saturating_sub(1);
+        bloat
+    }
+
     fn minted(&self, token: &str) -> bool {
         self.inner.lock().unwrap().tokens.contains_key(token)
     }
@@ -398,7 +439,15 @@ async fn read(
         .cloned()
         .collect();
     let latest = inner.log.len() as u64;
-    Json(ReadResponse { records, latest }).into_response()
+    let mut json = serde_json::to_string(&ReadResponse { records, latest })
+        .expect("Serializes");
+    drop(inner);
+    // JSON padded with spaces past what a home takes.
+    if fake.call(Route::Read) {
+        let pad = (Backend::MAX_READ_BODY + 1).saturating_sub(json.len());
+        json.push_str(&" ".repeat(pad));
+    }
+    ([(header::CONTENT_TYPE, "application/json")], json).into_response()
 }
 
 async fn live(State(fake): State<Arc<Fake>>, ws: WebSocketUpgrade) -> Response {
@@ -414,6 +463,10 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     };
     if !fake.minted(&start.token) {
         return;
+    }
+    if fake.call(Route::Live) {
+        let long = " ".repeat(Backend::MAX_ENTRY + 1);
+        let _ = socket.send(Message::Text(long.into())).await;
     }
     let mut sent = start.after;
     let mut latest = fake.latest.subscribe();
@@ -523,6 +576,10 @@ async fn relay_home_socket(
 ) {
     if !authenticate(&fake, &mut socket).await {
         return;
+    }
+    if fake.call(Route::Relay) {
+        let long = vec![0; Backend::MAX_RELAY_MESSAGE + 1];
+        let _ = socket.send(Message::Binary(long.into())).await;
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     {

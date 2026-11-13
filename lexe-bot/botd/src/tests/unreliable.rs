@@ -1,10 +1,11 @@
-//! A backend that misbehaves: stalls the live log, loses responses, and
-//! replays, withholds or reorders records. The home goes on, and answers
-//! each request once.
+//! A backend that misbehaves: stalls the live log, loses responses,
+//! replays, withholds or reorders records, and sends more than a home
+//! takes. The home goes on, and answers each request once.
 
 use lexe_bot_core::log::{Body, HomeKind, model::Rejection};
 
 use super::*;
+use crate::test_utils::backend::Route;
 
 /// A live log that goes silent is dropped for a new one, and an append
 /// waiting for its records reads them.
@@ -130,4 +131,46 @@ async fn withheld_and_reordered_records() {
     let rejected = model.rejected().iter().map(|(_, why)| *why);
     assert_eq!(rejected.collect::<Vec<_>>(), [Rejection::Replayed]);
     running.stop().await;
+}
+
+/// A backend that sends more than a home takes, in a read, on the live log
+/// or on the relay, is refused before it takes the home's memory: the home
+/// reads fewer records at a time, or connects again, and goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_that_sends_too_much() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let routes = [Route::Read, Route::Live, Route::Relay];
+    for route in routes {
+        world.backend.bloat(route, 2);
+    }
+    let (running, _) = world.start(vec![vec![say("Still here")]]).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    world
+        .path_is(c, &["user: hi", "assistant: Still here"])
+        .await;
+
+    // Each reply too long cost a call more.
+    let home = world.home;
+    world
+        .until("the relay again", |_| {
+            let calls = world.backend.calls(Route::Relay);
+            (calls >= 3 && world.backend.relay_connected(&home)).then_some(())
+        })
+        .await;
+    for route in routes {
+        assert!(world.backend.calls(route) >= 3, "{route:?}");
+    }
+    running.stop().await;
+
+    // A backend whose reads are too long even for one record is broken.
+    world.backend.bloat(Route::Read, usize::MAX);
+    let wiring = TestWiring {
+        harness: Arc::new(ScriptedHarness::new(Vec::new())),
+        computer: world.computer.clone(),
+    };
+    let start = Running::start(world.start_config(), &wiring).await;
+    let error = format!("{:#}", start.err().unwrap());
+    assert!(error.contains("sent more than"), "{error}");
 }

@@ -1,5 +1,9 @@
 //! A client of lexe.bot's backend, signed in with the agent key: the log,
 //! the routes a home calls, and the relay's home end.
+//!
+//! What the backend sends is capped before it is decoded or kept: a
+//! response's body, and each message of a WebSocket. A backend that sends
+//! more is broken, and the home connects again later.
 
 use std::time::{Duration, Instant};
 
@@ -12,12 +16,16 @@ use lexe_bot_core::{
         SignedRequest, TokenMessage, UsageReport,
     },
     ids::HomeId,
+    seal::MAX_RECORD_LEN,
 };
 use lexe_crypto::ed25519;
 use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{net::TcpStream, sync::Mutex};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{self, protocol::WebSocketConfig},
+};
 
 use crate::time;
 
@@ -49,6 +57,10 @@ pub enum BackendError {
     /// A WebSocket heard nothing, not even a pong, for too long.
     #[error("The backend went silent")]
     Silent,
+    #[error("The backend sent more than {max} bytes")]
+    TooLong { max: usize },
+    #[error("The backend sent malformed JSON: {0}")]
+    Malformed(#[from] serde_json::Error),
     #[error("The backend answered {status}: {msg}")]
     Api {
         status: StatusCode,
@@ -62,7 +74,11 @@ impl BackendError {
     /// server or this home's credentials failed rather than the request.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Http(_) | Self::WebSocket(_) | Self::Silent => true,
+            Self::Http(_)
+            | Self::WebSocket(_)
+            | Self::Silent
+            | Self::TooLong { .. }
+            | Self::Malformed(_) => true,
             Self::Api { status, .. } =>
                 status.is_server_error()
                     || matches!(
@@ -82,6 +98,22 @@ impl Backend {
     /// How long before it expires a token is replaced.
     const TOKEN_MARGIN_SECS: u64 = 60;
     const TIMEOUT: Duration = Duration::from_secs(30);
+    /// The most a `log/read` body may take. A reader that gets more asks for
+    /// fewer records, down to one, which always fits. Smaller in tests, which
+    /// send more than this.
+    pub const MAX_READ_BODY: usize = if cfg!(test) {
+        2 * Self::MAX_ENTRY
+    } else {
+        32 * 1024 * 1024
+    };
+    /// The most a log entry may take as JSON: a sealed record of at most
+    /// `MAX_RECORD_LEN` bytes, in base64, and its numbers.
+    pub const MAX_ENTRY: usize = MAX_RECORD_LEN.div_ceil(3) * 4 + 256;
+    /// The most a relay message may take: its header, and one Noise
+    /// message, which is at most 65,535 bytes.
+    pub const MAX_RELAY_MESSAGE: usize = 5 + 65_535;
+    /// The most any other response may take.
+    const MAX_BODY: usize = 64 * 1024;
 
     pub fn new(url: &str, key_pair: ed25519::KeyPair) -> Self {
         let http = reqwest::Client::builder()
@@ -101,23 +133,29 @@ impl Backend {
         records: Vec<SealedRecord>,
     ) -> Result<AppendResponse, BackendError> {
         let body = AppendRequest { records };
-        self.call(Method::POST, "/v1/log/append", &body).await
+        self.call(Method::POST, "/v1/log/append", &body, Self::MAX_BODY)
+            .await
     }
 
+    /// The records after `after`, at most `limit` of them, in a body of at
+    /// most [`Self::MAX_READ_BODY`] bytes.
     pub async fn read(
         &self,
         after: u64,
         limit: u32,
     ) -> Result<ReadResponse, BackendError> {
         let query = ReadQuery { after, limit };
-        self.call(Method::GET, "/v1/log/read", &query).await
+        let max = Self::MAX_READ_BODY;
+        self.call(Method::GET, "/v1/log/read", &query, max).await
     }
 
-    /// The live log: every record after `after`, then each one appended.
+    /// The live log: every record after `after`, then each one appended,
+    /// each a message of at most [`Self::MAX_ENTRY`] bytes.
     pub async fn live(&self, after: u64) -> Result<WebSocket, BackendError> {
         let token = self.token().await?;
         let start = LiveStart { token, after };
-        self.websocket("/v1/log/live", &start).await
+        self.websocket("/v1/log/live", &start, Self::MAX_ENTRY)
+            .await
     }
 
     pub async fn home_start(
@@ -125,7 +163,8 @@ impl Backend {
         home: HomeId,
     ) -> Result<HomeStartResponse, BackendError> {
         let body = HomeStartRequest { home };
-        self.call(Method::POST, "/v1/home/start", &body).await
+        self.call(Method::POST, "/v1/home/start", &body, Self::MAX_BODY)
+            .await
     }
 
     /// Leaves an alarm at `at`, unix seconds, or clears it.
@@ -135,8 +174,9 @@ impl Backend {
         at: Option<u64>,
     ) -> Result<(), BackendError> {
         let body = AlarmRequest { home, at };
-        let _: serde_json::Value =
-            self.call(Method::PUT, "/v1/home/alarm", &body).await?;
+        let _: serde_json::Value = self
+            .call(Method::PUT, "/v1/home/alarm", &body, Self::MAX_BODY)
+            .await?;
         Ok(())
     }
 
@@ -144,34 +184,39 @@ impl Backend {
         &self,
         report: &UsageReport,
     ) -> Result<(), BackendError> {
-        let _: serde_json::Value =
-            self.call(Method::POST, "/v1/home/usage", report).await?;
+        let _: serde_json::Value = self
+            .call(Method::POST, "/v1/home/usage", report, Self::MAX_BODY)
+            .await?;
         Ok(())
     }
 
-    /// The relay's home end.
+    /// The relay's home end, each of whose messages is at most
+    /// [`Self::MAX_RELAY_MESSAGE`] bytes.
     pub async fn relay(&self, home: HomeId) -> Result<WebSocket, BackendError> {
         let token = self.token().await?;
         let path = format!("/v1/relay/home?home={home}");
-        self.websocket(&path, &TokenMessage { token }).await
+        let first = TokenMessage { token };
+        self.websocket(&path, &first, Self::MAX_RELAY_MESSAGE).await
     }
 
     /// Calls a route with a bearer token, as JSON both ways, with `body` as
-    /// the query of a `GET`. A token refused as expired is replaced once.
+    /// the query of a `GET`, taking a response of at most `max` bytes. A
+    /// token refused as expired is replaced once.
     async fn call<B: Serialize, R: DeserializeOwned>(
         &self,
         method: Method,
         path: &str,
         body: &B,
+        max: usize,
     ) -> Result<R, BackendError> {
-        let mut result = self.call_once(method.clone(), path, body).await;
+        let mut result = self.call_once(method.clone(), path, body, max).await;
         if let Err(BackendError::Api {
             status: StatusCode::UNAUTHORIZED,
             ..
         }) = result
         {
             *self.token.lock().await = None;
-            result = self.call_once(method, path, body).await;
+            result = self.call_once(method, path, body, max).await;
         }
         result
     }
@@ -181,6 +226,7 @@ impl Backend {
         method: Method,
         path: &str,
         body: &B,
+        max: usize,
     ) -> Result<R, BackendError> {
         let token = self.token().await?;
         let base = &self.url;
@@ -190,7 +236,7 @@ impl Backend {
             Method::GET => request.query(body),
             _ => request.json(body),
         };
-        Self::parse(request.send().await?).await
+        Self::parse(request.send().await?, max).await
     }
 
     /// A bearer token with at least a minute left.
@@ -211,7 +257,8 @@ impl Backend {
         let base = &self.url;
         let url = format!("{base}/v1/auth");
         let response = self.http.post(url).json(&signed).send().await?;
-        let auth = Self::parse::<AuthResponse>(response).await?;
+        let auth =
+            Self::parse::<AuthResponse>(response, Self::MAX_BODY).await?;
         let fresh = Token {
             token: auth.token,
             expires_at: auth.expires_at,
@@ -219,14 +266,20 @@ impl Backend {
         Ok(token.insert(fresh).token.clone())
     }
 
+    /// `response`'s JSON, if it succeeded and its body is at most `max`
+    /// bytes, or the error it carries.
     async fn parse<R: DeserializeOwned>(
         response: reqwest::Response,
+        max: usize,
     ) -> Result<R, BackendError> {
         let status = response.status();
         if status.is_success() {
-            return Ok(response.json().await?);
+            let body = Self::body(response, max).await?;
+            return Ok(serde_json::from_slice(&body)?);
         }
-        let body = response.bytes().await.unwrap_or_default();
+        // An error too long to take still has its status.
+        let body = Self::body(response, Self::MAX_BODY).await;
+        let body = body.unwrap_or_default();
         let (code, msg) = match serde_json::from_slice::<ErrorResponse>(&body) {
             Ok(error) => (Some(error.code), error.msg),
             Err(_) => (None, String::from_utf8_lossy(&body).into_owned()),
@@ -234,11 +287,36 @@ impl Backend {
         Err(BackendError::Api { status, code, msg })
     }
 
-    /// Opens the WebSocket at `path`, sending `first` as its first message.
+    /// `response`'s body, unless it is longer than `max` bytes, which is
+    /// refused as soon as it shows.
+    async fn body(
+        mut response: reqwest::Response,
+        max: usize,
+    ) -> Result<Vec<u8>, BackendError> {
+        let too_long = BackendError::TooLong { max };
+        if response
+            .content_length()
+            .is_some_and(|len| len > max as u64)
+        {
+            return Err(too_long);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if body.len() + chunk.len() > max {
+                return Err(too_long);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
+    /// Opens the WebSocket at `path`, sending `first` as its first message,
+    /// and taking messages of at most `max` bytes.
     async fn websocket(
         &self,
         path: &str,
         first: &impl Serialize,
+        max: usize,
     ) -> Result<WebSocket, BackendError> {
         let url = match self.url.strip_prefix("http") {
             Some(rest) => format!("ws{rest}{path}"),
@@ -247,7 +325,15 @@ impl Backend {
                 format!("{base}{path}")
             }
         };
-        let (mut socket, _) = tokio_tungstenite::connect_async(url).await?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(max))
+            .max_frame_size(Some(max));
+        let (mut socket, _) = tokio_tungstenite::connect_async_with_config(
+            url,
+            Some(config),
+            false,
+        )
+        .await?;
         let first = serde_json::to_string(first).expect("Serializes");
         socket.send(tungstenite::Message::text(first)).await?;
         Ok(socket)

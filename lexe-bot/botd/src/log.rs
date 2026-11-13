@@ -409,9 +409,17 @@ impl HomeLog {
 
     /// Reads every record the backend has after the model's.
     async fn catch_up(&self) -> Result<(), BackendError> {
+        let mut limit = Self::READ_LIMIT;
         loop {
             let after = self.seq();
-            let read = self.backend.read(after, Self::READ_LIMIT).await?;
+            // A body too long to take is asked for again with fewer records.
+            let read = match self.backend.read(after, limit).await {
+                Err(BackendError::TooLong { .. }) if limit > 1 => {
+                    limit /= 2;
+                    continue;
+                }
+                read => read?,
+            };
             if read.latest < after {
                 self.halt(Self::SHORTER_LOG);
                 return Ok(());

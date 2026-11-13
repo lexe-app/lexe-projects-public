@@ -85,6 +85,11 @@ It acts only on what the reducer accepts: requests signed with the account
 key, and its own.
 `botd status` counts the records the reducer dropped as not signed by their
 writer, which only a writer's bug or the server's tampering makes.
+What the backend sends is capped before it is decoded or kept: each body,
+and each message of the live log and the relay.
+A backend that sends more is broken, and the home connects again later; a
+read too long is asked for again with fewer records, down to one, which
+always fits.
 
 It starts in one of two ways:
 
