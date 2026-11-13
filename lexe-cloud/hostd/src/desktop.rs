@@ -270,6 +270,7 @@ mod test {
         load,
         platform::Platform,
         provision::ProvisionKeys,
+        role::HostRole,
         runner::{FakeRunner, Runner},
         session::{
             Sessions,
@@ -330,6 +331,7 @@ mod test {
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
             key_service: None,
+            role: Arc::new(HostRole::default()),
             vnc: Vnc::Fake(echo_server(vnc_closed.clone()).await),
             load: Arc::new(load::test::fixture()),
         });

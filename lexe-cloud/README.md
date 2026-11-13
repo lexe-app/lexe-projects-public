@@ -197,7 +197,8 @@ on `https://<host>:7443`:
   for a user's client, and `POST /keys/release/begin` and `POST
   /keys/release`, for the control plane: the key service, on a host whose
   image names a release log for it, and else 404 `NoKeyService` (see "The
-  key service").
+  key service"). A host that runs tenants takes and gives nothing there,
+  and one that holds deposits provisions no tenant.
 - `GET /health`: the release.
 
 Errors answer `{ code, msg }`, as lexe-api's `ErrorResponse` does, with
@@ -588,10 +589,24 @@ host secrets in memory, each left there by its user's client (a
 *deposit*), and gives one to another host only once it has verified that
 host as a client would (`core/src/key_service.rs`,
 `hostd/src/key_service.rs`). Every host whose image names a release log for
-it runs it; the control plane sends every deposit to one, its key host,
-which takes no tenants. The control plane carries every message and is
-trusted with none: a deposit is sealed to the key host, a release to the
-host it is for, and both answer signed.
+it runs it; the control plane sends every deposit to one, its key host.
+The control plane carries every message and is trusted with none: a
+deposit is sealed to the key host, a release to the host it is for, and
+both answer signed.
+
+A host is a key host or a tenant host, never both, whatever the control
+plane asks (`hostd/src/role.rs`), so that an escape from a tenant's
+container never reaches a deposit. The first request that only one kind
+takes decides, until hostd restarts: a deposit key makes a key host, which
+then refuses `/provision/key`, `/provision` and `/provision/sealed`, 409
+`KeyHost`; a provision key or a provision makes a tenant host, whose key
+service then refuses `/keys/deposit/key`, `/keys/deposit`,
+`/keys/release/begin` and `/keys/release`, 409 `TenantHost`, though it
+answers `/keys/records`. A restart of hostd forgets the deposits with
+everything else it held, so a former key host may then take tenants, and
+an escape from one finds nothing. A former tenant host may then become a
+key host too, but an escaped tenant may have kept root on the VM through
+hostd's restart, so the fleet boots every key host new.
 
 The log the key service trusts hosts by is in the image:
 `lexe-cloud.keyService.logPolicy`, a client's `policy.json`
@@ -686,8 +701,9 @@ hostd provisions a tenant.
 What the control plane can't do: read a deposit or learn `H`; replay,
 alter or swap a deposit or withdrawal; change the policy; release `H`
 except to a fresh, attested hostd, for the user's own desktop and data
-disk; have a disk formatted; or forge a record. What it can: refuse
-service; use up an owner's hourly limit; pick the key host and the target;
+disk; have a disk formatted; put a tenant on a key host; or forge a
+record. What it can: refuse service; use up an owner's hourly limit; pick
+the key host and the target;
 hold back a revocation or a newer checkpoint, since it brings the proofs,
 as it does for browsers; and erase every deposit and record by deleting
 the key host. With a host it has broken, a tenant's escape say, it gets

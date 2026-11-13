@@ -21,6 +21,7 @@ mod key_service;
 mod load;
 mod platform;
 mod provision;
+mod role;
 mod runner;
 mod services;
 mod session;
@@ -61,6 +62,7 @@ use crate::{
     load::Load,
     platform::Platform,
     provision::ProvisionKeys,
+    role::HostRole,
     runner::{FakeRunner, Runner, SystemdRunner},
     services::{ChildServices, SystemdServices},
     session::Sessions,
@@ -293,6 +295,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         sessions: Arc::new(Sessions::new(host_key.clone())),
         provision_keys: Arc::new(ProvisionKeys::new(host_key)),
         key_service,
+        role: Arc::new(HostRole::default()),
         vnc,
         load: Arc::new(load),
     };

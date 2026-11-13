@@ -264,6 +264,12 @@ pub enum HostdErrorKind {
     /// The key service holds as many deposits as it may, so it takes no new
     /// owner's.
     DepositsFull = 223,
+    /// The host holds deposits for the key service, so it takes no tenant
+    /// until hostd restarts.
+    KeyHost = 224,
+    /// The host runs tenants, so its key service takes and gives nothing
+    /// until hostd restarts.
+    TenantHost = 225,
 }
 
 /// An empty body: `{}`.

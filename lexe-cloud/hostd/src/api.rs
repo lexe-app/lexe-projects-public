@@ -33,6 +33,7 @@ use crate::{
     load::Load,
     platform::Platform,
     provision::{self, ProvisionKeyError, ProvisionKeys},
+    role::{HostRole, Role, WrongRole},
     session::{self, Sessions},
     tenants::{TenantError, Tenants},
 };
@@ -81,6 +82,8 @@ pub struct RouterState {
     pub provision_keys: Arc<ProvisionKeys>,
     /// If the image names a target policy.
     pub key_service: Option<Arc<KeyService>>,
+    /// Whether it runs tenants or holds deposits, once it has done either.
+    pub role: Arc<HostRole>,
     pub vnc: Vnc,
     pub load: Arc<Load>,
 }
@@ -203,6 +206,7 @@ pub(crate) async fn provision_tenant(
     state: &RouterState,
     request: ProvisionRequest,
 ) -> Result<TenantStatus, HostdApiError> {
+    state.role.take(Role::TenantHost)?;
     let wait = request.wait;
     let tenants = state.tenants.clone();
     let (claimed_tx, claimed_rx) = oneshot::channel();
@@ -298,11 +302,19 @@ pub(crate) enum HostdApiError {
     /// The host runs no key service.
     NoKeyService,
     KeyService(KeyServiceError),
+    /// The host is the other kind.
+    WrongRole(WrongRole),
 }
 
 impl From<TenantError> for HostdApiError {
     fn from(e: TenantError) -> Self {
         Self::Tenant(e)
+    }
+}
+
+impl From<WrongRole> for HostdApiError {
+    fn from(e: WrongRole) -> Self {
+        Self::WrongRole(e)
     }
 }
 
@@ -389,6 +401,13 @@ impl IntoResponse for HostdApiError {
                 }
                 (kind, err.to_string())
             }
+            Self::WrongRole(err) => {
+                let kind = match err.0 {
+                    Role::KeyHost => HostdErrorKind::KeyHost,
+                    Role::TenantHost => HostdErrorKind::TenantHost,
+                };
+                (kind, err.to_string())
+            }
         };
         error_response(kind, msg)
     }
@@ -408,7 +427,7 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
         | NoKeyService | NoDeposit | NoDepositKey | NoReleaseNonce =>
             StatusCode::NOT_FOUND,
         ReleaseLimit => StatusCode::TOO_MANY_REQUESTS,
-        Conflict => StatusCode::CONFLICT,
+        Conflict | KeyHost | TenantHost => StatusCode::CONFLICT,
         TenantSlept => StatusCode::GONE,
         TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
         NoDesktop => StatusCode::BAD_GATEWAY,
@@ -472,6 +491,7 @@ mod test {
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
             key_service: None,
+            role: Arc::new(HostRole::default()),
             vnc: Vnc::Fake(([127, 0, 0, 1], 5901).into()),
             load: Arc::new(load::test::fixture()),
         }
@@ -684,6 +704,90 @@ mod test {
             send(&router, post_json("/keys/deposit/key", key)).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["policy"], serde_json::json!({ "kind": "fake" }));
+    }
+
+    /// A host's first deposit key, or first tenant, decides which it is
+    /// until hostd restarts: a key host takes no tenant, and a tenant host's
+    /// key service takes and gives nothing, though it answers for records.
+    #[tokio::test]
+    async fn key_hosts_and_tenant_hosts_stay_apart() {
+        let with_key_service = || {
+            let host_key = session::test::host_key();
+            let key_service = KeyService::new(
+                host_key.clone(),
+                lexe_cloud_core::key_service::TargetPolicy::Fake,
+                semver::Version::new(0, 1, 2),
+                4096,
+            );
+            router(RouterState {
+                key_service: Some(Arc::new(key_service)),
+                ..fake_state(false, host_key)
+            })
+        };
+        let owner = "05".repeat(32);
+        let deposit_key = || {
+            let key = serde_json::json!({
+                "owner": owner,
+                "nonce": "04".repeat(32),
+            });
+            post_json("/keys/deposit/key", key)
+        };
+        let provision_key = || {
+            let request = serde_json::json!({
+                "tenant_id": "01".repeat(16),
+                "instance_id": "02".repeat(16),
+                "data_disk_id": "03".repeat(16),
+                "nonce": "04".repeat(32),
+            });
+            post_json("/provision/key", request)
+        };
+        let refused = |(status, json): (StatusCode, serde_json::Value),
+                       kind: HostdErrorKind| {
+            assert_eq!(status, StatusCode::CONFLICT, "{json}");
+            assert_eq!(json["code"], kind.code(), "{json}");
+        };
+
+        // A key host.
+        let key_host = with_key_service();
+        let (status, json) = send(&key_host, deposit_key()).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let provision = provision_request(&"04".repeat(32));
+        refused(send(&key_host, provision).await, HostdErrorKind::KeyHost);
+        refused(
+            send(&key_host, provision_key()).await,
+            HostdErrorKind::KeyHost,
+        );
+        let (status, _) = send(&key_host, deposit_key()).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // A tenant host, whose first request was for a provision key.
+        let tenant_host = with_key_service();
+        let (status, json) = send(&tenant_host, provision_key()).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let tenant = HostdErrorKind::TenantHost;
+        refused(send(&tenant_host, deposit_key()).await, tenant);
+        let begin = serde_json::json!({ "owner": owner });
+        let begin = post_json("/keys/release/begin", begin);
+        refused(send(&tenant_host, begin).await, tenant);
+        let sealed = serde_json::json!({ "owner": owner, "sealed": "00" });
+        let sealed = post_json("/keys/deposit", sealed);
+        refused(send(&tenant_host, sealed).await, tenant);
+        let records = serde_json::json!({
+            "owner": owner,
+            "nonce": "04".repeat(32),
+            "user_sig": "06".repeat(64),
+        });
+        let (status, json) =
+            send(&tenant_host, post_json("/keys/records", records)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["code"], HostdErrorKind::NotOwner.code(), "{json}");
+
+        // One that provisioned a tenant first.
+        let tenant_host = with_key_service();
+        let provision = provision_request(&"04".repeat(32));
+        let (status, json) = send(&tenant_host, provision).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        refused(send(&tenant_host, deposit_key()).await, tenant);
     }
 
     #[tokio::test]

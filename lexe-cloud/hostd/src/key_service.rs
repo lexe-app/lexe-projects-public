@@ -41,6 +41,7 @@ use self::helpers::{unix_secs, within_window};
 use crate::{
     api::{HostdApiError, RouterState},
     extract::LxJson,
+    role::Role,
     tls::HostKey,
 };
 
@@ -576,12 +577,19 @@ impl VerifiedTarget {
 
 // --- Routes --- //
 
-/// The host's key service, or 404 `NoKeyService` without one.
-fn key_service(state: &RouterState) -> Result<&Arc<KeyService>, HostdApiError> {
-    state
-        .key_service
-        .as_ref()
-        .ok_or(HostdApiError::NoKeyService)
+/// The host's key service, or 404 `NoKeyService` without one. Unless
+/// `reads_only`, the host is a key host from then on, or else 409
+/// `TenantHost` if it runs tenants.
+fn key_service(
+    state: &RouterState,
+    reads_only: bool,
+) -> Result<&Arc<KeyService>, HostdApiError> {
+    let key_service = state.key_service.as_ref();
+    let key_service = key_service.ok_or(HostdApiError::NoKeyService)?;
+    if !reads_only {
+        state.role.take(Role::KeyHost)?;
+    }
+    Ok(key_service)
 }
 
 /// `POST /keys/deposit/key`
@@ -589,7 +597,7 @@ pub async fn deposit_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<DepositKeyRequest>,
 ) -> Result<LxJson<DepositKeyResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state)?.deposit_key(request)?))
+    Ok(LxJson(key_service(&state, false)?.deposit_key(request)?))
 }
 
 /// `POST /keys/deposit`
@@ -597,15 +605,15 @@ pub async fn deposit(
     State(state): State<RouterState>,
     LxJson(sealed): LxJson<SealedDeposit>,
 ) -> Result<LxJson<DepositResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state)?.deposit(&sealed)?))
+    Ok(LxJson(key_service(&state, false)?.deposit(&sealed)?))
 }
 
-/// `POST /keys/records`
+/// `POST /keys/records`, which any host with a key service answers.
 pub async fn records(
     State(state): State<RouterState>,
     LxJson(request): LxJson<RecordsRequest>,
 ) -> Result<LxJson<RecordsResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state)?.records(&request)?))
+    Ok(LxJson(key_service(&state, true)?.records(&request)?))
 }
 
 /// `POST /keys/release/begin`
@@ -613,7 +621,7 @@ pub async fn release_begin(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ReleaseBeginRequest>,
 ) -> Result<LxJson<ReleaseBeginResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state)?.begin(&request)?))
+    Ok(LxJson(key_service(&state, false)?.begin(&request)?))
 }
 
 /// `POST /keys/release`: verified off the async runtime, as a target's
@@ -622,7 +630,7 @@ pub async fn release(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ReleaseRequest>,
 ) -> Result<LxJson<SealedProvisionRequest>, HostdApiError> {
-    let key_service = key_service(&state)?.clone();
+    let key_service = key_service(&state, false)?.clone();
     let release = tokio::task::spawn_blocking(move || {
         key_service.release(&request, SystemTime::now())
     });
