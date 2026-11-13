@@ -3,5 +3,7 @@
 //!
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines
 //!   and blobs.
+//! - [`keys`]: the password, the seeds and every key derived from them.
 
 pub mod ids;
+pub mod keys;

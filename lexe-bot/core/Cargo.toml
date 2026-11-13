@@ -10,13 +10,20 @@ publish = false
 # --- LEXE --- #
 
 lexe-byte-array = { workspace = true }
+lexe-cloud-core = { workspace = true }
 lexe-crypto = { workspace = true }
+lexe-hex = { workspace = true }
 lexe-serde = { workspace = true }
+lexe-sha256 = { workspace = true }
+lexe-std = { workspace = true }
 
 # --- WORKSPACE --- #
 
+argon2 = { workspace = true }
+secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
+zxcvbn = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # On wasm32 the only source of randomness is the browser's, for `SysRng`.

@@ -1,0 +1,946 @@
+//! lexe.bot's keys, and the password and recovery code that guard them.
+//!
+//! ```text
+//! password ── Argon2id(KdfParams) → StretchedPassword
+//!             ├─ "auth"   → AuthSecret: proves the user to the server
+//!             └─ "unlock" → UnlockKey: opens the sealed seeds
+//!
+//! BotSeed S ─┬─ "account key"            → the account key pair
+//!            └─ "lexe.cloud root secret" → R, lexe.cloud's RootSecret,
+//!                                          from which lexe.cloud derives
+//!                                          its HostSecret H, and from that
+//!                                          the AgentSecret A, its service
+//!                                          secret for `lexe-bot`
+//!
+//! AgentSecret A ─┬─ "agent key"           → the agent key pair
+//!                ├─ "session psk" || home → SessionPsk
+//!                └─ "cache secret"        → CacheSecret
+//! ```
+//!
+//! Every arrow but Argon2id's is HKDF-SHA256: extract with the source's
+//! salt, then expand with the label (and any id after it) as info. A device
+//! holds `S` while unlocked and so can derive everything; a home holds `A`
+//! and nothing above it. Data sealed under these keys outlives any release,
+//! so no salt, label or parameter here may ever change.
+
+use std::{fmt, str::FromStr};
+
+use lexe_byte_array::ByteArray;
+use lexe_cloud_core::keys::{HostSecret, RootSecret};
+use lexe_crypto::{
+    aes::AesMasterKey,
+    ed25519, hkdf,
+    rng::{Crng, RngExt},
+};
+use lexe_hex::hex::{self, FromHex};
+use lexe_serde::hexstr_or_bytes;
+use lexe_sha256::sha256;
+use lexe_std::array;
+use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::ids::HomeId;
+
+// --- Password --- //
+
+/// What stretches an account's password: Argon2id's salt and costs. They
+/// are stored with the account, so that the costs can rise for new
+/// passwords without locking out old ones.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KdfParams {
+    /// 16 random bytes, drawn whenever the password is set. Hex.
+    #[serde(with = "hexstr_or_bytes")]
+    pub salt: [u8; 16],
+    /// Memory, in KiB.
+    pub m: u32,
+    /// Passes over the memory.
+    pub t: u32,
+    /// Lanes.
+    pub p: u32,
+}
+
+/// [`KdfParams`] that a client refuses to stretch a password with.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidKdf {
+    /// Cheaper than lexe.bot's own costs. The auth secret they make would be
+    /// cheap to guess passwords against, so the server may not ask for them.
+    #[error("The password's parameters are too weak")]
+    TooWeak,
+    #[error("The password's parameters are too costly")]
+    TooCostly,
+}
+
+/// A password stretched by Argon2id, from which the auth secret and the
+/// unlock key derive.
+pub struct StretchedPassword(Secret<[u8; 32]>);
+
+/// Proves the user to the server at login. The server stores only its
+/// SHA-256. Serialized as a 64-character hex string.
+pub struct AuthSecret(Secret<[u8; 32]>);
+
+/// Seals and opens the account's seeds, which the server keeps sealed.
+pub struct UnlockKey(AesMasterKey);
+
+/// A seed sealed under an [`UnlockKey`] by `lexe_crypto::aes`. Serialized
+/// as a hex string.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SealedSeed(#[serde(with = "hexstr_or_bytes")] pub Vec<u8>);
+
+/// A sealed seed that doesn't open: the wrong password, or not a seed of
+/// that kind.
+#[derive(Debug, thiserror::Error)]
+#[error("Wrong password")]
+pub struct WrongPassword;
+
+/// A password that breaks the rules. Its message is for the user.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum PasswordError {
+    #[error("Password must not start or end with whitespace")]
+    Whitespace,
+    #[error("Password must be at least {} bytes", Self::MIN_LEN)]
+    TooShort,
+    #[error("Password must be at most {} bytes", Self::MAX_LEN)]
+    TooLong,
+    #[error(
+        "Password is too weak{}",
+        warning.as_ref().map(|w| format!(": {w}")).unwrap_or_default()
+    )]
+    TooWeak {
+        /// zxcvbn's reason, if it gives one.
+        warning: Option<String>,
+    },
+}
+
+/// Checks a new password against the rules, on the client: 10 to 128 bytes,
+/// no whitespace at either end, and a zxcvbn score of 3 or more.
+/// `user_inputs`, such as the email, count against its strength.
+pub fn validate_password(
+    password: &str,
+    user_inputs: &[&str],
+) -> Result<(), PasswordError> {
+    if password.trim() != password {
+        return Err(PasswordError::Whitespace);
+    }
+    if password.len() < PasswordError::MIN_LEN {
+        return Err(PasswordError::TooShort);
+    }
+    if password.len() > PasswordError::MAX_LEN {
+        return Err(PasswordError::TooLong);
+    }
+
+    let entropy = zxcvbn::zxcvbn(password, user_inputs);
+    if entropy.score() < zxcvbn::Score::Three {
+        let warning = entropy
+            .feedback()
+            .and_then(|feedback| feedback.warning())
+            .map(|warning| warning.to_string());
+        return Err(PasswordError::TooWeak { warning });
+    }
+    Ok(())
+}
+
+impl PasswordError {
+    const MIN_LEN: usize = 10;
+    /// Bounds the work of zxcvbn and Argon2.
+    const MAX_LEN: usize = 128;
+}
+
+impl KdfParams {
+    /// lexe.bot's costs: 64 MiB, 3 passes, 1 lane.
+    pub const M: u32 = 64 * 1024;
+    pub const T: u32 = 3;
+    pub const P: u32 = 1;
+
+    /// The most a client spends on a password: 1 GiB, 16 passes, 8 lanes.
+    const MAX_M: u32 = 1024 * 1024;
+    const MAX_T: u32 = 16;
+    const MAX_P: u32 = 8;
+
+    /// lexe.bot's costs, with a fresh salt.
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self {
+            salt: rng.gen_bytes(),
+            m: Self::M,
+            t: Self::T,
+            p: Self::P,
+        }
+    }
+
+    /// Checks that no cost is below lexe.bot's or far above them, as a
+    /// client must before it stretches a password.
+    pub fn check(&self) -> Result<(), InvalidKdf> {
+        if self.m < Self::M || self.t < Self::T || self.p < Self::P {
+            return Err(InvalidKdf::TooWeak);
+        }
+        if self.m > Self::MAX_M || self.t > Self::MAX_T || self.p > Self::MAX_P
+        {
+            return Err(InvalidKdf::TooCostly);
+        }
+        Ok(())
+    }
+}
+
+impl StretchedPassword {
+    /// We salt the HKDF for domain separation purposes.
+    const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::StretchedPassword");
+
+    /// Stretches `password` with `kdf`, if [`KdfParams::check`] passes.
+    /// Takes about a second.
+    pub fn new(password: &str, kdf: &KdfParams) -> Result<Self, InvalidKdf> {
+        kdf.check()?;
+        Ok(Self::new_unchecked(password, kdf))
+    }
+
+    /// Argon2id (version 0x13) of `password`, 32 bytes long.
+    fn new_unchecked(password: &str, kdf: &KdfParams) -> Self {
+        let params = argon2::Params::new(kdf.m, kdf.t, kdf.p, Some(32))
+            .expect("Checked params are valid");
+        let argon2 = argon2::Argon2::new(
+            argon2::Algorithm::Argon2id,
+            argon2::Version::V0x13,
+            params,
+        );
+        let mut out = [0u8; 32];
+        argon2
+            .hash_password_into(password.as_bytes(), &kdf.salt, &mut out)
+            .expect("The password, salt and output lengths are valid");
+        Self(Secret::new(out))
+    }
+
+    pub fn derive_auth_secret(&self) -> AuthSecret {
+        AuthSecret(Secret::new(self.derive(b"auth")))
+    }
+
+    pub fn derive_unlock_key(&self) -> UnlockKey {
+        let key = Secret::new(self.derive(b"unlock"));
+        UnlockKey(AesMasterKey::new(key.expose_secret()))
+    }
+
+    fn derive(&self, label: &[u8]) -> [u8; 32] {
+        helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), &[label])
+    }
+}
+
+impl AuthSecret {
+    pub fn new(bytes: Secret<[u8; 32]>) -> Self {
+        Self(bytes)
+    }
+
+    /// What the server stores: SHA-256 of the secret.
+    pub fn sha256(&self) -> [u8; 32] {
+        sha256::digest(self.0.expose_secret()).to_array()
+    }
+}
+
+impl UnlockKey {
+    const SEED_AAD: &[u8] = b"lexe.bot/sealed-seed/v1";
+    const WALLET_SEED_AAD: &[u8] = b"lexe.bot/sealed-wallet-seed/v1";
+
+    pub fn seal_seed<R: Crng>(
+        &self,
+        rng: &mut R,
+        seed: &BotSeed,
+    ) -> SealedSeed {
+        self.seal(rng, Self::SEED_AAD, seed.0.expose_secret())
+    }
+
+    pub fn open_seed(
+        &self,
+        sealed: &SealedSeed,
+    ) -> Result<BotSeed, WrongPassword> {
+        self.open(Self::SEED_AAD, sealed).map(BotSeed)
+    }
+
+    pub fn seal_wallet_seed<R: Crng>(
+        &self,
+        rng: &mut R,
+        seed: &WalletSeed,
+    ) -> SealedSeed {
+        self.seal(rng, Self::WALLET_SEED_AAD, seed.0.expose_secret())
+    }
+
+    pub fn open_wallet_seed(
+        &self,
+        sealed: &SealedSeed,
+    ) -> Result<WalletSeed, WrongPassword> {
+        self.open(Self::WALLET_SEED_AAD, sealed).map(WalletSeed)
+    }
+
+    fn seal<R: Crng>(
+        &self,
+        rng: &mut R,
+        aad: &[u8],
+        seed: &[u8; 32],
+    ) -> SealedSeed {
+        let sealed = self
+            .0
+            .encrypt(rng, &[aad], Some(32), &|out| out.extend(seed));
+        SealedSeed(sealed)
+    }
+
+    fn open(
+        &self,
+        aad: &[u8],
+        sealed: &SealedSeed,
+    ) -> Result<Secret<[u8; 32]>, WrongPassword> {
+        let plaintext = SecretVec::new(
+            self.0
+                .decrypt(&[aad], sealed.0.clone())
+                .map_err(|_| WrongPassword)?,
+        );
+        let seed = <[u8; 32]>::try_from(plaintext.expose_secret().as_slice())
+            .map_err(|_| WrongPassword)?;
+        Ok(Secret::new(seed))
+    }
+}
+
+// --- Seeds --- //
+
+/// The account's seed `S`: 32 random bytes from which every other key
+/// derives. Only the user's devices hold it, and only while unlocked.
+pub struct BotSeed(Secret<[u8; 32]>);
+
+/// An embedded Lexe wallet's seed: 32 bytes, sealed beside [`BotSeed`] under
+/// the same password and deriving nothing here.
+pub struct WalletSeed(Secret<[u8; 32]>);
+
+/// [`BotSeed`] written out for the user: the seed and the first 3 bytes of
+/// its SHA-256, in Crockford base32 and in groups of four, e.g.
+/// `7ZQ4-1M8K-…`. 14 groups, and nothing like a wallet's word list.
+pub struct RecoveryCode(SecretString);
+
+/// A recovery code that is mistyped or not one at all.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+#[error("Not a recovery code")]
+pub struct InvalidRecoveryCode;
+
+impl BotSeed {
+    /// We salt the HKDF for domain separation purposes.
+    const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::BotSeed");
+
+    pub fn new(bytes: Secret<[u8; 32]>) -> Self {
+        Self(bytes)
+    }
+
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self(Secret::new(rng.gen_bytes()))
+    }
+
+    /// Signs the account's requests to lexe.bot's backend.
+    pub fn derive_account_key_pair(&self) -> ed25519::KeyPair {
+        let seed = Secret::new(self.derive(b"account key"));
+        ed25519::KeyPair::from_seed(seed.expose_secret())
+    }
+
+    /// lexe.cloud's root secret `R`, which makes the account a lexe.cloud
+    /// user with a desktop of its own.
+    pub fn derive_root_secret(&self) -> RootSecret {
+        RootSecret::new(Secret::new(self.derive(b"lexe.cloud root secret")))
+    }
+
+    pub fn recovery_code(&self) -> RecoveryCode {
+        let seed = self.0.expose_secret();
+        let checksum = sha256::digest(seed);
+        let mut bytes = [0u8; RecoveryCode::BYTES];
+        bytes[..32].copy_from_slice(seed);
+        bytes[32..].copy_from_slice(&checksum.as_slice()[..3]);
+        let bytes = Secret::new(bytes);
+        RecoveryCode(SecretString::new(crockford::encode(
+            bytes.expose_secret(),
+        )))
+    }
+
+    /// The seed a recovery code writes out. Takes any case, with or without
+    /// the dashes and spaces between groups, and reads `O` as `0` and `I`
+    /// and `L` as `1`, as Crockford's base32 does.
+    pub fn from_recovery_code(code: &str) -> Result<Self, InvalidRecoveryCode> {
+        let bytes = Secret::new(
+            crockford::decode::<{ RecoveryCode::BYTES }>(code)
+                .ok_or(InvalidRecoveryCode)?,
+        );
+        let (seed, checksum) = bytes.expose_secret().split_at(32);
+        let expected = sha256::digest(seed);
+        if checksum != &expected.as_slice()[..3] {
+            return Err(InvalidRecoveryCode);
+        }
+        let seed = <[u8; 32]>::try_from(seed).expect("Split at 32");
+        Ok(Self(Secret::new(seed)))
+    }
+
+    fn derive(&self, label: &[u8]) -> [u8; 32] {
+        helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), &[label])
+    }
+}
+
+impl RecoveryCode {
+    /// The seed and its 3-byte checksum: 280 bits, exactly 56 base32
+    /// symbols.
+    const BYTES: usize = 35;
+}
+
+impl WalletSeed {
+    pub fn new(bytes: Secret<[u8; 32]>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl ExposeSecret<String> for RecoveryCode {
+    fn expose_secret(&self) -> &String {
+        self.0.expose_secret()
+    }
+}
+
+// --- Agent --- //
+
+/// The agent secret `A`: lexe.cloud's service secret for the service named
+/// `lexe-bot`, derived through `R` and the host secret `H`. Everything a
+/// home needs derives from it, and a home holds nothing above it.
+/// Serialized as a 64-character hex string.
+pub struct AgentSecret(Secret<[u8; 32]>);
+
+/// The Noise pre-shared key of agent sessions with one home.
+pub struct SessionPsk(Secret<[u8; 32]>);
+
+/// Names the provider's prompt cache for the account, so that no other
+/// account's requests can hit it.
+pub struct CacheSecret(Secret<[u8; 32]>);
+
+impl AgentSecret {
+    /// The lexe.cloud tenant service that `botd` runs as, which the client
+    /// names when it provisions a host, and whose service secret is `A`.
+    pub const SERVICE: &str = "lexe-bot";
+
+    /// We salt the HKDF for domain separation purposes.
+    const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::AgentSecret");
+
+    /// The agent secret of the account whose host secret is `host`: its
+    /// service secret for [`Self::SERVICE`].
+    pub fn from_host_secret(host: &HostSecret) -> Self {
+        let service = host.derive_service_secret(Self::SERVICE);
+        Self(Secret::new(*service.expose_secret()))
+    }
+
+    pub fn new(bytes: Secret<[u8; 32]>) -> Self {
+        Self(bytes)
+    }
+
+    /// Signs a home's requests to lexe.bot's backend.
+    pub fn derive_agent_key_pair(&self) -> ed25519::KeyPair {
+        let seed = Secret::new(self.derive(&[b"agent key"]));
+        ed25519::KeyPair::from_seed(seed.expose_secret())
+    }
+
+    pub fn derive_session_psk(&self, home: &HomeId) -> SessionPsk {
+        SessionPsk(Secret::new(self.derive(&[b"session psk", home.as_slice()])))
+    }
+
+    pub fn derive_cache_secret(&self) -> CacheSecret {
+        CacheSecret(Secret::new(self.derive(&[b"cache secret"])))
+    }
+
+    fn derive(&self, info: &[&[u8]]) -> [u8; 32] {
+        helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), info)
+    }
+}
+
+// --- Boilerplate: ExposeSecret / FromStr / serde / redacted Debug --- //
+
+/// `ExposeSecret` for the secrets of 32 bytes.
+macro_rules! impl_expose_secret {
+    ($($secret:ident),*) => {
+        $(
+            impl ExposeSecret<[u8; 32]> for $secret {
+                fn expose_secret(&self) -> &[u8; 32] {
+                    self.0.expose_secret()
+                }
+            }
+        )*
+    };
+}
+
+impl_expose_secret!(
+    AgentSecret,
+    AuthSecret,
+    BotSeed,
+    CacheSecret,
+    SessionPsk,
+    WalletSeed
+);
+
+/// Hex `FromStr` and serde for the secrets that travel or are stored.
+macro_rules! impl_hex_secret {
+    ($($secret:ident),*) => {
+        $(
+            impl FromStr for $secret {
+                type Err = hex::DecodeError;
+
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    <[u8; 32]>::from_hex(s)
+                        .map(|bytes| Self(Secret::new(bytes)))
+                }
+            }
+
+            impl Serialize for $secret {
+                fn serialize<S: Serializer>(
+                    &self,
+                    serializer: S,
+                ) -> Result<S::Ok, S::Error> {
+                    hexstr_or_bytes::serialize(
+                        self.expose_secret(),
+                        serializer,
+                    )
+                }
+            }
+
+            impl<'de> Deserialize<'de> for $secret {
+                fn deserialize<D: Deserializer<'de>>(
+                    deserializer: D,
+                ) -> Result<Self, D::Error> {
+                    let bytes = hexstr_or_bytes::deserialize::<_, [u8; 32]>(
+                        deserializer,
+                    )?;
+                    Ok(Self(Secret::new(bytes)))
+                }
+            }
+        )*
+    };
+}
+
+impl_hex_secret!(AgentSecret, AuthSecret);
+
+/// Debug impls that never format the secret.
+macro_rules! impl_debug_redacted {
+    ($($secret:ident),*) => {
+        $(
+            impl fmt::Debug for $secret {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str(concat!(stringify!($secret), "(..)"))
+                }
+            }
+        )*
+    };
+}
+
+impl_debug_redacted!(
+    AgentSecret,
+    AuthSecret,
+    BotSeed,
+    CacheSecret,
+    RecoveryCode,
+    SessionPsk,
+    StretchedPassword,
+    UnlockKey,
+    WalletSeed
+);
+
+/// Crockford's base32: digits and capitals without I, L, O and U, read
+/// without regard to case and with the look-alikes mapped.
+mod crockford {
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const GROUP: usize = 4;
+
+    /// `bytes` as base32, most significant bit first, in groups of four
+    /// symbols separated by dashes. `bytes` must be a multiple of 5 bytes
+    /// long, so that no symbol is padded.
+    pub(super) fn encode<const N: usize>(bytes: &[u8; N]) -> String {
+        const { assert!(N.is_multiple_of(5)) };
+        let symbols = N * 8 / 5;
+        let mut out = String::with_capacity(symbols + symbols / GROUP);
+        let mut acc = 0u16;
+        let mut bits = 0;
+        for byte in bytes {
+            acc = (acc << 8) | u16::from(*byte);
+            bits += 8;
+            while bits >= 5 {
+                bits -= 5;
+                if out.len() % (GROUP + 1) == GROUP {
+                    out.push('-');
+                }
+                out.push(char::from(ALPHABET[usize::from((acc >> bits) & 31)]));
+            }
+        }
+        out
+    }
+
+    /// The `N` bytes `s` encodes, ignoring dashes and spaces.
+    pub(super) fn decode<const N: usize>(s: &str) -> Option<[u8; N]> {
+        let mut out = [0u8; N];
+        let mut len = 0;
+        let mut acc = 0u16;
+        let mut bits = 0;
+        for c in s.chars().filter(|c| !matches!(c, '-' | ' ')) {
+            acc = (acc << 5) | u16::from(symbol(c)?);
+            bits += 5;
+            if bits >= 8 {
+                bits -= 8;
+                *out.get_mut(len)? = (acc >> bits) as u8;
+                len += 1;
+            }
+        }
+        (len == N && bits == 0).then_some(out)
+    }
+
+    fn symbol(c: char) -> Option<u8> {
+        let c = match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        };
+        ALPHABET
+            .iter()
+            .position(|a| char::from(*a) == c)
+            .map(|i| i as u8)
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// HKDF-SHA256 of `ikm` with `salt`, expanded with `info` to 32 bytes.
+    pub(super) fn derive_32(
+        salt: &[u8; 32],
+        ikm: &[u8; 32],
+        info: &[&[u8]],
+    ) -> [u8; 32] {
+        let prk = hkdf::Prk::extract(salt, ikm);
+        let mut out = [0u8; 32];
+        prk.expand(info, &mut out);
+        out
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_crypto::rng::FastRng;
+
+    use super::*;
+
+    fn bot_seed(byte: u8) -> BotSeed {
+        BotSeed::new(Secret::new([byte; 32]))
+    }
+
+    fn agent_secret(byte: u8) -> AgentSecret {
+        AgentSecret::new(Secret::new([byte; 32]))
+    }
+
+    /// Cheap enough for tests; [`KdfParams::check`] refuses them.
+    fn test_kdf() -> KdfParams {
+        KdfParams {
+            salt: [1; 16],
+            m: 64,
+            t: 1,
+            p: 1,
+        }
+    }
+
+    /// Pins the password's stretching and what derives from it. A change
+    /// here would lock every account out. Recomputed independently with
+    /// Python's `argon2-cffi` and `hmac`.
+    #[test]
+    fn password_snapshots() {
+        let stretched =
+            StretchedPassword::new_unchecked("correct horse", &test_kdf());
+        assert_eq!(
+            hex::encode(stretched.0.expose_secret()),
+            "f1bbbd8a6c0b0004ff416fe71708c5c71364bc9cc803468fd3a2cc558d1ca424",
+        );
+        assert_eq!(
+            hex::encode(stretched.derive_auth_secret().expose_secret()),
+            "39aa12795e2163d119f67117292bed4d575641fe00ce591886bdbffa2eac9d8f",
+        );
+        assert_eq!(
+            hex::encode(&stretched.derive(b"unlock")),
+            "280d403d1d2879c7c4f510f571257f17f52bfbbcbfd6c2d03de8cac049c16e78",
+        );
+    }
+
+    /// The real costs, once, so that the parameters `check` accepts are
+    /// ones Argon2 takes.
+    #[test]
+    fn stretches_with_lexe_bots_costs() {
+        let kdf = KdfParams::from_rng(&mut FastRng::from_u64(1));
+        assert_eq!((kdf.m, kdf.t, kdf.p), (65536, 3, 1));
+        let a = StretchedPassword::new("correct horse", &kdf).unwrap();
+        let b = StretchedPassword::new("correct horsf", &kdf).unwrap();
+        assert_ne!(a.0.expose_secret(), b.0.expose_secret());
+    }
+
+    #[test]
+    fn kdf_params_within_bounds() {
+        let ok = KdfParams::from_rng(&mut FastRng::from_u64(1));
+        ok.check().unwrap();
+        let weak = [
+            KdfParams {
+                m: ok.m - 1,
+                ..ok.clone()
+            },
+            KdfParams { t: 2, ..ok.clone() },
+            KdfParams { p: 0, ..ok.clone() },
+        ];
+        for kdf in weak {
+            assert_eq!(kdf.check(), Err(InvalidKdf::TooWeak), "{kdf:?}");
+            StretchedPassword::new("correct horse", &kdf).unwrap_err();
+        }
+        let costly = [
+            KdfParams {
+                m: 1024 * 1024 + 1,
+                ..ok.clone()
+            },
+            KdfParams {
+                t: 17,
+                ..ok.clone()
+            },
+            KdfParams { p: 9, ..ok.clone() },
+        ];
+        for kdf in costly {
+            assert_eq!(kdf.check(), Err(InvalidKdf::TooCostly), "{kdf:?}");
+        }
+
+        let json = serde_json::json!({
+            "salt": "01".repeat(16),
+            "m": 64,
+            "t": 1,
+            "p": 1,
+        });
+        assert_eq!(serde_json::to_value(test_kdf()).unwrap(), json);
+        let parsed = serde_json::from_value::<KdfParams>(json).unwrap();
+        assert_eq!(parsed, test_kdf());
+    }
+
+    #[test]
+    fn auth_secret_hashes_and_never_formats() {
+        let secret = AuthSecret::new(Secret::new([0xab; 32]));
+        assert_eq!(
+            hex::encode(&secret.sha256()),
+            "9a2db2e23f1504cd056606553ac049c5e718e8f9ce9233876df1a7a1821af885",
+        );
+        let json = serde_json::to_value(&secret).unwrap();
+        assert_eq!(json, serde_json::json!("ab".repeat(32)));
+        let parsed = serde_json::from_value::<AuthSecret>(json).unwrap();
+        assert_eq!(parsed.expose_secret(), secret.expose_secret());
+        assert_eq!(format!("{secret:?}"), "AuthSecret(..)");
+    }
+
+    #[test]
+    fn sealed_seeds_open_with_the_right_password_only() {
+        let mut rng = FastRng::from_u64(1);
+        let unlock = |password| {
+            StretchedPassword::new_unchecked(password, &test_kdf())
+                .derive_unlock_key()
+        };
+        let key = unlock("correct horse");
+        let seed = bot_seed(7);
+        let wallet_seed = WalletSeed::new(Secret::new([8; 32]));
+
+        let sealed = key.seal_seed(&mut rng, &seed);
+        assert_eq!(sealed.0.len(), 1 + 32 + 32 + 16);
+        let opened = key.open_seed(&sealed).unwrap();
+        assert_eq!(opened.expose_secret(), seed.expose_secret());
+        let sealed_wallet = key.seal_wallet_seed(&mut rng, &wallet_seed);
+        let opened = key.open_wallet_seed(&sealed_wallet).unwrap();
+        assert_eq!(opened.expose_secret(), wallet_seed.expose_secret());
+
+        // Another password, or the other kind of seed.
+        unlock("correct horsf").open_seed(&sealed).unwrap_err();
+        key.open_wallet_seed(&sealed).unwrap_err();
+        key.open_seed(&sealed_wallet).unwrap_err();
+
+        // Tampered or truncated.
+        let mut tampered = sealed.clone();
+        tampered.0[40] ^= 1;
+        key.open_seed(&tampered).unwrap_err();
+        let mut truncated = sealed.clone();
+        truncated.0.pop();
+        key.open_seed(&truncated).unwrap_err();
+
+        let json = serde_json::to_value(&sealed).unwrap();
+        assert_eq!(json, serde_json::json!(hex::encode(&sealed.0)));
+    }
+
+    /// Pins the seed's derivations. A change here would orphan every
+    /// account and its lexe.cloud desktop. Recomputed independently with
+    /// Python's `hmac` and `cryptography`.
+    #[test]
+    fn bot_seed_snapshots() {
+        let seed = bot_seed(0);
+        assert_eq!(
+            seed.derive_account_key_pair().public_key().to_string(),
+            "761f1c1391ffe51656d2e0755c0492f1152813c8aa005bfedc1fa7b4bd080e83",
+        );
+        assert_eq!(
+            hex::encode(seed.derive_root_secret().expose_secret()),
+            "5046d448493a783e86addb06171f99c3ea1518861fcf180575c90e89cbec9942",
+        );
+    }
+
+    /// Pins `S → R → H → A`, down to the agent key: a change to any link
+    /// would cut every home off from its account. Recomputed independently
+    /// with Python's `hmac` and `cryptography`, from lexe.cloud's labels.
+    #[test]
+    fn bot_seed_to_agent_key_snapshot() {
+        let seed = BotSeed::new(Secret::new(std::array::from_fn(|i| i as u8)));
+        let root = seed.derive_root_secret();
+        assert_eq!(
+            hex::encode(root.expose_secret()),
+            "eb0f69ad9776637b26861482fc06c1acc5e4da68b9ca193fb37a53649c37eef0",
+        );
+        let host = root.derive_host_secret();
+        assert_eq!(
+            hex::encode(host.expose_secret()),
+            "3ed1e37bb6bc50454f86a374fd81a7f4a1c3c262ff0fa31313f9240de795763f",
+        );
+        let agent = AgentSecret::from_host_secret(&host);
+        assert_eq!(
+            hex::encode(agent.expose_secret()),
+            "1d40d711b24882d255726c26d0fdfb58e702ef280112adcb9bc87f3acb186f8b",
+        );
+        assert_eq!(
+            agent.derive_agent_key_pair().public_key().to_string(),
+            "eaf3db55848cd49b290e694df5e237d27cde0945fe0596f667308cb869573f45",
+        );
+    }
+
+    /// Pins the agent secret's derivations. A change here would lose every
+    /// account's chats. Recomputed independently with Python's `hmac` and
+    /// `cryptography`.
+    #[test]
+    fn agent_secret_snapshots() {
+        let a = agent_secret(0);
+        assert_eq!(
+            a.derive_agent_key_pair().public_key().to_string(),
+            "377c3c2356b731373675f364c586e7a55939b2f460c2ce5db74e078aeae0a498",
+        );
+        let home = HomeId::from_array([1; 16]);
+        assert_eq!(
+            hex::encode(a.derive_session_psk(&home).expose_secret()),
+            "0fd027e515a2ebee741d4449b8c2a94427e4ecad94cc8da942a27214675edd36",
+        );
+        assert_eq!(
+            hex::encode(a.derive_cache_secret().expose_secret()),
+            "716b5ecb7d7bdfa91dcc1772da3293a9c93b42ec920bdd6b4527d2852968243d",
+        );
+    }
+
+    #[test]
+    fn derived_keys_are_distinct_per_label_and_home() {
+        let a = agent_secret(1);
+        let home1 = HomeId::from_array([1; 16]);
+        let home2 = HomeId::from_array([2; 16]);
+        let psk1 = a.derive_session_psk(&home1);
+        assert_eq!(
+            psk1.expose_secret(),
+            a.derive_session_psk(&home1).expose_secret(),
+        );
+        assert_ne!(
+            psk1.expose_secret(),
+            a.derive_session_psk(&home2).expose_secret(),
+        );
+        assert_ne!(
+            psk1.expose_secret(),
+            agent_secret(2).derive_session_psk(&home1).expose_secret(),
+        );
+        assert_ne!(
+            a.derive_cache_secret().expose_secret(),
+            a.derive_agent_key_pair().secret_key(),
+        );
+    }
+
+    #[test]
+    fn agent_secret_round_trips_as_hex() {
+        let a = agent_secret(0xab);
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(json, format!("\"{}\"", "ab".repeat(32)));
+        let parsed = serde_json::from_str::<AgentSecret>(&json).unwrap();
+        assert_eq!(parsed.expose_secret(), a.expose_secret());
+        let parsed = AgentSecret::from_str(&"ab".repeat(32)).unwrap();
+        assert_eq!(parsed.expose_secret(), a.expose_secret());
+        AgentSecret::from_str(&"ab".repeat(31)).unwrap_err();
+        assert_eq!(format!("{a:?}"), "AgentSecret(..)");
+    }
+
+    /// Pins the recovery code. A change here would strand every user who
+    /// wrote theirs down. Recomputed independently in Python.
+    #[test]
+    fn recovery_code_snapshot() {
+        let seed = BotSeed::new(Secret::new(std::array::from_fn(|i| i as u8)));
+        let code = seed.recovery_code();
+        assert_eq!(
+            code.expose_secret(),
+            "000G-40R4-0M30-E209-185G-R38E-1W81-\
+             24GK-2GAH-C5RR-34D1-P70X-3RFP-63ED",
+        );
+        assert_eq!(format!("{code:?}"), "RecoveryCode(..)");
+    }
+
+    #[test]
+    fn recovery_codes_round_trip_and_catch_typos() {
+        let mut rng = FastRng::from_u64(1);
+        for _ in 0..100 {
+            let seed = BotSeed::from_rng(&mut rng);
+            let code = seed.recovery_code();
+            let code = code.expose_secret();
+            assert_eq!(code.len(), 56 + 13);
+            assert!(code.split('-').all(|group| group.len() == 4), "{code}");
+
+            let parsed = BotSeed::from_recovery_code(code).unwrap();
+            assert_eq!(parsed.expose_secret(), seed.expose_secret());
+
+            // As a user might type it.
+            let typed = code
+                .replace('-', " ")
+                .to_lowercase()
+                .replace('0', "o")
+                .replace('1', "l");
+            let parsed = BotSeed::from_recovery_code(&typed).unwrap();
+            assert_eq!(parsed.expose_secret(), seed.expose_secret());
+        }
+
+        let code = bot_seed(0).recovery_code();
+        let code = code.expose_secret();
+        // A changed symbol fails the checksum, and a missing or extra one
+        // fails the length check.
+        let first = code.chars().next().unwrap();
+        let other = if first == 'A' { 'B' } else { 'A' };
+        let changed = format!("{other}{}", &code[1..]);
+        let short = &code[1..];
+        let long = format!("{code}0");
+        for bad in [changed.as_str(), short, &long, "", "U", "not a code"] {
+            assert_eq!(
+                BotSeed::from_recovery_code(bad).unwrap_err(),
+                InvalidRecoveryCode,
+            );
+        }
+    }
+
+    #[test]
+    fn password_rules() {
+        validate_password("correct horse battery staple", &[]).unwrap();
+
+        let cases = [
+            (" correct horse battery", PasswordError::Whitespace),
+            ("correct horse battery\n", PasswordError::Whitespace),
+            ("Xk9#mQ2!z", PasswordError::TooShort),
+        ];
+        for (password, err) in cases {
+            assert_eq!(
+                validate_password(password, &[]),
+                Err(err),
+                "{password}"
+            );
+        }
+        let long = "correct horse battery staple ".repeat(5);
+        let long = long.trim();
+        assert!(long.len() > 128);
+        assert_eq!(validate_password(long, &[]), Err(PasswordError::TooLong));
+
+        for weak in ["password123", "aaaaaaaaaaaa", "qwertyuiop"] {
+            let err = validate_password(weak, &[]).unwrap_err();
+            assert!(matches!(err, PasswordError::TooWeak { .. }), "{weak}");
+        }
+        // The user's own details count against it.
+        validate_password("maxwellfangsworth", &[]).unwrap();
+        let err =
+            validate_password("maxwellfangsworth", &["maxwellfangsworth"]);
+        assert!(matches!(err, Err(PasswordError::TooWeak { .. })));
+    }
+}

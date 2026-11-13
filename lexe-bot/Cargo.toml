@@ -33,3 +33,9 @@ snow = { version = "0.10", default-features = false, features = [
 spake2 = { version = "0.4", default-features = false }
 thiserror = "2"
 zxcvbn = "3"
+
+# Argon2 at lexe.bot's costs takes minutes unoptimized.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
