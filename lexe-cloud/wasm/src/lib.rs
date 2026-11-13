@@ -1,10 +1,14 @@
 //! The verifier for the web client, built for `wasm32` with `wasm-bindgen`:
 //! [`verify`] checks a host's attestation document as `lexe-cloud-attest
 //! verify` does, and [`seal_provision`] seals the user's host secret to the
-//! host it verified (`lexe_cloud_core::provision`). The browser gets
-//! everything it checks through the control plane's relay, which is
-//! untrusted: the document, the certificate the host presented to the
-//! relay, the Intel collateral, the policy, and hostd's provision key.
+//! host it verified (`lexe_cloud_core::provision`). For the key service
+//! (`lexe_cloud_core::key_service`), [`seal_deposit`] and [`check_deposit`]
+//! leave the host secret with a key host it verified, or withdraw it, and
+//! [`sign_records`] and [`check_records`] read what the key host did with it.
+//! The browser gets everything it checks through the control plane's relay,
+//! which is untrusted: the document, the certificate the host presented to
+//! the relay, the Intel collateral, the policy, and hostd's keys and
+//! answers.
 
 use std::time::SystemTime;
 
@@ -14,7 +18,13 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{ReleasePolicy, VerifyError};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
-    hostd_api::ProvisionRequest,
+    hostd_api::{ProvisionRequest, TenantService},
+    ids::{DataDiskId, InstanceId},
+    key_service::{
+        Deposit, DepositError, DepositKeyRequest, DepositKeyResponse,
+        DepositResponse, DepositState, Records, RecordsError, RecordsRequest,
+        RecordsResponse, SealedDeposit, TargetPolicy,
+    },
     keys::RootSecret,
     log::Floor,
     measure::{Measurements, Platform, Sha256Digest},
@@ -29,7 +39,7 @@ use lexe_crypto::rng::{Crng, SysRng};
 use lexe_hex::hex;
 use lexe_sha256::sha256;
 use secrecy::Secret;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use x509_cert::{Certificate, spki::SubjectPublicKeyInfoRef};
 
@@ -67,6 +77,12 @@ pub enum Error {
     Untrusted(#[from] VerifyError),
     #[error(transparent)]
     Seal(#[from] SealError),
+    #[error(transparent)]
+    Deposit(#[from] DepositError),
+    #[error(transparent)]
+    Records(#[from] RecordsError),
+    #[error("A key host releases only by the release log")]
+    NotLogPolicy,
     /// The host doesn't see the data disk yet, so it would format whatever
     /// blank disk arrived, which only a client that knows it never
     /// provisioned this disk may allow.
@@ -222,30 +238,234 @@ pub fn seal_provision_with(
     tls_spki_hex: &str,
     root_secret: &[u8],
 ) -> Result<SealedProvisionRequest, Error> {
-    let request = serde_json::from_str::<ProvisionKeyRequest>(request_json)
-        .map_err(|e| Error::Malformed("key request", e.to_string()))?;
-    let response = serde_json::from_str::<ProvisionKeyResponse>(response_json)
-        .map_err(|e| Error::Malformed("provision key", e.to_string()))?;
+    let request = parse::<ProvisionKeyRequest>("key request", request_json)?;
+    let response =
+        parse::<ProvisionKeyResponse>("provision key", response_json)?;
     if response.data_disk == DataDiskState::Absent {
         return Err(Error::DiskAbsent);
     }
-    let spki = hex::decode(tls_spki_hex)
-        .map_err(|e| Error::Malformed("certificate key", e.to_string()))?;
-    let spki = SubjectPublicKeyInfoRef::from_der(&spki)
-        .map_err(|e| Error::Malformed("certificate key", e.to_string()))?;
-    let root_secret = <[u8; 32]>::try_from(root_secret)
-        .map_err(|e| Error::Malformed("root secret", e.to_string()))?;
-    let root_secret = RootSecret::new(Secret::new(root_secret));
+    let host_pk = host_pk(tls_spki_hex)?;
+    let root_secret = parse_root_secret(root_secret)?;
     let provision = ProvisionRequest::new(
         request.tenant_id,
         request.instance_id,
         request.data_disk_id,
         &root_secret,
     );
+    Ok(response.seal(rng, &request, &host_pk, provision)?)
+}
 
-    // The key is the SPKI's bit string: the uncompressed point.
-    let host_pk = spki.subject_public_key.raw_bytes();
-    Ok(response.seal(rng, &request, host_pk, provision)?)
+/// What a deposit binds, as the web client names it: its desktop's ids, and
+/// the tenant service, if any, to run with it. The host secret comes from
+/// the root secret.
+#[derive(Deserialize)]
+struct DepositTerms {
+    instance_id: InstanceId,
+    data_disk_id: DataDiskId,
+    #[serde(default)]
+    service: Option<TenantService>,
+}
+
+/// Seals a deposit to the deposit key of the key host [`verify`] accepted,
+/// whose certificate's key is `tls_spki_hex`, signed by `root_secret`'s user
+/// key. `request_json` is the `DepositKeyRequest` the client sent,
+/// `response_json` the key host's `DepositKeyResponse`, `policy_json` the
+/// `TrustPolicy` the client verified the key host by, and `deposit_json` the
+/// deposit's `{ instance_id, data_disk_id, service }`, or `null` to
+/// withdraw. Returns the `SealedDeposit` as JSON, or throws, sealing
+/// nothing, if the certificate's key didn't sign the response, or if the
+/// key host would release a deposit by another log than the policy's.
+#[wasm_bindgen]
+pub fn seal_deposit(
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+    policy_json: &str,
+    root_secret: &[u8],
+    deposit_json: &str,
+) -> Result<String, JsError> {
+    let sealed = seal_deposit_with(
+        &mut SysRng::new(),
+        request_json,
+        response_json,
+        tls_spki_hex,
+        policy_json,
+        root_secret,
+        deposit_json,
+    )?;
+    let sealed = serde_json::to_string(&sealed)
+        .expect("SealedDeposit serializes to JSON");
+    Ok(sealed)
+}
+
+/// [`seal_deposit`] with `rng`.
+pub fn seal_deposit_with(
+    rng: &mut impl Crng,
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+    policy_json: &str,
+    root_secret: &[u8],
+    deposit_json: &str,
+) -> Result<SealedDeposit, Error> {
+    let request = parse::<DepositKeyRequest>("key request", request_json)?;
+    let response = parse::<DepositKeyResponse>("deposit key", response_json)?;
+    let trusted = match parse::<TrustPolicy>("policy", policy_json)? {
+        TrustPolicy::Log { policy, .. } => TargetPolicy::Log(policy),
+        TrustPolicy::Fake => TargetPolicy::Fake,
+        TrustPolicy::Manifest { .. } => return Err(Error::NotLogPolicy),
+    };
+    let host_pk = host_pk(tls_spki_hex)?;
+    let root_secret = parse_root_secret(root_secret)?;
+    let deposit = deposit(&root_secret, deposit_json)?;
+    let user_key = root_secret.derive_user_key_pair();
+    let sealed = response.seal(
+        rng,
+        &request,
+        &host_pk,
+        &trusted,
+        &user_key,
+        deposit.as_ref(),
+    )?;
+    Ok(sealed)
+}
+
+/// Checks the key host's answer, `answer_json`, to the deposit
+/// [`seal_deposit`] sealed with the same arguments: the key host signed it,
+/// and holds that deposit, or none after a withdrawal. Returns the deposit's
+/// `Option<DepositState>` as JSON, or throws.
+#[wasm_bindgen]
+pub fn check_deposit(
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+    root_secret: &[u8],
+    deposit_json: &str,
+    answer_json: &str,
+) -> Result<String, JsError> {
+    let state = checked_deposit(
+        request_json,
+        response_json,
+        tls_spki_hex,
+        root_secret,
+        deposit_json,
+        answer_json,
+    )?;
+    let state =
+        serde_json::to_string(&state).expect("DepositState serializes to JSON");
+    Ok(state)
+}
+
+/// [`check_deposit`], unserialized.
+pub fn checked_deposit(
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+    root_secret: &[u8],
+    deposit_json: &str,
+    answer_json: &str,
+) -> Result<Option<DepositState>, Error> {
+    let request = parse::<DepositKeyRequest>("key request", request_json)?;
+    let response = parse::<DepositKeyResponse>("deposit key", response_json)?;
+    let answer = parse::<DepositResponse>("deposit answer", answer_json)?;
+    let host_pk = host_pk(tls_spki_hex)?;
+    let root_secret = parse_root_secret(root_secret)?;
+    let deposit = deposit(&root_secret, deposit_json)?;
+    let state =
+        response.check_answer(&request, &host_pk, &answer, deposit.as_ref())?;
+    Ok(state)
+}
+
+/// The `RecordsRequest` for `root_secret`'s user, for `nonce_hex`, the nonce
+/// the client verified the key host with, as JSON.
+#[wasm_bindgen]
+pub fn sign_records(
+    root_secret: &[u8],
+    nonce_hex: &str,
+) -> Result<String, JsError> {
+    let request = records_request(root_secret, nonce_hex)?;
+    let request = serde_json::to_string(&request)
+        .expect("RecordsRequest serializes to JSON");
+    Ok(request)
+}
+
+/// [`sign_records`], unserialized.
+pub fn records_request(
+    root_secret: &[u8],
+    nonce_hex: &str,
+) -> Result<RecordsRequest, Error> {
+    let nonce = nonce_hex
+        .parse::<Nonce>()
+        .map_err(|e| Error::Malformed("nonce", e.to_string()))?;
+    let user_key = parse_root_secret(root_secret)?.derive_user_key_pair();
+    Ok(RecordsRequest::sign(&user_key, nonce))
+}
+
+/// Checks that the key host whose certificate's key is `tls_spki_hex`
+/// signed `response_json`, its `RecordsResponse` to `request_json`. Returns
+/// the `Records` as JSON, or throws.
+#[wasm_bindgen]
+pub fn check_records(
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+) -> Result<String, JsError> {
+    let records = checked_records(request_json, response_json, tls_spki_hex)?;
+    let records =
+        serde_json::to_string(&records).expect("Records serialize to JSON");
+    Ok(records)
+}
+
+/// [`check_records`], unserialized.
+pub fn checked_records(
+    request_json: &str,
+    response_json: &str,
+    tls_spki_hex: &str,
+) -> Result<Records, Error> {
+    let request = parse::<RecordsRequest>("records request", request_json)?;
+    let response = parse::<RecordsResponse>("records", response_json)?;
+    let host_pk = host_pk(tls_spki_hex)?;
+    Ok(response.check(&request, &host_pk)?)
+}
+
+/// `deposit_json`'s deposit, of `root_secret`'s host secret, or `None` for
+/// a withdrawal.
+fn deposit(
+    root_secret: &RootSecret,
+    deposit_json: &str,
+) -> Result<Option<Deposit>, Error> {
+    let terms = parse::<Option<DepositTerms>>("deposit", deposit_json)?;
+    Ok(terms.map(|terms| Deposit {
+        instance_id: terms.instance_id,
+        data_disk_id: terms.data_disk_id,
+        host_secret: root_secret.derive_host_secret(),
+        service: terms.service,
+    }))
+}
+
+fn parse<T: serde::de::DeserializeOwned>(
+    what: &'static str,
+    json: &str,
+) -> Result<T, Error> {
+    serde_json::from_str(json)
+        .map_err(|e| Error::Malformed(what, e.to_string()))
+}
+
+/// The key in `tls_spki_hex`, a [`Verified::tls_spki`]: the SPKI's bit
+/// string, the uncompressed point.
+fn host_pk(tls_spki_hex: &str) -> Result<Vec<u8>, Error> {
+    let malformed = |e: String| Error::Malformed("certificate key", e);
+    let spki =
+        hex::decode(tls_spki_hex).map_err(|e| malformed(e.to_string()))?;
+    let spki = SubjectPublicKeyInfoRef::from_der(&spki)
+        .map_err(|e| malformed(e.to_string()))?;
+    Ok(spki.subject_public_key.raw_bytes().to_vec())
+}
+
+fn parse_root_secret(root_secret: &[u8]) -> Result<RootSecret, Error> {
+    let root_secret = <[u8; 32]>::try_from(root_secret)
+        .map_err(|e| Error::Malformed("root secret", e.to_string()))?;
+    Ok(RootSecret::new(Secret::new(root_secret)))
 }
 
 /// The certificate's SubjectPublicKeyInfo, DER, hex.
@@ -282,11 +502,14 @@ mod test {
 
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
-        ids::{DataDiskId, InstanceId, TenantId},
+        ids::TenantId,
+        key_service::DepositKey,
+        log::LogPolicy,
         provision::{DataDiskState, ProvisionKey},
         release::ReleaseManifest,
         session::HostSig,
     };
+    use lexe_crypto::ed25519;
     use rcgen::{
         CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PublicKeyData,
     };
@@ -535,5 +758,160 @@ mod test {
             seal_provision_with(rng, &request, &response, &spki, &[5; 32])
                 .unwrap_err();
         assert!(matches!(err, Error::DiskAbsent), "{err}");
+    }
+
+    /// hostd's signature with `signer` over `message`.
+    fn host_sign(signer: &EcdsaKeyPair, message: &[u8]) -> HostSig {
+        let sig = signer.sign(&SystemRandom::new(), message).unwrap();
+        HostSig::try_from_slice(sig.as_ref()).unwrap()
+    }
+
+    /// The relay's policy for a host on a release in this log.
+    fn log_policy(log_key: u64) -> (TargetPolicy, String) {
+        let policy = LogPolicy {
+            allow_debug: false,
+            floor: None,
+            log_key: *ed25519::KeyPair::for_test(log_key).public_key(),
+            log_name: "example.com/releases".to_owned(),
+            release_key: *ed25519::KeyPair::for_test(2).public_key(),
+            witness_keys: Vec::new(),
+            witness_threshold: 0,
+        };
+        // The key host's proof, which the policy check doesn't read.
+        let note = "release\n\n— example.com/releases AAAAAAAA\n";
+        let proof = serde_json::json!({
+            "entry": note,
+            "proof": { "leaf_index": 0, "hashes": [] },
+            "checkpoint": note,
+        });
+        let relayed = serde_json::json!({
+            "kind": "log",
+            "policy": policy,
+            "proof": proof,
+            "revocations": [],
+        });
+        (TargetPolicy::Log(policy), relayed.to_string())
+    }
+
+    /// A deposit sealed here opens with the key host's key, as the owner's,
+    /// and its answer checks; a withdrawal likewise. Not for a key host that
+    /// releases by another log than the one the browser trusts hosts by.
+    #[test]
+    fn deposits_with_the_verified_key_host() {
+        let (spki, signer) = hostd_key();
+        let (policy, relayed) = log_policy(1);
+        let root_secret = [5; 32];
+        let owner = RootSecret::new(Secret::new(root_secret)).derive_user_pk();
+        let request = DepositKeyRequest {
+            owner,
+            nonce: Nonce::new([4; 32]),
+        };
+        let deposit = serde_json::json!({
+            "instance_id": "02".repeat(16),
+            "data_disk_id": "03".repeat(16),
+            "service": { "name": "botd", "config": { "a": 1 } },
+        })
+        .to_string();
+
+        for deposit in [deposit.as_str(), "null"] {
+            let key =
+                DepositKey::new(&mut SysRng::new(), request.clone(), &policy);
+            let sig = host_sign(&signer, &key.transcript());
+            let response = key.response(policy.clone(), sig);
+            let request = serde_json::to_string(&request).unwrap();
+            let response = serde_json::to_string(&response).unwrap();
+            let rng = &mut SysRng::new();
+            let sealed = seal_deposit_with(
+                rng,
+                &request,
+                &response,
+                &spki,
+                &relayed,
+                &root_secret,
+                deposit,
+            )
+            .unwrap();
+
+            let transcript = key.transcript();
+            let opened = key.open(&sealed).unwrap();
+            let state = opened.as_ref().map(|opened| DepositState {
+                instance_id: opened.instance_id,
+                data_disk_id: opened.data_disk_id,
+                service: opened.service.as_ref().map(|s| s.name().to_owned()),
+                deposited_at: 1,
+            });
+            let state = serde_json::to_string(&state).unwrap();
+            let message = DepositResponse::signed_message(&transcript, &state);
+            let answer = DepositResponse {
+                sig: host_sign(&signer, &message),
+                state: state.clone(),
+            };
+            let answer = serde_json::to_string(&answer).unwrap();
+            let checked = checked_deposit(
+                &request,
+                &response,
+                &spki,
+                &root_secret,
+                deposit,
+                &answer,
+            );
+            let checked = serde_json::to_string(&checked.unwrap()).unwrap();
+            assert_eq!(checked, state);
+        }
+
+        let key = DepositKey::new(&mut SysRng::new(), request.clone(), &policy);
+        let sig = host_sign(&signer, &key.transcript());
+        let response = key.response(policy, sig);
+        let request = serde_json::to_string(&request).unwrap();
+        let response = serde_json::to_string(&response).unwrap();
+        let (_, other_log) = log_policy(9);
+        let seal = |relayed: &str| {
+            let rng = &mut SysRng::new();
+            let root_secret = &root_secret;
+            seal_deposit_with(
+                rng,
+                &request,
+                &response,
+                &spki,
+                relayed,
+                root_secret,
+                &deposit,
+            )
+        };
+        let err = seal(&other_log).unwrap_err();
+        assert!(matches!(err, Error::Deposit(DepositError::OtherPolicy)));
+        let err = seal(r#"{"kind": "fake"}"#).unwrap_err();
+        assert!(matches!(err, Error::Deposit(DepositError::OtherPolicy)));
+        let manifest = serde_json::to_string(&TrustPolicy::Manifest {
+            manifest: ReleaseManifest::default(),
+            allow_debug: false,
+        })
+        .unwrap();
+        let err = seal(&manifest).unwrap_err();
+        assert!(matches!(err, Error::NotLogPolicy), "{err}");
+    }
+
+    /// A records request signed here verifies as the owner's, and only the
+    /// key host's answer to it checks.
+    #[test]
+    fn reads_records_from_the_verified_key_host() {
+        let (spki, signer) = hostd_key();
+        let parsed = records_request(&[5; 32], &"04".repeat(32)).unwrap();
+        parsed.verify().unwrap();
+        let request = serde_json::to_string(&parsed).unwrap();
+
+        let records = serde_json::to_string(&Records::default()).unwrap();
+        let message = RecordsResponse::signed_message(&parsed, &records);
+        let response = RecordsResponse {
+            sig: host_sign(&signer, &message),
+            records: records.clone(),
+        };
+        let response = serde_json::to_string(&response).unwrap();
+        let checked = checked_records(&request, &response, &spki).unwrap();
+        assert_eq!(checked, Records::default());
+
+        let (other_spki, _) = hostd_key();
+        let err = checked_records(&request, &response, &other_spki);
+        assert!(matches!(err, Err(Error::Records(RecordsError::BadSig))));
     }
 }
