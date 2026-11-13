@@ -355,6 +355,48 @@ struct Excluding<'a> {
 /// A sink for a tool that streams nothing.
 struct Quiet;
 
+/// A search's output, taken line by line, each line cut to [`Self::MAX`]
+/// bytes: its start, with its file's name, without the rest of it.
+#[derive(Default)]
+struct Lines {
+    /// The line so far.
+    held: Vec<u8>,
+    /// Whether the line so far passed [`Self::MAX`].
+    cut: bool,
+}
+
+impl Lines {
+    /// The most of a line that is kept: far more than a file's name.
+    const MAX: usize = 64 * 1024;
+
+    /// Takes `data`, returning the whole lines it ends.
+    fn push(&mut self, data: &[u8]) -> Vec<u8> {
+        let mut whole = Vec::new();
+        for piece in data.split_inclusive(|byte| *byte == b'\n') {
+            let (body, ends) = match piece.split_last() {
+                Some((b'\n', body)) => (body, true),
+                _ => (piece, false),
+            };
+            if !self.cut {
+                let room = Self::MAX - self.held.len();
+                self.cut = body.len() > room;
+                self.held.extend_from_slice(&body[..body.len().min(room)]);
+            }
+            if ends {
+                self.held.push(b'\n');
+                whole.append(&mut self.held);
+                self.cut = false;
+            }
+        }
+        whole
+    }
+
+    /// The last line, which the output ended without its newline.
+    fn finish(self) -> Vec<u8> {
+        self.held
+    }
+}
+
 #[async_trait]
 impl Tool for GuardedSearch {
     fn name(&self) -> &str {
@@ -416,33 +458,31 @@ impl Computer for Excluding<'_> {
 
     async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError> {
         let events = self.computer.exec(cmd).await?;
-        let state = (events, Vec::new(), self.dir.clone(), None);
+        let state = (events, Lines::default(), self.dir.clone(), None);
         let events = stream::unfold(state, |state| async move {
-            let (mut events, mut held, dir, mut exit) = state;
+            let (mut events, mut lines, dir, mut exit) = state;
             loop {
                 if let Some(exit) = exit.take() {
-                    return Some((exit, (events, held, dir, None)));
+                    return Some((exit, (events, lines, dir, None)));
                 }
                 let event = match events.next().await {
+                    // Only whole lines go out.
                     Some(ExecEvent::Stdout(data)) => {
-                        held.extend_from_slice(&data);
-                        // Only whole lines go out.
-                        let Some(end) = held.iter().rposition(|b| *b == b'\n')
-                        else {
+                        let whole = lines.push(&data);
+                        if whole.is_empty() {
                             continue;
-                        };
-                        let lines = held.drain(..=end).collect::<Vec<_>>();
-                        ExecEvent::Stdout(dir.kept(&lines))
+                        }
+                        ExecEvent::Stdout(dir.kept(&whole))
                     }
                     Some(ExecEvent::Exit(status)) => {
-                        let last = std::mem::take(&mut held);
+                        let last = std::mem::take(&mut lines).finish();
                         exit = Some(ExecEvent::Exit(status));
                         ExecEvent::Stdout(dir.kept(&last))
                     }
                     Some(event) => event,
                     None => return None,
                 };
-                return Some((event, (events, held, dir, exit)));
+                return Some((event, (events, lines, dir, exit)));
             }
         });
         Ok(ExecStream::new(events))
@@ -683,5 +723,23 @@ mod test {
         assert_eq!(gate(&tools::builtin(), "shell", Mode::Auto), None);
         assert_eq!(gate(&machine, "read", Mode::Auto), None);
         assert_eq!(machine.len(), tools::builtin().len());
+    }
+
+    /// A search's line is cut to its start, however long, and the lines
+    /// after it come whole.
+    #[test]
+    fn long_lines_are_cut() {
+        let mut lines = Lines::default();
+        let long = vec![b'x'; 3 * Lines::MAX];
+        let mut whole = lines.push(b"a.txt\x001:");
+        whole.extend(lines.push(&long));
+        assert!(lines.held.len() <= Lines::MAX);
+        whole.extend(lines.push(b"x\nb.txt\x002:short\nc.t"));
+        whole.extend(lines.finish());
+        let first = whole.split(|byte| *byte == b'\n').next().unwrap();
+        assert_eq!(first.len(), Lines::MAX);
+        assert!(first.starts_with(b"a.txt\x001:"));
+        let rest = &whole[first.len()..];
+        assert_eq!(rest, b"\nb.txt\x002:short\nc.t");
     }
 }
