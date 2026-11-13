@@ -565,8 +565,20 @@ pub struct SponsoredDesktop {
     pub sent_bytes: u64,
     /// When the sponsor held it asleep, in unix seconds, if it does.
     pub held_at: Option<u64>,
+    pub policy: DesktopPolicy,
     /// Unix seconds.
     pub created_at: u64,
+}
+
+/// How the fleet treats a sponsored desktop: what
+/// `PUT /api/v1/sponsor/desktops/{user_pk}/policy` sets.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Serialize, Deserialize)]
+pub struct DesktopPolicy {
+    /// How long it stays awake after it was last woken or active, at least
+    /// 60 seconds, in place of the fleet's idle timeout; `None` for the
+    /// fleet's.
+    pub idle_timeout_secs: Option<u32>,
 }
 
 /// `PUT /api/v1/sponsor/desktops/{user_pk}/hold`: holds the desktop asleep,
