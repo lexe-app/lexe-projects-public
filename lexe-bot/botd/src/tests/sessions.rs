@@ -418,6 +418,46 @@ async fn the_cli_requests_only_of_its_home() {
     running.stop().await;
 }
 
+/// Two lines sent at once from the CLI, a new chat and a message to it,
+/// both run, though the chat isn't made yet when the second is submitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_sends_to_a_chat_being_made() {
+    let world = World::new(HomeKind::Machine).await;
+    let scripts = vec![vec![say("First")], vec![say("Second")]];
+    let (running, _) = world.start(scripts).await;
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let mut local = Connection::open(&socket).await.unwrap();
+    let c = chat_id();
+    let new_chat = Request::NewChat {
+        chat: c,
+        home: world.home,
+        text: "one".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+    };
+    let send = Request::Send {
+        chat: c,
+        text: "two".to_owned(),
+        attachments: Vec::new(),
+    };
+    for request in [new_chat, send] {
+        local.send(LocalRequest::Submit { request }).await.unwrap();
+    }
+    let mut submitted = Vec::new();
+    while submitted.len() < 2 {
+        match local.recv().await.unwrap().unwrap() {
+            ToCli::Local(LocalReply::Submitted { re }) => submitted.push(re),
+            ToCli::Local(LocalReply::Error { message }) => panic!("{message}"),
+            _ => (),
+        }
+    }
+    for re in submitted {
+        world.answered(re).await;
+    }
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
 /// A code's three tries count across sessions, and an expired code pairs
 /// nothing.
 #[tokio::test(flavor = "multi_thread")]

@@ -351,18 +351,30 @@ mod helpers {
     use super::*;
 
     /// Whether `request` is of home `home`: it names the home, or it is
-    /// about one of the home's chats.
+    /// about one of the home's chats, made or asked for.
     pub(super) fn is_of(
         model: &Model,
         request: &Request,
         home: HomeId,
     ) -> bool {
-        match request.named_home() {
-            Some(named) => named == home,
-            None => request
-                .chat()
-                .and_then(|chat| model.chat(&chat))
-                .is_some_and(|chat| chat.home == home),
+        if let Some(named) = request.named_home() {
+            return named == home;
+        }
+        let Some(chat) = request.chat() else {
+            return false;
+        };
+        let requested = || {
+            model.pending(&home).any(|pending| {
+                let makes = matches!(
+                    pending.request,
+                    Request::NewChat { .. } | Request::Fork { .. }
+                );
+                makes && pending.request.chat() == Some(chat)
+            })
+        };
+        match model.chat(&chat) {
+            Some(made) => made.home == home,
+            None => requested(),
         }
     }
 }
