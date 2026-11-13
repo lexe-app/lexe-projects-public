@@ -732,14 +732,36 @@ tenant, and whatever a browser's JavaScript keeps.
 What the control plane can't do: read a deposit or learn `H`; replay,
 alter or swap a deposit or withdrawal; change the policy; release `H`
 except to a fresh, attested hostd, for the user's own desktop and data
-disk; have a disk formatted; put a tenant on a key host; or forge a
-record. What it can: refuse service; use up an owner's hourly limit; pick
-the key host and the target;
-hold back a revocation or a newer checkpoint, since it brings the proofs,
-as it does for browsers; and erase every deposit and record by deleting
-the key host. With a host it has broken, a tenant's escape say, it gets
-the keys of the offline users it releases to there, within the limits, and
-each release is recorded.
+disk; have a disk formatted; put a tenant on a key host, or deposits on a
+host that has run one; or forge a record. What it can: refuse service; use
+up an owner's hourly limit; erase every deposit and record by deleting the
+key host, which every user's switch then shows; choose which attested host
+is the key host, and which host gets a release.
+
+The choice of key host buys it nothing that a tenant's escape could use:
+hostd refuses a tenant on a key host, and a deposit on a host that has run
+one, so no escape from a container, the control plane's own tenant's or a
+user's, reaches a deposit. What reaches every deposit on a key host is a
+flaw in the released image itself that hostd's own API exposes, as the
+control plane reaches it.
+
+The choice of target buys it more. A tenant host where a tenant escaped its
+container is broken, and gets the key of each user released to it: one per
+release, at most 16 an hour per VM, each in that user's record, which the
+key host signs and the user's client keeps once read. The control plane can
+create VMs, so the per-VM limit bounds each broken VM, not the fleet; the
+per-owner limit, 6 an hour, and a deposit's expiry bound each user. Copies
+of a deposit on several key hosts multiply the limits; the pin and the
+expiry bound the copies.
+
+It can hold back a revocation, or a newer checkpoint, since it brings the
+proofs, as it does for browsers. The floor already refuses every release
+older than the key host's own, or than any it has accepted, revoked or not.
+What a withheld revocation leaves open is a release at or above the floor:
+the key host's own, until the fleet rolls it, and a newer one that was cut
+and then revoked. The runbook's revocation deletes the image from the
+gallery, which the control plane's role can't publish to, and replaces the
+key host, for that reason.
 
 ### Signatures
 
