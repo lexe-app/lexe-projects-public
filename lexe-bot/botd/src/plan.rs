@@ -30,7 +30,7 @@ use lexe_bot_core::{
 };
 use lexe_crypto::{ed25519, rng::Crng};
 
-use crate::{home::Home, time};
+use crate::{home::Home, log::HeadMove, time};
 
 /// What a chat's lane may need besides the model.
 pub struct Rules<'a> {
@@ -140,11 +140,13 @@ enum Step {
     Wait,
 }
 
-/// `chat`'s lane's next step. Draws node ids from `rng`.
+/// `chat`'s lane's next step, given its latest head move. Draws node ids
+/// from `rng`.
 pub fn plan(
     model: &Model,
     rules: &Rules<'_>,
     chat: ChatId,
+    moved: Option<HeadMove>,
     rng: &mut impl Crng,
 ) -> Plan {
     let pending = model
@@ -159,7 +161,7 @@ pub fn plan(
     let head = existing.and_then(|chat| chat.head);
     let suspended = opener.filter(|opener| {
         helpers::awaited(model, head).is_some()
-            && helpers::started(model, opener, head)
+            && helpers::started(model, opener, head, moved)
     });
 
     let all = &pending;
@@ -234,7 +236,7 @@ pub fn plan(
             )),
             request if request.is_turn() => match opener {
                 Some(opener) if opener.re == pending.re =>
-                    turn(model, rules, chat, opener, all, rng),
+                    turn(model, rules, chat, opener, all, moved, rng),
                 _ => Step::Wait,
             },
             _ => Step::Wait,
@@ -320,11 +322,12 @@ fn turn(
     chat: ChatId,
     opener: &PendingRequest,
     pending: &[&PendingRequest],
+    moved: Option<HeadMove>,
     rng: &mut impl Crng,
 ) -> Step {
     let head = model.chat(&chat).and_then(|chat| chat.head);
     let (prepare, message) =
-        match prepare(model, rules, chat, opener, head, rng) {
+        match prepare(model, rules, chat, opener, head, moved, rng) {
             Ok(prepared) => prepared,
             Err(why) => return Step::Now(helpers::refuse(opener, why)),
         };
@@ -394,6 +397,7 @@ fn prepare(
     chat: ChatId,
     opener: &PendingRequest,
     head: Option<NodeId>,
+    moved: Option<HeadMove>,
     rng: &mut impl Crng,
 ) -> Result<(Vec<Body>, Option<Steer>), &'static str> {
     let open_call = helpers::open_call(model, head);
@@ -476,7 +480,7 @@ fn prepare(
         }
         Request::Regenerate { node, .. } => {
             helpers::user_node(model, node)?;
-            match helpers::stepped_back(model, head, *node, opener.seq) {
+            match helpers::stepped_back(model, head, *node, opener.seq, moved) {
                 true => Vec::new(),
                 false => vec![Body::Head {
                     chat,
@@ -553,29 +557,37 @@ mod helpers {
         model: &Model,
         opener: &PendingRequest,
         head: Option<NodeId>,
+        moved: Option<HeadMove>,
     ) -> bool {
         match &opener.request {
             Request::Regenerate { node, .. } =>
-                stepped_back(model, head, *node, opener.seq),
+                stepped_back(model, head, *node, opener.seq, moved),
             _ => opener.user_node.is_some(),
         }
     }
 
-    /// Whether the head is at `node`, or under it by nodes written since
-    /// `seq`, as once a regeneration's step back is done.
+    /// Whether a regeneration of `node`, requested at `seq`, has stepped
+    /// back: the chat's latest head move came after the request and moved
+    /// the head to `node`, and the chat has grown only from there since.
     pub(super) fn stepped_back(
         model: &Model,
         head: Option<NodeId>,
         node: NodeId,
         seq: u64,
+        moved: Option<HeadMove>,
     ) -> bool {
+        let Some(moved) =
+            moved.filter(|moved| moved.seq > seq && moved.head == Some(node))
+        else {
+            return false;
+        };
         let mut at = head;
         while let Some(id) = at {
             if id == node {
                 return true;
             }
             match model.node(&id) {
-                Some(entry) if entry.seq > seq => at = entry.node.parent,
+                Some(entry) if entry.seq > moved.seq => at = entry.node.parent,
                 _ => return false,
             }
         }

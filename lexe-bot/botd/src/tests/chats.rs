@@ -2,7 +2,7 @@
 
 use lexe_bot_agent::test_utils::Step;
 use lexe_bot_core::{
-    ids::ModelId,
+    ids::{ModelId, WriterId},
     log::{Body, HomeKind, Outcome, Request},
 };
 
@@ -466,5 +466,89 @@ async fn a_message_never_lands_under_an_open_call() {
     );
     assert!(world.computer.execs().is_empty());
     assert_clean(&model, &world.home);
+    running.stop().await;
+}
+
+/// A regeneration or an edit of the message whose turn is running waits
+/// for that turn, then puts its reply beside the turn's, not under it, even
+/// if the turn's reply lands after the request. A delete during a turn
+/// ends it, and the home writes nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_about_a_running_turn() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![say("Working")],
+        vec![say("Again")],
+        vec![say("Busy")],
+        vec![say("Edited")],
+        vec![say("Busy"), Step::Wait],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let last_is = |chat, text: &'static str| {
+        move |model: &Model| {
+            let last = path(model, &chat).last()?.clone();
+            (last == text).then_some(())
+        }
+    };
+
+    // Regenerate the first message after its turn wrote it, but before
+    // the turn's reply lands.
+    world.backend.hold_after(world.backend.appended() + 2);
+    world.new_chat(c, "hi");
+    world.backend.wait_held().await;
+    let hi = user_node(&world.model(), &c, "hi").unwrap();
+    let regenerate = world.request(Request::Regenerate { chat: c, node: hi });
+    world.backend.release();
+    world.answered(regenerate).await;
+    world.path_is(c, &["user: hi", "assistant: Again"]).await;
+    assert_eq!(world.model().node(&hi).unwrap().children.len(), 2);
+
+    // Edit the next message the same way.
+    world.backend.hold_after(world.backend.appended() + 1);
+    world.send(c, "second");
+    world.backend.wait_held().await;
+    let second = user_node(&world.model(), &c, "second").unwrap();
+    let edit = world.request(Request::Edit {
+        chat: c,
+        node: second,
+        text: "second, edited".to_owned(),
+        attachments: Vec::new(),
+    });
+    world.backend.release();
+    world.answered(edit).await;
+    world
+        .path_is(
+            c,
+            &[
+                "user: hi",
+                "assistant: Again",
+                "user: second, edited",
+                "assistant: Edited",
+            ],
+        )
+        .await;
+
+    // Delete the chat while a turn runs.
+    let send = world.send(c, "third");
+    world.until("the turn", last_is(c, "assistant: Busy")).await;
+    world.device.write(&world.backend, Body::Delete { chat: c });
+    let deleted_at = world.backend.log().len();
+    let home = world.home;
+    world
+        .until("the turn to end", |model| {
+            let pending = model.pending(&home).any(|p| p.re == send);
+            let idle = running.home.lanes.lock().unwrap().is_empty();
+            (!pending && idle).then_some(())
+        })
+        .await;
+    let records = test_utils::records(&world.backend, &world.account);
+    let after = records[deleted_at..]
+        .iter()
+        .filter(|record| record.writer == WriterId::from(home));
+    assert_eq!(after.count(), 0);
+    let model = world.model();
+    assert_eq!(model.rejected(), []);
+    assert_eq!(model.stray_answers(), []);
     running.stop().await;
 }

@@ -151,8 +151,9 @@ impl ChatLane {
         let mut backoff = Backoff::new();
         while !self.home.stopping() {
             let rules = Rules::of(&self.home);
-            let next = self.home.log.read(|model| {
-                plan::plan(model, &rules, self.chat, &mut self.rng)
+            let next = self.home.log.read_moves(|model, moves| {
+                let moved = moves.get(&self.chat).copied();
+                plan::plan(model, &rules, self.chat, moved, &mut self.rng)
             });
             let requests = next.requests();
             let result = match next {
@@ -235,11 +236,18 @@ impl ChatLane {
             tokio::select! {
                 end = &mut run => break end,
                 _ = self.applied.changed() => {
-                    let more = home.log.read(|model| {
+                    let (more, deleted) = home.log.read(|model| {
                         let steered = &handed.steered;
                         let rng = &mut self.rng;
-                        plan::steers(model, &rules, chat, &opener, steered, rng)
+                        let more = plan::steers(
+                            model, &rules, chat, &opener, steered, rng,
+                        );
+                        (more, model.chat(&chat).is_none())
                     });
+                    // A deleted chat's turn writes nothing more.
+                    if deleted {
+                        handed.handle.stop();
+                    }
                     handed.steer(more);
                 }
                 Some(()) = self.stops.recv() => {

@@ -20,7 +20,7 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{LogEntry, SealedRecord},
-    ids::WriterId,
+    ids::{ChatId, NodeId, WriterId},
     keys::HomeKey,
     log::{
         Body, Record, RecordRef,
@@ -48,7 +48,7 @@ pub struct HomeLog {
     /// The account key's, which signs devices' records.
     account_pk: ed25519::PublicKey,
     backend: Arc<Backend>,
-    model: RwLock<Model>,
+    seen: RwLock<Seen>,
     /// The last sequence number applied.
     applied: watch::Sender<u64>,
     /// The `n` of this home's next record, held while appending so that its
@@ -62,6 +62,30 @@ pub struct HomeLog {
 }
 
 type Applied = ([u8; 32], Result<(), Rejection>);
+
+/// What the home has read of the log.
+struct Seen {
+    model: Model,
+    /// Each chat's latest `head` record that the model took.
+    moves: BTreeMap<ChatId, HeadMove>,
+}
+
+impl Seen {
+    fn new(account_pk: ed25519::PublicKey) -> Self {
+        Self {
+            model: Model::new(account_pk),
+            moves: BTreeMap::new(),
+        }
+    }
+}
+
+/// Where a chat's `head` record moved its head, and at which sequence
+/// number.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct HeadMove {
+    pub seq: u64,
+    pub head: Option<NodeId>,
+}
 
 /// Why an append failed.
 #[derive(Debug, thiserror::Error)]
@@ -106,7 +130,7 @@ impl HomeLog {
             key,
             account_pk,
             backend,
-            model: RwLock::new(Model::new(account_pk)),
+            seen: RwLock::new(Seen::new(account_pk)),
             applied: watch::channel(0).0,
             next_n: tokio::sync::Mutex::new(0),
             mine: Mutex::new(BTreeMap::new()),
@@ -125,7 +149,17 @@ impl HomeLog {
 
     /// Reads the model. `f` must not block.
     pub fn read<T>(&self, f: impl FnOnce(&Model) -> T) -> T {
-        f(&self.model.read().unwrap())
+        f(&self.seen.read().unwrap().model)
+    }
+
+    /// Reads the model, and each chat's latest head move. `f` must not
+    /// block.
+    pub fn read_moves<T>(
+        &self,
+        f: impl FnOnce(&Model, &BTreeMap<ChatId, HeadMove>) -> T,
+    ) -> T {
+        let seen = self.seen.read().unwrap();
+        f(&seen.model, &seen.moves)
     }
 
     /// The last sequence number applied, which changes as records arrive.
@@ -310,7 +344,8 @@ impl HomeLog {
     /// Applies the record at `seq` unless the model has it, keeping its
     /// ciphertext in the replica if `keep`.
     fn apply(&self, seq: u64, data: &[u8], keep: bool) {
-        let mut model = self.model.write().unwrap();
+        let mut seen = self.seen.write().unwrap();
+        let Seen { model, moves } = &mut *seen;
         if seq <= model.seq() {
             return;
         }
@@ -324,7 +359,13 @@ impl HomeLog {
             Ok(record) => {
                 // Whose record it is, once the model checked its signature.
                 let outcome = match model.apply(seq, record) {
-                    Ok(accepted) => Some((accepted.record.as_ref(), Ok(()))),
+                    Ok(accepted) => {
+                        let record = accepted.record;
+                        if let Body::Head { chat, head, .. } = record.body {
+                            moves.insert(chat, HeadMove { seq, head });
+                        }
+                        Some((record.as_ref(), Ok(())))
+                    }
                     Err(NotApplied::Rejected { re, rejection }) =>
                         Some((re, Err(rejection))),
                     Err(NotApplied::Dropped | NotApplied::OutOfOrder) => None,
@@ -342,7 +383,7 @@ impl HomeLog {
                 let _ = model.apply_unreadable(seq);
             }
         }
-        drop(model);
+        drop(seen);
         self.applied.send_replace(seq);
     }
 
@@ -352,7 +393,7 @@ impl HomeLog {
 
     /// Forgets everything read, as when the backend's log was reset.
     fn reset(&self) {
-        *self.model.write().unwrap() = Model::new(self.account_pk);
+        *self.seen.write().unwrap() = Seen::new(self.account_pk);
         if let Some(replica) = &self.replica
             && let Err(error) = replica.lock().unwrap().clear()
         {

@@ -142,6 +142,11 @@ impl FakeBackend {
             .send_modify(|gate| gate.hold_after = Some(records));
     }
 
+    /// How many records came through the append route so far.
+    pub fn appended(&self) -> usize {
+        self.state.inner.lock().unwrap().appended
+    }
+
     /// Takes the appends held, and every one after.
     pub fn release(&self) {
         self.state.gate.send_modify(|gate| gate.hold_after = None);
