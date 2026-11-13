@@ -549,7 +549,7 @@ pub struct TopupRequest {
 }
 
 impl TopupRequest {
-    pub const MIN_CENTS: u32 = 100;
+    pub const MIN_CENTS: u32 = 500;
     pub const MAX_CENTS: u32 = 100_000;
 }
 
