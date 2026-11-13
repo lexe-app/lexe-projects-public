@@ -12,7 +12,6 @@ use std::{
 
 use futures_channel::mpsc;
 use futures_util::{SinkExt, StreamExt};
-use lexe_bot_core::api::{LogEntry, SealedRecord};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::runtime::Handle;
 use tokio_tungstenite::{
@@ -21,8 +20,8 @@ use tokio_tungstenite::{
 };
 
 use crate::platform::{
-    BoxFuture, HttpRequest, HttpResponse, Method, Platform, PlatformError,
-    Socket, SocketMessage,
+    BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Method, Platform,
+    PlatformError, Socket, SocketMessage,
 };
 
 /// The app's [`Platform`].
@@ -85,9 +84,11 @@ impl NativePlatform {
         secrets: Option<Arc<dyn SecretStore>>,
     ) -> Result<Self, PlatformError> {
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS log (
+            "DROP TABLE IF EXISTS log;
+             CREATE TABLE IF NOT EXISTS replica (
                  seq INTEGER PRIMARY KEY,
                  at INTEGER NOT NULL,
+                 kind INTEGER NOT NULL,
                  data BLOB NOT NULL
              );
              CREATE TABLE IF NOT EXISTS kv (
@@ -281,24 +282,35 @@ impl Platform for NativePlatform {
         &self,
         after: u64,
         limit: u32,
-    ) -> BoxFuture<'static, Result<Vec<LogEntry>, PlatformError>> {
+        max_bytes: usize,
+    ) -> BoxFuture<'static, Result<Vec<Kept>, PlatformError>> {
         self.db(move |db| {
             let mut query = db.prepare_cached(
-                "SELECT seq, at, data FROM log WHERE seq > ?1
+                "SELECT seq, at, kind, data FROM replica WHERE seq > ?1
                  ORDER BY seq LIMIT ?2",
             )?;
-            let rows =
-                query.query_map(params![after, limit], helpers::entry)?;
-            rows.collect()
+            let mut rows = query.query(params![after, limit])?;
+            let mut entries = Vec::new();
+            let mut bytes = 0;
+            while let Some(row) = rows.next()? {
+                let entry = helpers::entry(row)?;
+                bytes += entry.data.size();
+                if bytes > max_bytes && !entries.is_empty() {
+                    break;
+                }
+                entries.push(entry);
+            }
+            Ok(entries)
         })
     }
 
     fn last_log(
         &self,
-    ) -> BoxFuture<'static, Result<Option<LogEntry>, PlatformError>> {
+    ) -> BoxFuture<'static, Result<Option<Kept>, PlatformError>> {
         self.db(|db| {
             db.query_row(
-                "SELECT seq, at, data FROM log ORDER BY seq DESC LIMIT 1",
+                "SELECT seq, at, kind, data FROM replica
+                 ORDER BY seq DESC LIMIT 1",
                 [],
                 helpers::entry,
             )
@@ -308,21 +320,24 @@ impl Platform for NativePlatform {
 
     fn append_log(
         &self,
-        entries: Vec<LogEntry>,
+        entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
         let db = self.db(move |db| {
             let tx = db.transaction()?;
-            let last = tx.query_row("SELECT MAX(seq) FROM log", [], |row| {
-                row.get::<_, Option<u64>>(0)
-            })?;
+            let last =
+                tx.query_row("SELECT MAX(seq) FROM replica", [], |row| {
+                    row.get::<_, Option<u64>>(0)
+                })?;
             let next = last.unwrap_or(0) + 1;
             for (expected, entry) in (next..).zip(&entries) {
                 if entry.seq != expected {
                     return Ok(Err(expected));
                 }
+                let (kind, data) = entry.data.kind();
                 tx.execute(
-                    "INSERT INTO log (seq, at, data) VALUES (?1, ?2, ?3)",
-                    params![entry.seq, entry.at, entry.data.0],
+                    "INSERT INTO replica (seq, at, kind, data)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![entry.seq, entry.at, kind, data],
                 )?;
             }
             tx.commit()?;
@@ -382,7 +397,7 @@ impl Platform for NativePlatform {
         let secrets = self.secrets.as_ref().map(|secrets| secrets.clear());
         let db = self.db(|db| {
             db.execute_batch(
-                "DELETE FROM log; DELETE FROM kv; DELETE FROM secrets;",
+                "DELETE FROM replica; DELETE FROM kv; DELETE FROM secrets;",
             )
         });
         Box::pin(async move {
@@ -417,11 +432,17 @@ mod helpers {
         options.open(path).map(drop)
     }
 
-    pub(super) fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogEntry> {
-        Ok(LogEntry {
+    pub(super) fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Kept> {
+        let kind = row.get::<_, u8>(2)?;
+        let data = KeptData::from_kind(kind, row.get(3)?);
+        let data = data.ok_or_else(|| {
+            let message = format!("A replica entry of kind {kind}");
+            rusqlite::Error::InvalidParameterName(message)
+        })?;
+        Ok(Kept {
             seq: row.get(0)?,
             at: row.get(1)?,
-            data: SealedRecord(row.get(2)?),
+            data,
         })
     }
 
@@ -468,11 +489,18 @@ mod test {
 
     use super::*;
 
-    fn entry(seq: u64) -> LogEntry {
-        LogEntry {
+    fn entry(seq: u64) -> Kept {
+        let data = match seq % 2 {
+            0 => KeptData::Signed(vec![seq as u8; 3]),
+            _ => KeptData::Unsigned {
+                hash: [seq as u8; 32],
+                dropped: seq.is_multiple_of(3),
+            },
+        };
+        Kept {
             seq,
             at: 1_700_000_000 + seq,
-            data: SealedRecord(vec![seq as u8; 3]),
+            data,
         }
     }
 
@@ -491,8 +519,14 @@ mod test {
         platform.append_log(gap).await.unwrap_err();
         platform.append_log(vec![entry(5)]).await.unwrap_err();
 
-        assert_eq!(platform.load_log(0, 100).await.unwrap(), entries);
-        assert_eq!(platform.load_log(1, 2).await.unwrap(), entries[1..3]);
+        let all = platform.load_log(0, 100, usize::MAX).await.unwrap();
+        assert_eq!(all, entries);
+        let some = platform.load_log(1, 2, usize::MAX).await.unwrap();
+        assert_eq!(some, entries[1..3]);
+        // By bytes: 32, then 3, then 32 would pass 40; the first is given
+        // whatever it takes.
+        assert_eq!(platform.load_log(0, 100, 40).await.unwrap(), entries[..2]);
+        assert_eq!(platform.load_log(0, 100, 1).await.unwrap(), entries[..1]);
         assert_eq!(platform.last_log().await.unwrap(), Some(entry(5)));
 
         let key = || "device".to_owned();
@@ -506,7 +540,8 @@ mod test {
         drop(platform);
         let platform =
             NativePlatform::open(Handle::current(), dir.path(), None).unwrap();
-        assert_eq!(platform.load_log(0, 100).await.unwrap(), entries);
+        let all = platform.load_log(0, 100, usize::MAX).await.unwrap();
+        assert_eq!(all, entries);
         assert_eq!(platform.load_secret(key()).await.unwrap(), Some(vec![3]));
         platform.store(key(), None).await.unwrap();
         assert_eq!(platform.load(key()).await.unwrap(), None);

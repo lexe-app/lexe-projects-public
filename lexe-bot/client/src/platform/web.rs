@@ -10,8 +10,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use futures_channel::mpsc;
 use futures_util::StreamExt;
-use js_sys::{Array, Promise, Uint8Array};
-use lexe_bot_core::api::{LogEntry, SealedRecord};
+use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -22,8 +21,8 @@ use web_sys::{
 };
 
 use crate::platform::{
-    BoxFuture, HttpRequest, HttpResponse, Method, Platform, PlatformError,
-    Socket, SocketMessage,
+    BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Method, Platform,
+    PlatformError, Socket, SocketMessage,
 };
 
 /// The browser's [`Platform`].
@@ -46,8 +45,8 @@ extern "C" {
 
 impl WebPlatform {
     const DB_NAME: &str = "lexe-bot";
-    const DB_VERSION: u32 = 1;
-    const LOG: &str = "log";
+    const DB_VERSION: u32 = 2;
+    const LOG: &str = "replica";
     const KV: &str = "kv";
     const SECRETS: &str = "secrets";
 
@@ -75,6 +74,8 @@ impl WebPlatform {
             move |_| {
                 let Ok(result) = open.result() else { return };
                 let created = result.unchecked_into::<IdbDatabase>();
+                // Version 1 kept the log whole, unsigned records included.
+                let _ = created.delete_object_store("log");
                 for name in [Self::LOG, Self::KV, Self::SECRETS] {
                     let _ = created.create_object_store(name);
                 }
@@ -265,6 +266,22 @@ impl Platform for WebPlatform {
                 let socket = socket.clone();
                 move |event: MessageEvent| {
                     let data = event.data();
+                    let too_long = || {
+                        in_tx.borrow_mut().take();
+                        let _ = socket.close();
+                    };
+                    // Checked before the message is copied into wasm memory:
+                    // a string's UTF-16 units each take at least a byte as
+                    // UTF-8, and its UTF-8 is checked once copied.
+                    let len = match data.dyn_ref::<js_sys::JsString>() {
+                        Some(text) => text.length() as usize,
+                        None => data
+                            .dyn_ref::<js_sys::ArrayBuffer>()
+                            .map_or(0, |buffer| buffer.byte_length() as usize),
+                    };
+                    if len > max_message_len {
+                        return too_long();
+                    }
                     let message = match data.as_string() {
                         Some(text) => SocketMessage::Text(text),
                         None => SocketMessage::Binary(
@@ -276,9 +293,7 @@ impl Platform for WebPlatform {
                         SocketMessage::Binary(data) => data.len(),
                     };
                     if len > max_message_len {
-                        in_tx.borrow_mut().take();
-                        let _ = socket.close();
-                        return;
+                        return too_long();
                     }
                     if let Some(in_tx) = in_tx.borrow().as_ref() {
                         let _ = in_tx.unbounded_send(message);
@@ -328,30 +343,43 @@ impl Platform for WebPlatform {
         })
     }
 
+    /// Through a cursor, so that a page stops at its bytes before more is
+    /// read.
     fn load_log(
         &self,
         after: u64,
         limit: u32,
-    ) -> BoxFuture<'static, Result<Vec<LogEntry>, PlatformError>> {
+        max_bytes: usize,
+    ) -> BoxFuture<'static, Result<Vec<Kept>, PlatformError>> {
         let mode = IdbTransactionMode::Readonly;
         self.with_store(Self::LOG, mode, async move |store| {
             let after = JsValue::from(after as f64);
             let range = IdbKeyRange::lower_bound_with_open(&after, true)
                 .map_err(storage)?;
-            let request = store
-                .get_all_with_key_and_limit(&range, limit)
-                .map_err(storage)?;
-            let values = helpers::done(&request).await?;
-            Array::from(&values)
-                .iter()
-                .map(|value| helpers::entry(&value))
-                .collect()
+            let request =
+                store.open_cursor_with_range(&range).map_err(storage)?;
+            let mut entries = Vec::new();
+            let mut bytes = 0;
+            while entries.len() < limit as usize {
+                let cursor = helpers::done(&request).await?;
+                let Ok(cursor) = cursor.dyn_into::<IdbCursorWithValue>() else {
+                    break;
+                };
+                let entry = helpers::entry(&cursor.value().map_err(storage)?)?;
+                bytes += entry.data.size();
+                if bytes > max_bytes && !entries.is_empty() {
+                    break;
+                }
+                entries.push(entry);
+                cursor.continue_().map_err(storage)?;
+            }
+            Ok(entries)
         })
     }
 
     fn last_log(
         &self,
-    ) -> BoxFuture<'static, Result<Option<LogEntry>, PlatformError>> {
+    ) -> BoxFuture<'static, Result<Option<Kept>, PlatformError>> {
         let mode = IdbTransactionMode::Readonly;
         self.with_store(Self::LOG, mode, async move |store| {
             let prev = IdbCursorDirection::Prev;
@@ -368,7 +396,7 @@ impl Platform for WebPlatform {
 
     fn append_log(
         &self,
-        entries: Vec<LogEntry>,
+        entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
         let mode = IdbTransactionMode::Readwrite;
         self.with_store(Self::LOG, mode, async move |store| {
@@ -500,28 +528,32 @@ mod helpers {
         }
     }
 
-    /// A log entry as stored: its sequence number and time, 8 bytes each,
-    /// big-endian, then its data.
-    pub(super) fn entry_value(entry: &LogEntry) -> Uint8Array {
+    /// A replica entry as stored: its sequence number and time, 8 bytes
+    /// each, big-endian, then its data's kind byte and bytes.
+    pub(super) fn entry_value(entry: &Kept) -> Uint8Array {
+        let (kind, data) = entry.data.kind();
         let bytes = [
             entry.seq.to_be_bytes().as_slice(),
             &entry.at.to_be_bytes(),
-            &entry.data.0,
+            &[kind],
+            data,
         ]
         .concat();
         Uint8Array::from(bytes.as_slice())
     }
 
-    pub(super) fn entry(value: &JsValue) -> Result<LogEntry, PlatformError> {
+    pub(super) fn entry(value: &JsValue) -> Result<Kept, PlatformError> {
         let bytes = Uint8Array::new(value).to_vec();
         let malformed = || PlatformError::Storage("A malformed entry".into());
         let (seq, rest) =
             bytes.split_first_chunk::<8>().ok_or_else(malformed)?;
-        let (at, data) = rest.split_first_chunk::<8>().ok_or_else(malformed)?;
-        Ok(LogEntry {
+        let (at, rest) = rest.split_first_chunk::<8>().ok_or_else(malformed)?;
+        let (kind, data) = rest.split_first().ok_or_else(malformed)?;
+        let data = KeptData::from_kind(*kind, data.to_vec());
+        Ok(Kept {
             seq: u64::from_be_bytes(*seq),
             at: u64::from_be_bytes(*at),
-            data: SealedRecord(data.to_vec()),
+            data: data.ok_or_else(malformed)?,
         })
     }
 
@@ -593,18 +625,28 @@ mod test {
             return;
         }
         platform.clear().await.unwrap();
-        let entry = |seq: u64| LogEntry {
+        let entry = |seq: u64| Kept {
             seq,
             at: 1_700_000_000 + seq,
-            data: SealedRecord(vec![seq as u8; 3]),
+            data: match seq % 2 {
+                0 => KeptData::Signed(vec![seq as u8; 3]),
+                _ => KeptData::Unsigned {
+                    hash: [seq as u8; 32],
+                    dropped: seq.is_multiple_of(3),
+                },
+            },
         };
         let entries = (1..=5).map(entry).collect::<Vec<_>>();
         platform.append_log(entries[..3].to_vec()).await.unwrap();
         platform.append_log(entries[3..].to_vec()).await.unwrap();
         platform.append_log(vec![entry(7)]).await.unwrap_err();
         platform.append_log(vec![entry(5)]).await.unwrap_err();
-        assert_eq!(platform.load_log(0, 100).await.unwrap(), entries);
-        assert_eq!(platform.load_log(1, 2).await.unwrap(), entries[1..3]);
+        let load = |after, limit, max| platform.load_log(after, limit, max);
+        assert_eq!(load(0, 100, usize::MAX).await.unwrap(), entries);
+        assert_eq!(load(1, 2, usize::MAX).await.unwrap(), entries[1..3]);
+        // By bytes: 32, then 3, then 32 would pass 40.
+        assert_eq!(load(0, 100, 40).await.unwrap(), entries[..2]);
+        assert_eq!(load(0, 100, 1).await.unwrap(), entries[..1]);
         assert_eq!(platform.last_log().await.unwrap(), Some(entry(5)));
 
         let key = || "device".to_owned();

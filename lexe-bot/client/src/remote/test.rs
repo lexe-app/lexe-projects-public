@@ -70,8 +70,8 @@ use crate::{
     config::Config,
     intent::Intent,
     platform::{
-        BoxFuture, HttpRequest, HttpResponse, Method, Platform, PlatformError,
-        Socket, SocketMessage, native::NativePlatform,
+        BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Method, Platform,
+        PlatformError, Socket, SocketMessage, native::NativePlatform,
     },
     update::Update,
     view::{
@@ -686,8 +686,10 @@ impl Writer {
     fn read(&self, servers: &Servers) -> Model {
         let mut model = Model::new(*self.account_key.public_key());
         for entry in servers.logs.get(&self.account).into_iter().flatten() {
-            let signed = self.log_key.open_record(&entry.data.0).unwrap();
-            let _ = model.apply(entry.seq, signed);
+            match self.log_key.open_record(&entry.data.0) {
+                Ok(signed) => drop(model.apply(entry.seq, signed)),
+                Err(_) => drop(model.apply_unreadable(entry.seq)),
+            }
         }
         model
     }
@@ -715,6 +717,28 @@ impl Writer {
             vec![SealedRecord(sealed.unwrap())],
             now.as_secs(),
         );
+    }
+
+    /// Appends a record as this account's other device, signed by a key that
+    /// isn't the account's.
+    fn forge(&self, servers: &mut Servers) {
+        let n = self.read(servers).next_n(&Self::device());
+        let record = Record {
+            v: Record::VERSION,
+            writer: Self::device(),
+            n,
+            at: 0,
+            body: Body::Delete {
+                chat: lexe_bot_core::ids::ChatId::from_rng(&mut SysRng::new()),
+            },
+        };
+        let forger = ed25519::KeyPair::from_seed(&[0xf0; 32]);
+        let sealed =
+            self.log_key
+                .seal_record(&mut SysRng::new(), &forger, &record);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let sealed = SealedRecord(sealed.unwrap());
+        servers.push(self.account, vec![sealed], now.as_secs());
     }
 
     /// Answers `home`'s pending requests as the home would: a new chat or
@@ -851,25 +875,20 @@ impl Platform for TestPlatform {
         &self,
         after: u64,
         limit: u32,
-    ) -> BoxFuture<
-        'static,
-        Result<Vec<lexe_bot_core::api::LogEntry>, PlatformError>,
-    > {
-        self.native.load_log(after, limit)
+        max_bytes: usize,
+    ) -> BoxFuture<'static, Result<Vec<Kept>, PlatformError>> {
+        self.native.load_log(after, limit, max_bytes)
     }
 
     fn last_log(
         &self,
-    ) -> BoxFuture<
-        'static,
-        Result<Option<lexe_bot_core::api::LogEntry>, PlatformError>,
-    > {
+    ) -> BoxFuture<'static, Result<Option<Kept>, PlatformError>> {
         self.native.last_log()
     }
 
     fn append_log(
         &self,
-        entries: Vec<lexe_bot_core::api::LogEntry>,
+        entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
         self.native.append_log(entries)
     }
@@ -1634,8 +1653,9 @@ async fn an_accounts_tasks_end_with_it() {
 
     // Every record of the second account's opens with its keys, and the
     // first's log has only its own home.
-    let writer = Writer::of(&client);
-    assert_eq!(writer.read(&platform.servers()).seq(), 2);
+    let model = Writer::of(&client).read(&platform.servers());
+    assert_eq!(model.seq(), 2);
+    assert_eq!(model.rejected(), []);
     assert_eq!(platform.servers().logs[&first].len(), 1);
 }
 
@@ -1732,4 +1752,69 @@ async fn a_write_not_kept_is_taken_back() {
     log_holds(&platform, number, 2).await;
     let model = Writer::of(&client).read(&platform.servers());
     assert_eq!(model.rejected(), []);
+}
+
+/// Of a record its writer didn't sign, the replica keeps only the hash, and
+/// it counts as forged across a restart; past a bound of them, the log is
+/// refused.
+#[tokio::test]
+async fn keeps_only_the_hash_of_what_nobody_signed() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    log_holds(&platform, number, 1).await;
+    let writer = Writer::of(&client);
+    writer.forge(&mut platform.servers());
+    let forged = |count| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::Ready { account }) =>
+                account.sync.forged == count,
+            _ => false,
+        }
+    };
+    watch.until("one forged", forged(1)).await;
+    let last = platform.native.last_log().await.unwrap().unwrap();
+    assert!(matches!(
+        last.data,
+        KeptData::Unsigned { dropped: true, .. }
+    ));
+
+    drop(client);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("one forged again", forged(1)).await;
+
+    // Unreadable ones count too.
+    for _ in 0..3 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let junk = vec![SealedRecord(vec![7; 100])];
+        platform.servers().push(number, junk, now.as_secs());
+    }
+    let refused =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
+    watch.until("refused", refused).await;
+}
+
+/// A server whose log changed what this device read is refused for good.
+#[tokio::test]
+async fn refuses_a_log_that_differs() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    log_holds(&platform, number, 1).await;
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+
+    {
+        let mut servers = platform.servers();
+        let entry = &mut servers.logs.get_mut(&number).unwrap()[0];
+        entry.data.0[40] ^= 1;
+        servers.live.clear();
+    }
+    let refused =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
+    watch.until("refused", refused).await;
 }

@@ -10,7 +10,6 @@
 use std::time::Duration;
 
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use lexe_bot_core::api::LogEntry;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
@@ -79,23 +78,25 @@ pub trait Platform: MaybeSendSync + 'static {
 
     // --- Storage --- //
 
-    /// The replica: the log's records stored after sequence number `after`,
-    /// sealed and in order, at most `limit` of them.
+    /// The replica: its entries after sequence number `after`, in order, at
+    /// most `limit` of them, and no more than take `max_bytes`, except that
+    /// the first is given whatever it takes.
     fn load_log(
         &self,
         after: u64,
         limit: u32,
-    ) -> BoxFuture<'static, Result<Vec<LogEntry>, PlatformError>>;
+        max_bytes: usize,
+    ) -> BoxFuture<'static, Result<Vec<Kept>, PlatformError>>;
 
-    /// The replica's last record, if it has any.
+    /// The replica's last entry, if it has any.
     fn last_log(
         &self,
-    ) -> BoxFuture<'static, Result<Option<LogEntry>, PlatformError>>;
+    ) -> BoxFuture<'static, Result<Option<Kept>, PlatformError>>;
 
     /// Adds `entries`, which follow those stored, to the replica.
     fn append_log(
         &self,
-        entries: Vec<LogEntry>,
+        entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
     /// A value the client stored under `key`, such as the device's id.
@@ -132,6 +133,67 @@ pub trait Platform: MaybeSendSync + 'static {
 
     /// Deletes everything stored: the replica, values and secrets.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
+}
+
+/// An entry of the log, as the replica keeps it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Kept {
+    pub seq: u64,
+    /// When the server appended it, in unix seconds.
+    pub at: u64,
+    pub data: KeptData,
+}
+
+/// What the replica keeps of a record, by the model's verdict on it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeptData {
+    /// One its writer signed: sealed, as the server sent it.
+    Signed(Vec<u8>),
+    /// The SHA-256 of what the server sent, of one nobody signed: dropped
+    /// for a signature not its writer's, or unreadable.
+    Unsigned { hash: [u8; 32], dropped: bool },
+}
+
+impl KeptData {
+    /// What it takes in storage, in bytes.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Signed(sealed) => sealed.len(),
+            Self::Unsigned { .. } => 32,
+        }
+    }
+
+    /// Its byte for storage, then its bytes.
+    pub fn kind(&self) -> (u8, &[u8]) {
+        match self {
+            Self::Signed(sealed) => (0, sealed),
+            Self::Unsigned {
+                hash,
+                dropped: true,
+            } => (1, hash),
+            Self::Unsigned {
+                hash,
+                dropped: false,
+            } => (2, hash),
+        }
+    }
+
+    /// From its byte for storage, and its bytes.
+    pub fn from_kind(kind: u8, data: Vec<u8>) -> Option<Self> {
+        let hash = || <[u8; 32]>::try_from(data.as_slice()).ok();
+        match kind {
+            0 => Some(Self::Signed(data)),
+            1 => Some(Self::Unsigned {
+                hash: hash()?,
+                dropped: true,
+            }),
+            2 => Some(Self::Unsigned {
+                hash: hash()?,
+                dropped: false,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// An HTTP request.

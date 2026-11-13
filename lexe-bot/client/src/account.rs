@@ -43,6 +43,11 @@ pub(crate) struct AccountState {
     /// The `n`s and sealed bytes' hashes of this device's records that the
     /// log took lately, oldest first, by which a copy of one is known.
     pub recent: VecDeque<(u64, [u8; 32])>,
+    /// The log's records that nobody signed, dropped or unreadable.
+    pub unsigned: u64,
+    /// Of those, the dropped ones that the replica had, which the model
+    /// doesn't count as dropped.
+    forged_before: u64,
     /// The turns that ended early, by chat.
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
     /// When each chat last changed, by its records' times.
@@ -98,8 +103,10 @@ pub(crate) struct LiveItem {
 pub(crate) enum Verdict {
     /// Accepted or rejected: its writer signed it, so it is kept whole.
     Signed,
-    /// Dropped, or unreadable: nobody signed it, so only its hash is kept.
-    Unsigned,
+    /// Not signed by its writer: only its hash is kept.
+    Dropped,
+    /// Didn't open: only its hash is kept.
+    Unreadable,
 }
 
 /// A record of this device's that the log doesn't have yet.
@@ -169,6 +176,8 @@ impl AccountState {
             model: Model::new(account_pk),
             outbox: Vec::new(),
             recent: VecDeque::new(),
+            unsigned: 0,
+            forged_before: 0,
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
             live: Vec::new(),
@@ -201,8 +210,8 @@ impl AccountState {
         fresh: bool,
     ) -> Result<Verdict, ErrorView> {
         let Some(signed) = signed else {
-            let _ = self.model.apply_unreadable(seq);
-            return Ok(Verdict::Unsigned);
+            self.apply_unsigned(seq, false);
+            return Ok(Verdict::Unreadable);
         };
         // A rejected record changes nothing but its writer's count, and the
         // model keeps why. A dropped one is nobody's, so it changes nothing.
@@ -214,13 +223,25 @@ impl AccountState {
             }
             Err(NotApplied::Rejected { re, rejection }) =>
                 (re, Some(rejection)),
-            Err(NotApplied::Dropped) => return Ok(Verdict::Unsigned),
+            Err(NotApplied::Dropped) => {
+                self.unsigned += 1;
+                return Ok(Verdict::Dropped);
+            }
             Err(NotApplied::OutOfOrder) => return Ok(Verdict::Signed),
         };
         if re.writer == self.device {
             self.logged(re, hash, rejection, fresh)?;
         }
         Ok(Verdict::Signed)
+    }
+
+    /// Applies a record that nobody signed, which the replica keeps only the
+    /// hash of: `dropped` for a signature not its writer's, which the model
+    /// can't check again, so it reads it as unreadable.
+    pub fn apply_unsigned(&mut self, seq: u64, dropped: bool) {
+        let _ = self.model.apply_unreadable(seq);
+        self.unsigned += 1;
+        self.forged_before += u64::from(dropped);
     }
 
     /// What follows from a record the model accepted.
@@ -665,7 +686,7 @@ impl AccountState {
         SyncView {
             state: self.sync.clone(),
             withheld: skips.map(|s| s.missing.end - s.missing.start).sum(),
-            forged: self.model.dropped().count,
+            forged: self.model.dropped().count + self.forged_before,
         }
     }
 

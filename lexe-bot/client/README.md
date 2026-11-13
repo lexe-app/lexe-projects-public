@@ -195,8 +195,11 @@ An answered approval's `at` is when it was answered, and its `by` names the
 device that answered, if that was this one.
 
 `ready`'s `sync` is how this device's copy of the log stands: `connecting`,
-`live`, `offline` with an error while it tries again, or `refused` for good,
-because the server's log lost or changed records this device had read.
+`live`, `offline` with an error while it tries again, or `refused` for good.
+The log is refused when the server's lost or changed records this device had
+read, when this device's own records come back out of the order it wrote
+them in, or in other bytes, and when the log holds more than 10,000 records
+that nobody signed, of which the device keeps only the hashes.
 Its `withheld` counts records that the server held back, as the gaps in
 their writers' counts show, and `forged` those in the log that their writers
 didn't sign; the views show neither.

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::{
-    Stream, StreamExt,
+    FutureExt, Stream, StreamExt,
     future::{self, Either},
     stream,
 };
@@ -27,8 +27,9 @@ use lexe_byte_array::ByteArray;
 use lexe_sha256::sha256;
 
 use crate::{
+    account::Verdict,
     client::Account,
-    platform::{Socket, SocketMessage},
+    platform::{Kept, KeptData, Socket, SocketMessage},
     remote::{Ctx, TaskError},
     view::{ErrorKind, ErrorView, SyncState},
 };
@@ -71,10 +72,20 @@ struct Sync {
 }
 
 impl Ctx {
-    /// How many records the replica gives at once, when it is read.
+    /// How many records the replica gives at once, when it is read, and
+    /// the bytes they may take.
     const REPLICA_PAGE: u32 = 1000;
-    /// The most log entries the live socket gives at once.
+    const REPLICA_PAGE_BYTES: usize = 16 * 1024 * 1024;
+    /// How many log entries the live socket gives at once, and the bytes
+    /// they may take.
     const LIVE_BATCH: usize = 256;
+    const LIVE_BATCH_BYTES: usize = 16 * 1024 * 1024;
+    /// The most records nobody signed that the log may hold, whose hashes
+    /// the replica keeps, before it is refused.
+    const MAX_UNSIGNED: u64 = match cfg!(test) {
+        true => 3,
+        false => 10_000,
+    };
     /// The longest log entry the server sends: a sealed record, in base64,
     /// in JSON.
     const MAX_ENTRY_LEN: usize = seal::MAX_RECORD_LEN.div_ceil(3) * 4 + 1024;
@@ -103,8 +114,12 @@ impl Ctx {
 
         let mut after = 0;
         loop {
-            let page =
-                self.platform.load_log(after, Self::REPLICA_PAGE).await?;
+            let page = self.platform.load_log(
+                after,
+                Self::REPLICA_PAGE,
+                Self::REPLICA_PAGE_BYTES,
+            );
+            let page = page.await?;
             let Some(last) = page.last() else {
                 return Ok(account);
             };
@@ -113,9 +128,14 @@ impl Ctx {
             // What the replica has was checked when it was fresh.
             self.in_slices(|| {
                 self.slice(&mut entries, |entry| {
-                    let signed = log_key.open_record(&entry.data.0).ok();
-                    let hash = Some(helpers::hash(&entry.data.0));
                     let state = &mut account.state;
+                    let sealed = match entry.data {
+                        KeptData::Signed(sealed) => sealed,
+                        KeptData::Unsigned { dropped, .. } =>
+                            return state.apply_unsigned(entry.seq, dropped),
+                    };
+                    let signed = log_key.open_record(&sealed).ok();
+                    let hash = Some(helpers::hash(&sealed));
                     let _ = state.apply(entry.seq, signed, hash, false);
                 })
             })
@@ -172,6 +192,10 @@ impl Ctx {
         self.set_sync(SyncState::Connecting);
         let token = self.token().await?;
 
+        if let Some(error) = self.too_unsigned() {
+            return Ok(Ended::Refused(error));
+        }
+
         // The server's log must hold the replica's last entry, unchanged.
         let last = self.platform.last_log().await?;
         let mut seq = last.as_ref().map_or(0, |last| last.seq);
@@ -188,7 +212,12 @@ impl Ctx {
             let error = "The server's log is shorter than this device's copy";
             return Ok(Ended::Refused(helpers::refused(error)));
         }
-        if last.is_some() && read.records.first() != last.as_ref() {
+        let same = |kept: &Kept| {
+            read.records
+                .first()
+                .is_some_and(|entry| helpers::same(kept, entry))
+        };
+        if last.as_ref().is_some_and(|last| !same(last)) {
             let error = "The server's log differs from this device's copy";
             return Ok(Ended::Refused(helpers::refused(error)));
         }
@@ -203,8 +232,7 @@ impl Ctx {
             self.set_sync(SyncState::Live);
         }
 
-        let socket = rx
-            .ready_chunks(Self::LIVE_BATCH)
+        let socket = helpers::batches(rx)
             .map(Input::Socket)
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), inputs);
@@ -229,9 +257,9 @@ impl Ctx {
         }
     }
 
-    /// Adds the server's entries after `seq` to the replica, then applies
-    /// them, and gives the last one's sequence number. The replica is up to
-    /// date once that reaches `latest`.
+    /// Applies the server's entries after `seq`, then adds them to the
+    /// replica as the model judged them, and says how far that took it. The
+    /// replica is up to date once it reaches `latest`.
     async fn take_entries(
         &self,
         sync: &Sync,
@@ -242,6 +270,8 @@ impl Ctx {
         let mut entries = Vec::with_capacity(messages.len());
         for message in &messages {
             let json = match message {
+                SocketMessage::Text(text) if text == Self::KEEPALIVE =>
+                    continue,
                 SocketMessage::Text(text) => text.as_bytes(),
                 SocketMessage::Binary(bytes) => bytes,
             };
@@ -258,7 +288,7 @@ impl Ctx {
             entries.push(entry);
         }
 
-        // Opened, kept, then applied, a slice at a time.
+        // Opened, applied, then kept, a slice at a time.
         let mut opened = Vec::with_capacity(entries.len());
         let mut sealed = entries.iter();
         self.in_slices(|| {
@@ -269,20 +299,26 @@ impl Ctx {
             })
         })
         .await;
-        self.platform.append_log(entries).await?;
         let mut opened = opened.into_iter();
+        let mut verdicts = Vec::with_capacity(entries.len());
         let mut refused = None;
         self.in_slices(|| {
             let more = self.update_account(|account| {
                 let more = self.slice(&mut opened, |(seq, signed, hash)| {
-                    if refused.is_none() {
-                        let state = &mut account.state;
-                        let applied =
-                            state.apply(seq, signed, Some(hash), true);
-                        refused = applied.err();
+                    if refused.is_some() {
+                        return;
+                    }
+                    let state = &mut account.state;
+                    match state.apply(seq, signed, Some(hash), true) {
+                        Ok(verdict) => verdicts.push((verdict, hash)),
+                        Err(error) => {
+                            // Kept all the same: its writer signed it.
+                            verdicts.push((Verdict::Signed, hash));
+                            refused = Some(error);
+                        }
                     }
                 });
-                if !more && seq >= latest {
+                if !more && seq >= latest && refused.is_none() {
                     account.state.sync = SyncState::Live;
                 }
                 more
@@ -290,13 +326,44 @@ impl Ctx {
             more == Some(true)
         })
         .await;
+
+        let kept = entries.into_iter().zip(verdicts).map(|(entry, verdict)| {
+            let data = match verdict {
+                (Verdict::Signed, _) => KeptData::Signed(entry.data.0),
+                (verdict, hash) => KeptData::Unsigned {
+                    hash,
+                    dropped: verdict == Verdict::Dropped,
+                },
+            };
+            Kept {
+                seq: entry.seq,
+                at: entry.at,
+                data,
+            }
+        });
+        self.platform.append_log(kept.collect()).await?;
         // The log may have taken records of the outbox, which the device then
         // keeps no more.
         self.outbox_changed();
-        match refused {
-            Some(error) => Ok(Took::Refused(helpers::refused(&error.message))),
-            None => Ok(Took::Up(seq)),
+        if let Some(error) = refused {
+            return Ok(Took::Refused(helpers::refused(&error.message)));
         }
+        if let Some(error) = self.too_unsigned() {
+            return Ok(Took::Refused(error));
+        }
+        Ok(Took::Up(seq))
+    }
+
+    /// Why the log is refused, if it holds more records that nobody signed
+    /// than [`Self::MAX_UNSIGNED`].
+    fn too_unsigned(&self) -> Option<ErrorView> {
+        let unsigned = self.read_account(|account| account.state.unsigned);
+        let unsigned = unsigned.ok()?;
+        (unsigned > Self::MAX_UNSIGNED).then(|| {
+            let error =
+                format!("The log holds {unsigned} records that nobody signed");
+            helpers::refused(&error)
+        })
     }
 
     /// Runs `slice` until it says there is no more, the platform's other work
@@ -381,6 +448,41 @@ mod helpers {
         sha256::digest(sealed).to_array()
     }
 
+    /// Whether the server's `entry` is the one the replica keeps as `kept`.
+    pub(super) fn same(kept: &Kept, entry: &LogEntry) -> bool {
+        let data = match &kept.data {
+            KeptData::Signed(sealed) => *sealed == entry.data.0,
+            KeptData::Unsigned { hash, .. } =>
+                *hash == self::hash(&entry.data.0),
+        };
+        kept.seq == entry.seq && kept.at == entry.at && data
+    }
+
+    /// The live socket's messages, as many as had arrived, and no more than
+    /// take [`Ctx::LIVE_BATCH_BYTES`] past the first.
+    pub(super) fn batches(
+        rx: impl Stream<Item = SocketMessage> + Unpin,
+    ) -> impl Stream<Item = Vec<SocketMessage>> {
+        stream::unfold(rx, async |mut rx| {
+            let first = rx.next().await?;
+            let len = |message: &SocketMessage| match message {
+                SocketMessage::Text(text) => text.len(),
+                SocketMessage::Binary(bytes) => bytes.len(),
+            };
+            let mut bytes = len(&first);
+            let mut batch = vec![first];
+            while batch.len() < Ctx::LIVE_BATCH && bytes < Ctx::LIVE_BATCH_BYTES
+            {
+                let Some(Some(message)) = rx.next().now_or_never() else {
+                    break;
+                };
+                bytes += len(&message);
+                batch.push(message);
+            }
+            Some((batch, rx))
+        })
+    }
+
     pub(super) fn refused(message: &str) -> ErrorView {
         let message = format!("{message}, so it is no longer synced");
         ErrorView::new(ErrorKind::Other, message)
@@ -409,7 +511,7 @@ mod bench {
         config::Config,
         keys::Keys,
         platform::{BoxFuture, Platform, PlatformError, web::WebPlatform},
-        remote::Remote,
+        remote::{Remote, Unlocked},
     };
 
     const RECORDS: u64 = 100_000;
@@ -469,7 +571,12 @@ mod bench {
 
         // As an account opens: the replica, from IndexedDB.
         for page in entries.chunks(1000) {
-            platform.append_log(page.to_vec()).await.unwrap();
+            let page = page.iter().map(|entry| Kept {
+                seq: entry.seq,
+                at: entry.at,
+                data: KeptData::Signed(entry.data.0.clone()),
+            });
+            platform.append_log(page.collect()).await.unwrap();
         }
         let watch = Watch::start(&platform);
         let start = js_sys::Date::now();
@@ -487,11 +594,11 @@ mod bench {
         client
             .inner()
             .update(|state| state.session = Session::Ready(account()));
-        let sync = Sync {
-            log_key,
-            sent: 0,
-            kept: None,
-        };
+        let sync = Sync { log_key, sent: 0 };
+        let ctx = ctx.with_me(Some(Unlocked {
+            epoch: 0,
+            keys: Arc::new(Keys::from_seed_bytes(SEED)),
+        }));
         let watch = Watch::start(&platform);
         let start = js_sys::Date::now();
         let mut seq = 0;
@@ -499,10 +606,11 @@ mod bench {
             let json = |entry| serde_json::to_string(entry).unwrap();
             let messages = batch.iter().map(|e| SocketMessage::Text(json(e)));
             let messages = messages.collect();
-            seq = ctx
-                .take_entries(&sync, seq, RECORDS, messages)
-                .await
-                .unwrap();
+            let took = ctx.take_entries(&sync, seq, RECORDS, messages).await;
+            let Ok(Took::Up(up)) = took else {
+                panic!("Not taken");
+            };
+            seq = up;
         }
         let ms = js_sys::Date::now() - start;
         let (timer, frames) = watch.stop();
@@ -589,7 +697,8 @@ mod bench {
             number: AccountNumber::new(1_234_567_890).unwrap(),
             email: None,
             changing_password: false,
-            keys,
+            keys: Arc::new(keys),
+            epoch: 0,
             state,
         })
     }

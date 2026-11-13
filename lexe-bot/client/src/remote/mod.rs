@@ -250,6 +250,9 @@ impl Remote {
 impl Ctx {
     /// The longest wait before connecting again.
     const MAX_BACKOFF: Duration = Duration::from_secs(60);
+    /// What the backend sends with each ping on a socket a client reads,
+    /// which a page can see, unlike the ping: no entry, nor data.
+    const KEEPALIVE: &str = r#"{"keepalive":true}"#;
 
     // --- Storage --- //
 
