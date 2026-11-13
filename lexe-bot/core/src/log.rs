@@ -21,6 +21,11 @@
 //! immutable. A chat grows only at its head: each node is a child of the
 //! head and becomes the head, and a `head` record moves the head elsewhere.
 //! [`model`] reads the log into what it says.
+//!
+//! Each record is signed by its writer ([`SignedRecord`]): a device with the
+//! account key, and a home with its [`HomeKey`](crate::keys::HomeKey). So
+//! whoever holds the agent secret but not the account key, as a host does,
+//! can write as the cloud home and as nobody else.
 
 use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
@@ -47,6 +52,17 @@ pub struct Record {
     /// Unix milliseconds, by the writer's clock.
     pub at: u64,
     pub body: Body,
+}
+
+/// A record as its writer signed it: the signature, the JSON it covers,
+/// byte for byte, and the record parsed from that JSON. Opening a sealed
+/// record yields one whose signature is not yet checked, since which key
+/// must have signed it depends on the log before it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignedRecord {
+    sig: ed25519::Signature,
+    json: Vec<u8>,
+    record: Record,
 }
 
 /// Names a record: its writer, and the writer's count at it. A record's
@@ -438,6 +454,56 @@ impl Record {
             writer: self.writer,
             n: self.n,
         }
+    }
+}
+
+impl SignedRecord {
+    /// What a record's signature covers: this, then the JSON's bytes.
+    const DOMAIN_SEPARATOR: &[u8] = b"lexe.bot/record/v1";
+
+    /// `record`, signed by `key`: the account key for a device's, or the
+    /// home's key for a home's.
+    pub fn sign(key: &ed25519::KeyPair, record: Record) -> Self {
+        let json = serde_json::to_vec(&record).expect("Records serialize");
+        let sig = Self::sign_json(key, &json);
+        Self { sig, json, record }
+    }
+
+    /// `json` as it was signed with `sig`, if it is a record.
+    pub(crate) fn parse(
+        sig: ed25519::Signature,
+        json: Vec<u8>,
+    ) -> Result<Self, serde_json::Error> {
+        let record = serde_json::from_slice(&json)?;
+        Ok(Self { sig, json, record })
+    }
+
+    /// `key`'s signature over a record's JSON.
+    pub(crate) fn sign_json(
+        key: &ed25519::KeyPair,
+        json: &[u8],
+    ) -> ed25519::Signature {
+        key.sign_raw(&[Self::DOMAIN_SEPARATOR, json].concat())
+    }
+
+    /// Whether `pk` signed the JSON.
+    pub fn is_signed_by(&self, pk: &ed25519::PublicKey) -> bool {
+        let message = [Self::DOMAIN_SEPARATOR, &self.json].concat();
+        ed25519::verify::signed_bytes_by_signer(pk, &message, &self.sig).is_ok()
+    }
+
+    pub fn sig(&self) -> &ed25519::Signature {
+        &self.sig
+    }
+
+    /// The JSON exactly as signed.
+    pub fn json(&self) -> &[u8] {
+        &self.json
+    }
+
+    /// The record the JSON says.
+    pub fn record(&self) -> &Record {
+        &self.record
     }
 }
 

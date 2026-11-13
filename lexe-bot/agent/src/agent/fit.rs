@@ -214,11 +214,11 @@ pub(super) fn sealed_len(
         body: Body::Node(node),
     };
     let json_len = serde_json::to_vec(&record).expect("Serializes").len();
-    aes::encrypted_len(padme(4 + json_len))
+    aes::encrypted_len(padme(4 + 64 + json_len))
 }
 
-/// Padmé, as `lexe-bot-core` pads a record's frame: its 4-byte length and
-/// its JSON.
+/// Padmé, as `lexe-bot-core` pads a record's frame: its 4-byte length, its
+/// writer's 64-byte signature and its JSON.
 fn padme(len: usize) -> usize {
     if len < 2 {
         return len;
@@ -232,7 +232,7 @@ fn padme(len: usize) -> usize {
 #[cfg(test)]
 mod test {
     use lexe_bot_core::keys::AgentSecret;
-    use lexe_crypto::rng::FastRng;
+    use lexe_crypto::{ed25519, rng::FastRng};
     use secrecy::Secret;
 
     use super::*;
@@ -267,7 +267,8 @@ mod test {
                 at: u64::MAX,
                 body: Body::Node(node),
             };
-            let sealed = key.seal_record(&mut FastRng::new(), &record);
+            let signer = ed25519::KeyPair::from_seed(&[1; 32]);
+            let sealed = key.seal_record(&mut FastRng::new(), &signer, &record);
             let measured = sealed_len(item, &payload, Some(&entry));
             match sealed {
                 Ok(sealed) => assert_eq!(sealed.len(), measured, "{len}"),

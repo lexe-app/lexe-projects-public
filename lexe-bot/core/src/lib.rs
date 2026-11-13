@@ -4,8 +4,9 @@
 //! - [`api`]: the backend's HTTP API models and its signed requests.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines
 //!   and blobs.
-//! - [`keys`]: the password, the seeds and every key derived from them.
-//! - [`log`]: the records of an account's log, and the model they build.
+//! - [`keys`]: the password, the seeds, every key derived from them, and a
+//!   home's key.
+//! - [`log`]: the signed records of an account's log, and the model they build.
 //! - [`seal`]: sealing records and blobs under the log key.
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.

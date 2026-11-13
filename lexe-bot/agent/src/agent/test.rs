@@ -12,7 +12,7 @@ use std::{
 };
 
 use lexe_bot_core::{
-    ids::{ChatId, WriterId},
+    ids::{ChatId, HomeId, WriterId},
     keys::AgentSecret,
     log::{Body, Record, RecordRef, Usage},
     seal,
@@ -1415,15 +1415,20 @@ async fn calls_with_one_id_run_once_each() {
 
 /// Whether `node` seals into a record, as a home writes it.
 fn seals(node: &Node) -> bool {
-    let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+    let agent = AgentSecret::new(Secret::new([7; 32]));
+    let home = HomeId::from_array([1; 16]);
     let record = Record {
         v: Record::VERSION,
-        writer: WriterId::from_array([1; 16]),
+        writer: home.into(),
         n: 0,
         at: 0,
         body: Body::Node(node.clone()),
     };
-    key.seal_record(&mut FastRng::new(), &record).is_ok()
+    let home_key = agent.derive_home_key(&home);
+    agent
+        .derive_log_key()
+        .seal_record(&mut FastRng::new(), home_key.key_pair(), &record)
+        .is_ok()
 }
 
 /// Every node the harness stores fits in a record. A call whose arguments

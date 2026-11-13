@@ -2,18 +2,23 @@
 //! so the server keeps the log's records and blobs as ciphertext and learns
 //! only their padded lengths.
 //!
-//! The plaintext is padded in a frame (`frame`), and the frame is sealed as
+//! The data is padded in a frame (`frame`), and the frame is sealed as
 //! [`lexe_crypto::aes`] does it: AES-256-GCM under a key derived for each
 //! message from 32 random bytes, which lead the ciphertext. Records and
 //! blobs have associated data of their own, so neither opens as the other.
+//! A blob's data is its bytes; a record's is its writer's signature, then
+//! its JSON ([`SignedRecord`]).
 
 use std::iter;
 
 use lexe_byte_array::ByteArray;
-use lexe_crypto::{aes::AesMasterKey, rng::Crng};
+use lexe_crypto::{aes::AesMasterKey, ed25519, rng::Crng};
 use lexe_sha256::sha256;
 
-use crate::{ids::BlobHash, log::Record};
+use crate::{
+    ids::BlobHash,
+    log::{Record, SignedRecord},
+};
 
 /// Seals the log's records and its blobs.
 pub struct LogKey(AesMasterKey);
@@ -61,20 +66,33 @@ impl LogKey {
         Self(AesMasterKey::new(key))
     }
 
-    /// `record` as JSON, framed and sealed, if it fits in
-    /// [`MAX_RECORD_LEN`].
+    /// `record`, signed by `key`, its writer's ([`SignedRecord::sign`]),
+    /// then framed and sealed, if it fits in [`MAX_RECORD_LEN`].
     pub fn seal_record<R: Crng>(
         &self,
         rng: &mut R,
+        key: &ed25519::KeyPair,
         record: &Record,
     ) -> Result<Vec<u8>, TooLong> {
         let json = serde_json::to_vec(record).expect("Records serialize");
-        self.seal(rng, Self::RECORD_AAD, &json, MAX_RECORD_LEN)
+        let sig = SignedRecord::sign_json(key, &json);
+        let data = [sig.as_slice(), &json].concat();
+        self.seal(rng, Self::RECORD_AAD, &data, MAX_RECORD_LEN)
     }
 
-    pub fn open_record(&self, sealed: &[u8]) -> Result<Record, OpenError> {
-        let json = self.open(Self::RECORD_AAD, sealed)?;
-        serde_json::from_slice(&json).map_err(|_| OpenError::Malformed)
+    /// Opens a record as its writer signed it, its signature not yet
+    /// checked ([`SignedRecord`]).
+    pub fn open_record(
+        &self,
+        sealed: &[u8],
+    ) -> Result<SignedRecord, OpenError> {
+        let mut data = self.open(Self::RECORD_AAD, sealed)?;
+        let sig = data
+            .first_chunk::<{ ed25519::Signature::LEN }>()
+            .ok_or(OpenError::Malformed)?;
+        let sig = ed25519::Signature::new(*sig);
+        data.drain(..ed25519::Signature::LEN);
+        SignedRecord::parse(sig, data).map_err(|_| OpenError::Malformed)
     }
 
     /// `data` framed, sealed and named by its hash, if it fits in
@@ -209,6 +227,11 @@ mod test {
         AgentSecret::new(Secret::new([byte; 32])).derive_log_key()
     }
 
+    /// The key the records' writer signs with.
+    fn writer_key() -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[1; 32])
+    }
+
     fn record(title_len: usize) -> Record {
         Record {
             v: Record::VERSION,
@@ -271,16 +294,25 @@ mod test {
         }
     }
 
+    /// A record opens as its writer signed it, byte for byte.
     #[test]
     fn records_round_trip_at_their_padded_length() {
         let key = log_key(1);
         let mut rng = FastRng::from_u64(1);
+        let writer = writer_key();
         for title_len in [0, 1, 100, 10_000] {
             let record = record(title_len);
-            let json_len = serde_json::to_vec(&record).unwrap().len();
-            let sealed = key.seal_record(&mut rng, &record).unwrap();
-            assert_eq!(sealed.len(), 1 + 32 + frame::padme(4 + json_len) + 16);
-            assert_eq!(key.open_record(&sealed).unwrap(), record);
+            let json = serde_json::to_vec(&record).unwrap();
+            let sealed = key.seal_record(&mut rng, &writer, &record).unwrap();
+            let data_len = 64 + json.len();
+            assert_eq!(sealed.len(), 1 + 32 + frame::padme(4 + data_len) + 16);
+
+            let opened = key.open_record(&sealed).unwrap();
+            assert_eq!(opened, SignedRecord::sign(&writer, record));
+            assert_eq!(opened.json(), json);
+            assert!(opened.is_signed_by(writer.public_key()));
+            let stranger = ed25519::KeyPair::from_seed(&[2; 32]);
+            assert!(!opened.is_signed_by(stranger.public_key()));
         }
     }
 
@@ -288,29 +320,35 @@ mod test {
     fn sealing_refuses_what_is_too_long() {
         let key = log_key(1);
         let mut rng = FastRng::from_u64(1);
-        let err = key.seal_record(&mut rng, &record(300_000)).unwrap_err();
+        let writer = writer_key();
+        let err = key
+            .seal_record(&mut rng, &writer, &record(300_000))
+            .unwrap_err();
         assert_eq!(err.max, MAX_RECORD_LEN);
         assert!(err.len > MAX_RECORD_LEN);
 
         // The longest title that fits, by binary search, and one more byte.
         let fits = |len| {
             let json = serde_json::to_vec(&record(len)).unwrap();
-            frame::sealed_len(json.len()) <= MAX_RECORD_LEN
+            frame::sealed_len(64 + json.len()) <= MAX_RECORD_LEN
         };
         let (mut lo, mut hi) = (0, MAX_RECORD_LEN);
         while lo + 1 < hi {
             let mid = (lo + hi) / 2;
             if fits(mid) { lo = mid } else { hi = mid }
         }
-        key.seal_record(&mut rng, &record(lo)).unwrap();
-        key.seal_record(&mut rng, &record(lo + 1)).unwrap_err();
+        key.seal_record(&mut rng, &writer, &record(lo)).unwrap();
+        key.seal_record(&mut rng, &writer, &record(lo + 1))
+            .unwrap_err();
     }
 
     #[test]
     fn opening_refuses_the_wrong_key_kind_or_bytes() {
         let key = log_key(1);
         let mut rng = FastRng::from_u64(1);
-        let sealed = key.seal_record(&mut rng, &record(10)).unwrap();
+        let sealed = key
+            .seal_record(&mut rng, &writer_key(), &record(10))
+            .unwrap();
 
         assert_eq!(
             log_key(2).open_record(&sealed).unwrap_err(),
@@ -400,32 +438,63 @@ mod test {
             assert_eq!(err, OpenError::Padding, "{frame:?}");
         }
 
-        // A frame that opens, but not as a record.
-        let not_json = [&[0, 0, 0, 5][..], b"abcde", &[0]].concat();
-        let sealed =
+        // Frames that open, but not as a record: too short to hold a
+        // signature, or no JSON after it.
+        let mut seal_record_data = |data: &[u8]| {
             key.0
                 .encrypt(&mut rng, &[LogKey::RECORD_AAD], None, &|out| {
-                    out.extend_from_slice(&not_json)
-                });
-        assert_eq!(key.open_record(&sealed).unwrap_err(), OpenError::Malformed);
+                    frame::write(out, data)
+                })
+        };
+        let json = serde_json::to_vec(&record(1)).unwrap();
+        let sig = [7; 64];
+        for data in [&sig[..63], &sig, &[&sig[..], b"abcde"].concat()] {
+            let sealed = seal_record_data(data);
+            let err = key.open_record(&sealed).unwrap_err();
+            assert_eq!(err, OpenError::Malformed, "{data:?}");
+        }
+
+        // A record opens whoever signed it, for the model to check.
+        let sealed = seal_record_data(&[&sig[..], &json].concat());
+        let opened = key.open_record(&sealed).unwrap();
+        assert_eq!(opened.sig(), &ed25519::Signature::new(sig));
+        assert_eq!(opened.json(), json);
+        assert_eq!(opened.record(), &record(1));
+        assert!(!opened.is_signed_by(writer_key().public_key()));
     }
 
-    /// Pins the sealing scheme and the log key's derivation with a record
-    /// sealed once, which must open forever. Opened independently with Python's
+    /// Pins the sealing scheme, the record's signature and the log key's
+    /// derivation with a record signed and sealed once, which must open
+    /// forever. Opened and verified independently with Python's
     /// `cryptography` from the agent secret, as `lexe_crypto::aes` does it.
     #[test]
     fn sealed_record_snapshot() {
         let sealed = hex::decode(
             "00ee0c9a7ddc8bb06f8e60cef0f02fffd698ec1a2ef3e4007322d0f4561305b2\
-             e2066c64d62c152dc626b15aa421cfd9cb3e48b3c181259ada7655b05116f94d\
-             36ebeb31a077d892cf2722973237998ddc0e135f03e2831136d7b3fee9061f64\
-             ee1f6be248ff9a5916a57e37dafe33df74f5ed1a444ff54c15b73ef1e61a783e\
-             c7003db18ca1aaf5a332134376850c76600d6d8c416d1fcc7ec42f67683820ce\
-             1d3093b5842fc4536978181fd26c5d636746a89b1ead207c0f052788d184283a\
-             1652b579fc57b038f70266caff2d40175986ba8286035f9e81716079ede8d508\
-             7908bdffc6ffd5e84fd206462fb0ee430e",
+             e2066c6496e684e32c9c4ee2bc24ae140dff7310dacc26576649d1805b180929\
+             674fcf3de955dcb3081661254772a8599a75fffb4a6b5e4070987d1efcd45fca\
+             e12fef5a75b4881f04af7f2bc8b971862cb2fd571a14e7475ea465a9b84f6a35\
+             d54368f1c9f5e9b0b12f010023c5492223487f870a7e568932ce2f677a6667c1\
+             087fcca69f3d970b383c0a15c06c5f637954f8c448e4307646177ed18dd03830\
+             0610e238bb02f17ce71e7688a87e19505e9becd498030ed58e742361b2e7cd66\
+             182f3ecd4b4245eb47c04edab039471b53a81febb56cbce7e33589c688cc143c\
+             b0b8506eb39f4c5aaf2c9801cbd120ade8df8664cb3a03c6a7e4dd732fa288d9\
+             86c7086fda11aa7f4824a19197ade0a55c",
         )
         .unwrap();
-        assert_eq!(log_key(0).open_record(&sealed).unwrap(), record(3));
+        let opened = log_key(0).open_record(&sealed).unwrap();
+        assert_eq!(opened.record(), &record(3));
+        let json = "{\"v\":1,\"writer\":\"01010101010101010101010101010101\",\
+                    \"n\":0,\"at\":1700000000000,\"body\":{\"kind\":\"request\",\
+                    \"request\":{\"kind\":\"rename\",\
+                    \"chat\":\"02020202020202020202020202020202\",\
+                    \"title\":\"aaa\"}}}";
+        assert_eq!(opened.json(), json.as_bytes());
+        assert_eq!(
+            opened.sig().to_string(),
+            "b1b3b8c880ce943a7213a4b2a44981216f33fc8c0eb4013a3fc0556195143d79\
+             133410f7007383457401e5764adc9579b8ff7d6421ecda25fe62cf7b12be890a",
+        );
+        assert!(opened.is_signed_by(writer_key().public_key()));
     }
 }
