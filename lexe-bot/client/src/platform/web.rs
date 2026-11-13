@@ -16,8 +16,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     BinaryType, Headers, IdbCursor, IdbCursorDirection, IdbCursorWithValue,
     IdbDatabase, IdbFactory, IdbKeyRange, IdbObjectStore, IdbRequest,
-    IdbTransaction, IdbTransactionMode, MessageChannel, MessageEvent, Request,
-    RequestInit, Response, WebSocket,
+    IdbTransaction, IdbTransactionMode, MessageChannel, MessageEvent,
+    ReadableStreamDefaultReader, Request, RequestInit, Response, WebSocket,
 };
 
 use crate::platform::{
@@ -225,23 +225,39 @@ impl Platform for WebPlatform {
                 .await
                 .map_err(network)?
                 .unchecked_into::<Response>();
-            // A browser buffers a body before the page sees it, so a body
-            // too long fails once it has arrived, unless its length says so
-            // first.
+            // The body is read as it arrives, and given up past `max`,
+            // sooner if its length says so first.
             let declared = response.headers().get("content-length").ok();
             let declared = declared.flatten().and_then(|len| len.parse().ok());
             if declared.is_some_and(|len: usize| len > max) {
                 return Err(PlatformError::TooLong { max });
             }
-            let body = response.array_buffer().map_err(network)?;
-            let body = JsFuture::from(body).await.map_err(network)?;
-            let body = Uint8Array::new(&body);
-            if body.length() as usize > max {
-                return Err(PlatformError::TooLong { max });
+            let mut body = Vec::new();
+            if let Some(stream) = response.body() {
+                let reader = stream.get_reader();
+                let reader =
+                    reader.unchecked_into::<ReadableStreamDefaultReader>();
+                loop {
+                    let chunk = JsFuture::from(reader.read()).await;
+                    let chunk = chunk.map_err(network)?;
+                    let field = |name: &str| {
+                        js_sys::Reflect::get(&chunk, &name.into())
+                            .map_err(network)
+                    };
+                    if field("done")?.as_bool().unwrap_or(true) {
+                        break;
+                    }
+                    let value = field("value")?.unchecked_into::<Uint8Array>();
+                    if body.len() + value.length() as usize > max {
+                        let _ = reader.cancel();
+                        return Err(PlatformError::TooLong { max });
+                    }
+                    body.extend(value.to_vec());
+                }
             }
             Ok(HttpResponse {
                 status: response.status(),
-                body: body.to_vec(),
+                body,
             })
         })
     }
@@ -256,7 +272,7 @@ impl Platform for WebPlatform {
         Box::pin(async move {
             let socket = WebSocket::new(&url).map_err(network)?;
             socket.set_binary_type(BinaryType::Arraybuffer);
-            let (in_tx, in_rx) = mpsc::unbounded();
+            let (in_tx, in_rx) = mpsc::channel(Socket::QUEUE);
             let (out_tx, out_rx) = mpsc::unbounded();
 
             // Hand on what arrives, and end the stream when the socket closes.
@@ -295,8 +311,12 @@ impl Platform for WebPlatform {
                     if len > max_message_len {
                         return too_long();
                     }
-                    if let Some(in_tx) = in_tx.borrow().as_ref() {
-                        let _ = in_tx.unbounded_send(message);
+                    // A consumer too far behind loses the socket.
+                    let mut in_tx = in_tx.borrow_mut();
+                    let sent = in_tx.as_mut().map(|tx| tx.try_send(message));
+                    if sent.is_some_and(|sent| sent.is_err()) {
+                        in_tx.take();
+                        let _ = socket.close();
                     }
                 }
             });
@@ -598,9 +618,19 @@ mod test {
             body: None,
             max_response_len: 5,
         };
-        let response = platform.fetch(request).await.unwrap();
+        let response = platform.fetch(request.clone()).await.unwrap();
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"hello");
+        // A body longer than its cap is given up as it is read.
+        let capped = HttpRequest {
+            max_response_len: 4,
+            ..request
+        };
+        let error = platform.fetch(capped).await.unwrap_err();
+        assert!(
+            matches!(error, PlatformError::TooLong { max: 4 }),
+            "{error}"
+        );
 
         let refused = HttpRequest {
             method: Method::Post,

@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures_channel::mpsc::{Receiver, UnboundedSender};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
@@ -227,8 +227,14 @@ pub struct HttpResponse {
 pub struct Socket {
     /// Messages to send. Dropping it closes the socket.
     pub tx: UnboundedSender<SocketMessage>,
-    /// Messages received. It ends when the socket closes.
-    pub rx: UnboundedReceiver<SocketMessage>,
+    /// Messages received, at most [`Self::QUEUE`] of them waiting: the
+    /// socket closes on a consumer that falls further behind. It ends when
+    /// the socket closes.
+    pub rx: Receiver<SocketMessage>,
+}
+
+impl Socket {
+    pub const QUEUE: usize = 64;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

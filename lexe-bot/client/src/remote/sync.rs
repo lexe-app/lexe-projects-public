@@ -89,6 +89,14 @@ impl Ctx {
     /// The longest log entry the server sends: a sealed record, in base64,
     /// in JSON.
     const MAX_ENTRY_LEN: usize = seal::MAX_RECORD_LEN.div_ceil(3) * 4 + 1024;
+    /// How many records a read asks for, the most the server gives.
+    const READ_PAGE: u32 = 1000;
+    /// The longest page of the log the server sends: it stops once the
+    /// records take 8 MiB, so the last may pass that by a record, then
+    /// base64 and JSON.
+    const MAX_READ_RESPONSE: usize =
+        (8 * 1024 * 1024 + seal::MAX_RECORD_LEN).div_ceil(3) * 4
+            + Self::READ_PAGE as usize * 128;
     /// About how long the log's records are worked on before the platform's
     /// other work gets a turn: on the web, a UI on the same thread.
     const SLICE_MS: u64 = 10;
@@ -222,28 +230,48 @@ impl Ctx {
             return Ok(Ended::Refused(helpers::refused(error)));
         }
 
+        // Caught up a page at a time, at the pace the device takes them; the
+        // live socket then has only what is appended.
+        let mut latest = read.latest;
+        while seq < latest {
+            let path =
+                format!("/log/read?after={seq}&limit={}", Self::READ_PAGE);
+            let token = self.token().await?;
+            let page = self.bot.get_at_most::<ReadResponse>(
+                &path,
+                Some(&token),
+                Self::MAX_READ_RESPONSE,
+            );
+            let page = page.await?;
+            if page.records.is_empty() {
+                break;
+            }
+            latest = latest.max(page.latest);
+            match self.take_entries(sync, seq, latest, page.records).await? {
+                Took::Up(up) => seq = up,
+                Took::Refused(error) => return Ok(Ended::Refused(error)),
+            }
+        }
+
         let url = format!("{}/v1/log/live", self.ws_base());
         let Socket { tx, rx } =
             self.platform.connect(url, Self::MAX_ENTRY_LEN).await?;
+        let token = self.token().await?;
         let start = LiveStart { token, after: seq };
         let start = serde_json::to_string(&start).expect("Serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(start));
-        if seq >= read.latest {
-            self.set_sync(SyncState::Live);
-        }
+        self.set_sync(SyncState::Live);
 
         let socket = helpers::batches(rx)
             .map(Input::Socket)
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), inputs);
         loop {
-            if seq >= read.latest {
-                self.send_outbox(sync).await?;
-            }
+            self.send_outbox(sync).await?;
             match inputs.next().await {
                 Some(Input::Socket(messages)) => {
-                    let took =
-                        self.take_entries(sync, seq, read.latest, messages);
+                    let entries = helpers::entries(&messages)?;
+                    let took = self.take_entries(sync, seq, seq, entries);
                     match took.await? {
                         Took::Up(up) => seq = up,
                         Took::Refused(error) =>
@@ -265,27 +293,15 @@ impl Ctx {
         sync: &Sync,
         mut seq: u64,
         latest: u64,
-        messages: Vec<SocketMessage>,
+        entries: Vec<LogEntry>,
     ) -> Result<Took, TaskError> {
-        let mut entries = Vec::with_capacity(messages.len());
-        for message in &messages {
-            let json = match message {
-                SocketMessage::Text(text) if text == Self::KEEPALIVE =>
-                    continue,
-                SocketMessage::Text(text) => text.as_bytes(),
-                SocketMessage::Binary(bytes) => bytes,
-            };
-            let entry =
-                serde_json::from_slice::<LogEntry>(json).map_err(|e| {
-                    TaskError::other(&format!("A bad log entry: {e}"))
-                })?;
+        for entry in &entries {
             if entry.seq != seq + 1 {
                 return Err(TaskError::other(
                     "The server sent the log out of order",
                 ));
             }
             seq = entry.seq;
-            entries.push(entry);
         }
 
         // Opened, applied, then kept, a slice at a time.
@@ -458,6 +474,23 @@ mod helpers {
         kept.seq == entry.seq && kept.at == entry.at && data
     }
 
+    /// The log entries in the live socket's `messages`, its keepalives left
+    /// out.
+    pub(super) fn entries(
+        messages: &[SocketMessage],
+    ) -> Result<Vec<LogEntry>, TaskError> {
+        let json = messages.iter().filter_map(|message| match message {
+            SocketMessage::Text(text) if text == Ctx::KEEPALIVE => None,
+            SocketMessage::Text(text) => Some(text.as_bytes()),
+            SocketMessage::Binary(bytes) => Some(bytes.as_slice()),
+        });
+        let entry = |json| {
+            serde_json::from_slice::<LogEntry>(json)
+                .map_err(|e| TaskError::other(&format!("A bad log entry: {e}")))
+        };
+        json.map(entry).collect()
+    }
+
     /// The live socket's messages, as many as had arrived, and no more than
     /// take [`Ctx::LIVE_BATCH_BYTES`] past the first.
     pub(super) fn batches(
@@ -603,11 +636,8 @@ mod bench {
         let start = js_sys::Date::now();
         let mut seq = 0;
         for batch in entries.chunks(Ctx::LIVE_BATCH) {
-            let json = |entry| serde_json::to_string(entry).unwrap();
-            let messages = batch.iter().map(|e| SocketMessage::Text(json(e)));
-            let messages = messages.collect();
-            let took = ctx.take_entries(&sync, seq, RECORDS, messages).await;
-            let Ok(Took::Up(up)) = took else {
+            let took = ctx.take_entries(&sync, seq, RECORDS, batch.to_vec());
+            let Ok(Took::Up(up)) = took.await else {
                 panic!("Not taken");
             };
             seq = up;

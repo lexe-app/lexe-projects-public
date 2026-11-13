@@ -240,11 +240,11 @@ impl Platform for NativePlatform {
             );
             let (socket, _) = connected.await.map_err(network)?;
             let (mut sink, mut stream) = socket.split();
-            let (in_tx, in_rx) = mpsc::unbounded();
+            let (mut in_tx, in_rx) = mpsc::channel(Socket::QUEUE);
             let (out_tx, mut out_rx) = mpsc::unbounded::<SocketMessage>();
 
             // Hand on what arrives until the socket closes, or the client
-            // stops listening.
+            // stops listening or falls too far behind.
             runtime.spawn(async move {
                 while let Some(Ok(message)) = stream.next().await {
                     let message = match message {
@@ -257,7 +257,7 @@ impl Platform for NativePlatform {
                         | Message::Pong(_)
                         | Message::Frame(_) => continue,
                     };
-                    if in_tx.unbounded_send(message).is_err() {
+                    if in_tx.try_send(message).is_err() {
                         break;
                     }
                 }
@@ -716,6 +716,33 @@ mod test {
         assert_eq!(echoed, messages);
         // The server's close ends the stream.
         assert_eq!(socket.rx.next().await, None);
+    }
+
+    /// A consumer that falls too far behind loses the socket, rather than
+    /// what waits for it growing without bound.
+    #[tokio::test]
+    async fn closes_on_a_consumer_too_slow() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let sent = Socket::QUEUE * 4;
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket =
+                tokio_tungstenite::accept_async(stream).await.unwrap();
+            for i in 0..sent {
+                let message = Message::text(i.to_string());
+                if socket.send(message).await.is_err() {
+                    return;
+                }
+            }
+            let _ = socket.next().await;
+        });
+
+        let platform = NativePlatform::new(Handle::current());
+        let socket = platform.connect(url, 100).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let taken = socket.rx.collect::<Vec<_>>().await;
+        assert!(taken.len() <= Socket::QUEUE + 1, "{}", taken.len());
     }
 
     /// An answer or a message longer than the caller takes is refused,

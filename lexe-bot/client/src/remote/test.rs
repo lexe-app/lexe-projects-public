@@ -103,7 +103,7 @@ struct Servers {
     botds: BTreeMap<HomeId, FakeBotd>,
     logs: BTreeMap<AccountNumber, Vec<LogEntry>>,
     /// The server ends of the live sockets, by account.
-    live: Vec<(AccountNumber, mpsc::UnboundedSender<SocketMessage>)>,
+    live: Vec<(AccountNumber, mpsc::Sender<SocketMessage>)>,
     /// Refuses appends, as a server out of service would.
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
@@ -367,11 +367,9 @@ impl Servers {
             let seq = log.len() as u64 + 1;
             let entry = LogEntry { seq, at: now, data };
             let json = serde_json::to_string(&entry).unwrap();
-            self.live.retain(|(to, live)| {
+            self.live.retain_mut(|(to, live)| {
                 *to != account
-                    || live
-                        .unbounded_send(SocketMessage::Text(json.clone()))
-                        .is_ok()
+                    || live.try_send(SocketMessage::Text(json.clone())).is_ok()
             });
             log.push(entry);
         }
@@ -568,7 +566,7 @@ async fn botd(
     servers: Arc<Mutex<Servers>>,
     home: HomeId,
     mut from_client: mpsc::UnboundedReceiver<SocketMessage>,
-    to_client: mpsc::UnboundedSender<SocketMessage>,
+    mut to_client: mpsc::Sender<SocketMessage>,
 ) {
     // The relay takes the token, and refuses a home that isn't connected.
     let Some(SocketMessage::Text(first)) = from_client.next().await else {
@@ -615,10 +613,7 @@ async fn botd(
             | None => (),
         }
         for message in session.outgoing() {
-            if to_client
-                .unbounded_send(SocketMessage::Binary(message))
-                .is_err()
-            {
+            if to_client.try_send(SocketMessage::Binary(message)).is_err() {
                 return;
             }
         }
@@ -630,7 +625,7 @@ async fn botd(
 async fn live_log(
     servers: Arc<Mutex<Servers>>,
     mut from_client: mpsc::UnboundedReceiver<SocketMessage>,
-    to_client: mpsc::UnboundedSender<SocketMessage>,
+    mut to_client: mpsc::Sender<SocketMessage>,
 ) {
     let Some(SocketMessage::Text(first)) = from_client.next().await else {
         return;
@@ -648,7 +643,7 @@ async fn live_log(
         .unwrap_or_default();
     for entry in log.iter().skip(start.after as usize) {
         let json = serde_json::to_string(entry).unwrap();
-        let _ = to_client.unbounded_send(SocketMessage::Text(json));
+        let _ = to_client.try_send(SocketMessage::Text(json));
     }
     servers.live.push((account, to_client));
 }
@@ -854,7 +849,7 @@ impl Platform for TestPlatform {
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         let servers = self.servers.clone();
         let (to_server, from_client) = mpsc::unbounded();
-        let (to_client, from_server) = mpsc::unbounded();
+        let (to_client, from_server) = mpsc::channel(Socket::QUEUE);
         let server: BoxFuture<'static, ()> = match url.split_once("home=") {
             Some((_, home)) => {
                 let home = home.parse::<HomeId>().unwrap();

@@ -40,6 +40,14 @@ is `locked` until the password unlocks it.
 What the user does shows at once, and stays on the device, sealed, until the
 server has it, so it survives a reload or a spell offline.
 
+What the client reads off the network is capped by size before it is
+buffered, with one exception a page can't avoid: a browser takes a whole
+WebSocket message before the page sees it, so an over-long one closes the
+socket only once the browser holds it.
+Messages wait for the client in a queue of 64, and a socket whose queue
+overflows closes; catching up on the log goes through pages that the client
+asks for at its own pace.
+
 Unlocking reads the whole replica, and checks each record's signature: in a
 browser that takes about 110 µs a record, or 11 s for 100,000, against about
 45 µs natively, a known limit of v1 (`SPEC.md` section 12).

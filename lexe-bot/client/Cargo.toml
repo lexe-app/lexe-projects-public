@@ -75,6 +75,8 @@ web-sys = { workspace = true, features = [
     "MessageChannel",
     "MessageEvent",
     "MessagePort",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
     "Request",
     "RequestInit",
     "Response",
