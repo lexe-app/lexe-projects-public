@@ -359,19 +359,66 @@ impl HomeLog {
 
     /// The writer: sends the records handed to it, in order, for as long as
     /// the home runs. It alone counts this home's records. Run once.
+    /// When the home stops or halts, it says what it leaves unsent: the
+    /// next start writes it again from the log, as after a kill.
     pub async fn write(self: Arc<Self>) {
         let mut writes = self.writer.lock().unwrap().take().expect("Once");
         let mut next_n = 0;
-        while let Some(Batch { bodies, sent }) = writes.recv().await {
+        loop {
+            let Batch { bodies, sent } = tokio::select! {
+                batch = writes.recv() => match batch {
+                    Some(batch) => batch,
+                    None => return,
+                },
+                _ = self.ended() => return self.leave_unsent(&mut writes, &[]),
+            };
             // The log may hold records of this home that the writer didn't
             // count, as before a restart, or after a refusal.
             next_n = next_n.max(self.read(|model| model.next_n(&self.me)));
             let ns = next_n..next_n + bodies.len() as u64;
+            let kinds = bodies.iter().map(helpers::kind).collect::<Vec<_>>();
             let result = self.write_one(ns.clone(), bodies).await;
+            let ended = matches!(
+                result,
+                Err(AppendError::Stopped | AppendError::Halted(_))
+            );
             if result.is_ok() {
                 next_n = ns.end;
             }
             let _ = sent.send(result);
+            if ended {
+                return self.leave_unsent(&mut writes, &kinds);
+            }
+        }
+    }
+
+    /// Says what the writer leaves unsent as the home stops or halts: the
+    /// batch it was sending, of `kinds`, and those queued, which it ends.
+    fn leave_unsent(
+        &self,
+        writes: &mut mpsc::Receiver<Batch>,
+        kinds: &[&'static str],
+    ) {
+        let mut left = kinds.to_vec();
+        while let Ok(Batch { bodies, sent }) = writes.try_recv() {
+            left.extend(bodies.iter().map(helpers::kind));
+            let _ = sent.send(Err(AppendError::Stopped));
+        }
+        writes.close();
+        if !left.is_empty() {
+            let left = left.join(", ");
+            tracing::warn!("Left unsent as the home stopped: {left}");
+        }
+    }
+
+    /// Resolves once the home stops or halts, with the error that says so.
+    async fn ended(&self) -> AppendError {
+        let mut closed = self.closed.subscribe();
+        let mut halted = self.halted.subscribe();
+        tokio::select! {
+            _ = closed.wait_for(|closed| *closed) => AppendError::Stopped,
+            _ = halted.wait_for(Option::is_some) =>
+                AppendError::Halted(self.halted().unwrap_or_default()),
         }
     }
 
@@ -428,8 +475,6 @@ impl HomeLog {
         ns: Range<u64>,
     ) -> Result<Vec<Applied>, AppendError> {
         let mut applied = self.subscribe();
-        let mut closed = self.closed.subscribe();
-        let mut halted = self.halted.subscribe();
         let start = tokio::time::Instant::now();
         let mut stuck = None;
         let mut wait = Duration::from_millis(250);
@@ -442,13 +487,8 @@ impl HomeLog {
                     return Ok(outcomes.collect());
                 }
             }
-            if let Some(why) = self.halted() {
-                return Err(AppendError::Halted(why));
-            }
-            if *closed.borrow_and_update() {
-                return Err(AppendError::Stopped);
-            }
             tokio::select! {
+                error = self.ended() => return Err(error),
                 changed = applied.changed() =>
                     changed.expect("The log holds the sender"),
                 () = tokio::time::sleep_until(read_at) => {
@@ -464,8 +504,6 @@ impl HomeLog {
                     tracing::warn!("Records {ns:?} wait for the log");
                     stuck = Some(Stuck::new(&self.unavailable));
                 }
-                _ = closed.changed() => (),
-                _ = halted.changed() => (),
             }
         }
     }
@@ -478,16 +516,27 @@ impl HomeLog {
         ns: &Range<u64>,
     ) -> Result<(), AppendError> {
         let mut backoff = Backoff::new();
+        let mut failing_since = None;
+        let mut stuck = None;
         loop {
-            let error = match self.backend.append(sealed.clone()).await {
+            let sent = tokio::select! {
+                sent = self.backend.append(sealed.clone()) => sent,
+                error = self.ended() => return Err(error),
+            };
+            let error = match sent {
                 Ok(_) => return Ok(()),
                 Err(error) if error.is_transient() => error,
                 Err(error) => return Err(error.into()),
             };
             tracing::warn!("Append failed, retrying: {error}");
-            backoff.wait().await;
-            if let Some(why) = self.halted() {
-                return Err(AppendError::Halted(why));
+            // Failing past its patience, the log counts as unavailable.
+            let since = *failing_since.get_or_insert_with(Instant::now);
+            tokio::select! {
+                () = backoff.wait() => (),
+                error = self.ended() => return Err(error),
+            }
+            if stuck.is_none() && since.elapsed() >= Self::PATIENCE {
+                stuck = Some(Stuck::new(&self.unavailable));
             }
             // A failed response may hide an append that landed.
             if self.catch_up().await.is_ok() {
@@ -858,6 +907,27 @@ impl Replica {
         let len = (len | flag).to_be_bytes();
         let entry = [&seq.to_be_bytes()[..], &len, body].concat();
         self.file.write_all(&entry)
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// What kind of record `body` makes, as its `kind` names it.
+    pub(super) fn kind(body: &Body) -> &'static str {
+        match body {
+            Body::Home(_) => "home",
+            Body::Settings(_) => "settings",
+            Body::Request { .. } => "request",
+            Body::Delete { .. } => "delete",
+            Body::Chat { .. } => "chat",
+            Body::Node(_) => "node",
+            Body::Head { .. } => "head",
+            Body::Ack { .. } => "ack",
+            Body::Routine { .. } => "routine",
+            Body::Prompt(_) => "prompt",
+            Body::Unknown => "unknown",
+        }
     }
 }
 

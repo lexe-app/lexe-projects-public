@@ -256,3 +256,46 @@ async fn a_backend_that_reads_out_of_order() {
         .await;
     running.stop().await;
 }
+
+/// A backend that refuses every append holds up the home's writes, as their
+/// order must, but no more: past its patience the home says the log is
+/// unavailable, to its status and to the chat's watchers; it stops at once,
+/// leaving what it couldn't write; and the next start writes it from the
+/// log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_that_refuses_appends() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("One"), Step::Wait]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let mut watcher = Watcher::new(&running, c);
+    let new = world.new_chat(c, "one");
+    world.path_is(c, &["user: one", "assistant: One"]).await;
+
+    // A message steers the turn, whose user node the backend refuses.
+    world.backend.refuse_appends(usize::MAX);
+    let send = world.send(c, "two");
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let error = loop {
+        let error = watcher.run_error();
+        if error.is_some() || tokio::time::Instant::now() > deadline {
+            break error;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(error.expect("The run says so").contains("for the log"));
+    assert!(running.home.log.unavailable().is_some());
+    let started = std::time::Instant::now();
+    running.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    world.backend.refuse_appends(0);
+    let (running, _) = world.start(vec![vec![say("Two")]]).await;
+    world.answered(new).await;
+    world.answered(send).await;
+    let expected =
+        ["user: one", "assistant: One", "user: two", "assistant: Two"];
+    world.path_is(c, &expected).await;
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}

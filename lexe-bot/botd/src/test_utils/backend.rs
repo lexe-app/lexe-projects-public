@@ -78,6 +78,8 @@ struct Fake {
     lose: AtomicUsize,
     /// How many appends to answer as taken but never keep.
     hide: AtomicUsize,
+    /// How many appends to refuse, as a failing server would.
+    refuse_appends: AtomicUsize,
     /// How many reads to answer from one record late.
     misread: AtomicUsize,
     /// How many live sockets to send, first, what isn't an entry.
@@ -134,6 +136,7 @@ impl FakeBackend {
             stalls: watch::channel(0).0,
             lose: AtomicUsize::new(0),
             hide: AtomicUsize::new(0),
+            refuse_appends: AtomicUsize::new(0),
             misread: AtomicUsize::new(0),
             garble: AtomicUsize::new(0),
             refuse_alarms: AtomicUsize::new(0),
@@ -205,6 +208,11 @@ impl FakeBackend {
     /// Sends the next `sockets` live sockets, first, what isn't an entry.
     pub fn garble_live(&self, sockets: usize) {
         self.state.garble.store(sockets, Ordering::SeqCst);
+    }
+
+    /// Refuses the next `appends` appends, as a failing server would.
+    pub fn refuse_appends(&self, appends: usize) {
+        self.state.refuse_appends.store(appends, Ordering::SeqCst);
     }
 
     /// Answers the next `appends` appends as taken, but never keeps them.
@@ -405,6 +413,9 @@ async fn append(
 ) -> Response {
     if !fake.authorized(&headers) {
         return unauthorized();
+    }
+    if take(&fake.refuse_appends) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
     let mut gate = fake.gate.subscribe();
     let epoch = gate.borrow().epoch;
