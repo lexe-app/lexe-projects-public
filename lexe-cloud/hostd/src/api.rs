@@ -717,10 +717,12 @@ mod test {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["code"], HostdErrorKind::NotOwner.code());
 
-        // Again, as a client that lost the answer does: idempotent.
+        // Again, as a client that lost the answer does: idempotent. The disk
+        // is the blank one this wake formatted, so the client doesn't expect
+        // it to hold data.
         let (key, (status, again)) =
             provision_sealed(&router, &host_key, 1, 1).await;
-        assert_eq!(key.data_disk, DataDiskState::Existing);
+        assert_eq!(key.data_disk, DataDiskState::Blank);
         assert_eq!(status, StatusCode::OK, "{again}");
         assert_eq!(again["slot"], "slot1");
     }
@@ -891,12 +893,12 @@ mod test {
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(json["code"], HostdErrorKind::Conflict.code());
 
-        // The running tenant's own data disk exists.
+        // The running tenant's own data disk, which this wake found blank.
         let own = key_request(1);
         let (status, json) =
             send(&router, post_json("/provision/key", to_json(&own))).await;
         assert_eq!(status, StatusCode::OK, "{json}");
-        assert_eq!(json["data_disk"], "existing");
+        assert_eq!(json["data_disk"], "blank");
     }
 
     /// A sealed request takes its tenant's key, which it must open with.

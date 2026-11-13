@@ -62,7 +62,8 @@ pub struct ProvisionKeyResponse {
 pub enum DataDiskState {
     /// Open the attached disk labelled with its id, or the running tenant's.
     Existing,
-    /// Format the blank disk attached for it into a new, empty home.
+    /// Format the blank disk attached for it into a new, empty home, or this
+    /// wake did already.
     Blank,
     /// Wait for it: no disk labelled with its id or attached for it yet.
     Absent,

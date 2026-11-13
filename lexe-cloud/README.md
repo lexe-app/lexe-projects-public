@@ -157,8 +157,8 @@ on `https://<host>:7443`:
   the endpoint's certificate.
 - `POST /provision`: provisions a tenant with the user's host secret `H`
   and its owner, and its tenant service if it asks for one (see "Keys",
-  "Provisioning" and "Tenant services"); idempotent for a running tenant.
-  A wrong `H` is a 403. By default it answers once the tenant's desktop
+  "Provisioning" and "Tenant services"); idempotent for a running tenant
+  (see "Provisioning"). A wrong `H` is a 403. By default it answers once the tenant's desktop
   accepts connections or the tenant fails; with `wait: "claimed"`, once the
   tenant has its slot and its service has started. Either way it finishes
   even if its client goes.
@@ -285,6 +285,12 @@ Sleeping a tenant stops its service and then its container, and ends its
 wait for its disk. A request for a tenant that another request is
 provisioning waits until that one ends, and then goes on as if it had come
 then; with the same `H` and `wait: "claimed"`, it is answered at once.
+
+A request for a tenant that runs already gets it as it is, once its `H`
+opens the tenant's disk, and makes its owner the tenant's. It must ask for
+the tenant's service, with the same config, and may not have
+`expect_existing` if this wake formatted the disk; otherwise it is a 409
+`Conflict`.
 
 A tenant's id is new at every wake, so a tenant once slept is never
 provisioned again: hostd remembers the last 1024 it slept and refuses
@@ -506,10 +512,11 @@ ChaCha20-Poly1305.
    another tenant's instance or disk), then makes a fresh X25519 key pair,
    keeps it for the tenant for at most a minute, in place of any it had (at
    most 16 tenants' at once), and answers `{ provision_pk, data_disk, sig
-   }`: `data_disk` is `existing` if an attached disk is labelled with the
-   id or the tenant runs already, `blank` if provisioning would format the
-   blank disk attached for it, and `absent` if neither is attached yet and
-   provisioning would wait for one (see "Storage"); `sig` is ECDSA
+   }`: `data_disk` is `blank` if provisioning would format the blank disk
+   attached for it, or this wake did, else `existing` if an attached disk
+   is labelled with the id or the tenant runs already, and `absent` if
+   neither is attached yet and provisioning would wait for one (see
+   "Storage"); `sig` is ECDSA
    P-256/SHA-256 (`r || s`) by the certificate's key over the transcript
    `"lexe.cloud provision v1" || nonce || tenant_id || instance_id ||
    data_disk_id || provision_pk || d`, where `d` is one byte, 0 for

@@ -16,7 +16,10 @@ use std::{
 
 use anyhow::anyhow;
 use lexe_cloud_core::{
-    hostd_api::{ProvisionRequest, ServiceStatus, TenantState, TenantStatus},
+    hostd_api::{
+        ProvisionRequest, ServiceStatus, TenantService, TenantState,
+        TenantStatus,
+    },
     ids::{DataDiskId, InstanceId, TenantId},
     keys::UserPk,
     provision::{DataDiskState, ProvisionKeyRequest},
@@ -98,21 +101,34 @@ struct Tenant {
     owner: Option<UserPk>,
     /// The claim that put it in the slot.
     claim: u64,
-    /// The SHA-256 of the host secret it was claimed with, which a request
-    /// for it while it provisions is told whether it has.
+    /// What the request that claimed it asked for.
+    asked: Asked,
+    /// Its data disk was blank, and formatted in this wake, so it holds
+    /// nothing that a request with `expect_existing` expects.
+    formatted: bool,
+}
+
+/// What a provision request asks for, beside its ids.
+#[derive(Eq, PartialEq)]
+struct Asked {
+    /// The SHA-256 of its host secret.
     host_secret: sha256::Hash,
+    service: Option<TenantService>,
+    expect_existing: bool,
 }
 
 /// What a provision request gets in [`Tenants::claim_slot`].
 enum Claim {
-    /// The tenant runs already.
-    Running(TenantStatus),
-    /// Another request is provisioning the tenant, with the same host secret
-    /// or not.
-    InFlight {
+    /// The tenant runs already, with this service, and its data disk
+    /// `formatted` in this wake or not.
+    Running {
         status: TenantStatus,
-        same_secret: bool,
+        service: Option<TenantService>,
+        formatted: bool,
     },
+    /// Another request is provisioning the tenant, which asked for the same
+    /// or not.
+    InFlight { status: TenantStatus, same: bool },
     /// This slot, now claimed for the tenant.
     Claimed { slot: String, claim: u64 },
 }
@@ -151,9 +167,11 @@ impl Tenants {
     /// starts its container. Returns once it runs, or with why it doesn't.
     ///
     /// A tenant that runs already is returned as it is, once `req`'s host
-    /// secret opens its disk. A request for one that another provisions
-    /// waits until that ends, and then goes on as if it came then; it tells
-    /// `claimed` at once if it has the same host secret.
+    /// secret opens its disk, if `req` asks for its service, and doesn't
+    /// expect an existing disk where this wake formatted one. A request for
+    /// one that another provisions waits until that ends, and then goes on
+    /// as if it came then; it tells `claimed` at once if it asks for the
+    /// same.
     pub async fn provision(
         &self,
         req: &ProvisionRequest,
@@ -170,17 +188,31 @@ impl Tenants {
         let (slot, claim) = loop {
             let _ops = self.ops.lock().await;
             match self.claim_slot(req)? {
-                Claim::Running(status) => {
+                Claim::Running {
+                    status,
+                    service,
+                    formatted,
+                } => {
                     self.runner.check_key(req).await?;
+                    if req.service != service {
+                        return Err(TenantError::Conflict(format!(
+                            "Tenant {} runs with another service or config",
+                            req.tenant_id
+                        )));
+                    }
+                    if req.expect_existing && formatted {
+                        return Err(TenantError::Conflict(format!(
+                            "Data disk {} was blank and formatted in this \
+                             wake, and the request expects one with data",
+                            req.data_disk_id
+                        )));
+                    }
                     self.set_owner(&status.slot, req.owner);
                     return Ok(status);
                 }
-                Claim::InFlight {
-                    status,
-                    same_secret,
-                } => {
+                Claim::InFlight { status, same } => {
                     drop(_ops);
-                    if same_secret && let Some(claimed) = claimed.take() {
+                    if same && let Some(claimed) = claimed.take() {
                         let _ = claimed.send(status);
                     }
                     let _ = changed.changed().await;
@@ -247,6 +279,9 @@ impl Tenants {
         }
 
         self.set_state(slot, TenantState::Starting);
+        if let DataDisk::Blank(_) = disk {
+            self.with_tenant(slot, |tenant| tenant.formatted = true);
+        }
         if let Err(err) = self.runner.start(slot, req, &disk).await {
             return Err(self.fail(slot, claim, err).await);
         }
@@ -312,21 +347,25 @@ impl Tenants {
     }
 
     /// What provisioning `req`'s ids would do with their data disk, or why
-    /// it would refuse them, before it opens anything.
+    /// it would refuse them, before it opens anything. A disk this wake
+    /// formatted is `Blank` still, which it was when this wake found it.
     pub async fn data_disk(
         &self,
         req: &ProvisionKeyRequest,
     ) -> Result<DataDiskState, TenantError> {
         let _ops = self.ops.lock().await;
-        let running = {
+        let (running, formatted) = {
             let slots = self.slots.lock().unwrap();
             self.check_live(&req.tenant_id)?;
             let ids = (&req.tenant_id, &req.instance_id, &req.data_disk_id);
             let slot = &slots[find_slot(&slots, ids)?];
-            slot.tenant
-                .as_ref()
-                .is_some_and(|t| t.status.state == TenantState::Running)
+            slot.tenant.as_ref().map_or((false, false), |t| {
+                (t.status.state == TenantState::Running, t.formatted)
+            })
         };
+        if formatted {
+            return Ok(DataDiskState::Blank);
+        }
         match self.runner.data_disk(&req.data_disk_id).await? {
             DataDiskState::Existing => Ok(DataDiskState::Existing),
             _ if running => Err(runner::detached(&req.data_disk_id)),
@@ -466,7 +505,11 @@ impl Tenants {
     /// Claims the slot `req`'s tenant gets, waiting for its data disk,
     /// unless the tenant runs or provisions already.
     fn claim_slot(&self, req: &ProvisionRequest) -> Result<Claim, TenantError> {
-        let host_secret = sha256::digest(req.host_secret.expose_secret());
+        let asked = Asked {
+            host_secret: sha256::digest(req.host_secret.expose_secret()),
+            service: req.service.clone(),
+            expect_existing: req.expect_existing,
+        };
         let mut slots = self.slots.lock().unwrap();
         self.check_live(&req.tenant_id)?;
         let ids = (&req.tenant_id, &req.instance_id, &req.data_disk_id);
@@ -475,18 +518,22 @@ impl Tenants {
         if let Some(tenant) = &slot.tenant {
             let status = tenant.status.clone();
             match &status.state {
-                TenantState::Running => return Ok(Claim::Running(status)),
-                TenantState::WaitingForDisk | TenantState::Starting => {
-                    let same_secret = tenant.host_secret == host_secret;
-                    return Ok(Claim::InFlight {
+                TenantState::Running =>
+                    return Ok(Claim::Running {
                         status,
-                        same_secret,
-                    });
+                        service: tenant.asked.service.clone(),
+                        formatted: tenant.formatted,
+                    }),
+                TenantState::WaitingForDisk | TenantState::Starting => {
+                    let same = tenant.asked == asked;
+                    return Ok(Claim::InFlight { status, same });
                 }
-                // It failed, so it starts again where it was.
+                // It failed, so it starts again where it was, its disk as
+                // this wake left it.
                 TenantState::Failed { .. } => (),
             }
         }
+        let formatted = slot.tenant.as_ref().is_some_and(|t| t.formatted);
 
         let claim = self.claims.fetch_add(1, Ordering::Relaxed);
         let service = req.service.as_ref().map(|service| ServiceStatus {
@@ -506,7 +553,8 @@ impl Tenants {
             status,
             owner: None,
             claim,
-            host_secret,
+            asked,
+            formatted,
         });
         self.changed.send_replace(());
         Ok(Claim::Claimed {
@@ -1100,5 +1148,83 @@ mod test {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("The service never showed as stopped");
+    }
+
+    /// A request for a tenant that runs must ask for its service, with the
+    /// same config. Its owner is then the latest such request's.
+    #[tokio::test]
+    async fn a_running_tenant_keeps_its_service() {
+        let out = tempfile::tempdir().unwrap();
+        let tenants = tenants_with_probe(out.path());
+        let with_config = |config: serde_json::Value| {
+            let service = TenantService::new("probe".to_owned(), config);
+            ProvisionRequest {
+                service: Some(service.unwrap()),
+                ..request(1, 1)
+            }
+        };
+        let req = with_config(serde_json::json!({ "a": 1 }));
+        let status = provision(&tenants, &req).await.unwrap();
+        assert_eq!(tenants.owner(&req.tenant_id), Some(req.owner));
+
+        let other_owner = UserPk::new([9; 32]);
+        let again = ProvisionRequest {
+            owner: other_owner,
+            ..with_config(serde_json::json!({ "a": 1 }))
+        };
+        assert_eq!(provision(&tenants, &again).await.unwrap(), status);
+        assert_eq!(tenants.owner(&req.tenant_id), Some(other_owner));
+
+        let others =
+            [with_config(serde_json::json!({ "a": 2 })), request(1, 1)];
+        for other in others {
+            let err = provision(&tenants, &other).await.unwrap_err();
+            assert!(matches!(err, TenantError::Conflict(_)), "{err}");
+        }
+        assert_eq!(tenants.owner(&req.tenant_id), Some(other_owner));
+        let listed = tenants.list().await.remove(0);
+        assert_eq!(listed.service.map(|s| s.name), Some("probe".to_owned()));
+    }
+
+    /// A data disk this wake formatted holds nothing a request with
+    /// `expect_existing` expects, whether it waited on the provisioning
+    /// that formatted it or came after. The next wake's finds it.
+    #[tokio::test]
+    async fn a_disk_formatted_this_wake_is_not_existing() {
+        let tenants = Arc::new(tenants(&["slot1"]));
+        tenants.fake_runner().detach_all();
+        let expecting = || ProvisionRequest {
+            expect_existing: true,
+            ..request(1, 1)
+        };
+        let (_, first) = provision_claimed(&tenants, request(1, 1)).await;
+        let waiting = LxTask::spawn("provision", {
+            let tenants = tenants.clone();
+            async move { provision(&tenants, &expecting()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        tenants.fake_runner().attach(request(1, 1).data_disk_id);
+        first.await.unwrap().unwrap();
+        let err = waiting.await.unwrap().unwrap_err();
+        assert!(matches!(err, TenantError::Conflict(_)), "{err}");
+        let err = provision(&tenants, &expecting()).await.unwrap_err();
+        assert!(matches!(err, TenantError::Conflict(_)), "{err}");
+        provision(&tenants, &request(1, 1)).await.unwrap();
+        let key = ProvisionKeyRequest {
+            tenant_id: request(1, 1).tenant_id,
+            instance_id: request(1, 1).instance_id,
+            data_disk_id: request(1, 1).data_disk_id,
+            nonce: lexe_cloud_core::attest::Nonce::new([0; 32]),
+        };
+        let data_disk = tenants.data_disk(&key).await.unwrap();
+        assert_eq!(data_disk, DataDiskState::Blank);
+
+        tenants.sleep(&request(1, 1).tenant_id).await.unwrap();
+        let next = ProvisionRequest {
+            expect_existing: true,
+            ..rewoken(1, 1)
+        };
+        provision(&tenants, &next).await.unwrap();
     }
 }
