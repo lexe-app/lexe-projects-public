@@ -29,6 +29,7 @@ use tower::{BoxError, ServiceBuilder};
 use crate::{
     desktop::{self, Vnc},
     extract::{LxJson, LxPath, LxQuery},
+    key_service::{self, KeyService, KeyServiceError},
     load::Load,
     platform::Platform,
     provision::{self, ProvisionKeyError, ProvisionKeys},
@@ -53,6 +54,9 @@ const TENANT_QUEUE: usize = 4;
 /// minutes for its data disk. They take the tenants' lock only to start and
 /// stop what is in the slots, one at a time.
 const PROVISION_CONCURRENCY: usize = 4;
+/// How many requests to each of the key service's routes may wait while
+/// another is handled.
+const KEY_SERVICE_QUEUE: usize = 4;
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -75,6 +79,8 @@ pub struct RouterState {
     pub control_token: Option<sha256::Hash>,
     pub sessions: Arc<Sessions>,
     pub provision_keys: Arc<ProvisionKeys>,
+    /// If the image names a target policy.
+    pub key_service: Option<Arc<KeyService>>,
     pub vnc: Vnc,
     pub load: Arc<Load>,
 }
@@ -108,7 +114,22 @@ pub fn router(state: RouterState) -> Router {
         .route("/load", get(load))
         .route("/session", post(session::session))
         .route("/tenants/{tenant_id}/desktop", get(desktop::desktop))
+        .route("/keys/deposit/key", key_route(key_service::deposit_key))
+        .route("/keys/deposit", key_route(key_service::deposit))
+        .route("/keys/records", key_route(key_service::records))
+        .route("/keys/release/begin", key_route(key_service::release_begin))
+        .route("/keys/release", key_route(key_service::release))
         .with_state(state)
+}
+
+/// A key service route: one request at a time, as each takes its lock or
+/// verifies a host, with [`KEY_SERVICE_QUEUE`] waiting.
+fn key_route<H, T>(handler: H) -> MethodRouter<RouterState>
+where
+    H: axum::handler::Handler<T, RouterState>,
+    T: 'static,
+{
+    shed_load(post(handler), 1, KEY_SERVICE_QUEUE)
 }
 
 /// Bounds `route`, whose work is serialized anyway, with the layers
@@ -274,11 +295,20 @@ pub(crate) enum HostdApiError {
     /// Too many requests wait already.
     AtCapacity,
     ProvisionKey(ProvisionKeyError),
+    /// The host runs no key service.
+    NoKeyService,
+    KeyService(KeyServiceError),
 }
 
 impl From<TenantError> for HostdApiError {
     fn from(e: TenantError) -> Self {
         Self::Tenant(e)
+    }
+}
+
+impl From<KeyServiceError> for HostdApiError {
+    fn from(e: KeyServiceError) -> Self {
+        Self::KeyService(e)
     }
 }
 
@@ -335,6 +365,30 @@ impl IntoResponse for HostdApiError {
                 };
                 (kind, err.to_string())
             }
+            Self::NoKeyService => (
+                HostdErrorKind::NoKeyService,
+                "This host runs no key service".to_owned(),
+            ),
+            Self::KeyService(err) => {
+                use KeyServiceError::*;
+                let kind = match &err {
+                    TooMany => HostdErrorKind::AtCapacity,
+                    NoDepositKey(_) => HostdErrorKind::NoDepositKey,
+                    NoReleaseNonce(_) => HostdErrorKind::NoReleaseNonce,
+                    Open(_) => HostdErrorKind::Rejection,
+                    NotOwner => HostdErrorKind::NotOwner,
+                    DepositsFull(_) => HostdErrorKind::DepositsFull,
+                    NoDeposit(_) => HostdErrorKind::NoDeposit,
+                    OwnerLimit(_) | HostLimit(_) =>
+                        HostdErrorKind::ReleaseLimit,
+                    TargetUntrusted(_) => HostdErrorKind::TargetUntrusted,
+                    BlankDisk => HostdErrorKind::Conflict,
+                };
+                if kind == HostdErrorKind::TargetUntrusted {
+                    tracing::warn!("Refused a release: {err}");
+                }
+                (kind, err.to_string())
+            }
         };
         error_response(kind, msg)
     }
@@ -345,12 +399,15 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
     use HostdErrorKind::*;
     let status = match kind {
         Rejection | UnknownService => StatusCode::BAD_REQUEST,
-        AtCapacity | NoFreeSlot | NoEvidence | ShuttingDown =>
+        AtCapacity | NoFreeSlot | NoEvidence | ShuttingDown | DepositsFull =>
             StatusCode::SERVICE_UNAVAILABLE,
         Unauthorized => StatusCode::UNAUTHORIZED,
-        WrongRootSecret | NotOwner | NoSession => StatusCode::FORBIDDEN,
-        ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey =>
+        WrongRootSecret | NotOwner | NoSession | TargetUntrusted =>
+            StatusCode::FORBIDDEN,
+        ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey
+        | NoKeyService | NoDeposit | NoDepositKey | NoReleaseNonce =>
             StatusCode::NOT_FOUND,
+        ReleaseLimit => StatusCode::TOO_MANY_REQUESTS,
         Conflict => StatusCode::CONFLICT,
         TenantSlept => StatusCode::GONE,
         TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
@@ -414,6 +471,7 @@ mod test {
                 .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
+            key_service: None,
             vnc: Vnc::Fake(([127, 0, 0, 1], 5901).into()),
             load: Arc::new(load::test::fixture()),
         }
@@ -576,6 +634,56 @@ mod test {
                 into_parts(request.await.unwrap().unwrap()).await;
             assert_eq!(status, StatusCode::OK, "{json}");
         }
+    }
+
+    /// The key service's routes answer 404 on a host without one, and its
+    /// refusals render as their kinds.
+    #[tokio::test]
+    async fn key_service_routes() {
+        use lexe_cloud_core::key_service::TargetPolicy;
+
+        let owner = "05".repeat(32);
+        let begin = || {
+            post_json(
+                "/keys/release/begin",
+                serde_json::json!({ "owner": owner }),
+            )
+        };
+        let (status, json) = send(&fake_router(false), begin()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json["code"], HostdErrorKind::NoKeyService.code());
+
+        let host_key = session::test::host_key();
+        let key_service = KeyService::new(
+            host_key.clone(),
+            TargetPolicy::Fake,
+            semver::Version::new(0, 1, 2),
+            4096,
+        );
+        let router = router(RouterState {
+            key_service: Some(Arc::new(key_service)),
+            ..fake_state(false, host_key)
+        });
+        let (status, json) = send(&router, begin()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json["code"], HostdErrorKind::NoDeposit.code(), "{json}");
+
+        let records = serde_json::json!({
+            "owner": owner,
+            "nonce": "04".repeat(32),
+            "user_sig": "06".repeat(64),
+        });
+        let (status, json) =
+            send(&router, post_json("/keys/records", records)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["code"], HostdErrorKind::NotOwner.code(), "{json}");
+
+        let key =
+            serde_json::json!({ "owner": owner, "nonce": "04".repeat(32) });
+        let (status, json) =
+            send(&router, post_json("/keys/deposit/key", key)).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["policy"], serde_json::json!({ "kind": "fake" }));
     }
 
     #[tokio::test]

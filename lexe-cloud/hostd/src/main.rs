@@ -9,13 +9,15 @@
 //! [`desktop`]). Clients that reach it through the control plane's relay
 //! provision with a request sealed to a key it signed ([`provision`]). It
 //! runs each tenant's service, if it asks for one ([`services`]), and
-//! reports its load to the control plane ([`load`]).
+//! reports its load to the control plane ([`load`]). On a host whose image
+//! names a target policy, it runs the key service ([`key_service`]).
 
 mod api;
 mod azure;
 mod command;
 mod desktop;
 mod extract;
+mod key_service;
 mod load;
 mod platform;
 mod provision;
@@ -39,7 +41,10 @@ use std::{
 use anyhow::{Context, bail, ensure};
 use axum_server::tls_rustls::RustlsConfig;
 use clap::{Parser, ValueEnum};
-use lexe_cloud_core::hostd_api::{ControlToken, TenantService};
+use lexe_cloud_core::{
+    hostd_api::{ControlToken, TenantService},
+    key_service::TargetPolicy,
+};
 use lexe_sha256::sha256;
 use lexe_tokio::{
     notify_once::NotifyOnce,
@@ -52,6 +57,7 @@ use crate::{
     api::{Release, RouterState},
     azure::AzureCvm,
     desktop::Vnc,
+    key_service::KeyService,
     load::Load,
     platform::Platform,
     provision::ProvisionKeys,
@@ -102,6 +108,14 @@ struct Args {
     /// `sh -c`, as the service.
     #[arg(long = "service", value_parser = parse_service)]
     services: Vec<(String, Option<String>)>,
+    /// A `TargetPolicy` as JSON, which the image's Nix module writes: with
+    /// it, the host runs the key service, which releases deposits only to
+    /// hosts that pass it. `{"kind": "fake"}` is for `--platform none` only.
+    #[arg(long)]
+    key_service: Option<PathBuf>,
+    /// The most deposits the key service holds at once.
+    #[arg(long, default_value_t = 4096, requires = "key_service")]
+    max_deposits: usize,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -159,6 +173,22 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let version = &release.version;
     let kind = if release.debug { "debug" } else { "production" };
     tracing::info!("Release {version}, {kind} image");
+
+    let key_service_policy = match &args.key_service {
+        Some(path) => {
+            let policy = fs::read(path)
+                .context("Failed to read the key service's policy")?;
+            let policy = serde_json::from_slice::<TargetPolicy>(&policy)
+                .context("Malformed key service policy")?;
+            let fake = policy == TargetPolicy::Fake;
+            ensure!(
+                !fake || matches!(args.platform, PlatformArg::None),
+                "A fake key service policy is for --platform none only"
+            );
+            Some(policy)
+        }
+        None => None,
+    };
 
     let (platform, runner, vnc) = match args.platform {
         PlatformArg::AzureCvm => {
@@ -244,6 +274,16 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let (tls_config, tls_cert, host_key) = tls::generate()?;
     tracing::info!("TLS certificate SHA-256: {tls_cert}");
     let host_key = Arc::new(host_key);
+    let key_service = key_service_policy.map(|policy| {
+        tracing::info!("Running the key service");
+        let key_service = KeyService::new(
+            host_key.clone(),
+            policy,
+            release.version.clone(),
+            args.max_deposits,
+        );
+        Arc::new(key_service)
+    });
     let state = RouterState {
         platform,
         release: Arc::new(release),
@@ -252,6 +292,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         control_token,
         sessions: Arc::new(Sessions::new(host_key.clone())),
         provision_keys: Arc::new(ProvisionKeys::new(host_key)),
+        key_service,
         vnc,
         load: Arc::new(load),
     };

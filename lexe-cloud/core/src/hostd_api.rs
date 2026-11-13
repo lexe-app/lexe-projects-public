@@ -19,6 +19,9 @@
 //!   tenant's owner.
 //! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the tenant's desktop, a
 //!   WebSocket sealed under the session's key.
+//! - On a host with a key service ([`key_service`](crate::key_service)): `POST
+//!   /keys/deposit/key`, `POST /keys/deposit`, `POST /keys/records`, `POST
+//!   /keys/release/begin` and `POST /keys/release`.
 //!
 //! [`ProvisionKeyRequest`]: crate::provision::ProvisionKeyRequest
 //! [`ProvisionKeyResponse`]: crate::provision::ProvisionKeyResponse
@@ -243,6 +246,24 @@ pub enum HostdErrorKind {
     TenantSlept = 215,
     /// hostd is shutting down, so it starts nothing.
     ShuttingDown = 216,
+    /// The host runs no key service.
+    NoKeyService = 217,
+    /// The key service holds no deposit for the owner.
+    NoDeposit = 218,
+    /// A release would pass a limit of the key service's: for the owner, or
+    /// for the host it goes to.
+    ReleaseLimit = 219,
+    /// The host a release is for did not pass the key service's checks.
+    TargetUntrusted = 220,
+    /// No deposit key for the owner: none was issued, or it expired or was
+    /// used.
+    NoDepositKey = 221,
+    /// No such release nonce for the owner: none was issued, or it expired
+    /// or was used.
+    NoReleaseNonce = 222,
+    /// The key service holds as many deposits as it may, so it takes no new
+    /// owner's.
+    DepositsFull = 223,
 }
 
 /// An empty body: `{}`.

@@ -44,7 +44,7 @@ impl Platform {
     }
 }
 
-fn fake_evidence() -> Evidence {
+pub(crate) fn fake_evidence() -> Evidence {
     let pcrs = AzureCvmMeasurements::PCRS
         .into_iter()
         .map(|index| (index, Sha256Digest::new([0; 32])))

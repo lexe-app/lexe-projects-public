@@ -23,6 +23,7 @@ use std::{
 };
 
 use dcap_qvl::{QuoteCollateralV3, TcbStatus};
+use der::Decode;
 use lexe_cloud_core::{
     attest::{
         AttestationDoc, AzureCvmEvidence, Evidence, Nonce, TdxEvidence,
@@ -210,6 +211,15 @@ pub fn check_binding(
         return Err(VerifyError::TlsCertMismatch);
     }
     Ok(())
+}
+
+/// The public key of `cert_der`, the DER certificate a host presented: for
+/// hostd's, the uncompressed SEC1 P-256 point that signs what it answers
+/// clients that reach it through a relay.
+pub fn cert_key(cert_der: &[u8]) -> Result<Vec<u8>, der::Error> {
+    let cert = x509_cert::Certificate::from_der(cert_der)?;
+    let spki = cert.tbs_certificate().subject_public_key_info();
+    Ok(spki.subject_public_key.raw_bytes().to_vec())
 }
 
 /// Azure: the AK is Microsoft-certified, the TD quote vouches for it

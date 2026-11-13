@@ -329,6 +329,7 @@ mod test {
             control_token: None,
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
+            key_service: None,
             vnc: Vnc::Fake(echo_server(vnc_closed.clone()).await),
             load: Arc::new(load::test::fixture()),
         });

@@ -18,7 +18,7 @@ use ring::{
 };
 use rustls::{
     ServerConfig,
-    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 
 /// The certificate's key, as it signs what hostd answers clients that
@@ -32,21 +32,8 @@ pub struct HostKey {
 /// key.
 pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest, HostKey)>
 {
-    // Browsers reject Ed25519 certificates, Lexe's usual TLS key type.
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let mut params = CertificateParams::default();
-    params
-        .distinguished_name
-        .push(DnType::CommonName, "lexe-cloud-hostd");
-    let cert = params.self_signed(&key)?.der().clone();
+    let (cert, pkcs8, signer) = self_signed()?;
     let cert_hash = Sha256Digest::new(sha256::digest(&cert).to_array());
-    let pkcs8 = key.serialize_der();
-    let signer = EcdsaKeyPair::from_pkcs8(
-        &ECDSA_P256_SHA256_FIXED_SIGNING,
-        &pkcs8,
-        &SystemRandom::new(),
-    )
-    .map_err(|e| anyhow::anyhow!("Failed to load the TLS key: {e}"))?;
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8));
 
     let mut config = lexe_tls_core::server_config_builder()
@@ -56,7 +43,28 @@ pub fn generate() -> anyhow::Result<(Arc<ServerConfig>, Sha256Digest, HostKey)>
     config
         .alpn_protocols
         .clone_from(&lexe_tls_core::LEXE_ALPN_PROTOCOLS);
-    Ok((Arc::new(config), cert_hash, HostKey::new(signer)))
+    Ok((Arc::new(config), cert_hash, signer))
+}
+
+/// A fresh self-signed certificate, DER, and its key, as PKCS#8 and as the
+/// [`HostKey`] that signs with it.
+pub(crate) fn self_signed()
+-> anyhow::Result<(CertificateDer<'static>, Vec<u8>, HostKey)> {
+    // Browsers reject Ed25519 certificates, Lexe's usual TLS key type.
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let mut params = CertificateParams::default();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "lexe-cloud-hostd");
+    let cert = params.self_signed(&key)?.der().clone();
+    let pkcs8 = key.serialize_der();
+    let signer = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &pkcs8,
+        &SystemRandom::new(),
+    )
+    .map_err(|e| anyhow::anyhow!("Failed to load the TLS key: {e}"))?;
+    Ok((cert, pkcs8, HostKey::new(signer)))
 }
 
 impl HostKey {

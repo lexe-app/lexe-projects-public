@@ -55,6 +55,14 @@ tracing = { workspace = true }
 x509-cert = { workspace = true }
 
 [dev-dependencies]
+
+# --- LEXE --- #
+
+# Release logs for the key service's tests.
+lexe-cloud-log = { path = "../log" }
+
+# --- WORKSPACE --- #
+
 futures-util = { workspace = true }
 # Paused time.
 tokio = { workspace = true, features = ["test-util"] }
