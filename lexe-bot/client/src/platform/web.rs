@@ -1,24 +1,153 @@
-//! The browser's platform, over its event loop. It also runs in Node, which
-//! has the same timers and clock.
+//! The browser's platform: tasks on the page's event loop, the global
+//! `fetch` and `WebSocket`, and storage in IndexedDB. A browser keeps nothing
+//! safer than the page that reads it, so secrets go to IndexedDB too, and the
+//! client keeps the account's seed in memory only.
+//!
+//! It runs in a window, a worker, or Node, which has the same timers, clock,
+//! `fetch` and `WebSocket`, but no IndexedDB.
 
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use lexe_bot_core::api::LogEntry;
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+use js_sys::{Array, Promise, Uint8Array};
+use lexe_bot_core::api::{LogEntry, SealedRecord};
 use wasm_bindgen::{JsCast, prelude::*};
-
-use crate::platform::{
-    BoxFuture, HttpRequest, HttpResponse, Platform, PlatformError, Socket,
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{
+    BinaryType, Headers, IdbCursor, IdbCursorDirection, IdbCursorWithValue,
+    IdbDatabase, IdbFactory, IdbKeyRange, IdbObjectStore, IdbRequest,
+    IdbTransaction, IdbTransactionMode, MessageEvent, Request, RequestInit,
+    Response, WebSocket,
 };
 
-/// The browser's [`Platform`]: tasks on the page's event loop.
-// TODO(ai): The network and storage: fetch, WebSocket and IndexedDB.
-pub struct WebPlatform;
+use crate::platform::{
+    BoxFuture, HttpRequest, HttpResponse, Method, Platform, PlatformError,
+    Socket, SocketMessage,
+};
+
+/// The browser's [`Platform`].
+#[derive(Default)]
+pub struct WebPlatform {
+    /// The database, once opened.
+    db: Rc<RefCell<Option<IdbDatabase>>>,
+}
 
 #[wasm_bindgen]
 extern "C" {
-    /// The global `setTimeout`, in a window, a worker or Node.
+    /// The global `setTimeout`.
     #[wasm_bindgen(js_name = setTimeout)]
     fn set_timeout(callback: &js_sys::Function, millis: f64) -> JsValue;
+
+    /// The global `fetch`.
+    #[wasm_bindgen(js_name = fetch)]
+    fn fetch_request(request: &Request) -> Promise;
+}
+
+impl WebPlatform {
+    const DB_NAME: &str = "lexe-bot";
+    const DB_VERSION: u32 = 1;
+    const LOG: &str = "log";
+    const KV: &str = "kv";
+    const SECRETS: &str = "secrets";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The database, opened and set up on first use.
+    async fn database(
+        db: Rc<RefCell<Option<IdbDatabase>>>,
+    ) -> Result<IdbDatabase, PlatformError> {
+        if let Some(db) = db.borrow().as_ref() {
+            return Ok(db.clone());
+        }
+        let global = js_sys::global();
+        let factory = js_sys::Reflect::get(&global, &"indexedDB".into())
+            .ok()
+            .and_then(|factory| factory.dyn_into::<IdbFactory>().ok())
+            .ok_or(PlatformError::Unsupported("IndexedDB"))?;
+        let open = factory
+            .open_with_u32(Self::DB_NAME, Self::DB_VERSION)
+            .map_err(storage)?;
+        let upgrade = Closure::<dyn FnMut(JsValue)>::new({
+            let open = open.clone();
+            move |_| {
+                let Ok(result) = open.result() else { return };
+                let created = result.unchecked_into::<IdbDatabase>();
+                for name in [Self::LOG, Self::KV, Self::SECRETS] {
+                    let _ = created.create_object_store(name);
+                }
+            }
+        });
+        open.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
+        let opened = helpers::done(open.unchecked_ref::<IdbRequest>()).await;
+        open.set_onupgradeneeded(None);
+        let opened = opened?.unchecked_into::<IdbDatabase>();
+        *db.borrow_mut() = Some(opened.clone());
+        Ok(opened)
+    }
+
+    /// Runs `operation` on object store `name` in a transaction of `mode`,
+    /// and waits for the transaction to commit.
+    fn with_store<T: 'static>(
+        &self,
+        name: &'static str,
+        mode: IdbTransactionMode,
+        operation: impl AsyncFnOnce(IdbObjectStore) -> Result<T, PlatformError>
+        + 'static,
+    ) -> BoxFuture<'static, Result<T, PlatformError>> {
+        let db = self.db.clone();
+        Box::pin(async move {
+            let db = Self::database(db).await?;
+            let tx = db
+                .transaction_with_str_and_mode(name, mode)
+                .map_err(storage)?;
+            let store = tx.object_store(name).map_err(storage)?;
+            let committed = helpers::committed(&tx);
+            let result = operation(store).await;
+            if result.is_err() {
+                let _ = tx.abort();
+                return result;
+            }
+            committed.await?;
+            result
+        })
+    }
+
+    fn get(
+        &self,
+        name: &'static str,
+        key: String,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
+        let mode = IdbTransactionMode::Readonly;
+        self.with_store(name, mode, async move |store| {
+            let request = store.get(&key.into()).map_err(storage)?;
+            let value = helpers::done(&request).await?;
+            let found = !value.is_undefined();
+            Ok(found.then(|| Uint8Array::new(&value).to_vec()))
+        })
+    }
+
+    fn set(
+        &self,
+        name: &'static str,
+        key: String,
+        value: Option<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let mode = IdbTransactionMode::Readwrite;
+        self.with_store(name, mode, async move |store| {
+            let key = JsValue::from(key);
+            let request = match value {
+                Some(value) => {
+                    let value = Uint8Array::from(value.as_slice());
+                    store.put_with_key(&value, &key)
+                }
+                None => store.delete(&key),
+            };
+            helpers::done(&request.map_err(storage)?).await.map(drop)
+        })
+    }
 }
 
 impl Platform for WebPlatform {
@@ -33,79 +162,413 @@ impl Platform for WebPlatform {
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
         let millis = duration.as_secs_f64() * 1000.0;
-        let timeout = js_sys::Promise::new(&mut |resolve, _reject| {
-            set_timeout(resolve.unchecked_ref(), millis);
+        let timeout = Promise::new(&mut |resolve, _reject| {
+            set_timeout(&resolve, millis);
         });
         Box::pin(async move {
             // A timer's promise never rejects.
-            let _ = wasm_bindgen_futures::JsFuture::from(timeout).await;
+            let _ = JsFuture::from(timeout).await;
         })
+    }
+
+    /// The page has one thread, so `work` runs at once.
+    fn run_blocking(
+        &self,
+        work: Box<dyn FnOnce() + Send + 'static>,
+    ) -> BoxFuture<'static, ()> {
+        work();
+        Box::pin(async {})
     }
 
     fn fetch(
         &self,
-        _request: HttpRequest,
+        request: HttpRequest,
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>> {
-        unsupported("HTTP")
+        Box::pin(async move {
+            let init = RequestInit::new();
+            init.set_method(match request.method {
+                Method::Get => "GET",
+                Method::Post => "POST",
+                Method::Put => "PUT",
+            });
+            let headers = Headers::new().map_err(network)?;
+            for (name, value) in &request.headers {
+                headers.append(name, value).map_err(network)?;
+            }
+            init.set_headers(&headers);
+            if let Some(body) = &request.body {
+                init.set_body(&Uint8Array::from(body.as_slice()));
+            }
+            let request = Request::new_with_str_and_init(&request.url, &init)
+                .map_err(network)?;
+            let response = JsFuture::from(fetch_request(&request))
+                .await
+                .map_err(network)?
+                .unchecked_into::<Response>();
+            let body = response.array_buffer().map_err(network)?;
+            let body = JsFuture::from(body).await.map_err(network)?;
+            Ok(HttpResponse {
+                status: response.status(),
+                body: Uint8Array::new(&body).to_vec(),
+            })
+        })
     }
 
     fn connect(
         &self,
-        _url: String,
+        url: String,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
-        unsupported("WebSockets")
+        Box::pin(async move {
+            let socket = WebSocket::new(&url).map_err(network)?;
+            socket.set_binary_type(BinaryType::Arraybuffer);
+            let (in_tx, in_rx) = mpsc::unbounded();
+            let (out_tx, out_rx) = mpsc::unbounded();
+
+            // Hand on what arrives, and end the stream when the socket closes.
+            let in_tx = Rc::new(RefCell::new(Some(in_tx)));
+            let on_message = Closure::<dyn FnMut(MessageEvent)>::new({
+                let in_tx = in_tx.clone();
+                move |event: MessageEvent| {
+                    let data = event.data();
+                    let message = match data.as_string() {
+                        Some(text) => SocketMessage::Text(text),
+                        None => SocketMessage::Binary(
+                            Uint8Array::new(&data).to_vec(),
+                        ),
+                    };
+                    if let Some(in_tx) = in_tx.borrow().as_ref() {
+                        let _ = in_tx.unbounded_send(message);
+                    }
+                }
+            });
+            let on_close = Closure::<dyn FnMut(JsValue)>::new(move |_| {
+                in_tx.borrow_mut().take();
+            });
+            socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+            socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+
+            let opened = Promise::new(&mut |resolve, reject| {
+                socket.set_onopen(Some(&resolve));
+                socket.set_onerror(Some(&reject));
+            });
+            if JsFuture::from(opened).await.is_err() {
+                let _ = socket.close();
+                return Err(PlatformError::Network(format!("{url} refused")));
+            }
+            socket.set_onopen(None);
+            socket.set_onerror(None);
+
+            // Send what the client sends, and close once it's done. The
+            // callbacks live as long as this task.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _callbacks = (on_message, on_close);
+                let mut out_rx = out_rx;
+                while let Some(message) = out_rx.next().await {
+                    let sent = match message {
+                        SocketMessage::Text(text) =>
+                            socket.send_with_str(&text),
+                        SocketMessage::Binary(data) =>
+                            socket.send_with_u8_array(&data),
+                    };
+                    if sent.is_err() {
+                        break;
+                    }
+                }
+                let _ = socket.close();
+            });
+
+            Ok(Socket {
+                tx: out_tx,
+                rx: in_rx,
+            })
+        })
     }
 
     fn load_log(
         &self,
+        after: u64,
+        limit: u32,
     ) -> BoxFuture<'static, Result<Vec<LogEntry>, PlatformError>> {
-        unsupported("the replica")
+        let mode = IdbTransactionMode::Readonly;
+        self.with_store(Self::LOG, mode, async move |store| {
+            let after = JsValue::from(after as f64);
+            let range = IdbKeyRange::lower_bound_with_open(&after, true)
+                .map_err(storage)?;
+            let request = store
+                .get_all_with_key_and_limit(&range, limit)
+                .map_err(storage)?;
+            let values = helpers::done(&request).await?;
+            Array::from(&values)
+                .iter()
+                .map(|value| helpers::entry(&value))
+                .collect()
+        })
+    }
+
+    fn last_log(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<LogEntry>, PlatformError>> {
+        let mode = IdbTransactionMode::Readonly;
+        self.with_store(Self::LOG, mode, async move |store| {
+            let prev = IdbCursorDirection::Prev;
+            let request = store
+                .open_cursor_with_range_and_direction(&JsValue::NULL, prev)
+                .map_err(storage)?;
+            let cursor = helpers::done(&request).await?;
+            let Ok(cursor) = cursor.dyn_into::<IdbCursorWithValue>() else {
+                return Ok(None);
+            };
+            helpers::entry(&cursor.value().map_err(storage)?).map(Some)
+        })
     }
 
     fn append_log(
         &self,
-        _entries: Vec<LogEntry>,
+        entries: Vec<LogEntry>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("the replica")
+        let mode = IdbTransactionMode::Readwrite;
+        self.with_store(Self::LOG, mode, async move |store| {
+            let prev = IdbCursorDirection::Prev;
+            let request = store
+                .open_key_cursor_with_range_and_direction(&JsValue::NULL, prev)
+                .map_err(storage)?;
+            let cursor = helpers::done(&request).await?;
+            let last = match cursor.dyn_into::<IdbCursor>() {
+                Ok(cursor) => cursor.key().map_err(storage)?.as_f64(),
+                Err(_) => None,
+            };
+            let next = last.map_or(1, |last| last as u64 + 1);
+
+            // Every add is made before any is awaited, so that none finds the
+            // transaction committed.
+            let mut adds = Vec::new();
+            for (expected, entry) in (next..).zip(&entries) {
+                if entry.seq != expected {
+                    let message = format!("The replica wants {expected} next");
+                    return Err(PlatformError::Storage(message));
+                }
+                let key = JsValue::from(entry.seq as f64);
+                let value = helpers::entry_value(entry);
+                adds.push(store.add_with_key(&value, &key).map_err(storage)?);
+            }
+            for add in adds {
+                helpers::done(&add).await?;
+            }
+            Ok(())
+        })
     }
 
     fn load(
         &self,
-        _key: &'static str,
+        key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
-        unsupported("storage")
+        self.get(Self::KV, key)
     }
 
     fn store(
         &self,
-        _key: &'static str,
-        _value: Option<Vec<u8>>,
+        key: String,
+        value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("storage")
+        self.set(Self::KV, key, value)
+    }
+
+    fn keeps_secrets(&self) -> bool {
+        false
     }
 
     fn load_secret(
         &self,
-        _key: &'static str,
+        key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
-        unsupported("secrets")
+        self.get(Self::SECRETS, key)
     }
 
     fn store_secret(
         &self,
-        _key: &'static str,
-        _value: Option<Vec<u8>>,
+        key: String,
+        value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("secrets")
+        self.set(Self::SECRETS, key, value)
     }
 
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("storage")
+        let clears = [Self::LOG, Self::KV, Self::SECRETS].map(|name| {
+            let mode = IdbTransactionMode::Readwrite;
+            self.with_store(name, mode, async move |store| {
+                let request = store.clear().map_err(storage)?;
+                helpers::done(&request).await.map(drop)
+            })
+        });
+        Box::pin(async move {
+            for clear in clears {
+                clear.await?;
+            }
+            Ok(())
+        })
     }
 }
 
-fn unsupported<T: 'static>(
-    what: &'static str,
-) -> BoxFuture<'static, Result<T, PlatformError>> {
-    Box::pin(async move { Err(PlatformError::Unsupported(what)) })
+fn network(error: JsValue) -> PlatformError {
+    PlatformError::Network(helpers::describe(&error))
+}
+
+fn storage(error: JsValue) -> PlatformError {
+    PlatformError::Storage(helpers::describe(&error))
+}
+
+mod helpers {
+    use super::*;
+
+    /// What `request` gave, once it succeeds.
+    pub(super) async fn done(
+        request: &IdbRequest,
+    ) -> Result<JsValue, PlatformError> {
+        let finished = Promise::new(&mut |resolve, reject| {
+            request.set_onsuccess(Some(&resolve));
+            request.set_onerror(Some(&reject));
+        });
+        let finished = JsFuture::from(finished).await;
+        request.set_onsuccess(None);
+        request.set_onerror(None);
+        match finished {
+            Ok(_) => request.result().map_err(storage),
+            Err(_) => Err(match request.error() {
+                Ok(Some(error)) => PlatformError::Storage(error.message()),
+                _ => PlatformError::Storage("A request failed".to_owned()),
+            }),
+        }
+    }
+
+    /// Completes once `tx` commits, or fails if it aborts.
+    pub(super) fn committed(
+        tx: &IdbTransaction,
+    ) -> impl Future<Output = Result<(), PlatformError>> + use<> {
+        let finished = Promise::new(&mut |resolve, reject| {
+            tx.set_oncomplete(Some(&resolve));
+            tx.set_onerror(Some(&reject));
+            tx.set_onabort(Some(&reject));
+        });
+        async move {
+            JsFuture::from(finished).await.map(drop).map_err(|_| {
+                PlatformError::Storage("A transaction failed".to_owned())
+            })
+        }
+    }
+
+    /// A log entry as stored: its sequence number and time, 8 bytes each,
+    /// big-endian, then its data.
+    pub(super) fn entry_value(entry: &LogEntry) -> Uint8Array {
+        let bytes = [
+            entry.seq.to_be_bytes().as_slice(),
+            &entry.at.to_be_bytes(),
+            &entry.data.0,
+        ]
+        .concat();
+        Uint8Array::from(bytes.as_slice())
+    }
+
+    pub(super) fn entry(value: &JsValue) -> Result<LogEntry, PlatformError> {
+        let bytes = Uint8Array::new(value).to_vec();
+        let malformed = || PlatformError::Storage("A malformed entry".into());
+        let (seq, rest) =
+            bytes.split_first_chunk::<8>().ok_or_else(malformed)?;
+        let (at, data) = rest.split_first_chunk::<8>().ok_or_else(malformed)?;
+        Ok(LogEntry {
+            seq: u64::from_be_bytes(*seq),
+            at: u64::from_be_bytes(*at),
+            data: SealedRecord(data.to_vec()),
+        })
+    }
+
+    /// A JS error's message, or the value as JS prints it.
+    pub(super) fn describe(error: &JsValue) -> String {
+        error
+            .dyn_ref::<js_sys::Error>()
+            .map(|error| String::from(error.message()))
+            .or_else(|| error.as_string())
+            .unwrap_or_else(|| format!("{error:?}"))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    use super::*;
+
+    #[wasm_bindgen_test]
+    async fn sleeps_and_spawns() {
+        let platform = WebPlatform::new();
+        let start = platform.now_ms();
+        platform.sleep(Duration::from_millis(20)).await;
+        assert!(platform.now_ms() >= start + 20);
+
+        let (tx, mut rx) = mpsc::unbounded();
+        platform.spawn(Box::pin(async move {
+            tx.unbounded_send(7).unwrap();
+        }));
+        assert_eq!(rx.next().await, Some(7));
+    }
+
+    #[wasm_bindgen_test]
+    async fn fetches() {
+        let platform = WebPlatform::new();
+        let request = HttpRequest {
+            method: Method::Get,
+            url: "data:text/plain,hello".to_owned(),
+            headers: vec![("accept".to_owned(), "text/plain".to_owned())],
+            body: None,
+        };
+        let response = platform.fetch(request).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"hello");
+
+        let refused = HttpRequest {
+            method: Method::Post,
+            url: "http://127.0.0.1:1/".to_owned(),
+            headers: Vec::new(),
+            body: Some(b"{}".to_vec()),
+        };
+        let error = platform.fetch(refused).await.unwrap_err();
+        assert!(matches!(error, PlatformError::Network(_)), "{error}");
+        let error = platform.connect("ws://127.0.0.1:1/".to_owned()).await;
+        assert!(matches!(error, Err(PlatformError::Network(_))));
+    }
+
+    /// Where there is IndexedDB, as in a browser: elsewhere, storage says
+    /// it is unsupported.
+    #[wasm_bindgen_test]
+    async fn stores() {
+        let platform = WebPlatform::new();
+        if let Err(PlatformError::Unsupported(_)) = platform.last_log().await {
+            return;
+        }
+        platform.clear().await.unwrap();
+        let entry = |seq: u64| LogEntry {
+            seq,
+            at: 1_700_000_000 + seq,
+            data: SealedRecord(vec![seq as u8; 3]),
+        };
+        let entries = (1..=5).map(entry).collect::<Vec<_>>();
+        platform.append_log(entries[..3].to_vec()).await.unwrap();
+        platform.append_log(entries[3..].to_vec()).await.unwrap();
+        platform.append_log(vec![entry(7)]).await.unwrap_err();
+        platform.append_log(vec![entry(5)]).await.unwrap_err();
+        assert_eq!(platform.load_log(0, 100).await.unwrap(), entries);
+        assert_eq!(platform.load_log(1, 2).await.unwrap(), entries[1..3]);
+        assert_eq!(platform.last_log().await.unwrap(), Some(entry(5)));
+
+        let key = || "device".to_owned();
+        platform.store(key(), Some(vec![1])).await.unwrap();
+        platform.store_secret(key(), Some(vec![2])).await.unwrap();
+        assert_eq!(platform.load(key()).await.unwrap(), Some(vec![1]));
+        assert_eq!(platform.load_secret(key()).await.unwrap(), Some(vec![2]));
+        platform.store(key(), None).await.unwrap();
+        assert_eq!(platform.load(key()).await.unwrap(), None);
+
+        platform.clear().await.unwrap();
+        assert_eq!(platform.last_log().await.unwrap(), None);
+        assert_eq!(platform.load_secret(key()).await.unwrap(), None);
+    }
 }

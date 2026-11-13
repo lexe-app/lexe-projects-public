@@ -48,6 +48,14 @@ pub trait Platform: MaybeSendSync + 'static {
     /// Completes after `duration`.
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
 
+    /// Runs `work`, which takes a while without awaiting anything, such as
+    /// stretching a password, where it holds up no task if the platform has
+    /// such a place.
+    fn run_blocking(
+        &self,
+        work: Box<dyn FnOnce() + Send + 'static>,
+    ) -> BoxFuture<'static, ()>;
+
     // --- Network --- //
 
     /// Makes an HTTP request.
@@ -64,11 +72,18 @@ pub trait Platform: MaybeSendSync + 'static {
 
     // --- Storage --- //
 
-    /// The replica: every record of the log stored so far, sealed, in
-    /// sequence order.
+    /// The replica: the log's records stored after sequence number `after`,
+    /// sealed and in order, at most `limit` of them.
     fn load_log(
         &self,
+        after: u64,
+        limit: u32,
     ) -> BoxFuture<'static, Result<Vec<LogEntry>, PlatformError>>;
+
+    /// The replica's last record, if it has any.
+    fn last_log(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<LogEntry>, PlatformError>>;
 
     /// Adds `entries`, which follow those stored, to the replica.
     fn append_log(
@@ -79,28 +94,32 @@ pub trait Platform: MaybeSendSync + 'static {
     /// A value the client stored under `key`, such as the device's id.
     fn load(
         &self,
-        key: &'static str,
+        key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>>;
 
     /// Stores `value` under `key`, or deletes the key for `None`.
     fn store(
         &self,
-        key: &'static str,
+        key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
-    /// A secret the client stored under `key`, such as the device's key,
-    /// kept as safely as the platform allows: the OS keychain where there is
-    /// one.
+    /// Whether secrets stored here are kept where only this user and app
+    /// can read them, such as the OS keychain. If so, the client keeps the
+    /// account's seed across restarts, and stays unlocked; if not, it keeps
+    /// the seed in memory only.
+    fn keeps_secrets(&self) -> bool;
+
+    /// A secret the client stored under `key`, such as the device's key.
     fn load_secret(
         &self,
-        key: &'static str,
+        key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>>;
 
     /// Stores a secret under `key`, or deletes it for `None`.
     fn store_secret(
         &self,
-        key: &'static str,
+        key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 

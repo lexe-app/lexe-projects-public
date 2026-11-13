@@ -1,25 +1,144 @@
-//! The app's platform, over tokio.
+//! The app's platform: tasks on tokio; HTTP with reqwest and WebSockets with
+//! tokio-tungstenite, both over rustls with ring and the webpki roots; and
+//! storage in one SQLite database, with secrets in the app's [`SecretStore`],
+//! such as the OS keychain, or else in the database, which only its user can
+//! read.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use lexe_bot_core::api::LogEntry;
-use tokio::runtime::Handle;
-
-use crate::platform::{
-    BoxFuture, HttpRequest, HttpResponse, Platform, PlatformError, Socket,
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// The app's [`Platform`]: tasks on a tokio runtime.
-// TODO(ai): The network and storage: reqwest, tokio-tungstenite, SQLite and
-// the keychain.
+use futures_channel::mpsc;
+use futures_util::{SinkExt, StreamExt};
+use lexe_bot_core::api::{LogEntry, SealedRecord};
+use rusqlite::{Connection, OptionalExtension, params};
+use tokio::runtime::Handle;
+use tokio_tungstenite::{
+    Connector, connect_async_tls_with_config, tungstenite::Message,
+};
+
+use crate::platform::{
+    BoxFuture, HttpRequest, HttpResponse, Method, Platform, PlatformError,
+    Socket, SocketMessage,
+};
+
+/// The app's [`Platform`].
 pub struct NativePlatform {
     runtime: Handle,
+    http: reqwest::Client,
+    tls: Arc<rustls::ClientConfig>,
+    db: Arc<Mutex<Connection>>,
+    /// Where secrets go; `None` for the database.
+    secrets: Option<Arc<dyn SecretStore>>,
+}
+
+/// Where the app keeps secrets, such as the OS keychain.
+pub trait SecretStore: Send + Sync + 'static {
+    fn load(
+        &self,
+        key: String,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>>;
+
+    /// Stores `value` under `key`, or deletes the key for `None`.
+    fn store(
+        &self,
+        key: String,
+        value: Option<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
+
+    /// Deletes every secret it stored for the client.
+    fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
 }
 
 impl NativePlatform {
-    /// Spawns tasks on `runtime`, which needs its timer enabled.
+    /// How long an HTTP request may take.
+    const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// A platform that keeps everything in memory, as the fake client needs.
+    /// Spawns on `runtime`, whose timer must be enabled.
     pub fn new(runtime: Handle) -> Self {
-        Self { runtime }
+        let db = Connection::open_in_memory().expect("SQLite opens in memory");
+        Self::with_db(runtime, db, None).expect("A new database is set up")
+    }
+
+    /// A platform that keeps its database in directory `dir`, and secrets
+    /// in `secrets` if given, else in the database. Spawns on `runtime`,
+    /// whose timer must be enabled.
+    pub fn open(
+        runtime: Handle,
+        dir: &Path,
+        secrets: Option<Arc<dyn SecretStore>>,
+    ) -> Result<Self, PlatformError> {
+        std::fs::create_dir_all(dir).map_err(storage)?;
+        let path = dir.join("lexe-bot.sqlite");
+        helpers::create_private(&path).map_err(storage)?;
+        let db = Connection::open(&path).map_err(storage)?;
+        Self::with_db(runtime, db, secrets)
+    }
+
+    fn with_db(
+        runtime: Handle,
+        db: Connection,
+        secrets: Option<Arc<dyn SecretStore>>,
+    ) -> Result<Self, PlatformError> {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS log (
+                 seq INTEGER PRIMARY KEY,
+                 at INTEGER NOT NULL,
+                 data BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS kv (
+                 key TEXT PRIMARY KEY,
+                 value BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS secrets (
+                 key TEXT PRIMARY KEY,
+                 value BLOB NOT NULL
+             );",
+        )
+        .map_err(storage)?;
+
+        let provider = rustls::crypto::ring::default_provider();
+        let roots = rustls::RootCertStore::from_iter(
+            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+        );
+        let tls =
+            rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .expect("ring supports the default versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls.clone())
+            .timeout(Self::HTTP_TIMEOUT)
+            .build()
+            .expect("The HTTP client builds");
+
+        Ok(Self {
+            runtime,
+            http,
+            tls: Arc::new(tls),
+            db: Arc::new(Mutex::new(db)),
+            secrets,
+        })
+    }
+
+    /// Runs `query` on the database, off the runtime's workers.
+    fn db<T: Send + 'static>(
+        &self,
+        query: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, PlatformError>> {
+        let db = self.db.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
+            query(&mut db)
+        });
+        Box::pin(async move {
+            let result = task.await.map_err(storage)?;
+            result.map_err(storage)
+        })
     }
 }
 
@@ -39,70 +158,410 @@ impl Platform for NativePlatform {
         Box::pin(tokio::time::sleep(duration))
     }
 
+    fn run_blocking(
+        &self,
+        work: Box<dyn FnOnce() + Send + 'static>,
+    ) -> BoxFuture<'static, ()> {
+        let task = self.runtime.spawn_blocking(work);
+        Box::pin(async move {
+            if let Err(e) = task.await
+                && e.is_panic()
+            {
+                std::panic::resume_unwind(e.into_panic());
+            }
+        })
+    }
+
     fn fetch(
         &self,
-        _request: HttpRequest,
+        request: HttpRequest,
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>> {
-        unsupported("HTTP")
+        let method = match request.method {
+            Method::Get => reqwest::Method::GET,
+            Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+        };
+        let mut builder = self.http.request(method, &request.url);
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(body) = request.body {
+            builder = builder.body(body);
+        }
+        Box::pin(async move {
+            let response = builder.send().await.map_err(network)?;
+            let status = response.status().as_u16();
+            let body = response.bytes().await.map_err(network)?.to_vec();
+            Ok(HttpResponse { status, body })
+        })
     }
 
     fn connect(
         &self,
-        _url: String,
+        url: String,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
-        unsupported("WebSockets")
+        let connector = Connector::Rustls(self.tls.clone());
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            let connected =
+                connect_async_tls_with_config(url, None, true, Some(connector));
+            let (socket, _) = connected.await.map_err(network)?;
+            let (mut sink, mut stream) = socket.split();
+            let (in_tx, in_rx) = mpsc::unbounded();
+            let (out_tx, mut out_rx) = mpsc::unbounded::<SocketMessage>();
+
+            // Hand on what arrives until the socket closes, or the client
+            // stops listening.
+            runtime.spawn(async move {
+                while let Some(Ok(message)) = stream.next().await {
+                    let message = match message {
+                        Message::Text(text) =>
+                            SocketMessage::Text(text.as_str().to_owned()),
+                        Message::Binary(data) =>
+                            SocketMessage::Binary(data.to_vec()),
+                        Message::Close(_) => break,
+                        Message::Ping(_)
+                        | Message::Pong(_)
+                        | Message::Frame(_) => continue,
+                    };
+                    if in_tx.unbounded_send(message).is_err() {
+                        break;
+                    }
+                }
+            });
+            // Send what the client sends, and close once it's done.
+            runtime.spawn(async move {
+                while let Some(message) = out_rx.next().await {
+                    let message = match message {
+                        SocketMessage::Text(text) => Message::text(text),
+                        SocketMessage::Binary(data) => Message::binary(data),
+                    };
+                    if sink.send(message).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = sink.close().await;
+            });
+
+            Ok(Socket {
+                tx: out_tx,
+                rx: in_rx,
+            })
+        })
     }
 
     fn load_log(
         &self,
+        after: u64,
+        limit: u32,
     ) -> BoxFuture<'static, Result<Vec<LogEntry>, PlatformError>> {
-        unsupported("the replica")
+        self.db(move |db| {
+            let mut query = db.prepare_cached(
+                "SELECT seq, at, data FROM log WHERE seq > ?1
+                 ORDER BY seq LIMIT ?2",
+            )?;
+            let rows =
+                query.query_map(params![after, limit], helpers::entry)?;
+            rows.collect()
+        })
+    }
+
+    fn last_log(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<LogEntry>, PlatformError>> {
+        self.db(|db| {
+            db.query_row(
+                "SELECT seq, at, data FROM log ORDER BY seq DESC LIMIT 1",
+                [],
+                helpers::entry,
+            )
+            .optional()
+        })
     }
 
     fn append_log(
         &self,
-        _entries: Vec<LogEntry>,
+        entries: Vec<LogEntry>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("the replica")
+        let db = self.db(move |db| {
+            let tx = db.transaction()?;
+            let last = tx.query_row("SELECT MAX(seq) FROM log", [], |row| {
+                row.get::<_, Option<u64>>(0)
+            })?;
+            let next = last.unwrap_or(0) + 1;
+            for (expected, entry) in (next..).zip(&entries) {
+                if entry.seq != expected {
+                    return Ok(Err(expected));
+                }
+                tx.execute(
+                    "INSERT INTO log (seq, at, data) VALUES (?1, ?2, ?3)",
+                    params![entry.seq, entry.at, entry.data.0],
+                )?;
+            }
+            tx.commit()?;
+            Ok(Ok(()))
+        });
+        Box::pin(async move {
+            db.await?.map_err(|expected| {
+                let message = format!("The replica wants {expected} next");
+                PlatformError::Storage(message)
+            })
+        })
     }
 
     fn load(
         &self,
-        _key: &'static str,
+        key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
-        unsupported("storage")
+        self.db(move |db| helpers::get(db, "kv", &key))
     }
 
     fn store(
         &self,
-        _key: &'static str,
-        _value: Option<Vec<u8>>,
+        key: String,
+        value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("storage")
+        self.db(move |db| helpers::set(db, "kv", &key, value.as_deref()))
+    }
+
+    fn keeps_secrets(&self) -> bool {
+        true
     }
 
     fn load_secret(
         &self,
-        _key: &'static str,
+        key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
-        unsupported("secrets")
+        match &self.secrets {
+            Some(secrets) => secrets.load(key),
+            None => self.db(move |db| helpers::get(db, "secrets", &key)),
+        }
     }
 
     fn store_secret(
         &self,
-        _key: &'static str,
-        _value: Option<Vec<u8>>,
+        key: String,
+        value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("secrets")
+        match &self.secrets {
+            Some(secrets) => secrets.store(key, value),
+            None => self.db(move |db| {
+                helpers::set(db, "secrets", &key, value.as_deref())
+            }),
+        }
     }
 
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
-        unsupported("storage")
+        let secrets = self.secrets.as_ref().map(|secrets| secrets.clear());
+        let db = self.db(|db| {
+            db.execute_batch(
+                "DELETE FROM log; DELETE FROM kv; DELETE FROM secrets;",
+            )
+        });
+        Box::pin(async move {
+            if let Some(secrets) = secrets {
+                secrets.await?;
+            }
+            db.await
+        })
     }
 }
 
-fn unsupported<T: Send + 'static>(
-    what: &'static str,
-) -> BoxFuture<'static, Result<T, PlatformError>> {
-    Box::pin(async move { Err(PlatformError::Unsupported(what)) })
+fn network(error: impl std::fmt::Display) -> PlatformError {
+    PlatformError::Network(error.to_string())
+}
+
+fn storage(error: impl std::fmt::Display) -> PlatformError {
+    PlatformError::Storage(error.to_string())
+}
+
+mod helpers {
+    use std::{fs::OpenOptions, io};
+
+    use super::*;
+
+    /// Creates the file at `path`, if it isn't there, readable by its owner
+    /// alone.
+    pub(super) fn create_private(path: &Path) -> io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(path).map(drop)
+    }
+
+    pub(super) fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogEntry> {
+        Ok(LogEntry {
+            seq: row.get(0)?,
+            at: row.get(1)?,
+            data: SealedRecord(row.get(2)?),
+        })
+    }
+
+    /// The value at `key` in `table`, a name of ours.
+    pub(super) fn get(
+        db: &Connection,
+        table: &'static str,
+        key: &str,
+    ) -> rusqlite::Result<Option<Vec<u8>>> {
+        let query = format!("SELECT value FROM {table} WHERE key = ?1");
+        db.query_row(&query, [key], |row| row.get(0)).optional()
+    }
+
+    /// Sets or deletes the value at `key` in `table`, a name of ours.
+    pub(super) fn set(
+        db: &Connection,
+        table: &'static str,
+        key: &str,
+        value: Option<&[u8]>,
+    ) -> rusqlite::Result<()> {
+        match value {
+            Some(value) => {
+                let query = format!(
+                    "INSERT INTO {table} (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = ?2"
+                );
+                db.execute(&query, params![key, value])?;
+            }
+            None => {
+                let query = format!("DELETE FROM {table} WHERE key = ?1");
+                db.execute(&query, [key])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    fn entry(seq: u64) -> LogEntry {
+        LogEntry {
+            seq,
+            at: 1_700_000_000 + seq,
+            data: SealedRecord(vec![seq as u8; 3]),
+        }
+    }
+
+    #[tokio::test]
+    async fn stores_the_replica_values_and_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let platform =
+            NativePlatform::open(Handle::current(), dir.path(), None).unwrap();
+        assert_eq!(platform.last_log().await.unwrap(), None);
+
+        let entries = (1..=5).map(entry).collect::<Vec<_>>();
+        platform.append_log(entries[..3].to_vec()).await.unwrap();
+        platform.append_log(entries[3..].to_vec()).await.unwrap();
+        // Entries that don't follow those stored are refused, whole.
+        let gap = vec![entry(6), entry(8)];
+        platform.append_log(gap).await.unwrap_err();
+        platform.append_log(vec![entry(5)]).await.unwrap_err();
+
+        assert_eq!(platform.load_log(0, 100).await.unwrap(), entries);
+        assert_eq!(platform.load_log(1, 2).await.unwrap(), entries[1..3]);
+        assert_eq!(platform.last_log().await.unwrap(), Some(entry(5)));
+
+        let key = || "device".to_owned();
+        platform.store(key(), Some(vec![1])).await.unwrap();
+        platform.store(key(), Some(vec![2])).await.unwrap();
+        platform.store_secret(key(), Some(vec![3])).await.unwrap();
+        assert_eq!(platform.load(key()).await.unwrap(), Some(vec![2]));
+        assert_eq!(platform.load_secret(key()).await.unwrap(), Some(vec![3]));
+
+        // It all survives a restart, and then a clear deletes it.
+        drop(platform);
+        let platform =
+            NativePlatform::open(Handle::current(), dir.path(), None).unwrap();
+        assert_eq!(platform.load_log(0, 100).await.unwrap(), entries);
+        assert_eq!(platform.load_secret(key()).await.unwrap(), Some(vec![3]));
+        platform.store(key(), None).await.unwrap();
+        assert_eq!(platform.load(key()).await.unwrap(), None);
+        platform.clear().await.unwrap();
+        assert_eq!(platform.last_log().await.unwrap(), None);
+        assert_eq!(platform.load_secret(key()).await.unwrap(), None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join("lexe-bot.sqlite");
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[tokio::test]
+    async fn fetches() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/echo", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let len = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..len]).to_string();
+            assert!(request.starts_with("PUT /v1/echo HTTP/1.1"), "{request}");
+            assert!(request.contains("authorization: Bearer t"), "{request}");
+            assert!(request.ends_with("{}"), "{request}");
+            let response = "HTTP/1.1 409 Conflict\r\ncontent-length: 2\r\n\
+                            connection: close\r\n\r\nno";
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let platform = NativePlatform::new(Handle::current());
+        let request = HttpRequest {
+            method: Method::Put,
+            url,
+            headers: vec![("authorization".to_owned(), "Bearer t".to_owned())],
+            body: Some(b"{}".to_vec()),
+        };
+        let response = platform.fetch(request).await.unwrap();
+        assert_eq!(response.status, 409);
+        assert_eq!(response.body, b"no");
+
+        let nowhere = HttpRequest {
+            method: Method::Get,
+            url: "http://127.0.0.1:1/".to_owned(),
+            headers: Vec::new(),
+            body: None,
+        };
+        let error = platform.fetch(nowhere).await.unwrap_err();
+        assert!(matches!(error, PlatformError::Network(_)));
+    }
+
+    #[tokio::test]
+    async fn connects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        // Echoes two messages, then closes.
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket =
+                tokio_tungstenite::accept_async(stream).await.unwrap();
+            for _ in 0..2 {
+                let message = socket.next().await.unwrap().unwrap();
+                socket.send(message).await.unwrap();
+            }
+            socket.close(None).await.unwrap();
+        });
+
+        let platform = NativePlatform::new(Handle::current());
+        let mut socket = platform.connect(url).await.unwrap();
+        let messages = [
+            SocketMessage::Text("hi".to_owned()),
+            SocketMessage::Binary(vec![1, 2]),
+        ];
+        for message in &messages {
+            socket.tx.unbounded_send(message.clone()).unwrap();
+        }
+        let echoed = socket.rx.by_ref().take(2).collect::<Vec<_>>().await;
+        assert_eq!(echoed, messages);
+        // The server's close ends the stream.
+        assert_eq!(socket.rx.next().await, None);
+    }
 }

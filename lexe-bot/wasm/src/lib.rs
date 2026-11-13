@@ -34,7 +34,10 @@ impl Client {
         use std::sync::Arc;
 
         use lexe_bot_client::platform::web::WebPlatform;
-        Self(client::Client::fake(Arc::new(WebPlatform), signed_in))
+        // `Client` takes an `Arc` on every target.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let platform = Arc::new(WebPlatform::new());
+        Self(client::Client::fake(platform, signed_in))
     }
 
     /// Does what the user asked: `intent` is an `Intent`. Throws if it isn't

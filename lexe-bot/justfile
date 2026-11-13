@@ -26,8 +26,8 @@ cargo-fmt-check:
 cargo-test *args:
     RUST_LOG="${RUST_LOG:-off}" cargo test {{ args }}
 
-# Check that what the web client runs builds for browsers.
-wasm-check: (_wasm "check" "-p lexe-bot-core -p lexe-bot-client -p lexe-bot-wasm")
+# Check and lint what the web client runs, built for browsers.
+wasm-check: (_wasm "clippy" "-p lexe-bot-core -p lexe-bot-client -p lexe-bot-wasm -- --deny=warnings")
 
 # Build the clients' core for browsers into `out_dir`: the wasm module, and the
 # JS bindings and TypeScript types that `wasm-bindgen` makes for it. The CLI
@@ -43,6 +43,16 @@ wasm-build out_dir: (_wasm "build" "--release -p lexe-bot-wasm")
 # Build the wasm, then drive the fake through a chat from Node.
 wasm-smoke: (wasm-build "target/wasm-smoke")
     node wasm/smoke.mjs target/wasm-smoke
+
+# Run the client's wasm32 tests in Node. With `WASM_BINDGEN_USE_BROWSER=1` and
+# `NO_HEADLESS=1`, the runner serves them to a browser instead.
+wasm-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    nixpkgs="github:NixOS/nixpkgs/$(jq -r .nodes.nixpkgs.locked.rev ../lexe-cloud/flake.lock)"
+    cli=$(nix build --no-link --print-out-paths "$nixpkgs#wasm-bindgen-cli_0_2_126")
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$cli/bin/wasm-bindgen-test-runner" \
+        just _wasm test "-p lexe-bot-client"
 
 # Runs `cargo <command>` for wasm32. The tools come from the nixpkgs that
 # public/lexe-cloud's flake pins.

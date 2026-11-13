@@ -19,6 +19,9 @@
 
 // TODO(ai): Remove once the real backend makes clients.
 #![cfg_attr(not(feature = "fake"), allow(dead_code))]
+// On wasm32 nothing is shared between threads, and the same `Arc`s serve
+// both targets.
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
 pub mod client;
 pub mod config;
