@@ -387,6 +387,10 @@ pub struct HomeStartResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomeConfig {
     pub backend_url: String,
+    /// The provider's OpenAI-style chat completions endpoint: on a
+    /// lexe.cloud host, the image's `tinfoil-proxy`. Every turn's plaintext
+    /// goes there, so it is never the server's to give.
+    pub provider_url: String,
     pub home: HomeId,
     pub account: AccountNumber,
     /// The account key's, which signs clients' sessions and approvals. If
@@ -395,11 +399,10 @@ pub struct HomeConfig {
     pub account_pk: ed25519::PublicKey,
 }
 
-/// The model provider a home calls: an OpenAI-style chat completions
-/// endpoint.
+/// What the server gives a home to call the model provider at
+/// [`HomeConfig::provider_url`].
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Provider {
-    pub base_url: String,
     /// The home's own capped key. Secret.
     pub key: String,
     pub models: Vec<ModelId>,
@@ -651,7 +654,6 @@ impl fmt::Debug for TokenMessage {
 impl fmt::Debug for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Provider")
-            .field("base_url", &self.base_url)
             .field("models", &self.models)
             .field("default_model", &self.default_model)
             .finish_non_exhaustive()
@@ -960,7 +962,6 @@ mod test {
             json!({ "home": "01".repeat(16) }),
         );
         let provider = Provider {
-            base_url: "http://127.0.0.1:8080/v1".to_owned(),
             key: "sk-secret".to_owned(),
             models: vec![ModelId::from("glm-5.3")],
             default_model: ModelId::from("glm-5.3"),
@@ -969,12 +970,14 @@ mod test {
         assert_round_trips(
             &HomeConfig {
                 backend_url: "https://lexe.bot".to_owned(),
+                provider_url: "http://127.0.0.1:8080/v1".to_owned(),
                 home,
                 account: account(),
                 account_pk: pk(),
             },
             json!({
                 "backend_url": "https://lexe.bot",
+                "provider_url": "http://127.0.0.1:8080/v1",
                 "home": "01".repeat(16),
                 "account": 1_234_567_890,
                 "account_pk": pk().to_string(),
@@ -987,7 +990,6 @@ mod test {
             },
             json!({
                 "provider": {
-                    "base_url": "http://127.0.0.1:8080/v1",
                     "key": "sk-secret",
                     "models": ["glm-5.3"],
                     "default_model": "glm-5.3",
