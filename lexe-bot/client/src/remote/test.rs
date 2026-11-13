@@ -2329,3 +2329,48 @@ async fn verifies_the_host_against_the_pinned_log() {
     assert!(platform.servers().provisioned.is_empty());
 }
 
+/// A disk is formatted only for a home this device never saw provisioned,
+/// on a host that found a blank one; where this device provisioned the
+/// home before, a blank disk is refused as the home's missing.
+#[tokio::test]
+async fn refuses_a_blank_disk_it_knew() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+
+    // No disk yet: the host waits for one, and formats none it isn't sure of.
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    for _ in 0..500 {
+        if !platform.servers().provisioned.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(platform.servers().provisioned[0].expect_existing);
+    // It was asleep before the wake: its end is the wake's last step, then
+    // the relay saying `botd` isn't up yet.
+    let starting = Some(HomeState::Waking {
+        step: WakeStep::Starting,
+    });
+    watch.until("started", |w| state(w) == starting).await;
+    watch
+        .until("asleep", |w| state(w) == Some(HomeState::Asleep))
+        .await;
+
+    platform.servers().disk = Some(DataDiskState::Blank);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let missing = |w: &Watch| match state(w) {
+        Some(HomeState::Failed { error }) => error.message.contains("missing"),
+        _ => false,
+    };
+    watch.until("refused", missing).await;
+    assert_eq!(platform.servers().provisioned.len(), 1);
+}

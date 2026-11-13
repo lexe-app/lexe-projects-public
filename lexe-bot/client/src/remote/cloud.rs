@@ -280,7 +280,11 @@ impl Ctx {
                 key_request.data_disk_id,
                 &keys.root,
             );
-            request.expect_existing = knows_disk;
+            // A disk is formatted only for a home this device never saw
+            // provisioned, on a host that found it blank, so that a device
+            // behind the log can never have one formatted.
+            request.expect_existing =
+                knows_disk || key.data_disk != DataDiskState::Blank;
             request.service = Some(service);
             request.wait = ProvisionWait::Claimed;
             key.seal(
