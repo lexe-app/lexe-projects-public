@@ -720,10 +720,14 @@ the expiry are what bound the copies. Deposits, records, the limits'
 counts, the floor and the keys and nonces issued are in hostd's memory
 only, and go when it stops; as the deposits go with them, a reset count
 releases nothing. A host secret is zeroized when its deposit is replaced,
-withdrawn, expires or is dropped, and so are the plaintexts it travels in: the sealed
-deposit as the key host opens it, and the provision request as it seals
-it. A tenant service's config, which may hold secrets, is not, as when
-hostd provisions a tenant.
+withdrawn, expires or is dropped. So are the buffers it is serialized into,
+sealed from and opened into, in hostd and in the clients' halves alike: a
+secret serializes as hex through a buffer of its own, not a `String`, and
+the JSON around it is written once into a buffer sized for it, so that no
+smaller buffer holding part of it is freed as it grows. Not zeroized: the
+copies the stack holds for a moment as the secret moves, a tenant
+service's config, which may hold secrets, as when hostd provisions a
+tenant, and whatever a browser's JavaScript keeps.
 
 What the control plane can't do: read a deposit or learn `H`; replay,
 alter or swap a deposit or withdrawal; change the policy; release `H`

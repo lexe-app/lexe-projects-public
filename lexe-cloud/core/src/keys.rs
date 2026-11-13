@@ -17,7 +17,7 @@
 //! derivation of its key stays the same, and an account is its user key, so
 //! no salt or label may ever change. Browsers reimplement the user key's.
 
-use std::{fmt, str::FromStr};
+use std::{fmt, io, str::FromStr};
 
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{
@@ -27,7 +27,7 @@ use lexe_crypto::{
 use lexe_hex::hex::{self, FromHex};
 use lexe_serde::hexstr_or_bytes;
 use lexe_std::array;
-use secrecy::{ExposeSecret, Secret};
+use secrecy::{ExposeSecret, Secret, SecretVec, zeroize::Zeroizing};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ids::{DataDiskId, InstanceId};
@@ -117,6 +117,42 @@ impl HostSecret {
     }
 }
 
+/// `value`'s JSON, which holds a secret, written once into a buffer sized
+/// for it, so that no smaller buffer with part of it is freed as it grows,
+/// and zeroized on drop.
+pub(crate) fn secret_json(value: &impl Serialize) -> SecretVec<u8> {
+    /// Counts what is written to it.
+    struct Counter(usize);
+
+    impl io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).expect("Serializes to JSON");
+    let mut json = Vec::with_capacity(counter.0);
+    serde_json::to_writer(&mut json, value).expect("Serializes to JSON");
+    SecretVec::new(json)
+}
+
+/// `bytes` as lowercase hex.
+fn encode_hex(bytes: &[u8; 32]) -> [u8; 64] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = [0u8; 64];
+    for (i, byte) in bytes.iter().enumerate() {
+        hex[2 * i] = DIGITS[usize::from(byte >> 4)];
+        hex[2 * i + 1] = DIGITS[usize::from(byte & 0xf)];
+    }
+    hex
+}
+
 /// HKDF-SHA256 of `ikm` with `salt`, expanded to 32 bytes with `info`.
 fn hkdf_expand(salt: &[u8; 32], ikm: &[u8; 32], info: &[&[u8]]) -> [u8; 32] {
     let prk = hkdf::Prk::extract(salt, ikm);
@@ -150,12 +186,19 @@ macro_rules! impl_secret_32 {
             }
         }
 
+        /// As `hexstr_or_bytes` does, but through a buffer that is
+        /// zeroized, and not a `String`.
         impl Serialize for $name {
             fn serialize<S: Serializer>(
                 &self,
                 serializer: S,
             ) -> Result<S::Ok, S::Error> {
-                hexstr_or_bytes::serialize(self.expose_secret(), serializer)
+                if !serializer.is_human_readable() {
+                    return self.expose_secret().serialize(serializer);
+                }
+                let hex = Zeroizing::new(encode_hex(self.expose_secret()));
+                let hex = std::str::from_utf8(hex.as_ref()).expect("Hex");
+                serializer.serialize_str(hex)
             }
         }
 
@@ -284,6 +327,17 @@ mod test {
         assert_eq!(format!("{h:?}"), "HostSecret(..)");
         let s = h.derive_service_secret("botd");
         assert_eq!(format!("{s:?}"), "ServiceSecret(..)");
+    }
+
+    /// A secret's JSON is what serde_json writes, in a buffer sized for it,
+    /// which never grew and so freed no copy of part of it.
+    #[test]
+    fn secret_json_fills_one_buffer() {
+        let value = serde_json::json!({ "host_secret": host_secret(0xcd) });
+        let json = secret_json(&value);
+        let json = json.expose_secret();
+        assert_eq!(*json, serde_json::to_vec(&value).unwrap());
+        assert_eq!(json.capacity(), json.len());
     }
 
     /// Pins the derivations: a change here would lock every existing disk.

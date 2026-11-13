@@ -40,7 +40,7 @@ use crate::{
     attest::{AttestationDoc, Nonce},
     hostd_api::TenantService,
     ids::{DataDiskId, InstanceId, TenantId},
-    keys::{HostSecret, UserPk},
+    keys::{HostSecret, UserPk, secret_json},
     log::{LogPolicy, ReleaseProof},
     measure::Sha256Digest,
     provision::ProvisionKeyResponse,
@@ -265,9 +265,7 @@ impl DepositKeyResponse {
         }
 
         // Every buffer that holds the host secret is zeroized on drop.
-        let json = SecretVec::new(
-            serde_json::to_vec(&deposit).expect("A deposit serializes"),
-        );
+        let json = secret_json(&deposit);
         let json = json.expose_secret();
         let message =
             SecretVec::new(SealedDeposit::signed_message(&transcript, json));

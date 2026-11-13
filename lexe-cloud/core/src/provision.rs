@@ -31,6 +31,7 @@ use crate::{
     attest::Nonce,
     hostd_api::ProvisionRequest,
     ids::{DataDiskId, InstanceId, TenantId},
+    keys::secret_json,
     session::HostSig,
 };
 
@@ -164,10 +165,7 @@ impl ProvisionKeyResponse {
         }
 
         provision.expect_existing |= self.data_disk == DataDiskState::Existing;
-        let plaintext = SecretVec::new(
-            serde_json::to_vec(&provision)
-                .expect("ProvisionRequest serializes to JSON"),
-        );
+        let plaintext = secret_json(&provision);
         let sealed = self.provision_pk.seal(
             rng,
             &transcript,
