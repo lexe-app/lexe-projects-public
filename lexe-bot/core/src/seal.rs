@@ -53,8 +53,16 @@ pub enum OpenError {
     WrongHash,
 }
 
-/// The most a sealed record may take: 256 KiB.
-pub const MAX_RECORD_LEN: usize = 256 * 1024;
+/// The most a sealed record may take: 1 MiB.
+pub const MAX_RECORD_LEN: usize = 1024 * 1024;
+/// The most one append may take: 16 MiB of sealed records, and at most
+/// [`AppendRequest::MAX_RECORDS`](crate::api::AppendRequest::MAX_RECORDS) of
+/// them.
+pub const MAX_APPEND_LEN: usize = 16 * 1024 * 1024;
+/// The most JSON a record may hold, so that it seals, signed, within
+/// [`MAX_RECORD_LEN`].
+pub const MAX_RECORD_JSON_LEN: usize =
+    frame::max_data_len(MAX_RECORD_LEN) - ed25519::Signature::LEN;
 /// The most a sealed blob may take: 32 MiB.
 pub const MAX_BLOB_LEN: usize = 32 * 1024 * 1024;
 
@@ -155,13 +163,28 @@ mod frame {
     const PREFIX_LEN: usize = 4;
 
     /// The frame's length for `data_len` bytes of data.
-    pub(super) fn len(data_len: usize) -> usize {
+    pub(super) const fn len(data_len: usize) -> usize {
         padme(PREFIX_LEN + data_len)
     }
 
     /// The ciphertext's length for `data_len` bytes of data.
-    pub(super) fn sealed_len(data_len: usize) -> usize {
+    pub(super) const fn sealed_len(data_len: usize) -> usize {
         lexe_crypto::aes::encrypted_len(len(data_len))
+    }
+
+    /// The most data that seals within `max` bytes.
+    pub(super) const fn max_data_len(max: usize) -> usize {
+        // Binary search, as the sealed length rises with the data's.
+        let (mut lo, mut hi) = (0, max);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if sealed_len(mid) <= max {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
     }
 
     /// Appends `data`'s frame to `out`.
@@ -198,7 +221,7 @@ mod frame {
     /// multiple of `2^(e - floor(log2 e) - 1)`, where `e = floor(log2 len)`.
     /// That adds at most about 12%, less as lengths grow, and leaves each
     /// length revealing only `O(log log len)` bits.
-    pub(super) fn padme(len: usize) -> usize {
+    pub(super) const fn padme(len: usize) -> usize {
         if len < 2 {
             return len;
         }
@@ -366,23 +389,22 @@ mod test {
         let mut rng = FastRng::from_u64(1);
         let writer = writer_key();
         let err = key
-            .seal_record(&mut rng, &writer, &record(300_000))
+            .seal_record(&mut rng, &writer, &record(MAX_RECORD_LEN))
             .unwrap_err();
         assert_eq!(err.max, MAX_RECORD_LEN);
         assert!(err.len > MAX_RECORD_LEN);
 
-        // The longest title that fits, by binary search, and one more byte.
-        let fits = |len| {
-            let json = serde_json::to_vec(&record(len)).unwrap();
-            frame::sealed_len(64 + json.len()) <= MAX_RECORD_LEN
-        };
-        let (mut lo, mut hi) = (0, MAX_RECORD_LEN);
-        while lo + 1 < hi {
-            let mid = (lo + hi) / 2;
-            if fits(mid) { lo = mid } else { hi = mid }
-        }
-        key.seal_record(&mut rng, &writer, &record(lo)).unwrap();
-        key.seal_record(&mut rng, &writer, &record(lo + 1))
+        // A record of the most JSON a record holds seals within the limit,
+        // and one more byte doesn't.
+        assert_eq!(MAX_RECORD_JSON_LEN, 1_032_124);
+        let json_len = |record| serde_json::to_vec(&record).unwrap().len();
+        let title_len = MAX_RECORD_JSON_LEN - json_len(record(0));
+        assert_eq!(json_len(record(title_len)), MAX_RECORD_JSON_LEN);
+        let sealed = key
+            .seal_record(&mut rng, &writer, &record(title_len))
+            .unwrap();
+        assert!(sealed.len() <= MAX_RECORD_LEN);
+        key.seal_record(&mut rng, &writer, &record(title_len + 1))
             .unwrap_err();
     }
 

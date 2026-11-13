@@ -287,7 +287,8 @@ pub struct SealedRecord(#[serde(with = "base64_or_bytes")] pub Vec<u8>);
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AppendRequest {
     /// At most [`Self::MAX_RECORDS`], each at most
-    /// [`MAX_RECORD_LEN`](crate::seal::MAX_RECORD_LEN) bytes.
+    /// [`MAX_RECORD_LEN`](crate::seal::MAX_RECORD_LEN) bytes and all at most
+    /// [`MAX_APPEND_LEN`](crate::seal::MAX_APPEND_LEN).
     pub records: Vec<SealedRecord>,
 }
 

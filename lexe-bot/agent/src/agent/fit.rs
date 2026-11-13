@@ -1,5 +1,5 @@
-//! Fitting each node the harness stores to the log's limit on a record,
-//! [`seal::MAX_RECORD_LEN`], by measuring the record that will hold it.
+//! Fitting each node the harness stores to the most JSON a record may hold,
+//! [`seal::MAX_RECORD_JSON_LEN`], by measuring the record that will hold it.
 //!
 //! A node over the limit is cut, never silently: a reply loses its
 //! reasoning first, then its calls' arguments, largest first, then its text;
@@ -12,7 +12,6 @@ use lexe_bot_core::{
     seal,
 };
 use lexe_byte_array::ByteArray;
-use lexe_crypto::aes;
 
 use crate::{
     agent::history::{Arguments, Entry},
@@ -30,7 +29,7 @@ pub(super) fn fit(
     entry: Option<Entry>,
 ) -> Result<(Payload, Option<Entry>), HarnessError> {
     let fits = |payload: &Payload, entry: Option<&Entry>| {
-        sealed_len(item, payload, entry) <= seal::MAX_RECORD_LEN
+        json_len(item, payload, entry) <= seal::MAX_RECORD_JSON_LEN
     };
     if fits(&payload, entry.as_ref()) {
         return Ok((payload, entry));
@@ -184,9 +183,9 @@ fn note(text: &str, keep: usize) -> String {
     format!("{kept}\n\n[Cut to fit the log: {end} of {total} bytes kept.]")
 }
 
-/// The length of the sealed record that holds a node with `payload` and
-/// `entry`, every field its writer sets at its longest.
-pub(super) fn sealed_len(
+/// The length of the JSON of the record that holds a node with `payload`
+/// and `entry`, every field its writer sets at its longest.
+pub(super) fn json_len(
     item: NodeId,
     payload: &Payload,
     entry: Option<&Entry>,
@@ -213,20 +212,7 @@ pub(super) fn sealed_len(
         at: u64::MAX,
         body: Body::Node(node),
     };
-    let json_len = serde_json::to_vec(&record).expect("Serializes").len();
-    aes::encrypted_len(padme(4 + 64 + json_len))
-}
-
-/// Padmé, as `lexe-bot-core` pads a record's frame: its 4-byte length, its
-/// writer's 64-byte signature and its JSON.
-fn padme(len: usize) -> usize {
-    if len < 2 {
-        return len;
-    }
-    let e = len.ilog2();
-    let s = e.ilog2() + 1;
-    let mask = (1usize << (e - s)) - 1;
-    (len + mask) & !mask
+    serde_json::to_vec(&record).expect("Serializes").len()
 }
 
 #[cfg(test)]
@@ -237,17 +223,21 @@ mod test {
 
     use super::*;
 
-    /// What [`sealed_len`] measures is what a home seals, at every size.
+    /// What [`json_len`] measures is the JSON of the record a home seals,
+    /// which seals exactly when the measure is within the limit.
     #[test]
-    fn the_measure_is_the_sealed_length() {
+    fn the_measure_is_the_records_json() {
         let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
         let item = NodeId::from_array([3; 16]);
         let writer = WriterId::from_array([0xff; 16]);
-        for len in [0, 1, 100, 4000, 65_000, 200_000] {
-            let payload = Payload::Summary {
-                text: "s".repeat(len),
-            };
-            let entry = Entry::halt();
+        let summary = |len| Payload::Summary {
+            text: "s".repeat(len),
+        };
+        let entry = Entry::halt();
+        let empty = json_len(item, &summary(0), Some(&entry));
+        let longest = seal::MAX_RECORD_JSON_LEN - empty;
+        for len in [0, 1, 100, 65_000, longest, longest + 1, 2_000_000] {
+            let payload = summary(len);
             let node = Node {
                 id: item,
                 chat: ChatId::from_array([0xff; 16]),
@@ -267,13 +257,14 @@ mod test {
                 at: u64::MAX,
                 body: Body::Node(node),
             };
+            let measured = json_len(item, &payload, Some(&entry));
+            let json = serde_json::to_vec(&record).unwrap();
+            assert_eq!(measured, json.len(), "{len}");
             let signer = ed25519::KeyPair::from_seed(&[1; 32]);
             let sealed = key.seal_record(&mut FastRng::new(), &signer, &record);
-            let measured = sealed_len(item, &payload, Some(&entry));
-            match sealed {
-                Ok(sealed) => assert_eq!(sealed.len(), measured, "{len}"),
-                Err(e) => assert!(measured > seal::MAX_RECORD_LEN, "{e}"),
-            }
+            let fits = measured <= seal::MAX_RECORD_JSON_LEN;
+            assert_eq!(sealed.is_ok(), fits, "{len}");
+            assert_eq!(fits, len <= longest, "{len}");
         }
     }
 

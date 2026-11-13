@@ -572,7 +572,7 @@ impl Request {
     ) -> Vec<u8> {
         const DOMAIN_SEPARATOR: &[u8] = b"lexe.bot/approve/v1";
         let name_len =
-            u32::try_from(name.len()).expect("Records are at most 256 KiB");
+            u32::try_from(name.len()).expect("Records are at most 1 MiB");
         let what = sha256::digest_many(&[
             &name_len.to_be_bytes(),
             name.as_bytes(),
