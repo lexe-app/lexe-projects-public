@@ -449,6 +449,9 @@ impl Account {
         once: &mut Vec<Update>,
     ) -> Result<Vec<Effect>, ErrorView> {
         let state = &mut self.state;
+        if matches!(intent, Intent::Focus { .. } | Intent::Send { .. }) {
+            state.arm_typing();
+        }
         let request = match intent {
             Intent::OpenChat { chat } => {
                 let chat = chat.as_deref().map(|chat| state.known_chat(chat));
@@ -616,6 +619,9 @@ impl Account {
             Intent::Typing { chat: None } => return Ok(Vec::new()),
             Intent::Typing { chat: Some(chat) } => {
                 let chat = state.known_chat(&chat)?;
+                if !state.take_typing() {
+                    return Ok(Vec::new());
+                }
                 let home = state.chat_home(&chat).expect("Known");
                 let message = ToHome::Typing { chat };
                 return Ok(vec![Effect::Session { home, message }]);

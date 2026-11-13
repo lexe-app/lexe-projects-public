@@ -49,6 +49,9 @@ pub(crate) struct AccountState {
     /// The approval nodes that answered this device's `approve` requests,
     /// as the model says, whatever the node itself names.
     pub my_approvals: BTreeSet<NodeId>,
+    /// Whether the next `typing` goes to its home: the first after each
+    /// focus or send, and no other.
+    typing: bool,
     /// The log's records that nobody signed, dropped or unreadable.
     pub unsigned: u64,
     /// Of those, the dropped ones that the replica had, which the model
@@ -188,6 +191,7 @@ impl AccountState {
             recent: VecDeque::new(),
             my_requests: BTreeSet::new(),
             my_approvals: BTreeSet::new(),
+            typing: false,
             unsigned: 0,
             forged_before: 0,
             turn_ends: BTreeMap::new(),
@@ -440,6 +444,17 @@ impl AccountState {
             | ToClient::PairFailed
             | ToClient::Unknown => (),
         }
+    }
+
+    /// Lets the next `typing` go to its home, after a focus or a send.
+    pub fn arm_typing(&mut self) {
+        self.typing = true;
+    }
+
+    /// Whether this `typing` goes to its home, which only the first after
+    /// a focus or a send does.
+    pub fn take_typing(&mut self) -> bool {
+        std::mem::take(&mut self.typing)
     }
 
     /// Drops what was streamed for runs that ended

@@ -2374,3 +2374,74 @@ async fn refuses_a_blank_disk_it_knew() {
     watch.until("refused", missing).await;
     assert_eq!(platform.servers().provisioned.len(), 1);
 }
+
+/// A home hears `typing` once after each focus or send, however many the
+/// UI sends.
+#[tokio::test]
+async fn sends_typing_once_per_focus_or_send() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(cloud)).await;
+
+    let writer = Writer::of(&client);
+    let chat = lexe_bot_core::ids::ChatId::from_rng(&mut SysRng::new());
+    let body = Body::Chat {
+        chat,
+        home: cloud,
+        title: "Typed in".to_owned(),
+        model: None,
+        re: None,
+    };
+    writer.write(&mut platform.servers(), cloud.into(), body);
+    watch.until("the chat", |w| w.chats.len() == 1).await;
+    let received = Arc::new(Mutex::new(Vec::new()));
+    platform.servers().botds.insert(
+        cloud,
+        FakeBotd {
+            psk: writer.agent.derive_session_psk(&cloud),
+            config: HomeSessionConfig {
+                home: cloud,
+                account_pk: *writer.account_key.public_key(),
+                paired: None,
+            },
+            code: None,
+            received: received.clone(),
+        },
+    );
+    let online = |w: &Watch| {
+        let home = w.homes.iter().find(|h| h.id == cloud.to_string());
+        matches!(home.map(|h| &h.state), Some(HomeState::Online { .. }))
+    };
+    watch.until("online", online).await;
+
+    let typing = || Intent::Typing {
+        chat: Some(chat.to_string()),
+    };
+    client.dispatch(Intent::Focus {
+        chat: Some(chat.to_string()),
+    });
+    client.dispatch(typing());
+    client.dispatch(typing());
+    client.dispatch(Intent::Send {
+        chat: Some(chat.to_string()),
+        text: "Sent".to_owned(),
+        model: None,
+    });
+    client.dispatch(typing());
+    client.dispatch(typing());
+    let expected = [
+        ToHome::Focus { chat: Some(chat) },
+        ToHome::Typing { chat },
+        ToHome::Typing { chat },
+    ];
+    for _ in 0..200 {
+        if received.lock().unwrap().len() >= expected.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(*received.lock().unwrap(), expected);
+}
