@@ -243,10 +243,14 @@ impl Harness for EchoHarness {
         out: &mut dyn TurnSink,
         ctl: &mut TurnControl,
     ) -> Result<TurnEnd, HarnessError> {
+        // A path that ends in a reply is a finished turn.
+        let last = turn.path.last().map(|node| &node.payload);
+        if let Some(Payload::Assistant { .. }) = last {
+            return Ok(TurnEnd::Done);
+        }
+
         // A call left at the head was interrupted, so it ends in an error.
-        if let Some(Payload::ToolCall { call, .. }) =
-            turn.path.last().map(|node| &node.payload)
-        {
+        if let Some(Payload::ToolCall { call, .. }) = last {
             let item = out.begin();
             let payload = Payload::ToolResult {
                 call: call.clone(),

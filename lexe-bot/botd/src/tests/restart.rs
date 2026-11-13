@@ -95,7 +95,7 @@ async fn run(kill: Option<usize>) -> Run {
     // its own.
     let scripted = Arc::new(ScriptedHarness::new(scripts()));
     let wiring = TestWiring {
-        harness: Arc::new(GateRule(scripted)),
+        harness: Arc::new(Contract(scripted)),
         computer: world.computer.clone(),
     };
     let start = world.start_config();

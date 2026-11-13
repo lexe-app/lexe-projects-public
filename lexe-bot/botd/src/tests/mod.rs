@@ -87,13 +87,13 @@ impl World {
     }
 
     /// Starts the home with a scripted harness playing `scripts`, keeping
-    /// the gate rule.
+    /// the harness's contract.
     async fn start(
         &self,
         scripts: Vec<Vec<Step>>,
     ) -> (Running, Arc<ScriptedHarness>) {
         let scripted = Arc::new(ScriptedHarness::new(scripts));
-        let harness = Arc::new(GateRule(scripted.clone()));
+        let harness = Arc::new(Contract(scripted.clone()));
         (self.start_with(harness).await, scripted)
     }
 
@@ -249,15 +249,18 @@ fn user_node(model: &Model, chat: &ChatId, text: &str) -> Option<NodeId> {
         })
 }
 
-/// The scripted harness, keeping the rule for a gate the user moves on
-/// from: at a gated call whose approval `ctl` doesn't hold, a message
-/// finishes the call as not approved, and then is finished itself, before
-/// the script plays.
-// TODO(ai): Drop once the agent crate's scripted harness keeps the rule.
-pub(crate) struct GateRule(pub Arc<ScriptedHarness>);
+/// The scripted harness, keeping two rules of the harness's contract:
+///
+/// - A path that ends in the model's reply is a finished turn, which ends at
+///   once.
+/// - At a gated call whose approval `ctl` doesn't hold, a message finishes the
+///   call as not approved, and then is finished itself, before the script
+///   plays.
+// TODO(ai): Drop once the agent crate's scripted harness keeps the rules.
+pub(crate) struct Contract(pub Arc<ScriptedHarness>);
 
 #[async_trait]
-impl Harness for GateRule {
+impl Harness for Contract {
     async fn run(
         &self,
         mut turn: Turn,
@@ -265,6 +268,13 @@ impl Harness for GateRule {
         out: &mut dyn TurnSink,
         ctl: &mut TurnControl,
     ) -> Result<TurnEnd, HarnessError> {
+        let replied = turn.path.last().is_some_and(|node| {
+            matches!(node.payload, Payload::Assistant { .. })
+        });
+        if replied {
+            return Ok(TurnEnd::Done);
+        }
+
         let (mut inner, handle) = TurnControl::new();
         let gated = turn.path.last().filter(|node| {
             matches!(node.payload, Payload::ToolCall { gate: Some(_), .. })
@@ -307,7 +317,7 @@ impl Harness for GateRule {
     }
 }
 
-impl GateRule {
+impl Contract {
     /// Finishes gated call `call` as not approved, then `steer`'s message,
     /// returning both nodes.
     async fn move_on(

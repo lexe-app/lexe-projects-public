@@ -61,6 +61,8 @@ in the log's order, runs the harness's turns, and keeps the routines.
 It keeps nothing the log doesn't have, except a machine home's paired devices
 and a replica of the log's ciphertext, as a cache, so a home killed anywhere
 picks up from the log.
+A stop is not in the log, so a home killed after a stop reached it, and
+before the stopped turn ended, goes on with the turn when it starts again.
 
 It starts in one of two ways:
 
