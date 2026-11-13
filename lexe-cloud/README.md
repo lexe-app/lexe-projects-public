@@ -42,6 +42,9 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Brave,
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
+- `nix/modules/botd.nix`: lexe.bot's home, `botd`: the tenant service
+  `lexe-bot`, its tool server in each tenant, and the provider proxy on the
+  host (see "lexe.bot's home").
 - `nix/modules/hostd.nix`: runs `lexe-cloud-hostd` as root and writes
   `/etc/lexe-cloud/release.json` from `lexe-cloud.release`, and
   `/etc/lexe-cloud/key-service.json` from `lexe-cloud.keyService` (see "The
@@ -56,6 +59,8 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   lexe.bot's public workspace beside this one (`../lexe-bot`).
 - `nix/tests/tenant-service.nix`: two slots' instances of a tenant service
   at once, on a VM (see "Tenant services").
+  `nix/tests/botd-network.nix`: who reaches a tenant's tool server and the
+  provider proxy, on a VM (see "lexe.bot's home").
 
 ## Build
 
@@ -431,7 +436,7 @@ A tenant service is a program in the measured image that hostd runs for
 one tenant, on the host and outside the tenant's container: the place for
 what the tenant's own root user must not reach. A host has the services
 `lexe-cloud.tenantServices.<name>` declares (`nix/modules/host.nix`; the
-host in `nix/hosts/` has none yet), each with its `command` and its
+image has one, `lexe-bot`, see "lexe.bot's home"), each with its `command` and its
 `memory`, `cpu` and `tasks` limits, and `hostd.nix` names them to hostd
 with `--service <name>`. A provision request may ask for one, as `service:
 { name, config }`: a name of 1 to 32 of `[a-z0-9-]`, and any JSON of at
@@ -491,6 +496,73 @@ on a VM (`nix/tests/tenant-service.nix`).
 Under `--platform none`, `--service <name>=<command>` makes hostd run the
 command itself, with `sh -c`, in a process group of its own; the files are
 in a temporary directory, and the tenant's address is the fake desktop's.
+
+## lexe.bot's home
+
+lexe.bot's agent, `botd` (`../lexe-bot/README.md`, "botd"), runs a cloud
+home in two parts on two sides of the container, one binary, built from
+`../lexe-bot` (`nix/modules/botd.nix`):
+
+- On the host, the tenant service `lexe-bot` is `botd run`. A client that
+  provisions its tenant with that service, and the home's config, starts
+  the home, which holds the agent secret, the service's secret for its name
+  (see "Keys"). Outside the container, neither the agent's tools nor the
+  tenant's root reach it.
+- In each tenant's container, `botd computer --listen 0.0.0.0:3300` runs as
+  `agent`, the desktop's user, from boot, in `/home/agent`, restarted when
+  it dies. It is the home's computer: the agent's commands and file tools
+  act there, as the person at the desktop could.
+
+The tool server has no authentication, so the network guards it. Its
+tenant's service reaches it (its slot's drop-in allows the container's
+address), and nothing else of the host's tenants does: not another
+tenant's service (`IPAddressDeny=` on the tenants' range), not another
+tenant's container (the host drops traffic between tenants' veths), not
+the internet (the host forwards nothing to a container but replies). The
+host's own daemons, root's, still can.
+
+The home's model calls leave through `tinfoil-proxy` on the host, at
+`http://127.0.0.1:7445/v1`, the provider URL a client puts in the home's
+config. It verifies the provider's enclave and seals each request to it. A
+proxy in the container would be the agent's to rewrite. It runs as a
+dynamic user, sandboxed as tenant services are, reaches the internet and
+none of the host's neighbours, and keeps no key: `botd` sends the home's
+with each request. Nor does it pick a request's prompt-cache namespace: a
+request's own `user_cache_secret`, which each of `botd`'s carries, passes
+through untouched (tinfoil-proxy's `user_cache_secret.go`, whose tests run
+in its package's build); one without gets the proxy's, a random one it
+keeps in memory, having no home to persist it in.
+
+What listens on a host (`ss -ltn`), and what reaches it:
+
+- hostd's API, `0.0.0.0:7443`: the internet, and so a `lexe-bot`
+  instance at `127.0.0.1`, which gains nothing by it: hostd never reads a
+  peer's address, and answers only what it authenticates.
+- The proxy, `127.0.0.1:7445`: the `lexe-bot` service's instances.
+- resolved's stubs: the host's, at `127.0.0.53` and `127.0.0.54`, and each
+  tenant's, at its slot's gateway, port 53. No tenant service reaches
+  them, and a container only its own gateway's (see "Tenants").
+
+Tenant services' filters name addresses, not ports. The `lexe-bot`
+service's instances reach `127.0.0.1`, so every listener on it or on every
+address; no other tenant service reaches a loopback address. LLMNR, which
+would listen on every address, is off. The debug image adds sshd, on port
+22022 of every address, which takes only operators' keys.
+
+`checks.x86_64-linux.botd` checks the image's units as built, and runs
+`nix/tests/botd-network.nix`: on a VM of the image's modules, with
+listeners in place of hostd and the proxy and network namespaces behind
+`ve-<slot>` veths in place of containers, what listens on the host is the
+list above; a `lexe-bot` instance reaches its own tenant's port 3300, the
+proxy and hostd's port, and not another tenant's nor a DNS stub; another
+tenant service reaches its tenant but neither the proxy nor hostd's port;
+and neither another tenant's namespace, nor one beyond a link that isn't a
+tenant's, reaches a tenant's port 3300, nor does a tenant reach the
+host's.
+
+Every tenant still has the lexe.bot profile, `nix/modules/lexe-bot.nix`, its
+own proxies and Claude Code inside the container, which `flake.nix` imports
+into each tenant; `botd` uses none of it.
 
 ## Desktop sessions
 

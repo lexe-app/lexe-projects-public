@@ -34,6 +34,7 @@
       # tenant host and its daemon, and the test host's tenants.
       hostModules = [
         self.nixosModules.azure
+        self.nixosModules.botd
         self.nixosModules.host
         self.nixosModules.hostd
         ./nix/hosts/lexe-cloud-host.nix
@@ -111,6 +112,7 @@
       nixosModules = {
         lexe-bot = ./nix/modules/lexe-bot.nix;
         azure = ./nix/modules/azure.nix;
+        botd = ./nix/modules/botd.nix;
         base-disk = ./nix/modules/base-disk.nix;
         debug-access = ./nix/modules/debug-access.nix;
         host = ./nix/modules/host.nix;
@@ -195,6 +197,41 @@
             test ! -e ${units}/lexe-cloud-service-sample@slot1.service
 
             grep -qF -- '--service sample' ${units}/lexe-cloud-hostd.service
+            test -e ${running}
+            touch $out
+          '';
+        # lexe.bot's home (`nix/modules/botd.nix`): the image's units as
+        # built, and what listens on a host and who reaches it and a
+        # tenant's tool server, on a VM (`nix/tests/botd-network.nix`).
+        botd =
+          let
+            units = image.nixos.config.environment.etc."systemd/system".source;
+            tenant = image.nixos.config.containers.slot1.config;
+            tenantUnits = tenant.environment.etc."systemd/system".source;
+            running = pkgs.testers.runNixOSTest (import ./nix/tests/botd-network.nix { inherit hostModules; });
+          in
+          pkgs.runCommand "lexe-cloud-botd-check" { } ''
+            has() {
+              grep -qxF "$2" "$1" || { echo "Not in $1: $2"; exit 1; }
+            }
+            service=${units}/lexe-cloud-service-lexe-bot@.service
+            grep -qE '^ExecStart=/nix/store/[a-z0-9]+-botd-[^/]+/bin/botd run$' "$service"
+            has "$service" IPAddressAllow=127.0.0.1/32
+            has "$service" IPAddressDeny=localhost
+            has "$service" IPAddressDeny=10.0.0.0/8
+            grep -qF -- '--service lexe-bot' ${units}/lexe-cloud-hostd.service
+
+            proxy=${units}/lexe-bot-provider-proxy.service
+            grep -qF -- '--bind 127.0.0.1 --port 7445' "$proxy"
+            for line in DynamicUser=true ProtectSystem=strict ProtectHome=true \
+              IPAddressDeny=10.0.0.0/8 IPAddressDeny=169.254.0.0/16; do
+              has "$proxy" "$line"
+            done
+
+            computer=${tenantUnits}/botd-computer.service
+            has "$computer" User=agent
+            has "$computer" Restart=always
+            has "$computer" WorkingDirectory=/home/agent
             test -e ${running}
             touch $out
           '';
