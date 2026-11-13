@@ -4,18 +4,20 @@
 //! does no I/O: the client feeds it records and session messages, and renders
 //! the views from it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use lexe_bot_core::{
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
         Body, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload, Record,
         RecordRef, Request, Routine, Schedule, SignedRecord,
-        model::{Accepted, Model, NotApplied, PendingRequest},
+        model::{Accepted, Model, NotApplied, PendingRequest, Rejection},
     },
     session::{ComputerState, DeltaField, RunState, ToClient},
 };
+use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -38,6 +40,9 @@ pub(crate) struct AccountState {
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Outgoing>,
+    /// The `n`s and sealed bytes' hashes of this device's records that the
+    /// log took lately, oldest first, by which a copy of one is known.
+    pub recent: VecDeque<(u64, [u8; 32])>,
     /// The turns that ended early, by chat.
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
     /// When each chat last changed, by its records' times.
@@ -86,6 +91,15 @@ pub(crate) struct LiveItem {
     pub tool_output: String,
     /// The home finished it; the log has it or will.
     pub finished: bool,
+}
+
+/// What the replica keeps of a record, by the model's verdict.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Verdict {
+    /// Accepted or rejected: its writer signed it, so it is kept whole.
+    Signed,
+    /// Dropped, or unreadable: nobody signed it, so only its hash is kept.
+    Unsigned,
 }
 
 /// A record of this device's that the log doesn't have yet.
@@ -144,6 +158,9 @@ pub(crate) enum MarkdownField {
 }
 
 impl AccountState {
+    /// How many of this device's records [`Self::recent`] keeps.
+    const RECENT: usize = 64;
+
     /// The state of an account whose key is `account_pk`, on device `device`.
     pub fn new(device: WriterId, account_pk: ed25519::PublicKey) -> Self {
         Self {
@@ -151,6 +168,7 @@ impl AccountState {
             device_name: None,
             model: Model::new(account_pk),
             outbox: Vec::new(),
+            recent: VecDeque::new(),
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
             live: Vec::new(),
@@ -168,18 +186,46 @@ impl AccountState {
 
     // --- Inputs --- //
 
-    /// Applies the log's record at `seq`, if the model accepts it.
-    pub fn apply(&mut self, seq: u64, signed: SignedRecord) {
+    /// Applies the log's record at `seq`, if the model accepts it: `signed`
+    /// as it opened, or `None` if it didn't, and `hash`, if known, the
+    /// SHA-256 of what the server sent, by which this device knows its own.
+    /// `fresh` for a record the server just sent, not one the replica had,
+    /// which was checked when it was fresh. An error if the record shows
+    /// that this device's records aren't as it wrote them, so that the log
+    /// is to be refused.
+    pub fn apply(
+        &mut self,
+        seq: u64,
+        signed: Option<SignedRecord>,
+        hash: Option<[u8; 32]>,
+        fresh: bool,
+    ) -> Result<Verdict, ErrorView> {
+        let Some(signed) = signed else {
+            let _ = self.model.apply_unreadable(seq);
+            return Ok(Verdict::Unsigned);
+        };
         // A rejected record changes nothing but its writer's count, and the
         // model keeps why. A dropped one is nobody's, so it changes nothing.
-        let Accepted { record, answered } = match self.model.apply(seq, signed)
-        {
-            Ok(accepted) => accepted,
-            Err(NotApplied::Rejected { re, .. }) => return self.logged(re),
-            Err(NotApplied::OutOfOrder | NotApplied::Dropped) => return,
+        let (re, rejection) = match self.model.apply(seq, signed) {
+            Ok(accepted) => {
+                let re = accepted.record.as_ref();
+                self.accepted(accepted);
+                (re, None)
+            }
+            Err(NotApplied::Rejected { re, rejection }) =>
+                (re, Some(rejection)),
+            Err(NotApplied::Dropped) => return Ok(Verdict::Unsigned),
+            Err(NotApplied::OutOfOrder) => return Ok(Verdict::Signed),
         };
+        if re.writer == self.device {
+            self.logged(re, hash, rejection, fresh)?;
+        }
+        Ok(Verdict::Signed)
+    }
 
-        self.logged(record.as_ref());
+    /// What follows from a record the model accepted.
+    fn accepted(&mut self, accepted: Accepted) {
+        let Accepted { record, answered } = accepted;
         if let Some(chat) = helpers::record_chat(&record.body) {
             let updated = self.updated.entry(chat).or_default();
             *updated = (*updated).max(record.at);
@@ -194,17 +240,45 @@ impl AccountState {
         }
     }
 
-    /// Notes a record at `seq` that didn't open.
-    pub fn apply_unreadable(&mut self, seq: u64) {
-        let _ = self.model.apply_unreadable(seq);
-    }
-
-    /// Takes this device's records up to `re` out of the outbox, as the log
-    /// has them.
-    fn logged(&mut self, re: RecordRef) {
-        if re.writer == self.device {
-            self.outbox.retain(|mine| mine.record.n > re.n);
+    /// Takes this device's record `re` out of the outbox, as the log has it:
+    /// it must be the outbox's next, by its `n` and the `hash` of its sealed
+    /// bytes. A rejected one shows an error that names it. A copy of one the
+    /// log took lately, as a retried append makes, changes nothing. Anything
+    /// else that is fresh means the server reordered or withheld this
+    /// device's records, or another writer shares its id.
+    fn logged(
+        &mut self,
+        re: RecordRef,
+        hash: Option<[u8; 32]>,
+        rejection: Option<Rejection>,
+        fresh: bool,
+    ) -> Result<(), ErrorView> {
+        let same = |mine: &Outgoing| {
+            let sealed = sha256::digest(&mine.sealed).to_array();
+            mine.record.n == re.n && hash.is_none_or(|hash| hash == sealed)
+        };
+        if self.outbox.first().is_some_and(same) {
+            let mine = self.outbox.remove(0);
+            if let Some(hash) = hash {
+                if self.recent.len() == Self::RECENT {
+                    self.recent.pop_front();
+                }
+                self.recent.push_back((re.n, hash));
+            }
+            if let Some(rejection) = rejection {
+                let what = describe(&mine.record.body);
+                let message = format!("Not done: {what}: {rejection}");
+                self.errors.push(ErrorView::new(ErrorKind::Other, message));
+            }
+            return Ok(());
         }
+        let copy = hash.is_some_and(|hash| self.recent.contains(&(re.n, hash)));
+        if copy || !fresh {
+            return Ok(());
+        }
+        let message = "This device's records came out of order, or another \
+                       device shares its id";
+        Err(ErrorView::new(ErrorKind::Other, message))
     }
 
     /// Notes a turn that ended early, or a request of this device's that

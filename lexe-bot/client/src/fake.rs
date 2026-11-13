@@ -1113,7 +1113,9 @@ impl Ctx {
         let seq = world.append(record);
         let signed = world.log.last().expect("Just appended").clone();
         if let Some(client) = self.client.upgrade() {
-            client.update_account(|account| account.state.apply(seq, signed));
+            client.update_account(|account| {
+                let _ = account.state.apply(seq, Some(signed), None, true);
+            });
         }
     }
 
@@ -1348,7 +1350,8 @@ impl World {
         let mut state = AccountState::new(self.device, account_pk);
         state.device_name = Some(Self::DEVICE_NAME.to_owned());
         for (i, record) in self.log.iter().enumerate() {
-            state.apply(i as u64 + 1, record.clone());
+            let _ =
+                state.apply(i as u64 + 1, Some(record.clone()), None, false);
         }
         for home in self.homes.values() {
             state.connections.insert(home.id, home.connection());

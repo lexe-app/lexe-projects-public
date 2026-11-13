@@ -457,6 +457,7 @@ mod test {
     };
     use lexe_byte_array::ByteArray;
     use lexe_crypto::ed25519;
+    use lexe_sha256::sha256;
 
     use super::*;
     use crate::{
@@ -538,7 +539,8 @@ mod test {
             self.append(record)
         }
 
-        /// Appends `record`, signed by its writer's key.
+        /// Appends `record`, signed by its writer's key. This device's own
+        /// are taken as written earlier, or as next in the outbox.
         fn append(&mut self, record: Record) -> RecordRef {
             self.seq += 1;
             let re = record.as_ref();
@@ -546,7 +548,8 @@ mod test {
                 true => home_key(),
                 false => account_key(),
             };
-            self.state.apply(self.seq, SignedRecord::sign(&key, record));
+            let signed = Some(SignedRecord::sign(&key, record));
+            self.state.apply(self.seq, signed, None, false).unwrap();
             re
         }
 
@@ -735,6 +738,87 @@ mod test {
         assert_eq!(log.state.model.rejected(), []);
     }
 
+    /// This device's records leave the outbox only in the order it wrote
+    /// them, each as it sealed it. One out of order refuses the log and
+    /// keeps the outbox; a rejected one says what was refused; a copy of
+    /// one taken already changes nothing.
+    #[test]
+    fn this_devices_records_come_in_order() {
+        let mut log = started();
+        let request = Request::NewChat {
+            chat: ChatId::from_array([0xc2; 16]),
+            home: home(),
+            text: "New".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let new_chat = Body::Request { request, run: None };
+        let new_chat = log.state.write(0, new_chat, &keys()).unwrap();
+        let send = log.send("To the new chat");
+        let hashes = log
+            .state
+            .outbox
+            .iter()
+            .map(|mine| sha256::digest(&mine.sealed).to_array())
+            .collect::<Vec<_>>();
+        let signed = |record: &Record| {
+            Some(SignedRecord::sign(&account_key(), record.clone()))
+        };
+
+        // The send, delivered first, is out of order.
+        let applied =
+            log.state
+                .apply(log.seq + 1, signed(&send), Some(hashes[1]), true);
+        assert!(applied.is_err());
+        assert_eq!(log.state.outbox.len(), 2);
+
+        // In order, each leaves, and other bytes at an `n` don't pass.
+        let mut state = started().state;
+        state.outbox = log.state.outbox.clone();
+        let seq = state.model.seq();
+        let other = Some([0; 32]);
+        assert!(
+            state
+                .apply(seq + 1, signed(&new_chat), other, true)
+                .is_err()
+        );
+        let mut state = started().state;
+        state.outbox = log.state.outbox.clone();
+        state
+            .apply(seq + 1, signed(&new_chat), Some(hashes[0]), true)
+            .unwrap();
+        assert_eq!(state.outbox.len(), 1);
+        state
+            .apply(seq + 2, signed(&send), Some(hashes[1]), true)
+            .unwrap();
+        assert!(state.outbox.is_empty());
+
+        // A copy, as of a retried append, changes nothing.
+        state
+            .apply(seq + 3, signed(&send), Some(hashes[1]), true)
+            .unwrap();
+        assert!(state.errors.is_empty());
+    }
+
+    /// A request of this device's that the log rejects says so, naming it.
+    #[test]
+    fn a_rejected_request_says_so() {
+        let mut log = started();
+        let request = Request::Send {
+            chat: ChatId::from_array([0xee; 16]),
+            text: "Nowhere".to_owned(),
+            attachments: Vec::new(),
+        };
+        let body = Body::Request { request, run: None };
+        let record = log.state.write(0, body, &keys()).unwrap();
+        log.append(record);
+        assert!(log.state.outbox.is_empty());
+        let [error] = &log.state.errors[..] else {
+            panic!("Not one error");
+        };
+        assert!(error.message.contains("“Nowhere”"), "{}", error.message);
+    }
+
     /// A send shows at once, stays while the log has only the request, and
     /// the home's user node replaces it.
     #[test]
@@ -776,7 +860,13 @@ mod test {
         };
         log.seq += 1;
         log.state
-            .apply(log.seq, SignedRecord::sign(&home_key(), forged));
+            .apply(
+                log.seq,
+                Some(SignedRecord::sign(&home_key(), forged)),
+                None,
+                true,
+            )
+            .unwrap();
         let outbox = log.state.outbox.iter().map(|mine| &mine.record);
         assert!(outbox.eq([&record]));
         assert_eq!(log.state.model.next_n(&device()), record.n);

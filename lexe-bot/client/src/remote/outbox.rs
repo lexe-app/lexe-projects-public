@@ -2,13 +2,17 @@
 //! log doesn't have yet, stored as soon as it is written and whatever the
 //! sync's state, so that it survives a restart before it is appended. Each
 //! is a blob sealed under the log key, stored under its `n`, and an index
-//! lists them. Only what is stored is sent.
+//! lists them, with the hashes of those the log took lately. Only what is
+//! stored is sent.
+
+use std::collections::VecDeque;
 
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::StreamExt;
 use lexe_bot_core::{ids::BlobHash, seal::LogKey};
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::SysRng;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     account::{self, Outgoing},
@@ -16,8 +20,16 @@ use crate::{
     view::{ErrorKind, ErrorView},
 };
 
+/// The outbox's index, as the device keeps it.
+#[derive(Default, Eq, PartialEq, Serialize, Deserialize)]
+struct Index {
+    /// The records', in order.
+    ns: Vec<u64>,
+    /// [`AccountState::recent`](crate::account::AccountState::recent).
+    recent: Vec<(u64, [u8; 32])>,
+}
+
 impl Ctx {
-    /// The index of the stored outbox: the records' `n`s, in order.
     const OUTBOX: &str = "outbox";
 
     /// Keeps the outbox as it changes, while the account is unlocked:
@@ -32,7 +44,7 @@ impl Ctx {
             Ok(stored) => stored,
             Err(e) => {
                 self.error(e);
-                Vec::new()
+                Index::default()
             }
         };
         loop {
@@ -48,10 +60,7 @@ impl Ctx {
 
     /// Stores what was written since, then the index, then deletes what the
     /// log took, so that the index never names a record that isn't there.
-    async fn keep_changes(
-        &self,
-        stored: &mut Vec<u64>,
-    ) -> Result<(), TaskError> {
+    async fn keep_changes(&self, stored: &mut Index) -> Result<(), TaskError> {
         let keys = self.me.as_ref().ok_or(TaskError::Stopped)?.keys.clone();
         let log_key = &keys.log;
         let new = self.read_account(|account| {
@@ -88,9 +97,9 @@ impl Ctx {
             });
         }
 
-        let index = self.read_account(|account| {
-            let outbox = account.state.outbox.iter();
-            outbox.map(|mine| mine.record.n).collect::<Vec<_>>()
+        let index = self.read_account(|account| Index {
+            ns: account.state.outbox.iter().map(|m| m.record.n).collect(),
+            recent: account.state.recent.iter().copied().collect(),
         })?;
         if index == *stored {
             return Ok(());
@@ -99,7 +108,7 @@ impl Ctx {
         self.platform.store(Self::OUTBOX.into(), Some(json)).await?;
         // A record the index doesn't name is never read, so one that stays
         // only takes space.
-        for n in stored.iter().filter(|n| !index.contains(n)) {
+        for n in stored.ns.iter().filter(|n| !index.ns.contains(n)) {
             let _ = self.platform.store(helpers::key(*n), None).await;
         }
         *stored = index;
@@ -122,25 +131,25 @@ impl Ctx {
         Ok(())
     }
 
-    /// The `n`s of the outbox the device kept.
-    async fn load_index(&self) -> Result<Vec<u64>, TaskError> {
+    async fn load_index(&self) -> Result<Index, TaskError> {
         let Some(index) = self.platform.load(Self::OUTBOX.into()).await? else {
-            return Ok(Vec::new());
+            return Ok(Index::default());
         };
-        serde_json::from_slice::<Vec<u64>>(&index)
+        serde_json::from_slice::<Index>(&index)
             .map_err(|e| TaskError::storage(e.to_string()))
     }
 
-    /// The outbox the device kept.
+    /// The outbox the device kept, and the hashes of records of this
+    /// device's the log took lately.
     pub(super) async fn load_outbox(
         &self,
         log_key: &LogKey,
-    ) -> Result<Vec<Outgoing>, TaskError> {
+    ) -> Result<(Vec<Outgoing>, VecDeque<(u64, [u8; 32])>), TaskError> {
         let storage =
             |e: &dyn std::fmt::Display| TaskError::storage(e.to_string());
         let index = self.load_index().await?;
-        let mut outbox = Vec::with_capacity(index.len());
-        for n in &index {
+        let mut outbox = Vec::with_capacity(index.ns.len());
+        for n in &index.ns {
             let value = self.platform.load(helpers::key(*n)).await?;
             let value = value.ok_or_else(|| storage(&"A record is missing"))?;
             let (hash, sealed) = value
@@ -154,7 +163,7 @@ impl Ctx {
             mine.kept = true;
             outbox.push(mine);
         }
-        Ok(outbox)
+        Ok((outbox, index.recent.into()))
     }
 }
 

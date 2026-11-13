@@ -21,12 +21,12 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, LiveStart, LogEntry, ReadResponse,
         SealedRecord,
     },
-    log::SignedRecord,
     seal::{self, LogKey},
 };
+use lexe_byte_array::ByteArray;
+use lexe_sha256::sha256;
 
 use crate::{
-    account::AccountState,
     client::Account,
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
@@ -51,6 +51,15 @@ enum Ended {
     Closed,
     Stopped,
     /// The server's log doesn't continue the replica.
+    Refused(ErrorView),
+}
+
+/// How far the server's entries took the replica.
+enum Took {
+    /// To this sequence number.
+    Up(u64),
+    /// Not on: they show that this device's records aren't as it wrote
+    /// them.
     Refused(ErrorView),
 }
 
@@ -82,7 +91,10 @@ impl Ctx {
         let keys = account.keys.clone();
         let log_key = &keys.log;
         match self.load_outbox(log_key).await {
-            Ok(outbox) => account.state.outbox = outbox,
+            Ok((outbox, recent)) => {
+                account.state.outbox = outbox;
+                account.state.recent = recent;
+            }
             Err(e) => account.state.errors.push(ErrorView::new(
                 ErrorKind::Other,
                 format!("Lost what this device hadn't sent: {e}"),
@@ -98,10 +110,13 @@ impl Ctx {
             };
             after = last.seq;
             let mut entries = page.into_iter();
+            // What the replica has was checked when it was fresh.
             self.in_slices(|| {
                 self.slice(&mut entries, |entry| {
                     let signed = log_key.open_record(&entry.data.0).ok();
-                    helpers::apply(&mut account.state, entry.seq, signed);
+                    let hash = Some(helpers::hash(&entry.data.0));
+                    let state = &mut account.state;
+                    let _ = state.apply(entry.seq, signed, hash, false);
                 })
             })
             .await;
@@ -198,10 +213,15 @@ impl Ctx {
                 self.send_outbox(sync).await?;
             }
             match inputs.next().await {
-                Some(Input::Socket(messages)) =>
-                    seq = self
-                        .take_entries(sync, seq, read.latest, messages)
-                        .await?,
+                Some(Input::Socket(messages)) => {
+                    let took =
+                        self.take_entries(sync, seq, read.latest, messages);
+                    match took.await? {
+                        Took::Up(up) => seq = up,
+                        Took::Refused(error) =>
+                            return Ok(Ended::Refused(error)),
+                    }
+                }
                 Some(Input::Outbox) => (),
                 Some(Input::Closed) => return Ok(Ended::Closed),
                 Some(Input::Stop) | None => return Ok(Ended::Stopped),
@@ -218,7 +238,7 @@ impl Ctx {
         mut seq: u64,
         latest: u64,
         messages: Vec<SocketMessage>,
-    ) -> Result<u64, TaskError> {
+    ) -> Result<Took, TaskError> {
         let mut entries = Vec::with_capacity(messages.len());
         for message in &messages {
             let json = match message {
@@ -244,16 +264,23 @@ impl Ctx {
         self.in_slices(|| {
             self.slice(&mut sealed, |entry| {
                 let signed = sync.log_key.open_record(&entry.data.0).ok();
-                opened.push((entry.seq, signed));
+                let hash = helpers::hash(&entry.data.0);
+                opened.push((entry.seq, signed, hash));
             })
         })
         .await;
         self.platform.append_log(entries).await?;
         let mut opened = opened.into_iter();
+        let mut refused = None;
         self.in_slices(|| {
             let more = self.update_account(|account| {
-                let more = self.slice(&mut opened, |(seq, signed)| {
-                    helpers::apply(&mut account.state, seq, signed);
+                let more = self.slice(&mut opened, |(seq, signed, hash)| {
+                    if refused.is_none() {
+                        let state = &mut account.state;
+                        let applied =
+                            state.apply(seq, signed, Some(hash), true);
+                        refused = applied.err();
+                    }
                 });
                 if !more && seq >= latest {
                     account.state.sync = SyncState::Live;
@@ -266,7 +293,10 @@ impl Ctx {
         // The log may have taken records of the outbox, which the device then
         // keeps no more.
         self.outbox_changed();
-        Ok(seq)
+        match refused {
+            Some(error) => Ok(Took::Refused(helpers::refused(&error.message))),
+            None => Ok(Took::Up(seq)),
+        }
     }
 
     /// Runs `slice` until it says there is no more, the platform's other work
@@ -346,16 +376,9 @@ impl Ctx {
 mod helpers {
     use super::*;
 
-    /// Applies the record at `seq`, `None` if it didn't open.
-    pub(super) fn apply(
-        state: &mut AccountState,
-        seq: u64,
-        signed: Option<SignedRecord>,
-    ) {
-        match signed {
-            Some(signed) => state.apply(seq, signed),
-            None => state.apply_unreadable(seq),
-        }
+    /// The SHA-256 of a sealed record, as the server sent it.
+    pub(super) fn hash(sealed: &[u8]) -> [u8; 32] {
+        sha256::digest(sealed).to_array()
     }
 
     pub(super) fn refused(message: &str) -> ErrorView {
@@ -375,13 +398,13 @@ mod bench {
         ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
         log::{Body, Home, HomeKind, Node, Payload, Record},
     };
-    use lexe_byte_array::ByteArray;
     use lexe_crypto::{ed25519, rng::SysRng};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::{console_log, wasm_bindgen_test};
 
     use super::*;
     use crate::{
+        account::AccountState,
         client::{Backend, Client, Effect, Inner, Session},
         config::Config,
         keys::Keys,
@@ -424,7 +447,7 @@ mod bench {
         let opened = opened.collect::<Vec<_>>();
         let opening = js_sys::Date::now() - start;
         for (seq, signed) in opened {
-            helpers::apply(&mut state, seq, signed);
+            let _ = state.apply(seq, signed, None, false);
         }
         let applying = js_sys::Date::now() - start - opening;
         assert_eq!(state.model.seq(), RECORDS);
