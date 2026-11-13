@@ -35,6 +35,7 @@
 //!   [`HomeStartResponse`].
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
+//! - `GET /v1/models`, account: → [`ModelsResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
 //! - `GET /v1/relay/client?home=<id>`, account: a WebSocket of
@@ -409,6 +410,23 @@ pub struct Provider {
     pub models: Vec<ModelId>,
     /// The model a chat uses unless it or the settings name another.
     pub default_model: ModelId,
+}
+
+/// `GET /v1/models`: the models a user may choose, from the provider that
+/// homes are given.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModelsResponse {
+    pub models: Vec<ModelInfo>,
+    /// The model a chat uses unless it or the settings name another.
+    pub default: ModelId,
+}
+
+/// A model a user may choose.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: ModelId,
+    /// What a UI shows for it, e.g. `GLM 5.3`.
+    pub name: String,
 }
 
 /// `PUT /v1/home/alarm`: wake this home at `at`, with nobody present.
@@ -996,6 +1014,19 @@ mod test {
                     "default_model": "glm-5.3",
                 },
                 "alarm": NOW,
+            }),
+        );
+        assert_round_trips(
+            &ModelsResponse {
+                models: vec![ModelInfo {
+                    id: ModelId::from("glm-5.3"),
+                    name: "GLM 5.3".to_owned(),
+                }],
+                default: ModelId::from("glm-5.3"),
+            },
+            json!({
+                "models": [{ "id": "glm-5.3", "name": "GLM 5.3" }],
+                "default": "glm-5.3",
             }),
         );
         assert_round_trips(
