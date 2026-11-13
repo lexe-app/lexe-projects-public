@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use futures_util::future;
 use lexe_bot_core::{api::UsageReport, ids::WriterId, log::Body};
 use tokio::{sync::watch, task::JoinHandle};
@@ -67,6 +67,7 @@ impl Running {
         let Start {
             secret,
             config,
+            home_key,
             place,
         } = start;
         let id = config.home;
@@ -88,9 +89,10 @@ impl Running {
             }
             Place::Cloud { .. } => (None, None),
         };
+        let pk = *home_key.public_key();
         let log = HomeLog::open(
             WriterId::from(id),
-            secret.derive_home_key(&id),
+            home_key,
             secret.derive_log_key(),
             config.account_pk,
             backend.clone(),
@@ -98,6 +100,13 @@ impl Running {
         )
         .await
         .context("Failed to read the log")?;
+        // The model drops what a home signs with a key its home record
+        // doesn't name.
+        match log.read(|model| model.home(&id).map(|home| home.pk)) {
+            Some(named) if named == pk => (),
+            Some(_) => bail!("The log names another key for home {id}"),
+            None => bail!("The log has no home {id}"),
+        }
         let started = backend
             .home_start(id)
             .await

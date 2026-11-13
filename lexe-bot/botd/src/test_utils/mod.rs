@@ -26,7 +26,9 @@ use lexe_bot_core::{
     },
     seal::LogKey,
 };
+use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_sha256::sha256;
 use secrecy::{ExposeSecret, Secret};
 
 use self::backend::FakeBackend;
@@ -67,9 +69,9 @@ impl Account {
         self.agent_secret().derive_log_key()
     }
 
-    /// The key that home `home` of the account signs with.
-    pub fn home_key(&self, home: &HomeId) -> HomeKey {
-        home_key(&self.agent_secret(), home)
+    /// The key that home `home`, a home of kind `kind`, signs with.
+    pub fn home_key(&self, home: &HomeId, kind: HomeKind) -> HomeKey {
+        home_key(&self.agent_secret(), home, kind)
     }
 
     /// The config a client writes for `home`.
@@ -90,11 +92,17 @@ impl Account {
         let config =
             serde_json::to_vec(&self.config(backend_url, home)).unwrap();
         fs::write(dir.join(MachineFiles::CONFIG), config).unwrap();
-        let secret = dir.join(MachineFiles::SECRET);
-        let hex = lexe_hex::hex::encode(self.agent_secret().expose_secret());
-        fs::write(&secret, hex).unwrap();
-        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))
-            .unwrap();
+        let home_key = self.home_key(&home, HomeKind::Machine);
+        let secrets = [
+            (MachineFiles::SECRET, *self.agent_secret().expose_secret()),
+            (MachineFiles::HOME_KEY, *home_key.expose_secret()),
+        ];
+        for (name, secret) in secrets {
+            let path = dir.join(name);
+            fs::write(&path, lexe_hex::hex::encode(&secret)).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
         let _ = fs::remove_file(dir.join(MachineFiles::REPLICA));
     }
 
@@ -138,9 +146,10 @@ impl Device {
         Self::with_signer(account, writer, account.account_key())
     }
 
-    /// A writer of the account's log as home `home`, with its key.
-    pub fn as_home(account: &Account, home: HomeId) -> Self {
-        let key = account.home_key(&home);
+    /// A writer of the account's log as home `home`, of kind `kind`, with
+    /// its key.
+    pub fn as_home(account: &Account, home: HomeId, kind: HomeKind) -> Self {
+        let key = account.home_key(&home, kind);
         let signer = ed25519::KeyPair::from_seed(key.expose_secret());
         Self::with_signer(account, WriterId::from(home), signer)
     }
@@ -203,7 +212,7 @@ impl Device {
             home,
             home_kind,
             name: name.to_owned(),
-            pk: *home_key(&self.agent, &home).public_key(),
+            pk: *home_key(&self.agent, &home, home_kind).public_key(),
             retired: false,
         });
         self.write(backend, body);
@@ -235,10 +244,18 @@ fn read(backend: &FakeBackend, account: &Account) -> (Model, Vec<Record>) {
     (model, records.collect())
 }
 
-/// The key that home `home` of the account with agent secret `agent` signs
-/// with.
-fn home_key(agent: &AgentSecret, home: &HomeId) -> HomeKey {
-    agent.derive_home_key(home)
+/// The key that home `home` of kind `kind`, of the account with agent
+/// secret `agent`, signs with. A machine home's is its own, as if random,
+/// and nothing derives it from `agent`.
+fn home_key(agent: &AgentSecret, home: &HomeId, kind: HomeKind) -> HomeKey {
+    match kind {
+        HomeKind::Machine => {
+            let seed = [b"botd test machine home key", home.as_slice()];
+            let seed = sha256::digest_many(&seed).to_array();
+            HomeKey::new(Secret::new(seed))
+        }
+        _ => agent.derive_home_key(home),
+    }
 }
 
 /// A real model's provider, from the environment: the key in

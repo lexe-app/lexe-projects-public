@@ -38,7 +38,8 @@ async fn another_homes_routine_id_is_refused() {
     world
         .device
         .add_home(&world.backend, other, HomeKind::Machine, "Other");
-    let mut as_other = Device::as_home(&world.account, other);
+    let mut as_other =
+        Device::as_home(&world.account, other, HomeKind::Machine);
     let schedule = Schedule::Cron {
         expr: "0 9 * * *".to_owned(),
         tz: "UTC".to_owned(),

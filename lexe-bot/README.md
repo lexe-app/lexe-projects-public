@@ -73,6 +73,14 @@ Removing the replica by hand (`rm ~/.lexe-bot/replica`) starts it over from
 the backend's log.
 A cloud home keeps no replica, so it can't tell.
 
+A home signs what it writes with its home key, which the log's `home`
+record for it names: a cloud home's derives from the agent secret, and a
+machine home's is its own, so that a cloud host, which holds the agent
+secret, can't write as it.
+It refuses to start if the log names no key for it, or another.
+It acts only on what the reducer accepts: requests signed with the account
+key, and its own.
+
 It starts in one of two ways:
 
 - As a lexe.cloud tenant service (the cloud home), when hostd sets
@@ -85,9 +93,9 @@ It starts in one of two ways:
   The tool server has no authentication, so it listens on loopback unless
   told otherwise.
 - On the user's machine (a machine home), from its state directory,
-  `~/.lexe-bot/` or `--state-dir`: `secret` (mode 600), `config.json`,
-  `paired.json` (the paired devices), `replica`, and `botd.sock`, the local
-  socket, which only the machine's user may open.
+  `~/.lexe-bot/` or `--state-dir`: `secret` and `home-key` (each hex, mode
+  600), `config.json`, `paired.json` (the paired devices), `replica`, and
+  `botd.sock`, the local socket, which only the machine's user may open.
   The agent works in `$HOME`, and its commands run as that user too, so
   they could read what `botd` keeps there.
   Nothing `botd` was given in confidence is in their environment, and its

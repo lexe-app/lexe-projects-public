@@ -1,11 +1,15 @@
-//! What a home is started with, and nothing else: its agent secret `A` and
-//! the config its client wrote. There are two places to find them.
+//! What a home is started with, and nothing else: its agent secret `A`, the
+//! config its client wrote, and the key it signs its records with. There
+//! are two places to find them.
 //!
 //! - A lexe.cloud tenant service (a *cloud home*): hostd puts the secret and
 //!   the config in `$CREDENTIALS_DIRECTORY`, and the address of the tenant's
-//!   container, where the tool server runs, in `LEXE_CLOUD_TENANT_ADDR`.
-//! - The user's own machine (a *machine home*): the state directory, which also
-//!   keeps the paired devices' keys, the log's replica and the local socket.
+//!   container, where the tool server runs, in `LEXE_CLOUD_TENANT_ADDR`. Its
+//!   key derives from `A`.
+//! - The user's own machine (a *machine home*): the state directory, which
+//!   holds its own key, and keeps the paired devices' keys, the log's replica
+//!   and the local socket. Its key is random, so that nothing holding only `A`,
+//!   as a cloud host does, can write as it.
 
 use std::{
     env, fs,
@@ -15,7 +19,10 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
-use lexe_bot_core::{api::HomeConfig, keys::AgentSecret};
+use lexe_bot_core::{
+    api::HomeConfig,
+    keys::{AgentSecret, HomeKey},
+};
 
 /// The tool server's port in the tenant's container.
 pub const TOOL_SERVER_PORT: u16 = 3300;
@@ -34,6 +41,8 @@ pub enum Place {
 pub struct Start {
     pub secret: AgentSecret,
     pub config: HomeConfig,
+    /// Signs the home's records.
+    pub home_key: HomeKey,
     pub place: Place,
 }
 
@@ -59,8 +68,10 @@ impl Start {
         credentials: &Path,
         tenant_addr: &str,
     ) -> anyhow::Result<Self> {
-        let secret = helpers::read_secret(&credentials.join("secret"))?;
+        let secret =
+            helpers::read_hex::<AgentSecret>(&credentials.join("secret"))?;
         let config = helpers::read_config(&credentials.join("config"))?;
+        let home_key = secret.derive_home_key(&config.home);
         let ip = IpAddr::from_str(tenant_addr.trim())
             .context("LEXE_CLOUD_TENANT_ADDR is not an IP address")?;
         let computer = SocketAddr::new(ip, TOOL_SERVER_PORT);
@@ -68,16 +79,22 @@ impl Start {
         Ok(Self {
             secret,
             config,
+            home_key,
             place,
         })
     }
 
-    /// A machine home's start, from its state directory: `secret`, which
-    /// only its user may read, and `config.json`.
+    /// A machine home's start, from its state directory: `secret` and
+    /// `home-key`, which only its user may read, and `config.json`.
     pub fn machine(state_dir: &Path) -> anyhow::Result<Self> {
-        let secret_path = state_dir.join(MachineFiles::SECRET);
-        helpers::check_private(&secret_path)?;
-        let secret = helpers::read_secret(&secret_path)?;
+        let private = |name| {
+            let path = state_dir.join(name);
+            helpers::check_private(&path).map(|()| path)
+        };
+        let secret =
+            helpers::read_hex::<AgentSecret>(&private(MachineFiles::SECRET)?)?;
+        let home_key =
+            helpers::read_hex::<HomeKey>(&private(MachineFiles::HOME_KEY)?)?;
         let config =
             helpers::read_config(&state_dir.join(MachineFiles::CONFIG))?;
         let place = Place::Machine {
@@ -86,6 +103,7 @@ impl Start {
         Ok(Self {
             secret,
             config,
+            home_key,
             place,
         })
     }
@@ -97,6 +115,8 @@ pub struct MachineFiles;
 impl MachineFiles {
     /// The agent secret, hex.
     pub const SECRET: &str = "secret";
+    /// The home's key's seed, hex.
+    pub const HOME_KEY: &str = "home-key";
     /// The [`HomeConfig`], JSON.
     pub const CONFIG: &str = "config.json";
     /// The paired devices' keys.
@@ -128,12 +148,13 @@ pub fn default_state_dir() -> anyhow::Result<PathBuf> {
 mod helpers {
     use super::*;
 
-    pub(super) fn read_secret(path: &Path) -> anyhow::Result<AgentSecret> {
+    /// The secret in hex at `path`.
+    pub(super) fn read_hex<T: FromStr>(path: &Path) -> anyhow::Result<T> {
         let shown = path.display();
         let hex = fs::read_to_string(path)
             .with_context(|| format!("Failed to read {shown}"))?;
-        AgentSecret::from_str(hex.trim())
-            .with_context(|| format!("{shown} is not a hex secret"))
+        T::from_str(hex.trim())
+            .map_err(|_| anyhow::anyhow!("{shown} is not a hex secret"))
     }
 
     pub(super) fn read_config(path: &Path) -> anyhow::Result<HomeConfig> {
@@ -203,6 +224,8 @@ mod test {
         let start = Start::cloud(dir.path(), "10.231.2.2").unwrap();
         assert_eq!(start.config, config());
         assert_eq!(start.secret.expose_secret(), &[0xab; 32]);
+        let derived = start.secret.derive_home_key(&config().home);
+        assert_eq!(start.home_key.public_key(), derived.public_key());
         let computer = SocketAddr::from(([10, 231, 2, 2], TOOL_SERVER_PORT));
         assert_eq!(start.place, Place::Cloud { computer });
 
@@ -217,13 +240,20 @@ mod test {
         write(dir.path(), MachineFiles::CONFIG, &config_json, 0o644);
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
 
+        // Without its key, it doesn't start.
+        assert!(Start::machine(dir.path()).is_err());
+        write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
         let start = Start::machine(dir.path()).unwrap();
         assert_eq!(start.config, config());
         assert_eq!(start.secret.expose_secret(), &[0xcd; 32]);
+        assert_eq!(start.home_key.expose_secret(), &[0xef; 32]);
         let state_dir = dir.path().to_owned();
         assert_eq!(start.place, Place::Machine { state_dir });
 
-        // A secret others can read is refused.
+        // A secret or a key others can read is refused.
+        write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o640);
+        assert!(Start::machine(dir.path()).is_err());
+        write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o644);
         assert!(Start::machine(dir.path()).is_err());
     }

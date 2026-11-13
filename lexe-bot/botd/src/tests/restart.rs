@@ -1,6 +1,6 @@
 //! A home killed at every step of a turn, and started again.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs};
 
 use lexe_bot_core::{
     ids::WriterId,
@@ -8,7 +8,7 @@ use lexe_bot_core::{
 };
 
 use super::*;
-use crate::{agent::Wiring, test_utils::TestWiring};
+use crate::{agent::Wiring, start::MachineFiles, test_utils::TestWiring};
 
 /// The turn's scripts: a call and a gated call; then, once it is approved,
 /// the model's reply. A reply ends the turn, since the scripted harness
@@ -218,4 +218,50 @@ async fn a_home_killed_anywhere_goes_on() {
             + 1
     };
     assert_eq!(interruptions, [after("call c1"), after("allowed")]);
+}
+
+/// A home starts only with the key the log names for it: the model would
+/// drop all it wrote with another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_starts_only_with_its_named_key() {
+    /// Why the home didn't start, if it didn't; else stops it.
+    async fn start(world: &World) -> Option<String> {
+        let wiring = TestWiring {
+            harness: Arc::new(ScriptedHarness::new(Vec::new())),
+            computer: world.computer.clone(),
+        };
+        match Running::start(world.start_config(), &wiring).await {
+            Ok(running) => {
+                running.stop().await;
+                None
+            }
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
+    let world = World::new(HomeKind::Machine).await;
+
+    // Another key in the state directory.
+    let path = world.dir.path().join(MachineFiles::HOME_KEY);
+    let named = fs::read_to_string(&path).unwrap();
+    fs::write(&path, "ab".repeat(32)).unwrap();
+    let error = start(&world).await.unwrap();
+    assert!(error.contains("another key"), "{error}");
+
+    // A home the log doesn't name.
+    let unnamed = HomeId::from_rng(&mut SysRng::new());
+    let backend = &world.backend.url;
+    world
+        .account
+        .write_state_dir(world.dir.path(), backend, unnamed);
+    let error = start(&world).await.unwrap();
+    assert!(error.contains("no home"), "{error}");
+
+    // Its own.
+    let home = world.home;
+    world
+        .account
+        .write_state_dir(world.dir.path(), backend, home);
+    assert_eq!(fs::read_to_string(&path).unwrap(), named);
+    assert_eq!(start(&world).await, None);
 }

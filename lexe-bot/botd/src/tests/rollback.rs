@@ -54,7 +54,7 @@ async fn a_changed_record_halts_the_home() {
     let last = world.backend.log().pop().unwrap();
     let records = test_utils::records(&world.backend, &world.account);
     let record = records.last().unwrap();
-    let signer = world.account.home_key(&world.home);
+    let signer = world.account.home_key(&world.home, world.kind);
     let sealed = world
         .account
         .log_key()
