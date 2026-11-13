@@ -186,6 +186,8 @@ pub struct Account {
     pub admin: bool,
     /// Unix seconds.
     pub created_at: u64,
+    /// Who provides the account's desktop, if a sponsor does.
+    pub sponsored_by: Option<Sponsor>,
 }
 
 /// `GET /api/v1/desktop`: the caller's desktop. `POST /api/v1/desktop/wake`
@@ -200,6 +202,9 @@ pub struct Desktop {
     pub placement: Option<Placement>,
     /// Unix seconds.
     pub created_at: u64,
+    /// Who provides it, if a sponsor does. The sponsor pays for it, and may
+    /// wake it, put it to sleep and delete it, but never open it.
+    pub sponsored_by: Option<Sponsor>,
 }
 
 /// How a desktop is isolated from others.
@@ -410,6 +415,10 @@ pub struct UserRow {
     pub user_pk: UserPk,
     pub email: Option<String>,
     pub admin: bool,
+    /// Its name, if the account is a sponsor.
+    pub sponsor_name: Option<String>,
+    /// Who provides its desktop, if a sponsor does.
+    pub sponsored_by: Option<Sponsor>,
     /// As in [`Credits::balance_cents`].
     pub balance_cents: i64,
     pub desktops: u64,
@@ -437,6 +446,19 @@ pub struct AdjustRequest {
 impl AdjustRequest {
     pub const MAX_CENTS: i64 = 1_000_000;
     pub const MAX_NOTE_LEN: usize = 200;
+}
+
+/// `POST /api/v1/admin/accounts/{pk}/sponsor`: makes the account a sponsor,
+/// or renames it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SponsorRequest {
+    /// What its users see, as in `Provided by <name>`. Not empty, and at
+    /// most [`Self::MAX_NAME_LEN`] characters.
+    pub name: String,
+}
+
+impl SponsorRequest {
+    pub const MAX_NAME_LEN: usize = 64;
 }
 
 /// `GET /api/v1/admin/disks`: every disk in the fleet's resource group or
@@ -501,6 +523,48 @@ pub struct StrayResource {
 pub enum StrayKind {
     Vm,
     NetworkInterface,
+}
+
+// --- Sponsors --- //
+
+/// An account that creates desktops for its own users and pays for them, as
+/// its users see it.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Sponsor {
+    pub user_pk: UserPk,
+    /// As in `Provided by <name>`.
+    pub name: String,
+}
+
+/// `POST /api/v1/sponsor/desktops`: creates the desktop of the user who
+/// signed `grant`, and their account if they have none.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SponsoredDesktopRequest {
+    /// A [`SignedPayload::SponsorGrant`] that names the caller.
+    pub grant: SignedRequest,
+}
+
+/// `POST /api/v1/sponsor/desktops/{user_pk}/wake`'s body, empty, so that
+/// options can be added.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SponsoredWakeRequest {}
+
+/// A desktop as its sponsor sees it: `GET /api/v1/sponsor/desktops/{user_pk}`,
+/// and what the sponsor's other routes for it return.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SponsoredDesktop {
+    /// Its user.
+    pub user_pk: UserPk,
+    pub instance_id: InstanceId,
+    pub state: DesktopState,
+    /// When it entered `state`, in unix seconds, while it is on a host.
+    pub since: Option<u64>,
+    /// Its data disk's size, once its first wake has made it.
+    pub disk_gb: Option<u32>,
+    /// Everything it has sent, in bytes.
+    pub sent_bytes: u64,
+    /// Unix seconds.
+    pub created_at: u64,
 }
 
 // --- Site --- //
