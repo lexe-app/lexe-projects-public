@@ -37,6 +37,8 @@ subscription.close();
 In a browser, the client keeps its replica and the device's identity in
 IndexedDB, and the account's seed in memory only: after a reload, the account
 is `locked` until the password unlocks it.
+What the user does shows at once, and stays on the device, sealed, until the
+server has it, so it survives a reload or a spell offline.
 
 `checkPassword(password, email)` gives the verdict that signing up would give
 on a new password, an `ErrorView` or `null`, quickly enough to call on each
@@ -57,7 +59,11 @@ let runtime = tokio::runtime::Handle::current();
 let platform = Arc::new(NativePlatform::new(runtime));
 let client = Client::fake(platform, true);
 let mut updates = client.subscribe(); // a `Stream` of `Update`s
-client.dispatch(Intent::Send { chat: None, text: "Hi".to_owned() });
+client.dispatch(Intent::Send {
+    chat: None,
+    text: "Hi".to_owned(),
+    model: None,
+});
 ```
 
 A real client keeps its database in a directory, and its secrets in the OS
@@ -114,6 +120,8 @@ those of the real client.
 - A message with "quick" in it gets a short reply, "long" a long one, and
   "fail" a turn that fails.
 - `stop` stops a turn, including one waiting for an approval.
+- Settings take effect at once, and a home writes each routine it is asked
+  for, but runs none.
 
 ## Intents
 
@@ -141,12 +149,18 @@ those of the real client.
 | `select_home` | home | `homes`: where a new chat goes |
 | `wake` | home | `homes`: the cloud home's wake steps |
 | `pair` | home, code | `homes`: the machine home's pairing |
+| `set_settings` | model or null, mode, unattended | `settings` |
+| `save_routine` | id or null for a new one, home, schedule, prompt, chat or null, enabled | `routines`: pending, then written by its home |
+| `delete_routine` | id | `routines` |
 
 A UI sends `focus` when the composer gains focus, and `typing` on the first
 keystroke after that and on the first after each send; the core ignores any
 more.
 
-An intent that names an unknown chat, node or home gives an `error` update.
+An intent that names an unknown chat, node, home or routine gives an `error`
+update.
+Where the server asks for an invite, `sign_up` without a good one ends
+`signed_out` with an error of kind `invite`.
 Every intent waits until the session has left `starting`.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.
@@ -155,13 +169,15 @@ attachment lists are empty unless another client sent some.
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account), `locked` |
+| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked` |
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed |
 | `credits` | the balance in cents, or null |
 | `models` | the models a user may choose: id, name, and which is the default |
+| `settings` | the default model, the approval mode (`ask` or `auto`), and whether homes may work unattended; null until unlocked |
+| `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run |
 | `composer` | an event: text to put in a chat's composer, after a rewind |
 | `password_changed` | an event: how a `change_password` ended, with an error or null |
 | `error` | an event: something that failed, for a moment's notice |
@@ -171,6 +187,13 @@ A block is a `user` message, a `pending_send`, an `assistant` reply, the
 a `summary`, an `effect`, or a `turn_end` that stopped or failed.
 An answered approval's `at` is when it was answered, and its `by` names the
 device that answered, if that was this one.
+
+`ready`'s `sync` is how this device's copy of the log stands: `connecting`,
+`live`, `offline` with an error while it tries again, or `refused` for good,
+because the server's log lost or changed records this device had read.
+Its `withheld` counts records that the server held back, as the gaps in
+their writers' counts show, and `forged` those in the log that their writers
+didn't sign; the views show neither.
 
 ## Markdown
 
