@@ -127,7 +127,6 @@ mod test {
         log::Part,
     };
     use lexe_byte_array::ByteArray;
-    use serde_json::json;
 
     use super::*;
     use crate::agent::history::{Arguments, Call, Entry};
@@ -146,7 +145,7 @@ mod test {
             calls: vec![Call {
                 id: "c".to_owned(),
                 name: "read".to_owned(),
-                arguments: Arguments::Json(json!({ "path": "a" })),
+                arguments: Arguments::Text(r#"{"path":"a"}"#.to_owned()),
                 cut: None,
             }],
             ..Entry::default()

@@ -14,7 +14,7 @@ use lexe_bot_core::{
     ids::NodeId,
     log::{BlobRef, Gate, Node, Part, Payload, Prompt},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 
 use crate::{
@@ -83,10 +83,10 @@ pub(super) struct Call {
 /// A call's arguments.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) enum Arguments {
-    /// As JSON, as they parsed.
+    /// As JSON, as they parsed: what entries held before they kept the text.
     #[serde(rename = "arguments")]
     Json(Value),
-    /// As the model wrote them, as they aren't JSON.
+    /// As the model wrote them, JSON or not.
     #[serde(rename = "text")]
     Text(String),
 }
@@ -150,7 +150,7 @@ impl From<&ToolCall> for Call {
         Self {
             id: call.id.clone(),
             name: call.name.clone(),
-            arguments: Arguments::parse(&call.arguments),
+            arguments: Arguments::Text(call.arguments.clone()),
             cut: None,
         }
     }
@@ -167,16 +167,6 @@ impl From<&Call> for ToolCall {
 }
 
 impl Arguments {
-    /// The arguments in `text`, as the model wrote them.
-    pub(super) fn parse(text: &str) -> Self {
-        // Some models send no text for no arguments.
-        if text.trim().is_empty() {
-            return Self::Json(json!({}));
-        }
-        serde_json::from_str(text)
-            .map_or_else(|_| Self::Text(text.to_owned()), Self::Json)
-    }
-
     /// As text, as a call's node holds them.
     pub(super) fn text(&self) -> String {
         match self {
@@ -185,11 +175,15 @@ impl Arguments {
         }
     }
 
-    /// As a request sends them back. An endpoint may refuse arguments that
-    /// aren't JSON, so an empty object stands in for them.
+    /// As a request sends them back: byte for byte as the model wrote
+    /// them, if they are JSON. An endpoint may refuse arguments that aren't,
+    /// so an empty object stands in for them.
     pub(super) fn for_request(&self) -> String {
         match self {
             Self::Json(value) => value.to_string(),
+            Self::Text(text)
+                if serde_json::from_str::<IgnoredAny>(text).is_ok() =>
+                text.clone(),
             Self::Text(_) => "{}".to_owned(),
         }
     }
@@ -198,10 +192,10 @@ impl Arguments {
     pub(super) fn input(&self) -> Result<Value, String> {
         match self {
             Self::Json(value) => Ok(value.clone()),
-            Self::Text(text) => match serde_json::from_str::<Value>(text) {
-                Ok(_) => unreachable!("Text is kept only if it isn't JSON"),
-                Err(e) => Err(format!("Invalid arguments: {e}")),
-            },
+            // Some models send no text for no arguments.
+            Self::Text(text) if text.trim().is_empty() => Ok(json!({})),
+            Self::Text(text) => serde_json::from_str(text)
+                .map_err(|e| format!("Invalid arguments: {e}")),
         }
     }
 }
@@ -577,7 +571,7 @@ mod test {
         Call {
             id: id.to_owned(),
             name: "read".to_owned(),
-            arguments: Arguments::Json(json!({ "path": id })),
+            arguments: Arguments::Text(format!(r#"{{"path":"{id}"}}"#)),
             cut: None,
         }
     }
@@ -641,11 +635,18 @@ mod test {
             ..Entry::default()
         };
         let json = serde_json::to_string(&entry).unwrap();
-        let a = r#"{"id":"a","name":"read","arguments":{"path":"a"}}"#;
+        let a = r#"{"id":"a","name":"read","text":"{\"path\":\"a\"}"}"#;
         let b =
             r#"{"id":"b","name":"write","text":"{\"path\": \"b","cut":9000}"#;
         assert_eq!(json, format!(r#"{{"v":1,"calls":[{a},{b}]}}"#));
         assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), entry);
+
+        // Entries from before calls kept their text still read.
+        let a = r#"{"id":"a","name":"read","arguments":{"path":"a"}}"#;
+        let old = format!(r#"{{"v":1,"calls":[{a}]}}"#);
+        let old = serde_json::from_str::<Entry>(&old);
+        let arguments = &old.unwrap().calls[0].arguments;
+        assert_eq!(arguments, &Arguments::Json(json!({ "path": "a" })));
         assert!(serde_json::from_str::<Entry>(r#"{"v":2}"#).is_err());
         assert!(serde_json::from_str::<Entry>(r#"{"scripted":true}"#).is_err());
     }
@@ -716,12 +717,17 @@ mod test {
         );
     }
 
-    /// Arguments that aren't JSON are kept as written, and a request sends an
-    /// empty object for them.
+    /// A request sends arguments back as the model wrote them, or an empty
+    /// object for arguments that aren't JSON.
     #[test]
-    fn arguments_that_arent_json_are_sent_as_an_empty_object() {
-        let arguments = Arguments::parse("{\"path\": ");
-        assert_eq!(arguments, Arguments::Text("{\"path\": ".to_owned()));
+    fn arguments_are_sent_back_as_written() {
+        let written = "{\"b\": 1, \"a\": [2.5]}";
+        let arguments = Arguments::Text(written.to_owned());
+        assert_eq!(arguments.text(), written);
+        assert_eq!(arguments.for_request(), written);
+        assert_eq!(arguments.input().unwrap(), json!({ "a": [2.5], "b": 1 }));
+
+        let arguments = Arguments::Text("{\"path\": ".to_owned());
         assert_eq!(arguments.text(), "{\"path\": ");
         assert_eq!(arguments.for_request(), "{}");
         assert!(
@@ -731,9 +737,9 @@ mod test {
                 .starts_with("Invalid arguments")
         );
 
-        let arguments = Arguments::parse("{\"b\": 1, \"a\": [2.5]}");
-        assert_eq!(arguments.for_request(), "{\"a\":[2.5],\"b\":1}");
-        assert_eq!(Arguments::parse(" ").input().unwrap(), json!({}));
+        let none = Arguments::Text(" ".to_owned());
+        assert_eq!(none.for_request(), "{}");
+        assert_eq!(none.input().unwrap(), json!({}));
     }
 
     #[test]
