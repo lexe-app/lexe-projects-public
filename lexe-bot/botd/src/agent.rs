@@ -13,18 +13,26 @@ use std::{
 
 use anyhow::Context;
 use async_trait::async_trait;
+use futures_util::stream;
 use lexe_bot_agent::{
     agent::{AgentHarness, ModelConfig, Models},
     computer::{
-        Computer, ComputerError, DirEntry, Exec, ExecStream,
+        Computer, ComputerError, DirEntry, Exec, ExecEvent, ExecStream,
         local::LocalComputer, remote::RemoteComputer, server,
     },
-    harness::{Harness, Turn},
+    harness::{Harness, SinkError, Turn, TurnSink},
     provider::{Provider, Request, openai::OpenAi},
-    tools::{self, Tool},
+    tools::{self, Tool, ToolContext, ToolError},
 };
-use lexe_bot_core::{api, ids::ModelId, log::Prompt, session::ComputerState};
+use lexe_bot_core::{
+    api,
+    ids::{ModelId, NodeId},
+    log::{Gate, Mode, Payload, Prompt},
+    session::{ComputerState, DeltaField},
+};
+use lexe_byte_array::ByteArray;
 use secrecy::SecretString;
+use serde_json::Value;
 use tokio::net::TcpListener;
 
 use crate::{start::Place, tap::Tap};
@@ -40,12 +48,13 @@ pub trait Wiring: Send + Sync {
         provider: &api::Provider,
     ) -> Arc<dyn Provider>;
 
-    /// The harness, calling the model through `tap`, with `tools` besides
-    /// its own.
+    /// The harness of a home at `place`, calling the model through `tap`,
+    /// with `tools` besides its own.
     fn harness(
         &self,
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
+        place: &Place,
     ) -> Arc<dyn Agent>;
 
     /// The computer of a home at `place`. On a machine, its file calls must
@@ -92,9 +101,20 @@ impl Wiring for RealWiring {
         &self,
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
+        place: &Place,
     ) -> Arc<dyn Agent> {
         let models = models(tap.models());
-        let tools = tools::builtin().into_iter().chain(tools).collect();
+        // On a machine, `search` runs through `exec`, which no file guard
+        // sees, so it gets one of its own.
+        let builtin = tools::builtin().into_iter().map(|tool| match place {
+            Place::Machine { state_dir } if tool.name() == "search" => {
+                let dir = StateDir::new(self.home.clone(), state_dir);
+                let dir = Arc::new(dir);
+                Arc::new(GuardedSearch { search: tool, dir }) as Arc<dyn Tool>
+            }
+            _ => tool,
+        });
+        let tools = builtin.chain(tools).collect();
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
@@ -163,10 +183,20 @@ pub async fn serve_computer(listen: SocketAddr) -> anyhow::Result<()> {
 // --- Computer --- //
 
 /// A machine, whose file calls refuse paths inside `botd`'s state
-/// directory, which the agent, as `botd`'s user, could otherwise read. Its
-/// commands can still reach them.
+/// directory, which the agent, as `botd`'s user, could otherwise read.
+///
+/// It checks a path, then the call opens it by name again, so a process
+/// that swaps in a link in between wins the race; that takes a process
+/// running alongside, as only a command can be, and a command can read the
+/// directory anyway. Only keeping the agent's processes out of the
+/// directory would stop both.
 struct Guarded {
     computer: LocalComputer,
+    dir: Arc<StateDir>,
+}
+
+/// The state directory, as a guard checks paths against it.
+struct StateDir {
     /// Where relative paths resolve.
     home: PathBuf,
     /// The state directory, resolved.
@@ -177,6 +207,18 @@ impl Guarded {
     fn new(home: PathBuf, state_dir: &Path) -> Self {
         Self {
             computer: LocalComputer::new(home.clone()),
+            dir: Arc::new(StateDir::new(home, state_dir)),
+        }
+    }
+
+    fn check(&self, path: &Path) -> Result<(), ComputerError> {
+        self.dir.check(path)
+    }
+}
+
+impl StateDir {
+    fn new(home: PathBuf, state_dir: &Path) -> Self {
+        Self {
             private: Self::resolved(state_dir),
             home,
         }
@@ -251,8 +293,192 @@ impl Computer for Guarded {
     }
 }
 
+// --- Search --- //
+
+/// `search` on a machine: refuses a path inside the state directory, and
+/// drops each match in a file inside it, as when it searches above it.
+/// Ripgrep and the grep it falls back to both print a match's file, then a
+/// NUL, which the drop reads.
+struct GuardedSearch {
+    search: Arc<dyn Tool>,
+    dir: Arc<StateDir>,
+}
+
+/// The computer a guarded search runs on: the home's, but for what it
+/// drops from each command's output.
+struct Excluding<'a> {
+    computer: &'a dyn Computer,
+    dir: Arc<StateDir>,
+}
+
+/// A sink for a tool that streams nothing.
+struct Quiet;
+
+#[async_trait]
+impl Tool for GuardedSearch {
+    fn name(&self) -> &str {
+        self.search.name()
+    }
+
+    fn description(&self) -> &str {
+        self.search.description()
+    }
+
+    fn schema(&self) -> Value {
+        self.search.schema()
+    }
+
+    fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
+        self.search.gate(mode, input)
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        self.search.snippet()
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        self.search.guidelines()
+    }
+
+    fn cancellable(&self) -> bool {
+        self.search.cancellable()
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        let path = input.get("path").and_then(Value::as_str).unwrap_or("");
+        self.dir.check(&helpers::tool_path(path))?;
+        let computer = cx.computer().await?;
+        let excluding = Excluding {
+            computer,
+            dir: self.dir.clone(),
+        };
+        let mut quiet = Quiet;
+        let item = NodeId::from_array([0; 16]);
+        let mut cx = ToolContext::new(&excluding, &mut quiet, item);
+        self.search.run(input, &mut cx).await
+    }
+}
+
+#[async_trait]
+impl Computer for Excluding<'_> {
+    fn state(&self) -> ComputerState {
+        self.computer.state()
+    }
+
+    async fn ready(&self) -> Result<(), ComputerError> {
+        self.computer.ready().await
+    }
+
+    async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError> {
+        let events = self.computer.exec(cmd).await?;
+        let state = (events, Vec::new(), self.dir.clone(), None);
+        let events = stream::unfold(state, |state| async move {
+            let (mut events, mut held, dir, mut exit) = state;
+            loop {
+                if let Some(exit) = exit.take() {
+                    return Some((exit, (events, held, dir, None)));
+                }
+                let event = match events.next().await {
+                    Some(ExecEvent::Stdout(data)) => {
+                        held.extend_from_slice(&data);
+                        // Only whole lines go out.
+                        let Some(end) = held.iter().rposition(|b| *b == b'\n')
+                        else {
+                            continue;
+                        };
+                        let lines = held.drain(..=end).collect::<Vec<_>>();
+                        ExecEvent::Stdout(dir.kept(&lines))
+                    }
+                    Some(ExecEvent::Exit(status)) => {
+                        let last = std::mem::take(&mut held);
+                        exit = Some(ExecEvent::Exit(status));
+                        ExecEvent::Stdout(dir.kept(&last))
+                    }
+                    Some(event) => event,
+                    None => return None,
+                };
+                return Some((event, (events, held, dir, exit)));
+            }
+        });
+        Ok(ExecStream::new(events))
+    }
+
+    async fn read(
+        &self,
+        path: &Path,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ComputerError> {
+        self.computer.read(path, range).await
+    }
+
+    async fn write(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        self.computer.write(path, data).await
+    }
+
+    async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+        self.computer.list(path).await
+    }
+}
+
+#[async_trait]
+impl TurnSink for Quiet {
+    fn begin(&mut self) -> NodeId {
+        NodeId::from_array([0; 16])
+    }
+
+    fn delta(&mut self, _: NodeId, _: DeltaField, _: &str) {}
+
+    async fn finish(
+        &mut self,
+        _: NodeId,
+        _: Payload,
+        _: Option<String>,
+    ) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
+impl StateDir {
+    /// Of a search's output, `lines`, those of no file inside the state
+    /// directory.
+    fn kept(&self, lines: &[u8]) -> Vec<u8> {
+        lines
+            .split_inclusive(|byte| *byte == b'\n')
+            .filter(|line| {
+                let Some(nul) = line.iter().position(|byte| *byte == 0) else {
+                    return true;
+                };
+                let file = String::from_utf8_lossy(&line[..nul]);
+                self.check(Path::new(file.as_ref())).is_ok()
+            })
+            .flatten()
+            .copied()
+            .collect()
+    }
+}
+
 mod helpers {
     use super::*;
+
+    /// `path` as the agent's tools take it: `~` is the home, and a leading
+    /// `@` goes.
+    pub(super) fn tool_path(path: &str) -> PathBuf {
+        let path = path.strip_prefix('@').unwrap_or(path);
+        match path.strip_prefix('~') {
+            Some("") => PathBuf::new(),
+            Some(rest) if rest.starts_with('/') =>
+                PathBuf::from(rest.trim_start_matches('/')),
+            _ => PathBuf::from(path),
+        }
+    }
 
     /// The user's home directory, where a machine's agent works.
     pub(super) fn home_dir() -> PathBuf {
@@ -324,5 +550,55 @@ mod test {
         let read = computer.read(Path::new("notes.txt"), None).await;
         assert_eq!(read.unwrap(), b"hi");
         assert_eq!(fs::read_to_string(state.join("secret")).unwrap(), "hex");
+    }
+
+    /// Runs `search` on `computer`, as a harness would.
+    async fn search(
+        search: &GuardedSearch,
+        computer: &dyn Computer,
+        input: Value,
+    ) -> Result<String, ToolError> {
+        let mut quiet = Quiet;
+        let item = NodeId::from_array([1; 16]);
+        let mut cx = ToolContext::new(computer, &mut quiet, item);
+        search.run(input, &mut cx).await
+    }
+
+    /// A search on a machine refuses a path inside the state directory,
+    /// however it is put, and drops what it finds there when it searches
+    /// above it, as ripgrep or grep prints it.
+    #[tokio::test]
+    async fn the_state_directory_is_kept_from_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let state = home.join("state");
+        fs::create_dir(&state).unwrap();
+        fs::write(state.join("secret"), "the hex\n").unwrap();
+        fs::write(home.join("notes.txt"), "the hex is elsewhere\n").unwrap();
+        let dir = Arc::new(StateDir::new(home.clone(), &state));
+        let builtin = tools::builtin()
+            .into_iter()
+            .find(|tool| tool.name() == "search");
+        let guarded = GuardedSearch {
+            search: builtin.unwrap(),
+            dir: dir.clone(),
+        };
+        let computer = LocalComputer::new(home.clone());
+
+        let paths = ["state", "./state", "~/state", "@state", "a/../state/"];
+        for path in paths {
+            let input = serde_json::json!({ "pattern": "hex", "path": path });
+            let found = search(&guarded, &computer, input).await;
+            assert!(found.is_err(), "{path}: {found:?}");
+        }
+        let input = serde_json::json!({ "pattern": "hex" });
+        let found = search(&guarded, &computer, input).await.unwrap();
+        assert!(found.contains("notes.txt"), "{found}");
+        assert!(!found.contains("secret"), "{found}");
+
+        let lines =
+            b"state/secret\x002:the hex\n./notes.txt\x001:the hex\n--\n";
+        let kept = dir.kept(lines);
+        assert_eq!(kept, b"./notes.txt\x001:the hex\n--\n");
     }
 }

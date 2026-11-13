@@ -9,6 +9,7 @@ mod refusals;
 mod restart;
 mod rollback;
 mod routines;
+mod secrets;
 mod sessions;
 mod unreliable;
 
@@ -219,6 +220,17 @@ impl Watcher {
             }
         }
         error
+    }
+
+    /// The text streamed to it since the last call.
+    fn streamed(&mut self) -> String {
+        let mut streamed = String::new();
+        while let Ok((_, Outbound::Session(message))) = self.0.try_recv() {
+            if let ToClient::Delta { text, .. } = message {
+                streamed.push_str(&text);
+            }
+        }
+        streamed
     }
 
     /// How many finished nodes it was told of since the last call.

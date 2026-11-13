@@ -23,6 +23,7 @@ use crate::{
     log::{AppendError, HomeLog},
     pairing::Pairing,
     plan::Answers,
+    secrets::Secrets,
     start::Place,
     tap::Tap,
 };
@@ -42,6 +43,8 @@ pub struct Home {
     pub psk: SessionPsk,
     /// A machine home's paired devices and open code; `None` on the cloud.
     pub pairing: Option<Mutex<Pairing>>,
+    /// What the home holds in confidence.
+    pub secrets: Arc<Secrets>,
     /// Each lane at work, to stop its chat's run.
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
     /// Set once the home starts to stop.

@@ -28,6 +28,7 @@ mod plan;
 mod relay;
 pub mod run;
 mod schedule;
+mod secrets;
 pub mod start;
 mod tap;
 #[cfg(any(test, feature = "test-utils"))]

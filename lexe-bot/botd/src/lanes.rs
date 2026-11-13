@@ -6,7 +6,7 @@
 //! needs nothing but the log. A lane with nothing pending ends.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::{self, Future},
     pin::Pin,
     sync::{Arc, Mutex},
@@ -32,7 +32,9 @@ use crate::{
     home::Home,
     log::AppendError,
     plan::{self, Answers, Plan, Rules, TurnPlan},
-    schedule, time,
+    schedule,
+    secrets::Streamed,
+    time,
 };
 
 /// A lane: a chat's, or `None` for the requests about no chat.
@@ -228,6 +230,7 @@ impl ChatLane {
             ties: handed.ties.clone(),
             stopped: handed.stopped.subscribe(),
             in_flight: None,
+            streams: HashMap::new(),
         };
         let turn = home.log.read(|model| home.turn(model, &chat));
         let rules = Rules::of(&home);
@@ -442,6 +445,8 @@ struct ChatSink {
     stopped: watch::Receiver<bool>,
     /// The node a stop cut the wait for short, and its append.
     in_flight: Option<(NodeId, Append)>,
+    /// Each field of each item streaming, scrubbed as it goes.
+    streams: HashMap<(NodeId, DeltaField), Streamed>,
 }
 
 /// A change being answered: the requests it answers, and how.
@@ -462,7 +467,12 @@ impl TurnSink for ChatSink {
     }
 
     fn delta(&mut self, item: NodeId, field: DeltaField, text: &str) {
-        self.home.hub.delta(self.chat, item, field, text);
+        let secrets = &self.home.secrets;
+        let streamed = self.streams.entry((item, field)).or_default();
+        let text = streamed.push(secrets, text);
+        if !text.is_empty() {
+            self.home.hub.delta(self.chat, item, field, &text);
+        }
     }
 
     async fn finish(
@@ -476,6 +486,20 @@ impl TurnSink for ChatSink {
         if self.home.stopping() {
             return Err(SinkError("The home is stopping".to_owned()));
         }
+        // What the item's streams held back goes out, and nothing of it
+        // carries a secret.
+        let secrets = &self.home.secrets;
+        let fields = self.streams.keys().filter(|(of, _)| *of == item);
+        for (item, field) in fields.copied().collect::<Vec<_>>() {
+            let streamed = self.streams.remove(&(item, field)).expect("Has");
+            let text = streamed.finish(secrets);
+            if !text.is_empty() {
+                self.home.hub.delta(self.chat, item, field, &text);
+            }
+        }
+        secrets.scrub_payload(&mut payload);
+        let harness =
+            harness.map(|harness| secrets.scrub(&harness).into_owned());
         let tie = self.ties.lock().unwrap().remove(&item);
         let mut re = None;
         match (tie, &mut payload) {

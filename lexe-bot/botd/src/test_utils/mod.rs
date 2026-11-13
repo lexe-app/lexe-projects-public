@@ -288,7 +288,12 @@ impl Wiring for TestWiring {
         Arc::new(FixedProvider)
     }
 
-    fn harness(&self, _: Arc<Tap>, _: Vec<Arc<dyn Tool>>) -> Arc<dyn Agent> {
+    fn harness(
+        &self,
+        _: Arc<Tap>,
+        _: Vec<Arc<dyn Tool>>,
+        _: &Place,
+    ) -> Arc<dyn Agent> {
         self.harness.clone()
     }
 

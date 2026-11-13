@@ -1,7 +1,8 @@
 //! The inference tap: every model request goes through it. It picks a model
 //! the provider serves, names the provider's prompt cache for the chat,
-//! retries what may be retried, counts the tokens each model used for
-//! `home/usage`, and sends prefills.
+//! takes out what the home holds in confidence, retries what may be
+//! retried, counts the tokens each model used for `home/usage`, and sends
+//! prefills.
 
 use std::{
     collections::BTreeMap,
@@ -26,6 +27,8 @@ use lexe_hex::hex;
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 
+use crate::secrets::Secrets;
+
 /// Wraps the provider. See the module docs.
 pub struct Tap {
     inner: Arc<dyn Provider>,
@@ -37,6 +40,8 @@ pub struct Tap {
     usage: Arc<Mutex<BTreeMap<ModelId, Usage>>>,
     /// When each chat was last prefilled.
     prefilled: Mutex<BTreeMap<ChatId, Instant>>,
+    /// Taken out of every request.
+    secrets: Arc<Secrets>,
 }
 
 impl Tap {
@@ -55,6 +60,7 @@ impl Tap {
         inner: Arc<dyn Provider>,
         cache: CacheSecret,
         provider: &api::Provider,
+        secrets: Arc<Secrets>,
     ) -> Self {
         Self {
             inner,
@@ -63,6 +69,7 @@ impl Tap {
             default_model: provider.default_model.clone(),
             usage: Arc::new(Mutex::new(BTreeMap::new())),
             prefilled: Mutex::new(BTreeMap::new()),
+            secrets,
         }
     }
 
@@ -167,11 +174,12 @@ impl Provider for Tap {
     ) -> Result<ResponseStream, ProviderError> {
         let model = self.model(Some(&request.model));
         let cache_key = self.cache_key(request.cache_key.as_deref());
-        let request = Request {
+        let mut request = Request {
             model: model.clone(),
             cache_key: Some(cache_key),
             ..request
         };
+        self.secrets.scrub_request(&mut request);
 
         // Sends it until it starts streaming, or fails for good.
         let mut wait = Self::RETRY_AFTER;
@@ -210,7 +218,7 @@ impl Provider for Tap {
 
 #[cfg(test)]
 mod test {
-    use lexe_bot_agent::provider::{Response, Stop};
+    use lexe_bot_agent::provider::{Message, Response, Stop};
     use lexe_bot_core::keys::AgentSecret;
     use secrecy::Secret;
 
@@ -251,10 +259,16 @@ mod test {
         }
     }
 
+    /// A secret of the home's, which every request names.
+    const SECRET: &str =
+        "abababababababababababababababababababababababababababababababab";
+
     fn request(model: &str, root: Option<NodeId>) -> Request {
         Request {
             model: ModelId::from(model),
-            messages: Vec::new(),
+            messages: vec![Message::User {
+                text: format!("A is {SECRET}"),
+            }],
             tools: Vec::new(),
             max_tokens: None,
             cache_key: root.map(|root| root.to_string()),
@@ -272,7 +286,8 @@ mod test {
         };
         let secret = AgentSecret::new(Secret::new([1; 32]));
         let cache = secret.derive_cache_secret();
-        let tap = Tap::new(flaky.clone(), cache, &provider);
+        let secrets = Arc::new(Secrets::new([SECRET.to_owned()]));
+        let tap = Tap::new(flaky.clone(), cache, &provider, secrets);
         let a = NodeId::from_array([1; 16]);
         let b = NodeId::from_array([2; 16]);
 
@@ -299,6 +314,12 @@ mod test {
         assert_eq!(keys[0], keys[4]);
         assert_ne!(keys[0], keys[2]);
         assert_ne!(keys[0], a.to_string());
+
+        // None carried the secret.
+        let scrubbed = [Message::User {
+            text: "A is [secret]".to_owned(),
+        }];
+        assert!(sent.iter().all(|r| r.messages == scrubbed));
 
         let usage = tap.take_usage();
         assert_eq!(usage[&ModelId::from("kimi-k3")].input_tokens, 20);

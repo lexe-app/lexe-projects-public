@@ -121,8 +121,17 @@ It starts in one of two ways:
   The agent works in `$HOME`, and its commands run as that user too, so
   they could read what `botd` keeps there.
   Nothing `botd` was given in confidence is in their environment, and its
-  file tools refuse paths inside the state directory, but that is no wall
-  against a shell.
+  file tools and `search` refuse paths inside the state directory.
+
+Nothing a home holds in confidence leaves it: the agent secret, the home
+key and the keys derived from them, the provider's key and the paired
+devices' keys are each replaced with a marker in every node it stores or
+streams, and in every request to the model.
+That, with the guards above, stops what an ungated tool, an accident or a
+naive injection would carry out, but not a shell command, run with
+approval, that encodes what it reads.
+Keeping the agent's processes out of the state directory, with a sandbox,
+would stop that too, and is a later task.
 
 Every model request goes through `botd`'s tap, which picks a model the
 provider serves, retries what may pass, and counts the tokens for

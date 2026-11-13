@@ -309,6 +309,7 @@ impl Session {
             }
             HomeEvent::Paired { device_pk } => {
                 tracing::info!("Paired device {device_pk}");
+                self.home.secrets.add(&device_pk.to_string());
                 if let Some(pairing) = &self.home.pairing
                     && let Err(error) =
                         pairing.lock().unwrap().paired(device_pk)

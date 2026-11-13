@@ -12,6 +12,8 @@ use std::{
 use anyhow::{Context, bail};
 use futures_util::future;
 use lexe_bot_core::{api::UsageReport, ids::WriterId, log::Body};
+use lexe_hex::hex;
+use secrecy::ExposeSecret;
 use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
@@ -23,6 +25,7 @@ use crate::{
     log::{HomeLog, Replica},
     pairing::Pairing,
     relay, schedule,
+    secrets::Secrets,
     start::{MachineFiles, Place, Start},
     tap::Tap,
 };
@@ -91,6 +94,7 @@ impl Running {
             Place::Cloud { .. } => (None, None),
         };
         let pk = *home_key.public_key();
+        let home_key_hex = hex::encode(home_key.expose_secret());
         let log = HomeLog::open(
             WriterId::from(id),
             home_key,
@@ -116,11 +120,36 @@ impl Running {
         let seq = log.read(|model| model.seq());
         tracing::info!("Home {id} read the log to {seq}");
 
+        // What the home holds in confidence, which nothing it sends out
+        // carries.
+        let paired = pairing.iter().flat_map(|pairing| {
+            let keys = pairing.lock().unwrap().keys().to_vec();
+            keys.into_iter().map(|key| key.to_string())
+        });
+        let derived = [
+            *secret.expose_secret(),
+            *secret.derive_agent_key_pair().secret_key(),
+            *secret.derive_home_key(&id).expose_secret(),
+            *secret.derive_session_psk(&id).expose_secret(),
+            *secret.derive_cache_secret().expose_secret(),
+        ];
+        let secrets = derived
+            .iter()
+            .map(|secret| hex::encode(secret))
+            .chain([home_key_hex, started.provider.key.clone()])
+            .chain(paired);
+        let secrets = Arc::new(Secrets::new(secrets.collect::<Vec<_>>()));
+
         let provider = wiring.provider(&config.provider_url, &started.provider);
         let cache = secret.derive_cache_secret();
-        let tap = Arc::new(Tap::new(provider, cache, &started.provider));
+        let tap = Arc::new(Tap::new(
+            provider,
+            cache,
+            &started.provider,
+            secrets.clone(),
+        ));
         let tools = schedule::tools(log.clone(), id);
-        let harness = wiring.harness(tap.clone(), tools);
+        let harness = wiring.harness(tap.clone(), tools, &place);
         let prompt = harness.prompt();
         let computer = wiring.computer(&place);
         let home = Arc::new(Home {
@@ -135,6 +164,7 @@ impl Running {
             tap,
             prompt,
             pairing,
+            secrets,
             lanes: Mutex::new(BTreeMap::new()),
             shutdown: watch::channel(false).0,
         });
