@@ -240,7 +240,6 @@ impl Renderer<'_> {
     /// The blocks of an item the chat's home streams.
     fn live(&mut self, live: &LiveItem) {
         let id = live.id;
-        let streaming = !live.finished;
         if !live.reasoning.text().is_empty() {
             self.push(
                 reasoning_key(id),
@@ -248,7 +247,7 @@ impl Renderer<'_> {
                 BlockContent::Reasoning {
                     node: id.to_string(),
                     markdown: live.reasoning.blocks(),
-                    streaming,
+                    streaming: true,
                 },
             );
         }
@@ -259,7 +258,7 @@ impl Renderer<'_> {
                 BlockContent::Assistant {
                     node: id.to_string(),
                     markdown: live.text.blocks(),
-                    streaming,
+                    streaming: true,
                     model: String::new(),
                     branches: None,
                 },
@@ -617,6 +616,7 @@ mod test {
                     field,
                     text: text.to_owned(),
                 },
+                0,
             );
         }
 
@@ -888,6 +888,57 @@ mod test {
         assert_eq!(by(&mut log, id(6)), Some(Some("Phone".to_owned())));
     }
 
+    /// A session speaks only for its own home's chats, and what it streams
+    /// stays streaming until the log has its node: after the run ends, for
+    /// a while, then it goes.
+    #[test]
+    fn a_session_streams_only_its_own() {
+        let mut log = started();
+        let other_home = HomeId::from_array([0xa2; 16]);
+        let delta = |text: &str| ToClient::Delta {
+            chat: chat(),
+            item: id(9),
+            field: DeltaField::Text,
+            text: text.to_owned(),
+        };
+        let run = |state| {
+            ToClient::Run(Run {
+                chat: chat(),
+                state,
+                error: None,
+            })
+        };
+        log.state.on_message(other_home, delta("Not its chat"), 0);
+        log.state.on_message(other_home, run(RunState::Thinking), 0);
+        assert!(log.state.live.is_empty());
+        assert_eq!(log.state.chat_view().unwrap().run, RunView::Idle);
+
+        log.state.on_message(home(), delta("Streamed"), 0);
+        let item = ToClient::Item {
+            chat: chat(),
+            node: id(9),
+        };
+        log.state.on_message(home(), item, 0);
+        log.state.on_message(home(), run(RunState::Idle), 1_000);
+        let streaming = |log: &mut Log| {
+            log.blocks().iter().any(|b| {
+                matches!(
+                    b.content,
+                    BlockContent::Assistant {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(streaming(&mut log));
+        log.state.prune_live(10_999);
+        assert!(streaming(&mut log));
+        log.state.prune_live(11_000);
+        assert!(!streaming(&mut log));
+        assert_eq!(log.keys().len(), 2);
+    }
+
     /// A request of this device's that the log rejects says so, naming it.
     #[test]
     fn a_rejected_request_says_so() {
@@ -981,6 +1032,7 @@ mod test {
                 state: RunState::Thinking,
                 error: None,
             }),
+            0,
         );
         log.delta(id(4), DeltaField::Reasoning, "Hmm");
         log.delta(id(4), DeltaField::Text, "# Title\n\nSome ");
@@ -1012,6 +1064,7 @@ mod test {
                 chat: chat(),
                 node: id(4),
             },
+            0,
         );
         log.assistant(id(4), "# Title\n\nSome *text*", "Hmm");
         let logged = log.blocks();

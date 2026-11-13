@@ -14,12 +14,15 @@ use lexe_bot_core::{
     api::{HomeStatus, HomesResponse, TokenMessage},
     ids::HomeId,
     log::{Body, Home, HomeKind},
-    session::{ClientEvent, ClientSession, PairError, ToHome},
+    session::{
+        ClientEvent, ClientSession, PairError, RunState, ToClient, ToHome,
+    },
 };
 use lexe_cloud_core::api::DesktopState;
 use lexe_crypto::rng::SysRng;
 
 use crate::{
+    account::AccountState,
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
     view::{
@@ -273,6 +276,18 @@ impl Ctx {
         Ok(Ended::Stopped)
     }
 
+    /// Drops, once its time is up, what was streamed for a run that ended
+    /// and that the log never had.
+    fn prune_live_later(&self) {
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            let grace = Duration::from_millis(AccountState::LIVE_GRACE_MS);
+            ctx.platform.sleep(grace).await;
+            let now = ctx.platform.now_ms();
+            ctx.update_account(|account| account.state.prune_live(now));
+        }));
+    }
+
     fn on_event(
         &self,
         home: HomeId,
@@ -309,9 +324,17 @@ impl Ctx {
                 }
             }
             ClientEvent::Message(message) => {
+                let idle = matches!(
+                    &message,
+                    ToClient::Run(run) if run.state == RunState::Idle
+                );
+                let now = self.platform.now_ms();
                 self.update_account(|account| {
-                    account.state.on_message(home, message);
+                    account.state.on_message(home, message, now);
                 });
+                if idle {
+                    self.prune_live_later();
+                }
             }
             ClientEvent::PairRequired => self.connection(home, unpaired(None)),
             ClientEvent::PairFailed => self.connection(

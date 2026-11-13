@@ -1130,10 +1130,30 @@ impl Ctx {
         if !fake.session || !watched {
             return;
         }
+        let idle = matches!(
+            &message,
+            ToClient::Run(run) if run.state == RunState::Idle
+        );
+        let now = self.platform.now_ms();
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                account.state.on_message(home, message);
+                account.state.on_message(home, message, now);
             });
+        }
+        // What was streamed for the run goes once its time is up, unless
+        // the log had it.
+        if idle {
+            let ctx = self.clone();
+            self.platform.spawn(Box::pin(async move {
+                let grace = Duration::from_millis(AccountState::LIVE_GRACE_MS);
+                ctx.platform.sleep(grace).await;
+                let now = ctx.platform.now_ms();
+                if let Some(client) = ctx.client.upgrade() {
+                    client.update_account(|account| {
+                        account.state.prune_live(now)
+                    });
+                }
+            }));
         }
     }
 }
@@ -1356,7 +1376,7 @@ impl World {
         for home in self.homes.values() {
             state.connections.insert(home.id, home.connection());
             if home.session {
-                state.on_message(home.id, home.status());
+                state.on_message(home.id, home.status(), 0);
             }
         }
         state.credits = self.credits();

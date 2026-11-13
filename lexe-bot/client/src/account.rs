@@ -100,8 +100,9 @@ pub(crate) struct LiveItem {
     pub reasoning: MarkdownStream,
     pub tool_input: String,
     pub tool_output: String,
-    /// The home finished it; the log has it or will.
-    pub finished: bool,
+    /// When its run went idle without the log having it, in unix
+    /// milliseconds: it goes [`AccountState::LIVE_GRACE_MS`] later.
+    pub idle_since: Option<u64>,
 }
 
 /// What the replica keeps of a record, by the model's verdict.
@@ -173,6 +174,9 @@ pub(crate) enum MarkdownField {
 impl AccountState {
     /// How many of this device's records [`Self::recent`] keeps.
     const RECENT: usize = 64;
+    /// How long what was streamed stays, once its run ended, for its node
+    /// to arrive from the log.
+    pub const LIVE_GRACE_MS: u64 = 10_000;
 
     /// The state of an account whose key is `account_pk`, on device `device`.
     pub fn new(device: WriterId, account_pk: ed25519::PublicKey) -> Self {
@@ -354,8 +358,12 @@ impl AccountState {
         }
     }
 
-    /// Takes a message from `home`'s session.
-    pub fn on_message(&mut self, home: HomeId, message: ToClient) {
+    /// Takes a message from `home`'s session, at `now` in unix milliseconds.
+    /// A session speaks only for the chats whose home, by the log, is its
+    /// own, and what it streams stays streaming until the log has it.
+    pub fn on_message(&mut self, home: HomeId, message: ToClient, now: u64) {
+        let ours =
+            |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
         match message {
             ToClient::Status { computer, runs } => {
                 if let Some(HomeState::Online { computer: shown }) =
@@ -368,7 +376,9 @@ impl AccountState {
                     self.runs.remove(&chat);
                 }
                 for run in runs {
-                    self.runs.insert(run.chat, run.state);
+                    if ours(self, &run.chat) {
+                        self.runs.insert(run.chat, run.state);
+                    }
                 }
             }
             ToClient::Delta {
@@ -379,7 +389,10 @@ impl AccountState {
             } => {
                 // Drop deltas still in flight for a chat no longer open, and
                 // late ones for an item the log has.
-                if self.open != Some(chat) || self.model.node(&item).is_some() {
+                if !ours(self, &chat)
+                    || self.open != Some(chat)
+                    || self.model.node(&item).is_some()
+                {
                     return;
                 }
                 let live = match self.live.iter().position(|l| l.id == item) {
@@ -392,7 +405,7 @@ impl AccountState {
                             reasoning: MarkdownStream::new(),
                             tool_input: String::new(),
                             tool_output: String::new(),
-                            finished: false,
+                            idle_since: None,
                         });
                         self.live.last_mut().expect("Just pushed")
                     }
@@ -405,17 +418,19 @@ impl AccountState {
                     DeltaField::Unknown => (),
                 }
             }
-            ToClient::Item { node, .. } => {
-                if let Some(live) = self.live.iter_mut().find(|l| l.id == node)
-                {
-                    live.finished = true;
-                }
-            }
+            // Only its node in the log finishes an item.
+            ToClient::Item { .. } => (),
             ToClient::Run(run) => {
-                // An item still unfinished when its run ends never will be.
+                if !ours(self, &run.chat) {
+                    return;
+                }
+                // What the log doesn't have when the run ends may be on its
+                // way, for a while.
                 if run.state == RunState::Idle {
-                    let chat = run.chat;
-                    self.live.retain(|l| l.chat != chat || l.finished);
+                    let live = self.live.iter_mut();
+                    for live in live.filter(|live| live.chat == run.chat) {
+                        live.idle_since.get_or_insert(now);
+                    }
                 }
                 self.runs.insert(run.chat, run.state);
             }
@@ -425,6 +440,13 @@ impl AccountState {
             | ToClient::PairFailed
             | ToClient::Unknown => (),
         }
+    }
+
+    /// Drops what was streamed for runs that ended
+    /// [`Self::LIVE_GRACE_MS`] before `now`, which the log never had.
+    pub fn prune_live(&mut self, now: u64) {
+        let gone = |since: u64| since + Self::LIVE_GRACE_MS <= now;
+        self.live.retain(|live| !live.idle_since.is_some_and(gone));
     }
 
     /// Forgets what `chat`'s home streamed so far, before watching it
