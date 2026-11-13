@@ -14,7 +14,7 @@ use futures_channel::mpsc;
 use futures_core::Stream;
 use lexe_bot_core::{
     ids::{ModelId, NodeId, WriterId},
-    log::{BlobRef, Mode, Node, Payload, Prompt},
+    log::{BlobRef, Mode, Node, Payload, Prompt, RecordRef},
     session::DeltaField,
 };
 use lexe_crypto::ed25519;
@@ -32,7 +32,10 @@ pub trait Harness: Send + Sync {
     /// order it goes on the path. Between steps, takes what `ctl` holds: a
     /// stop ends the turn, and a steering message goes on the path as a
     /// user node where it is taken. A steer the turn doesn't take stays in
-    /// `ctl`, for `botd` to run after it.
+    /// `ctl`, for `botd` to run after it. If a steer is taken while a
+    /// response's calls run, the calls that haven't run don't: each gets
+    /// its node and an error result that says the user sent a message, the
+    /// message follows them, and the model is called again.
     ///
     /// A tool call runs at most once. The harness runs a call only once its
     /// node is stored, and a gated call only once an approval node that
@@ -46,7 +49,19 @@ pub trait Harness: Send + Sync {
     /// `ctl` and finishes it as the approval node, under the id `botd`
     /// drew, then runs the call, or finishes an error result if denied.
     /// Without one, it ends the turn with [`TurnEnd::Approval`], and `botd`
-    /// runs the next turn from the same path once it has the answer.
+    /// runs the next turn from the same path once it has the answer. If the
+    /// user sends a message instead, `botd` runs the next turn from the same
+    /// path with the message as a steer in `ctl`. The call is then not run:
+    /// the harness finishes it with an error result that says the user sent
+    /// a message instead of approving it, and the message follows. `botd`
+    /// refuses a later approval of it.
+    ///
+    /// A path that ends in the model's reply, as when `botd` restarts after
+    /// storing the reply and before answering the turn's request, is read
+    /// by the harness's own entry on the reply. If the reply made no tool
+    /// calls, the turn is done, and `run` returns [`TurnEnd::Done`] without
+    /// calling the model. Otherwise, the turn goes on with the reply's calls
+    /// that aren't stored.
     async fn run(
         &self,
         turn: Turn,
@@ -146,6 +161,8 @@ pub struct Steer {
     pub text: String,
     pub attachments: Vec<BlobRef>,
     pub author: WriterId,
+    /// The request that sent it, which its user node names.
+    pub from: Option<RecordRef>,
 }
 
 /// The answer to gated tool call `call`, from an `approve` request. `botd`
@@ -196,6 +213,16 @@ impl TurnControl {
             return Some(control);
         }
         future::poll_fn(|cx| Pin::new(&mut self.rx).poll_next(cx)).await
+    }
+
+    /// Whether a steer waits.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn has_steer(&mut self) -> bool {
+        while let Ok(control) = self.rx.try_recv() {
+            self.held.push_back(control);
+        }
+        let steer = |control: &Control| matches!(control, Control::Steer(_));
+        self.held.iter().any(steer)
     }
 
     /// Takes the approval of gated call `call`, if one waits, leaving the

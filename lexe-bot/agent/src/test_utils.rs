@@ -38,7 +38,8 @@ use crate::{
 /// was given, and keeps [`Harness::run`]'s contract.
 ///
 /// Before its script, it finishes what the path left open: a tool call
-/// that was interrupted, or a gated call whose approval `ctl` holds. Before
+/// that was interrupted, or a gated call whose approval or steer `ctl`
+/// holds. A path that ends in a reply is done, and plays no script. Before
 /// each step, it takes what `ctl` holds: a stop ends the turn, and each
 /// steer is finished as a user node. What arrives during the last step
 /// stays.
@@ -46,6 +47,11 @@ pub struct ScriptedHarness {
     scripts: Mutex<VecDeque<Vec<Step>>>,
     turns: Mutex<Vec<Turn>>,
 }
+
+/// What a gated call's result says when the user sent a message instead of
+/// approving it.
+pub const NOT_APPROVED: &str =
+    "Not run: the user sent a message instead of approving it.";
 
 /// A step of a [`ScriptedHarness`]'s script.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,7 +90,8 @@ impl ScriptedHarness {
     }
 
     /// Finishes what `path` left open: an interrupted call, as an error,
-    /// and a gated call, if `ctl` holds its approval.
+    /// and a gated call, if `ctl` holds its approval or a steer. A path that
+    /// ends in a reply is done.
     async fn resume(
         path: &[Node],
         computer: &dyn Computer,
@@ -110,6 +117,7 @@ impl ScriptedHarness {
                 return Self::gate(computer, out, ctl, head.id, call, argv)
                     .await;
             }
+            Payload::Assistant { .. } => return Ok(Some(TurnEnd::Done)),
             Payload::Approval { call, allow, .. } => {
                 let call = path.iter().find_map(|node| match &node.payload {
                     Payload::ToolCall { call: name, .. }
@@ -159,7 +167,8 @@ impl ScriptedHarness {
     }
 
     /// At gated call `node`: stores its approval from `ctl`, then runs it
-    /// if allowed, or ends the turn to wait for one.
+    /// if allowed, or ends the turn to wait for one. If `ctl` holds a steer
+    /// instead, the call isn't run, and the steer follows its result.
     async fn gate(
         computer: &dyn Computer,
         out: &mut dyn TurnSink,
@@ -169,6 +178,15 @@ impl ScriptedHarness {
         argv: Vec<String>,
     ) -> Result<Option<TurnEnd>, HarnessError> {
         let Some(approval) = ctl.approval(&node) else {
+            if ctl.has_steer() {
+                Self::fail(out, call, NOT_APPROVED).await?;
+                while let Some(control) = ctl.try_recv() {
+                    if Self::take(control, out).await? {
+                        return Ok(Some(TurnEnd::Stopped));
+                    }
+                }
+                return Ok(None);
+            }
             return Ok(Some(TurnEnd::Approval { call: node }));
         };
         let payload = Payload::Approval {
@@ -240,7 +258,7 @@ impl ScriptedHarness {
                     text: steer.text,
                     attachments: steer.attachments,
                     author: steer.author,
-                    from: None,
+                    from: steer.from,
                 };
                 out.finish(steer.node, payload, None).await?;
             }
@@ -373,7 +391,8 @@ impl TurnSink for RecordingSink {
 // --- Computer --- //
 
 /// A computer held in memory: files in a map, and commands answered by a
-/// handler, each kept for the test to read.
+/// handler, each kept for the test to read. As a real one, it acts once it
+/// is ready.
 pub struct MemoryComputer(Mutex<Memory>);
 
 struct Memory {
@@ -491,6 +510,7 @@ impl Computer for MemoryComputer {
         path: &Path,
         range: Option<Range<u64>>,
     ) -> Result<Vec<u8>, ComputerError> {
+        self.ready().await?;
         let memory = self.0.lock().unwrap();
         let data = memory
             .files
@@ -510,12 +530,14 @@ impl Computer for MemoryComputer {
         path: &Path,
         data: &[u8],
     ) -> Result<(), ComputerError> {
+        self.ready().await?;
         let mut memory = self.0.lock().unwrap();
         memory.files.insert(path.to_owned(), data.to_vec());
         Ok(())
     }
 
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+        self.ready().await?;
         let memory = self.0.lock().unwrap();
         let mut entries = Vec::new();
         let mut dirs = BTreeSet::new();
@@ -570,7 +592,7 @@ mod test {
     use futures_util::future::{self, BoxFuture};
     use lexe_bot_core::{
         ids::{ChatId, ModelId, WriterId},
-        log::{Mode, Prompt},
+        log::{Mode, Prompt, RecordRef},
     };
 
     use super::*;
@@ -616,11 +638,16 @@ mod test {
     }
 
     fn steer() -> Steer {
+        let author = WriterId::from_array([0xd0; 16]);
         Steer {
             node: NodeId::from_array([0xf1; 16]),
             text: "Also this".to_owned(),
             attachments: Vec::new(),
-            author: WriterId::from_array([0xd0; 16]),
+            author,
+            from: Some(RecordRef {
+                writer: author,
+                n: 7,
+            }),
         }
     }
 
@@ -859,6 +886,41 @@ mod test {
         assert_eq!(computer.execs().len(), 1);
     }
 
+    /// A gated call whose turn starts with a steer and no approval isn't
+    /// run, and the steer follows its result.
+    #[test]
+    fn a_message_instead_of_an_approval_skips_the_call() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let path = path_to_call(Some(Gate::Approval));
+        let (end, sink, _) = run(vec![], path, &computer, |handle| {
+            assert!(handle.steer(steer()));
+            Box::pin(async {})
+        });
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let finished = sink.finished();
+        assert_eq!(result_text(finished[0].1), (NOT_APPROVED, true));
+        assert_eq!(finished[1].0, steer().node);
+        assert!(computer.execs().is_empty());
+    }
+
+    /// A path that ends in a reply, as after a restart, is done.
+    #[test]
+    fn a_path_that_ends_in_a_reply_is_done() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let user = Payload::User {
+            text: "Hi".to_owned(),
+            attachments: Vec::new(),
+            author: WriterId::from_array([0xd0; 16]),
+            from: None,
+        };
+        let path =
+            vec![path_node(0xa0, user), path_node(0xa1, assistant("Hi"))];
+        let (end, sink, _) =
+            run(vec![reply("Again")], path, &computer, nothing);
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        assert!(sink.events.is_empty());
+    }
+
     #[test]
     fn a_turn_stops_and_steers() {
         let computer = MemoryComputer::new(ComputerState::Ready);
@@ -870,7 +932,8 @@ mod test {
         assert_eq!(end.unwrap(), TurnEnd::Stopped);
         assert_eq!(sink.finished().len(), 1);
 
-        // A steer lands where the turn takes it, under the id it came with.
+        // A steer lands where the turn takes it, under the id it came with,
+        // naming its request.
         let (end, sink, _) = run(script(), vec![], &computer, |handle| {
             Box::pin(async move { assert!(handle.steer(steer())) })
         });
@@ -885,7 +948,7 @@ mod test {
                     text: "Also this".to_owned(),
                     attachments: Vec::new(),
                     author: steer().author,
-                    from: None,
+                    from: steer().from,
                 }
             )
         );
@@ -990,6 +1053,12 @@ mod test {
                 Err(ComputerError::Unavailable)
             );
             assert!(block_on(computer.exec(Exec::default())).is_err());
+            let read = block_on(computer.read(path("/home/a.txt"), None));
+            assert_eq!(read, Err(ComputerError::Unavailable));
+            let write = block_on(computer.write(path("/home/a.txt"), b""));
+            assert_eq!(write, Err(ComputerError::Unavailable));
+            let list = block_on(computer.list(path("/home")));
+            assert_eq!(list, Err(ComputerError::Unavailable));
         }
     }
 }
