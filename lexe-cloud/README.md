@@ -385,6 +385,12 @@ lexe-cloud status https://<host>:7443 --manifest releases.json \
   --control-token-file token
 lexe-cloud sleep https://<host>:7443 --manifest releases.json \
   --tenant-id <id> --control-token-file token
+lexe-cloud keys deposit https://<key host>:7443 --manifest releases.json \
+  --root-secret-file r.hex --log-policy policy.json \
+  --instance-id <id> --data-disk-id <id> [--service <name> ...]
+lexe-cloud keys records https://<key host>:7443 --manifest releases.json \
+  --root-secret-file r.hex --cert-key <as deposit printed it>
+lexe-cloud keys withdraw ...    # as records
 ```
 
 A host switched in place matches no published release, and its PCR 9 covers
@@ -690,9 +696,24 @@ deposit, as above, and its last 64 releases, each `{ at, release, host,
 tenant_id }` (`host` is the SHA-256 of the VM's AK certificate), signed
 over the nonce, the owner and that JSON.
 
+A client pins the key host that holds its deposit: its certificate key,
+new at every start of its hostd, so that it names the very process that
+holds the deposit, and its VM. A signed state or record counts for that
+deposit only from that key, and a withdrawal is done only once that key
+has signed the empty state. When the control plane offers another key
+host, as after a roll, a replacement or a lie, the client's copy there is
+an earlier copy, which lasts until it expires (unless the new key host is
+a later hostd on the same VM, whose start dropped it), and it deposits
+on the new one only if its user wants unattended wakes. `lexe-cloud keys
+deposit` prints the key host's identity, which `keys withdraw` and `keys
+records` take, and refuse any other; the web client shows each earlier
+copy until it expires (see `lexe-cloud/README.md`, "Unattended wakes").
+
 A release counts against two limits for an hour: 6 of an owner's deposit,
 and 16 to a host's VM, by its AK certificate, which survives its reboots
-and hostd's restarts, but not a new VM. Deposits, records, the limits'
+and hostd's restarts, but not a new VM. The limits are each key host's,
+so copies of a deposit on several key hosts multiply them; the pin and
+the expiry are what bound the copies. Deposits, records, the limits'
 counts, the floor and the keys and nonces issued are in hostd's memory
 only, and go when it stops; as the deposits go with them, a reset count
 releases nothing. A host secret is zeroized when its deposit is replaced,

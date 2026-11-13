@@ -75,6 +75,17 @@ impl Evidence {
             Self::Tdx(evidence) => &evidence.td_quote,
         }
     }
+
+    /// The VM the evidence comes from: the SHA-256 of its vTPM's AK
+    /// certificate, which is the VM's for its life, across reboots. `None`
+    /// for a directly booted TD, which has no key of its VM's.
+    pub fn vm(&self) -> Option<Sha256Digest> {
+        let Self::AzureCvm(evidence) = self else {
+            return None;
+        };
+        let ak_cert = evidence.ak_cert_chain.first()?;
+        Some(Sha256Digest::new(sha256::digest(ak_cert).to_array()))
+    }
 }
 
 /// Evidence from an Azure CVM. Raw blobs are base64 in serialized form.
@@ -214,6 +225,10 @@ mod test {
         };
         let json = serde_json::to_string(&doc).unwrap();
         assert_eq!(serde_json::from_str::<AttestationDoc>(&json).unwrap(), doc);
+        let vm = Sha256Digest::new(sha256::digest(&[6]).to_array());
+        assert_eq!(doc.evidence.vm(), Some(vm));
+        let tdx = Evidence::Tdx(TdxEvidence { td_quote: vec![1] });
+        assert_eq!(tdx.vm(), None);
         let Evidence::AzureCvm(ev) = &doc.evidence else {
             unreachable!()
         };

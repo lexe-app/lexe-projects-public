@@ -64,6 +64,8 @@ pub struct Verified {
     /// The public key of the certificate the document binds, as a DER
     /// SubjectPublicKeyInfo in hex: what verifies hostd's session signature.
     pub tls_spki: String,
+    /// The host's VM, by its AK certificate, if its evidence names one.
+    pub vm: Option<Sha256Digest>,
 }
 
 /// Why [`verify`] rejected a host.
@@ -152,6 +154,7 @@ pub fn verify_at(
                 tcb_status: None,
                 floor: None,
                 tls_spki,
+                vm: doc.evidence.vm(),
             });
         }
         TrustPolicy::Manifest {
@@ -199,6 +202,7 @@ pub fn verify_at(
         tcb_status: Some(verified.quote.tcb_status.to_string()),
         floor: verified.floor,
         tls_spki,
+        vm: doc.evidence.vm(),
     })
 }
 

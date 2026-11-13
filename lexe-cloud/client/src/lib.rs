@@ -30,6 +30,7 @@ use lexe_cloud_core::{
         DepositKeyRequest, DepositKeyResponse, DepositResponse, RecordsRequest,
         RecordsResponse, SealedDeposit,
     },
+    measure::Sha256Digest,
     release::VmPolicy,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
@@ -59,6 +60,8 @@ pub struct HostClient {
     /// The attested certificate's key, which signs what hostd answers the
     /// key service's clients.
     host_pk: Vec<u8>,
+    /// The host's VM, by its AK certificate, if its evidence names one.
+    vm: Option<Sha256Digest>,
 }
 
 /// Where the Intel collateral for the host's TD quote comes from.
@@ -147,6 +150,7 @@ impl HostClient {
             verified,
             nonce,
             host_pk,
+            vm: doc.evidence.vm(),
         })
     }
 
@@ -163,6 +167,11 @@ impl HostClient {
     /// The attested certificate's key, an uncompressed SEC1 P-256 point.
     pub fn host_pk(&self) -> &[u8] {
         &self.host_pk
+    }
+
+    /// The host's VM, by its AK certificate, if its evidence names one.
+    pub fn vm(&self) -> Option<&Sha256Digest> {
+        self.vm.as_ref()
     }
 
     /// Starts a tenant, or returns it if it runs already.

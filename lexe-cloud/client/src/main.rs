@@ -54,12 +54,15 @@ enum Command {
 
 #[derive(Subcommand)]
 enum KeysCommand {
-    /// Deposit the host secret for a desktop, in place of any deposit.
+    /// Deposit the host secret for a desktop, in place of any deposit there.
+    /// Prints the key host's identity, which `withdraw` and `records` take,
+    /// and the deposit as the key host holds it.
     Deposit(DepositArgs),
-    /// Withdraw the deposit, from any key host.
-    Withdraw(KeyHostArgs),
-    /// Print the deposit and the record of its releases.
-    Records(KeyHostArgs),
+    /// Withdraw the deposit from the key host that holds it.
+    Withdraw(PinnedKeyHostArgs),
+    /// Print the deposit and the record of its releases, from the key host
+    /// that holds it.
+    Records(PinnedKeyHostArgs),
 }
 
 /// A key host, and the user whose deposit it is.
@@ -70,6 +73,17 @@ struct KeyHostArgs {
     /// The user's root secret, hex, as `keygen` writes it.
     #[arg(long)]
     root_secret_file: PathBuf,
+}
+
+/// The key host that holds the deposit, as `keys deposit` printed it.
+#[derive(clap::Args)]
+struct PinnedKeyHostArgs {
+    #[command(flatten)]
+    key_host: KeyHostArgs,
+    /// Its certificate key, hex: new at every start of its hostd, so it
+    /// names the very process that holds the deposit.
+    #[arg(long)]
+    cert_key: String,
 }
 
 #[derive(clap::Args)]
@@ -255,23 +269,43 @@ async fn deposit(args: DepositArgs) -> anyhow::Result<()> {
         service: read_service(args.service, args.service_config.as_deref())?,
     };
     let trusted = TargetPolicy::Log(read_json::<LogPolicy>(&args.log_policy)?);
-    leave(&args.key_host, &root_secret, Some((&deposit, &trusted))).await
+    let deposit = Some((&deposit, &trusted));
+    leave(&args.key_host, None, &root_secret, deposit).await
 }
 
-async fn withdraw(args: KeyHostArgs) -> anyhow::Result<()> {
-    let root_secret = read_root_secret(&args.root_secret_file)?;
-    leave(&args, &root_secret, None).await
+/// Checks that `host` is the key host whose certificate key is `pinned`,
+/// hex, which holds the deposit: a signed answer counts from it alone.
+fn check_pinned(host: &HostClient, pinned: &str) -> anyhow::Result<()> {
+    let pinned = hex::decode(pinned).context("--cert-key is not hex")?;
+    anyhow::ensure!(
+        host.host_pk() == pinned.as_slice(),
+        "This is not the key host that holds the deposit: its hostd \
+         restarted, which dropped the deposit, or this is another host. The \
+         deposit lasts until it expires, at the `expires_at` `keys deposit` \
+         printed."
+    );
+    Ok(())
+}
+
+async fn withdraw(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
+    let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
+    leave(&args.key_host, Some(&args.cert_key), &root_secret, None).await
 }
 
 /// Leaves a deposit with the key host, once it shows it releases by the
-/// policy the deposit comes with, or withdraws the user's for `None`.
-/// Prints what the key host then holds, as it signed it.
+/// policy the deposit comes with, or withdraws the user's for `None` from
+/// the key host whose certificate key is `pinned`. Prints the key host's
+/// identity, and what it then holds, as it signed it.
 async fn leave(
     args: &KeyHostArgs,
+    pinned: Option<&str>,
     root_secret: &RootSecret,
     deposit: Option<(&Deposit, &TargetPolicy)>,
 ) -> anyhow::Result<()> {
     let host = connect(&args.host).await?;
+    if let Some(pinned) = pinned {
+        check_pinned(&host, pinned)?;
+    }
     let request = DepositKeyRequest {
         owner: root_secret.derive_user_pk(),
         nonce: *host.nonce(),
@@ -292,12 +326,16 @@ async fn leave(
         response.seal(rng, &request, host_pk, trusted, &user_key, deposit)?;
     let answer = host.deposit(&sealed).await.context("Failed to deposit")?;
     let state = response.check_answer(&request, host_pk, &answer, deposit)?;
-    print_json(&state)
+    print_json(&serde_json::json!({
+        "key_host": { "cert_key": hex::encode(host_pk), "vm": host.vm() },
+        "state": state,
+    }))
 }
 
-async fn records(args: KeyHostArgs) -> anyhow::Result<()> {
-    let root_secret = read_root_secret(&args.root_secret_file)?;
-    let host = connect(&args.host).await?;
+async fn records(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
+    let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
+    let host = connect(&args.key_host.host).await?;
+    check_pinned(&host, &args.cert_key)?;
     let user_key = root_secret.derive_user_key_pair();
     let request = RecordsRequest::sign(&user_key, *host.nonce());
     let response = host

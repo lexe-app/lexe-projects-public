@@ -17,7 +17,7 @@ use axum::extract::State;
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::ReleasePolicy;
 use lexe_cloud_core::{
-    attest::{AttestationDoc, Evidence, Nonce},
+    attest::Nonce,
     hostd_api::{ProvisionRequest, ProvisionWait},
     key_service::{
         Deposit, DepositKey, DepositKeyRequest, DepositKeyResponse,
@@ -534,7 +534,10 @@ impl VerifiedTarget {
             .map_err(|e| format!("Malformed certificate: {e}"))?;
         let tls_cert = Sha256Digest::new(sha256::digest(tls_cert).to_array());
 
-        let host = Self::host_of(doc)?;
+        let host = doc
+            .evidence
+            .vm()
+            .ok_or("No AK certificate to name the host by")?;
         let (release, floor) =
             Self::verify_doc(policy, floor, nonce, &tls_cert, target, now)?;
         Ok(Self {
@@ -588,18 +591,6 @@ impl VerifiedTarget {
         .map_err(|e| e.to_string())?;
         let floor = verified.floor.expect("A logged release has a floor");
         Ok((verified.version, Some(floor)))
-    }
-
-    /// The VM the document's evidence comes from: the SHA-256 of its AK
-    /// certificate, which is the VM's for its life, across reboots.
-    fn host_of(doc: &AttestationDoc) -> Result<Sha256Digest, String> {
-        let ak_cert = match &doc.evidence {
-            Evidence::AzureCvm(evidence) => evidence.ak_cert_chain.first(),
-            // A directly booted TD has no AK, nor any other key of its VM's.
-            Evidence::Tdx(_) => None,
-        };
-        let ak_cert = ak_cert.ok_or("No AK certificate to name the host by")?;
-        Ok(Sha256Digest::new(sha256::digest(ak_cert).to_array()))
     }
 }
 
@@ -694,7 +685,7 @@ mod test {
     use std::path::Path;
 
     use lexe_cloud_core::{
-        attest::AttestationDoc,
+        attest::{AttestationDoc, Evidence},
         hostd_api::TenantService,
         ids::{DataDiskId, InstanceId, TenantId},
         key_service::DepositError,
