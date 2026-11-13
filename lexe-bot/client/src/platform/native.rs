@@ -7,7 +7,10 @@
 use std::{
     fs::{OpenOptions, Permissions, TryLockError},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -31,6 +34,9 @@ pub struct NativePlatform {
     http: reqwest::Client,
     tls: Arc<rustls::ClientConfig>,
     db: Arc<Mutex<Connection>>,
+    /// Counts the database's clears: what was asked of it before one isn't
+    /// done after it.
+    clears: Arc<AtomicU64>,
     /// Where secrets go; `None` for the database.
     secrets: Option<Arc<dyn SecretStore>>,
     /// The file whose lock is the lease; `None` in memory, where this
@@ -52,7 +58,9 @@ pub trait SecretStore: Send + Sync + 'static {
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
-    /// Deletes every secret it stored for the client.
+    /// Deletes every secret it stored for the client. A store begun before
+    /// must not land after it, or an account signed out of would keep its
+    /// seed.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
 }
 
@@ -134,25 +142,45 @@ impl NativePlatform {
             http,
             tls: Arc::new(tls),
             db: Arc::new(Mutex::new(db)),
+            clears: Arc::new(AtomicU64::new(0)),
             secrets,
             lock: None,
         })
     }
 
-    /// Runs `query` on the database, off the runtime's workers.
+    /// Runs `query` on the database, off the runtime's workers, unless the
+    /// database was cleared since: a task cancelled before a sign-out may
+    /// have asked, and its work outlives it.
     fn db<T: Send + 'static>(
         &self,
         query: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, PlatformError>> {
+        let asked = self.clears.load(Ordering::SeqCst);
+        let clears = self.clears.clone();
+        self.holding_db(move |db| {
+            // Checked holding the database, so no clear comes between this
+            // and the commit.
+            if clears.load(Ordering::SeqCst) != asked {
+                let error = "The database was cleared meanwhile";
+                return Err(PlatformError::Storage(error.to_owned()));
+            }
+            query(db).map_err(storage)
+        })
+    }
+
+    /// Runs `job` holding the database, off the runtime's workers.
+    fn holding_db<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Connection) -> Result<T, PlatformError>
+        + Send
+        + 'static,
+    ) -> BoxFuture<'static, Result<T, PlatformError>> {
         let db = self.db.clone();
         let task = self.runtime.spawn_blocking(move || {
             let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-            query(&mut db)
+            job(&mut db)
         });
-        Box::pin(async move {
-            let result = task.await.map_err(storage)?;
-            result.map_err(storage)
-        })
+        Box::pin(async move { task.await.map_err(storage)? })
     }
 }
 
@@ -451,10 +479,15 @@ impl Platform for NativePlatform {
 
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         let secrets = self.secrets.as_ref().map(|secrets| secrets.clear());
-        let db = self.db(|db| {
+        // Holding the database waits for the job that holds it; any asked
+        // for before then is turned away.
+        let clears = self.clears.clone();
+        let db = self.holding_db(move |db| {
+            clears.fetch_add(1, Ordering::SeqCst);
             db.execute_batch(
                 "DELETE FROM replica; DELETE FROM kv; DELETE FROM secrets;",
             )
+            .map_err(storage)
         });
         Box::pin(async move {
             if let Some(secrets) = secrets {
@@ -665,6 +698,36 @@ mod test {
         assert!(second.lease().await.unwrap().is_none());
         drop(lease);
         assert!(second.lease().await.unwrap().is_some());
+    }
+
+    /// What was asked of the database before a clear that ran first does
+    /// nothing, as when a task cancelled by a sign-out had asked.
+    #[tokio::test]
+    async fn turns_away_what_was_asked_before_a_clear() {
+        let platform = NativePlatform::new(Handle::current());
+        let (holding, held) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = platform.holding_db(move |_| {
+            let _ = holding.send(());
+            let _ = released.recv();
+            Ok(())
+        });
+        held.await.unwrap();
+
+        // Asked while the database is held, then cleared before it runs.
+        let stored = platform.store("key".to_owned(), Some(b"value".to_vec()));
+        platform.clears.fetch_add(1, Ordering::SeqCst);
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        assert!(stored.await.is_err());
+        assert_eq!(platform.load("key".to_owned()).await.unwrap(), None);
+
+        // A clear counts, and what is asked after it is done.
+        platform.clear().await.unwrap();
+        assert_eq!(platform.clears.load(Ordering::SeqCst), 2);
+        let stored = platform.store("key".to_owned(), Some(b"value".to_vec()));
+        stored.await.unwrap();
+        assert!(platform.load("key".to_owned()).await.unwrap().is_some());
     }
 
     /// An existing database, and its directory, become this user's alone,

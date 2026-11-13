@@ -539,6 +539,8 @@ impl Platform for WebPlatform {
         self.set(Self::SECRETS, key, value)
     }
 
+    /// IndexedDB runs the transactions on a store in the order they were
+    /// made, so what was asked before this is cleared with the rest.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         let clears = [Self::LOG, Self::KV, Self::SECRETS].map(|name| {
             let mode = IdbTransactionMode::Readwrite;
