@@ -3,7 +3,8 @@
 //! A user proves they hold `R` by signing with the key pair derived from it
 //! ([`RootSecret::derive_user_key_pair`]): a signed signup creates the
 //! account, and a signed auth request mints a short-lived bearer token,
-//! which every other endpoint takes as `Authorization: Bearer <token>`.
+//! which every other endpoint takes as `Authorization: Bearer <token>`. A
+//! signed sponsor grant lets a sponsor create the user's desktop.
 //!
 //! Signatures cover plain bytes, not a canonical serialization, so that any
 //! language can produce them: an ed25519 signature over the payload's
@@ -28,8 +29,8 @@ use crate::{
 
 // --- Signed requests --- //
 
-/// The body of `POST /api/v1/signup` and `POST /api/v1/auth`: a
-/// [`SignedPayload`] and the user's signature over it.
+/// The body of `POST /api/v1/signup` and `POST /api/v1/auth`, and a
+/// sponsor's grant: a [`SignedPayload`] and the user's signature over it.
 #[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SignedRequest {
@@ -48,6 +49,7 @@ pub struct SignedRequest {
 pub enum SignedPayload {
     Signup(SignupRequest),
     Auth(AuthRequest),
+    SponsorGrant(SponsorGrant),
 }
 
 /// Creates the account for `user_pk`.
@@ -69,6 +71,17 @@ pub struct AuthRequest {
     pub issued_at: u64,
     /// How long the token lives, at most [`Self::MAX_LIFETIME_SECS`].
     pub lifetime_secs: u32,
+}
+
+/// Agrees that `sponsor_pk` creates `user_pk`'s desktop and pays for it.
+/// The user gives it to the sponsor, which sends it with
+/// `POST /api/v1/sponsor/desktops`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SponsorGrant {
+    pub user_pk: UserPk,
+    /// Unix seconds.
+    pub issued_at: u64,
+    pub sponsor_pk: UserPk,
 }
 
 /// Why a [`SignedRequest`] was rejected.
@@ -119,6 +132,8 @@ impl SignedRequest {
         let (user_pk, issued_at) = match &payload {
             SignedPayload::Signup(req) => (req.user_pk, req.issued_at),
             SignedPayload::Auth(req) => (req.user_pk, req.issued_at),
+            SignedPayload::SponsorGrant(grant) =>
+                (grant.user_pk, grant.issued_at),
         };
         if user_pk != self.user_pk {
             return Err(InvalidRequest::SignerMismatch);
@@ -137,6 +152,7 @@ impl SignedPayload {
         match self {
             Self::Signup(_) => b"lexe.cloud/signup/v1",
             Self::Auth(_) => b"lexe.cloud/auth/v1",
+            Self::SponsorGrant(_) => b"lexe.cloud/sponsor_grant/v1",
         }
     }
 
@@ -747,6 +763,36 @@ mod test {
         );
         req.sig = key_pair().sign_raw(&payload.signed_message(&req.payload));
         assert_eq!(req.verify(NOW).unwrap(), payload);
+    }
+
+    /// Pins a sponsor grant's signed bytes: the user's, under its own
+    /// domain, naming the sponsor. Recomputed independently with
+    /// `@noble/ed25519`.
+    #[test]
+    fn sponsor_grants_verify() {
+        let grant = SignedPayload::SponsorGrant(SponsorGrant {
+            user_pk: user_pk(),
+            issued_at: NOW,
+            sponsor_pk: UserPk::new([1; 32]),
+        });
+        let req = SignedRequest::sign(&key_pair(), &grant);
+        assert_eq!(
+            req.payload,
+            format!(
+                "{{\"kind\":\"sponsor_grant\",\"user_pk\":\"{}\",\
+                 \"issued_at\":{NOW},\"sponsor_pk\":\"{}\"}}",
+                user_pk(),
+                "01".repeat(32),
+            ),
+        );
+        let message = grant.signed_message(&req.payload);
+        assert!(message.starts_with(b"lexe.cloud/sponsor_grant/v1{"));
+        assert_eq!(
+            req.sig.to_string(),
+            "d659666b128bb4b84d980f22b70b9b359e5c3ab5a69f3551b967585059e4fda4\
+             3e2ddc4e065615374cf5cac5f1ea2ef929102908cf7a7469cbec767133646e03",
+        );
+        assert_eq!(req.verify(NOW).unwrap(), grant);
     }
 
     #[test]
