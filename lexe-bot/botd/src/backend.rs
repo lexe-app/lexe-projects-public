@@ -55,14 +55,20 @@ pub enum BackendError {
 }
 
 impl BackendError {
-    /// Whether the same call may yet succeed, as when the network or the
-    /// server failed rather than the request.
+    /// Whether the same call may yet succeed, as when the network, the
+    /// server or this home's credentials failed rather than the request.
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Http(_) | Self::WebSocket(_) => true,
             Self::Api { status, .. } =>
                 status.is_server_error()
-                    || *status == StatusCode::TOO_MANY_REQUESTS,
+                    || matches!(
+                        *status,
+                        StatusCode::UNAUTHORIZED
+                            | StatusCode::FORBIDDEN
+                            | StatusCode::REQUEST_TIMEOUT
+                            | StatusCode::TOO_MANY_REQUESTS
+                    ),
         }
     }
 }

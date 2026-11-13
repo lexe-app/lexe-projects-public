@@ -2,6 +2,7 @@
 //! crate's scripted harness and in-memory computer.
 
 mod chats;
+mod refusals;
 mod restart;
 mod routines;
 mod sessions;

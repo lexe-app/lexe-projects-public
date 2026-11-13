@@ -36,7 +36,7 @@ pub fn answer(
     pending: &PendingRequest,
 ) -> Answers {
     let Request::Routine(routine) = &pending.request else {
-        return Answers::refused(pending.re, "Not a routine request");
+        return Answers::refused([pending.re], "Not a routine request");
     };
     match helpers::check(model, home, routine) {
         Ok(()) => {
@@ -46,7 +46,7 @@ pub fn answer(
             };
             Answers::done(pending.re, vec![body])
         }
-        Err(why) => Answers::refused(pending.re, &why),
+        Err(why) => Answers::refused([pending.re], &why),
     }
 }
 
@@ -369,6 +369,10 @@ mod helpers {
         home: HomeId,
         routine: &Routine,
     ) -> Result<(), String> {
+        let theirs = model.routine(&routine.id).is_some_and(|r| r.home != home);
+        if theirs {
+            return Err("Another home has a routine with this id".to_owned());
+        }
         if routine.deleted {
             return Ok(());
         }

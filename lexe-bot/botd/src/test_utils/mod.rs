@@ -11,7 +11,7 @@ use lexe_bot_agent::{computer::Computer, harness::Harness};
 use lexe_bot_core::{
     api::{self, HomeConfig, SealedRecord},
     ids::{AccountNumber, HomeId, WriterId},
-    keys::{AgentSecret, BotSeed},
+    keys::{AgentSecret, BotSeed, HomeKey},
     log::{
         Body, Home, HomeKind, Record, RecordRef, Request, Usage, model::Model,
     },
@@ -53,6 +53,11 @@ impl Account {
 
     pub fn log_key(&self) -> LogKey {
         self.agent_secret().derive_log_key()
+    }
+
+    /// The key that home `home` of the account signs with.
+    pub fn home_key(&self, home: &HomeId) -> HomeKey {
+        home_key(&self.agent_secret(), home)
     }
 
     /// The config a client writes for `home`.
@@ -108,19 +113,36 @@ impl Default for Account {
 pub struct Device {
     pub writer: WriterId,
     key: LogKey,
-    /// Signs its records: the account key.
+    /// Signs its records: the account key, unless it writes as a home.
     signer: ed25519::KeyPair,
-    /// Gives the cloud home's key.
+    /// Gives the homes' keys.
     agent: AgentSecret,
     n: u64,
 }
 
 impl Device {
     pub fn new(account: &Account) -> Self {
+        let writer = WriterId::from_rng(&mut SysRng::new());
+        Self::with_signer(account, writer, account.account_key())
+    }
+
+    /// A writer of the account's log as home `home`, with its key.
+    pub fn as_home(account: &Account, home: HomeId) -> Self {
+        let key = account.home_key(&home);
+        let signer = ed25519::KeyPair::from_seed(key.expose_secret());
+        Self::with_signer(account, WriterId::from(home), signer)
+    }
+
+    /// A writer of the account's log as `writer`, signing with `signer`.
+    pub fn with_signer(
+        account: &Account,
+        writer: WriterId,
+        signer: ed25519::KeyPair,
+    ) -> Self {
         Self {
-            writer: WriterId::from_rng(&mut SysRng::new()),
+            writer,
             key: account.log_key(),
-            signer: account.account_key(),
+            signer,
             agent: account.agent_secret(),
             n: 0,
         }
@@ -163,7 +185,7 @@ impl Device {
             home,
             home_kind,
             name: name.to_owned(),
-            pk: *self.agent.derive_home_key(&home).public_key(),
+            pk: *home_key(&self.agent, &home).public_key(),
             retired: false,
         });
         self.write(backend, body);
@@ -193,6 +215,12 @@ fn read(backend: &FakeBackend, account: &Account) -> (Model, Vec<Record>) {
     }
     let records = accepted.into_iter().map(|accepted| accepted.record);
     (model, records.collect())
+}
+
+/// The key that home `home` of the account with agent secret `agent` signs
+/// with.
+fn home_key(agent: &AgentSecret, home: &HomeId) -> HomeKey {
+    agent.derive_home_key(home)
 }
 
 /// Gives a home a harness and a computer of the test's, and a provider that

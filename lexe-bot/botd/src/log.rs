@@ -75,6 +75,17 @@ pub enum AppendError {
     Refused(String),
 }
 
+impl AppendError {
+    /// Whether the same records may yet be taken: the network or the server
+    /// failed, rather than the records.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Backend(error) => error.is_transient(),
+            Self::TooLong(_) | Self::Refused(_) => false,
+        }
+    }
+}
+
 impl HomeLog {
     const READ_LIMIT: u32 = 1000;
     const PING_INTERVAL: Duration = Duration::from_secs(30);

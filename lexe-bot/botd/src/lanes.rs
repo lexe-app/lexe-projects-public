@@ -27,6 +27,7 @@ use tokio::{
 };
 
 use crate::{
+    backend::Backoff,
     home::Home,
     log::AppendError,
     plan::{self, Answers, Plan, Rules, TurnPlan},
@@ -81,6 +82,7 @@ pub async fn dispatch(home: Arc<Home>) {
 
 /// Answers the routine requests until none is pending.
 async fn routine_lane(home: &Home) -> Result<(), AppendError> {
+    let mut backoff = Backoff::new();
     while !home.stopping() {
         let next = home.log.read(|model| {
             let pending = model
@@ -88,12 +90,36 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
                 .find(|pending| pending.request.chat().is_none())?;
             Some(schedule::answer(model, home.id(), pending))
         });
-        match next {
-            Some(answers) => home.answer(answers).await?,
-            None => break,
-        }
+        let Some(answers) = next else { break };
+        let requests = answers.requests().collect();
+        let result = home.answer(answers).await;
+        settle(home, requests, result, &mut backoff).await?;
     }
     Ok(())
+}
+
+/// Settles a step that answers `requests`, by `result`: retries it later if
+/// the network or the server failed, and refuses the requests if the log
+/// will never take the step's records.
+async fn settle(
+    home: &Home,
+    requests: Vec<RecordRef>,
+    result: Result<(), AppendError>,
+    backoff: &mut Backoff,
+) -> Result<(), AppendError> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.is_transient() => {
+            tracing::warn!("Retrying {requests:?} after: {error}");
+            backoff.wait().await;
+            Ok(())
+        }
+        Err(error) => {
+            tracing::warn!("Refusing {requests:?}: {error}");
+            let refusal = Answers::refused(requests, &error.to_string());
+            home.answer(refusal).await
+        }
+    }
 }
 
 /// A chat's lane: takes the chat's requests until none is pending.
@@ -126,18 +152,21 @@ impl ChatLane {
     }
 
     async fn run(mut self) -> Result<(), AppendError> {
+        let mut backoff = Backoff::new();
         while !self.home.stopping() {
             let rules = Rules::of(&self.home);
             let next = self.home.log.read(|model| {
                 let (chat, declined) = (self.chat, &self.declined);
                 plan::plan(model, &rules, chat, declined, &mut self.rng)
             });
-            match next {
+            let requests = next.requests();
+            let result = match next {
                 Plan::Done => break,
-                Plan::Wait { suspended } => self.wait(suspended).await?,
-                Plan::Answer(answers) => self.home.answer(answers).await?,
-                Plan::Turn(turn) => self.run_turn(*turn).await?,
-            }
+                Plan::Wait { suspended } => self.wait(suspended).await,
+                Plan::Answer(answers) => self.home.answer(answers).await,
+                Plan::Turn(turn) => self.run_turn(*turn).await,
+            };
+            settle(&self.home, requests, result, &mut backoff).await?;
         }
         self.home.hub.set_run(self.chat, RunState::Idle, None);
         Ok(())

@@ -83,6 +83,19 @@ pub struct TurnPlan {
     pub steers: Vec<(RecordRef, Steer)>,
 }
 
+impl Plan {
+    /// The requests the step answers or works on, which a refusal of its
+    /// records answers instead.
+    pub fn requests(&self) -> Vec<RecordRef> {
+        match self {
+            Self::Done => Vec::new(),
+            Self::Wait { suspended } => suspended.iter().copied().collect(),
+            Self::Answer(answers) => answers.requests().collect(),
+            Self::Turn(turn) => vec![turn.opener.re],
+        }
+    }
+}
+
 impl Answers {
     /// `bodies`, which answer request `re`.
     pub fn done(re: RecordRef, bodies: Vec<Body>) -> Self {
@@ -92,19 +105,30 @@ impl Answers {
         }
     }
 
-    /// Refuses request `re` with an ack that failed, saying why.
-    pub fn refused(re: RecordRef, why: &str) -> Self {
+    /// Refuses `requests` with acks that failed, saying why.
+    pub fn refused(
+        requests: impl IntoIterator<Item = RecordRef>,
+        why: &str,
+    ) -> Self {
         let outcome = Outcome::Failed {
             message: why.to_owned(),
         };
-        let body = Body::Ack {
-            re,
-            outcome: outcome.clone(),
-        };
-        Self {
-            bodies: vec![body],
-            answered: vec![(re, outcome)],
-        }
+        let (bodies, answered) = requests
+            .into_iter()
+            .map(|re| {
+                let body = Body::Ack {
+                    re,
+                    outcome: outcome.clone(),
+                };
+                (body, (re, outcome.clone()))
+            })
+            .unzip();
+        Self { bodies, answered }
+    }
+
+    /// The requests these answer.
+    pub fn requests(&self) -> impl Iterator<Item = RecordRef> + '_ {
+        self.answered.iter().map(|(re, _)| *re)
     }
 }
 
@@ -142,6 +166,24 @@ pub fn plan(
     for pending in all {
         let after_opener =
             opener.is_some_and(|opener| pending.seq > opener.seq);
+        // A request about a chat that doesn't exist, and that no request
+        // before it creates, is refused.
+        let created_first = all.iter().any(|earlier| {
+            earlier.seq < pending.seq
+                && matches!(
+                    earlier.request,
+                    Request::NewChat { .. } | Request::Fork { .. }
+                )
+        });
+        let no_chat = existing.is_none()
+            && !created_first
+            && !matches!(
+                pending.request,
+                Request::NewChat { .. } | Request::Fork { .. }
+            );
+        if no_chat {
+            return helpers::refuse(pending, "No such chat");
+        }
         let step = match &pending.request {
             Request::Rename { title, .. } => match existing {
                 Some(existing) => Step::Now(helpers::chat_record(
@@ -562,7 +604,7 @@ mod helpers {
     }
 
     pub(super) fn refuse(pending: &PendingRequest, why: &str) -> Plan {
-        Plan::Answer(Answers::refused(pending.re, why))
+        Plan::Answer(Answers::refused([pending.re], why))
     }
 
     /// A new chat's title: its first message's first line, shortened.
