@@ -129,6 +129,24 @@ impl FakeBackend {
         self.state.inner.lock().unwrap().log.clone()
     }
 
+    /// Drops the log's records after the first `len`, as a server rolling
+    /// it back would.
+    pub fn truncate(&self, len: usize) {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner.log.truncate(len);
+        let latest = inner.log.len() as u64;
+        drop(inner);
+        self.state.latest.send_replace(latest);
+    }
+
+    /// Replaces the record at `seq` with `data`, as a server rewriting it
+    /// would.
+    pub fn replace(&self, seq: u64, data: SealedRecord) {
+        let mut inner = self.state.inner.lock().unwrap();
+        let index = usize::try_from(seq - 1).unwrap();
+        inner.log[index].data = data;
+    }
+
     /// Appends `records` at once, as a device would, past any hold.
     pub fn append(&self, records: Vec<SealedRecord>) -> u64 {
         self.state.push(records)

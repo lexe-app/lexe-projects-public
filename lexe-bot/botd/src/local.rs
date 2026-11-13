@@ -106,6 +106,8 @@ pub struct About {
     pub account: AccountNumber,
     /// The last sequence number read from the log.
     pub seq: u64,
+    /// Why the home halted and runs nothing, if it has.
+    pub halted: Option<String>,
 }
 
 /// A chat, as `chats` lists it.
@@ -168,6 +170,7 @@ impl Conn {
             home: home.id(),
             account: home.config.account,
             seq: home.log.read(|model| model.seq()),
+            halted: home.log.halted(),
         });
         if Self::write(&mut write, &ToCli::Local(about)).await.is_err() {
             return;

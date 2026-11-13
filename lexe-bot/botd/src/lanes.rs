@@ -42,7 +42,7 @@ pub type LaneKey = Option<ChatId>;
 pub async fn dispatch(home: Arc<Home>) {
     let mut applied = home.log.subscribe();
     let mut tasks = JoinSet::new();
-    while !home.stopping() {
+    while !home.stopping() && home.log.halted().is_none() {
         let keys = home.log.read(|model| {
             model
                 .pending(&home.id())
@@ -75,6 +75,7 @@ pub async fn dispatch(home: Arc<Home>) {
             _ = applied.changed() => (),
             Some(_) = tasks.join_next() => (),
             () = home.stopped() => (),
+            () = home.log.halts() => (),
         }
     }
     while tasks.join_next().await.is_some() {}
@@ -83,7 +84,7 @@ pub async fn dispatch(home: Arc<Home>) {
 /// Answers the routine requests until none is pending.
 async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     let mut backoff = Backoff::new();
-    while !home.stopping() {
+    while !home.stopping() && home.log.halted().is_none() {
         let next = home.log.read(|model| {
             let pending = model
                 .pending(&home.id())
@@ -109,6 +110,8 @@ async fn settle(
 ) -> Result<(), AppendError> {
     match result {
         Ok(()) => Ok(()),
+        // A halted home answers nothing.
+        Err(error @ AppendError::Halted(_)) => Err(error),
         Err(error) if error.is_transient() => {
             tracing::warn!("Retrying {requests:?} after: {error}");
             backoff.wait().await;
@@ -149,7 +152,7 @@ impl ChatLane {
 
     async fn run(mut self) -> Result<(), AppendError> {
         let mut backoff = Backoff::new();
-        while !self.home.stopping() {
+        while !self.home.stopping() && self.home.log.halted().is_none() {
             let rules = Rules::of(&self.home);
             let next = self.home.log.read_moves(|model, moves| {
                 let moved = moves.get(&self.chat).copied();

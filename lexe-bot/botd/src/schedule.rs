@@ -84,7 +84,7 @@ pub async fn run(home: Arc<Home>, alarm: Option<u64>) {
         _ => now,
     };
     let mut alarm_left = None;
-    loop {
+    while home.log.halted().is_none() {
         let routines =
             home.log.read(|model| helpers::routines(model, home.id()));
         let now = time::now_ms();
@@ -124,6 +124,7 @@ pub async fn run(home: Arc<Home>, alarm: Option<u64>) {
         tokio::select! {
             () = tokio::time::sleep(wait) => (),
             _ = applied.changed() => (),
+            () = home.log.halts() => (),
             () = home.stopped() => {
                 if cloud {
                     helpers::leave_alarm(&home, next).await;

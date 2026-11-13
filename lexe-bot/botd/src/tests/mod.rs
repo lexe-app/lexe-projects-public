@@ -4,6 +4,7 @@
 mod chats;
 mod refusals;
 mod restart;
+mod rollback;
 mod routines;
 mod sessions;
 

@@ -64,6 +64,15 @@ picks up from the log.
 A stop is not in the log, so a home killed after a stop reached it, and
 before the stopped turn ended, goes on with the turn when it starts again.
 
+The log only grows.
+A machine home whose replica holds more records than the backend's log, or
+a record that differs from the backend's at the same sequence number, halts:
+it runs nothing, says so in `botd status` and its log, and keeps the
+replica.
+Removing the replica by hand (`rm ~/.lexe-bot/replica`) starts it over from
+the backend's log.
+A cloud home keeps no replica, so it can't tell.
+
 It starts in one of two ways:
 
 - As a lexe.cloud tenant service (the cloud home), when hostd sets

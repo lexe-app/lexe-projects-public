@@ -166,10 +166,18 @@ impl From<ToHome> for FromCli {
 /// `botd status`.
 pub async fn status(socket: &Path) -> anyhow::Result<()> {
     let mut conn = Connection::open(socket).await?;
-    let About { home, account, seq } = &conn.about;
+    let About {
+        home,
+        account,
+        seq,
+        halted,
+    } = &conn.about;
     println!("home      {home}");
     println!("account   {account}");
     println!("log       read to {seq}");
+    if let Some(why) = halted {
+        println!("HALTED    {why}");
+    }
     loop {
         let message = conn.recv().await?.context("botd hung up")?;
         if let ToCli::Session(ToClient::Status { computer, runs }) = message {

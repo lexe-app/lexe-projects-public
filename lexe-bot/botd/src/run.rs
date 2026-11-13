@@ -131,6 +131,7 @@ impl Running {
         if home
             .log
             .read(|model| model.prompt(&id) != Some(&home.prompt))
+            && home.log.halted().is_none()
         {
             home.log
                 .append(vec![Body::Prompt(home.prompt.clone())])

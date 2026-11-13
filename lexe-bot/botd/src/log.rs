@@ -6,6 +6,11 @@
 //! records included, so that everything the home does it decides from the
 //! log alone. An append returns once its records are in the model and the
 //! model took them.
+//!
+//! The log only grows. A backend that shows a shorter log than the home
+//! read, or another record where the home read one, could reopen what the
+//! home finished, so the home halts: it runs nothing more, and keeps its
+//! replica. Removing the replica by hand starts it over.
 
 use std::{
     collections::BTreeMap,
@@ -45,8 +50,6 @@ pub struct HomeLog {
     /// Signs this home's records.
     signer: HomeKey,
     key: LogKey,
-    /// The account key's, which signs devices' records.
-    account_pk: ed25519::PublicKey,
     backend: Arc<Backend>,
     seen: RwLock<Seen>,
     /// The last sequence number applied.
@@ -59,6 +62,8 @@ pub struct HomeLog {
     /// model took it.
     mine: Mutex<BTreeMap<u64, Applied>>,
     replica: Option<Mutex<Replica>>,
+    /// Why the home halted, once it has.
+    halted: watch::Sender<Option<String>>,
 }
 
 type Applied = ([u8; 32], Result<(), Rejection>);
@@ -68,6 +73,8 @@ struct Seen {
     model: Model,
     /// Each chat's latest `head` record that the model took.
     moves: BTreeMap<ChatId, HeadMove>,
+    /// Each record's ciphertext's hash, by sequence number from 1.
+    hashes: Vec<[u8; 32]>,
 }
 
 impl Seen {
@@ -75,6 +82,7 @@ impl Seen {
         Self {
             model: Model::new(account_pk),
             moves: BTreeMap::new(),
+            hashes: Vec::new(),
         }
     }
 }
@@ -97,6 +105,8 @@ pub enum AppendError {
     /// The log has another record with its `n`, or the model rejected it.
     #[error("The log refused this home's record: {0}")]
     Refused(String),
+    #[error("The home halted: {0}")]
+    Halted(String),
 }
 
 impl AppendError {
@@ -105,13 +115,15 @@ impl AppendError {
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Backend(error) => error.is_transient(),
-            Self::TooLong(_) | Self::Refused(_) => false,
+            Self::TooLong(_) | Self::Refused(_) | Self::Halted(_) => false,
         }
     }
 }
 
 impl HomeLog {
     const READ_LIMIT: u32 = 1000;
+    const SHORTER_LOG: &str =
+        "The backend's log is shorter than this home read";
     const PING_INTERVAL: Duration = Duration::from_secs(30);
 
     /// Reads the log from the replica, if any, and then the backend, as
@@ -128,18 +140,27 @@ impl HomeLog {
             me,
             signer,
             key,
-            account_pk,
             backend,
             seen: RwLock::new(Seen::new(account_pk)),
             applied: watch::channel(0).0,
             next_n: tokio::sync::Mutex::new(0),
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
+            halted: watch::channel(None).0,
         };
         if let Some(replica) = &log.replica {
             let entries = replica.lock().unwrap().take_entries();
             for (seq, data) in entries {
                 log.apply(seq, &data, false);
+            }
+        }
+        // The backend must still have the last record the replica has.
+        let last = log.seq();
+        if last > 0 {
+            let read = log.backend.read(last - 1, 1).await?;
+            match read.records.first() {
+                Some(entry) => log.apply(entry.seq, &entry.data.0, true),
+                None => log.halt(Self::SHORTER_LOG),
             }
         }
         log.catch_up().await?;
@@ -167,6 +188,32 @@ impl HomeLog {
         self.applied.subscribe()
     }
 
+    /// Why the home halted, if it has.
+    pub fn halted(&self) -> Option<String> {
+        self.halted.borrow().clone()
+    }
+
+    /// Resolves once the home halts.
+    pub async fn halts(&self) {
+        let mut halted = self.halted.subscribe();
+        let _ = halted.wait_for(Option::is_some).await;
+    }
+
+    /// Halts the home: it runs nothing more.
+    fn halt(&self, why: &str) {
+        match self.replica {
+            Some(_) => tracing::error!(
+                "Halted: {why}. Remove the replica to start over."
+            ),
+            None => tracing::error!("Halted: {why}"),
+        }
+        self.halted.send_if_modified(|halted| {
+            let first = halted.is_none();
+            halted.get_or_insert_with(|| why.to_owned());
+            first
+        });
+    }
+
     /// Appends `bodies` as this home's records, in order, and returns their
     /// names once the model took them.
     pub async fn append(
@@ -174,6 +221,9 @@ impl HomeLog {
         bodies: Vec<Body>,
     ) -> Result<Vec<RecordRef>, AppendError> {
         let mut next_n = self.next_n.lock().await;
+        if let Some(why) = self.halted() {
+            return Err(AppendError::Halted(why));
+        }
         let ns = *next_n..*next_n + bodies.len() as u64;
         let sealed = self.seal(ns.start, bodies)?;
         let hashes = sealed
@@ -273,7 +323,7 @@ impl HomeLog {
     /// Follows the live log for good, reconnecting as needed.
     pub async fn follow(self: Arc<Self>) {
         let mut backoff = Backoff::new();
-        loop {
+        while self.halted().is_none() {
             match self.follow_once().await {
                 Ok(()) => tracing::info!("The live log closed; reconnecting"),
                 Err(error) => tracing::warn!("The live log failed: {error}"),
@@ -315,6 +365,9 @@ impl HomeLog {
                 self.catch_up().await?;
             }
             self.apply(entry.seq, &entry.data.0, true);
+            if self.halted().is_some() {
+                return Ok(());
+            }
         }
     }
 
@@ -324,11 +377,8 @@ impl HomeLog {
             let after = self.seq();
             let read = self.backend.read(after, Self::READ_LIMIT).await?;
             if read.latest < after {
-                // The backend's log is shorter than the replica's, so start
-                // over.
-                tracing::warn!("The log is behind the replica; rereading it");
-                self.reset();
-                continue;
+                self.halt(Self::SHORTER_LOG);
+                return Ok(());
             }
             let last = read.records.last().map(|entry| entry.seq);
             for entry in read.records {
@@ -341,14 +391,31 @@ impl HomeLog {
         }
     }
 
-    /// Applies the record at `seq` unless the model has it, keeping its
-    /// ciphertext in the replica if `keep`.
+    /// Applies the record at `seq`, the model's next, keeping its
+    /// ciphertext in the replica if `keep`. A record the model has must be
+    /// the one it read, or the home halts.
     fn apply(&self, seq: u64, data: &[u8], keep: bool) {
         let mut seen = self.seen.write().unwrap();
-        let Seen { model, moves } = &mut *seen;
+        let Seen {
+            model,
+            moves,
+            hashes,
+        } = &mut *seen;
+        let hash = sha256::digest(data).to_array();
         if seq <= model.seq() {
+            let index =
+                seq.checked_sub(1).and_then(|i| usize::try_from(i).ok());
+            if index.and_then(|index| hashes.get(index)) != Some(&hash) {
+                drop(seen);
+                let why = format!("The backend changed record {seq}");
+                self.halt(&why);
+            }
             return;
         }
+        if seq != model.seq() + 1 || self.halted().is_some() {
+            return;
+        }
+        hashes.push(hash);
         if keep && let Some(replica) = &self.replica {
             let mut replica = replica.lock().unwrap();
             if let Err(error) = replica.append(seq, data) {
@@ -373,7 +440,6 @@ impl HomeLog {
                 if let Some((re, outcome)) = outcome
                     && re.writer == self.me
                 {
-                    let hash = sha256::digest(data).to_array();
                     let mut mine = self.mine.lock().unwrap();
                     mine.entry(re.n).or_insert((hash, outcome));
                 }
@@ -389,16 +455,6 @@ impl HomeLog {
 
     fn seq(&self) -> u64 {
         self.read(|model| model.seq())
-    }
-
-    /// Forgets everything read, as when the backend's log was reset.
-    fn reset(&self) {
-        *self.seen.write().unwrap() = Seen::new(self.account_pk);
-        if let Some(replica) = &self.replica
-            && let Err(error) = replica.lock().unwrap().clear()
-        {
-            tracing::warn!("Failed to clear the replica: {error}");
-        }
     }
 }
 
@@ -461,10 +517,6 @@ impl Replica {
         let entry = [&seq.to_be_bytes()[..], &len.to_be_bytes(), data].concat();
         self.file.write_all(&entry)
     }
-
-    fn clear(&mut self) -> io::Result<()> {
-        self.file.set_len(0)
-    }
 }
 
 #[cfg(test)]
@@ -498,11 +550,5 @@ mod test {
         drop(replica);
         let mut replica = Replica::open(&path).unwrap();
         assert_eq!(replica.take_entries().len(), 3);
-
-        replica.clear().unwrap();
-        replica.append(1, b"again").unwrap();
-        drop(replica);
-        let mut replica = Replica::open(&path).unwrap();
-        assert_eq!(replica.take_entries(), [(1, b"again".to_vec())]);
     }
 }
