@@ -1,0 +1,10 @@
+data: {"choices":[{"delta":{"content":"","p":"abcdefghijklmnop","role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"created":1794567543,"id":"chatcmpl-9b86bef369a4f0a8","model":"deepseek-v4-1-flash","object":"chat.completion.chunk","prompt_text":null,"prompt_token_ids":null,"usage":{"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"prompt_tokens":374,"total_tokens":374}}
+
+data: {"choices":[{"delta":{"content":"notes.txt says:","p":"abcdefghijklmnopqrs"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-9b86bef369a4f0a8","model":"deepseek-v4-1-flash","object":"chat.completion.chunk","usage":{"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":0},"prompt_tokens":374,"total_tokens":379}}
+
+data: {"choices":[{"delta":{"content":" \"Buy oat milk.\"","p":"abcdefghijklmnopqrs"},"finish_reason":"stop","index":0,"logprobs":null,"stop_reason":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-9b86bef369a4f0a8","model":"deepseek-v4-1-flash","object":"chat.completion.chunk","usage":{"completion_tokens":11,"completion_tokens_details":{"reasoning_tokens":0},"prompt_tokens":374,"total_tokens":385}}
+
+data: {"choices":[],"created":1794567543,"id":"chatcmpl-9b86bef369a4f0a8","model":"deepseek-v4-1-flash","object":"chat.completion.chunk","system_fingerprint":"vllm-0.31.0-tp4-195a8408","usage":{"completion_tokens":11,"completion_tokens_details":{"reasoning_tokens":0},"prompt_tokens":374,"prompt_tokens_details":{"cached_tokens":256,"created_cache_tokens":0},"total_tokens":385}}
+
+data: [DONE]
+

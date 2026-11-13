@@ -1,0 +1,870 @@
+//! A client of an OpenAI-style chat completions endpoint, such as Tinfoil's,
+//! streaming each response as server-sent events.
+//!
+//! What it allows for, from the endpoints it has been run against:
+//!
+//! - Reasoning streams as `reasoning` (GLM and Kimi on Tinfoil) or as
+//!   `reasoning_content` (DeepSeek's and Moonshot's own APIs). No model it was
+//!   run against needs its reasoning sent back, so none is.
+//! - Usage comes with every chunk, or once after the last; the last wins. The
+//!   cached part of the input is `prompt_tokens_details.cached_tokens`, or
+//!   DeepSeek's `prompt_cache_hit_tokens`, or Kimi's `cached_tokens`.
+//! - A call's id and name come with its first piece, or with all of it at once,
+//!   and the stop reason may come with its last piece.
+//! - Chunks carry fields of the endpoint's own, such as Tinfoil's padding.
+
+use std::{
+    collections::{HashSet, VecDeque},
+    pin::Pin,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use futures_core::Stream;
+use futures_util::StreamExt;
+use lexe_bot_core::{ids::ModelId, log::Usage};
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::provider::{
+    Event, Message, Provider, ProviderError, Request, Response, ResponseStream,
+    Stop, ToolCall,
+};
+
+/// A chat completions endpoint.
+pub struct OpenAi {
+    client: reqwest::Client,
+    url: String,
+    key: Option<SecretString>,
+}
+
+impl OpenAi {
+    /// How long a connection may take to open.
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+    /// How long a response may go quiet.
+    const READ_TIMEOUT: Duration = Duration::from_secs(300);
+    /// How much of an error body goes in the error.
+    const MAX_ERROR_LEN: usize = 500;
+
+    /// The endpoint under `base_url`, such as
+    /// `https://inference.tinfoil.sh/v1`, with `key` as its bearer token.
+    pub fn new(base_url: &str, key: Option<SecretString>) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Self::CONNECT_TIMEOUT)
+            .read_timeout(Self::READ_TIMEOUT)
+            .build()
+            .expect("The client's TLS backend is built in");
+        let base_url = base_url.trim_end_matches('/');
+        let url = format!("{base_url}/chat/completions");
+        Self { client, url, key }
+    }
+
+    /// The request's body.
+    fn body(request: &Request) -> Value {
+        let messages = request
+            .messages
+            .iter()
+            .map(Self::message)
+            .collect::<Vec<_>>();
+        let mut body = Map::new();
+        body.insert("model".to_owned(), json!(request.model.0));
+        body.insert("messages".to_owned(), json!(messages));
+        body.insert("stream".to_owned(), json!(true));
+        body.insert(
+            "stream_options".to_owned(),
+            json!({ "include_usage": true }),
+        );
+        if !request.tools.is_empty() {
+            body.insert("tools".to_owned(), json!(request.tools));
+        }
+        if let Some(max_tokens) = request.max_tokens {
+            body.insert("max_tokens".to_owned(), json!(max_tokens));
+        }
+        if let Some(cache_key) = &request.cache_key {
+            body.insert("prompt_cache_key".to_owned(), json!(cache_key));
+        }
+        body.extend(request.params.clone());
+        Value::Object(body)
+    }
+
+    /// A message, as the endpoint takes it.
+    fn message(message: &Message) -> Value {
+        match message {
+            Message::System { text } =>
+                json!({ "role": "system", "content": text }),
+            Message::User { text } =>
+                json!({ "role": "user", "content": text }),
+            Message::Assistant { text, calls } if calls.is_empty() =>
+                json!({ "role": "assistant", "content": text }),
+            Message::Assistant { text, calls } => {
+                let calls = calls
+                    .iter()
+                    .map(|call| {
+                        json!({
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": call.arguments,
+                            },
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "role": "assistant",
+                    "content": text,
+                    "tool_calls": calls,
+                })
+            }
+            Message::Tool { call, text } => json!({
+                "role": "tool",
+                "tool_call_id": call,
+                "content": text,
+            }),
+        }
+    }
+
+    /// What a response of `status` with `body` refuses. vLLM, which serves
+    /// the models on Tinfoil, says when a request is longer than the
+    /// model's context.
+    fn refusal(status: u16, body: &str) -> ProviderError {
+        let message = Self::error_message(body);
+        if status == 400 && message.contains("maximum context length") {
+            return ProviderError::TooLong(message);
+        }
+        ProviderError::Status { status, message }
+    }
+
+    /// The message of an error body: OpenAI's `{ error: { message } }`, or the
+    /// body itself, shortened.
+    fn error_message(body: &str) -> String {
+        let json = serde_json::from_str::<Value>(body).ok();
+        let message = json.as_ref().and_then(|json| {
+            let error = json.get("error").unwrap_or(json);
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| error.as_str())
+        });
+        let message = message.unwrap_or(body).trim();
+        match message.char_indices().nth(Self::MAX_ERROR_LEN) {
+            Some((end, _)) => {
+                let kept = &message[..end];
+                format!("{kept}…")
+            }
+            None => message.to_owned(),
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for OpenAi {
+    async fn stream(
+        &self,
+        request: Request,
+    ) -> Result<ResponseStream, ProviderError> {
+        let body =
+            serde_json::to_vec(&Self::body(&request)).expect("Serializes");
+        let mut http = self
+            .client
+            .post(&self.url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+        if let Some(key) = &self.key {
+            http = http.bearer_auth(key.expose_secret());
+        }
+        let transport =
+            |e: reqwest::Error| ProviderError::Transport(e.to_string());
+        let response = http.send().await.map_err(transport)?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(Self::refusal(status.as_u16(), &body));
+        }
+
+        let reading = Reading {
+            bytes: Box::pin(response.bytes_stream()),
+            parser: Parser::new(request.model),
+            events: VecDeque::new(),
+            done: false,
+        };
+        Ok(ResponseStream::new(futures_util::stream::unfold(
+            reading,
+            Reading::next,
+        )))
+    }
+}
+
+/// A response being read: its bytes, and the events parsed from them.
+struct Reading<S> {
+    bytes: Pin<Box<S>>,
+    parser: Parser,
+    events: VecDeque<Event>,
+    /// Set once the response is whole or has failed.
+    done: bool,
+}
+
+impl<S, B> Reading<S>
+where
+    S: Stream<Item = Result<B, reqwest::Error>>,
+    B: AsRef<[u8]>,
+{
+    async fn next(mut self) -> Option<(Result<Event, ProviderError>, Self)> {
+        loop {
+            if let Some(event) = self.events.pop_front() {
+                return Some((Ok(event), self));
+            }
+            if self.done {
+                return None;
+            }
+            let parsed = match self.bytes.next().await {
+                Some(Ok(bytes)) => self.parser.push(bytes.as_ref()),
+                Some(Err(e)) => Err(ProviderError::Transport(e.to_string())),
+                None => self.parser.end(),
+            };
+            match parsed {
+                Ok(events) => self.events.extend(events),
+                Err(e) => {
+                    self.done = true;
+                    return Some((Err(e), self));
+                }
+            }
+            self.done |= self.parser.is_done();
+        }
+    }
+}
+
+// --- Parsing --- //
+
+/// Turns a response's bytes, as server-sent events, into [`Event`]s.
+struct Parser {
+    /// Bytes of a line not yet ended.
+    line: Vec<u8>,
+    /// The data of the event being read.
+    data: String,
+    /// The response being built; `None` once it is whole.
+    response: Option<Assembler>,
+}
+
+/// A response being built from its chunks.
+struct Assembler {
+    model: ModelId,
+    text: String,
+    reasoning: String,
+    calls: Vec<ToolCall>,
+    usage: Option<Usage>,
+    stop: Option<Stop>,
+}
+
+impl Parser {
+    fn new(model: ModelId) -> Self {
+        Self {
+            line: Vec::new(),
+            data: String::new(),
+            response: Some(Assembler::new(model)),
+        }
+    }
+
+    /// Whether the response is whole.
+    fn is_done(&self) -> bool {
+        self.response.is_none()
+    }
+
+    /// The events in `bytes`, the response's next bytes.
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>, ProviderError> {
+        let mut events = Vec::new();
+        for &byte in bytes {
+            if byte != b'\n' {
+                self.line.push(byte);
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            self.line(&line, &mut events)?;
+        }
+        Ok(events)
+    }
+
+    /// The events left once the response has ended: the whole response, if
+    /// it was complete.
+    fn end(&mut self) -> Result<Vec<Event>, ProviderError> {
+        let mut events = Vec::new();
+        let line = std::mem::take(&mut self.line);
+        self.line(&line, &mut events)?;
+        self.line(b"", &mut events)?;
+        match self.response.take() {
+            Some(response) if response.stop.is_some() =>
+                events.push(Event::Done(response.finish())),
+            Some(_) =>
+                return Err(ProviderError::Response(
+                    "It ended early".to_owned(),
+                )),
+            None => (),
+        }
+        Ok(events)
+    }
+
+    /// Reads one line of the event stream. A blank line ends an event.
+    fn line(
+        &mut self,
+        line: &[u8],
+        events: &mut Vec<Event>,
+    ) -> Result<(), ProviderError> {
+        let line = String::from_utf8_lossy(line);
+        let line = line.strip_suffix('\r').unwrap_or(&line);
+        if line.is_empty() {
+            let data = std::mem::take(&mut self.data);
+            return self.event(&data, events);
+        }
+        // Comments, which start with a colon, and other fields are ignored.
+        if let Some(data) = line.strip_prefix("data:") {
+            let data = data.strip_prefix(' ').unwrap_or(data);
+            if !self.data.is_empty() {
+                self.data.push('\n');
+            }
+            self.data.push_str(data);
+        }
+        Ok(())
+    }
+
+    /// Reads one event's data: a chunk of the response, or its end.
+    fn event(
+        &mut self,
+        data: &str,
+        events: &mut Vec<Event>,
+    ) -> Result<(), ProviderError> {
+        let Some(response) = &mut self.response else {
+            return Ok(());
+        };
+        match data {
+            "" => Ok(()),
+            "[DONE]" => {
+                let response = self.response.take().expect("Checked above");
+                if response.stop.is_none() {
+                    let msg = "It ended without a stop reason";
+                    return Err(ProviderError::Response(msg.to_owned()));
+                }
+                events.push(Event::Done(response.finish()));
+                Ok(())
+            }
+            chunk => response.chunk(chunk, events),
+        }
+    }
+}
+
+impl Assembler {
+    fn new(model: ModelId) -> Self {
+        Self {
+            model,
+            text: String::new(),
+            reasoning: String::new(),
+            calls: Vec::new(),
+            usage: None,
+            stop: None,
+        }
+    }
+
+    /// Adds a chunk, as JSON text, and the deltas it carries to `events`.
+    fn chunk(
+        &mut self,
+        chunk: &str,
+        events: &mut Vec<Event>,
+    ) -> Result<(), ProviderError> {
+        let chunk = serde_json::from_str::<Chunk>(chunk).map_err(|e| {
+            ProviderError::Response(format!("A chunk doesn't parse: {e}"))
+        })?;
+        if let Some(error) = chunk.error {
+            let message = OpenAi::error_message(&error.to_string());
+            return Err(ProviderError::Response(message));
+        }
+        if let Some(usage) = chunk.usage {
+            self.usage = Some(usage.into());
+        }
+        // Only one choice is asked for.
+        let Some(choice) = chunk.choices.into_iter().flatten().next() else {
+            return Ok(());
+        };
+
+        let delta = choice.delta.unwrap_or_default();
+        if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
+            self.text.push_str(&text);
+            events.push(Event::Text(text));
+        }
+        let reasoning = delta.reasoning.or(delta.reasoning_content);
+        if let Some(reasoning) = reasoning.filter(|text| !text.is_empty()) {
+            self.reasoning.push_str(&reasoning);
+            events.push(Event::Reasoning(reasoning));
+        }
+        let calls = delta.tool_calls.into_iter().flatten().enumerate();
+        for (position, call) in calls {
+            events.push(self.call(call.index.unwrap_or(position), call)?);
+        }
+
+        if let Some(reason) = choice.finish_reason {
+            self.stop = Some(match reason.as_str() {
+                "stop" => Stop::End,
+                "tool_calls" => Stop::ToolCalls,
+                "length" => Stop::Length,
+                _ => Stop::Other(reason),
+            });
+        }
+        Ok(())
+    }
+
+    /// Adds a piece of the `index`th call.
+    fn call(
+        &mut self,
+        index: usize,
+        delta: CallDelta,
+    ) -> Result<Event, ProviderError> {
+        if index > self.calls.len() {
+            let msg = format!("Call {index} came before the calls before it");
+            return Err(ProviderError::Response(msg));
+        }
+        if index == self.calls.len() {
+            self.calls.push(ToolCall {
+                id: String::new(),
+                name: String::new(),
+                arguments: String::new(),
+            });
+        }
+        let call = &mut self.calls[index];
+        let function = delta.function.unwrap_or_default();
+        // Some endpoints repeat the id and name with every piece.
+        let id = delta.id.filter(|id| !id.is_empty() && call.id.is_empty());
+        let name = function
+            .name
+            .filter(|name| !name.is_empty() && call.name.is_empty());
+        let arguments = function.arguments.unwrap_or_default();
+        if let Some(id) = &id {
+            call.id.clone_from(id);
+        }
+        if let Some(name) = &name {
+            call.name.clone_from(name);
+        }
+        call.arguments.push_str(&arguments);
+        Ok(Event::ToolCall {
+            index,
+            id,
+            name,
+            arguments,
+        })
+    }
+
+    /// The whole response. A call with no id, or with the id of a call
+    /// before it, gets one of its own, so that each names its result alone.
+    fn finish(self) -> Response {
+        let mut ids = HashSet::new();
+        let calls = self
+            .calls
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut call)| {
+                if call.id.is_empty() || ids.contains(&call.id) {
+                    call.id = format!("call_{index}");
+                    while ids.contains(&call.id) {
+                        call.id.push('_');
+                    }
+                }
+                ids.insert(call.id.clone());
+                call
+            })
+            .collect();
+        Response {
+            model: self.model,
+            text: self.text,
+            reasoning: (!self.reasoning.is_empty()).then_some(self.reasoning),
+            calls,
+            usage: self.usage,
+            stop: self.stop.expect("A whole response has a stop reason"),
+        }
+    }
+}
+
+/// A chunk of a streaming response, of which only what is read is named.
+#[derive(Deserialize)]
+struct Chunk {
+    choices: Option<Vec<Choice>>,
+    usage: Option<WireUsage>,
+    error: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    delta: Option<Delta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Delta {
+    content: Option<String>,
+    reasoning: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<CallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct CallDelta {
+    index: Option<usize>,
+    id: Option<String>,
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Default, Deserialize)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireUsage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+    prompt_tokens_details: Option<PromptDetails>,
+    /// DeepSeek's.
+    prompt_cache_hit_tokens: Option<u64>,
+    /// Kimi's.
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct PromptDetails {
+    cached_tokens: Option<u64>,
+}
+
+impl From<WireUsage> for Usage {
+    fn from(usage: WireUsage) -> Self {
+        let cached = usage
+            .prompt_tokens_details
+            .and_then(|details| details.cached_tokens)
+            .or(usage.prompt_cache_hit_tokens)
+            .or(usage.cached_tokens);
+        Self {
+            input_tokens: usage.prompt_tokens,
+            output_tokens: usage.completion_tokens,
+            cached_tokens: cached.unwrap_or(0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Reads `sse` in pieces of `size` bytes, returning its events.
+    fn parse(sse: &str, model: &str, size: usize) -> Vec<Event> {
+        let mut parser = Parser::new(ModelId::from(model));
+        let mut events = Vec::new();
+        for piece in sse.as_bytes().chunks(size) {
+            events.extend(parser.push(piece).unwrap());
+        }
+        events.extend(parser.end().unwrap());
+        assert!(parser.is_done());
+        events
+    }
+
+    /// Reads `sse` in pieces of every size from one byte up, checking that
+    /// they all agree, and returns the response.
+    fn response(sse: &str, model: &str) -> Response {
+        let whole = parse(sse, model, sse.len());
+        for size in [1, 2, 7, 64, 1000] {
+            let pieces = parse(sse, model, size);
+            // Deltas may be split differently, but never the response.
+            assert_eq!(pieces.last(), whole.last(), "In pieces of {size}");
+        }
+        match whole.last() {
+            Some(Event::Done(response)) => response.clone(),
+            other => panic!("Not done: {other:?}"),
+        }
+    }
+
+    /// The text of the deltas of each kind.
+    fn deltas(events: &[Event]) -> (String, String, String) {
+        let (mut text, mut reasoning, mut arguments) =
+            (String::new(), String::new(), String::new());
+        for event in events {
+            match event {
+                Event::Text(delta) => text.push_str(delta),
+                Event::Reasoning(delta) => reasoning.push_str(delta),
+                Event::ToolCall { arguments: a, .. } => arguments.push_str(a),
+                Event::Done(_) => (),
+            }
+        }
+        (text, reasoning, arguments)
+    }
+
+    fn read_call(id: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_owned(),
+            name: "read".to_owned(),
+            arguments: "{\"path\": \"notes.txt\"}".to_owned(),
+        }
+    }
+
+    fn usage(input: u64, output: u64) -> Option<Usage> {
+        Some(Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cached_tokens: 0,
+        })
+    }
+
+    /// Responses recorded from Tinfoil, to a request with one tool and then
+    /// to the same request with the call's result.
+    #[test]
+    fn recorded_responses_parse() {
+        let deepseek = "deepseek-v4-1-flash";
+        let call = include_str!("testdata/deepseek-v4-1-flash-call.sse");
+        let response = response(call, deepseek);
+        assert_eq!(response.model, ModelId::from(deepseek));
+        assert_eq!(
+            response.calls,
+            [read_call("chatcmpl-tool-9de67e961722df08")]
+        );
+        assert_eq!(response.stop, Stop::ToolCalls);
+        assert_eq!((response.text.as_str(), response.reasoning), ("", None));
+        assert_eq!(response.usage, usage(321, 39));
+        let events = parse(call, deepseek, 5);
+        assert!(matches!(
+            &events[0],
+            Event::ToolCall { index: 0, id: Some(_), name: Some(name), .. }
+                if name == "read",
+        ));
+        assert_eq!(deltas(&events).2, read_call("").arguments);
+
+        let text = include_str!("testdata/deepseek-v4-1-flash-text.sse");
+        let response = self::response(text, deepseek);
+        assert_eq!(response.text, "notes.txt says: \"Buy oat milk.\"");
+        assert_eq!(response.stop, Stop::End);
+        assert!(response.calls.is_empty());
+
+        // GLM reasons, as `reasoning`, and its stop reason comes with the
+        // call's last piece.
+        let glm = "glm-5-3";
+        let call = include_str!("testdata/glm-5-3-call.sse");
+        let response = self::response(call, glm);
+        assert_eq!(
+            response.calls,
+            [read_call("chatcmpl-tool-aa3dc13dd3a35ac4")]
+        );
+        let reasoning = response.reasoning.unwrap();
+        assert!(reasoning.starts_with("The user wants me to read"));
+        assert_eq!(deltas(&parse(call, glm, 9)).1, reasoning);
+        assert_eq!(response.usage, usage(188, 46));
+
+        // Its reasoning goes on after its text has started.
+        let text = include_str!("testdata/glm-5-3-text.sse");
+        let response = self::response(text, glm);
+        assert_eq!(response.text, "notes.txt says: **Buy oat milk.**");
+        assert!(response.reasoning.unwrap().ends_with("Simple answer."));
+
+        // Kimi sends a call whole, after its reasoning.
+        let kimi = "kimi-k3-1-pro";
+        let call = include_str!("testdata/kimi-k3-1-pro-call.sse");
+        let response = self::response(call, kimi);
+        assert_eq!(
+            response.calls,
+            [read_call("chatcmpl-tool-aa559ebdd76b4355")]
+        );
+        assert!(response.reasoning.is_some());
+        let text = include_str!("testdata/kimi-k3-1-pro-text.sse");
+        let response = self::response(text, kimi);
+        assert_eq!(response.text, "notes.txt says: “Buy oat milk.”");
+    }
+
+    #[test]
+    fn usage_reads_each_endpoints_cache_fields() {
+        let usage = |json: &str| {
+            Usage::from(serde_json::from_str::<WireUsage>(json).unwrap())
+                .cached_tokens
+        };
+        let openai = r#"{"prompt_tokens":9,"completion_tokens":1,
+            "prompt_tokens_details":{"cached_tokens":4}}"#;
+        assert_eq!(usage(openai), 4);
+        let deepseek = r#"{"prompt_tokens":9,"completion_tokens":1,
+            "prompt_cache_hit_tokens":5}"#;
+        assert_eq!(usage(deepseek), 5);
+        let kimi = r#"{"prompt_tokens":9,"completion_tokens":1,
+            "cached_tokens":6,"prompt_tokens_details":null}"#;
+        assert_eq!(usage(kimi), 6);
+    }
+
+    #[test]
+    fn a_broken_response_fails() {
+        let model = || ModelId::from("m");
+        let chunk = |data: &str| format!("data: {data}\n\n");
+
+        // An error mid-stream.
+        let mut parser = Parser::new(model());
+        let error = chunk(r#"{"error":{"message":"Overloaded"}}"#);
+        assert_eq!(
+            parser.push(error.as_bytes()),
+            Err(ProviderError::Response("Overloaded".to_owned())),
+        );
+
+        // An end with no stop reason.
+        let mut parser = Parser::new(model());
+        let text = chunk(r#"{"choices":[{"delta":{"content":"Hi"}}]}"#);
+        assert_eq!(parser.push(text.as_bytes()).unwrap().len(), 1);
+        assert!(parser.end().is_err());
+
+        // A second call before the first.
+        let mut parser = Parser::new(model());
+        let call =
+            chunk(r#"{"choices":[{"delta":{"tool_calls":[{"index":1}]}}]}"#);
+        assert!(parser.push(call.as_bytes()).is_err());
+    }
+
+    /// Each target model's refusal of a request longer than its context,
+    /// recorded from Tinfoil, is read as such.
+    #[test]
+    fn a_request_too_long_is_refused_as_such() {
+        let refusals = [
+            include_str!("testdata/deepseek-v4-1-flash-too-long.json"),
+            include_str!("testdata/glm-5-3-too-long.json"),
+            include_str!("testdata/kimi-k3-1-pro-too-long.json"),
+        ];
+        for body in refusals {
+            let refusal = OpenAi::refusal(400, body);
+            let ProviderError::TooLong(message) = refusal else {
+                panic!("Not too long: {refusal:?}");
+            };
+            let start = "This model's maximum context length";
+            assert!(message.starts_with(start), "{message}");
+        }
+        let other = OpenAi::refusal(400, r#"{"error":{"message":"No"}}"#);
+        assert!(matches!(other, ProviderError::Status { status: 400, .. }));
+    }
+
+    /// Calls with no id, or with the id of a call before them, get ids of
+    /// their own.
+    #[test]
+    fn each_call_gets_an_id_of_its_own() {
+        let mut parser = Parser::new(ModelId::from("m"));
+        let call = |index: usize, id: &str| {
+            format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\
+                 \"index\":{index},\"id\":\"{id}\",\"function\":\
+                 {{\"name\":\"read\",\"arguments\":\"{{}}\"}}}}]}}}}]}}\n\n"
+            )
+        };
+        let sse = [
+            call(0, "x"),
+            call(1, "x"),
+            call(2, "call_1"),
+            call(3, ""),
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\
+             \"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+                .to_owned(),
+        ]
+        .concat();
+        let events = parser.push(sse.as_bytes()).unwrap();
+        let Some(Event::Done(response)) = events.last() else {
+            panic!("Not done: {events:?}");
+        };
+        let ids = response.calls.iter().map(|call| call.id.as_str());
+        assert_eq!(
+            ids.collect::<Vec<_>>(),
+            ["x", "call_1", "call_2", "call_3"]
+        );
+    }
+
+    #[test]
+    fn a_call_without_an_id_gets_one() {
+        let mut parser = Parser::new(ModelId::from("m"));
+        let sse = concat!(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"function":"#,
+            r#"{"name":"list","arguments":"{}"}}]},"finish_reason":"#,
+            r#""tool_calls"}]}"#,
+            "\r\n\r\n: a comment\n\ndata: [DONE]\n\n",
+        );
+        let events = parser.push(sse.as_bytes()).unwrap();
+        let Some(Event::Done(response)) = events.last() else {
+            panic!("Not done: {events:?}");
+        };
+        assert_eq!(response.calls[0].id, "call_0");
+        assert_eq!(response.calls[0].name, "list");
+    }
+
+    #[test]
+    fn the_body_has_the_request() {
+        let calls = vec![read_call("c1")];
+        let request = Request {
+            model: ModelId::from("glm-5-3"),
+            messages: vec![
+                Message::System {
+                    text: "Be brief.".to_owned(),
+                },
+                Message::User {
+                    text: "Hi".to_owned(),
+                },
+                Message::Assistant {
+                    text: String::new(),
+                    calls,
+                },
+                Message::Tool {
+                    call: "c1".to_owned(),
+                    text: "Buy oat milk.".to_owned(),
+                },
+                Message::Assistant {
+                    text: "Done".to_owned(),
+                    calls: Vec::new(),
+                },
+            ],
+            tools: vec![json!({ "type": "function" })],
+            max_tokens: Some(1),
+            cache_key: Some("chat".to_owned()),
+            params: Map::from_iter([("temperature".to_owned(), json!(0))]),
+        };
+        assert_eq!(
+            OpenAi::body(&request),
+            json!({
+                "model": "glm-5-3",
+                "messages": [
+                    { "role": "system", "content": "Be brief." },
+                    { "role": "user", "content": "Hi" },
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "c1",
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": "{\"path\": \"notes.txt\"}",
+                            },
+                        }],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "c1",
+                        "content": "Buy oat milk.",
+                    },
+                    { "role": "assistant", "content": "Done" },
+                ],
+                "stream": true,
+                "stream_options": { "include_usage": true },
+                "tools": [{ "type": "function" }],
+                "max_tokens": 1,
+                "prompt_cache_key": "chat",
+                "temperature": 0,
+            })
+        );
+    }
+
+    #[test]
+    fn error_messages_are_read_from_the_body() {
+        let body = r#"{"error":{"message":"Model not found","code":404}}"#;
+        assert_eq!(OpenAi::error_message(body), "Model not found");
+        assert_eq!(OpenAi::error_message(r#"{"error":"Bad key"}"#), "Bad key");
+        assert_eq!(OpenAi::error_message(" Bad gateway\n"), "Bad gateway");
+        let long = "x".repeat(OpenAi::MAX_ERROR_LEN + 10);
+        assert_eq!(
+            OpenAi::error_message(&long).chars().count(),
+            OpenAi::MAX_ERROR_LEN + 1
+        );
+    }
+}

@@ -1,13 +1,14 @@
 [package]
 name = "lexe-bot-agent"
-description = "lexe.bot: the harness and computer interfaces"
+description = "lexe.bot: the harness, its tools, the model provider and the computers"
 edition = "2024"
 version = "0.0.0"
 publish = false
 
 [features]
-# The scripted harness and the in-memory computer, for other crates' tests.
-test-utils = ["dep:lexe-byte-array", "dep:serde", "dep:serde_json"]
+# The scripted harness, the in-memory computer and the scripted endpoint, for
+# other crates' tests.
+test-utils = ["dep:lexe-byte-array"]
 
 [dependencies]
 
@@ -22,13 +23,21 @@ lexe-crypto = { workspace = true }
 async-trait = { workspace = true }
 futures-channel = { workspace = true }
 futures-core = { workspace = true }
-serde = { workspace = true, features = ["derive"], optional = true }
-serde_json = { workspace = true, optional = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true, features = ["rustls-tls", "stream"] }
+secrecy = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "sync",
+    "time",
+] }
 
 [dev-dependencies]
 futures-executor = { workspace = true }
-futures-util = { workspace = true }
 lexe-byte-array = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }

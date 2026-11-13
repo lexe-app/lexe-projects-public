@@ -1,0 +1,387 @@
+//! A chat completions endpoint on loopback that answers from a script, for
+//! testing a provider client, or a harness through one.
+
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
+
+/// An endpoint that answers each request with its script's next reply, and
+/// keeps each request's body. As vLLM's do, it refuses a request with a
+/// call whose arguments aren't JSON. Stops when dropped.
+pub struct ScriptedEndpoint {
+    url: String,
+    shared: Arc<Shared>,
+    server: JoinHandle<()>,
+}
+
+struct Shared {
+    replies: Mutex<VecDeque<Reply>>,
+    requests: Mutex<Vec<Value>>,
+    /// Stalled responses whose client has gone.
+    hangups: AtomicUsize,
+}
+
+/// What the endpoint answers a request with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply {
+    /// Streams these chunks, then `[DONE]`.
+    Stream(Vec<Value>),
+    /// Streams these chunks, then holds the response open until the client
+    /// goes.
+    Stall(Vec<Value>),
+    /// Fails with this status and body.
+    Status(u16, String),
+}
+
+impl Reply {
+    /// A response of `text`.
+    pub fn text(text: &str) -> Self {
+        Self::reasoned("", text)
+    }
+
+    /// A response of `text`, after `reasoning`.
+    pub fn reasoned(reasoning: &str, text: &str) -> Self {
+        let mut chunks = vec![delta(json!({ "role": "assistant" }))];
+        if !reasoning.is_empty() {
+            chunks.push(delta(json!({ "reasoning": reasoning })));
+        }
+        if !text.is_empty() {
+            chunks.push(delta(json!({ "content": text })));
+        }
+        chunks.push(finish("stop"));
+        chunks.push(usage(100, 10));
+        Self::Stream(chunks)
+    }
+
+    /// A response of `text` that calls tools: `(id, name, arguments)`.
+    pub fn calls(text: &str, calls: &[(&str, &str, &str)]) -> Self {
+        let mut chunks = vec![delta(json!({ "role": "assistant" }))];
+        if !text.is_empty() {
+            chunks.push(delta(json!({ "content": text })));
+        }
+        for (index, (id, name, arguments)) in calls.iter().enumerate() {
+            let call = |function: Value, id: Option<&str>| {
+                let call =
+                    json!({ "index": index, "id": id, "function": function });
+                delta(json!({ "tool_calls": [call] }))
+            };
+            // The id and name first, then the arguments in two pieces.
+            let (head, tail) = arguments.split_at(arguments.len() / 2);
+            chunks.push(call(json!({ "name": name }), Some(id)));
+            chunks.push(call(json!({ "arguments": head }), None));
+            chunks.push(call(json!({ "arguments": tail }), None));
+        }
+        chunks.push(finish("tool_calls"));
+        chunks.push(usage(100, 10));
+        Self::Stream(chunks)
+    }
+
+    /// The refusal of a request longer than the model's context, as vLLM
+    /// words it.
+    pub fn too_long() -> Self {
+        let message = "This model's maximum context length is 262144 tokens. \
+                       However, your prompt contains 300090 input tokens, \
+                       which exceeds this limit even without any output \
+                       tokens. Please reduce the length of the input prompt.";
+        let body = json!({ "error": { "message": message } });
+        Self::Status(400, body.to_string())
+    }
+
+    /// A response of `text` that is cut off, and never ends.
+    pub fn stall(text: &str) -> Self {
+        let role = delta(json!({ "role": "assistant" }));
+        Self::Stall(vec![role, delta(json!({ "content": text }))])
+    }
+
+    /// The same, with its usage set: `input` tokens in, `output` out.
+    pub fn with_usage(self, input: u64, output: u64) -> Self {
+        let Self::Stream(mut chunks) = self else {
+            return self;
+        };
+        chunks.retain(|chunk| chunk.get("usage").is_none());
+        chunks.push(usage(input, output));
+        Self::Stream(chunks)
+    }
+}
+
+/// A chunk with `delta`.
+fn delta(delta: Value) -> Value {
+    let choice = json!({ "index": 0, "delta": delta, "finish_reason": null });
+    json!({ "choices": [choice] })
+}
+
+/// A chunk that ends the message for `reason`.
+fn finish(reason: &str) -> Value {
+    json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": reason }] })
+}
+
+/// The chunk after the last, with the response's usage.
+fn usage(input: u64, output: u64) -> Value {
+    json!({
+        "choices": [],
+        "usage": {
+            "prompt_tokens": input,
+            "completion_tokens": output,
+            "prompt_tokens_details": { "cached_tokens": 0 },
+        },
+    })
+}
+
+impl ScriptedEndpoint {
+    /// Starts an endpoint on a free loopback port.
+    pub async fn start(replies: impl IntoIterator<Item = Reply>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared = Arc::new(Shared {
+            replies: Mutex::new(replies.into_iter().collect()),
+            requests: Mutex::new(Vec::new()),
+            hangups: AtomicUsize::new(0),
+        });
+        let server = tokio::spawn({
+            let shared = shared.clone();
+            async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    tokio::spawn(answer(stream, shared.clone()));
+                }
+            }
+        });
+        Self {
+            url: format!("http://127.0.0.1:{port}/v1"),
+            shared,
+            server,
+        }
+    }
+
+    /// The base URL, under which `/chat/completions` answers.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The bodies of the requests made so far, in order.
+    pub fn requests(&self) -> Vec<Value> {
+        self.shared.requests.lock().unwrap().clone()
+    }
+
+    /// How many replies are left.
+    pub fn replies_left(&self) -> usize {
+        self.shared.replies.lock().unwrap().len()
+    }
+
+    /// Waits until the clients of `n` stalled responses have hung up.
+    pub async fn hangups(&self, n: usize) {
+        while self.shared.hangups.load(Ordering::SeqCst) < n {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Drop for ScriptedEndpoint {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// Reads one request from `stream`, and answers it with the next reply.
+async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
+    let Some(body) = read_request(&mut stream).await else {
+        return;
+    };
+    let refusal = bad_arguments(&body);
+    shared.requests.lock().unwrap().push(body);
+    let reply = match refusal {
+        Some(refusal) => Reply::Status(400, refusal),
+        None => shared
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Reply::Status(500, "No reply left".into())),
+    };
+
+    let (chunks, stall) = match reply {
+        Reply::Stream(chunks) => (chunks, false),
+        Reply::Stall(chunks) => (chunks, true),
+        Reply::Status(status, body) => {
+            let len = body.len();
+            let head = format!(
+                "HTTP/1.1 {status} Scripted\r\n\
+                 content-type: application/json\r\n\
+                 content-length: {len}\r\nconnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(body.as_bytes()).await;
+            return;
+        }
+    };
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                connection: close\r\n\r\n";
+    let mut sse = head.to_owned();
+    for chunk in chunks {
+        sse.push_str(&format!("data: {chunk}\n\n"));
+    }
+    if !stall {
+        sse.push_str("data: [DONE]\n\n");
+    }
+    if stream.write_all(sse.as_bytes()).await.is_err() || !stall {
+        return;
+    }
+    // Hold on until the client hangs up.
+    let mut buf = [0; 64];
+    while matches!(stream.read(&mut buf).await, Ok(1..)) {}
+    shared.hangups.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The refusal of a request with a call whose arguments aren't JSON, if it
+/// has one.
+fn bad_arguments(body: &Value) -> Option<String> {
+    let messages = body["messages"].as_array()?;
+    let calls = messages
+        .iter()
+        .filter_map(|message| message["tool_calls"].as_array())
+        .flatten();
+    for call in calls {
+        let arguments = call["function"]["arguments"].as_str().unwrap_or("");
+        if serde_json::from_str::<Value>(arguments).is_err() {
+            let message = format!("Invalid arguments: {arguments}");
+            return Some(
+                json!({ "error": { "message": message } }).to_string(),
+            );
+        }
+    }
+    None
+}
+
+/// The JSON body of the HTTP request on `stream`.
+async fn read_request(stream: &mut TcpStream) -> Option<Value> {
+    let mut data = Vec::new();
+    let mut buf = [0; 4096];
+    let head_end = loop {
+        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = stream.read(&mut buf).await.ok().filter(|n| *n > 0)?;
+        data.extend_from_slice(&buf[..n]);
+    };
+    let head = String::from_utf8_lossy(&data[..head_end]).to_lowercase();
+    let len = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|len| len.trim().parse::<usize>().ok())?;
+    while data.len() < head_end + len {
+        let n = stream.read(&mut buf).await.ok().filter(|n| *n > 0)?;
+        data.extend_from_slice(&buf[..n]);
+    }
+    serde_json::from_slice(&data[head_end..head_end + len]).ok()
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::ids::ModelId;
+    use serde_json::Map;
+
+    use super::*;
+    use crate::provider::{
+        Event, Message, Provider, ProviderError, Request, Stop, ToolCall,
+        openai::OpenAi,
+    };
+
+    fn request(text: &str) -> Request {
+        Request {
+            model: ModelId::from("glm-5-3"),
+            messages: vec![Message::User {
+                text: text.to_owned(),
+            }],
+            tools: Vec::new(),
+            max_tokens: None,
+            cache_key: None,
+            params: Map::new(),
+        }
+    }
+
+    /// The client streams a response from the endpoint, end to end.
+    #[tokio::test]
+    async fn the_client_streams_from_the_endpoint() {
+        let replies = [
+            Reply::reasoned("Hmm", "Hello"),
+            Reply::calls("", &[("c1", "read", "{\"path\":\"a\"}")]),
+            Reply::Status(429, r#"{"error":{"message":"Slow down"}}"#.into()),
+        ];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let provider = OpenAi::new(endpoint.url(), None);
+
+        let mut stream = provider.stream(request("Hi")).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(event.unwrap());
+        }
+        assert_eq!(events[0], Event::Reasoning("Hmm".to_owned()));
+        assert_eq!(events[1], Event::Text("Hello".to_owned()));
+        let Event::Done(response) = &events[2] else {
+            panic!("Not done: {events:?}");
+        };
+        assert_eq!(response.text, "Hello");
+        assert_eq!(response.stop, Stop::End);
+        assert_eq!(response.usage.unwrap().input_tokens, 100);
+
+        let stream = provider.stream(request("Read a")).await.unwrap();
+        let response = stream.response().await.unwrap();
+        assert_eq!(response.calls[0].arguments, "{\"path\":\"a\"}");
+
+        let error = provider.stream(request("Again")).await.err().unwrap();
+        assert_eq!(
+            error,
+            ProviderError::Status {
+                status: 429,
+                message: "Slow down".to_owned(),
+            }
+        );
+
+        let requests = endpoint.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0]["messages"][0]["content"], "Hi");
+        assert_eq!(requests[0]["stream"], true);
+    }
+
+    /// A request with a call whose arguments aren't JSON is refused.
+    #[tokio::test]
+    async fn arguments_that_arent_json_are_refused() {
+        let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
+        let provider = OpenAi::new(endpoint.url(), None);
+        let mut request = request("Hi");
+        request.messages.push(Message::Assistant {
+            text: String::new(),
+            calls: vec![ToolCall {
+                id: "c1".to_owned(),
+                name: "read".to_owned(),
+                arguments: "{\"pa".to_owned(),
+            }],
+        });
+        let error = provider.stream(request).await.err().unwrap();
+        assert!(matches!(error, ProviderError::Status { status: 400, .. }));
+        assert_eq!(endpoint.replies_left(), 1);
+    }
+
+    /// Dropping a stream hangs up on a response that hasn't ended.
+    #[tokio::test]
+    async fn a_dropped_stream_hangs_up() {
+        let endpoint = ScriptedEndpoint::start([Reply::stall("Once")]).await;
+        let provider = OpenAi::new(endpoint.url(), None);
+        let mut stream = provider.stream(request("Hi")).await.unwrap();
+        let first = stream.next().await.unwrap().unwrap();
+        assert_eq!(first, Event::Text("Once".to_owned()));
+        drop(stream);
+        endpoint.hangups(1).await;
+    }
+}

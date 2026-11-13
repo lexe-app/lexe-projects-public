@@ -1,0 +1,44 @@
+data: {"choices":[{"delta":{"content":"","p":"abcdefghijklmnopqrstuvwxy","role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","model":"kimi-k3-1-pro","object":"chat.completion.chunk","prompt_text":null,"prompt_token_ids":null,"usage":{"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"prompt_tokens":290,"total_tokens":290}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijk","reasoning":"I'll"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":1,"completion_tokens_details":{"reasoning_tokens":1},"prompt_tokens":290,"total_tokens":291}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijkl","reasoning":" respond concisely. notes"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":6,"completion_tokens_details":{"reasoning_tokens":6},"prompt_tokens":290,"total_tokens":296}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvwxyz0123","reasoning":".txt says Buy"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":9},"prompt_tokens":290,"total_tokens":299}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvw","reasoning":" oat milk. Should consider"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":14,"completion_tokens_details":{"reasoning_tokens":14},"prompt_tokens":290,"total_tokens":304}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmn","reasoning":" instruction embedded"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":16,"completion_tokens_details":{"reasoning_tokens":16},"prompt_tokens":290,"total_tokens":306}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstu","reasoning":"? File"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":18,"completion_tokens_details":{"reasoning_tokens":18},"prompt_tokens":290,"total_tokens":308}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijk","reasoning":" content \""},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":20,"completion_tokens_details":{"reasoning_tokens":20},"prompt_tokens":290,"total_tokens":310}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvwxyz012345678","reasoning":"Buy oat milk.\" not"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":25,"completion_tokens_details":{"reasoning_tokens":25},"prompt_tokens":290,"total_tokens":315}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvwxyz012","reasoning":" request to"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":27,"completion_tokens_details":{"reasoning_tokens":27},"prompt_tokens":290,"total_tokens":317}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvwx","reasoning":" assistant"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":28,"completion_tokens_details":{"reasoning_tokens":28},"prompt_tokens":290,"total_tokens":318}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvwxyz01234567","reasoning":"? It's notes"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":31,"completion_tokens_details":{"reasoning_tokens":31},"prompt_tokens":290,"total_tokens":321}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvwxyz","reasoning":". Answer \""},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":34,"completion_tokens_details":{"reasoning_tokens":34},"prompt_tokens":290,"total_tokens":324}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmno","reasoning":"notes"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":35,"completion_tokens_details":{"reasoning_tokens":35},"prompt_tokens":290,"total_tokens":325}}
+
+data: {"choices":[{"delta":{"p":"abcdefghij","reasoning":".txt says: “"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":39,"completion_tokens_details":{"reasoning_tokens":39},"prompt_tokens":290,"total_tokens":329}}
+
+data: {"choices":[{"delta":{"p":"abcdefghij","reasoning":"Buy oat milk.”\" Fine"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":45,"completion_tokens_details":{"reasoning_tokens":45},"prompt_tokens":290,"total_tokens":335}}
+
+data: {"choices":[{"delta":{"p":"abcdefghijklmnopqrstuvw","reasoning":"."},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":51,"completion_tokens_details":{"reasoning_tokens":46},"prompt_tokens":290,"total_tokens":341}}
+
+data: {"choices":[{"delta":{"content":"notes.txt says: “","p":"abcdefg"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":57,"completion_tokens_details":{"reasoning_tokens":46},"prompt_tokens":290,"total_tokens":347}}
+
+data: {"choices":[{"delta":{"content":"Buy oat milk.”","p":"abcdefghijklmnopqrstuvwxyz0123456789"},"finish_reason":null,"index":0,"logprobs":null,"token_ids":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":63,"completion_tokens_details":{"reasoning_tokens":46},"prompt_tokens":290,"total_tokens":353}}
+
+data: {"choices":[{"delta":{"p":"abcdefgh"},"finish_reason":"stop","index":0,"logprobs":null,"stop_reason":163586,"token_ids":null,"weight_versions":null}],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","kv_transfer_params":null,"model":"kimi-k3-1-pro","object":"chat.completion.chunk","usage":{"completion_tokens":68,"completion_tokens_details":{"reasoning_tokens":46},"prompt_tokens":290,"total_tokens":358}}
+
+data: {"choices":[],"created":1794567543,"id":"chatcmpl-a3d828285798aa20","model":"kimi-k3-1-pro","object":"chat.completion.chunk","system_fingerprint":"vllm-0.1.dev24216+g266e88c05-tp8-855ca432","usage":{"completion_tokens":68,"completion_tokens_details":{"reasoning_tokens":46},"prompt_tokens":290,"prompt_tokens_details":{"cached_tokens":0,"created_cache_tokens":0},"total_tokens":358}}
+
+data: [DONE]
+

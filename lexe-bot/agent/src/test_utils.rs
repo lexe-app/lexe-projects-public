@@ -1,5 +1,6 @@
 //! Stand-ins for other crates' tests: a harness that plays a script, a
-//! computer held in memory, and a sink that records what a turn makes.
+//! computer held in memory, a sink that records what a turn makes, and an
+//! [`endpoint`] that plays a model's responses.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -20,6 +21,8 @@ use lexe_bot_core::{
 };
 use lexe_byte_array::ByteArray;
 use serde::{Deserialize, Serialize};
+
+pub mod endpoint;
 
 use crate::{
     computer::{
