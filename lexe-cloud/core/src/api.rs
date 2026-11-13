@@ -279,6 +279,9 @@ pub struct FleetHost {
     pub load: Option<HostLoad>,
     /// Unix seconds.
     pub booted_at: u64,
+    /// It runs the key service, so it takes no desktops.
+    #[serde(default)]
+    pub key_host: bool,
 }
 
 /// Where a host is in its life.
