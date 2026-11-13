@@ -60,6 +60,9 @@ pub enum Intent {
     Send {
         chat: Option<String>,
         text: String,
+        /// A new chat's model, from `models`; none for the default. An
+        /// existing chat keeps its own: `set_model` changes it.
+        model: Option<String>,
     },
     /// Interrupts the chat's turn.
     Stop {

@@ -30,7 +30,7 @@ use std::{
 
 use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
-    keys::{BotSeed, HomeKey, validate_password},
+    keys::{BotSeed, HomeKey},
     log::{
         Body, Gate, Home, HomeKind, Mode, Node, Outcome, Part, Payload, Record,
         RecordRef, Request, Settings, SignedRecord, Usage,
@@ -51,10 +51,11 @@ use crate::{
     client::{Account, Backend, Client, Effect, Inner, Session},
     intent::Intent,
     keys::Keys,
+    password::check_password,
     platform::{BoxFuture, Platform},
     view::{
         ComputerView, CreditsView, ErrorKind, ErrorView, HomeState,
-        PairingState, SessionStep, SessionTask, TaskView, WakeStep,
+        PairingState, SessionStep, SessionTask, WakeStep,
     },
 };
 
@@ -213,8 +214,7 @@ impl Ctx {
     }
 
     async fn sign_up(&self, password: String, email: Option<String>) {
-        let inputs = email.as_deref().into_iter().collect::<Vec<_>>();
-        if let Err(error) = helpers::check_password(&password, &inputs) {
+        if let Err(error) = check_password(&password, email.as_deref()) {
             return self.signed_out(error);
         }
         self.step(SessionTask::SignUp, SessionStep::Stretching)
@@ -260,7 +260,7 @@ impl Ctx {
             BotSeed::from_recovery_code(&code).map_err(|e| {
                 ErrorView::new(ErrorKind::RecoveryCode, e.to_string())
             })?;
-            helpers::check_password(&password, &[])?;
+            check_password(&password, None)?;
             Ok(number)
         });
         let number = match checked {
@@ -292,28 +292,26 @@ impl Ctx {
                 *session = Session::Locked { number, error };
             });
         }
+        self.step(SessionTask::Unlock, SessionStep::Unlocking).await;
+        self.step(SessionTask::Unlock, SessionStep::Syncing).await;
         self.ready(number);
     }
 
     async fn change_password(&self, current: String, password: String) {
-        let set = |task: TaskView| {
-            let client = self.client.upgrade();
-            if let Some(client) = client {
-                client.update_account(|account| {
-                    account.password_change = Some(task);
-                });
-            }
+        let Some(client) = self.client.upgrade() else {
+            return;
         };
-        if let Err(error) = helpers::check_password(&password, &[]) {
-            return set(TaskView::Failed { error });
+        let end = |error: Option<ErrorView>| {
+            client.update(|state| state.password_changed(error));
+        };
+        if let Err(error) = check_password(&password, None) {
+            return end(Some(error));
         }
-        set(TaskView::Working);
+        client.update_account(|account| account.changing_password = true);
         self.platform.sleep(Duration::from_millis(1500)).await;
-        set(match current == WRONG_PASSWORD {
-            true => TaskView::Failed {
-                error: ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
-            },
-            false => TaskView::Done,
+        end(match current == WRONG_PASSWORD {
+            true => Some(ErrorView::new(ErrorKind::BadLogin, "Wrong password")),
+            false => None,
         });
     }
 
@@ -1357,10 +1355,11 @@ impl World {
             }
         }
         state.credits = self.credits();
+        state.models = script::models();
         Account {
             number: self.account,
             email: self.email.clone(),
-            password_change: None,
+            changing_password: false,
             keys: Keys::from_seed_bytes(self.seed),
             state,
         }
@@ -1609,6 +1608,8 @@ impl<'a> Seeder<'a> {
 mod script {
     use serde_json::json;
 
+    use crate::view::ModelView;
+
     /// The model the fake agent claims to be.
     pub(super) const MODEL: &str = "deepseek-v4.1-flash";
 
@@ -1725,6 +1726,20 @@ There are 7 files. I'd sort them like this:
 
 I'll email this to the team.";
 
+    /// The models the fake offers.
+    pub(super) fn models() -> Vec<ModelView> {
+        let model = |id: &str, name: &str, default: bool| ModelView {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            default,
+        };
+        vec![
+            model(MODEL, "DeepSeek V4.1 Flash", true),
+            model("glm-5.3", "GLM 5.3", false),
+            model("qwen3.5-coder", "Qwen 3.5 Coder", false),
+        ]
+    }
+
     /// A shell call's input.
     pub(super) fn shell(command: &str) -> String {
         json!({ "command": command }).to_string()
@@ -1781,15 +1796,6 @@ mod helpers {
         account.parse().map_err(|_| error())
     }
 
-    /// Checks a new password against the rules.
-    pub(super) fn check_password(
-        password: &str,
-        user_inputs: &[&str],
-    ) -> Result<(), ErrorView> {
-        validate_password(password, user_inputs)
-            .map_err(|e| ErrorView::new(ErrorKind::Password, e.to_string()))
-    }
-
     /// A new chat's title, from its first message: its first few words.
     pub(super) fn title(text: &str) -> String {
         let words = text.split_whitespace().take(5).collect::<Vec<_>>();
@@ -1841,7 +1847,8 @@ mod test {
         update::Update,
         view::{
             ApprovalState, Block, BlockContent, ChatSummary, ChatView,
-            ErrorView, HomeView, RunView, SessionView, ToolStatus, TurnOutcome,
+            ErrorView, HomeView, ModelView, RunView, SessionView, ToolStatus,
+            TurnOutcome,
         },
     };
 
@@ -1854,6 +1861,7 @@ mod test {
         blocks: Vec<Block>,
         homes: Vec<HomeView>,
         credits: Option<CreditsView>,
+        models: Vec<ModelView>,
     }
 
     /// A [`Mirror`] fed by a subscription, and what it was told once.
@@ -1900,8 +1908,10 @@ mod test {
                 }
                 Update::Homes { homes } => self.homes = homes,
                 Update::Credits { credits } => self.credits = credits,
-                Update::Composer { .. } | Update::Error { .. } =>
-                    unreachable!("Not a view"),
+                Update::Models { models } => self.models = models,
+                Update::Composer { .. }
+                | Update::PasswordChanged { .. }
+                | Update::Error { .. } => unreachable!("Not a view"),
             }
         }
 
@@ -1957,6 +1967,7 @@ mod test {
                 Update::Composer { chat, text } =>
                     self.composer = Some((chat, text)),
                 Update::Error { error } => self.errors.push(error),
+                Update::PasswordChanged { .. } => (),
                 update => self.mirror.apply(update),
             }
         }
@@ -2105,6 +2116,7 @@ mod test {
         client.dispatch(Intent::Send {
             chat: None,
             text: "Look at my notes".to_owned(),
+            model: None,
         });
         ui.until("pending send", |m| {
             m.chat.as_ref().is_some_and(|chat| chat.pending)
@@ -2306,6 +2318,7 @@ mod test {
         client.dispatch(Intent::Send {
             chat: None,
             text: "Write something long".to_owned(),
+            model: None,
         });
         ui.until("streaming", |m| {
             has(m, |b| {
@@ -2344,6 +2357,7 @@ mod test {
         client.dispatch(Intent::Send {
             chat: None,
             text: "Look at my notes".to_owned(),
+            model: None,
         });
         ui.until("approval", |m| {
             m.chat

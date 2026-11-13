@@ -68,7 +68,7 @@ use crate::{
     update::Update,
     view::{
         ComputerView, ErrorKind, HomeState, PairingState, SessionStep,
-        SessionView, TaskView, WakeStep,
+        SessionView, WakeStep,
     },
 };
 
@@ -157,6 +157,15 @@ impl Servers {
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
                 self.put_home(bearer, path, &body),
             (Method::Get, "/v1/homes") => self.list_homes(bearer),
+            (Method::Get, "/v1/models") => bot_account(bearer).map(|_| {
+                json!({
+                    "models": [
+                        { "id": "glm-5.3", "name": "GLM 5.3" },
+                        { "id": "kimi-k3", "name": "Kimi K3" },
+                    ],
+                    "default": "kimi-k3",
+                })
+            }),
             (Method::Post, path) if path.ends_with("/wake") =>
                 self.wake(bearer, path),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
@@ -663,6 +672,8 @@ struct Watch {
     updates: Updates,
     session: Option<SessionView>,
     homes: Vec<crate::view::HomeView>,
+    models: Vec<crate::view::ModelView>,
+    password_changed: Option<Option<crate::view::ErrorView>>,
     errors: Vec<crate::view::ErrorView>,
 }
 
@@ -672,6 +683,8 @@ impl Watch {
             updates: client.subscribe(),
             session: None,
             homes: Vec::new(),
+            models: Vec::new(),
+            password_changed: None,
             errors: Vec::new(),
         }
     }
@@ -685,6 +698,9 @@ impl Watch {
                 Update::Session { session } => self.session = Some(session),
                 Update::Homes { homes } => self.homes = homes,
                 Update::Error { error } => self.errors.push(error),
+                Update::PasswordChanged { error } =>
+                    self.password_changed = Some(error),
+                Update::Models { models } => self.models = models,
                 _ => (),
             }
         }
@@ -810,6 +826,12 @@ async fn signs_up_locks_and_signs_in() {
     let client = Client::new(config(), platform.clone());
     let mut watch = Watch::new(&client);
     watch.until("ready again", Watch::ready).await;
+    watch.until("the models", |w| w.models.len() == 2).await;
+    let defaults = watch.models.iter().map(|m| (m.id.as_str(), m.default));
+    assert_eq!(
+        defaults.collect::<Vec<_>>(),
+        [("glm-5.3", false), ("kimi-k3", true)]
+    );
 
     // Locked, it forgets the seed; unlocking takes the password.
     client.dispatch(Intent::Lock);
@@ -841,10 +863,7 @@ async fn signs_up_locks_and_signs_in() {
         password: new_password.to_owned(),
     });
     watch
-        .until("password changed", |w| {
-            matches!(&w.session, Some(SessionView::Ready { account })
-                if account.password_change == Some(TaskView::Done))
-        })
+        .until("password changed", |w| w.password_changed == Some(None))
         .await;
     client.dispatch(Intent::SignOut);
     watch

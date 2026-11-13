@@ -13,10 +13,7 @@ use lexe_bot_core::{
         SignupRequest, SignupResponse,
     },
     ids::{AccountNumber, HomeId},
-    keys::{
-        AuthSecret, BotSeed, KdfParams, StretchedPassword, UnlockKey,
-        validate_password,
-    },
+    keys::{AuthSecret, BotSeed, KdfParams, StretchedPassword, UnlockKey},
     log::HomeKind,
 };
 use lexe_cloud_core::{
@@ -33,8 +30,9 @@ use crate::{
     client::Session,
     intent::Intent,
     keys::Keys,
+    password::check_password,
     remote::{Ctx, StoredAccount, TaskError, auth_request},
-    view::{ErrorKind, ErrorView, SessionStep, SessionTask, TaskView},
+    view::{ErrorKind, ErrorView, SessionStep, SessionTask},
 };
 
 /// What a password stretched into.
@@ -83,9 +81,7 @@ impl Ctx {
         email: Option<String>,
         invite: Option<String>,
     ) {
-        let inputs = email.as_deref().into_iter().collect::<Vec<_>>();
-        if let Err(e) = validate_password(&password, &inputs) {
-            let error = ErrorView::new(ErrorKind::Password, e.to_string());
+        if let Err(error) = check_password(&password, email.as_deref()) {
             return self.signed_out(error);
         }
         let task = SessionTask::SignUp;
@@ -198,7 +194,8 @@ impl Ctx {
             self.step(task, SessionStep::Stretching);
             let stretched = self.stretch(password, start.kdf.clone()).await?;
 
-            self.step(task, SessionStep::Contacting);
+            // Proving the password to the server, then opening the seed.
+            self.step(task, SessionStep::Unlocking);
             let request = LoginFinishRequest {
                 account: number,
                 auth_secret: stretched.auth,
@@ -208,7 +205,6 @@ impl Ctx {
                 .post::<_, LoginFinishResponse>("/login/finish", &request, None)
                 .await?;
 
-            self.step(task, SessionStep::Unlocking);
             // The server took the password, so a seed that doesn't open is
             // the server's fault.
             let seed =
@@ -227,7 +223,7 @@ impl Ctx {
             Ok::<_, TaskError>((account, keys))
         };
         match signed_in.await {
-            Ok((account, keys)) => self.unlocked(&account, keys).await,
+            Ok((account, keys)) => self.unlocked(task, &account, keys).await,
             Err(e) => self.signed_out(e.view()),
         }
     }
@@ -242,12 +238,7 @@ impl Ctx {
                     e.to_string(),
                 ))
             })?;
-            validate_password(&password, &[]).map_err(|e| {
-                TaskError::Other(ErrorView::new(
-                    ErrorKind::Password,
-                    e.to_string(),
-                ))
-            })?;
+            check_password(&password, None).map_err(TaskError::Other)?;
             let keys = Keys::new(seed);
 
             // The seed's account key proves the account is the code's.
@@ -271,7 +262,6 @@ impl Ctx {
 
             // A wallet's seed was sealed under the forgotten password, so its
             // own recovery phrase restores it.
-            self.step(task, SessionStep::Contacting);
             let request = SetPasswordRequest {
                 kdf: kdf.clone(),
                 auth_secret: stretched.auth,
@@ -292,7 +282,7 @@ impl Ctx {
             Ok::<_, TaskError>((account, keys))
         };
         match recovered.await {
-            Ok((account, keys)) => self.unlocked(&account, keys).await,
+            Ok((account, keys)) => self.unlocked(task, &account, keys).await,
             Err(e) => self.signed_out(e.view()),
         }
     }
@@ -319,7 +309,7 @@ impl Ctx {
         if let Err(e) = self.keep(&account, &keys).await {
             return self.locked(account.number, Some(e.view()));
         }
-        self.unlocked(&account, keys).await;
+        self.unlocked(task, &account, keys).await;
     }
 
     async fn lock_account(&self) {
@@ -353,26 +343,17 @@ impl Ctx {
     // --- The password --- //
 
     async fn change_password(&self, current: String, password: String) {
-        let set = |task: TaskView| {
-            self.update(|state| {
-                if let Some(account) = state.session.account_mut() {
-                    account.password_change = Some(task);
-                }
-            });
-        };
         let Some(account) = self.lock().account.clone() else {
             return;
         };
-        set(TaskView::Working);
+        self.update(|state| {
+            if let Some(account) = state.session.account_mut() {
+                account.changing_password = true;
+            }
+        });
         let changed = async {
-            let email =
-                account.email.as_deref().into_iter().collect::<Vec<_>>();
-            validate_password(&password, &email).map_err(|e| {
-                TaskError::Other(ErrorView::new(
-                    ErrorKind::Password,
-                    e.to_string(),
-                ))
-            })?;
+            check_password(&password, account.email.as_deref())
+                .map_err(TaskError::Other)?;
             let old = self.stretch(current, account.kdf.clone()).await?;
             let wrong = || {
                 TaskError::Other(ErrorView::new(
@@ -417,10 +398,8 @@ impl Ctx {
             self.keep(&account, &Keys::new(seed)).await?;
             Ok::<_, TaskError>(())
         };
-        set(match changed.await {
-            Ok(()) => TaskView::Done,
-            Err(e) => TaskView::Failed { error: e.view() },
-        });
+        let error = changed.await.err().map(|e| e.view());
+        self.update(|state| state.password_changed(error));
     }
 
     // --- Helpers --- //
@@ -453,9 +432,14 @@ impl Ctx {
         Ok(response.token)
     }
 
-    /// The account is unlocked: reads it, then it is ready.
-    async fn unlocked(&self, account: &StoredAccount, keys: Keys) {
-        self.step(SessionTask::Unlock, SessionStep::Syncing);
+    /// `task` unlocked the account: reads it, then it is ready.
+    async fn unlocked(
+        &self,
+        task: SessionTask,
+        account: &StoredAccount,
+        keys: Keys,
+    ) {
+        self.step(task, SessionStep::Syncing);
         // TODO(ai): Open the replica, once records are signed.
         self.set_session(Session::Ready(self.open(account, keys)));
         self.ready();

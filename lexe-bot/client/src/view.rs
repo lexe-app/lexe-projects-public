@@ -28,6 +28,8 @@ pub enum SessionView {
     Working {
         task: SessionTask,
         step: SessionStep,
+        /// The task's steps, in order, of which `step` is one.
+        steps: Vec<SessionStep>,
     },
     /// A new account's recovery code, shown once. The UI asks the user to
     /// write it down, then sends `recovery_code_saved`.
@@ -59,6 +61,19 @@ pub enum SessionTask {
     Unlock,
 }
 
+impl SessionTask {
+    /// The task's steps, in order.
+    pub fn steps(self) -> &'static [SessionStep] {
+        use SessionStep::*;
+        match self {
+            Self::SignUp => &[Stretching, Contacting],
+            Self::SignIn => &[Contacting, Stretching, Unlocking, Syncing],
+            Self::Recover => &[Contacting, Stretching, Syncing],
+            Self::Unlock => &[Stretching, Unlocking, Syncing],
+        }
+    }
+}
+
 /// How far a `SessionTask` is.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -81,18 +96,21 @@ pub struct AccountView {
     /// The account number, as `1234 567 890`.
     pub number: String,
     pub email: Option<String>,
-    /// The last `change_password`, until the next.
-    pub password_change: Option<TaskView>,
+    /// A `change_password` is under way. A `password_changed` update says
+    /// how it ended.
+    pub changing_password: bool,
 }
 
-/// A task the user waits on, tagged by its `kind`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A model a user may choose, for a chat or as the default.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum TaskView {
-    Working,
-    Failed { error: ErrorView },
-    Done,
+pub struct ModelView {
+    /// What `send` and `set_model` take, e.g. `glm-5.3`.
+    pub id: String,
+    /// What a UI shows, e.g. `GLM 5.3`.
+    pub name: String,
+    /// A chat uses it unless the settings or the chat name another.
+    pub default: bool,
 }
 
 /// Something that failed, for the user.

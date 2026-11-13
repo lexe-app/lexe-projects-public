@@ -38,6 +38,10 @@ In a browser, the client keeps its replica and the device's identity in
 IndexedDB, and the account's seed in memory only: after a reload, the account
 is `locked` until the password unlocks it.
 
+`checkPassword(password, email)` gives the verdict that signing up would give
+on a new password, an `ErrorView` or `null`, quickly enough to call on each
+keystroke; natively it is `password::check_password`.
+
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
 `just wasm-smoke` builds the module and drives the fake through a chat from
@@ -121,9 +125,9 @@ those of the real client.
 | `recovery_code_saved` | | `session`: `ready` |
 | `unlock` | password | `session`: `ready`, or `locked` with an error |
 | `lock`, `sign_out` | | `session`: `locked`, or `signed_out` |
-| `change_password` | current, password | `ready`'s `password_change` |
+| `change_password` | current, password | `ready`'s `changing_password`, then `password_changed` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
-| `send` | chat, or null for a new one, text | a `pending_send` block, then a `user` block |
+| `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block |
 | `stop` | chat | a `turn_end` block |
 | `rewind` | chat, node of a `user` block | `composer` with its text, then `blocks` |
 | `edit` | chat, node of a `user` block, text | a new branch |
@@ -138,6 +142,10 @@ those of the real client.
 | `wake` | home | `homes`: the cloud home's wake steps |
 | `pair` | home, code | `homes`: the machine home's pairing |
 
+A UI sends `focus` when the composer gains focus, and `typing` on the first
+keystroke after that and on the first after each send; the core ignores any
+more.
+
 An intent that names an unknown chat, node or home gives an `error` update.
 Every intent waits until the session has left `starting`.
 Attachments are not in v1: messages are sent without them, and the views'
@@ -147,14 +155,16 @@ attachment lists are empty unless another client sent some.
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out`, `working` (task, step), `recovery_code`, `ready` (account), `locked` |
+| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account), `locked` |
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed |
 | `credits` | the balance in cents, or null |
-| `composer` | text to put in a chat's composer, after a rewind |
-| `error` | something that failed, for a moment's notice |
+| `models` | the models a user may choose: id, name, and which is the default |
+| `composer` | an event: text to put in a chat's composer, after a rewind |
+| `password_changed` | an event: how a `change_password` ended, with an error or null |
+| `error` | an event: something that failed, for a moment's notice |
 
 A block is a `user` message, a `pending_send`, an `assistant` reply, the
 `reasoning` before it, a `tool_call` with its status and output, an `approval`,

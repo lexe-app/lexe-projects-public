@@ -32,7 +32,7 @@ use crate::{
     update::Update,
     view::{
         AccountView, Block, ChatSummary, ChatView, CreditsView, ErrorKind,
-        ErrorView, HomeView, SessionStep, SessionTask, SessionView, TaskView,
+        ErrorView, HomeView, ModelView, SessionStep, SessionTask, SessionView,
     },
 };
 
@@ -120,7 +120,8 @@ pub(crate) enum Session {
 pub(crate) struct Account {
     pub number: AccountNumber,
     pub email: Option<String>,
-    pub password_change: Option<TaskView>,
+    /// A `change_password` is under way.
+    pub changing_password: bool,
     pub keys: Keys,
     pub state: AccountState,
 }
@@ -135,6 +136,7 @@ struct Views {
     blocks: Vec<Block>,
     homes: Vec<HomeView>,
     credits: Option<CreditsView>,
+    models: Vec<ModelView>,
 }
 
 impl Client {
@@ -264,6 +266,14 @@ impl State {
         }
     }
 
+    /// Ends the account's `change_password`, with `error` if it failed.
+    pub fn password_changed(&mut self, error: Option<ErrorView>) {
+        if let Some(account) = self.session.account_mut() {
+            account.changing_password = false;
+        }
+        self.once.push(Update::PasswordChanged { error });
+    }
+
     /// Shows `error` for a moment.
     pub fn error(&mut self, error: ErrorView) {
         self.once.push(Update::Error { error });
@@ -297,6 +307,7 @@ impl State {
             Session::Working { task, step } => SessionView::Working {
                 task: *task,
                 step: *step,
+                steps: task.steps().to_vec(),
             },
             Session::RecoveryCode { code, account } =>
                 SessionView::RecoveryCode {
@@ -307,7 +318,7 @@ impl State {
                 account: AccountView {
                     number: account.number.to_string(),
                     email: account.email.clone(),
-                    password_change: account.password_change.clone(),
+                    changing_password: account.changing_password,
                 },
             },
             Session::Locked { number, error } => SessionView::Locked {
@@ -334,6 +345,7 @@ impl State {
             blocks,
             homes: state.home_views(),
             credits: state.credits.clone(),
+            models: state.models.clone(),
         }
     }
 }
@@ -379,7 +391,11 @@ impl Account {
                 let chat = chat.as_deref().map(|chat| state.known_chat(chat));
                 return Ok(state.open_chat(chat.transpose()?));
             }
-            Intent::Send { chat: None, text } => {
+            Intent::Send {
+                chat: None,
+                text,
+                model,
+            } => {
                 let chat = ChatId::from_rng(&mut SysRng::new());
                 let home = state.new_chat_home().ok_or_else(|| {
                     ErrorView::new(
@@ -392,7 +408,7 @@ impl Account {
                     home,
                     text,
                     attachments: Vec::new(),
-                    model: None,
+                    model: model.map(ModelId),
                 };
                 let record =
                     state.write(now, Body::Request { request, run: None });
@@ -403,6 +419,7 @@ impl Account {
             Intent::Send {
                 chat: Some(chat),
                 text,
+                ..
             } => Request::Send {
                 chat: state.known_chat(&chat)?,
                 text,
@@ -613,6 +630,11 @@ impl Views {
                 credits: next.credits.clone(),
             });
         }
+        if self.models != next.models {
+            updates.push(Update::Models {
+                models: next.models.clone(),
+            });
+        }
         *self = next;
         updates
     }
@@ -637,6 +659,9 @@ impl Views {
         });
         updates.push(Update::Credits {
             credits: self.credits.clone(),
+        });
+        updates.push(Update::Models {
+            models: self.models.clone(),
         });
         updates
     }

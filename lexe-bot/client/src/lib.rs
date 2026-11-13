@@ -13,6 +13,7 @@
 //! - [`update`]: what changed.
 //! - [`view`]: the view models.
 //! - [`markdown`]: messages parsed into blocks, as they stream.
+//! - [`password`]: a new password's check, as the user types it.
 //! - [`platform`]: tasks, time, network and storage, natively or in a browser.
 //! - `fake`, with the `fake` feature: a client with an in-memory account and a
 //!   scripted agent, so that a UI can be built and shown with no server.
@@ -27,6 +28,7 @@ pub mod client;
 pub mod config;
 pub mod intent;
 pub mod markdown;
+pub mod password;
 pub mod platform;
 pub mod update;
 pub mod view;

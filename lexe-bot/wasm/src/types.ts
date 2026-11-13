@@ -11,9 +11,10 @@ export type AccountView = {
  */
 number: string, email: string | null, 
 /**
- * The last `change_password`, until the next.
+ * A `change_password` is under way. A `password_changed` update says
+ * how it ended.
  */
-password_change: TaskView | null, };
+changing_password: boolean, };
 
 /**
  * A table column's alignment.
@@ -252,7 +253,12 @@ account: string,
 /**
  * As typed: case, spaces and dashes don't matter.
  */
-code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: string, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: string, password: string, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, };
+code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: string, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: string, password: string, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
+/**
+ * A new chat's model, from `models`; none for the default. An
+ * existing chat keeps its own: `set_model` changes it.
+ */
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, };
 
 /**
  * An item of a list.
@@ -293,6 +299,23 @@ head: Array<Array<Inline>>,
 rows: Array<Array<Array<Inline>>>, } | { "kind": "rule" };
 
 /**
+ * A model a user may choose, for a chat or as the default.
+ */
+export type ModelView = { 
+/**
+ * What `send` and `set_model` take, e.g. `glm-5.3`.
+ */
+id: string, 
+/**
+ * What a UI shows, e.g. `GLM 5.3`.
+ */
+name: string, 
+/**
+ * A chat uses it unless the settings or the chat name another.
+ */
+default: boolean, };
+
+/**
  * A piece of a tool's output, tagged by its `kind`.
  */
 export type OutputPart = { "kind": "text", text: string, } | { "kind": "file", file: AttachmentView, };
@@ -328,7 +351,11 @@ export type SessionView = { "kind": "starting" } | { "kind": "signed_out",
 /**
  * Why the last attempt failed.
  */
-error: ErrorView | null, } | { "kind": "working", task: SessionTask, step: SessionStep, } | { "kind": "recovery_code", 
+error: ErrorView | null, } | { "kind": "working", task: SessionTask, step: SessionStep, 
+/**
+ * The task's steps, in order, of which `step` is one.
+ */
+steps: Array<SessionStep>, } | { "kind": "recovery_code", 
 /**
  * The account number, as `1234 567 890`.
  */
@@ -345,11 +372,6 @@ account: string,
  * Why the last unlock failed.
  */
 error: ErrorView | null, };
-
-/**
- * A task the user waits on, tagged by its `kind`.
- */
-export type TaskView = { "kind": "working" } | { "kind": "failed", error: ErrorView, } | { "kind": "done" };
 
 /**
  * Where a tool call is.
@@ -377,11 +399,11 @@ keys: Array<string> | null,
 /**
  * The blocks that are new or changed, whole.
  */
-blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "composer", 
+blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "composer", 
 /**
  * The chat whose composer it is.
  */
-chat: string, text: string, } | { "kind": "error", error: ErrorView, };
+chat: string, text: string, } | { "kind": "password_changed", error: ErrorView | null, } | { "kind": "error", error: ErrorView, };
 
 /**
  * How far waking the cloud desktop is.

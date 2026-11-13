@@ -21,7 +21,7 @@ use crate::{
     markdown::{MarkdownStream, MdBlock},
     view::{
         ChatSummary, ChatView, ComputerView, CreditsView, ErrorKind, ErrorView,
-        HomeKind, HomeState, HomeView, RunView, TurnOutcome,
+        HomeKind, HomeState, HomeView, ModelView, RunView, TurnOutcome,
     },
 };
 
@@ -48,6 +48,8 @@ pub(crate) struct AccountState {
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
     pub credits: Option<CreditsView>,
+    /// The models a user may choose.
+    pub models: Vec<ModelView>,
     /// The finished nodes' markdown, parsed once.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
     /// Errors to show once.
@@ -110,6 +112,7 @@ impl AccountState {
             open: None,
             selected: None,
             credits: None,
+            models: Vec::new(),
             markdown: HashMap::new(),
             errors: Vec::new(),
         }

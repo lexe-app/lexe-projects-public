@@ -39,6 +39,12 @@ wasm-build out_dir: (_wasm "build" "--release -p lexe-bot-wasm")
     nix shell "$nixpkgs#wasm-bindgen-cli_0_2_126" -c wasm-bindgen \
         --target web --out-dir "{{ out_dir }}" \
         "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/lexe_bot_wasm.wasm"
+    # Smaller, with the features the Rust toolchain emits for wasm32.
+    module="{{ out_dir }}/lexe_bot_wasm_bg.wasm"
+    nix shell "$nixpkgs#binaryen" -c wasm-opt -Os \
+        --enable-bulk-memory --enable-multivalue --enable-mutable-globals \
+        --enable-nontrapping-float-to-int --enable-reference-types \
+        --enable-sign-ext "$module" -o "$module"
 
 # Build the wasm, then drive the fake through a chat from Node.
 wasm-smoke: (wasm-build "target/wasm-smoke")

@@ -18,7 +18,9 @@ use std::{
 
 use futures_channel::mpsc::UnboundedSender;
 use lexe_bot_core::{
-    api::{AuthRequest, AuthResponse, SignedPayload, SignedRequest},
+    api::{
+        AuthRequest, AuthResponse, ModelsResponse, SignedPayload, SignedRequest,
+    },
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
     log::HomeKind,
@@ -36,7 +38,7 @@ use crate::{
         http::{ApiError, Http},
         sessions::Command,
     },
-    view::{ErrorKind, ErrorView},
+    view::{ErrorKind, ErrorView, ModelView},
 };
 
 mod accounts;
@@ -284,7 +286,7 @@ impl Ctx {
         Box::new(crate::client::Account {
             number: account.number,
             email: account.email.clone(),
-            password_change: None,
+            changing_password: false,
             keys,
             state: crate::account::AccountState::new(device.writer, account_pk),
         })
@@ -296,6 +298,34 @@ impl Ctx {
         let ctx = self.clone();
         let homes = async move { ctx.watch_homes().await };
         self.platform.spawn(Box::pin(homes));
+        let ctx = self.clone();
+        let models = async move {
+            if let Err(e) = ctx.read_models().await {
+                ctx.error(e);
+            }
+        };
+        self.platform.spawn(Box::pin(models));
+    }
+
+    /// Reads the models a user may choose.
+    async fn read_models(&self) -> Result<(), TaskError> {
+        let token = self.token().await?;
+        let response = self
+            .bot
+            .get::<ModelsResponse>("/models", Some(&token))
+            .await?;
+        let models = response.models.into_iter().map(|model| ModelView {
+            default: model.id == response.default,
+            id: model.id.0,
+            name: model.name,
+        });
+        let models = models.collect::<Vec<_>>();
+        self.update(|state| {
+            if let Some(account) = state.session.account_mut() {
+                account.state.models = models;
+            }
+        });
+        Ok(())
     }
 
     /// Ends what the unlocked account ran: its tokens, and its tasks once

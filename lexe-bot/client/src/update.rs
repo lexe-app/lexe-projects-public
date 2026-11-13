@@ -4,14 +4,16 @@
 //! leaving out the blocks that didn't change.
 //!
 //! A new subscriber first gets an update of each view, which together give
-//! the state as it is.
+//! the state as it is. `composer`, `password_changed` and `error` are events,
+//! each sent once.
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::view::{
-    Block, ChatSummary, ChatView, CreditsView, ErrorView, HomeView, SessionView,
+    Block, ChatSummary, ChatView, CreditsView, ErrorView, HomeView, ModelView,
+    SessionView,
 };
 
 /// A change to a view model, tagged by its `kind`.
@@ -49,11 +51,19 @@ pub enum Update {
     Credits {
         credits: Option<CreditsView>,
     },
+    /// The models a user may choose; none until they are read.
+    Models {
+        models: Vec<ModelView>,
+    },
     /// Sets the composer's text, as a rewind does.
     Composer {
         /// The chat whose composer it is.
         chat: String,
         text: String,
+    },
+    /// How a `change_password` ended: `None` if it changed.
+    PasswordChanged {
+        error: Option<ErrorView>,
     },
     /// Something failed that no view shows, for a moment's notice.
     Error {

@@ -6,7 +6,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use futures_util::StreamExt;
-use lexe_bot_client::{client, intent::Intent};
+use lexe_bot_client::{client, intent::Intent, password};
 use wasm_bindgen::prelude::*;
 
 /// The types of every intent, update and view model, which a test generates
@@ -112,6 +112,20 @@ impl Client {
             }
         });
         subscription
+    }
+}
+
+/// Checks a new password, as the user types it: the error that signing up
+/// would give, or `null` if it passes. `email`, if the user gives one, counts
+/// against the password's strength.
+#[wasm_bindgen(js_name = checkPassword, unchecked_return_type = "ErrorView | null")]
+pub fn check_password(password: &str, email: Option<String>) -> JsValue {
+    match password::check_password(password, email.as_deref()) {
+        Ok(()) => JsValue::NULL,
+        Err(error) => {
+            let json = serde_json::to_string(&error).expect("Errors serialize");
+            js_sys::JSON::parse(&json).expect("JSON parses")
+        }
     }
 }
 
