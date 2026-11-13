@@ -111,13 +111,19 @@ pub struct LoadReport {
     pub slots: Vec<SlotLoad>,
 }
 
-/// What a tenant slot's container uses, from its cgroup.
+/// What a tenant slot's container uses, from its cgroup, and what it sent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SlotLoad {
     pub slot: String,
     /// CPU time since the container started, in microseconds.
     pub cpu_usec: u64,
     pub mem_bytes: u64,
+    /// The bytes the container has sent since it started, its desktop
+    /// stream to hostd included, as they arrive at the host's end of its
+    /// veth: before the bandwidth ceiling's policer, so what the ceiling
+    /// drops counts too. `None` for a slot without a veth, as in dev, and
+    /// from hosts on releases from before it was reported.
+    pub sent_bytes: Option<u64>,
 }
 
 /// The body of every error response, serialized as lexe-api's
@@ -299,18 +305,32 @@ mod test {
                 slot: "slot1".to_owned(),
                 cpu_usec: 5,
                 mem_bytes: 6,
+                sent_bytes: Some(7),
             }],
         };
-        let json = serde_json::json!({
+        let mut json = serde_json::json!({
             "cpu_busy_usec": 1,
             "cpu_total_usec": 2,
             "mem_total_bytes": 3,
             "mem_available_bytes": 4,
-            "slots": [{ "slot": "slot1", "cpu_usec": 5, "mem_bytes": 6 }],
+            "slots": [{
+                "slot": "slot1",
+                "cpu_usec": 5,
+                "mem_bytes": 6,
+                "sent_bytes": 7,
+            }],
         });
         assert_eq!(serde_json::to_value(&report).unwrap(), json);
+        let parsed = serde_json::from_value::<LoadReport>(json.clone());
+        assert_eq!(parsed.unwrap(), report);
+
+        // A host on an older release sends none.
+        json["slots"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("sent_bytes");
         let parsed = serde_json::from_value::<LoadReport>(json).unwrap();
-        assert_eq!(parsed, report);
+        assert_eq!(parsed.slots[0].sent_bytes, None);
     }
 
     #[test]

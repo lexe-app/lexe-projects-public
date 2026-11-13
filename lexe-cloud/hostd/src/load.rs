@@ -1,6 +1,7 @@
 //! What the host and its tenants' containers use, for the control plane:
 //! the kernel's counters as they are, from `/proc` and from each slot
-//! container's cgroup. The control plane takes rates between reports.
+//! container's cgroup and veth. The control plane takes rates between
+//! reports.
 
 use std::{
     fs,
@@ -17,6 +18,9 @@ use crate::runner;
 const USER_HZ: u64 = 100;
 /// Where nixos-containers' units run, `Slice=machine.slice`.
 const CONTAINERS_CGROUP: &str = "sys/fs/cgroup/machine.slice";
+/// The host's network interfaces, among them the host's end of each slot
+/// container's veth, `ve-<slot>`.
+const NET_DEVICES: &str = "sys/class/net";
 
 /// Reads the host's load from under a root directory.
 pub struct Load {
@@ -59,16 +63,28 @@ impl Load {
             .root
             .join(CONTAINERS_CGROUP)
             .join(runner::container_unit(slot));
-        let cpu_stat = match fs::read_to_string(cgroup.join("cpu.stat")) {
-            Ok(cpu_stat) => cpu_stat,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).context("Failed to read cpu.stat"),
+        let Some(cpu_stat) = read_if_exists(&cgroup.join("cpu.stat"))? else {
+            return Ok(None);
         };
         let memory = read(&cgroup.join("memory.current"))?;
+
+        // What the container sent is what the host's end of its veth
+        // received. A container without a veth, as in dev, sent nothing we
+        // can count.
+        let rx_bytes = self
+            .root
+            .join(NET_DEVICES)
+            .join(format!("ve-{slot}"))
+            .join("statistics/rx_bytes");
+        let sent_bytes = read_if_exists(&rx_bytes)?
+            .map(|rx_bytes| parse_u64(rx_bytes.trim()))
+            .transpose()?;
+
         Ok(Some(SlotLoad {
             slot: slot.to_owned(),
             cpu_usec: parse_cpu_stat(&cpu_stat)?,
             mem_bytes: parse_u64(memory.trim())?,
+            sent_bytes,
         }))
     }
 }
@@ -76,6 +92,16 @@ impl Load {
 fn read(path: &Path) -> anyhow::Result<String> {
     fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))
+}
+
+/// [`read`], or `None` if there is no such file.
+fn read_if_exists(path: &Path) -> anyhow::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) =>
+            Err(e).with_context(|| format!("Failed to read {}", path.display())),
+    }
 }
 
 /// The CPU time in `/proc/stat`'s `cpu` line, summed over the CPUs, busy
@@ -131,10 +157,12 @@ fn parse_u64(s: &str) -> anyhow::Result<u64> {
 pub(crate) mod test {
     use super::*;
 
-    /// A host with two CPUs, 8 GiB and slots 1 and 2, of which slot 1 runs.
+    /// A host with two CPUs, 8 GiB and slots 1 to 3, of which slots 1 and
+    /// 2 run, and only slot 1 has a veth.
     pub(crate) fn fixture() -> Load {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/load");
-        Load::new(root, vec!["slot1".to_owned(), "slot2".to_owned()])
+        let slots = ["slot1", "slot2", "slot3"].map(str::to_owned).to_vec();
+        Load::new(root, slots)
     }
 
     /// What [`fixture`] reports.
@@ -146,11 +174,21 @@ pub(crate) mod test {
             cpu_total_usec: 908_651_750_000,
             mem_total_bytes: 8_131_116 * 1024,
             mem_available_bytes: 5_242_880 * 1024,
-            slots: vec![SlotLoad {
-                slot: "slot1".to_owned(),
-                cpu_usec: 81_234_567,
-                mem_bytes: 1_610_612_736,
-            }],
+            slots: vec![
+                SlotLoad {
+                    slot: "slot1".to_owned(),
+                    cpu_usec: 81_234_567,
+                    mem_bytes: 1_610_612_736,
+                    sent_bytes: Some(4_831_838_208),
+                },
+                // Running without a veth, as in dev.
+                SlotLoad {
+                    slot: "slot2".to_owned(),
+                    cpu_usec: 1_234_567,
+                    mem_bytes: 268_435_456,
+                    sent_bytes: None,
+                },
+            ],
         }
     }
 
