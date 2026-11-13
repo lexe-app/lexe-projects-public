@@ -294,9 +294,10 @@ impl AccountState {
     /// Takes this device's record `re` out of the outbox, as the log has it:
     /// it must be the outbox's next, by its `n` and the `hash` of its sealed
     /// bytes. A rejected one shows an error that names it. A copy of one the
-    /// log took lately, as a retried append makes, changes nothing. Anything
-    /// else that is fresh means the server reordered or withheld this
-    /// device's records, or another writer shares its id.
+    /// log took lately, as a retried append makes, changes nothing, and nor
+    /// does one the replica had from before the outbox's first, which was
+    /// checked when it was fresh. Anything else means the server reordered
+    /// or withheld this device's records, or another writer shares its id.
     fn logged(
         &mut self,
         re: RecordRef,
@@ -324,7 +325,12 @@ impl AccountState {
             return Ok(());
         }
         let copy = hash.is_some_and(|hash| self.recent.contains(&(re.n, hash)));
-        if copy || !fresh {
+        let earlier = !fresh
+            && self
+                .outbox
+                .first()
+                .is_none_or(|first| re.n < first.record.n);
+        if copy || earlier {
             return Ok(());
         }
         let message = "This device's records came out of order, or another \

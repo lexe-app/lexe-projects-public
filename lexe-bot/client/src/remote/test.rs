@@ -116,6 +116,9 @@ struct Servers {
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
     hold_appends: bool,
+    /// Appends each request's records in reverse, as a server that reorders
+    /// them would.
+    reverse_appends: bool,
     /// How many times a client reached each home through the relay.
     relayed: BTreeMap<HomeId, u32>,
     /// How many times the cloud home was woken.
@@ -370,8 +373,11 @@ impl Servers {
         if self.refuse_appends {
             return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
         }
-        let request = parse::<AppendRequest>(body)?;
-        let first_seq = self.push(account, request.records, now);
+        let mut records = parse::<AppendRequest>(body)?.records;
+        if self.reverse_appends {
+            records.reverse();
+        }
+        let first_seq = self.push(account, records, now);
         Ok(json!(AppendResponse { first_seq }))
     }
 
@@ -1727,6 +1733,57 @@ async fn refuses_a_log_that_shrinks() {
     let last = platform.native.last_log().await.unwrap();
     assert_eq!(last.map(|entry| entry.seq), Some(1));
     assert_eq!(watch.homes.len(), 1);
+}
+
+/// A server that reorders this device's records is refused, and stays so
+/// across a restart, even once it sends nothing amiss: the replica keeps
+/// none of what made it refuse, and nothing more is sent.
+#[tokio::test]
+async fn stays_refused_across_a_restart() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    log_holds(&platform, number, 1).await;
+
+    // Both written while the server takes no appends, then sent as one.
+    platform.servers().refuse_appends = true;
+    for text in ["One", "Two"] {
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+        });
+    }
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    {
+        let mut servers = platform.servers();
+        servers.refuse_appends = false;
+        servers.reverse_appends = true;
+    }
+    let refused =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
+    watch.until("refused", refused).await;
+    let last = platform.native.last_log().await.unwrap();
+    assert_eq!(last.map(|entry| entry.seq), Some(1));
+    drop(watch);
+    drop(client);
+
+    {
+        let mut servers = platform.servers();
+        servers.logs.get_mut(&number).unwrap().truncate(1);
+        servers.live.clear();
+        servers.reverse_appends = false;
+    }
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("refused again", refused).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(platform.servers().logs[&number].len(), 1);
 }
 
 /// What this device wrote while the server took no appends survives a

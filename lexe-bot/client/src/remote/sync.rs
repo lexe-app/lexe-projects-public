@@ -6,6 +6,9 @@
 //! is shorter than the replica, or differs from it, is refused for good.
 //! Only the model reads what a record says, once it checked its signature.
 //!
+//! A refusal lasts: the device keeps why, and what made it refuse never
+//! enters the replica, so that a restart comes back up refused.
+//!
 //! The outbox is appended as [`outbox`](super::outbox) keeps it.
 
 use std::time::Duration;
@@ -103,6 +106,8 @@ impl Ctx {
     /// About how long the log's records are worked on before the platform's
     /// other work gets a turn: on the web, a UI on the same thread.
     const SLICE_MS: u64 = 10;
+    /// Where the device keeps why the log is refused.
+    const REFUSED: &str = "refused";
 
     /// The unlocked account with its replica read, and the outbox the device
     /// kept.
@@ -123,8 +128,11 @@ impl Ctx {
             )),
         }
 
+        // This device's records are checked against the outbox as when
+        // they were fresh; anything else was checked then.
         let mut after = 0;
-        loop {
+        let mut refused = None;
+        while refused.is_none() {
             let page = self.platform.load_log(
                 after,
                 Self::REPLICA_PAGE,
@@ -132,14 +140,16 @@ impl Ctx {
             );
             let page = page.await?;
             let Some(last) = page.last() else {
-                return Ok(account);
+                break;
             };
             after = last.seq;
             let mut entries = page.into_iter();
-            // What the replica has was checked when it was fresh.
             self.in_slices(|| {
                 self.slice(&mut entries, |entry| {
                     let state = &mut account.state;
+                    if refused.is_some() {
+                        return;
+                    }
                     let sealed = match entry.data {
                         KeptData::Signed(sealed) => sealed,
                         KeptData::Unsigned { dropped, .. } =>
@@ -147,11 +157,18 @@ impl Ctx {
                     };
                     let signed = log_key.open_record(&sealed).ok();
                     let hash = Some(helpers::hash(&sealed));
-                    let _ = state.apply(entry.seq, signed, hash, false);
+                    if let Err(e) = state.apply(entry.seq, signed, hash, false)
+                    {
+                        refused = Some(helpers::refused(&e.message));
+                    }
                 })
             })
             .await;
         }
+        if let Some(error) = refused {
+            self.keep_json(Self::REFUSED, Some(&error)).await?;
+        }
+        Ok(account)
     }
 
     /// Keeps the replica in step with the server's log, and appends the
@@ -162,6 +179,12 @@ impl Ctx {
         else {
             return;
         };
+        match self.load_json::<ErrorView>(Self::REFUSED).await {
+            Ok(None) => (),
+            Ok(Some(error)) =>
+                return self.set_sync(SyncState::Refused { error }),
+            Err(e) => return self.error(e),
+        }
         let mut sync = Sync { log_key, sent: 0 };
         let inputs = kept
             .map(|()| Input::Outbox)
@@ -173,6 +196,11 @@ impl Ctx {
             match self.connect_log(&mut sync, &mut inputs).await {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
                 Ok(Ended::Refused(error)) => {
+                    if let Err(e) =
+                        self.keep_json(Self::REFUSED, Some(&error)).await
+                    {
+                        self.error(e);
+                    }
                     return self.set_sync(SyncState::Refused { error });
                 }
                 Ok(Ended::Closed { useful: true }) =>
@@ -297,7 +325,8 @@ impl Ctx {
 
     /// Applies the server's entries after `seq`, then adds them to the
     /// replica as the model judged them, and says how far that took it. The
-    /// replica is up to date once it reaches `latest`.
+    /// replica is up to date once it reaches `latest`. One that makes the
+    /// log refused stays out of the replica, with what follows it.
     async fn take_entries(
         &self,
         sync: &Sync,
@@ -337,11 +366,7 @@ impl Ctx {
                     let state = &mut account.state;
                     match state.apply(seq, signed, Some(hash), true) {
                         Ok(verdict) => verdicts.push((verdict, hash)),
-                        Err(error) => {
-                            // Kept all the same: its writer signed it.
-                            verdicts.push((Verdict::Signed, hash));
-                            refused = Some(error);
-                        }
+                        Err(error) => refused = Some(error),
                     }
                 });
                 if !more && seq >= latest && refused.is_none() {

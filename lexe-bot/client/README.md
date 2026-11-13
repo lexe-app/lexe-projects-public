@@ -234,6 +234,9 @@ The log is refused when the server's lost or changed records this device had
 read, when this device's own records come back out of the order it wrote
 them in, or in other bytes, and when the log holds more than 10,000 records
 that nobody signed, of which the device keeps only the hashes.
+A refusal lasts: after a restart or a reload, `sync` is `refused` with the
+same error from the start, and nothing more is sent or read, until a sign-out
+clears the device.
 Its `withheld` counts records that the server held back, as the gaps in
 their writers' counts show, and `forged` those in the log that their writers
 didn't sign; the views show neither.

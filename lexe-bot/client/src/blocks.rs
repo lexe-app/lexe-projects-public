@@ -797,6 +797,36 @@ mod test {
         assert!(state.errors.is_empty());
     }
 
+    /// The replica's records of this device's are checked against the
+    /// outbox as fresh ones are: one from before the outbox's first passes,
+    /// while one out of order refuses the log.
+    #[test]
+    fn replays_this_devices_records_against_the_outbox() {
+        let mut log = started();
+        let taken = log.send("Taken");
+        log.send("First");
+        let second = log.send("Second");
+        let signed = |record: &Record| {
+            Some(SignedRecord::sign(&account_key(), record.clone()))
+        };
+        let hash = |n: u64| {
+            let mine = log.state.outbox.iter().find(|m| m.record.n == n);
+            mine.map(|mine| sha256::digest(&mine.sealed).to_array())
+        };
+
+        // As after a restart, once the log took the first of them.
+        let mut state = started().state;
+        state.outbox = log.state.outbox[1..].to_vec();
+        let seq = state.model.seq();
+        state
+            .apply(seq + 1, signed(&taken), hash(taken.n), false)
+            .unwrap();
+        let applied =
+            state.apply(seq + 2, signed(&second), hash(second.n), false);
+        assert!(applied.is_err());
+        assert_eq!(state.outbox.len(), 2);
+    }
+
     /// Whose a message or an approval is comes from the request that the
     /// model says it answers, never from what its home wrote in it.
     #[test]
