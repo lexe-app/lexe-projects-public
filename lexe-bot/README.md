@@ -31,6 +31,8 @@ The private side (control plane, web client, app, docs) is in
   that revision to the new one, port what changed in the parts we took
   (`pi-coding-agent/src/tools/`, `system_prompt.rs`, `compaction.rs`), and
   update the revision.
+- `botd/`: `lexe-bot-botd`, the `botd` binary: the daemon (`botd run`), the
+  tool server (`botd computer`), and the CLI that talks to a running daemon.
 - `client/`: `lexe-bot-client`, the clients' core.
   The web client and the app are UIs over it: they send it the user's intents,
   and render the view models in the updates it streams.
@@ -50,3 +52,47 @@ from the private one at the repo root, and use lexe.cloud's
 that what the web client runs builds for `wasm32-unknown-unknown`.
 `just wasm-build <dir>` builds the module and its bindings into `<dir>`, and
 `just wasm-smoke` drives the fake through a chat from Node.
+
+## botd
+
+`botd run` is one home of the account.
+It reads the log, answers each request devices write there for it, once and
+in the log's order, runs the harness's turns, and keeps the routines.
+It keeps nothing the log doesn't have, except a machine home's paired devices
+and a replica of the log's ciphertext, as a cache, so a home killed anywhere
+picks up from the log.
+
+It starts in one of two ways:
+
+- As a lexe.cloud tenant service (the cloud home), when hostd sets
+  `$CREDENTIALS_DIRECTORY`.
+  The agent secret is in `secret`, hex, and the config in `config`, JSON:
+  `backend_url`, `home`, `account`, `account_pk` and `provider_url`.
+  The provider's URL is the config's, never the server's.
+  `LEXE_CLOUD_TENANT_ADDR` is the tenant's container, whose tool server
+  (`botd computer --listen 0.0.0.0:3300`) is its computer.
+- On the user's machine (a machine home), from its state directory,
+  `~/.lexe-bot/` or `--state-dir`: `secret` (mode 600), `config.json`,
+  `paired.json` (the paired devices), `replica`, and `botd.sock`, the local
+  socket, which only the machine's user may open.
+
+Clients reach it through the backend's relay, in agent sessions, or on a
+machine through the local socket.
+The local socket speaks the session's messages as JSON lines, plus `submit`,
+`pair`, `chats`, `path` and `logs`, which only the CLI sends.
+The CLI: `botd status`, `pair`, `chats`, `chat [id]` (a chat in the terminal,
+with `/stop`, `/approve` and `/deny`), `send [--chat id] <text>` and `logs`.
+`RUST_LOG` sets the daemon's log levels.
+
+To try it without the backend, run the fake one that the tests use, which
+writes a machine home's state directory for it:
+
+```sh
+cargo run -p lexe-bot-botd --features test-utils --example fake-backend -- /tmp/botd
+cargo run -p lexe-bot-botd -- --state-dir /tmp/botd run      # another terminal
+cargo run -p lexe-bot-botd -- --state-dir /tmp/botd chat     # and another
+```
+
+Until the agent crate's harness, provider and computers are wired in
+(`botd/src/agent.rs`), `botd run` answers by echoing each message, and has
+no computer.
