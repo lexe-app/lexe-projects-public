@@ -20,7 +20,7 @@ use std::{
     io::{self, Read, Write},
     ops::Range,
     path::Path,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, RwLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -61,10 +61,10 @@ pub struct HomeLog {
     writes: mpsc::Sender<Batch>,
     /// The writer's end, until it runs.
     writer: Mutex<Option<mpsc::Receiver<Batch>>>,
-    /// What became of each of this home's records since it started, by `n`:
-    /// the hash of the first ciphertext seen with that `n`, and whether the
-    /// model took it.
-    mine: Mutex<BTreeMap<u64, Applied>>,
+    /// Who waits for each of this home's records on its way, by `n`. An
+    /// entry goes once its record shows, or once its waiter has gone, as the
+    /// next batch goes out.
+    mine: Mutex<BTreeMap<u64, Weak<Awaited>>>,
     replica: Option<Mutex<Replica>>,
     /// How many records a home with a replica reads that no writer signed,
     /// or that don't open, before it halts: the replica keeps their hashes.
@@ -79,13 +79,22 @@ pub struct HomeLog {
 
 type Applied = ([u8; 32], Result<(), Rejection>);
 
-/// Records for the writer to append, and where it says what became of them:
-/// the `n`s they took and their ciphertexts' hashes, once the backend took
-/// them.
+/// What became of an append's records, by `n`, as the model applies them:
+/// the hash of the first ciphertext seen with that `n`, and whether the
+/// model took it.
+#[derive(Default)]
+struct Awaited(Mutex<BTreeMap<u64, Applied>>);
+
+/// Records for the writer to append, who waits for them, if anyone, and
+/// where it says what became of them: the `n`s they took and their
+/// ciphertexts' hashes, once the backend took them.
 struct Batch {
     bodies: Vec<Body>,
-    sent: oneshot::Sender<Result<(Range<u64>, Vec<[u8; 32]>), AppendError>>,
+    awaited: Weak<Awaited>,
+    sent: Option<Sent>,
 }
+
+type Sent = oneshot::Sender<Result<(Range<u64>, Vec<[u8; 32]>), AppendError>>;
 
 /// What the home has read of the log.
 struct Seen {
@@ -333,8 +342,13 @@ impl HomeLog {
         if bodies.is_empty() {
             return Ok(Vec::new());
         }
+        let awaited = Arc::new(Awaited::default());
         let (sent, taken) = oneshot::channel();
-        let batch = Batch { bodies, sent };
+        let batch = Batch {
+            bodies,
+            awaited: Arc::downgrade(&awaited),
+            sent: Some(sent),
+        };
         self.writes
             .send(batch)
             .await
@@ -342,7 +356,7 @@ impl HomeLog {
         let (ns, hashes) = taken.await.map_err(|_| AppendError::Stopped)??;
 
         // The model must take each, and not another record with its `n`.
-        let outcomes = self.outcomes(ns.clone()).await?;
+        let outcomes = self.outcomes(&awaited, ns.clone()).await?;
         let refused = hashes.iter().zip(outcomes).find_map(
             |(hash, outcome)| match outcome {
                 (theirs, _) if theirs != *hash =>
@@ -357,6 +371,31 @@ impl HomeLog {
         Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
     }
 
+    /// How many of this home's records on their way have an entry for their
+    /// waiter.
+    #[cfg(test)]
+    pub fn awaited(&self) -> usize {
+        self.mine.lock().unwrap().len()
+    }
+
+    /// Hands `bodies` to the writer, to append as this home's records after
+    /// those before them, waiting for nothing more: the log takes them or
+    /// not, if they ever show.
+    pub async fn hand(&self, bodies: Vec<Body>) -> Result<(), AppendError> {
+        if bodies.is_empty() {
+            return Ok(());
+        }
+        let batch = Batch {
+            bodies,
+            awaited: Weak::new(),
+            sent: None,
+        };
+        self.writes
+            .send(batch)
+            .await
+            .map_err(|_| AppendError::Stopped)
+    }
+
     /// The writer: sends the records handed to it, in order, for as long as
     /// the home runs. It alone counts this home's records. Run once.
     /// When the home stops or halts, it says what it leaves unsent: the
@@ -365,7 +404,11 @@ impl HomeLog {
         let mut writes = self.writer.lock().unwrap().take().expect("Once");
         let mut next_n = 0;
         loop {
-            let Batch { bodies, sent } = tokio::select! {
+            let Batch {
+                bodies,
+                awaited,
+                sent,
+            } = tokio::select! {
                 batch = writes.recv() => match batch {
                     Some(batch) => batch,
                     None => return,
@@ -377,7 +420,7 @@ impl HomeLog {
             next_n = next_n.max(self.read(|model| model.next_n(&self.me)));
             let ns = next_n..next_n + bodies.len() as u64;
             let kinds = bodies.iter().map(helpers::kind).collect::<Vec<_>>();
-            let result = self.write_one(ns.clone(), bodies).await;
+            let result = self.write_one(ns.clone(), bodies, awaited).await;
             let ended = matches!(
                 result,
                 Err(AppendError::Stopped | AppendError::Halted(_))
@@ -385,7 +428,9 @@ impl HomeLog {
             if result.is_ok() {
                 next_n = ns.end;
             }
-            let _ = sent.send(result);
+            if let Some(sent) = sent {
+                let _ = sent.send(result);
+            }
             if ended {
                 return self.leave_unsent(&mut writes, &kinds);
             }
@@ -400,9 +445,11 @@ impl HomeLog {
         kinds: &[&'static str],
     ) {
         let mut left = kinds.to_vec();
-        while let Ok(Batch { bodies, sent }) = writes.try_recv() {
+        while let Ok(Batch { bodies, sent, .. }) = writes.try_recv() {
             left.extend(bodies.iter().map(helpers::kind));
-            let _ = sent.send(Err(AppendError::Stopped));
+            if let Some(sent) = sent {
+                let _ = sent.send(Err(AppendError::Stopped));
+            }
         }
         writes.close();
         if !left.is_empty() {
@@ -422,16 +469,25 @@ impl HomeLog {
         }
     }
 
-    /// Seals and sends `bodies` as records `ns`, returning their hashes.
+    /// Seals and sends `bodies` as records `ns`, for `awaited`, if it
+    /// waits, and returns their hashes.
     async fn write_one(
         &self,
         ns: Range<u64>,
         bodies: Vec<Body>,
+        awaited: Weak<Awaited>,
     ) -> Result<(Range<u64>, Vec<[u8; 32]>), AppendError> {
         if let Some(why) = self.halted() {
             return Err(AppendError::Halted(why));
         }
         let sealed = self.seal(ns.start, bodies)?;
+        {
+            let mut mine = self.mine.lock().unwrap();
+            mine.retain(|_, waiter| waiter.strong_count() > 0);
+            if awaited.strong_count() > 0 {
+                mine.extend(ns.clone().map(|n| (n, awaited.clone())));
+            }
+        }
         let hashes = sealed
             .iter()
             .map(|record| sha256::digest(&record.0).to_array())
@@ -472,6 +528,7 @@ impl HomeLog {
     /// log alone, and past [`Self::PATIENCE`] counts as stuck.
     async fn outcomes(
         &self,
+        awaited: &Awaited,
         ns: Range<u64>,
     ) -> Result<Vec<Applied>, AppendError> {
         let mut applied = self.subscribe();
@@ -481,9 +538,10 @@ impl HomeLog {
         let mut read_at = start + wait;
         loop {
             {
-                let mut mine = self.mine.lock().unwrap();
-                if ns.clone().all(|n| mine.contains_key(&n)) {
-                    let outcomes = ns.map(|n| mine.remove(&n).expect("Has"));
+                let mut outcomes = awaited.0.lock().unwrap();
+                if ns.clone().all(|n| outcomes.contains_key(&n)) {
+                    let outcomes =
+                        ns.map(|n| outcomes.remove(&n).expect("Has"));
                     return Ok(outcomes.collect());
                 }
             }
@@ -763,8 +821,10 @@ impl HomeLog {
         };
         let (re, outcome) = outcome;
         if re.writer == self.me {
-            let mut mine = self.mine.lock().unwrap();
-            mine.entry(re.n).or_insert((hash, outcome));
+            let waiter = self.mine.lock().unwrap().remove(&re.n);
+            if let Some(awaited) = waiter.and_then(|waiter| waiter.upgrade()) {
+                awaited.0.lock().unwrap().insert(re.n, (hash, outcome));
+            }
         }
         true
     }

@@ -2,7 +2,7 @@
 //! replays, withholds or reorders records, and sends more than a home
 //! takes. The home goes on, and answers each request once.
 
-use lexe_bot_core::log::{Body, HomeKind, model::Rejection};
+use lexe_bot_core::log::{Body, HomeKind, Outcome, model::Rejection};
 
 use super::*;
 use crate::test_utils::backend::Route;
@@ -177,7 +177,8 @@ async fn a_backend_that_sends_too_much() {
 
 /// An append the backend takes and never shows wedges nothing: past its
 /// patience the home says the log is unavailable, to its status and to the
-/// chat's watchers, a stop reaches the turn, and the home stops at once.
+/// chat's watchers; the user's stop ends the turn at once, detached from
+/// the append, which nothing waits for then; and the home stops at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_append_the_log_never_shows() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -185,7 +186,7 @@ async fn an_append_the_log_never_shows() {
     let c = chat_id();
     let mut watcher = Watcher::new(&running, c);
     world.backend.hold_after(world.backend.appended() + 2);
-    world.new_chat(c, "hi");
+    let new = world.new_chat(c, "hi");
     world.backend.wait_held().await;
     world.backend.hide_appends(1);
     world.backend.release();
@@ -203,10 +204,19 @@ async fn an_append_the_log_never_shows() {
     assert!(error.contains("for the log"), "{error}");
     assert!(running.home.log.unavailable().is_some());
 
-    // A stop reaches the turn, which writes nothing more.
+    // The stop's ack lands, and the turn writes nothing more.
     running.home.stop(c);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    world.answered(new).await;
+    let records = test_utils::records(&world.backend, &world.account);
+    let stopped = records.iter().any(|record| {
+        matches!(
+            &record.body,
+            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+        )
+    });
+    assert!(stopped);
     assert_eq!(path(&world.model(), &c), ["user: hi"]);
+    assert_eq!(running.home.log.awaited(), 0);
     let started = std::time::Instant::now();
     running.stop().await;
     assert!(started.elapsed() < Duration::from_secs(2));

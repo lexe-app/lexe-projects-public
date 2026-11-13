@@ -1,7 +1,7 @@
 //! `botd run`: starting a home, and stopping it cleanly.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     future::Future,
     path::Path,
@@ -165,6 +165,7 @@ impl Running {
             prompt,
             pairing,
             secrets,
+            stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
             shutdown: watch::channel(false).0,
         });

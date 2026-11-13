@@ -1,7 +1,7 @@
 //! A running home: what its tasks share.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -10,7 +10,7 @@ use lexe_bot_core::{
     api::HomeConfig,
     ids::{ChatId, HomeId},
     keys::SessionPsk,
-    log::{Mode, Prompt, model::Model},
+    log::{Mode, Prompt, RecordRef, model::Model},
     session::ToHome,
 };
 use tokio::sync::{mpsc, watch};
@@ -45,6 +45,9 @@ pub struct Home {
     pub pairing: Option<Mutex<Pairing>>,
     /// What the home holds in confidence.
     pub secrets: Arc<Secrets>,
+    /// The turns the user stopped, by their openers, whose acks the log
+    /// doesn't show yet.
+    pub stopped_turns: Mutex<BTreeSet<RecordRef>>,
     /// Each lane at work, to stop its chat's run.
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
     /// Set once the home starts to stop.
@@ -70,6 +73,17 @@ impl Home {
             self.hub.answered(re, &outcome);
         }
         Ok(())
+    }
+
+    /// Whether the user stopped the turn of `opener`, whose acks the log
+    /// doesn't show yet. Forgets those whose acks it shows.
+    pub fn stopped_turn(&self, opener: &RecordRef) -> bool {
+        let mut stopped = self.stopped_turns.lock().unwrap();
+        let id = self.id();
+        self.log.read(|model| {
+            stopped.retain(|re| model.pending(&id).any(|p| p.re == *re));
+        });
+        stopped.contains(opener)
     }
 
     /// Whether the home is stopping.

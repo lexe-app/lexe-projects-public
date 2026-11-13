@@ -157,6 +157,14 @@ impl ChatLane {
                 let moved = moves.get(&self.chat).copied();
                 plan::plan(model, &rules, self.chat, moved, &mut self.rng)
             });
+            // A turn the user stopped isn't run again while its acks are on
+            // their way.
+            if let Plan::Turn(turn) = &next
+                && self.home.stopped_turn(&turn.opener.re)
+            {
+                self.wait(None).await?;
+                continue;
+            }
             let requests = next.requests();
             let result = match next {
                 Plan::Done => break,
@@ -183,8 +191,8 @@ impl ChatLane {
         tokio::select! {
             _ = self.applied.changed() => (),
             Some(()) = self.stops.recv() =>
-                if suspended.is_some() {
-                    self.end_turn(Outcome::Stopped).await?;
+                if let Some(opener) = suspended {
+                    self.end_stopped(opener).await?;
                 },
             () = self.home.stopped() => (),
         }
@@ -299,26 +307,28 @@ impl ChatLane {
         if home.stopping() {
             return Ok(());
         }
-        // A change still being answered, and a stopped turn's node, may be
-        // on their way to the log, ahead of the turn's ack.
+        // The user's stop, even one handed to a turn as it reached its gate,
+        // stops it, and detaches its waits: the log takes what is on its
+        // way, if it ever shows, and the watchers hear of the stopped node
+        // then.
+        if *handed.stopped.borrow() {
+            drop(answering);
+            if let Some((item, _)) = sink.in_flight.take() {
+                tokio::spawn(helpers::announce(home.clone(), chat, item));
+            }
+            return self.end_stopped(opener.re).await;
+        }
+        // A change still being answered may be on its way to the log, ahead
+        // of the turn's ack.
         if let Some(answering) = answering {
             let (requests, result) = answering.await;
             if let Err(error) = result {
                 tracing::warn!("Answering {requests:?}: {error}");
             }
         }
-        if let Some((item, append)) = sink.in_flight.take() {
-            match append.await {
-                Ok(_) => home.hub.finish(chat, item),
-                Err(error) =>
-                    tracing::warn!("A stopped turn's last node failed: {error}"),
-            }
-        }
 
-        let stopped = *handed.stopped.borrow();
         let outcome = match end {
-            // A stop handed to a turn as it reached its gate stops it there.
-            Ok(TurnEnd::Approval { .. }) if !stopped => {
+            Ok(TurnEnd::Approval { .. }) => {
                 let waiting = RunState::WaitingApproval;
                 home.hub.set_run(chat, waiting, None);
                 // A harness takes a steer at its gate, so one left there
@@ -337,8 +347,7 @@ impl ChatLane {
                 return Ok(());
             }
             Ok(TurnEnd::Done) => Outcome::Done,
-            Ok(TurnEnd::Stopped | TurnEnd::Approval { .. }) => Outcome::Stopped,
-            Err(_) if stopped => Outcome::Stopped,
+            Ok(TurnEnd::Stopped) => Outcome::Stopped,
             Err(error) => {
                 tracing::warn!("A turn of chat {chat} failed: {error}");
                 let message = error.to_string();
@@ -351,10 +360,36 @@ impl ChatLane {
     /// Ends the chat's open turn with `outcome`, answering every request
     /// that joined it.
     async fn end_turn(&self, outcome: Outcome) -> Result<(), AppendError> {
+        self.home.answer(self.acks(&outcome)).await?;
+        let error = match outcome {
+            Outcome::Failed { message } => Some(message),
+            _ => None,
+        };
+        self.home.hub.set_run(self.chat, RunState::Idle, error);
+        Ok(())
+    }
+
+    /// Ends the turn of `opener`, which the user stopped, waiting for
+    /// nothing: its acks go to the writer, and no lane runs the turn again
+    /// until the log shows them.
+    async fn end_stopped(&self, opener: RecordRef) -> Result<(), AppendError> {
+        let Answers { bodies, answered } = self.acks(&Outcome::Stopped);
+        self.home.stopped_turns.lock().unwrap().insert(opener);
+        self.home.log.hand(bodies).await?;
+        for (re, outcome) in answered {
+            self.home.hub.answered(re, &outcome);
+        }
+        self.home.hub.set_run(self.chat, RunState::Idle, None);
+        Ok(())
+    }
+
+    /// The acks that end the chat's open turn with `outcome`, answering
+    /// every request that joined it.
+    fn acks(&self, outcome: &Outcome) -> Answers {
         let joined = self
             .home
             .log
-            .read(|model| plan::joined(model, &self.chat, &outcome));
+            .read(|model| plan::joined(model, &self.chat, outcome));
         let bodies = joined
             .iter()
             .map(|re| Body::Ack {
@@ -363,13 +398,7 @@ impl ChatLane {
             })
             .collect();
         let answered = joined.iter().map(|re| (*re, outcome.clone())).collect();
-        self.home.answer(Answers { bodies, answered }).await?;
-        let error = match outcome {
-            Outcome::Failed { message } => Some(message),
-            _ => None,
-        };
-        self.home.hub.set_run(self.chat, RunState::Idle, error);
-        Ok(())
+        Answers { bodies, answered }
     }
 }
 
@@ -568,6 +597,24 @@ impl ChatSink {
 
 mod helpers {
     use super::*;
+
+    /// Tells `chat`'s watchers of `item`, a stopped turn's node on its way,
+    /// once the log shows it, unless the home stops first.
+    pub(super) async fn announce(home: Arc<Home>, chat: ChatId, item: NodeId) {
+        let mut applied = home.log.subscribe();
+        loop {
+            if home.log.read(|model| model.node(&item).is_some()) {
+                return home.hub.finish(chat, item);
+            }
+            tokio::select! {
+                changed = applied.changed() =>
+                    if changed.is_err() {
+                        return;
+                    },
+                () = home.stopped() => return,
+            }
+        }
+    }
 
     /// What `answering` answers, once it has; pending while there is none.
     pub(super) async fn poll(
