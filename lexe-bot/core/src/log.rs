@@ -57,7 +57,8 @@ pub struct Record {
 /// A record as its writer signed it: the signature, the JSON it covers,
 /// byte for byte, and the record parsed from that JSON. Opening a sealed
 /// record yields one whose signature is not yet checked, since which key
-/// must have signed it depends on the log before it.
+/// must have signed it depends on the log before it. So it shows nothing of
+/// the record: [`model::Model::apply`] checks it and hands the record back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignedRecord {
     sig: ed25519::Signature,
@@ -501,23 +502,9 @@ impl SignedRecord {
     }
 
     /// Whether `pk` signed the JSON.
-    pub fn is_signed_by(&self, pk: &ed25519::PublicKey) -> bool {
+    pub(crate) fn is_signed_by(&self, pk: &ed25519::PublicKey) -> bool {
         let message = [Self::DOMAIN_SEPARATOR, &self.json].concat();
         ed25519::verify::signed_bytes_by_signer(pk, &message, &self.sig).is_ok()
-    }
-
-    pub fn sig(&self) -> &ed25519::Signature {
-        &self.sig
-    }
-
-    /// The JSON exactly as signed.
-    pub fn json(&self) -> &[u8] {
-        &self.json
-    }
-
-    /// The record the JSON says.
-    pub fn record(&self) -> &Record {
-        &self.record
     }
 }
 

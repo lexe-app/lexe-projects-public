@@ -674,6 +674,31 @@ mod test {
         ));
     }
 
+    /// A record its writer's key didn't sign changes nothing. A holder of
+    /// the agent secret who forges this device's next record, with the
+    /// cloud home's key, leaves the device's own record in the outbox, and
+    /// that record is no replay when the log gets it.
+    #[test]
+    fn a_forged_record_changes_nothing() {
+        let mut log = started();
+        let record = log.send("More");
+        let forged = Record {
+            body: Body::Delete { chat: chat() },
+            ..record.clone()
+        };
+        log.seq += 1;
+        log.state
+            .apply(log.seq, SignedRecord::sign(&home_key(), forged));
+        assert_eq!(log.state.outbox, std::slice::from_ref(&record));
+        assert_eq!(log.state.model.next_n(&device()), record.n);
+        assert!(log.state.chat_view().is_some());
+
+        log.append(record);
+        assert!(log.state.outbox.is_empty());
+        assert_eq!(log.state.model.rejected(), []);
+        assert_eq!(log.state.model.dropped().count, 1);
+    }
+
     /// A streamed item keeps its keys, and its markdown, when the log gets
     /// it.
     #[test]

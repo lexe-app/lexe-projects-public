@@ -170,18 +170,35 @@ pub struct Dropped {
     pub last: VecDeque<u64>,
 }
 
+/// A record that [`Model::apply`] accepted, now that its signature is
+/// checked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Accepted {
+    pub record: Record,
+    /// The request the record answered, if any.
+    pub answered: Option<PendingRequest>,
+}
+
+/// Why [`Model::apply`] didn't apply a record.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, thiserror::Error)]
+pub enum NotApplied {
+    /// At or before the last sequence number. Changes nothing, and isn't
+    /// noted.
+    #[error("Out of sequence order")]
+    OutOfOrder,
+    /// Not signed by its writer's key, so it is nobody's. Dropped as if it
+    /// weren't in the log, and noted in [`Model::dropped`].
+    #[error("Not signed by its writer")]
+    Dropped,
+    /// Signed by its writer, but breaking a rule. It counts for its writer
+    /// and changes nothing else, and [`Model::rejected`] notes it.
+    #[error("Rejected: {rejection}")]
+    Rejected { re: RecordRef, rejection: Rejection },
+}
+
 /// Why a record was rejected.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, thiserror::Error)]
 pub enum Rejection {
-    /// Given to [`Model::apply`] at or before the last sequence number.
-    /// Changes nothing, and isn't noted.
-    #[error("Out of sequence order")]
-    OutOfOrder,
-    /// Not signed by its writer's key. Dropped as if it weren't in the log:
-    /// unlike a rejected record, it doesn't count for its writer. Noted in
-    /// [`Model::dropped`], not [`Model::rejected`].
-    #[error("Not signed by its writer")]
-    BadSignature,
     #[error("Doesn't open or parse")]
     Unreadable,
     #[error("Its writer's count repeats")]
@@ -307,35 +324,40 @@ impl Model {
 
     // --- Reading the log --- //
 
-    /// Applies `record`, at sequence number `seq`, if its writer signed it.
-    /// Sequence numbers must rise; a gap is noted in [`Self::missing`].
+    /// Applies `record`, at sequence number `seq`, if its writer signed it,
+    /// and hands it back checked. Sequence numbers must rise; a gap is noted
+    /// in [`Self::missing`].
     pub fn apply(
         &mut self,
         seq: u64,
         record: SignedRecord,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Accepted, NotApplied> {
         self.advance(seq)?;
         let record = self.check_signature(seq, record)?;
         let result = self
             .count(seq, &record)
-            .and_then(|()| self.apply_body(seq, record));
-        if let Err(rejection) = result {
-            self.rejected.push((seq, rejection));
+            .and_then(|()| self.apply_body(seq, record.clone()));
+        match result {
+            Ok(answered) => Ok(Accepted { record, answered }),
+            Err(rejection) => {
+                self.rejected.push((seq, rejection));
+                let re = record.as_ref();
+                Err(NotApplied::Rejected { re, rejection })
+            }
         }
-        result
     }
 
     /// Notes a record at `seq` that didn't open or parse: a key holder's
     /// bug, a later version's, or the server's tampering.
-    pub fn apply_unreadable(&mut self, seq: u64) -> Result<(), Rejection> {
+    pub fn apply_unreadable(&mut self, seq: u64) -> Result<(), NotApplied> {
         self.advance(seq)?;
         self.rejected.push((seq, Rejection::Unreadable));
         Ok(())
     }
 
-    fn advance(&mut self, seq: u64) -> Result<(), Rejection> {
+    fn advance(&mut self, seq: u64) -> Result<(), NotApplied> {
         if seq <= self.seq {
-            return Err(Rejection::OutOfOrder);
+            return Err(NotApplied::OutOfOrder);
         }
         if seq > self.seq + 1 {
             self.missing.push(self.seq + 1..seq);
@@ -350,7 +372,7 @@ impl Model {
         &mut self,
         seq: u64,
         signed: SignedRecord,
-    ) -> Result<Record, Rejection> {
+    ) -> Result<Record, NotApplied> {
         let home = HomeId::from_array(signed.record.writer.to_array());
         let pk = self
             .homes
@@ -358,7 +380,7 @@ impl Model {
             .map_or(&self.account_pk, |home| &home.pk);
         if !signed.is_signed_by(pk) {
             self.dropped.note(seq);
-            return Err(Rejection::BadSignature);
+            return Err(NotApplied::Dropped);
         }
         Ok(signed.record)
     }
@@ -381,11 +403,13 @@ impl Model {
         Ok(())
     }
 
+    /// Applies the body of a counted record; returns the request it
+    /// answered, if any.
     fn apply_body(
         &mut self,
         seq: u64,
         record: Record,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Option<PendingRequest>, Rejection> {
         if record.v != Record::VERSION {
             return Err(Rejection::Version);
         }
@@ -396,22 +420,27 @@ impl Model {
             return Err(Rejection::HomeRetired);
         }
 
-        match record.body {
+        let answered = match record.body {
             Body::Home(home) => {
                 self.check_device(writer)?;
                 self.apply_home(home)?;
+                None
             }
             Body::Settings(settings) => {
                 self.check_device(writer)?;
                 self.settings = Some(settings);
+                None
             }
-            Body::Request { request, run } =>
-                self.apply_request(seq, name, request, run)?,
+            Body::Request { request, run } => {
+                self.apply_request(seq, name, request, run)?;
+                None
+            }
             Body::Delete { chat } => {
                 self.check_device(writer)?;
                 self.deleted.insert(chat);
                 self.requested_chats.remove(&chat);
                 self.cancel(|pending| pending.request.chat() == Some(chat));
+                None
             }
             Body::Chat {
                 chat,
@@ -432,8 +461,10 @@ impl Model {
                 if self.chat_home(chat).is_some_and(|h| h != home) {
                     return Err(Rejection::HomeChanged);
                 }
-                self.answer(seq, home, re, Some(chat), Answer::Chat);
+                let answered =
+                    self.answer(seq, home, re, Some(chat), Answer::Chat);
                 self.apply_chat(chat, home, title, model);
+                answered
             }
             Body::Node(node) => self.apply_node(seq, writer, node)?,
             Body::Head { chat, head, re } => {
@@ -441,12 +472,14 @@ impl Model {
                 if head.is_some_and(|head| !self.nodes.contains_key(&head)) {
                     return Err(Rejection::UnknownNode);
                 }
-                self.answer(seq, home, re, Some(chat), Answer::Head);
+                let answered =
+                    self.answer(seq, home, re, Some(chat), Answer::Head);
                 self.chats.get_mut(&chat).expect("Checked").head = head;
+                answered
             }
             Body::Ack { re, .. } => {
                 let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
-                self.answer(seq, home, Some(re), None, Answer::Ack);
+                self.answer(seq, home, Some(re), None, Answer::Ack)
             }
             Body::Routine { routine, re } => {
                 let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
@@ -460,16 +493,19 @@ impl Model {
                 if moved {
                     return Err(Rejection::HomeChanged);
                 }
-                self.answer(seq, home, re, None, Answer::Routine);
+                let answered =
+                    self.answer(seq, home, re, None, Answer::Routine);
                 self.routines.insert(routine.id, routine);
+                answered
             }
             Body::Prompt(prompt) => {
                 let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
                 self.prompts.insert(home, prompt);
+                None
             }
-            Body::Unknown => (),
-        }
-        Ok(())
+            Body::Unknown => None,
+        };
+        Ok(answered)
     }
 
     /// Adds or changes a home, cancelling its requests if it retires.
@@ -606,7 +642,7 @@ impl Model {
         seq: u64,
         writer: WriterId,
         node: Node,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Option<PendingRequest>, Rejection> {
         let home = self.check_chats_home(writer, node.chat)?;
         if self.nodes.contains_key(&node.id) {
             return Err(Rejection::NodeExists);
@@ -639,7 +675,7 @@ impl Model {
             }
             _ => Answer::Node,
         };
-        self.answer(seq, home, node.re, Some(node.chat), answer);
+        let answered = self.answer(seq, home, node.re, Some(node.chat), answer);
 
         let id = node.id;
         if let Payload::User {
@@ -661,7 +697,7 @@ impl Model {
             children: Vec::new(),
         };
         self.nodes.insert(id, entry);
-        Ok(())
+        Ok(answered)
     }
 
     /// Ties user node `node` to request `from`, unless another user node is
@@ -692,8 +728,8 @@ impl Model {
         });
     }
 
-    /// Answers the request `re` names, if `answer` answers it; otherwise
-    /// notes the stray answer. See the module's rules.
+    /// Answers the request `re` names, if `answer` answers it, and returns
+    /// the request; otherwise notes the stray answer. See the module's rules.
     fn answer(
         &mut self,
         seq: u64,
@@ -701,8 +737,8 @@ impl Model {
         re: Option<RecordRef>,
         chat: Option<ChatId>,
         answer: Answer,
-    ) {
-        let Some(re) = re else { return };
+    ) -> Option<PendingRequest> {
+        let re = re?;
         let Some(state) = self.requests.get(&re) else {
             let early = EarlyAnswer {
                 seq,
@@ -711,20 +747,20 @@ impl Model {
                 answer,
             };
             self.early_answers.entry(re).or_default().push(early);
-            return;
+            return None;
         };
         let stray = match self.pending.get(&state.seq) {
             Some(pending) => Self::check_answer(pending, home, chat, answer),
             None if state.cancelled => None,
             None => Some(StrayAnswer::Second),
         };
-        match stray {
-            Some(stray) => self.stray_answers.push((seq, stray)),
-            None =>
-                if let Some(answered) = self.pending.remove(&state.seq) {
-                    self.forget_requested_chat(&answered.request);
-                },
+        if let Some(stray) = stray {
+            self.stray_answers.push((seq, stray));
+            return None;
         }
+        let answered = self.pending.remove(&state.seq)?;
+        self.forget_requested_chat(&answered.request);
+        Some(answered)
     }
 
     /// Forgets the chat that an answered `new_chat` or `fork` asked for. Its
@@ -1258,7 +1294,7 @@ mod test {
             &mut self,
             writer: impl Into<WriterId>,
             body: Body,
-        ) -> (u64, RecordRef, Result<(), Rejection>) {
+        ) -> (u64, RecordRef, Result<Accepted, NotApplied>) {
             let writer = writer.into();
             let n = self.counts.entry(writer).or_default();
             let record = record(writer, *n, body);
@@ -1273,7 +1309,7 @@ mod test {
             &mut self,
             key: &ed25519::KeyPair,
             record: Record,
-        ) -> (u64, Result<(), Rejection>) {
+        ) -> (u64, Result<Accepted, NotApplied>) {
             let signed = SignedRecord::sign(key, record);
             self.records.push(Some(signed.clone()));
             let seq = self.records.len() as u64;
@@ -1287,7 +1323,7 @@ mod test {
             key: &ed25519::KeyPair,
             writer: impl Into<WriterId>,
             body: Body,
-        ) -> (u64, Result<(), Rejection>) {
+        ) -> (u64, Result<Accepted, NotApplied>) {
             let writer = writer.into();
             let n = self.counts.get(&writer).copied().unwrap_or(0);
             self.append(key, record(writer, n, body))
@@ -1305,17 +1341,19 @@ mod test {
             let rejected = self.model.rejected().len();
             let dropped = self.model.dropped().count;
             let (seq, result) = self.forge(key, writer, body);
-            assert_eq!(result, Err(Rejection::BadSignature), "seq {seq}");
+            assert_eq!(result, Err(NotApplied::Dropped), "seq {seq}");
             assert_eq!(view(&self.model), before, "seq {seq}");
             assert_eq!(self.model.rejected().len(), rejected);
             assert_eq!(self.model.dropped().count, dropped + 1);
             assert_eq!(self.model.dropped().last.back(), Some(&seq));
         }
 
-        /// Writes a record the model accepts.
+        /// Writes a record the model accepts, and checks that it hands the
+        /// record back.
         fn ok(&mut self, writer: impl Into<WriterId>, body: Body) -> RecordRef {
             let (seq, name, result) = self.write(writer, body);
-            assert_eq!(result, Ok(()), "seq {seq}");
+            let accepted = result.unwrap_or_else(|e| panic!("seq {seq}: {e}"));
+            assert_eq!(accepted.record.as_ref(), name);
             name
         }
 
@@ -1328,8 +1366,8 @@ mod test {
         ) -> Rejection {
             let writer = writer.into();
             let before = self.view_without(writer);
-            let (seq, _, result) = self.write(writer, body);
-            let rejection = result.unwrap_err();
+            let (seq, name, result) = self.write(writer, body);
+            let rejection = rejection(result, name);
             assert_eq!(self.model.rejected().last(), Some(&(seq, rejection)));
             assert_eq!(self.view_without(writer), before, "{rejection}");
             rejection
@@ -1345,6 +1383,23 @@ mod test {
             let mut model = self.model.clone();
             model.writers.remove(&writer);
             view(&model)
+        }
+    }
+
+    /// The rejection `result` tells of, checking that it names record `re`.
+    fn rejection(
+        result: Result<Accepted, NotApplied>,
+        re: RecordRef,
+    ) -> Rejection {
+        match result {
+            Err(NotApplied::Rejected {
+                re: named,
+                rejection,
+            }) => {
+                assert_eq!(named, re);
+                rejection
+            }
+            other => panic!("Not rejected: {other:?}"),
         }
     }
 
@@ -2008,12 +2063,14 @@ mod test {
         // it: one with a count seen before, and the very same record again.
         let mut replay = withheld;
         replay.n = 1;
+        let re = replay.as_ref();
         let (_, replayed) = log.append(&home_key(home()), replay);
-        assert_eq!(replayed, Err(Rejection::Replayed));
+        assert_eq!(rejection(replayed, re), Rejection::Replayed);
         let again = log.records[2].clone().unwrap();
-        assert_eq!(again.record().writer, home().into());
+        assert_eq!(again.record.as_ref(), re);
         let seq = log.records.len() as u64 + 1;
-        assert_eq!(log.model.apply(seq, again), Err(Rejection::Replayed));
+        let replayed = log.model.apply(seq, again);
+        assert_eq!(rejection(replayed, re), Rejection::Replayed);
         assert_eq!(log.model.next_n(&home().into()), 4);
         assert_eq!(log.model.dropped().count, 0);
     }
@@ -2024,9 +2081,9 @@ mod test {
         let first = log.records[0].clone().unwrap();
         let before = view(&log.model);
         let out_of_order = log.model.apply(1, first);
-        assert_eq!(out_of_order, Err(Rejection::OutOfOrder));
+        assert_eq!(out_of_order, Err(NotApplied::OutOfOrder));
         let out_of_order = log.model.apply_unreadable(0);
-        assert_eq!(out_of_order, Err(Rejection::OutOfOrder));
+        assert_eq!(out_of_order, Err(NotApplied::OutOfOrder));
         assert_eq!(log.model.rejected(), []);
         assert_eq!(view(&log.model), before);
 
@@ -2042,11 +2099,14 @@ mod test {
         let at = |n| {
             SignedRecord::sign(&account_key(), record(writer, n, Body::Unknown))
         };
-        assert_eq!(log.model.apply(5, at(u64::MAX - 1)), Ok(()));
+        let re = |n| RecordRef { writer, n };
+        log.model.apply(5, at(u64::MAX - 1)).unwrap();
         assert_eq!(log.model.next_n(&writer), u64::MAX);
-        assert_eq!(log.model.apply(6, at(u64::MAX)), Err(Rejection::Overflow));
+        let overflow = log.model.apply(6, at(u64::MAX));
+        assert_eq!(rejection(overflow, re(u64::MAX)), Rejection::Overflow);
         assert_eq!(log.model.next_n(&writer), u64::MAX);
-        assert_eq!(log.model.apply(7, at(0)), Err(Rejection::Replayed));
+        let replayed = log.model.apply(7, at(0));
+        assert_eq!(rejection(replayed, re(0)), Rejection::Replayed);
     }
 
     /// Every rule, broken once: each record is rejected, changes nothing it
@@ -2160,9 +2220,10 @@ mod test {
             v: 2,
             ..record(home().into(), n, head(c, None, None))
         };
+        let re = later.as_ref();
         *log.counts.get_mut(&home().into()).unwrap() += 1;
         let (_, result) = log.append(&home_key(home()), later);
-        assert_eq!(result, Err(Version));
+        assert_eq!(rejection(result, re), Version);
         assert_eq!(log.model.next_n(&home().into()), n + 1);
         log.ok(home(), Body::Unknown);
 
@@ -2408,7 +2469,7 @@ mod test {
         let sealed = log.records[..RECORDS]
             .iter()
             .map(|signed| {
-                let record = signed.as_ref().unwrap().record();
+                let record = &signed.as_ref().unwrap().record;
                 let key = key_of(record.writer);
                 log_key.seal_record(&mut rng, &key, record).unwrap()
             })
@@ -2426,7 +2487,7 @@ mod test {
         let home_pk = *home_key(home()).public_key();
         let start = Instant::now();
         let signed = opened.iter().filter(|signed| {
-            let pk = match signed.record().writer == home().into() {
+            let pk = match signed.record.writer == home().into() {
                 true => &home_pk,
                 false => &account_pk,
             };
@@ -2928,7 +2989,7 @@ mod test {
                                 false => home_key(home()),
                             };
                             let (_, result) = log.forge(&key, writer, *body);
-                            prop_assert_eq!(result, Err(Rejection::BadSignature));
+                            prop_assert_eq!(result, Err(NotApplied::Dropped));
                         }
                         _ => {
                             let _ = log.write(writer, *body);

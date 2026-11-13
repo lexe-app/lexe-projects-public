@@ -245,7 +245,7 @@ mod test {
         keys::AgentSecret,
         log::{
             Body,
-            model::{Model, Rejection},
+            model::{Model, NotApplied},
         },
     };
 
@@ -330,12 +330,12 @@ mod test {
                 Some(Model::new(*writer.public_key()).apply(1, opened))
             };
 
-            prop_assert_eq!(apply(&seal(&plaintext)), Some(Ok(())));
+            prop_assert!(matches!(apply(&seal(&plaintext)), Some(Ok(_))));
             let bit = bit.index(plaintext.len() * 8);
             plaintext[bit / 8] ^= 1 << (bit % 8);
             let result = apply(&seal(&plaintext));
             prop_assert!(
-                matches!(result, None | Some(Err(Rejection::BadSignature))),
+                matches!(result, None | Some(Err(NotApplied::Dropped))),
                 "{result:?}",
             );
         }
@@ -376,7 +376,6 @@ mod test {
 
             let opened = key.open_record(&sealed).unwrap();
             assert_eq!(opened, SignedRecord::sign(&writer, record));
-            assert_eq!(opened.json(), json);
             assert!(opened.is_signed_by(writer.public_key()));
             let stranger = ed25519::KeyPair::from_seed(&[2; 32]);
             assert!(!opened.is_signed_by(stranger.public_key()));
@@ -523,9 +522,8 @@ mod test {
         // A record opens whoever signed it, for the model to check.
         let sealed = seal_record_data(&[&sig[..], &json].concat());
         let opened = key.open_record(&sealed).unwrap();
-        assert_eq!(opened.sig(), &ed25519::Signature::new(sig));
-        assert_eq!(opened.json(), json);
-        assert_eq!(opened.record(), &record(1));
+        let signed = SignedRecord::parse(ed25519::Signature::new(sig), json);
+        assert_eq!(opened, signed.unwrap());
         assert!(!opened.is_signed_by(writer_key().public_key()));
     }
 
@@ -549,18 +547,16 @@ mod test {
         )
         .unwrap();
         let opened = log_key(0).open_record(&sealed).unwrap();
-        assert_eq!(opened.record(), &record(3));
         let json = "{\"v\":1,\"writer\":\"01010101010101010101010101010101\",\
                     \"n\":0,\"at\":1700000000000,\"body\":{\"kind\":\"request\",\
                     \"request\":{\"kind\":\"rename\",\
                     \"chat\":\"02020202020202020202020202020202\",\
                     \"title\":\"aaa\"}}}";
-        assert_eq!(opened.json(), json.as_bytes());
-        assert_eq!(
-            opened.sig().to_string(),
-            "b1b3b8c880ce943a7213a4b2a44981216f33fc8c0eb4013a3fc0556195143d79\
-             133410f7007383457401e5764adc9579b8ff7d6421ecda25fe62cf7b12be890a",
-        );
+        let sig = "b1b3b8c880ce943a7213a4b2a44981216f33fc8c0eb4013a3fc0556195143d79\
+                   133410f7007383457401e5764adc9579b8ff7d6421ecda25fe62cf7b12be890a";
+        let signed = SignedRecord::parse(sig.parse().unwrap(), json.into());
+        assert_eq!(opened, signed.unwrap());
+        assert_eq!(serde_json::from_str::<Record>(json).unwrap(), record(3));
         assert!(opened.is_signed_by(writer_key().public_key()));
     }
 }

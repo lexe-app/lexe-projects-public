@@ -10,11 +10,11 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId, NodeId, WriterId},
     log::{
         Body, HomeKind as LogHomeKind, Node, Outcome, Payload, Record,
-        RecordRef, Request, SignedRecord, model::Model,
+        RecordRef, Request, SignedRecord,
+        model::{Accepted, Model, NotApplied, PendingRequest},
     },
     session::{ComputerState, DeltaField, RunState, ToClient},
 };
-use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
 
 use crate::{
@@ -117,34 +117,44 @@ impl AccountState {
 
     // --- Inputs --- //
 
-    /// Applies the log's record at `seq`.
+    /// Applies the log's record at `seq`, if the model accepts it.
     pub fn apply(&mut self, seq: u64, signed: SignedRecord) {
-        let record = signed.record();
-        if record.writer == self.device {
-            self.outbox.retain(|mine| mine.n > record.n);
-        }
+        // A rejected record changes nothing but its writer's count, and the
+        // model keeps why. A dropped one is nobody's, so it changes nothing.
+        let Accepted { record, answered } = match self.model.apply(seq, signed)
+        {
+            Ok(accepted) => accepted,
+            Err(NotApplied::Rejected { re, .. }) => return self.logged(re),
+            Err(NotApplied::OutOfOrder | NotApplied::Dropped) => return,
+        };
+
+        self.logged(record.as_ref());
         if let Some(chat) = helpers::record_chat(&record.body) {
             let updated = self.updated.entry(chat).or_default();
             *updated = (*updated).max(record.at);
         }
-        if let Body::Ack { re, outcome } = &record.body {
-            self.note_ack(record.writer, *re, outcome);
+        if let (Body::Ack { outcome, .. }, Some(answered)) =
+            (&record.body, answered)
+        {
+            self.note_ack(answered, outcome);
         }
         if let Body::Node(node) = &record.body {
             self.live.retain(|live| live.id != node.id);
         }
-        // A rejected record changes nothing, and the model keeps why.
-        let _ = self.model.apply(seq, signed);
+    }
+
+    /// Takes this device's records up to `re` out of the outbox, as the log
+    /// has them.
+    fn logged(&mut self, re: RecordRef) {
+        if re.writer == self.device {
+            self.outbox.retain(|mine| mine.n > re.n);
+        }
     }
 
     /// Notes a turn that ended early, or a request of this device's that
-    /// was refused, before the ack answers it.
-    fn note_ack(&mut self, writer: WriterId, re: RecordRef, outcome: &Outcome) {
-        let home = HomeId::from_array(writer.to_array());
-        let Some(pending) = self.model.pending(&home).find(|p| p.re == re)
-        else {
-            return;
-        };
+    /// was refused, from the ack that answered it.
+    fn note_ack(&mut self, answered: PendingRequest, outcome: &Outcome) {
+        let PendingRequest { re, request, .. } = answered;
         let outcome = match outcome {
             Outcome::Stopped => TurnOutcome::Stopped,
             Outcome::Failed { message } => TurnOutcome::Failed {
@@ -152,9 +162,9 @@ impl AccountState {
             },
             Outcome::Done | Outcome::Unknown => return,
         };
-        let chat = pending.request.chat();
+        let chat = request.chat();
         let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
-        match (pending.request.is_turn(), chat, head) {
+        match (request.is_turn(), chat, head) {
             (true, Some(chat), Some(head)) => self
                 .turn_ends
                 .entry(chat)
