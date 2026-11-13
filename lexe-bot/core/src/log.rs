@@ -226,7 +226,7 @@ pub enum Payload {
     User {
         text: String,
         attachments: Vec<BlobRef>,
-        /// The device that sent it, or the home for a routine.
+        /// The writer of the request in `from`; without one, the home.
         author: WriterId,
         /// The request that made it, which a device ties its own copy of
         /// the message to. Not an answer.

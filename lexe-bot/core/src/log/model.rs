@@ -36,6 +36,8 @@
 //!   chat. The node becomes the head. A `head` record moves the head to a known
 //!   node, or empties the chat.
 //! - An approval node's parent is the gated tool call it answers.
+//! - A user node's `author` is the writer of the request it names in `from`, or
+//!   without one, its home.
 //! - A request is routed to the home it names, or else to its chat's home,
 //!   which a `chat` record or a pending `new_chat` or `fork` gives. One that
 //!   can't be routed, or is routed to a retired home, is rejected.
@@ -216,6 +218,8 @@ pub enum Rejection {
     UnknownNode,
     #[error("An approval of no gated tool call, or not under it")]
     BadApproval,
+    #[error("A user node's author isn't its request's writer or its home")]
+    WrongAuthor,
     #[error("A request of a kind this reader doesn't know")]
     UnknownRequest,
     #[error("No such routine")]
@@ -625,6 +629,13 @@ impl Model {
                     call: *call,
                     allow: *allow,
                 }
+            }
+            Payload::User { author, from, .. } => {
+                let request_writer = from.map(|from| from.writer);
+                if *author != request_writer.unwrap_or(home.into()) {
+                    return Err(Rejection::WrongAuthor);
+                }
+                Answer::Node
             }
             _ => Answer::Node,
         };
@@ -1098,16 +1109,28 @@ mod test {
         }
     }
 
+    /// User node `n`, by the writer of `from`, or else by [`home`].
     fn user(
         n: u8,
         chat: ChatId,
         parent: Option<u8>,
         from: Option<RecordRef>,
     ) -> Body {
+        let author = from.map_or(home().into(), |from| from.writer);
+        user_by(n, chat, parent, author, from)
+    }
+
+    fn user_by(
+        n: u8,
+        chat: ChatId,
+        parent: Option<u8>,
+        author: WriterId,
+        from: Option<RecordRef>,
+    ) -> Body {
         let payload = Payload::User {
             text: format!("user {n}"),
             attachments: vec![],
-            author: device(),
+            author,
             from,
         };
         Body::Node(node(id(n), chat, parent.map(id), payload))
@@ -1931,6 +1954,32 @@ mod test {
         assert_eq!(rejection, Rejection::UnknownChat);
         assert_eq!(pending(&log.model, home()), []);
         assert_eq!(log.model.stray_answers(), []);
+    }
+
+    /// A user node's author is the writer of the request it names, or
+    /// without one, its home.
+    #[test]
+    fn a_user_nodes_author_is_its_requests() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let new = log.request(new_chat(c));
+        log.ok(home(), chat_body(c, "Cats", None));
+
+        let home = WriterId::from(home());
+        let cases = [
+            (home, Some(new)),
+            (stranger(), Some(new)),
+            (device(), None),
+            (stranger(), None),
+        ];
+        for (author, from) in cases {
+            let rejection =
+                log.rejects(home, user_by(1, c, None, author, from));
+            assert_eq!(rejection, Rejection::WrongAuthor, "{author:?}");
+        }
+        log.ok(home, user_by(1, c, None, device(), Some(new)));
+        log.ok(home, user_by(2, c, Some(1), home, None));
+        assert_eq!(path(&log.model, c), [id(1), id(2)]);
     }
 
     /// A writer's count that skips means the server withheld records.
