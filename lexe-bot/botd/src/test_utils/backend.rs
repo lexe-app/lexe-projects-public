@@ -76,6 +76,8 @@ struct Fake {
     stalls: watch::Sender<u64>,
     /// How many appends to take but answer as failed.
     lose: AtomicUsize,
+    /// How many appends to answer as taken but never keep.
+    hide: AtomicUsize,
     /// How many alarms to refuse.
     refuse_alarms: AtomicUsize,
     /// What `home/start` gives.
@@ -127,6 +129,7 @@ impl FakeBackend {
             held: watch::channel(0).0,
             stalls: watch::channel(0).0,
             lose: AtomicUsize::new(0),
+            hide: AtomicUsize::new(0),
             refuse_alarms: AtomicUsize::new(0),
             provider: Mutex::new(provider),
         });
@@ -186,6 +189,11 @@ impl FakeBackend {
     /// Takes the next `appends` appends, but answers them as failed.
     pub fn lose_responses(&self, appends: usize) {
         self.state.lose.store(appends, Ordering::SeqCst);
+    }
+
+    /// Answers the next `appends` appends as taken, but never keeps them.
+    pub fn hide_appends(&self, appends: usize) {
+        self.state.hide.store(appends, Ordering::SeqCst);
     }
 
     /// Refuses the next `alarms` alarms, as a failing server would.
@@ -407,6 +415,16 @@ async fn append(
     drop(holding);
     if !taken {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    }
+    let hidden = fake
+        .hide
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |hide| {
+            hide.checked_sub(1)
+        })
+        .is_ok();
+    if hidden {
+        let first_seq = fake.inner.lock().unwrap().log.len() as u64 + 1;
+        return Json(AppendResponse { first_seq }).into_response();
     }
     fake.inner.lock().unwrap().appended += request.records.len();
     let first_seq = fake.push(request.records);

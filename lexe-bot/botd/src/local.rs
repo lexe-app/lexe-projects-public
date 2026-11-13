@@ -109,6 +109,8 @@ pub struct About {
     pub seq: u64,
     /// Why the home halted and runs nothing, if it has.
     pub halted: Option<String>,
+    /// Why the log is unavailable now, if it is.
+    pub log: Option<String>,
     /// How many records the model dropped as not signed by their writer,
     /// which only a writer's bug or the server's tampering makes.
     pub dropped: u64,
@@ -180,6 +182,7 @@ impl Conn {
             account: home.config.account,
             seq,
             halted: home.log.halted(),
+            log: home.log.unavailable(),
             dropped: dropped.count,
             dropped_last: dropped.last.into(),
         });

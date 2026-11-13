@@ -199,6 +199,7 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
         account,
         seq,
         halted,
+        log,
         dropped,
         dropped_last,
     } = &conn.about;
@@ -207,6 +208,9 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
     println!("log       read to {seq}");
     if let Some(why) = halted {
         println!("HALTED    {why}");
+    }
+    if let Some(why) = log {
+        println!("LOG       {why}");
     }
     if *dropped > 0 {
         let last = dropped_last.iter().map(u64::to_string);
@@ -505,6 +509,7 @@ mod test {
             account: AccountNumber::new(1_234_567_890).unwrap(),
             seq: 0,
             halted: None,
+            log: None,
             dropped: 0,
             dropped_last: Vec::new(),
         };

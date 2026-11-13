@@ -51,6 +51,8 @@ struct HubState {
     /// Each chat's items still being made, in the order they began.
     items: BTreeMap<ChatId, Vec<OpenItem>>,
     computer: ComputerState,
+    /// Why the log is unavailable now, which every run's error says.
+    log: Option<String>,
     /// The latest answers. A client learns its request's name only once
     /// the request is in the log, by when it may be answered, so it may ask
     /// after an answer already sent.
@@ -96,6 +98,7 @@ impl Hub {
             runs: BTreeMap::new(),
             items: BTreeMap::new(),
             computer,
+            log: None,
             answered: VecDeque::new(),
         };
         Self {
@@ -131,12 +134,14 @@ impl Hub {
     pub fn watch(&self, client: ClientId, chat: Option<ChatId>) {
         let mut state = self.state.lock().unwrap();
         let state = &mut *state;
+        let run = chat
+            .and_then(|chat| state.runs.get(&chat))
+            .map(|run| ToClient::Run(state.shown(run)));
         let Some(watcher) = state.clients.get_mut(&client) else {
             return;
         };
         watcher.watching = chat;
         let Some(chat) = chat else { return };
-        let run = state.runs.get(&chat).cloned().map(ToClient::Run);
         let deltas =
             state
                 .items
@@ -260,7 +265,24 @@ impl Hub {
                 state.runs.insert(chat, run.clone());
             }
         }
-        state.send_watchers(chat, ToClient::Run(run));
+        let shown = state.shown(&run);
+        state.send_watchers(chat, ToClient::Run(shown));
+        state.send_status();
+    }
+
+    /// The log is unavailable for `why`, or available again if `None`, as
+    /// every run says until it changes.
+    pub fn set_log(&self, why: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        if state.log == why {
+            return;
+        }
+        state.log = why;
+        let runs = state.runs.values().cloned().collect::<Vec<_>>();
+        for run in runs {
+            let shown = state.shown(&run);
+            state.send_watchers(run.chat, ToClient::Run(shown));
+        }
         state.send_status();
     }
 
@@ -290,7 +312,15 @@ impl HubState {
     fn status(&self) -> ToClient {
         ToClient::Status {
             computer: self.computer,
-            runs: self.runs.values().cloned().collect(),
+            runs: self.runs.values().map(|run| self.shown(run)).collect(),
+        }
+    }
+
+    /// `run`, with its error, or else why the log is unavailable.
+    fn shown(&self, run: &Run) -> Run {
+        Run {
+            error: run.error.clone().or_else(|| self.log.clone()),
+            ..run.clone()
         }
     }
 

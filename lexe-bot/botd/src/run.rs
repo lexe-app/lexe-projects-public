@@ -155,6 +155,7 @@ impl Running {
 
         serving.push(Task::spawn(relay::run(home.clone())));
         serving.push(Task::spawn(helpers::watch_computer(home.clone())));
+        serving.push(Task::spawn(helpers::watch_log(home.clone())));
         if let Place::Machine { state_dir } = &home.place {
             let path = state_dir.join(MachineFiles::SOCKET);
             let listener = local::bind(&path)
@@ -182,6 +183,7 @@ impl Running {
     pub async fn stop(mut self) {
         tracing::info!("Stopping");
         self.home.shutdown.send_replace(true);
+        self.home.log.close();
         let finishing = self.finishing.iter_mut().map(|task| &mut task.0);
         let finishing = future::join_all(finishing);
         if tokio::time::timeout(Self::STOP_GRACE, finishing)
@@ -230,6 +232,18 @@ mod helpers {
         loop {
             interval.tick().await;
             home.hub.set_computer(home.computer.state());
+        }
+    }
+
+    /// Tells the clients whenever the log becomes unavailable, or available
+    /// again.
+    pub(super) async fn watch_log(home: Arc<Home>) {
+        let mut unavailable = home.log.subscribe_unavailable();
+        loop {
+            home.hub.set_log(home.log.unavailable());
+            if unavailable.changed().await.is_err() {
+                return;
+            }
         }
     }
 

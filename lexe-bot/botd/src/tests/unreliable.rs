@@ -174,3 +174,41 @@ async fn a_backend_that_sends_too_much() {
     let error = format!("{:#}", start.err().unwrap());
     assert!(error.contains("sent more than"), "{error}");
 }
+
+/// An append the backend takes and never shows wedges nothing: past its
+/// patience the home says the log is unavailable, to its status and to the
+/// chat's watchers, a stop reaches the turn, and the home stops at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_append_the_log_never_shows() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![say("Lost"), say("Never")]]).await;
+    let c = chat_id();
+    let mut watcher = Watcher::new(&running, c);
+    world.backend.hold_after(world.backend.appended() + 2);
+    world.new_chat(c, "hi");
+    world.backend.wait_held().await;
+    world.backend.hide_appends(1);
+    world.backend.release();
+
+    // The reply's append waits, and the log counts as unavailable.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let error = loop {
+        let error = watcher.run_error();
+        if error.is_some() || tokio::time::Instant::now() > deadline {
+            break error;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let error = error.expect("The run says the log is unavailable");
+    assert!(error.contains("for the log"), "{error}");
+    assert!(running.home.log.unavailable().is_some());
+
+    // A stop reaches the turn, which writes nothing more.
+    running.home.stop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(path(&world.model(), &c), ["user: hi"]);
+    let started = std::time::Instant::now();
+    running.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+

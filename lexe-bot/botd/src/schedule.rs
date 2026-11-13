@@ -25,6 +25,7 @@ use lexe_bot_core::{
 use lexe_crypto::rng::SysRng;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
 use crate::{
     cron::Cron,
@@ -127,6 +128,9 @@ pub async fn run(home: Arc<Home>) {
     // even if it failed.
     let mut tried = BTreeMap::<RoutineId, u64>::new();
     let mut alarm = Alarm::default();
+    // Each run waits for the log on its own, so that one the log never
+    // shows holds up no other.
+    let mut firing = JoinSet::new();
     while home.log.halted().is_none() {
         let routines = home.log.read_routines(|model, changed| {
             helpers::routines(model, changed, home.id())
@@ -151,9 +155,12 @@ pub async fn run(home: Arc<Home>) {
                 continue;
             };
             tracing::info!("Routine {id} runs");
-            if let Err(error) = helpers::fire(&home, routine, run.at).await {
-                tracing::warn!("Routine {id} didn't run: {error}");
-            }
+            let (home, routine, at) = (home.clone(), routine.clone(), run.at);
+            firing.spawn(async move {
+                if let Err(error) = helpers::fire(&home, &routine, at).await {
+                    tracing::warn!("Routine {id} didn't run: {error}");
+                }
+            });
             tried.insert(id, run.at);
         }
         if !due.runs.is_empty() {
@@ -167,6 +174,7 @@ pub async fn run(home: Arc<Home>) {
         tokio::select! {
             () = tokio::time::sleep(wait) => (),
             _ = applied.changed() => (),
+            Some(_) = firing.join_next() => (),
             () = home.log.halts() => (),
             () = home.stopped() => {
                 if cloud {

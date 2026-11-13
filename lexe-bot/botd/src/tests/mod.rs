@@ -209,6 +209,18 @@ impl Watcher {
         Self(rx)
     }
 
+    /// The last error its chat's run was told of, if any, since the last
+    /// call.
+    fn run_error(&mut self) -> Option<String> {
+        let mut error = None;
+        while let Ok((_, Outbound::Session(message))) = self.0.try_recv() {
+            if let ToClient::Run(run) = message {
+                error = run.error;
+            }
+        }
+        error
+    }
+
     /// How many finished nodes it was told of since the last call.
     fn items(&mut self) -> usize {
         let mut items = 0;

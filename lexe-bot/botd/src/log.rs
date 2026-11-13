@@ -67,6 +67,11 @@ pub struct HomeLog {
     replica: Option<Mutex<Replica>>,
     /// Why the home halted, once it has.
     halted: watch::Sender<Option<String>>,
+    /// Set once the home stops, which ends every wait for the log.
+    closed: watch::Sender<bool>,
+    /// How many appends have waited longer than [`Self::PATIENCE`] for the
+    /// log to show their records.
+    stuck: watch::Sender<usize>,
 }
 
 type Applied = ([u8; 32], Result<(), Rejection>);
@@ -130,6 +135,15 @@ impl HomeLog {
     const READ_LIMIT: u32 = 1000;
     /// How many batches may wait for the writer.
     const WRITES: usize = 64;
+    /// The longest an append waits between its reads of the log.
+    const MAX_READ_WAIT: Duration = Duration::from_secs(30);
+    /// How long an append waits for the log to show its records before the
+    /// log counts as unavailable. It waits on all the same.
+    pub const PATIENCE: Duration = if cfg!(test) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(30)
+    };
     /// How often the live log is pinged. A socket that hears nothing for two
     /// of these is dropped for a new one.
     const PING_INTERVAL: Duration = if cfg!(test) {
@@ -163,6 +177,8 @@ impl HomeLog {
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
             halted: watch::channel(None).0,
+            closed: watch::channel(false).0,
+            stuck: watch::channel(0).0,
         };
         if let Some(replica) = &log.replica {
             let entries = replica.lock().unwrap().take_entries();
@@ -218,6 +234,25 @@ impl HomeLog {
         self.halted.borrow().clone()
     }
 
+    /// Ends every wait for the log, as the home stops.
+    pub fn close(&self) {
+        self.closed.send_replace(true);
+    }
+
+    /// Why the log is unavailable now, if it is.
+    pub fn unavailable(&self) -> Option<String> {
+        let stuck = *self.stuck.borrow();
+        let patience = Self::PATIENCE;
+        (stuck > 0).then(|| {
+            format!("{stuck} appends wait over {patience:?} for the log")
+        })
+    }
+
+    /// Changes as [`Self::unavailable`] may.
+    pub fn subscribe_unavailable(&self) -> watch::Receiver<usize> {
+        self.stuck.subscribe()
+    }
+
     /// Resolves once the home halts.
     pub async fn halts(&self) {
         let mut halted = self.halted.subscribe();
@@ -257,7 +292,7 @@ impl HomeLog {
         let (ns, hashes) = taken.await.map_err(|_| AppendError::Stopped)??;
 
         // The model must take each, and not another record with its `n`.
-        let outcomes = self.outcomes(ns.clone()).await;
+        let outcomes = self.outcomes(ns.clone()).await?;
         let refused = hashes.iter().zip(outcomes).find_map(
             |(hash, outcome)| match outcome {
                 (theirs, _) if theirs != *hash =>
@@ -334,29 +369,53 @@ impl HomeLog {
             .collect()
     }
 
-    /// What became of this home's records `ns`, once the model has them.
-    /// It reads the log itself now and then, so as not to depend on the
-    /// live log alone.
-    async fn outcomes(&self, ns: Range<u64>) -> Vec<Applied> {
+    /// What became of this home's records `ns`, once the model has them,
+    /// however long that takes, unless the home stops or halts first. It
+    /// reads the log itself with backoff, so as not to depend on the live
+    /// log alone, and past [`Self::PATIENCE`] counts as stuck.
+    async fn outcomes(
+        &self,
+        ns: Range<u64>,
+    ) -> Result<Vec<Applied>, AppendError> {
         let mut applied = self.subscribe();
-        let mut read = tokio::time::interval(2 * Self::PING_INTERVAL);
-        read.tick().await;
+        let mut closed = self.closed.subscribe();
+        let mut halted = self.halted.subscribe();
+        let start = tokio::time::Instant::now();
+        let mut stuck = None;
+        let mut wait = Duration::from_millis(250);
+        let mut read_at = start + wait;
         loop {
             {
                 let mut mine = self.mine.lock().unwrap();
                 if ns.clone().all(|n| mine.contains_key(&n)) {
-                    return ns
-                        .map(|n| mine.remove(&n).expect("Has it"))
-                        .collect();
+                    let outcomes = ns.map(|n| mine.remove(&n).expect("Has"));
+                    return Ok(outcomes.collect());
                 }
+            }
+            if let Some(why) = self.halted() {
+                return Err(AppendError::Halted(why));
+            }
+            if *closed.borrow_and_update() {
+                return Err(AppendError::Stopped);
             }
             tokio::select! {
                 changed = applied.changed() =>
                     changed.expect("The log holds the sender"),
-                _ = read.tick() =>
+                () = tokio::time::sleep_until(read_at) => {
                     if let Err(error) = self.catch_up().await {
                         tracing::debug!("Failed to read the log: {error}");
-                    },
+                    }
+                    wait = (wait * 2).min(Self::MAX_READ_WAIT);
+                    read_at = tokio::time::Instant::now() + wait;
+                }
+                () = tokio::time::sleep_until(start + Self::PATIENCE),
+                    if stuck.is_none() =>
+                {
+                    tracing::warn!("Records {ns:?} wait for the log");
+                    stuck = Some(Stuck::new(&self.stuck));
+                }
+                _ = closed.changed() => (),
+                _ = halted.changed() => (),
             }
         }
     }
@@ -546,6 +605,22 @@ impl HomeLog {
 
     fn seq(&self) -> u64 {
         self.read(|model| model.seq())
+    }
+}
+
+/// An append that waits past [`HomeLog::PATIENCE`], counted while it does.
+struct Stuck<'a>(&'a watch::Sender<usize>);
+
+impl<'a> Stuck<'a> {
+    fn new(count: &'a watch::Sender<usize>) -> Self {
+        count.send_modify(|count| *count += 1);
+        Self(count)
+    }
+}
+
+impl Drop for Stuck<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
     }
 }
 
