@@ -212,3 +212,47 @@ async fn an_append_the_log_never_shows() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+/// A backend whose reads don't go on from the last record read, or whose
+/// live log sends what isn't an entry, is broken: the home says so, backs
+/// off and reconnects, and goes on once the backend does. The live log's
+/// keepalives are taken for what they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_that_reads_out_of_order() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("One")], vec![say("Two")]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "one");
+    world.answered(new).await;
+    assert_eq!(world.backend.calls(Route::Live), 1);
+
+    // Reads out of order, from the reconnect after a stall.
+    world.backend.misread(usize::MAX);
+    world.backend.stall_live();
+    let log = &running.home.log;
+    world
+        .until("the home to say so", |_| {
+            let why = log.unavailable()?;
+            why.contains("doesn't go on").then_some(())
+        })
+        .await;
+
+    // Fixed, but for one live socket that sends what isn't an entry.
+    world.backend.misread(0);
+    world.backend.garble_live(1);
+    let send = world.send(c, "two");
+    world.answered(send).await;
+    world
+        .path_is(
+            c,
+            &["user: one", "assistant: One", "user: two", "assistant: Two"],
+        )
+        .await;
+    world
+        .until("the garbled socket, and one more", |_| {
+            let calls = world.backend.calls(Route::Live);
+            (calls >= 3 && log.unavailable().is_none()).then_some(())
+        })
+        .await;
+    running.stop().await;
+}

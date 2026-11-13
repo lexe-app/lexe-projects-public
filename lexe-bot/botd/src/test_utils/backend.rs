@@ -78,6 +78,10 @@ struct Fake {
     lose: AtomicUsize,
     /// How many appends to answer as taken but never keep.
     hide: AtomicUsize,
+    /// How many reads to answer from one record late.
+    misread: AtomicUsize,
+    /// How many live sockets to send, first, what isn't an entry.
+    garble: AtomicUsize,
     /// How many alarms to refuse.
     refuse_alarms: AtomicUsize,
     /// What `home/start` gives.
@@ -130,6 +134,8 @@ impl FakeBackend {
             stalls: watch::channel(0).0,
             lose: AtomicUsize::new(0),
             hide: AtomicUsize::new(0),
+            misread: AtomicUsize::new(0),
+            garble: AtomicUsize::new(0),
             refuse_alarms: AtomicUsize::new(0),
             provider: Mutex::new(provider),
         });
@@ -189,6 +195,16 @@ impl FakeBackend {
     /// Takes the next `appends` appends, but answers them as failed.
     pub fn lose_responses(&self, appends: usize) {
         self.state.lose.store(appends, Ordering::SeqCst);
+    }
+
+    /// Answers the next `reads` reads from one record later than asked.
+    pub fn misread(&self, reads: usize) {
+        self.state.misread.store(reads, Ordering::SeqCst);
+    }
+
+    /// Sends the next `sockets` live sockets, first, what isn't an entry.
+    pub fn garble_live(&self, sockets: usize) {
+        self.state.garble.store(sockets, Ordering::SeqCst);
     }
 
     /// Answers the next `appends` appends as taken, but never keeps them.
@@ -416,25 +432,14 @@ async fn append(
     if !taken {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
-    let hidden = fake
-        .hide
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |hide| {
-            hide.checked_sub(1)
-        })
-        .is_ok();
+    let hidden = take(&fake.hide);
     if hidden {
         let first_seq = fake.inner.lock().unwrap().log.len() as u64 + 1;
         return Json(AppendResponse { first_seq }).into_response();
     }
     fake.inner.lock().unwrap().appended += request.records.len();
     let first_seq = fake.push(request.records);
-    let lost = fake
-        .lose
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |lose| {
-            lose.checked_sub(1)
-        })
-        .is_ok();
-    if lost {
+    if take(&fake.lose) {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
     Json(AppendResponse { first_seq }).into_response()
@@ -448,11 +453,12 @@ async fn read(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
+    let late = usize::from(take(&fake.misread));
     let inner = fake.inner.lock().unwrap();
     let records = inner
         .log
         .iter()
-        .skip(query.after as usize)
+        .skip(query.after as usize + late)
         .take(query.limit as usize)
         .cloned()
         .collect();
@@ -486,6 +492,9 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
         let long = " ".repeat(Backend::MAX_ENTRY + 1);
         let _ = socket.send(Message::Text(long.into())).await;
     }
+    if take(&fake.garble) {
+        let _ = socket.send(Message::Text("{\"hello\":true}".into())).await;
+    }
     let mut sent = start.after;
     let mut latest = fake.latest.subscribe();
     let mut stalls = fake.stalls.subscribe();
@@ -506,6 +515,11 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
             if socket.send(Message::Text(json.into())).await.is_err() {
                 return;
             }
+        }
+        // What the backend sends now and then, for browsers to see.
+        let keepalive = "{\"keepalive\":true}";
+        if socket.send(Message::Text(keepalive.into())).await.is_err() {
+            return;
         }
         tokio::select! {
             changed = latest.changed() => if changed.is_err() { return },
@@ -554,11 +568,7 @@ async fn alarm(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
-    let refused = fake
-        .refuse_alarms
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .is_ok();
-    if refused {
+    if take(&fake.refuse_alarms) {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
     let mut inner = fake.inner.lock().unwrap();
@@ -704,4 +714,13 @@ async fn authenticate(fake: &Fake, socket: &mut WebSocket) -> bool {
     };
     serde_json::from_str::<TokenMessage>(first.as_str())
         .is_ok_and(|first| fake.minted(&first.token))
+}
+
+/// Takes one of `count`, if any is left.
+fn take(count: &AtomicUsize) -> bool {
+    count
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            count.checked_sub(1)
+        })
+        .is_ok()
 }

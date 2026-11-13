@@ -74,13 +74,17 @@ occurrence, so the log has each routine's last run, and a home that was
 down runs once what came due meanwhile: the latest occurrence it missed.
 
 The log only grows.
-A machine home whose replica holds more records than the backend's log, or
-a record that differs from the backend's at the same sequence number, halts:
-it runs nothing, says so in `botd status` and its log, and keeps the
+Every read of the backend's log, at start and at each reconnect, starts
+again at the last record the home read: a backend whose log no longer
+reaches it, or has another record there, makes the home halt.
+It runs nothing then, says so in `botd status` and its log, and keeps its
 replica.
 Removing the replica by hand (`rm ~/.lexe-bot/replica`) starts it over from
 the backend's log.
-A cloud home keeps no replica, so it can't tell.
+A cloud home keeps no replica, so it can tell only while it runs.
+A backend whose reads don't go on from that record without a gap, or whose
+live log sends what isn't a record or a keepalive, is broken: the home
+says so in `botd status`, and reconnects with backoff.
 
 A home signs what it writes with its home key, which the log's `home`
 record for it names: a cloud home's derives from the agent secret, and a

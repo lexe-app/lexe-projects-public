@@ -120,3 +120,28 @@ async fn unauthentic_records_fill_nothing() {
     assert!(halted.contains("more than 4"), "{halted}");
     running.stop().await;
 }
+
+/// A backend rolled back and regrown while a home is away from its live
+/// log is caught as the home comes back: the record it read last is
+/// another now. A cloud home, with no replica, keeps that record's hash.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_while_away_halts_the_home() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![say("Hi")]]).await;
+    let new = world.new_chat(chat_id(), "hi");
+    world.answered(new).await;
+
+    // Away, rolled back by two, and regrown past where it was. The stall
+    // takes hold first, so that the socket delivers nothing of it.
+    world.backend.stall_live();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    world.backend.truncate(world.backend.log().len() - 2);
+    for _ in 0..3 {
+        let chat = chat_id();
+        world.device.write(&world.backend, Body::Delete { chat });
+    }
+    let log = &running.home.log;
+    let why = world.until("the halt", |_| log.halted()).await;
+    assert!(why.contains("changed record"), "{why}");
+    running.stop().await;
+}

@@ -38,6 +38,7 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -72,9 +73,8 @@ pub struct HomeLog {
     halted: watch::Sender<Option<String>>,
     /// Set once the home stops, which ends every wait for the log.
     closed: watch::Sender<bool>,
-    /// How many appends have waited longer than [`Self::PATIENCE`] for the
-    /// log to show their records.
-    stuck: watch::Sender<usize>,
+    /// Why the log is unavailable now, if it is.
+    unavailable: watch::Sender<Unavailable>,
 }
 
 type Applied = ([u8; 32], Result<(), Rejection>);
@@ -220,7 +220,7 @@ impl HomeLog {
             max_unauthentic,
             halted: watch::channel(None).0,
             closed: watch::channel(false).0,
-            stuck: watch::channel(0).0,
+            unavailable: watch::channel(Unavailable::default()).0,
         };
         if let Some(replica) = &log.replica {
             let entries = replica.lock().unwrap().take_entries();
@@ -231,15 +231,8 @@ impl HomeLog {
                 }
             }
         }
-        // The backend must still have the last record the replica has.
-        let last = log.seq();
-        if last > 0 {
-            let read = log.backend.read(last - 1, 1).await?;
-            match read.records.first() {
-                Some(entry) => log.apply(entry.seq, &entry.data.0, true),
-                None => log.halt(Self::SHORTER_LOG),
-            }
-        }
+        // The backend must still have the last record the replica has, as
+        // the catch-up checks.
         log.catch_up().await?;
         Ok(Arc::new(log))
     }
@@ -286,16 +279,28 @@ impl HomeLog {
 
     /// Why the log is unavailable now, if it is.
     pub fn unavailable(&self) -> Option<String> {
-        let stuck = *self.stuck.borrow();
+        let Unavailable { stuck, broken } = self.unavailable.borrow().clone();
         let patience = Self::PATIENCE;
-        (stuck > 0).then(|| {
-            format!("{stuck} appends wait over {patience:?} for the log")
+        broken.or_else(|| {
+            (stuck > 0).then(|| {
+                format!("{stuck} appends wait over {patience:?} for the log")
+            })
         })
     }
 
     /// Changes as [`Self::unavailable`] may.
-    pub fn subscribe_unavailable(&self) -> watch::Receiver<usize> {
-        self.stuck.subscribe()
+    pub fn subscribe_unavailable(&self) -> watch::Receiver<Unavailable> {
+        self.unavailable.subscribe()
+    }
+
+    /// Notes why the backend's log doesn't read as a log, or that it does
+    /// again.
+    fn note_broken(&self, broken: Option<String>) {
+        self.unavailable.send_if_modified(|unavailable| {
+            let changed = unavailable.broken != broken;
+            unavailable.broken = broken;
+            changed
+        });
     }
 
     /// Resolves once the home halts.
@@ -457,7 +462,7 @@ impl HomeLog {
                     if stuck.is_none() =>
                 {
                     tracing::warn!("Records {ns:?} wait for the log");
-                    stuck = Some(Stuck::new(&self.stuck));
+                    stuck = Some(Stuck::new(&self.unavailable));
                 }
                 _ = closed.changed() => (),
                 _ = halted.changed() => (),
@@ -506,7 +511,10 @@ impl HomeLog {
         }
     }
 
+    /// Follows the live log from the last record read, after a catch-up
+    /// anchored on it, until the socket closes or fails.
     async fn follow_once(&self) -> Result<(), BackendError> {
+        self.catch_up().await?;
         let mut socket = self.backend.live(self.seq()).await?;
         let mut ping = tokio::time::interval(Self::PING_INTERVAL);
         let mut heard = Instant::now();
@@ -525,19 +533,14 @@ impl HomeLog {
                 }
             };
             heard = Instant::now();
-            let entry = match &message {
-                Message::Text(text) =>
-                    serde_json::from_str::<LogEntry>(text.as_str()),
-                Message::Binary(data) => serde_json::from_slice(data),
+            let data = match &message {
+                Message::Text(text) => text.as_bytes(),
+                Message::Binary(data) => data.as_ref(),
                 Message::Close(_) => return Ok(()),
                 _ => continue,
             };
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    tracing::warn!("Malformed live log entry: {error}");
-                    continue;
-                }
+            let Some(entry) = self.live_entry(data)? else {
+                continue;
             };
             // Read what the socket skipped.
             if entry.seq > self.seq() + 1 {
@@ -550,14 +553,41 @@ impl HomeLog {
         }
     }
 
-    /// Reads every record the backend has after the model's.
+    /// The entry a live log message carries, or none for a keepalive.
+    /// Anything else is a broken backend.
+    fn live_entry(
+        &self,
+        data: &[u8],
+    ) -> Result<Option<LogEntry>, BackendError> {
+        /// What the backend sends now and then, for browsers to see.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keepalive {
+            keepalive: bool,
+        }
+        if let Ok(entry) = serde_json::from_slice::<LogEntry>(data) {
+            return Ok(Some(entry));
+        }
+        match serde_json::from_slice::<Keepalive>(data) {
+            Ok(Keepalive { keepalive: true }) => Ok(None),
+            _ => Err(self.broken("The live log sent what isn't an entry")),
+        }
+    }
+
+    /// Reads every record the backend has after the model's. Each page
+    /// starts again at the last record read, which anchors it: the backend
+    /// must still have that record, and go on from it with no gap, to a
+    /// `latest` no lower than the page's last, and each page must advance.
+    /// A backend that does otherwise is broken.
     async fn catch_up(&self) -> Result<(), BackendError> {
         let mut limit = Self::READ_LIMIT;
         loop {
             let after = self.seq();
-            // A body too long to take is asked for again with fewer records.
-            let read = match self.backend.read(after, limit).await {
-                Err(BackendError::TooLong { .. }) if limit > 1 => {
+            let from = after.saturating_sub(1);
+            // A body too long to take is asked for again with fewer records,
+            // down to the anchor and one more.
+            let read = match self.backend.read(from, limit).await {
+                Err(BackendError::TooLong { .. }) if limit > 2 => {
                     limit /= 2;
                     continue;
                 }
@@ -567,15 +597,35 @@ impl HomeLog {
                 self.halt(Self::SHORTER_LOG);
                 return Ok(());
             }
-            let last = read.records.last().map(|entry| entry.seq);
+            let seqs = read.records.iter().map(|entry| entry.seq);
+            let last = read.records.last().map_or(from, |entry| entry.seq);
+            let anchored = after == 0 || !read.records.is_empty();
+            let broken = if !anchored || !seqs.eq(from + 1..=last) {
+                Some("doesn't go on from the last record read")
+            } else if read.latest < last {
+                Some("ends before its last record")
+            } else if last <= after && read.latest > after {
+                Some("doesn't advance")
+            } else {
+                None
+            };
+            if let Some(why) = broken {
+                return Err(self.broken(&format!("The backend's log {why}")));
+            }
             for entry in read.records {
                 self.apply(entry.seq, &entry.data.0, true);
             }
-            match last {
-                Some(last) if last < read.latest => continue,
-                _ => return Ok(()),
+            if self.halted().is_some() || last >= read.latest {
+                self.note_broken(None);
+                return Ok(());
             }
         }
+    }
+
+    /// Notes that the backend's log doesn't read as a log, for `why`.
+    fn broken(&self, why: &str) -> BackendError {
+        self.note_broken(Some(why.to_owned()));
+        BackendError::Broken(why.to_owned())
     }
 
     /// Applies the record at `seq`, the model's next, whose ciphertext is
@@ -695,19 +745,29 @@ impl HomeLog {
     }
 }
 
+/// Why the log is unavailable.
+#[derive(Clone, Debug, Default)]
+pub struct Unavailable {
+    /// How many appends wait past [`HomeLog::PATIENCE`] for the log to show
+    /// their records.
+    stuck: usize,
+    /// Why the backend's last read didn't read as a log, if it didn't.
+    broken: Option<String>,
+}
+
 /// An append that waits past [`HomeLog::PATIENCE`], counted while it does.
-struct Stuck<'a>(&'a watch::Sender<usize>);
+struct Stuck<'a>(&'a watch::Sender<Unavailable>);
 
 impl<'a> Stuck<'a> {
-    fn new(count: &'a watch::Sender<usize>) -> Self {
-        count.send_modify(|count| *count += 1);
-        Self(count)
+    fn new(unavailable: &'a watch::Sender<Unavailable>) -> Self {
+        unavailable.send_modify(|unavailable| unavailable.stuck += 1);
+        Self(unavailable)
     }
 }
 
 impl Drop for Stuck<'_> {
     fn drop(&mut self) {
-        self.0.send_modify(|count| *count -= 1);
+        self.0.send_modify(|unavailable| unavailable.stuck -= 1);
     }
 }
 

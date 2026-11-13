@@ -61,6 +61,9 @@ pub enum BackendError {
     TooLong { max: usize },
     #[error("The backend sent malformed JSON: {0}")]
     Malformed(#[from] serde_json::Error),
+    /// The backend's log doesn't read as a log.
+    #[error("{0}")]
+    Broken(String),
     #[error("The backend answered {status}: {msg}")]
     Api {
         status: StatusCode,
@@ -78,7 +81,8 @@ impl BackendError {
             | Self::WebSocket(_)
             | Self::Silent
             | Self::TooLong { .. }
-            | Self::Malformed(_) => true,
+            | Self::Malformed(_)
+            | Self::Broken(_) => true,
             Self::Api { status, .. } =>
                 status.is_server_error()
                     || matches!(
