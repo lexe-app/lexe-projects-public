@@ -648,10 +648,9 @@ impl Ctx {
                 allow,
                 sig,
             } => self.approve(home, re, chat, call, allow, sig).await,
-            Request::Routine(_) => {
-                let message = "The fake agent has no routines".to_owned();
-                let outcome = Outcome::Failed { message };
-                self.write(home, Body::Ack { re, outcome });
+            Request::Routine(routine) => {
+                let re = Some(re);
+                self.write(home, Body::Routine { routine, re });
             }
             Request::Unknown => (),
         }
@@ -1850,9 +1849,9 @@ mod test {
         platform::native::NativePlatform,
         update::Update,
         view::{
-            ApprovalState, Block, BlockContent, ChatSummary, ChatView,
-            ErrorView, HomeView, ModelView, RunView, SessionView, ToolStatus,
-            TurnOutcome,
+            ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
+            ChatView, ErrorView, HomeView, ModelView, RoutineView, RunView,
+            ScheduleView, SessionView, SettingsView, ToolStatus, TurnOutcome,
         },
     };
 
@@ -1866,6 +1865,8 @@ mod test {
         homes: Vec<HomeView>,
         credits: Option<CreditsView>,
         models: Vec<ModelView>,
+        settings: Option<SettingsView>,
+        routines: Vec<RoutineView>,
     }
 
     /// A [`Mirror`] fed by a subscription, and what it was told once.
@@ -1913,6 +1914,8 @@ mod test {
                 Update::Homes { homes } => self.homes = homes,
                 Update::Credits { credits } => self.credits = credits,
                 Update::Models { models } => self.models = models,
+                Update::Settings { settings } => self.settings = settings,
+                Update::Routines { routines } => self.routines = routines,
                 Update::Composer { .. }
                 | Update::PasswordChanged { .. }
                 | Update::Error { .. } => unreachable!("Not a view"),
@@ -2358,6 +2361,52 @@ mod test {
             })
         })
         .await;
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// Settings show at once; a routine shows as asked for until its home
+    /// writes it, and is gone once deleted.
+    #[tokio::test(start_paused = true)]
+    async fn sets_settings_and_routines() {
+        let client = client(true);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let auto = SettingsView {
+            model: Some("glm-5.3".to_owned()),
+            mode: ApprovalMode::Auto,
+            unattended: true,
+        };
+        client.dispatch(Intent::SetSettings {
+            model: auto.model.clone(),
+            mode: auto.mode,
+            unattended: auto.unattended,
+        });
+        assert_eq!(Mirror::snapshot(&client).settings, Some(auto));
+
+        let home = ui.mirror.homes[0].id.clone();
+        let schedule = ScheduleView::Cron {
+            expr: "0 9 * * *".to_owned(),
+            tz: "Europe/Berlin".to_owned(),
+        };
+        client.dispatch(Intent::SaveRoutine {
+            id: None,
+            home: home.clone(),
+            schedule: schedule.clone(),
+            prompt: "Summarize the news".to_owned(),
+            chat: None,
+            enabled: true,
+        });
+        let routine = Mirror::snapshot(&client).routines.pop().unwrap();
+        assert!(routine.pending);
+        ui.until("written", |m| {
+            m.routines.first().is_some_and(|r| !r.pending)
+        })
+        .await;
+        assert_eq!(ui.mirror.routines[0].schedule, schedule);
+
+        client.dispatch(Intent::DeleteRoutine { id: routine.id });
+        assert_eq!(Mirror::snapshot(&client).routines, []);
+        ui.until("deleted", |m| m.routines.is_empty()).await;
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }
 

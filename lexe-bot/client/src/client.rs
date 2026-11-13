@@ -18,8 +18,10 @@ use std::{
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures_core::Stream;
 use lexe_bot_core::{
-    ids::{AccountNumber, ChatId, HomeId, ModelId},
-    log::{Body, Gate, Payload, Record, Request},
+    ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
+    log::{
+        Body, Gate, Mode, Payload, Record, Request, Routine, Schedule, Settings,
+    },
     session::ToHome,
 };
 use lexe_crypto::rng::SysRng;
@@ -31,8 +33,9 @@ use crate::{
     platform::{MaybeSendSync, Platform},
     update::Update,
     view::{
-        AccountView, Block, ChatSummary, ChatView, CreditsView, ErrorKind,
-        ErrorView, HomeView, ModelView, SessionStep, SessionTask, SessionView,
+        AccountView, ApprovalMode, Block, ChatSummary, ChatView, CreditsView,
+        ErrorKind, ErrorView, HomeView, ModelView, RoutineView, ScheduleView,
+        SessionStep, SessionTask, SessionView, SettingsView,
     },
 };
 
@@ -137,6 +140,8 @@ struct Views {
     homes: Vec<HomeView>,
     credits: Option<CreditsView>,
     models: Vec<ModelView>,
+    settings: Option<SettingsView>,
+    routines: Vec<RoutineView>,
 }
 
 impl Client {
@@ -347,6 +352,8 @@ impl State {
             homes: state.home_views(),
             credits: state.credits.clone(),
             models: state.models.clone(),
+            settings: Some(state.settings_view()),
+            routines: state.routine_views(),
         }
     }
 }
@@ -573,6 +580,65 @@ impl Account {
                 let home = state.known_home(&home)?;
                 return Ok(vec![Effect::Pair { home, code }]);
             }
+            Intent::SetSettings {
+                model,
+                mode,
+                unattended,
+            } => {
+                let settings = state.model.settings();
+                let settings = Settings {
+                    model: model.map(ModelId),
+                    mode: match mode {
+                        ApprovalMode::Ask => Mode::Ask,
+                        ApprovalMode::Auto => Mode::Auto,
+                    },
+                    unattended,
+                    wallet_budget: settings.and_then(|s| s.wallet_budget),
+                };
+                let record = state.write(now, Body::Settings(settings))?;
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
+            Intent::SaveRoutine {
+                id,
+                home,
+                schedule,
+                prompt,
+                chat,
+                enabled,
+            } => {
+                let home = state.known_home(&home)?;
+                let id = match id.map(|id| state.routine(&id)).transpose()? {
+                    Some(routine) if routine.home != home => {
+                        let error = "A routine stays on its home";
+                        return Err(ErrorView::new(ErrorKind::Other, error));
+                    }
+                    Some(routine) => routine.id,
+                    None => RoutineId::from_rng(&mut SysRng::new()),
+                };
+                let schedule = match schedule {
+                    ScheduleView::At { at } => Schedule::At { at },
+                    ScheduleView::Cron { expr, tz } =>
+                        Schedule::Cron { expr, tz },
+                    ScheduleView::Unknown => {
+                        let error = "Choose when the routine runs";
+                        return Err(ErrorView::new(ErrorKind::Other, error));
+                    }
+                };
+                let chat = chat.map(|chat| state.known_chat(&chat));
+                Request::Routine(Routine {
+                    id,
+                    home,
+                    schedule,
+                    prompt,
+                    chat: chat.transpose()?,
+                    enabled,
+                    deleted: false,
+                })
+            }
+            Intent::DeleteRoutine { id } => Request::Routine(Routine {
+                deleted: true,
+                ..state.routine(&id)?
+            }),
             Intent::SignUp { .. }
             | Intent::SignIn { .. }
             | Intent::Recover { .. }
@@ -648,6 +714,16 @@ impl Views {
                 models: next.models.clone(),
             });
         }
+        if self.settings != next.settings {
+            updates.push(Update::Settings {
+                settings: next.settings.clone(),
+            });
+        }
+        if self.routines != next.routines {
+            updates.push(Update::Routines {
+                routines: next.routines.clone(),
+            });
+        }
         *self = next;
         updates
     }
@@ -675,6 +751,12 @@ impl Views {
         });
         updates.push(Update::Models {
             models: self.models.clone(),
+        });
+        updates.push(Update::Settings {
+            settings: self.settings.clone(),
+        });
+        updates.push(Update::Routines {
+            routines: self.routines.clone(),
         });
         updates
     }

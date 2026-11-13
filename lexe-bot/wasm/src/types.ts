@@ -26,6 +26,11 @@ sync: SyncView, };
 export type Align = "none" | "left" | "center" | "right";
 
 /**
+ * Which tool calls wait for the user's approval.
+ */
+export type ApprovalMode = "ask" | "auto";
+
+/**
  * Where an approval is, tagged by its `kind`.
  */
 export type ApprovalState = { "kind": "asked", 
@@ -266,7 +271,7 @@ code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
 
 /**
  * An item of a list.
@@ -338,9 +343,35 @@ export type PairingState = { "kind": "needs_code",
 error: ErrorView | null, } | { "kind": "checking" };
 
 /**
+ * A prompt that a home runs on a schedule.
+ */
+export type RoutineView = { id: string, 
+/**
+ * The home that runs it.
+ */
+home: string, schedule: ScheduleView, prompt: string, 
+/**
+ * The chat it posts to; `None` for a new chat each time.
+ */
+chat: string | null, enabled: boolean, 
+/**
+ * Changed by this or another device, and not yet by its home.
+ */
+pending: boolean, 
+/**
+ * When it last ran, in unix milliseconds.
+ */
+last_run: number | null, };
+
+/**
  * What the agent is doing in a chat.
  */
 export type RunView = "idle" | "queued" | "thinking" | "tool" | "waiting_approval" | "waking";
+
+/**
+ * When a routine runs, tagged by its `kind`.
+ */
+export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", expr: string, tz: string, } | { "kind": "unknown" };
 
 /**
  * How far a `SessionTask` is.
@@ -380,6 +411,20 @@ account: string,
  * Why the last unlock failed.
  */
 error: ErrorView | null, };
+
+/**
+ * The account's settings, which its homes follow.
+ */
+export type SettingsView = { 
+/**
+ * The model a chat uses unless it names its own; `None` for the
+ * default model.
+ */
+model: string | null, mode: ApprovalMode, 
+/**
+ * Whether homes may work with nobody present, as routines need.
+ */
+unattended: boolean, };
 
 /**
  * Where this device's copy of the log is, tagged by its `kind`.
@@ -427,7 +472,7 @@ keys: Array<string> | null,
 /**
  * The blocks that are new or changed, whole.
  */
-blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "composer", 
+blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "settings", settings: SettingsView | null, } | { "kind": "routines", routines: Array<RoutineView>, } | { "kind": "composer", 
 /**
  * The chat whose composer it is.
  */

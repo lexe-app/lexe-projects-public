@@ -7,10 +7,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use lexe_bot_core::{
-    ids::{ChatId, HomeId, NodeId, WriterId},
+    ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
-        Body, HomeKind as LogHomeKind, Node, Outcome, Payload, Record,
-        RecordRef, Request, SignedRecord,
+        Body, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload, Record,
+        RecordRef, Request, Routine, Schedule, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest},
     },
     seal,
@@ -21,8 +21,9 @@ use lexe_crypto::ed25519;
 use crate::{
     markdown::{MarkdownStream, MdBlock},
     view::{
-        ChatSummary, ChatView, ComputerView, CreditsView, ErrorKind, ErrorView,
-        HomeKind, HomeState, HomeView, ModelView, RunView, SyncState, SyncView,
+        ApprovalMode, ChatSummary, ChatView, ComputerView, CreditsView,
+        ErrorKind, ErrorView, HomeKind, HomeState, HomeView, ModelView,
+        RoutineView, RunView, ScheduleView, SettingsView, SyncState, SyncView,
         TurnOutcome,
     },
 };
@@ -404,6 +405,19 @@ impl AccountState {
         }
     }
 
+    /// Routine `id`, as last asked for or written, unless it is deleted.
+    pub fn routine(&self, id: &str) -> Result<Routine, ErrorView> {
+        let id = helpers::parse_id::<RoutineId>(id)?;
+        let asked = self.unanswered().filter_map(|asked| match asked.request {
+            Request::Routine(routine) if routine.id == id => Some(routine),
+            _ => None,
+        });
+        let routine = asked.last().or_else(|| self.model.routine(&id));
+        let routine = routine.filter(|routine| !routine.deleted).cloned();
+        routine
+            .ok_or_else(|| ErrorView::new(ErrorKind::Other, "No such routine"))
+    }
+
     /// `home`, unless it is retired.
     pub fn known_home(&self, home: &str) -> Result<HomeId, ErrorView> {
         let id = helpers::parse_id::<HomeId>(home)?;
@@ -530,6 +544,63 @@ impl AccountState {
             withheld: skips.map(|s| s.missing.end - s.missing.start).sum(),
             forged: self.model.dropped().count,
         }
+    }
+
+    /// The settings, with this device's change that the log doesn't have
+    /// yet.
+    pub fn settings_view(&self) -> SettingsView {
+        let mut mine = self.outbox.iter().rev().map(|record| &record.body);
+        let written = mine.find_map(|body| match body {
+            Body::Settings(settings) => Some(settings),
+            _ => None,
+        });
+        let Some(settings) = written.or(self.model.settings()) else {
+            return SettingsView {
+                model: None,
+                mode: ApprovalMode::Ask,
+                unattended: false,
+            };
+        };
+        SettingsView {
+            model: settings.model.as_ref().map(|model| model.0.clone()),
+            mode: match settings.mode {
+                Mode::Auto => ApprovalMode::Auto,
+                Mode::Ask | Mode::Unknown => ApprovalMode::Ask,
+            },
+            unattended: settings.unattended,
+        }
+    }
+
+    /// Every routine not deleted, as last asked for or written.
+    pub fn routine_views(&self) -> Vec<RoutineView> {
+        let written = self.model.routines().map(|routine| (routine, false));
+        let asked = self.unanswered().filter_map(|asked| match asked.request {
+            Request::Routine(routine) => Some((routine, true)),
+            _ => None,
+        });
+        let routines = written
+            .chain(asked)
+            .map(|(routine, pending)| (routine.id, (routine, pending)))
+            .collect::<BTreeMap<_, _>>();
+        let routines = routines.into_values().filter(|(r, _)| !r.deleted);
+        let view = |(routine, pending): (&Routine, bool)| RoutineView {
+            id: routine.id.to_string(),
+            home: routine.home.to_string(),
+            schedule: match &routine.schedule {
+                Schedule::At { at } => ScheduleView::At { at: *at },
+                Schedule::Cron { expr, tz } => ScheduleView::Cron {
+                    expr: expr.clone(),
+                    tz: tz.clone(),
+                },
+                Schedule::Unknown => ScheduleView::Unknown,
+            },
+            prompt: routine.prompt.clone(),
+            chat: routine.chat.map(|chat| chat.to_string()),
+            enabled: routine.enabled,
+            pending,
+            last_run: self.model.last_run(&routine.id),
+        };
+        routines.map(view).collect()
     }
 
     /// Every home but the retired.

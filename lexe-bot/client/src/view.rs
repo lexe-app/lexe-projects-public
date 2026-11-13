@@ -145,6 +145,61 @@ pub struct ModelView {
     pub default: bool,
 }
 
+/// The account's settings, which its homes follow.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct SettingsView {
+    /// The model a chat uses unless it names its own; `None` for the
+    /// default model.
+    pub model: Option<String>,
+    pub mode: ApprovalMode,
+    /// Whether homes may work with nobody present, as routines need.
+    pub unattended: bool,
+}
+
+/// Which tool calls wait for the user's approval.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Calls that change something wait.
+    Ask,
+    /// Calls run without asking.
+    Auto,
+}
+
+/// A prompt that a home runs on a schedule.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct RoutineView {
+    pub id: String,
+    /// The home that runs it.
+    pub home: String,
+    pub schedule: ScheduleView,
+    pub prompt: String,
+    /// The chat it posts to; `None` for a new chat each time.
+    pub chat: Option<String>,
+    pub enabled: bool,
+    /// Changed by this or another device, and not yet by its home.
+    pub pending: bool,
+    /// When it last ran, in unix milliseconds.
+    pub last_run: Option<u64>,
+}
+
+/// When a routine runs, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleView {
+    /// Once, at unix milliseconds `at`.
+    At { at: u64 },
+    /// Whenever the cron expression `expr` matches in time zone `tz`, an
+    /// IANA name such as `Europe/Berlin`.
+    Cron { expr: String, tz: String },
+    /// A schedule this version doesn't know, which it can't save.
+    Unknown,
+}
+
 /// Something that failed, for the user.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]

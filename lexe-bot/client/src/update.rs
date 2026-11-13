@@ -13,7 +13,7 @@ use ts_rs::TS;
 
 use crate::view::{
     Block, ChatSummary, ChatView, CreditsView, ErrorView, HomeView, ModelView,
-    SessionView,
+    RoutineView, SessionView, SettingsView,
 };
 
 /// A change to a view model, tagged by its `kind`.
@@ -54,6 +54,14 @@ pub enum Update {
     /// The models a user may choose; none until they are read.
     Models {
         models: Vec<ModelView>,
+    },
+    /// None until the account is unlocked.
+    Settings {
+        settings: Option<SettingsView>,
+    },
+    /// Every routine not deleted.
+    Routines {
+        routines: Vec<RoutineView>,
     },
     /// Sets the composer's text, as a rewind does.
     Composer {

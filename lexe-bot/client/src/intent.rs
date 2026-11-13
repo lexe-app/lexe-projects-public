@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
+use crate::view::{ApprovalMode, ScheduleView};
+
 /// Something the user did, tagged by its `kind`. Ids are those the views
 /// give: hex strings. An intent that makes no sense now, such as a send
 /// while signed out, does nothing.
@@ -141,5 +143,26 @@ pub enum Intent {
     Pair {
         home: String,
         code: String,
+    },
+
+    // --- Settings and routines --- //
+    SetSettings {
+        model: Option<String>,
+        mode: ApprovalMode,
+        unattended: bool,
+    },
+    /// Asks `home` to create a routine, or to change routine `id`, which
+    /// stays on its home.
+    SaveRoutine {
+        id: Option<String>,
+        home: String,
+        schedule: ScheduleView,
+        prompt: String,
+        chat: Option<String>,
+        enabled: bool,
+    },
+    /// Asks its home to delete routine `id`.
+    DeleteRoutine {
+        id: String,
     },
 }
