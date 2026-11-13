@@ -8,7 +8,9 @@ use lexe_bot_core::{
     api::TokenMessage,
     ids::WriterId,
     log::{HomeKind, Outcome},
-    session::{ClientEvent, ClientSession, RunState, ToClient, ToHome},
+    session::{
+        ClientEvent, ClientSession, PairingCode, RunState, ToClient, ToHome,
+    },
 };
 use lexe_crypto::{ed25519, rng::RngExt};
 use tokio::net::TcpStream;
@@ -21,6 +23,7 @@ use crate::{
     cli::Connection,
     local::{LocalReply, LocalRequest, ToCli},
     start::MachineFiles,
+    time,
 };
 
 /// A client of the home through the relay, as a device of the account.
@@ -297,4 +300,35 @@ async fn the_local_socket() {
     assert_eq!(usage[0].home, world.home);
     let glm = &usage[0].models[&ModelId::from("glm-5.3")];
     assert_eq!((glm.input_tokens, glm.output_tokens), (100, 1));
+}
+
+/// A code's three tries count across sessions, and an expired code pairs
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_tries_and_expiry() {
+    let world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let pairing = running.home.pairing.as_ref().unwrap();
+    let (code, _) = pairing.lock().unwrap().open_code(time::now_secs());
+    let first = if code.starts_with('1') { "2" } else { "1" };
+    let wrong = [first, &code[1..]].concat();
+
+    // Each of three sessions tries a wrong code; then the right one fails.
+    for code in [&wrong, &wrong, &wrong, &code] {
+        let mut client = RelayClient::connect(&world, device_key()).await;
+        assert_eq!(client.event().await, ClientEvent::Open);
+        assert_eq!(client.event().await, ClientEvent::PairRequired);
+        client.pair(code).await;
+        assert_eq!(client.event().await, ClientEvent::PairFailed);
+    }
+
+    // A code opened longer ago than it lives.
+    let then = time::now_secs() - PairingCode::LIFETIME_SECS - 1;
+    let (code, _) = pairing.lock().unwrap().open_code(then);
+    let mut client = RelayClient::connect(&world, device_key()).await;
+    assert_eq!(client.event().await, ClientEvent::Open);
+    assert_eq!(client.event().await, ClientEvent::PairRequired);
+    client.pair(&code).await;
+    assert_eq!(client.event().await, ClientEvent::PairFailed);
+    running.stop().await;
 }

@@ -1,6 +1,7 @@
 //! `botd` end to end: a home against the fake backend, driving the agent
 //! crate's scripted harness and in-memory computer.
 
+mod approvals;
 mod chats;
 mod refusals;
 mod restart;
