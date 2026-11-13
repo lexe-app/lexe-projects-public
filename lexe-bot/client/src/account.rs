@@ -4,7 +4,7 @@
 //! does no I/O: the client feeds it records and session messages, and renders
 //! the views from it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use lexe_bot_core::{
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
@@ -43,6 +43,12 @@ pub(crate) struct AccountState {
     /// The `n`s and sealed bytes' hashes of this device's records that the
     /// log took lately, oldest first, by which a copy of one is known.
     pub recent: VecDeque<(u64, [u8; 32])>,
+    /// The `n`s of this device's requests that the log took: a user node is
+    /// this device's only if it names one of them.
+    my_requests: BTreeSet<u64>,
+    /// The approval nodes that answered this device's `approve` requests,
+    /// as the model says, whatever the node itself names.
+    pub my_approvals: BTreeSet<NodeId>,
     /// The log's records that nobody signed, dropped or unreadable.
     pub unsigned: u64,
     /// Of those, the dropped ones that the replica had, which the model
@@ -176,6 +182,8 @@ impl AccountState {
             model: Model::new(account_pk),
             outbox: Vec::new(),
             recent: VecDeque::new(),
+            my_requests: BTreeSet::new(),
+            my_approvals: BTreeSet::new(),
             unsigned: 0,
             forged_before: 0,
             turn_ends: BTreeMap::new(),
@@ -247,6 +255,20 @@ impl AccountState {
     /// What follows from a record the model accepted.
     fn accepted(&mut self, accepted: Accepted) {
         let Accepted { record, answered } = accepted;
+        let mine =
+            |answered: &PendingRequest| answered.re.writer == self.device;
+        match &record.body {
+            Body::Request { .. } if record.writer == self.device => {
+                self.my_requests.insert(record.n);
+            }
+            Body::Node(node)
+                if matches!(node.payload, Payload::Approval { .. })
+                    && answered.as_ref().is_some_and(mine) =>
+            {
+                self.my_approvals.insert(node.id);
+            }
+            _ => (),
+        }
         if let Some(chat) = helpers::record_chat(&record.body) {
             let updated = self.updated.entry(chat).or_default();
             *updated = (*updated).max(record.at);
@@ -454,6 +476,19 @@ impl AccountState {
     }
 
     // --- Reading --- //
+
+    /// Whether user node `node` is this device's: it names, in `from`, a
+    /// request of this device's that the log took. Its `author` is the
+    /// home's word alone.
+    pub fn is_mine(&self, node: &Node) -> bool {
+        match &node.payload {
+            Payload::User {
+                from: Some(from), ..
+            } =>
+                from.writer == self.device && self.my_requests.contains(&from.n),
+            _ => false,
+        }
+    }
 
     /// The home of a chat that exists or that a request asks for.
     pub fn chat_home(&self, chat: &ChatId) -> Option<HomeId> {

@@ -71,15 +71,12 @@ impl Renderer<'_> {
         let at = Some(node.at);
         let content = match &node.payload {
             Payload::User {
-                text,
-                attachments,
-                author,
-                ..
+                text, attachments, ..
             } => BlockContent::User {
                 node: node.id.to_string(),
                 text: text.clone(),
                 attachments: attachments.iter().map(attachment).collect(),
-                mine: *author == self.state.device,
+                mine: self.state.is_mine(node),
                 branches: self.branches(node),
             },
             Payload::Assistant {
@@ -199,9 +196,9 @@ impl Renderer<'_> {
         let Some(gate) = gate else { return };
         let (state, at) = match approval {
             Some((allow, answer)) => {
-                // The `approve` it answers is the answering device's.
-                let mine =
-                    answer.re.is_some_and(|re| re.writer == self.state.device);
+                // The `approve` the model says it answers is the answering
+                // device's.
+                let mine = self.state.my_approvals.contains(&answer.id);
                 let by = self.state.device_name.clone().filter(|_| mine);
                 (ApprovalState::Answered { allow, by }, Some(answer.at))
             }
@@ -798,6 +795,97 @@ mod test {
             .apply(seq + 3, signed(&send), Some(hashes[1]), true)
             .unwrap();
         assert!(state.errors.is_empty());
+    }
+
+    /// Whose a message or an approval is comes from the request that the
+    /// model says it answers, never from what its home wrote in it.
+    #[test]
+    fn a_home_cant_say_whose_it_is() {
+        let mut log = started();
+        log.state.device_name = Some("Phone".to_owned());
+        let claimed = Payload::User {
+            text: "Not mine".to_owned(),
+            attachments: Vec::new(),
+            author: device(),
+            from: Some(RecordRef {
+                writer: device(),
+                n: 999,
+            }),
+        };
+        log.node(id(3), claimed, None);
+        let mine = |log: &mut Log| {
+            let blocks = log.blocks();
+            let users = blocks.iter().filter_map(|b| match &b.content {
+                BlockContent::User { mine, text, .. } =>
+                    Some((*mine, text.clone())),
+                _ => None,
+            });
+            users.collect::<Vec<_>>()
+        };
+        let users = mine(&mut log);
+        assert_eq!(users[0], (true, "Hi".to_owned()));
+        assert_eq!(users[1], (false, "Not mine".to_owned()));
+
+        // Two gated calls, which both devices asked to approve: the home
+        // answers the other device's request for one, and this device's for
+        // the other.
+        let call = |n: u8| Payload::ToolCall {
+            call: format!("call_{n}"),
+            name: "write".to_owned(),
+            input: "{}".to_owned(),
+            gate: Some(Gate::Approval),
+        };
+        let approve = |n: u8| Request::Approve {
+            chat: chat(),
+            call: id(n),
+            allow: true,
+            sig: None,
+        };
+        let approval = |n: u8| Payload::Approval {
+            call: id(n),
+            allow: true,
+            sig: None,
+        };
+        log.node(id(4), call(4), None);
+        let others = Body::Request {
+            request: approve(4),
+            run: None,
+        };
+        log.write(other_device(), others);
+        let body = Body::Request {
+            request: approve(4),
+            run: None,
+        };
+        let record = log.state.write(0, body, &keys()).unwrap();
+        let other_re = RecordRef {
+            writer: other_device(),
+            n: log.counts[&other_device()] - 1,
+        };
+        log.append(record);
+        log.node(id(5), approval(4), Some(other_re));
+        log.node(id(6), call(6), None);
+        let body = Body::Request {
+            request: approve(6),
+            run: None,
+        };
+        let record = log.state.write(0, body, &keys()).unwrap();
+        let mine_re = record.as_ref();
+        log.append(record);
+        log.node(id(7), approval(6), Some(mine_re));
+
+        let by = |log: &mut Log, call: NodeId| {
+            let blocks = log.blocks();
+            blocks.into_iter().find_map(|b| match b.content {
+                BlockContent::Approval {
+                    call: c,
+                    state: ApprovalState::Answered { by, .. },
+                    ..
+                } if c == call.to_string() => Some(by),
+                _ => None,
+            })
+        };
+        assert_eq!(by(&mut log, id(4)), Some(None));
+        assert_eq!(by(&mut log, id(6)), Some(Some("Phone".to_owned())));
     }
 
     /// A request of this device's that the log rejects says so, naming it.
