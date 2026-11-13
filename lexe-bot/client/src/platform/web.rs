@@ -868,11 +868,14 @@ mod test {
         let entry = |seq: u64| Kept {
             seq,
             at: 1_700_000_000 + seq,
-            data: match seq % 2 {
-                0 => KeptData::Signed(vec![seq as u8; 3]),
-                _ => KeptData::Unsigned {
+            data: match (seq % 2, seq % 3) {
+                (0, _) => KeptData::Signed(vec![seq as u8; 3]),
+                (_, 1) => KeptData::Uncounted {
                     hash: [seq as u8; 32],
-                    dropped: seq.is_multiple_of(3),
+                },
+                (_, n) => KeptData::Unsigned {
+                    hash: [seq as u8; 32],
+                    dropped: n == 0,
                 },
             },
         };

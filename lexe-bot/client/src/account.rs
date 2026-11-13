@@ -111,8 +111,12 @@ pub(crate) struct LiveItem {
 /// What the replica keeps of a record, by the model's verdict.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Verdict {
-    /// Accepted or rejected: its writer signed it, so it is kept whole.
+    /// Accepted, or rejected but counted for its writer: its writer signed
+    /// it, so it is kept whole.
     Signed,
+    /// Rejected without counting, as a replay, which the server can make of
+    /// a record without end: only its hash is kept.
+    Uncounted,
     /// Not signed by its writer: only its hash is kept.
     Dropped,
     /// Didn't open: only its hash is kept.
@@ -229,8 +233,9 @@ impl AccountState {
             self.apply_unsigned(seq, false);
             return Ok(Verdict::Unreadable);
         };
-        // A rejected record changes nothing but its writer's count, and the
-        // model keeps why. A dropped one is nobody's, so it changes nothing.
+        // A rejected record changes nothing but its writer's count, unless
+        // it repeats or overflows the count, and the model keeps why. A
+        // dropped one is nobody's, so it changes nothing.
         let (re, rejection) = match self.model.apply(seq, signed) {
             Ok(accepted) => {
                 let re = accepted.record.as_ref();
@@ -248,7 +253,18 @@ impl AccountState {
         if re.writer == self.device {
             self.logged(re, hash, rejection, fresh)?;
         }
-        Ok(Verdict::Signed)
+        match rejection {
+            Some(Rejection::Replayed | Rejection::Overflow) =>
+                Ok(Verdict::Uncounted),
+            _ => Ok(Verdict::Signed),
+        }
+    }
+
+    /// Applies a record its writer signed that the model rejected without
+    /// counting it, which the replica keeps only the hash of. Noted as
+    /// unreadable, it counts nothing, as it didn't when it was fresh.
+    pub fn apply_uncounted(&mut self, seq: u64) {
+        let _ = self.model.apply_unreadable(seq);
     }
 
     /// Applies a record that nobody signed, which the replica keeps only the

@@ -2067,6 +2067,48 @@ async fn stores_what_it_wrote_before_it_lets_go() {
     log_holds(&platform, number, 2).await;
 }
 
+/// Of a record the server sends again, which the model rejects as a replay,
+/// the replica keeps only the hash, however often it comes, and reads it so
+/// across a restart.
+#[tokio::test]
+async fn keeps_only_the_hash_of_a_replay() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    log_holds(&platform, number, 1).await;
+
+    {
+        let mut servers = platform.servers();
+        let replayed = servers.logs[&number][0].data.clone();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        servers.push(number, vec![replayed.clone(), replayed], now.as_secs());
+    }
+    for _ in 0..1000 {
+        let last = platform.native.last_log().await.unwrap();
+        if last.is_some_and(|last| last.seq == 3) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let kept = platform.native.load_log(1, 10, usize::MAX).await.unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(
+        kept.iter()
+            .all(|entry| matches!(entry.data, KeptData::Uncounted { .. }))
+    );
+    drop(watch);
+    drop(client);
+
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let live = |w: &Watch| matches!(w.sync(), Some(SyncState::Live));
+    watch.until("live", live).await;
+    assert_eq!(watch.homes.len(), 1);
+}
+
 /// Of a record its writer didn't sign, the replica keeps only the hash, and
 /// it counts as forged across a restart; past a bound of them, the log is
 /// refused.

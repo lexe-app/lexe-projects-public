@@ -154,6 +154,8 @@ impl Ctx {
                         KeptData::Signed(sealed) => sealed,
                         KeptData::Unsigned { dropped, .. } =>
                             return state.apply_unsigned(entry.seq, dropped),
+                        KeptData::Uncounted { .. } =>
+                            return state.apply_uncounted(entry.seq),
                     };
                     let signed = log_key.open_record(&sealed).ok();
                     let hash = Some(helpers::hash(&sealed));
@@ -381,6 +383,7 @@ impl Ctx {
         let kept = entries.into_iter().zip(verdicts).map(|(entry, verdict)| {
             let data = match verdict {
                 (Verdict::Signed, _) => KeptData::Signed(entry.data.0),
+                (Verdict::Uncounted, hash) => KeptData::Uncounted { hash },
                 (verdict, hash) => KeptData::Unsigned {
                     hash,
                     dropped: verdict == Verdict::Dropped,
@@ -503,7 +506,7 @@ mod helpers {
     pub(super) fn same(kept: &Kept, entry: &LogEntry) -> bool {
         let data = match &kept.data {
             KeptData::Signed(sealed) => *sealed == entry.data.0,
-            KeptData::Unsigned { hash, .. } =>
+            KeptData::Unsigned { hash, .. } | KeptData::Uncounted { hash } =>
                 *hash == self::hash(&entry.data.0),
         };
         kept.seq == entry.seq && kept.at == entry.at && data

@@ -193,6 +193,9 @@ pub enum KeptData {
     /// The SHA-256 of what the server sent, of one nobody signed: dropped
     /// for a signature not its writer's, or unreadable.
     Unsigned { hash: [u8; 32], dropped: bool },
+    /// The SHA-256 of what the server sent, of one its writer signed that
+    /// the model rejected without counting it, as a replay.
+    Uncounted { hash: [u8; 32] },
 }
 
 impl KeptData {
@@ -200,7 +203,7 @@ impl KeptData {
     pub fn size(&self) -> usize {
         match self {
             Self::Signed(sealed) => sealed.len(),
-            Self::Unsigned { .. } => 32,
+            Self::Unsigned { .. } | Self::Uncounted { .. } => 32,
         }
     }
 
@@ -216,6 +219,7 @@ impl KeptData {
                 hash,
                 dropped: false,
             } => (2, hash),
+            Self::Uncounted { hash } => (3, hash),
         }
     }
 
@@ -232,6 +236,7 @@ impl KeptData {
                 hash: hash()?,
                 dropped: false,
             }),
+            3 => Some(Self::Uncounted { hash: hash()? }),
             _ => None,
         }
     }
