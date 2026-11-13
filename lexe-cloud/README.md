@@ -48,6 +48,8 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
   Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`, and
   `lexe-cloud-measure`, which predicts a UKI's Azure PCRs.
+- `nix/tests/tenant-service.nix`: two slots' instances of a tenant service
+  at once, on a VM (see "Tenant services").
 
 ## Build
 
@@ -419,9 +421,10 @@ most 16 KiB as its config. hostd refuses a service the host doesn't have,
 
 hostd starts the service as soon as it claims the tenant's slot, before
 the tenant's data disk is even attached (see "Provisioning"), and stops it
-before the container when the tenant sleeps or fails to start: SIGTERM, then SIGKILL after 5 seconds. A service
-whose container stops later runs on until the tenant sleeps. The service
-gets, on a real host as under `--platform none`:
+before the container when the tenant sleeps or fails to start: SIGTERM,
+then SIGKILL after 5 seconds. A service whose container stops later runs
+on until the tenant sleeps. The service gets, on a real host as under
+`--platform none`:
 
 - `$CREDENTIALS_DIRECTORY/secret`: its secret, `H`'s for its name (see
   "Keys"), hex.
@@ -433,19 +436,38 @@ On a real host a service is the template unit
 `lexe-cloud-service-<name>@.service`, whose instance is the slot. hostd
 writes the service's files to `/run/lexe-cloud/services/<slot>/<name>/`, a
 tmpfs that only root reads: `secret` and `config`, which the unit loads
-with `LoadCredential=`, and `env`, which holds the tenant's id. The unit
-runs as a dynamic user, with `ProtectSystem=strict`, `ProtectHome`,
-`PrivateTmp`, `PrivateDevices`, `NoNewPrivileges` and the rest of systemd's
-sandboxing. It reaches the internet and its own tenant's container, which
-its slot's drop-in allows, and nothing else: not the host, the VNet,
-link-local addresses (IMDS), Azure's wire server or other tenants
-(`IPAddressDeny=`, the tenants' egress policy's ranges). Of the host's
-sockets, it sees only nscd's, through which it resolves names: `/run` and
-`/nix/var` are empty in its view, but for its credentials, so no daemon
-on the host, D-Bus, systemd or the Nix daemon among them, acts for it.
+with `LoadCredential=`, and `env`, which holds the tenant's id.
+
+Each instance runs as a dynamic user and group of its own,
+`lexe-<name>_<slot>` (at most 31 characters, which `host.nix` asserts for
+every service and slot), in a PID namespace of its own, with
+`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`,
+`NoNewPrivileges` and the rest of systemd's sandboxing. So one tenant's
+service neither sees nor signals another's, nor reads its environment or
+credentials. As PID 1 of its namespace it gets from outside only the
+signals it handles, and SIGKILL, so a service that doesn't handle SIGTERM
+stops only at the SIGKILL.
+
+It reaches the internet and its own tenant's container, which its slot's
+drop-in allows, and nothing else: not the host, the VNet, link-local
+addresses (IMDS, and all of `fe80::/10`), Azure's wire server or other
+tenants (`IPAddressDeny=`, the tenants' egress policy's ranges). Of the
+host's path sockets, it sees only nscd's, through which it resolves
+names: `/run` and `/nix/var` are empty in its view, but for its
+credentials, so no daemon on the host, D-Bus, systemd or the Nix daemon
+among them, acts for it. Abstract sockets are another matter: they belong
+to the network namespace, not the file system, and the service shares the
+host's, as it reaches the internet through the host's. So it may connect
+to any abstract socket a host daemon listens on. On the image the only
+one is systemd-udevd's, on which udevd hears from its own workers and
+ignores any other sender. A network namespace of the service's own, with
+a veth and the tenants' egress policy as each container has, would end
+it.
+
 The unit is bound to hostd's (`BindsTo=`), so nothing of a tenant
-outlives hostd. `checks.x86_64-linux.tenant-service` evaluates a host
-with a sample service and checks its units.
+outlives hostd. `checks.x86_64-linux.tenant-service` checks the units of
+a host with a sample service, and runs two slots' instances of it at once
+on a VM (`nix/tests/tenant-service.nix`).
 
 Under `--platform none`, `--service <name>=<command>` makes hostd run the
 command itself, with `sh -c`, in a process group of its own; the files are

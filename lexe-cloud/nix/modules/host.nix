@@ -124,6 +124,9 @@ let
   };
 
   serviceUnit = name: "lexe-cloud-service-${name}";
+  # The dynamic user, and group, of service `name`'s instance in `slot`.
+  # Service names have no `_`, so no two instances share one.
+  serviceUser = name: slot: "lexe-${name}_${slot}";
 
 in
 {
@@ -188,6 +191,22 @@ in
         assertion = builtins.match "[a-z0-9-]{1,32}" name != null;
         message = "lexe-cloud.tenantServices.${name}: a name is 1 to 32 of a-z, 0-9 and -";
       }) cfg.tenantServices
+      ++ lib.concatLists (
+        lib.mapAttrsToList (
+          name: _:
+          lib.mapAttrsToList (
+            slot: _:
+            let
+              user = serviceUser name slot;
+            in
+            {
+              # systemd's portable user names.
+              assertion = builtins.match "[a-zA-Z_][a-zA-Z0-9_-]{0,30}" user != null;
+              message = "lexe-cloud.tenantServices.${name}: its user in slot ${slot}, ${user}, is not a user name of at most 31 of a-z, A-Z, 0-9, _ and -";
+            }
+          ) cfg.tenantSlots
+        ) cfg.tenantServices
+      )
       ++ [
         {
           assertion = cfg.tenantServices == { } || config.services.nscd.enable;
@@ -302,8 +321,17 @@ in
             CPUQuota = service.cpu;
             TasksMax = service.tasks;
 
-            # Hardening
+            # Hardening. Without `User=`, systemd would name the dynamic user
+            # after the template, and every slot's instance would share one
+            # uid, so each instance runs as a user of its own. In a PID
+            # namespace of its own, it sees no process but its own. As their
+            # PID 1, it gets only the signals it handles, and SIGKILL, so a
+            # service that doesn't handle SIGTERM stops only at the SIGKILL
+            # after `TimeoutStopSec`.
             DynamicUser = true;
+            User = serviceUser name "%i";
+            Group = serviceUser name "%i";
+            PrivatePIDs = true;
             CapabilityBoundingSet = "";
             LockPersonality = true;
             NoNewPrivileges = true;
@@ -331,10 +359,13 @@ in
             SystemCallFilter = [ "@system-service" ];
             UMask = "0077";
 
-            # Of the host's sockets, it reaches only nscd's, for names, and its
-            # credentials, which systemd mounts under the empty `/run`: no
-            # daemon on the host acts for it, the Nix daemon's least of all,
-            # whose builders would run outside its network policy.
+            # Of the host's path sockets, it reaches only nscd's, for names,
+            # and its credentials, which systemd mounts under the empty
+            # `/run`: no daemon on the host acts for it, the Nix daemon's least
+            # of all, whose builders would run outside its network policy.
+            # Abstract sockets belong to the network namespace, which it
+            # shares with the host to reach the internet, so the host's stay
+            # reachable (`README.md`, "Tenant services").
             TemporaryFileSystem = [
               "/run"
               "/nix/var"
@@ -348,7 +379,9 @@ in
             # no DNS server on the host.
             IPAddressDeny = deniedNetworks ++ [
               "localhost"
+              # 169.254.0.0/16, and of fe80::/10 only fe80::/64.
               "link-local"
+              "fe80::/10"
               "multicast"
               "fc00::/7"
             ];

@@ -137,8 +137,9 @@
       checks.${system} = {
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
         # A host with a sample tenant service: its template unit is confined,
-        # each slot's instance reaches its own tenant, and hostd learns of it.
-        # Its units are built; nothing boots.
+        # each slot's instance reaches its own tenant and runs as a user of its
+        # own, and hostd learns of it. Its units are built, and two slots'
+        # instances run on a VM (`nix/tests/tenant-service.nix`).
         tenant-service =
           let
             host = lib.nixosSystem {
@@ -149,7 +150,21 @@
             };
             # As systemd reads them: each drop-in in its unit's `.d`.
             units = host.config.environment.etc."systemd/system".source;
+            running = pkgs.testers.runNixOSTest (
+              import ./nix/tests/tenant-service.nix { hostModule = self.nixosModules.host; }
+            );
+            # A service whose instances' user names would be too long.
+            tooLong = lib.nixosSystem {
+              modules = hostModules ++ [
+                self.nixosModules.base-disk
+                { lexe-cloud.tenantServices.${lib.strings.replicate 21 "a"}.command = "true"; }
+              ];
+            };
+            refused = lib.any (
+              a: !a.assertion && lib.hasInfix "is not a user name" a.message
+            ) tooLong.config.assertions;
           in
+          assert lib.assertMsg refused "host.nix accepts too long a service user name";
           pkgs.runCommand "lexe-cloud-tenant-service-check" { } ''
             template=${units}/lexe-cloud-service-sample@.service
             for line in DynamicUser=true ProtectSystem=strict ProtectHome=true \
@@ -157,6 +172,8 @@
               MemoryMax=512M CPUQuota=50% TasksMax=256 \
               'IPAddressDeny=10.0.0.0/8' 'IPAddressDeny=169.254.0.0/16' \
               'IPAddressDeny=168.63.129.16/32' 'IPAddressDeny=localhost' \
+              'IPAddressDeny=fe80::/10' \
+              'User=lexe-sample_%i' 'Group=lexe-sample_%i' PrivatePIDs=true \
               'LoadCredential=secret:/run/lexe-cloud/services/%i/sample/secret' \
               'LoadCredential=config:/run/lexe-cloud/services/%i/sample/config' \
               'EnvironmentFile=/run/lexe-cloud/services/%i/sample/env' \
@@ -178,6 +195,7 @@
             test ! -e ${units}/lexe-cloud-service-sample@slot1.service
 
             grep -qF -- '--service sample' ${units}/lexe-cloud-hostd.service
+            test -e ${running}
             touch $out
           '';
         # Both images build, and each manifest is complete and names the UKI
