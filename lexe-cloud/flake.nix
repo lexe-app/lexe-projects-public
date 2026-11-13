@@ -198,6 +198,25 @@
             test -e ${running}
             touch $out
           '';
+        # The host's key service releases by staging's log, as the image
+        # bakes it, and holds at most 4,096 deposits.
+        key-service =
+          let
+            etc = lexe-cloud-host.config.environment.etc;
+            units = etc."systemd/system".source;
+            policy = etc."lexe-cloud/key-service.json".source;
+          in
+          pkgs.runCommand "lexe-cloud-key-service-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            hostd=${units}/lexe-cloud-hostd.service
+            grep -qF -- '--key-service /etc/lexe-cloud/key-service.json' "$hostd"
+            grep -qF -- '--max-deposits 4096' "$hostd"
+            jq -e '.kind == "log"
+              and .log_name == "staging.lexe.cloud/releases"
+              and .allow_debug == false' ${policy}
+            jq -e --slurpfile staged ${./nix/hosts/staging-log-policy.json} \
+              'del(.kind) == $staged[0]' ${policy}
+            touch $out
+          '';
         # Both images build, and each manifest is complete and names the UKI
         # on its image's ESP.
         image =

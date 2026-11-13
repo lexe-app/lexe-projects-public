@@ -4,7 +4,9 @@
 # vendored, not fetched. On provision it opens a tenant's data disk (an
 # attached Azure disk) and instance volume and starts the tenant in one of
 # the host's slots (host.nix), with its tenant service if it asks for one.
-# Also writes /etc/lexe-cloud/release.json, the release the document claims.
+# Also writes /etc/lexe-cloud/release.json, the release the document claims,
+# and, with a key service, /etc/lexe-cloud/key-service.json, the policy it
+# releases deposits to other hosts by.
 {
   config,
   lib,
@@ -17,6 +19,8 @@ let
   lexePkgs = import ../pkgs { inherit pkgs; };
   port = 7443;
   releaseFile = "lexe-cloud/release.json";
+  keyServiceFile = "lexe-cloud/key-service.json";
+  keyService = cfg.keyService.logPolicy != null;
   tokenFile = cfg.hostd.controlTokenFile;
 in
 {
@@ -44,10 +48,33 @@ in
         plane puts it when it creates the VM.
       '';
     };
+    keyService = {
+      logPolicy = mkOption {
+        type = types.nullOr (types.attrsOf types.anything);
+        default = null;
+        description = ''
+          The release log's policy, as a client's `policy.json`: with it,
+          hostd runs the key service, which releases a deposit only to a
+          host whose release this log proves. Its floor is ignored. In the
+          image, so that the control plane can't change it.
+        '';
+      };
+      maxDeposits = mkOption {
+        type = types.ints.positive;
+        default = 4096;
+        description = ''
+          The most deposits the key service holds at once. At the cap, a new
+          owner's deposit is refused; none is dropped for it.
+        '';
+      };
+    };
   };
 
   config = {
     environment.etc.${releaseFile}.text = builtins.toJSON { inherit (cfg.release) version debug; };
+    environment.etc.${keyServiceFile} = lib.mkIf keyService {
+      text = builtins.toJSON ({ kind = "log"; } // cfg.keyService.logPolicy);
+    };
 
     systemd.services.lexe-cloud-hostd = {
       description = "lexe.cloud host daemon";
@@ -60,8 +87,11 @@ in
         tpm2-tools
         util-linux
       ];
-      # It reads the release file only at start.
-      restartTriggers = [ config.environment.etc.${releaseFile}.source ];
+      # It reads the release and key service files only at start.
+      restartTriggers = [
+        config.environment.etc.${releaseFile}.source
+      ]
+      ++ lib.optional keyService config.environment.etc.${keyServiceFile}.source;
       serviceConfig = {
         ExecStartPre = lib.optional (tokenFile != null) (
           pkgs.writeShellScript "lexe-cloud-control-token" ''
@@ -81,6 +111,10 @@ in
           ++ map (slot: "--slot ${slot}") (lib.attrNames cfg.tenantSlots)
           ++ map (name: "--service ${name}") (lib.attrNames cfg.tenantServices)
           ++ lib.optional (tokenFile != null) "--control-token-file ${tokenFile}"
+          ++ lib.optionals keyService [
+            "--key-service /etc/${keyServiceFile}"
+            "--max-deposits ${toString cfg.keyService.maxDeposits}"
+          ]
         );
         Restart = "always";
         RestartSec = "2s";
