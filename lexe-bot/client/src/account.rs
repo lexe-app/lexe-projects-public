@@ -11,7 +11,7 @@ use lexe_bot_core::{
     log::{
         Body, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload, Record,
         RecordRef, Request, Routine, Schedule, SignedRecord,
-        model::{Accepted, Model, NotApplied, PendingRequest, Rejection},
+        model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{ComputerState, DeltaField, RunState, ToClient},
 };
@@ -739,11 +739,18 @@ impl AccountState {
 
     /// How the copy of the log stands.
     pub fn sync_view(&self) -> SyncView {
+        // A writer's count can skip by nearly all of a u64.
+        let skipped = |skip: &Skip| skip.missing.end - skip.missing.start;
         let skips = self.model.skips().iter();
         SyncView {
             state: self.sync.clone(),
-            withheld: skips.map(|s| s.missing.end - s.missing.start).sum(),
-            forged: self.model.dropped().count + self.forged_before,
+            withheld: skips
+                .fold(0, |sum, skip| sum.saturating_add(skipped(skip))),
+            forged: self
+                .model
+                .dropped()
+                .count
+                .saturating_add(self.forged_before),
         }
     }
 

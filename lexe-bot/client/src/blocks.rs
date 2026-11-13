@@ -939,6 +939,24 @@ mod test {
         assert_eq!(log.keys().len(), 2);
     }
 
+    /// Writers' counts that skip by nearly all of a u64 add up to as much
+    /// as `withheld` holds, no more.
+    #[test]
+    fn withheld_saturates() {
+        let mut log = started();
+        for byte in [0xd5, 0xd6] {
+            let record = Record {
+                v: Record::VERSION,
+                writer: WriterId::from_array([byte; 16]),
+                n: u64::MAX - 1,
+                at: 0,
+                body: Body::Delete { chat: chat() },
+            };
+            log.append(record);
+        }
+        assert_eq!(log.state.sync_view().withheld, u64::MAX);
+    }
+
     /// A request of this device's that the log rejects says so, naming it.
     #[test]
     fn a_rejected_request_says_so() {
