@@ -630,8 +630,9 @@ A deposit:
    owners' at most, 503 `AtCapacity` past that), and the policy it releases
    by, signed by the certificate's key over the deposit transcript (see
    "Signatures"). The client checks the signature, and that the policy is
-   the one it trusts hosts by, its floor aside; a withdrawal may go to any
-   key host.
+   the one it trusts hosts by, its floor aside, which the client must hold
+   itself, as the CLI's `--log-policy` and the web client's built-in log
+   are; a withdrawal may go to any key host.
 3. `POST /keys/deposit` with `{ owner, sealed }`: sealed as for
    provisioning (HPKE, with the transcript as `info`), the owner's signature
    and then the JSON of the deposit, `{ instance_id, data_disk_id,
