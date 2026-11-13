@@ -266,6 +266,8 @@ impl Ctx {
     /// Reads what the device keeps, and opens the account if its seed is
     /// kept.
     async fn start(&self) {
+        let unfinished = self.load_sign_up().await.ok().flatten().is_some();
+        self.update(|state| state.sign_up_unfinished = unfinished);
         let session = match self.load().await {
             Ok(None) => Session::SignedOut { error: None },
             Ok(Some((account, None))) => Session::Locked {

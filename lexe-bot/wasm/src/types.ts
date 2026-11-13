@@ -254,7 +254,7 @@ export type Intent = { "kind": "sign_up", password: string, email: string | null
 /**
  * The invite that signing up needs, except on a dev server.
  */
-invite: string | null, } | { "kind": "sign_in", 
+invite: string | null, } | { "kind": "discard_sign_up" } | { "kind": "sign_in", 
 /**
  * As typed: ten digits, spaces allowed.
  */
@@ -390,7 +390,13 @@ export type SessionView = { "kind": "starting" } | { "kind": "signed_out",
 /**
  * Why the last attempt failed.
  */
-error: ErrorView | null, } | { "kind": "working", task: SessionTask, step: SessionStep, 
+error: ErrorView | null, 
+/**
+ * A sign-up this device began may have reached the server, its
+ * answer lost: `sign_up` with its password finishes it, whatever
+ * else it says, and `discard_sign_up` forgets it.
+ */
+sign_up_unfinished: boolean, } | { "kind": "working", task: SessionTask, step: SessionStep, 
 /**
  * The task's steps, in order, of which `step` is one.
  */

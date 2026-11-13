@@ -23,6 +23,10 @@ pub enum SessionView {
     SignedOut {
         /// Why the last attempt failed.
         error: Option<ErrorView>,
+        /// A sign-up this device began may have reached the server, its
+        /// answer lost: `sign_up` with its password finishes it, whatever
+        /// else it says, and `discard_sign_up` forgets it.
+        sign_up_unfinished: bool,
     },
     /// Signing up, signing in, recovering or unlocking.
     Working {

@@ -142,6 +142,7 @@ those of the real client.
 | `kind` | Fields | What comes of it |
 |---|---|---|
 | `sign_up` | password, email, invite | `session`: working, then `recovery_code` |
+| `discard_sign_up` | | `session`: `signed_out` with no unfinished sign-up |
 | `sign_in` | account, password | `session`: working, then `ready` |
 | `recover` | account, code, password | as for `sign_in` |
 | `recovery_code_saved` | | `session`: `ready` |
@@ -175,6 +176,9 @@ An intent that names an unknown chat, node, home or routine gives an `error`
 update.
 Where the server asks for an invite, `sign_up` without a good one ends
 `signed_out` with an error of kind `invite`.
+A sign-up whose answer was lost may have gone through: `signed_out`'s
+`sign_up_unfinished` says so, and the next `sign_up` with the same password
+finishes it, whatever else it says, while another password fails.
 Every intent waits until the session has left `starting`.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.

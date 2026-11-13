@@ -2010,7 +2010,8 @@ mod test {
 
     fn signed_out_with(kind: ErrorKind) -> impl Fn(&Mirror) -> bool {
         move |mirror| match &mirror.session {
-            Some(SessionView::SignedOut { error: Some(e) }) => e.kind == kind,
+            Some(SessionView::SignedOut { error: Some(e), .. }) =>
+                e.kind == kind,
             _ => false,
         }
     }

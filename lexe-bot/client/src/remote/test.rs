@@ -112,6 +112,8 @@ struct Servers {
     relayed: BTreeMap<HomeId, u32>,
     /// How many times the cloud home was woken.
     wakes: u32,
+    /// Loses the answer to the next sign-up, which goes through.
+    lose_signup_answer: bool,
 }
 
 /// A `botd`'s end of its sessions.
@@ -276,7 +278,9 @@ impl Servers {
             .iter()
             .find(|(_, account)| account.pk == auth.pk)
             .map(|(number, _)| *number)
-            .ok_or_else(|| refused(401, BotErrorKind::ClientAuth, "No key"))?;
+            .ok_or_else(|| {
+                refused(404, BotErrorKind::NotFound, "No account")
+            })?;
         let token = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
         self.tokens.insert(token.clone(), Bearer::Bot(number));
         Ok(json!(AuthResponse {
@@ -849,7 +853,14 @@ impl Platform for TestPlatform {
             while append && servers.lock().unwrap().hold_appends {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            Ok(servers.lock().unwrap().handle(&request, now))
+            let mut servers = servers.lock().unwrap();
+            let response = servers.handle(&request, now);
+            if request.url.ends_with("/v1/signup") && servers.lose_signup_answer
+            {
+                servers.lose_signup_answer = false;
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
+            Ok(response)
         })
     }
 
@@ -1034,7 +1045,7 @@ impl Watch {
     fn signed_out_with(&self, kind: ErrorKind) -> bool {
         matches!(
             &self.session,
-            Some(SessionView::SignedOut { error: Some(e) }) if e.kind == kind
+            Some(SessionView::SignedOut { error: Some(e), .. }) if e.kind == kind
         )
     }
 }
@@ -1130,7 +1141,13 @@ async fn signs_up_locks_and_signs_in() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
-    assert_eq!(watch.session, Some(SessionView::SignedOut { error: None }));
+    assert_eq!(
+        watch.session,
+        Some(SessionView::SignedOut {
+            error: None,
+            sign_up_unfinished: false
+        })
+    );
 
     client.dispatch(Intent::SignUp {
         password: "password1".to_owned(),
@@ -1195,7 +1212,13 @@ async fn signs_up_locks_and_signs_in() {
     client.dispatch(Intent::SignOut);
     watch
         .until("signed out", |w| {
-            matches!(w.session, Some(SessionView::SignedOut { error: None }))
+            matches!(
+                w.session,
+                Some(SessionView::SignedOut {
+                    error: None,
+                    sign_up_unfinished: false
+                })
+            )
         })
         .await;
     assert_eq!(platform.native.load("account".into()).await.unwrap(), None);
@@ -1653,7 +1676,11 @@ async fn an_accounts_tasks_end_with_it() {
     client.dispatch(Intent::SignOut);
     watch
         .until("signed out", |w| {
-            w.session == Some(SessionView::SignedOut { error: None })
+            w.session
+                == Some(SessionView::SignedOut {
+                    error: None,
+                    sign_up_unfinished: false,
+                })
         })
         .await;
 
@@ -1885,4 +1912,75 @@ async fn reaches_only_the_homes_the_log_names() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(platform.servers().relayed.get(&stranger), None);
     assert!(!shows(stranger)(&watch));
+}
+
+/// A sign-up whose answer was lost after it went through, its invite spent,
+/// is finished with its password, the device asking for the account it
+/// made; another password is refused; and it can be discarded.
+#[tokio::test]
+async fn finishes_a_sign_up_whose_answer_was_lost() {
+    let (client, platform) = client();
+    platform.servers().invite = Some("Let me in".to_owned());
+    platform.servers().lose_signup_answer = true;
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    let sign_up = |password: &str| Intent::SignUp {
+        password: password.to_owned(),
+        email: None,
+        invite: Some("Let me in".to_owned()),
+    };
+    let unfinished = |kind| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::SignedOut {
+                error: Some(error),
+                sign_up_unfinished: true,
+            }) => error.kind == kind,
+            _ => false,
+        }
+    };
+
+    client.dispatch(sign_up(PASSWORD));
+    watch
+        .until("the lost answer", unfinished(ErrorKind::Network))
+        .await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    client.dispatch(sign_up("another long and unusual passphrase"));
+    watch
+        .until("the wrong password", unfinished(ErrorKind::BadLogin))
+        .await;
+
+    client.dispatch(sign_up(PASSWORD));
+    watch
+        .until("the code", |w| {
+            matches!(&w.session, Some(SessionView::RecoveryCode { account, .. })
+                if *account == number.to_string())
+        })
+        .await;
+    assert_eq!(platform.servers().accounts.len(), 1);
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+    let kept = platform.native.load("sign-up".to_owned()).await.unwrap();
+    assert_eq!(kept, None);
+
+    // Discarded, an unfinished sign-up is forgotten.
+    let (other, platform) = self::client();
+    platform.servers().lose_signup_answer = true;
+    let mut watch = Watch::new(&other);
+    watch.until("start", Watch::started).await;
+    other.dispatch(sign_up(PASSWORD));
+    watch
+        .until("the lost answer", unfinished(ErrorKind::Network))
+        .await;
+    other.dispatch(Intent::DiscardSignUp);
+    watch
+        .until("forgotten", |w| {
+            matches!(
+                &w.session,
+                Some(SessionView::SignedOut {
+                    sign_up_unfinished: false,
+                    ..
+                })
+            )
+        })
+        .await;
 }

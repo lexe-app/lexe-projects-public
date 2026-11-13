@@ -24,6 +24,9 @@ pub enum Intent {
         /// The invite that signing up needs, except on a dev server.
         invite: Option<String>,
     },
+    /// Forgets a sign-up this device began and didn't finish, so that the
+    /// next `sign_up` starts another.
+    DiscardSignUp,
     /// Signs in to an existing account on this device.
     SignIn {
         /// As typed: ten digits, spaces allowed.

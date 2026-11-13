@@ -93,6 +93,8 @@ pub(crate) struct State {
     subscribers: Vec<UnboundedSender<Update>>,
     /// Updates to send once, after the next views: composers and errors.
     once: Vec<Update>,
+    /// A sign-up this device began may have reached the server.
+    pub sign_up_unfinished: bool,
 }
 
 /// The account on this device.
@@ -160,6 +162,7 @@ impl Client {
             sent: Views::default(),
             subscribers: Vec::new(),
             once: Vec::new(),
+            sign_up_unfinished: false,
         };
         state.emit();
         let inner = Inner {
@@ -247,6 +250,7 @@ impl State {
         }
         match intent {
             Intent::SignUp { .. }
+            | Intent::DiscardSignUp
             | Intent::SignIn { .. }
             | Intent::Recover { .. }
             | Intent::Unlock { .. }
@@ -313,6 +317,7 @@ impl State {
             Session::Starting => SessionView::Starting,
             Session::SignedOut { error } => SessionView::SignedOut {
                 error: error.clone(),
+                sign_up_unfinished: self.sign_up_unfinished,
             },
             Session::Working { task, step } => SessionView::Working {
                 task: *task,
@@ -660,6 +665,7 @@ impl Account {
                 ..state.routine(&id)?
             }),
             Intent::SignUp { .. }
+            | Intent::DiscardSignUp
             | Intent::SignIn { .. }
             | Intent::Recover { .. }
             | Intent::RecoveryCodeSaved

@@ -13,7 +13,10 @@ use lexe_bot_core::{
         SignupRequest, SignupResponse,
     },
     ids::{AccountNumber, HomeId},
-    keys::{AuthSecret, BotSeed, KdfParams, StretchedPassword, UnlockKey},
+    keys::{
+        AuthSecret, BotSeed, KdfParams, SealedSeed, StretchedPassword,
+        UnlockKey,
+    },
     log::{Body, Home, HomeKind},
 };
 use lexe_cloud_core::{
@@ -25,13 +28,16 @@ use lexe_cloud_core::{
 };
 use lexe_crypto::rng::SysRng;
 use secrecy::ExposeSecret;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     client::Session,
     intent::Intent,
     keys::Keys,
     password::check_password,
-    remote::{Ctx, StoredAccount, TaskError, Unlocked, auth_request},
+    remote::{
+        Ctx, StoredAccount, TaskError, Unlocked, auth_request, http::ApiError,
+    },
     view::{ErrorKind, ErrorView, SessionStep, SessionTask},
 };
 
@@ -41,8 +47,21 @@ struct Stretched {
     unlock: UnlockKey,
 }
 
+/// A sign-up begun on this device, as it keeps it until the sign-up
+/// completes: what sending it again takes, its seed sealed under the
+/// password, as the server keeps it too.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct UnfinishedSignUp {
+    kdf: KdfParams,
+    sealed_seed: SealedSeed,
+    home: HomeId,
+    email: Option<String>,
+    invite: Option<String>,
+}
+
 impl Ctx {
     const CLOUD_HOME_NAME: &str = "Cloud";
+    const SIGN_UP: &str = "sign-up";
     /// How many times a signup is tried while another for the same cloud
     /// home is under way, and how long apart.
     const SIGNUP_TRIES: u32 = 5;
@@ -70,6 +89,11 @@ impl Ctx {
             Intent::SignOut => self.sign_out().await,
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
+            Intent::DiscardSignUp => {
+                if let Err(e) = self.keep_sign_up(None).await {
+                    self.error(e);
+                }
+            }
             _ => (),
         }
     }
@@ -83,74 +107,74 @@ impl Ctx {
         invite: Option<String>,
     ) {
         let epoch = self.begin().await;
-        if let Err(error) = check_password(&password, email.as_deref()) {
-            return self.signed_out(epoch, error);
-        }
         let task = SessionTask::SignUp;
         let signed_up = async {
+            let unfinished = self.load_sign_up().await?;
             self.step(epoch, task, SessionStep::Stretching);
-            let keys = Keys::from_rng(&mut SysRng::new());
-            let kdf = KdfParams::from_rng(&mut SysRng::new());
-            let stretched = self.stretch(password, kdf.clone()).await?;
-            let sealed_seed =
-                stretched.unlock.seal_seed(&mut SysRng::new(), &keys.seed);
-
-            self.step(epoch, task, SessionStep::Contacting);
-            let sponsor = self
-                .bot
-                .get::<CloudSponsorResponse>("/cloud/sponsor", None)
-                .await?;
-            let home = HomeId::from_rng(&mut SysRng::new());
-            let now = self.now_secs();
-            let user_key = keys.root.derive_user_key_pair();
-            let grant = CloudPayload::SponsorGrant(SponsorGrant {
-                user_pk: UserPk::from(*user_key.public_key()),
-                issued_at: now,
-                sponsor_pk: sponsor.sponsor_pk,
-            });
-            let signup = SignupRequest {
-                pk: *keys.account.public_key(),
-                issued_at: now,
-                agent_pk: *keys.agent.derive_agent_key_pair().public_key(),
-                kdf: kdf.clone(),
-                auth_secret: stretched.auth,
-                sealed_seed: sealed_seed.clone(),
-                email: email.clone(),
-                cloud: Some(CloudSignup {
-                    home,
-                    grant: CloudSignedRequest::sign(&user_key, &grant),
-                }),
-                invite,
-            };
-            let signed = SignedRequest::sign(
-                &keys.account,
-                &SignedPayload::Signup(signup),
-            );
-            let mut tries = 1;
-            let response = loop {
-                let posted = self
-                    .bot
-                    .post::<_, SignupResponse>("/signup", &signed, None)
-                    .await;
-                let pending = posted.as_ref().is_err_and(|e| {
-                    e.bot_kind() == Some(BotErrorKind::SignupPending)
-                });
-                if !pending || tries == Self::SIGNUP_TRIES {
-                    break posted?;
+            let (keys, stretched, unfinished, repeated) = match unfinished {
+                // The sign-up this device began, under the same password.
+                Some(unfinished) => {
+                    let kdf = unfinished.kdf.clone();
+                    let stretched = self.stretch(password, kdf).await?;
+                    let seed =
+                        stretched.unlock.open_seed(&unfinished.sealed_seed);
+                    let seed = seed.map_err(|_| {
+                        let message = "Not the password of the sign-up this \
+                                       device began";
+                        TaskError::Other(ErrorView::new(
+                            ErrorKind::BadLogin,
+                            message,
+                        ))
+                    })?;
+                    (Keys::new(seed), stretched, unfinished, true)
                 }
-                tries += 1;
-                self.platform.sleep(Self::SIGNUP_RETRY).await;
+                None => {
+                    check_password(&password, email.as_deref())
+                        .map_err(TaskError::Other)?;
+                    let keys = Keys::from_rng(&mut SysRng::new());
+                    let kdf = KdfParams::from_rng(&mut SysRng::new());
+                    let stretched = self.stretch(password, kdf.clone()).await?;
+                    let rng = &mut SysRng::new();
+                    let unfinished = UnfinishedSignUp {
+                        kdf,
+                        sealed_seed: stretched
+                            .unlock
+                            .seal_seed(rng, &keys.seed),
+                        home: HomeId::from_rng(rng),
+                        email,
+                        invite,
+                    };
+                    // Kept before it is sent, so that a lost answer loses
+                    // nothing.
+                    self.keep_sign_up(Some(&unfinished)).await?;
+                    (keys, stretched, unfinished, false)
+                }
             };
 
+            // A sign-up repeated may have gone through already: the account
+            // key then has its account.
+            self.step(epoch, task, SessionStep::Contacting);
+            let found = match repeated {
+                true => self.own_account(&keys).await?,
+                false => None,
+            };
+            let number = match found {
+                Some(number) => number,
+                None => {
+                    let auth = stretched.auth;
+                    self.post_sign_up(&keys, &unfinished, auth).await?
+                }
+            };
             let account = StoredAccount {
-                number: response.account,
-                email,
-                kdf,
-                sealed_seed,
+                number,
+                email: unfinished.email,
+                kdf: unfinished.kdf,
+                sealed_seed: unfinished.sealed_seed,
                 sealed_wallet_seed: None,
             };
             self.keep(epoch, &account, &keys).await?;
-            Ok::<_, TaskError>((account, keys, home))
+            self.keep_sign_up(None).await?;
+            Ok::<_, TaskError>((account, keys, unfinished.home))
         };
         let opened = async {
             let (account, keys, home) = signed_up.await?;
@@ -160,7 +184,17 @@ impl Ctx {
         let (mut account, code, home) = match opened.await {
             Ok(opened) => opened,
             Err(TaskError::Stopped) => return,
-            Err(e) => return self.signed_out(epoch, e.view()),
+            Err(e) => {
+                // A sign-up the server refused never happened, so the next
+                // is another; one whose outcome is unknown is kept.
+                if let TaskError::Api(ApiError::Refused { status, .. }) = &e
+                    && (400..500).contains(status)
+                    && let Err(e) = self.keep_sign_up(None).await
+                {
+                    self.error(e);
+                }
+                return self.signed_out(epoch, e.view());
+            }
         };
 
         // The account starts with its cloud home, which the outbox adds to
@@ -186,6 +220,105 @@ impl Ctx {
             me.error(e);
         }
         me.ready();
+    }
+
+    /// Asks the server for the account of `keys`, sending the sign-up again,
+    /// with fresh times, if it has none: gives its number.
+    async fn post_sign_up(
+        &self,
+        keys: &Keys,
+        unfinished: &UnfinishedSignUp,
+        auth_secret: AuthSecret,
+    ) -> Result<AccountNumber, TaskError> {
+        let sponsor = self
+            .bot
+            .get::<CloudSponsorResponse>("/cloud/sponsor", None)
+            .await?;
+        let now = self.now_secs();
+        let user_key = keys.root.derive_user_key_pair();
+        let grant = CloudPayload::SponsorGrant(SponsorGrant {
+            user_pk: UserPk::from(*user_key.public_key()),
+            issued_at: now,
+            sponsor_pk: sponsor.sponsor_pk,
+        });
+        let signup = SignupRequest {
+            pk: *keys.account.public_key(),
+            issued_at: now,
+            agent_pk: *keys.agent.derive_agent_key_pair().public_key(),
+            kdf: unfinished.kdf.clone(),
+            auth_secret,
+            sealed_seed: unfinished.sealed_seed.clone(),
+            email: unfinished.email.clone(),
+            cloud: Some(CloudSignup {
+                home: unfinished.home,
+                grant: CloudSignedRequest::sign(&user_key, &grant),
+            }),
+            invite: unfinished.invite.clone(),
+        };
+        let signed =
+            SignedRequest::sign(&keys.account, &SignedPayload::Signup(signup));
+        let mut tries = 1;
+        let posted = loop {
+            let posted = self
+                .bot
+                .post::<_, SignupResponse>("/signup", &signed, None)
+                .await;
+            let pending = posted.as_ref().is_err_and(|e| {
+                e.bot_kind() == Some(BotErrorKind::SignupPending)
+            });
+            if !pending || tries == Self::SIGNUP_TRIES {
+                break posted;
+            }
+            tries += 1;
+            self.platform.sleep(Self::SIGNUP_RETRY).await;
+        };
+        match posted {
+            Ok(response) => Ok(response.account),
+            // It went through before, its answer lost, if the account key
+            // has the account; else another key has the desktop.
+            Err(e) if e.bot_kind() == Some(BotErrorKind::AccountExists) =>
+                self.own_account(keys).await?.ok_or(TaskError::Api(e)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The number of the account `keys` sign for, if the server has one.
+    async fn own_account(
+        &self,
+        keys: &Keys,
+    ) -> Result<Option<AccountNumber>, TaskError> {
+        let token = match self.token_for(keys).await {
+            Ok(token) => token,
+            Err(TaskError::Api(e))
+                if e.bot_kind() == Some(BotErrorKind::NotFound) =>
+                return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let found = self.bot.get::<BotAccount>("/account", Some(&token));
+        Ok(Some(found.await?.account))
+    }
+
+    /// The sign-up this device began and hasn't finished, if any.
+    pub(super) async fn load_sign_up(
+        &self,
+    ) -> Result<Option<UnfinishedSignUp>, TaskError> {
+        let kept = self.platform.load(Self::SIGN_UP.into()).await?;
+        let kept = kept.map(|json| serde_json::from_slice(&json)).transpose();
+        kept.map_err(|e| TaskError::storage(e.to_string()))
+    }
+
+    /// Keeps `unfinished`, or with `None` forgets the sign-up, and shows
+    /// which.
+    pub(super) async fn keep_sign_up(
+        &self,
+        unfinished: Option<&UnfinishedSignUp>,
+    ) -> Result<(), TaskError> {
+        let json =
+            unfinished.map(|u| serde_json::to_vec(u).expect("Serializes"));
+        let some = json.is_some();
+        self.platform.store(Self::SIGN_UP.into(), json).await?;
+        self.update(|state| state.sign_up_unfinished = some);
+        Ok(())
     }
 
     /// Tells the server of the cloud home that signing up created.
