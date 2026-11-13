@@ -116,6 +116,8 @@ It starts in one of two ways:
   The provider's URL is the config's, never the server's.
   `LEXE_CLOUD_TENANT_ADDR` is the tenant's container, whose tool server
   (`botd computer --listen 0.0.0.0:3300`) is its computer.
+  `LEXE_BOT_TOOL_SERVER_PORT` moves the tool server from 3300, as when the
+  tenant's container is the machine that runs everything else, in a dev stack.
   The tool server has no authentication, so it listens on loopback unless
   told otherwise.
 - On the user's machine (a machine home), from its state directory,

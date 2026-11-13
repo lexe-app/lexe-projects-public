@@ -36,7 +36,7 @@ use crate::{
     agent::Agent,
     hub::{ClientId, Hub, Outbound},
     run::Running,
-    start::Start,
+    start::{Start, TOOL_SERVER_PORT},
     test_utils::{self, Account, Device, TestWiring, backend::FakeBackend},
 };
 
@@ -94,7 +94,8 @@ impl World {
     fn start_config(&self) -> Start {
         match self.kind {
             HomeKind::Machine => Start::machine(self.dir.path()).unwrap(),
-            _ => Start::cloud(self.dir.path(), "127.0.0.1").unwrap(),
+            _ => Start::cloud(self.dir.path(), "127.0.0.1", TOOL_SERVER_PORT)
+                .unwrap(),
         }
     }
 

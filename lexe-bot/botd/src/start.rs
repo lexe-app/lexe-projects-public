@@ -24,7 +24,9 @@ use lexe_bot_core::{
     keys::{AgentSecret, HomeKey},
 };
 
-/// The tool server's port in the tenant's container.
+/// The tool server's port in the tenant's container, unless
+/// `LEXE_BOT_TOOL_SERVER_PORT` names another, as a dev stack does, whose
+/// tenant's container is the machine that runs the rest.
 pub const TOOL_SERVER_PORT: u16 = 3300;
 
 /// Where a home runs, and what that place gives it.
@@ -73,7 +75,9 @@ impl Start {
         if let Some(credentials) = env::var_os("CREDENTIALS_DIRECTORY") {
             let tenant_addr = env::var("LEXE_CLOUD_TENANT_ADDR")
                 .context("A tenant service needs LEXE_CLOUD_TENANT_ADDR")?;
-            return Self::cloud(Path::new(&credentials), &tenant_addr);
+            let port = env::var("LEXE_BOT_TOOL_SERVER_PORT").ok();
+            let port = helpers::tool_server_port(port.as_deref())?;
+            return Self::cloud(Path::new(&credentials), &tenant_addr, port);
         }
         let state_dir = match state_dir {
             Some(dir) => dir,
@@ -83,10 +87,11 @@ impl Start {
     }
 
     /// A tenant service's start: `secret` and `config` in `credentials`, and
-    /// its container at `tenant_addr`.
+    /// its container at `tenant_addr`, with the tool server on `tool_port`.
     pub fn cloud(
         credentials: &Path,
         tenant_addr: &str,
+        tool_port: u16,
     ) -> anyhow::Result<Self> {
         let secret =
             helpers::read_hex::<AgentSecret>(&credentials.join("secret"))?;
@@ -94,7 +99,7 @@ impl Start {
         let home_key = secret.derive_home_key(&config.home);
         let ip = IpAddr::from_str(tenant_addr.trim())
             .context("LEXE_CLOUD_TENANT_ADDR is not an IP address")?;
-        let computer = SocketAddr::new(ip, TOOL_SERVER_PORT);
+        let computer = SocketAddr::new(ip, tool_port);
         let place = Place::Cloud { computer };
         Ok(Self {
             secret,
@@ -170,6 +175,16 @@ pub fn default_state_dir() -> anyhow::Result<PathBuf> {
 mod helpers {
     use super::*;
 
+    /// The tool server's port: `LEXE_BOT_TOOL_SERVER_PORT`'s, if set, else
+    /// [`TOOL_SERVER_PORT`].
+    pub(super) fn tool_server_port(var: Option<&str>) -> anyhow::Result<u16> {
+        var.map_or(Ok(TOOL_SERVER_PORT), |port| {
+            port.trim()
+                .parse()
+                .context("LEXE_BOT_TOOL_SERVER_PORT is not a port")
+        })
+    }
+
     /// The secret in hex at `path`.
     pub(super) fn read_hex<T: FromStr>(path: &Path) -> anyhow::Result<T> {
         let shown = path.display();
@@ -243,7 +258,7 @@ mod test {
         );
         write(dir.path(), "config", &config_json, 0o400);
 
-        let start = Start::cloud(dir.path(), "10.231.2.2").unwrap();
+        let start = Start::cloud(dir.path(), "10.231.2.2", 3300).unwrap();
         assert_eq!(start.config, config());
         assert_eq!(start.secret.expose_secret(), &[0xab; 32]);
         let derived = start.secret.derive_home_key(&config().home);
@@ -251,8 +266,23 @@ mod test {
         let computer = SocketAddr::from(([10, 231, 2, 2], TOOL_SERVER_PORT));
         assert_eq!(start.place, Place::Cloud { computer });
 
-        assert!(Start::cloud(dir.path(), "not an address").is_err());
-        assert!(Start::cloud(&dir.path().join("missing"), "10.0.0.1").is_err());
+        assert!(Start::cloud(dir.path(), "not an address", 3300).is_err());
+        let missing = dir.path().join("missing");
+        assert!(Start::cloud(&missing, "10.0.0.1", 3300).is_err());
+
+        // Elsewhere than the default port.
+        let start = Start::cloud(dir.path(), "127.0.0.1", 3302).unwrap();
+        let computer = SocketAddr::from(([127, 0, 0, 1], 3302));
+        assert_eq!(start.place, Place::Cloud { computer });
+    }
+
+    #[test]
+    fn the_tool_server_port_is_3300_unless_set() {
+        use helpers::tool_server_port;
+        assert_eq!(tool_server_port(None).unwrap(), TOOL_SERVER_PORT);
+        assert_eq!(tool_server_port(Some("3302")).unwrap(), 3302);
+        assert!(tool_server_port(Some("not a port")).is_err());
+        assert!(tool_server_port(Some("70000")).is_err());
     }
 
     #[test]
