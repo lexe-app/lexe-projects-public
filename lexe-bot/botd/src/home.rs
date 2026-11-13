@@ -1,0 +1,134 @@
+//! A running home: what its tasks share.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+use lexe_bot_agent::{
+    computer::Computer,
+    harness::{Harness, Turn},
+};
+use lexe_bot_core::{
+    api::HomeConfig,
+    ids::{ChatId, HomeId},
+    keys::SessionPsk,
+    log::{Mode, Prompt, model::Model},
+    session::ToHome,
+};
+use tokio::sync::{mpsc, watch};
+
+use crate::{
+    agent,
+    backend::Backend,
+    hub::{ClientId, Hub},
+    lanes::LaneKey,
+    log::{AppendError, HomeLog},
+    pairing::Pairing,
+    plan::Answers,
+    start::Place,
+    tap::Tap,
+};
+
+/// A running home. See the crate docs.
+pub struct Home {
+    pub config: HomeConfig,
+    pub place: Place,
+    pub backend: Arc<Backend>,
+    pub log: Arc<HomeLog>,
+    pub hub: Hub,
+    pub harness: Arc<dyn Harness>,
+    pub computer: Arc<dyn Computer>,
+    pub tap: Arc<Tap>,
+    /// What a new chat on this home starts from.
+    pub prompt: Prompt,
+    pub psk: SessionPsk,
+    /// A machine home's paired devices and open code; `None` on the cloud.
+    pub pairing: Option<Mutex<Pairing>>,
+    /// Each lane at work, to stop its chat's run.
+    pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
+    /// Set once the home starts to stop.
+    pub shutdown: watch::Sender<bool>,
+}
+
+impl Home {
+    pub fn id(&self) -> HomeId {
+        self.config.home
+    }
+
+    /// Stops `chat`'s run, if it has one.
+    pub fn stop(&self, chat: ChatId) {
+        if let Some(lane) = self.lanes.lock().unwrap().get(&Some(chat)) {
+            let _ = lane.send(());
+        }
+    }
+
+    /// Writes `answers`, and tells the clients that submitted them.
+    pub async fn answer(&self, answers: Answers) -> Result<(), AppendError> {
+        self.log.append(answers.bodies).await?;
+        for (re, outcome) in answers.answered {
+            self.hub.answered(re, &outcome);
+        }
+        Ok(())
+    }
+
+    /// Whether the home is stopping.
+    pub fn stopping(&self) -> bool {
+        *self.shutdown.borrow()
+    }
+
+    /// Resolves once the home starts to stop.
+    pub async fn stopped(&self) {
+        let mut shutdown = self.shutdown.subscribe();
+        let _ = shutdown.wait_for(|stopping| *stopping).await;
+    }
+
+    /// What a turn of `chat` runs from now.
+    pub fn turn(&self, model: &Model, chat: &ChatId) -> Turn {
+        let path = model.path(chat).into_iter().cloned().collect();
+        let settings = model.settings();
+        let wanted = model
+            .chat(chat)
+            .and_then(|chat| chat.model.as_ref())
+            .or_else(|| settings.and_then(|settings| settings.model.as_ref()));
+        let mode = match settings.map(|settings| settings.mode) {
+            Some(Mode::Auto) => Mode::Auto,
+            _ => Mode::Ask,
+        };
+        let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt).clone();
+        Turn {
+            path,
+            prompt,
+            model: self.tap.model(wanted),
+            mode,
+        }
+    }
+
+    /// Prefills the provider's cache for `chat`'s next turn, in the
+    /// background.
+    pub fn prefill(self: &Arc<Self>, chat: ChatId) {
+        let turn = self.log.read(|model| {
+            model.chat(&chat).is_some().then(|| self.turn(model, &chat))
+        });
+        let Some(turn) = turn else { return };
+        let tap = self.tap.clone();
+        tokio::spawn(async move {
+            tap.prefill(chat, agent::completion(&turn)).await
+        });
+    }
+
+    /// Takes a message from admitted client `client`.
+    pub fn take(self: &Arc<Self>, client: ClientId, message: ToHome) {
+        match message {
+            ToHome::Watch { chat } => self.hub.watch(client, chat),
+            ToHome::Typing { chat } => self.prefill(chat),
+            ToHome::Stop { chat } => self.stop(chat),
+            // Nothing to make ready that a turn wouldn't start itself.
+            ToHome::Focus { .. } => (),
+            ToHome::Auth { .. }
+            | ToHome::PairStart { .. }
+            | ToHome::PairConfirm { .. }
+            | ToHome::Unknown => (),
+        }
+    }
+}

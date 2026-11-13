@@ -1,0 +1,456 @@
+//! The account's log, as a home reads and writes it: the model of every
+//! record so far, kept up to date from the live log, and this home's
+//! records, appended in order.
+//!
+//! The model is fed by one reader in sequence order, this home's own
+//! records included, so that everything the home does it decides from the
+//! log alone. An append returns once its records are in the model and the
+//! model took them.
+
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
+    ops::Range,
+    path::Path,
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+
+use futures_util::{SinkExt, StreamExt};
+use lexe_bot_core::{
+    api::{LogEntry, SealedRecord},
+    ids::WriterId,
+    keys::HomeKey,
+    log::{
+        Body, Record, RecordRef,
+        model::{Model, NotApplied, Rejection},
+    },
+    seal::{LogKey, TooLong},
+};
+use lexe_byte_array::ByteArray;
+use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_sha256::sha256;
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::{
+    backend::{Backend, BackendError, Backoff},
+    time,
+};
+
+/// The log, as one home sees it.
+pub struct HomeLog {
+    me: WriterId,
+    /// Signs this home's records.
+    signer: HomeKey,
+    key: LogKey,
+    /// The account key's, which signs devices' records.
+    account_pk: ed25519::PublicKey,
+    backend: Arc<Backend>,
+    model: RwLock<Model>,
+    /// The last sequence number applied.
+    applied: watch::Sender<u64>,
+    /// The `n` of this home's next record, held while appending so that its
+    /// records go in order.
+    next_n: tokio::sync::Mutex<u64>,
+    /// What became of each of this home's records since it started, by `n`:
+    /// the hash of the first ciphertext seen with that `n`, and whether the
+    /// model took it.
+    mine: Mutex<BTreeMap<u64, Applied>>,
+    replica: Option<Mutex<Replica>>,
+}
+
+type Applied = ([u8; 32], Result<(), Rejection>);
+
+/// Why an append failed.
+#[derive(Debug, thiserror::Error)]
+pub enum AppendError {
+    #[error(transparent)]
+    Backend(#[from] BackendError),
+    #[error(transparent)]
+    TooLong(#[from] TooLong),
+    /// The log has another record with its `n`, or the model rejected it.
+    #[error("The log refused this home's record: {0}")]
+    Refused(String),
+}
+
+impl HomeLog {
+    const READ_LIMIT: u32 = 1000;
+    const PING_INTERVAL: Duration = Duration::from_secs(30);
+
+    /// Reads the log from the replica, if any, and then the backend, as
+    /// writer `me`, which signs with `signer`.
+    pub async fn open(
+        me: WriterId,
+        signer: HomeKey,
+        key: LogKey,
+        account_pk: ed25519::PublicKey,
+        backend: Arc<Backend>,
+        replica: Option<Replica>,
+    ) -> Result<Arc<Self>, BackendError> {
+        let mut log = Self {
+            me,
+            signer,
+            key,
+            account_pk,
+            backend,
+            model: RwLock::new(Model::new(account_pk)),
+            applied: watch::channel(0).0,
+            next_n: tokio::sync::Mutex::new(0),
+            mine: Mutex::new(BTreeMap::new()),
+            replica: replica.map(Mutex::new),
+        };
+        if let Some(replica) = &log.replica {
+            let entries = replica.lock().unwrap().take_entries();
+            for (seq, data) in entries {
+                log.apply(seq, &data, false);
+            }
+        }
+        log.catch_up().await?;
+        *log.next_n.get_mut() = log.read(|model| model.next_n(&me));
+        Ok(Arc::new(log))
+    }
+
+    /// Reads the model. `f` must not block.
+    pub fn read<T>(&self, f: impl FnOnce(&Model) -> T) -> T {
+        f(&self.model.read().unwrap())
+    }
+
+    /// The last sequence number applied, which changes as records arrive.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.applied.subscribe()
+    }
+
+    /// Appends `bodies` as this home's records, in order, and returns their
+    /// names once the model took them.
+    pub async fn append(
+        &self,
+        bodies: Vec<Body>,
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        let mut next_n = self.next_n.lock().await;
+        let ns = *next_n..*next_n + bodies.len() as u64;
+        let sealed = self.seal(ns.start, bodies)?;
+        let hashes = sealed
+            .iter()
+            .map(|record| sha256::digest(&record.0).to_array())
+            .collect::<Vec<_>>();
+        self.send(sealed, &ns).await?;
+        *next_n = ns.end;
+        drop(next_n);
+
+        // The model must take each, and not another record with its `n`.
+        let outcomes = self.outcomes(ns.clone()).await;
+        let refused = hashes.iter().zip(outcomes).find_map(
+            |(hash, outcome)| match outcome {
+                (theirs, _) if theirs != *hash =>
+                    Some("Another record has its number".to_owned()),
+                (_, Err(rejection)) => Some(rejection.to_string()),
+                (_, Ok(())) => None,
+            },
+        );
+        if let Some(why) = refused {
+            let mut next_n = self.next_n.lock().await;
+            *next_n = (*next_n).max(self.read(|model| model.next_n(&self.me)));
+            return Err(AppendError::Refused(why));
+        }
+        Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
+    }
+
+    /// `bodies` as this home's records from `first_n`, sealed.
+    fn seal(
+        &self,
+        first_n: u64,
+        bodies: Vec<Body>,
+    ) -> Result<Vec<SealedRecord>, TooLong> {
+        let mut rng = SysRng::new();
+        let at = time::now_ms();
+        (first_n..)
+            .zip(bodies)
+            .map(|(n, body)| {
+                let record = Record {
+                    v: Record::VERSION,
+                    writer: self.me,
+                    n,
+                    at,
+                    body,
+                };
+                let signer = self.signer.key_pair();
+                self.key
+                    .seal_record(&mut rng, signer, &record)
+                    .map(SealedRecord)
+            })
+            .collect()
+    }
+
+    /// What became of this home's records `ns`, once the model has them.
+    async fn outcomes(&self, ns: Range<u64>) -> Vec<Applied> {
+        let mut applied = self.subscribe();
+        loop {
+            {
+                let mut mine = self.mine.lock().unwrap();
+                if ns.clone().all(|n| mine.contains_key(&n)) {
+                    return ns
+                        .map(|n| mine.remove(&n).expect("Has it"))
+                        .collect();
+                }
+            }
+            applied.changed().await.expect("The log holds the sender");
+        }
+    }
+
+    /// Sends records `ns`, retrying while the backend is unreachable, until
+    /// the backend took them or the log shows they landed.
+    async fn send(
+        &self,
+        sealed: Vec<SealedRecord>,
+        ns: &Range<u64>,
+    ) -> Result<(), AppendError> {
+        let mut backoff = Backoff::new();
+        loop {
+            let error = match self.backend.append(sealed.clone()).await {
+                Ok(_) => return Ok(()),
+                Err(error) if error.is_transient() => error,
+                Err(error) => return Err(error.into()),
+            };
+            tracing::warn!("Append failed, retrying: {error}");
+            backoff.wait().await;
+            // A failed response may hide an append that landed.
+            if self.catch_up().await.is_ok() {
+                let next_n = self.read(|model| model.next_n(&self.me));
+                if next_n >= ns.end {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Follows the live log for good, reconnecting as needed.
+    pub async fn follow(self: Arc<Self>) {
+        let mut backoff = Backoff::new();
+        loop {
+            match self.follow_once().await {
+                Ok(()) => tracing::info!("The live log closed; reconnecting"),
+                Err(error) => tracing::warn!("The live log failed: {error}"),
+            }
+            backoff.wait().await;
+        }
+    }
+
+    async fn follow_once(&self) -> Result<(), BackendError> {
+        let mut socket = self.backend.live(self.seq()).await?;
+        let mut ping = tokio::time::interval(Self::PING_INTERVAL);
+        loop {
+            let message = tokio::select! {
+                message = socket.next() => match message {
+                    Some(message) => message?,
+                    None => return Ok(()),
+                },
+                _ = ping.tick() => {
+                    socket.send(Message::Ping(Default::default())).await?;
+                    continue;
+                }
+            };
+            let entry = match &message {
+                Message::Text(text) =>
+                    serde_json::from_str::<LogEntry>(text.as_str()),
+                Message::Binary(data) => serde_json::from_slice(data),
+                Message::Close(_) => return Ok(()),
+                _ => continue,
+            };
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::warn!("Malformed live log entry: {error}");
+                    continue;
+                }
+            };
+            // Read what the socket skipped.
+            if entry.seq > self.seq() + 1 {
+                self.catch_up().await?;
+            }
+            self.apply(entry.seq, &entry.data.0, true);
+        }
+    }
+
+    /// Reads every record the backend has after the model's.
+    async fn catch_up(&self) -> Result<(), BackendError> {
+        loop {
+            let after = self.seq();
+            let read = self.backend.read(after, Self::READ_LIMIT).await?;
+            if read.latest < after {
+                // The backend's log is shorter than the replica's, so start
+                // over.
+                tracing::warn!("The log is behind the replica; rereading it");
+                self.reset();
+                continue;
+            }
+            let last = read.records.last().map(|entry| entry.seq);
+            for entry in read.records {
+                self.apply(entry.seq, &entry.data.0, true);
+            }
+            match last {
+                Some(last) if last < read.latest => continue,
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// Applies the record at `seq` unless the model has it, keeping its
+    /// ciphertext in the replica if `keep`.
+    fn apply(&self, seq: u64, data: &[u8], keep: bool) {
+        let mut model = self.model.write().unwrap();
+        if seq <= model.seq() {
+            return;
+        }
+        if keep && let Some(replica) = &self.replica {
+            let mut replica = replica.lock().unwrap();
+            if let Err(error) = replica.append(seq, data) {
+                tracing::warn!("Failed to keep record {seq}: {error}");
+            }
+        }
+        match self.key.open_record(data) {
+            Ok(record) => {
+                // Whose record it is, once the model checked its signature.
+                let outcome = match model.apply(seq, record) {
+                    Ok(accepted) => Some((accepted.record.as_ref(), Ok(()))),
+                    Err(NotApplied::Rejected { re, rejection }) =>
+                        Some((re, Err(rejection))),
+                    Err(NotApplied::Dropped | NotApplied::OutOfOrder) => None,
+                };
+                if let Some((re, outcome)) = outcome
+                    && re.writer == self.me
+                {
+                    let hash = sha256::digest(data).to_array();
+                    let mut mine = self.mine.lock().unwrap();
+                    mine.entry(re.n).or_insert((hash, outcome));
+                }
+            }
+            Err(error) => {
+                tracing::warn!("Record {seq} doesn't open: {error}");
+                let _ = model.apply_unreadable(seq);
+            }
+        }
+        drop(model);
+        self.applied.send_replace(seq);
+    }
+
+    fn seq(&self) -> u64 {
+        self.read(|model| model.seq())
+    }
+
+    /// Forgets everything read, as when the backend's log was reset.
+    fn reset(&self) {
+        *self.model.write().unwrap() = Model::new(self.account_pk);
+        if let Some(replica) = &self.replica
+            && let Err(error) = replica.lock().unwrap().clear()
+        {
+            tracing::warn!("Failed to clear the replica: {error}");
+        }
+    }
+}
+
+// --- Replica --- //
+
+/// The log's ciphertext in a file, so that a restarting machine home reads
+/// only what is new. As a cache, it drops whatever doesn't read cleanly,
+/// to be read again.
+pub struct Replica {
+    /// Opened to append.
+    file: File,
+    /// The entries read when it was opened, until taken.
+    entries: Vec<(u64, Vec<u8>)>,
+}
+
+impl Replica {
+    /// Each entry's header: its sequence number and its length, big-endian.
+    const HEADER_LEN: usize = 8 + 4;
+
+    /// Opens the replica at `path`, keeping its entries from sequence
+    /// number 1 on, up to the first that doesn't follow or is torn.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let mut data = Vec::new();
+        if let Ok(mut file) = File::open(path) {
+            file.read_to_end(&mut data)?;
+        }
+        let mut entries = Vec::new();
+        let mut at = 0;
+        while let Some(header) = data.get(at..at + Self::HEADER_LEN) {
+            let seq = u64::from_be_bytes(header[..8].try_into().unwrap());
+            let len = u32::from_be_bytes(header[8..].try_into().unwrap());
+            let start = at + Self::HEADER_LEN;
+            let Some(record) = data.get(start..start + len as usize) else {
+                break;
+            };
+            if seq != entries.len() as u64 + 1 {
+                break;
+            }
+            entries.push((seq, record.to_vec()));
+            at = start + len as usize;
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+        file.set_len(at as u64)?;
+        Ok(Self { file, entries })
+    }
+
+    fn take_entries(&mut self) -> Vec<(u64, Vec<u8>)> {
+        std::mem::take(&mut self.entries)
+    }
+
+    fn append(&mut self, seq: u64, data: &[u8]) -> io::Result<()> {
+        let len = u32::try_from(data.len()).map_err(io::Error::other)?;
+        let entry = [&seq.to_be_bytes()[..], &len.to_be_bytes(), data].concat();
+        self.file.write_all(&entry)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.file.set_len(0)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn the_replica_keeps_what_reads_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica");
+        let mut replica = Replica::open(&path).unwrap();
+        assert!(replica.take_entries().is_empty());
+        replica.append(1, b"one").unwrap();
+        replica.append(2, b"two").unwrap();
+        drop(replica);
+
+        let mut replica = Replica::open(&path).unwrap();
+        let entries = replica.take_entries();
+        assert_eq!(entries, [(1, b"one".to_vec()), (2, b"two".to_vec())]);
+        // A torn entry, then one out of order, are dropped.
+        replica.append(3, b"three").unwrap();
+        replica.file.write_all(&[0, 0, 0]).unwrap();
+        drop(replica);
+        let len = fs::metadata(&path).unwrap().len();
+        let mut replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.take_entries().len(), 3);
+        assert_eq!(fs::metadata(&path).unwrap().len(), len - 3);
+        replica.append(5, b"five").unwrap();
+        drop(replica);
+        let mut replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.take_entries().len(), 3);
+
+        replica.clear().unwrap();
+        replica.append(1, b"again").unwrap();
+        drop(replica);
+        let mut replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.take_entries(), [(1, b"again".to_vec())]);
+    }
+}

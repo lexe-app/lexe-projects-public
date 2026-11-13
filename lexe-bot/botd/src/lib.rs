@@ -1,0 +1,38 @@
+//! `botd`: everything of lexe.bot's about the agent, in one binary that runs
+//! on a lexe.cloud host as a tenant service (the *cloud home*) or on the
+//! user's own machine (a *machine home*).
+//!
+//! A home reads the account's log (`log`) and answers each request that
+//! devices write there for it, once and in the log's order (`lanes`,
+//! `plan`). It runs the harness's turns, writing what they make back into
+//! the log, and keeps the routines (`schedule`). It streams the turns to
+//! the clients that watch them, through the backend's relay (`relay`) or
+//! a machine's local socket (`local`), in agent sessions (`hub`). Every
+//! model request passes through its inference tap (`tap`).
+//!
+//! It keeps nothing the log doesn't have, except a machine home's paired
+//! devices (`pairing`) and a replica of the log's ciphertext, as a cache.
+
+pub mod agent;
+mod backend;
+pub mod cli;
+mod cron;
+mod home;
+mod hub;
+mod lanes;
+pub mod local;
+mod log;
+pub mod logging;
+mod pairing;
+mod plan;
+mod relay;
+pub mod run;
+mod schedule;
+pub mod start;
+mod tap;
+mod time;
+
+/// Installs ring as rustls' crypto provider, for TLS to the backend.
+pub fn install_crypto() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}

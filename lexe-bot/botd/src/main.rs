@@ -1,0 +1,108 @@
+//! `botd`: the daemon (`botd run`), the tool server (`botd computer`), and
+//! the CLI that talks to a running daemon.
+
+use std::{net::SocketAddr, path::PathBuf};
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use lexe_bot_botd::{
+    agent::{self, RealWiring},
+    cli, logging,
+    run::Running,
+    start::{self, MachineFiles, Start},
+};
+use lexe_bot_core::ids::ChatId;
+use tokio::signal::{self, unix::SignalKind};
+
+#[derive(Parser)]
+#[command(version, about = "lexe.bot's agent daemon, and its CLI")]
+struct Args {
+    /// A machine home's state directory.
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Runs the daemon: as a lexe.cloud tenant service if hostd started it,
+    /// otherwise as this machine's home.
+    Run,
+    /// Runs the tool server, in the tenant's container.
+    Computer {
+        #[arg(long)]
+        listen: SocketAddr,
+    },
+    /// The home, its computer and its running chats.
+    Status,
+    /// Shows a code to pair a device with this machine's home.
+    Pair,
+    /// Lists the chats.
+    Chats,
+    /// Chats in the terminal: with chat `chat`, or a new one.
+    Chat { chat: Option<ChatId> },
+    /// Sends a message, and prints the reply.
+    Send {
+        /// The chat; a new one if omitted.
+        #[arg(long)]
+        chat: Option<ChatId>,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
+    /// Follows the daemon's log.
+    Logs,
+}
+
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    lexe_bot_botd::install_crypto();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("Failed to build the Tokio runtime")?;
+    rt.block_on(run(args))
+}
+
+async fn run(args: Args) -> anyhow::Result<()> {
+    let socket = || -> anyhow::Result<PathBuf> {
+        let state_dir = match &args.state_dir {
+            Some(dir) => dir.clone(),
+            None => start::default_state_dir()?,
+        };
+        Ok(state_dir.join(MachineFiles::SOCKET))
+    };
+    match args.command {
+        Command::Run => {
+            logging::init("info");
+            let start = Start::from_env(args.state_dir.clone())?;
+            let running = Running::start(start, &RealWiring).await?;
+            stop_signal().await?;
+            running.stop().await;
+            Ok(())
+        }
+        Command::Computer { listen } => {
+            logging::init("info");
+            agent::serve_computer(listen).await
+        }
+        Command::Status => cli::status(&socket()?).await,
+        Command::Pair => cli::pair(&socket()?).await,
+        Command::Chats => cli::chats(&socket()?).await,
+        Command::Chat { chat } => cli::chat(&socket()?, chat).await,
+        Command::Send { chat, text } =>
+            cli::send(&socket()?, chat, text.join(" ")).await,
+        Command::Logs => cli::logs(&socket()?).await,
+    }
+}
+
+/// Waits for SIGTERM, as hostd and service managers stop a daemon, or
+/// Ctrl+C.
+async fn stop_signal() -> anyhow::Result<()> {
+    let mut sigterm = signal::unix::signal(SignalKind::terminate())
+        .context("Failed to handle SIGTERM")?;
+    tokio::select! {
+        _ = sigterm.recv() => (),
+        result = signal::ctrl_c() => result?,
+    }
+    Ok(())
+}

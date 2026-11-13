@@ -1,0 +1,58 @@
+[package]
+name = "lexe-bot-botd"
+description = "lexe.bot: the agent's daemon, botd, and its CLI"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[[bin]]
+name = "botd"
+path = "src/main.rs"
+
+[dependencies]
+
+# --- LEXE --- #
+
+lexe-bot-agent = { path = "../agent" }
+lexe-bot-core = { path = "../core" }
+lexe-byte-array = { workspace = true }
+lexe-crypto = { workspace = true }
+lexe-hex = { workspace = true }
+lexe-sha256 = { workspace = true }
+
+# --- WORKSPACE --- #
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+clap = { workspace = true }
+futures-util = { workspace = true, features = ["sink", "std"] }
+jiff = { workspace = true }
+reqwest = { workspace = true, features = [
+    "json",
+    "rustls-tls-webpki-roots-no-provider",
+] }
+rustls = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = [
+    "fs",
+    "io-std",
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-tungstenite = { workspace = true, features = [
+    "connect",
+    "rustls-tls-webpki-roots",
+] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

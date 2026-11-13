@@ -1,0 +1,628 @@
+//! What a chat's lane does next, decided from the log alone, so that a home
+//! that restarts anywhere picks up where it left off.
+//!
+//! A chat's requests are taken in the log's order. Its first unanswered
+//! turn request opens a turn, which lasts until the harness ends it. Then
+//! the home acks every request that joined the turn.
+//!
+//! - Before the turn runs, the home writes what the request asks for: the chat,
+//!   the step back of an edit or a regeneration, the user node.
+//! - A `send` that follows it, before any request that would move the head,
+//!   joins it as a steer, if the harness takes it before the turn ends. Other
+//!   turn requests wait for their own turn.
+//! - A turn at a gated call waits for an `approve` of it, which continues it;
+//!   any other `approve` is refused.
+//! - `rename` and `set_model` are answered at once; `set_head` waits for the
+//!   turn to end.
+
+use std::collections::BTreeSet;
+
+use lexe_bot_agent::harness::{Approval, Steer};
+use lexe_bot_core::{
+    ids::{ChatId, HomeId, ModelId, NodeId},
+    log::{
+        Body, Gate, Node, Outcome, Payload, RecordRef, Request,
+        model::{Chat, Model, PendingRequest},
+    },
+};
+use lexe_crypto::{ed25519, rng::Crng};
+
+use crate::{home::Home, time};
+
+/// What a chat's lane may need besides the model.
+pub struct Rules<'a> {
+    pub home: HomeId,
+    /// The account key, which signs signed approvals.
+    pub account_pk: &'a ed25519::PublicKey,
+    /// The models a chat may choose.
+    pub models: &'a [ModelId],
+}
+
+impl<'a> Rules<'a> {
+    pub fn of(home: &'a Home) -> Self {
+        Self {
+            home: home.id(),
+            account_pk: &home.config.account_pk,
+            models: home.tap.models(),
+        }
+    }
+}
+
+/// A lane's next step.
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    /// Nothing is pending.
+    Done,
+    /// Nothing to do until the log changes. `suspended` is the open turn's
+    /// request, if it waits for an approval, which a stop ends.
+    Wait { suspended: Option<RecordRef> },
+    /// Records that answer requests.
+    Answer(Answers),
+    /// Run the open turn, after its preparation.
+    Turn(Box<TurnPlan>),
+}
+
+/// Records that answer requests, and how each request ended.
+#[derive(Debug, Default, PartialEq)]
+pub struct Answers {
+    pub bodies: Vec<Body>,
+    pub answered: Vec<(RecordRef, Outcome)>,
+}
+
+/// The open turn, ready to run.
+#[derive(Debug, PartialEq)]
+pub struct TurnPlan {
+    /// The turn request that opened it.
+    pub opener: PendingRequest,
+    /// To write first: the chat, a step back, the opener's user node.
+    pub prepare: Vec<Body>,
+    /// The `approve` that continues it at its gated call.
+    pub approval: Option<(RecordRef, Approval)>,
+    /// The `send`s it takes as it goes.
+    pub steers: Vec<(RecordRef, Steer)>,
+}
+
+impl Answers {
+    /// `bodies`, which answer request `re`.
+    pub fn done(re: RecordRef, bodies: Vec<Body>) -> Self {
+        Self {
+            bodies,
+            answered: vec![(re, Outcome::Done)],
+        }
+    }
+
+    /// Refuses request `re` with an ack that failed, saying why.
+    pub fn refused(re: RecordRef, why: &str) -> Self {
+        let outcome = Outcome::Failed {
+            message: why.to_owned(),
+        };
+        let body = Body::Ack {
+            re,
+            outcome: outcome.clone(),
+        };
+        Self {
+            bodies: vec![body],
+            answered: vec![(re, outcome)],
+        }
+    }
+}
+
+/// Whether a request is taken now, or waits.
+enum Step {
+    Now(Plan),
+    Wait,
+}
+
+/// `chat`'s lane's next step. Draws node ids from `rng`.
+pub fn plan(
+    model: &Model,
+    rules: &Rules<'_>,
+    chat: ChatId,
+    rng: &mut impl Crng,
+) -> Plan {
+    let pending = model
+        .pending(&rules.home)
+        .filter(|pending| pending.request.chat() == Some(chat))
+        .collect::<Vec<_>>();
+    if pending.is_empty() {
+        return Plan::Done;
+    }
+    let opener = pending.iter().copied().find(|p| p.request.is_turn());
+    let existing = model.chat(&chat);
+    let head = existing.and_then(|chat| chat.head);
+    let suspended = opener.filter(|opener| {
+        helpers::awaited(model, head).is_some()
+            && helpers::started(model, opener, head)
+    });
+
+    let all = &pending;
+    for pending in all {
+        let after_opener =
+            opener.is_some_and(|opener| pending.seq > opener.seq);
+        let step = match &pending.request {
+            Request::Rename { title, .. } => match existing {
+                Some(existing) => Step::Now(helpers::chat_record(
+                    existing,
+                    title.clone(),
+                    existing.model.clone(),
+                    pending.re,
+                )),
+                None => Step::Wait,
+            },
+            Request::SetModel { model: wanted, .. } => match existing {
+                Some(_) if !rules.models.contains(wanted) =>
+                    Step::Now(helpers::refuse(pending, "No such model")),
+                Some(existing) => Step::Now(helpers::chat_record(
+                    existing,
+                    existing.title.clone(),
+                    Some(wanted.clone()),
+                    pending.re,
+                )),
+                None => Step::Wait,
+            },
+            Request::SetHead { .. } if after_opener => Step::Wait,
+            Request::SetHead { head: to, .. } => match (existing, to) {
+                (None, _) =>
+                    Step::Now(helpers::refuse(pending, "No such chat")),
+                (_, Some(to)) if model.node(to).is_none() =>
+                    Step::Now(helpers::refuse(pending, "No such message")),
+                (Some(_), to) => {
+                    let body = Body::Head {
+                        chat,
+                        head: *to,
+                        re: Some(pending.re),
+                    };
+                    Step::Now(helpers::answer(pending.re, vec![body]))
+                }
+            },
+            Request::Fork {
+                from_chat,
+                head: start,
+                ..
+            } => Step::Now(helpers::fork(
+                model, rules, chat, pending, from_chat, start,
+            )),
+            // The open turn's step took any approval it waits for.
+            Request::Approve { .. } => Step::Now(helpers::refuse(
+                pending,
+                "Nothing waits for this approval",
+            )),
+            request if request.is_turn() => match opener {
+                Some(opener) if opener.re == pending.re =>
+                    turn(model, rules, chat, opener, all, rng),
+                _ => Step::Wait,
+            },
+            _ => Step::Wait,
+        };
+        if let Step::Now(plan) = step {
+            return plan;
+        }
+    }
+    Plan::Wait {
+        suspended: suspended.map(|opener| opener.re),
+    }
+}
+/// The `send`s after `opener` that join its turn: those before any request
+/// that waits for the turn to end, whose user nodes aren't written, and
+/// which aren't `taken` already.
+pub fn steers(
+    model: &Model,
+    rules: &Rules<'_>,
+    chat: ChatId,
+    opener: &PendingRequest,
+    taken: &BTreeSet<RecordRef>,
+    rng: &mut impl Crng,
+) -> Vec<(RecordRef, Steer)> {
+    let later = model.pending(&rules.home).filter(|pending| {
+        pending.request.chat() == Some(chat) && pending.seq > opener.seq
+    });
+    let mut steers = Vec::new();
+    for pending in later {
+        match &pending.request {
+            Request::Send {
+                text, attachments, ..
+            } => {
+                if pending.user_node.is_some() || taken.contains(&pending.re) {
+                    continue;
+                }
+                let steer = Steer {
+                    node: NodeId::from_rng(rng),
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                    author: pending.re.writer,
+                    from: Some(pending.re),
+                };
+                steers.push((pending.re, steer));
+            }
+            Request::Approve { .. }
+            | Request::Rename { .. }
+            | Request::SetModel { .. } => (),
+            _ => break,
+        }
+    }
+    steers
+}
+
+/// The requests a turn of `chat` that ends now answers: the one that opened
+/// it, and those whose user nodes it wrote.
+pub fn joined(model: &Model, chat: &ChatId) -> Vec<RecordRef> {
+    model
+        .open_turn(chat)
+        .enumerate()
+        .filter(|(i, pending)| *i == 0 || pending.user_node.is_some())
+        .map(|(_, pending)| pending.re)
+        .collect()
+}
+
+/// The open turn's step: its preparation, or its run, or a wait for an
+/// approval.
+fn turn(
+    model: &Model,
+    rules: &Rules<'_>,
+    chat: ChatId,
+    opener: &PendingRequest,
+    pending: &[&PendingRequest],
+    rng: &mut impl Crng,
+) -> Step {
+    let head = model.chat(&chat).and_then(|chat| chat.head);
+    let prepare = match prepare(model, rules, chat, opener, head, rng) {
+        Ok(prepare) => prepare,
+        Err(why) => return Step::Now(helpers::refuse(opener, why)),
+    };
+
+    // A turn at a gated call goes on once an approval of it comes.
+    let mut approval = None;
+    if prepare.is_empty()
+        && let Some(call) = helpers::awaited(model, head)
+    {
+        let approve =
+            pending.iter().find_map(|pending| match pending.request {
+                Request::Approve {
+                    call: asked,
+                    allow,
+                    sig,
+                    ..
+                } if pending.seq > opener.seq && asked == call.id =>
+                    Some((pending, allow, sig)),
+                _ => None,
+            });
+        let Some((approve, allow, sig)) = approve else {
+            return Step::Wait;
+        };
+        if let Err(why) =
+            helpers::check_approval(call, allow, sig, rules.account_pk)
+        {
+            return Step::Now(helpers::refuse(approve, why));
+        }
+        let node = NodeId::from_rng(rng);
+        let call = call.id;
+        approval = Some((
+            approve.re,
+            Approval {
+                node,
+                call,
+                allow,
+                sig,
+            },
+        ));
+    }
+
+    let steers = steers(model, rules, chat, opener, &BTreeSet::new(), rng);
+    Step::Now(Plan::Turn(Box::new(TurnPlan {
+        opener: opener.clone(),
+        prepare,
+        approval,
+        steers,
+    })))
+}
+
+/// What the opener asks for before its turn runs that isn't written yet,
+/// or why it is refused.
+fn prepare(
+    model: &Model,
+    rules: &Rules<'_>,
+    chat: ChatId,
+    opener: &PendingRequest,
+    head: Option<NodeId>,
+    rng: &mut impl Crng,
+) -> Result<Vec<Body>, &'static str> {
+    let user = |parent, text: &String, attachments: &Vec<_>, rng: &mut _| {
+        let payload = Payload::User {
+            text: text.clone(),
+            attachments: attachments.clone(),
+            author: opener.re.writer,
+            from: Some(opener.re),
+        };
+        Body::Node(Node {
+            id: NodeId::from_rng(rng),
+            chat,
+            parent,
+            at: time::now_ms(),
+            re: None,
+            payload,
+            harness: None,
+        })
+    };
+    let written = opener.user_node.is_some();
+    let prepare = match &opener.request {
+        Request::NewChat {
+            text,
+            attachments,
+            model: wanted,
+            ..
+        } => {
+            let mut bodies = Vec::new();
+            if model.chat(&chat).is_none() {
+                bodies.push(Body::Chat {
+                    chat,
+                    home: rules.home,
+                    title: helpers::title(text),
+                    model: wanted.clone(),
+                    re: None,
+                });
+            }
+            if !written {
+                bodies.push(user(head, text, attachments, rng));
+            }
+            bodies
+        }
+        Request::Send {
+            text, attachments, ..
+        } if !written => vec![user(head, text, attachments, rng)],
+        Request::Edit {
+            node,
+            text,
+            attachments,
+            ..
+        } if !written => {
+            let parent = helpers::user_node(model, node)?.parent;
+            let mut bodies = Vec::new();
+            if head != parent {
+                bodies.push(Body::Head {
+                    chat,
+                    head: parent,
+                    re: None,
+                });
+            }
+            bodies.push(user(parent, text, attachments, rng));
+            bodies
+        }
+        Request::Regenerate { node, .. } => {
+            helpers::user_node(model, node)?;
+            match helpers::stepped_back(model, head, *node, opener.seq) {
+                true => Vec::new(),
+                false => vec![Body::Head {
+                    chat,
+                    head: Some(*node),
+                    re: None,
+                }],
+            }
+        }
+        _ => Vec::new(),
+    };
+    Ok(prepare)
+}
+
+mod helpers {
+    use super::*;
+
+    /// Why answering gated call `call` with `allow` and `sig` doesn't open
+    /// it, if it doesn't. A signed approval needs the account key's
+    /// signature.
+    pub(super) fn check_approval(
+        call: &Node,
+        allow: bool,
+        sig: Option<ed25519::Signature>,
+        account_pk: &ed25519::PublicKey,
+    ) -> Result<(), &'static str> {
+        let Payload::ToolCall {
+            name,
+            input,
+            gate: Some(gate),
+            ..
+        } = &call.payload
+        else {
+            return Err("Not a gated tool call");
+        };
+        match gate {
+            Gate::Approval => Ok(()),
+            Gate::SignedApproval => {
+                let sig = sig.ok_or("This call needs a signed approval")?;
+                let message =
+                    Request::approval_message(&call.id, allow, name, input);
+                ed25519::verify::signed_bytes_by_signer(
+                    account_pk, &message, &sig,
+                )
+                .map_err(|_| "The approval's signature isn't the account's")
+            }
+            Gate::Unknown => Err("A gate this home doesn't know"),
+        }
+    }
+
+    /// The gated tool call at the head, if any, which a turn waits on.
+    pub(super) fn awaited(
+        model: &Model,
+        head: Option<NodeId>,
+    ) -> Option<&Node> {
+        let entry = model.node(&head?)?;
+        matches!(entry.node.payload, Payload::ToolCall { gate: Some(_), .. })
+            .then_some(&entry.node)
+    }
+
+    /// Whether `opener`'s turn has begun: what it asks for is written.
+    pub(super) fn started(
+        model: &Model,
+        opener: &PendingRequest,
+        head: Option<NodeId>,
+    ) -> bool {
+        match &opener.request {
+            Request::Regenerate { node, .. } =>
+                stepped_back(model, head, *node, opener.seq),
+            _ => opener.user_node.is_some(),
+        }
+    }
+
+    /// Whether the head is at `node`, or under it by nodes written since
+    /// `seq`, as once a regeneration's step back is done.
+    pub(super) fn stepped_back(
+        model: &Model,
+        head: Option<NodeId>,
+        node: NodeId,
+        seq: u64,
+    ) -> bool {
+        let mut at = head;
+        while let Some(id) = at {
+            if id == node {
+                return true;
+            }
+            match model.node(&id) {
+                Some(entry) if entry.seq > seq => at = entry.node.parent,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// `node`, if it is a user message.
+    pub(super) fn user_node<'m>(
+        model: &'m Model,
+        node: &NodeId,
+    ) -> Result<&'m Node, &'static str> {
+        model
+            .node(node)
+            .map(|entry| &entry.node)
+            .filter(|node| matches!(node.payload, Payload::User { .. }))
+            .ok_or("Not a message of this chat")
+    }
+
+    /// A fork's records: the chat, answering it, then its head.
+    pub(super) fn fork(
+        model: &Model,
+        rules: &Rules<'_>,
+        chat: ChatId,
+        pending: &PendingRequest,
+        from_chat: &ChatId,
+        start: &Option<NodeId>,
+    ) -> Plan {
+        let Some(from) = model.chat(from_chat) else {
+            return refuse(pending, "No such chat");
+        };
+        if start.is_some_and(|start| model.node(&start).is_none()) {
+            return refuse(pending, "No such message");
+        }
+        let bodies = vec![
+            Body::Chat {
+                chat,
+                home: rules.home,
+                title: format!("{} (fork)", from.title),
+                model: from.model.clone(),
+                re: Some(pending.re),
+            },
+            Body::Head {
+                chat,
+                head: *start,
+                re: None,
+            },
+        ];
+        answer(pending.re, bodies)
+    }
+
+    pub(super) fn chat_record(
+        chat: &Chat,
+        title: String,
+        model: Option<ModelId>,
+        re: RecordRef,
+    ) -> Plan {
+        let body = Body::Chat {
+            chat: chat.id,
+            home: chat.home,
+            title,
+            model,
+            re: Some(re),
+        };
+        answer(re, vec![body])
+    }
+
+    pub(super) fn answer(re: RecordRef, bodies: Vec<Body>) -> Plan {
+        Plan::Answer(Answers::done(re, bodies))
+    }
+
+    pub(super) fn refuse(pending: &PendingRequest, why: &str) -> Plan {
+        Plan::Answer(Answers::refused(pending.re, why))
+    }
+
+    /// A new chat's title: its first message's first line, shortened.
+    pub(super) fn title(text: &str) -> String {
+        const MAX_CHARS: usize = 60;
+        let line = text.lines().next().unwrap_or_default().trim();
+        if line.is_empty() {
+            return "New chat".to_owned();
+        }
+        match line.char_indices().nth(MAX_CHARS) {
+            Some((at, _)) => format!("{}…", &line[..at]),
+            None => line.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+
+    fn call(gate: Option<Gate>) -> Node {
+        Node {
+            id: NodeId::from_array([1; 16]),
+            chat: ChatId::from_array([2; 16]),
+            parent: None,
+            at: 0,
+            re: None,
+            payload: Payload::ToolCall {
+                call: "call_1".to_owned(),
+                name: "pay".to_owned(),
+                input: "{\"sats\": 1000}".to_owned(),
+                gate,
+            },
+            harness: None,
+        }
+    }
+
+    /// A signed approval opens its call only with the account key's
+    /// signature over what it allows; a plain one needs none.
+    #[test]
+    fn approvals_open_only_their_gates() {
+        let account = ed25519::KeyPair::from_seed(&[3; 32]);
+        let other = ed25519::KeyPair::from_seed(&[4; 32]);
+        let pk = account.public_key();
+        let signed = call(Some(Gate::SignedApproval));
+        let sign = |key: &ed25519::KeyPair, allow| {
+            let message = Request::approval_message(
+                &signed.id,
+                allow,
+                "pay",
+                "{\"sats\": 1000}",
+            );
+            Some(key.sign_raw(&message))
+        };
+
+        let check = helpers::check_approval;
+        assert_eq!(check(&signed, true, sign(&account, true), pk), Ok(()));
+        assert_eq!(check(&signed, false, sign(&account, false), pk), Ok(()));
+        check(&signed, true, sign(&account, false), pk).unwrap_err();
+        check(&signed, true, sign(&other, true), pk).unwrap_err();
+        check(&signed, true, None, pk).unwrap_err();
+
+        assert_eq!(check(&call(Some(Gate::Approval)), true, None, pk), Ok(()));
+        check(&call(Some(Gate::Unknown)), true, None, pk).unwrap_err();
+        check(&call(None), true, None, pk).unwrap_err();
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(helpers::title("Hi there\nmore"), "Hi there");
+        assert_eq!(helpers::title("  \n"), "New chat");
+        let long = "a".repeat(70);
+        assert_eq!(helpers::title(&long), format!("{}…", "a".repeat(60)));
+    }
+}

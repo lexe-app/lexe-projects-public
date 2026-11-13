@@ -1,0 +1,391 @@
+//! The home's work: each request pending at it, answered once.
+//!
+//! Requests go to *lanes*, one per chat and one for the requests about no
+//! chat (routines), which run concurrently. A chat's lane takes the next
+//! step [`plan`] decides from the log, then decides again, so that it
+//! needs nothing but the log. A lane with nothing pending ends.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use lexe_bot_agent::harness::{
+    Approval, SinkError, Steer, TurnControl, TurnEnd, TurnHandle, TurnSink,
+};
+use lexe_bot_core::{
+    ids::{ChatId, NodeId},
+    log::{Body, Node, Outcome, Payload, RecordRef},
+    session::{ComputerState, DeltaField, RunState},
+};
+use lexe_crypto::rng::SysRng;
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
+
+use crate::{
+    home::Home,
+    log::AppendError,
+    plan::{self, Answers, Plan, Rules, TurnPlan},
+    schedule, time,
+};
+
+/// A lane: a chat's, or `None` for the requests about no chat.
+pub type LaneKey = Option<ChatId>;
+
+/// Starts a lane for each lane with pending work, for as long as the home
+/// runs, then waits for the lanes to finish.
+pub async fn dispatch(home: Arc<Home>) {
+    let mut applied = home.log.subscribe();
+    let mut tasks = JoinSet::new();
+    while !home.stopping() {
+        let keys = home.log.read(|model| {
+            model
+                .pending(&home.id())
+                .map(|pending| pending.request.chat())
+                .collect::<BTreeSet<_>>()
+        });
+        for key in keys {
+            let mut lanes = home.lanes.lock().unwrap();
+            if lanes.contains_key(&key) {
+                continue;
+            }
+            let (tx, stops) = mpsc::unbounded_channel();
+            lanes.insert(key, tx);
+            let home = home.clone();
+            tasks.spawn(async move {
+                let result = match key {
+                    Some(chat) =>
+                        ChatLane::new(home.clone(), chat, stops).run().await,
+                    None => routine_lane(&home).await,
+                };
+                if let Err(error) = result {
+                    tracing::warn!("Lane {key:?} failed: {error}");
+                    // Its next start picks up from the log.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                home.lanes.lock().unwrap().remove(&key);
+            });
+        }
+        tokio::select! {
+            _ = applied.changed() => (),
+            Some(_) = tasks.join_next() => (),
+            () = home.stopped() => (),
+        }
+    }
+    while tasks.join_next().await.is_some() {}
+}
+
+/// Answers the routine requests until none is pending.
+async fn routine_lane(home: &Home) -> Result<(), AppendError> {
+    while !home.stopping() {
+        let next = home.log.read(|model| {
+            let pending = model
+                .pending(&home.id())
+                .find(|pending| pending.request.chat().is_none())?;
+            Some(schedule::answer(model, home.id(), pending))
+        });
+        match next {
+            Some(answers) => home.answer(answers).await?,
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+/// A chat's lane: takes the chat's requests until none is pending.
+struct ChatLane {
+    home: Arc<Home>,
+    chat: ChatId,
+    /// Stops from the chat's sessions.
+    stops: mpsc::UnboundedReceiver<()>,
+    applied: watch::Receiver<u64>,
+    rng: SysRng,
+}
+
+impl ChatLane {
+    fn new(
+        home: Arc<Home>,
+        chat: ChatId,
+        stops: mpsc::UnboundedReceiver<()>,
+    ) -> Self {
+        Self {
+            applied: home.log.subscribe(),
+            home,
+            chat,
+            stops,
+            rng: SysRng::new(),
+        }
+    }
+
+    async fn run(mut self) -> Result<(), AppendError> {
+        while !self.home.stopping() {
+            let rules = Rules::of(&self.home);
+            let next = self.home.log.read(|model| {
+                plan::plan(model, &rules, self.chat, &mut self.rng)
+            });
+            match next {
+                Plan::Done => break,
+                Plan::Wait { suspended } => self.wait(suspended).await?,
+                Plan::Answer(answers) => self.home.answer(answers).await?,
+                Plan::Turn(turn) => self.run_turn(*turn).await?,
+            }
+        }
+        self.home.hub.set_run(self.chat, RunState::Idle, None);
+        Ok(())
+    }
+
+    /// Waits for the log to change. A stop ends the turn that waits for an
+    /// approval, `suspended`'s, if any, and is dropped otherwise.
+    async fn wait(
+        &mut self,
+        suspended: Option<RecordRef>,
+    ) -> Result<(), AppendError> {
+        if suspended.is_some() {
+            let waiting = RunState::WaitingApproval;
+            self.home.hub.set_run(self.chat, waiting, None);
+        }
+        tokio::select! {
+            _ = self.applied.changed() => (),
+            Some(()) = self.stops.recv() =>
+                if suspended.is_some() {
+                    self.end_turn(Outcome::Stopped).await?;
+                },
+            () = self.home.stopped() => (),
+        }
+        Ok(())
+    }
+
+    /// Runs the chat's open turn to its end: prepares it, hands it the
+    /// steers and the approval it takes, and stops it when asked.
+    async fn run_turn(&mut self, plan: TurnPlan) -> Result<(), AppendError> {
+        let TurnPlan {
+            opener,
+            prepare,
+            approval,
+            steers,
+        } = plan;
+        let (home, chat) = (self.home.clone(), self.chat);
+        // Stops sent before the turn began stop nothing.
+        while self.stops.try_recv().is_ok() {}
+        if !prepare.is_empty() {
+            let nodes = prepare
+                .iter()
+                .filter_map(|body| match body {
+                    Body::Node(node) => Some(node.id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            home.log.append(prepare).await?;
+            for node in nodes {
+                home.hub.finish(chat, node);
+            }
+        }
+        home.hub.set_run(chat, RunState::Thinking, None);
+
+        let (mut ctl, handle) = TurnControl::new();
+        let mut handed = Handed::new(handle);
+        if let Some((re, approval)) = approval {
+            handed.approve(re, approval);
+        }
+        handed.steer(steers);
+        let mut sink = ChatSink {
+            home: home.clone(),
+            chat,
+            ties: handed.ties.clone(),
+        };
+        let turn = home.log.read(|model| home.turn(model, &chat));
+        let run = home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
+        tokio::pin!(run);
+        let rules = Rules::of(&home);
+        let mut stopping = false;
+        let end = loop {
+            tokio::select! {
+                end = &mut run => break end,
+                _ = self.applied.changed() => {
+                    let more = home.log.read(|model| {
+                        let steered = &handed.steered;
+                        let rng = &mut self.rng;
+                        plan::steers(model, &rules, chat, &opener, steered, rng)
+                    });
+                    handed.steer(more);
+                }
+                Some(()) = self.stops.recv() => {
+                    handed.handle.stop();
+                }
+                () = home.stopped(), if !stopping => {
+                    stopping = true;
+                    handed.handle.stop();
+                }
+            }
+        };
+
+        let outcome = match end {
+            Ok(TurnEnd::Approval { .. }) => {
+                let waiting = RunState::WaitingApproval;
+                home.hub.set_run(chat, waiting, None);
+                return Ok(());
+            }
+            Ok(TurnEnd::Done) => Outcome::Done,
+            Ok(TurnEnd::Stopped) => Outcome::Stopped,
+            Err(error) => {
+                tracing::warn!("A turn of chat {chat} failed: {error}");
+                let message = error.to_string();
+                Outcome::Failed { message }
+            }
+        };
+        self.end_turn(outcome).await
+    }
+
+    /// Ends the chat's open turn with `outcome`, answering every request
+    /// that joined it.
+    async fn end_turn(&self, outcome: Outcome) -> Result<(), AppendError> {
+        let joined =
+            self.home.log.read(|model| plan::joined(model, &self.chat));
+        let bodies = joined
+            .iter()
+            .map(|re| Body::Ack {
+                re: *re,
+                outcome: outcome.clone(),
+            })
+            .collect();
+        let answered = joined.iter().map(|re| (*re, outcome.clone())).collect();
+        self.home.answer(Answers { bodies, answered }).await?;
+        let error = match outcome {
+            Outcome::Failed { message } => Some(message),
+            _ => None,
+        };
+        self.home.hub.set_run(self.chat, RunState::Idle, error);
+        Ok(())
+    }
+}
+
+/// What a running turn was handed, and the requests its nodes answer.
+struct Handed {
+    handle: TurnHandle,
+    /// Shared with the turn's sink.
+    ties: Arc<Mutex<BTreeMap<NodeId, Tie>>>,
+    /// The `send`s handed as steers.
+    steered: BTreeSet<RecordRef>,
+}
+
+impl Handed {
+    fn new(handle: TurnHandle) -> Self {
+        Self {
+            handle,
+            ties: Arc::new(Mutex::new(BTreeMap::new())),
+            steered: BTreeSet::new(),
+        }
+    }
+
+    /// Hands the turn the answer to its gated call, from `approve`.
+    fn approve(&mut self, approve: RecordRef, approval: Approval) {
+        let tie = Tie::Approval(approve);
+        self.ties.lock().unwrap().insert(approval.node, tie);
+        self.handle.approve(approval);
+    }
+
+    /// Hands the turn `steers`, each from its `send`.
+    fn steer(&mut self, steers: Vec<(RecordRef, Steer)>) {
+        for (send, steer) in steers {
+            self.ties
+                .lock()
+                .unwrap()
+                .insert(steer.node, Tie::Steer(send));
+            self.steered.insert(send);
+            self.handle.steer(steer);
+        }
+    }
+}
+
+// --- Sink --- //
+
+/// The request a node answers, for the nodes whose ids `botd` drew.
+#[derive(Copy, Clone, Debug)]
+enum Tie {
+    /// A steer's user node names its `send` in `from`.
+    Steer(RecordRef),
+    /// An approval node answers its `approve`.
+    Approval(RecordRef),
+}
+
+/// Where a turn of a chat puts what it makes: deltas to the chat's
+/// watchers, and each finished node into the log at the chat's head.
+struct ChatSink {
+    home: Arc<Home>,
+    chat: ChatId,
+    ties: Arc<Mutex<BTreeMap<NodeId, Tie>>>,
+}
+
+#[async_trait]
+impl TurnSink for ChatSink {
+    fn begin(&mut self) -> NodeId {
+        let item = NodeId::from_rng(&mut SysRng::new());
+        self.home.hub.begin(self.chat, item);
+        item
+    }
+
+    fn delta(&mut self, item: NodeId, field: DeltaField, text: &str) {
+        self.home.hub.delta(self.chat, item, field, text);
+    }
+
+    async fn finish(
+        &mut self,
+        item: NodeId,
+        mut payload: Payload,
+        harness: Option<String>,
+    ) -> Result<(), SinkError> {
+        let tie = self.ties.lock().unwrap().remove(&item);
+        let mut re = None;
+        match (tie, &mut payload) {
+            (Some(Tie::Steer(send)), Payload::User { from, .. }) =>
+                *from = Some(send),
+            (Some(Tie::Approval(approve)), Payload::Approval { .. }) =>
+                re = Some(approve),
+            _ => (),
+        }
+        let run = self.run_after(&payload);
+        let parent = self
+            .home
+            .log
+            .read(|model| model.chat(&self.chat).and_then(|chat| chat.head));
+        let node = Node {
+            id: item,
+            chat: self.chat,
+            parent,
+            at: time::now_ms(),
+            re,
+            payload,
+            harness,
+        };
+        self.home
+            .log
+            .append(vec![Body::Node(node)])
+            .await
+            .map_err(|error| SinkError(error.to_string()))?;
+        self.home.hub.finish(self.chat, item);
+        if let Some(run) = run {
+            self.home.hub.set_run(self.chat, run, None);
+        }
+        Ok(())
+    }
+}
+
+impl ChatSink {
+    /// The run's state once `payload` is stored, if it changes.
+    fn run_after(&self, payload: &Payload) -> Option<RunState> {
+        let runs_a_tool = match payload {
+            Payload::ToolCall { gate, .. } => gate.is_none(),
+            Payload::Approval { allow, .. } => *allow,
+            Payload::ToolResult { .. } => return Some(RunState::Thinking),
+            _ => false,
+        };
+        runs_a_tool.then(|| match self.home.computer.state() {
+            ComputerState::Ready => RunState::Tool,
+            _ => RunState::Waking,
+        })
+    }
+}

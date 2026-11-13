@@ -1,0 +1,234 @@
+//! `botd run`: starting a home, and stopping it cleanly.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::Context;
+use lexe_bot_core::{api::UsageReport, ids::WriterId, log::Body};
+use tokio::{sync::watch, task::JoinHandle};
+
+use crate::{
+    agent::{self, Wiring},
+    backend::Backend,
+    home::Home,
+    hub::Hub,
+    lanes, local,
+    log::{HomeLog, Replica},
+    pairing::Pairing,
+    relay, schedule,
+    start::{MachineFiles, Place, Start},
+    tap::Tap,
+};
+
+/// A running home and its tasks, which end when it is dropped.
+pub struct Running {
+    pub home: Arc<Home>,
+    /// The tasks a clean stop waits for: the lanes, the schedule and the
+    /// usage report.
+    finishing: Vec<Task>,
+    /// The tasks that serve them until then: the live log, the sessions.
+    serving: Vec<Task>,
+}
+
+/// A task that ends when dropped.
+struct Task(JoinHandle<()>);
+
+impl Task {
+    fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(tokio::spawn(future))
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Running {
+    /// How long a stopping home's turns have to end before they are cut
+    /// off, short of the 5 seconds hostd waits before it kills.
+    const STOP_GRACE: Duration = Duration::from_secs(4);
+    const USAGE_INTERVAL: Duration = Duration::from_secs(60);
+    const COMPUTER_POLL: Duration = Duration::from_secs(1);
+
+    /// Signs in, reads the log, and starts answering it.
+    pub async fn start(
+        start: Start,
+        wiring: &dyn Wiring,
+    ) -> anyhow::Result<Self> {
+        let Start {
+            secret,
+            config,
+            place,
+        } = start;
+        let id = config.home;
+        let backend = Arc::new(Backend::new(
+            &config.backend_url,
+            secret.derive_agent_key_pair(),
+        ));
+
+        let (replica, pairing) = match &place {
+            Place::Machine { state_dir } => {
+                helpers::create_private_dir(state_dir)?;
+                let replica =
+                    Replica::open(&state_dir.join(MachineFiles::REPLICA))
+                        .context("Failed to open the replica")?;
+                let pairing =
+                    Pairing::open(&state_dir.join(MachineFiles::PAIRED))
+                        .context("Failed to read the paired devices")?;
+                (Some(replica), Some(Mutex::new(pairing)))
+            }
+            Place::Cloud { .. } => (None, None),
+        };
+        let log = HomeLog::open(
+            WriterId::from(id),
+            secret.derive_home_key(&id),
+            secret.derive_log_key(),
+            config.account_pk,
+            backend.clone(),
+            replica,
+        )
+        .await
+        .context("Failed to read the log")?;
+        let started = backend
+            .home_start(id)
+            .await
+            .context("Failed to start with the backend")?;
+        let seq = log.read(|model| model.seq());
+        tracing::info!("Home {id} read the log to {seq}");
+
+        let provider = wiring.provider(&config.provider_url, &started.provider);
+        let cache = secret.derive_cache_secret();
+        let tap = Arc::new(Tap::new(provider, &cache, &started.provider));
+        let tools = schedule::tools(log.clone(), id);
+        let prompt = agent::prompt(&tools);
+        let harness = wiring.harness(tap.clone(), tools);
+        let computer = wiring.computer(&place);
+        let home = Arc::new(Home {
+            psk: secret.derive_session_psk(&id),
+            config,
+            place,
+            backend,
+            log,
+            hub: Hub::new(computer.state()),
+            harness,
+            computer,
+            tap,
+            prompt,
+            pairing,
+            lanes: Mutex::new(BTreeMap::new()),
+            shutdown: watch::channel(false).0,
+        });
+
+        let mut serving = vec![Task::spawn(home.log.clone().follow())];
+        // What a new chat starts from, if it changed.
+        if home
+            .log
+            .read(|model| model.prompt(&id) != Some(&home.prompt))
+        {
+            home.log
+                .append(vec![Body::Prompt(home.prompt.clone())])
+                .await
+                .context("Failed to save the opening prompt")?;
+        }
+
+        serving.push(Task::spawn(relay::run(home.clone())));
+        serving.push(Task::spawn(helpers::watch_computer(home.clone())));
+        if let Place::Machine { state_dir } = &home.place {
+            let path = state_dir.join(MachineFiles::SOCKET);
+            let listener = local::bind(&path)
+                .context("Failed to open the local socket")?;
+            serving.push(Task::spawn(local::serve(
+                home.clone(),
+                listener,
+                path,
+            )));
+        }
+        let finishing = vec![
+            Task::spawn(lanes::dispatch(home.clone())),
+            Task::spawn(schedule::run(home.clone(), started.alarm)),
+            Task::spawn(helpers::report_usage(home.clone())),
+        ];
+        Ok(Self {
+            home,
+            finishing,
+            serving,
+        })
+    }
+
+    /// Stops cleanly: stops the turns and answers them, leaves the alarm
+    /// and reports the usage, then ends every task.
+    pub async fn stop(mut self) {
+        tracing::info!("Stopping");
+        self.home.shutdown.send_replace(true);
+        let finishing = self.finishing.iter_mut().map(|task| &mut task.0);
+        let finishing = futures_util::future::join_all(finishing);
+        if tokio::time::timeout(Self::STOP_GRACE, finishing)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "Turns didn't stop in time; they go on at the next start"
+            );
+        }
+        drop(self.serving);
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// Reports the tokens used, now and then and when the home stops.
+    pub(super) async fn report_usage(home: Arc<Home>) {
+        let mut interval = tokio::time::interval(Running::USAGE_INTERVAL);
+        loop {
+            let stopping = tokio::select! {
+                _ = interval.tick() => false,
+                () = home.stopped() => true,
+            };
+            let models = home.tap.take_usage();
+            if !models.is_empty() {
+                let report = UsageReport {
+                    home: home.id(),
+                    models: models.clone(),
+                };
+                if let Err(error) = home.backend.report_usage(&report).await {
+                    tracing::warn!("Failed to report usage: {error}");
+                    home.tap.restore_usage(models);
+                }
+            }
+            if stopping {
+                return;
+            }
+        }
+    }
+
+    /// Tells the clients when the computer's state changes.
+    pub(super) async fn watch_computer(home: Arc<Home>) {
+        let mut interval = tokio::time::interval(Running::COMPUTER_POLL);
+        loop {
+            interval.tick().await;
+            home.hub.set_computer(home.computer.state());
+        }
+    }
+
+    /// Creates `dir`, which only its owner may enter.
+    pub(super) fn create_private_dir(
+        dir: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("Failed to create {}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+}
