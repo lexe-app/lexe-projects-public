@@ -69,6 +69,7 @@ impl Running {
             config,
             home_key,
             place,
+            max_unauthentic,
         } = start;
         let id = config.home;
         let backend = Arc::new(Backend::new(
@@ -97,6 +98,7 @@ impl Running {
             config.account_pk,
             backend.clone(),
             replica,
+            max_unauthentic,
         )
         .await
         .context("Failed to read the log")?;

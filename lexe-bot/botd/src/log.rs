@@ -15,7 +15,7 @@
 //! replica. Removing the replica by hand starts it over.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     ops::Range,
@@ -30,7 +30,7 @@ use lexe_bot_core::{
     ids::{ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
-        Body, Record, RecordRef,
+        Body, Record, RecordRef, SignedRecord,
         model::{Model, NotApplied, Rejection},
     },
     seal::{LogKey, TooLong},
@@ -65,6 +65,9 @@ pub struct HomeLog {
     /// model took it.
     mine: Mutex<BTreeMap<u64, Applied>>,
     replica: Option<Mutex<Replica>>,
+    /// How many records a home with a replica reads that no writer signed,
+    /// or that don't open, before it halts: the replica keeps their hashes.
+    max_unauthentic: u64,
     /// Why the home halted, once it has.
     halted: watch::Sender<Option<String>>,
     /// Set once the home stops, which ends every wait for the log.
@@ -92,8 +95,18 @@ struct Seen {
     /// When each routine's latest record that the model took was written,
     /// in unix milliseconds by the home's clock, as only homes write them.
     changed: BTreeMap<RoutineId, u64>,
-    /// Each record's ciphertext's hash, by sequence number from 1.
-    hashes: Vec<[u8; 32]>,
+    /// The last record read: its sequence number and its ciphertext's
+    /// hash, which a read again must match.
+    last: Option<(u64, [u8; 32])>,
+    unauthentic: Unauthentic,
+}
+
+/// The records read that no writer signed, or that don't open.
+#[derive(Clone, Debug, Default)]
+pub struct Unauthentic {
+    pub count: u64,
+    /// The sequence numbers of the last few, oldest first.
+    pub last: VecDeque<u64>,
 }
 
 impl Seen {
@@ -102,8 +115,33 @@ impl Seen {
             model: Model::new(account_pk),
             moves: BTreeMap::new(),
             changed: BTreeMap::new(),
-            hashes: Vec::new(),
+            last: None,
+            unauthentic: Unauthentic::default(),
         }
+    }
+
+    /// Whether the record at `seq`, whose ciphertext's hash is `hash`, is
+    /// the model's next. A record read again must be the last one read, or
+    /// the backend changed it, which is returned.
+    fn next(&self, seq: u64, hash: [u8; 32]) -> Result<bool, String> {
+        match self.last {
+            Some((last, theirs)) if seq == last && hash != theirs =>
+                Err(format!("The backend changed record {seq}")),
+            _ => Ok(seq == self.model.seq() + 1),
+        }
+    }
+}
+
+impl Unauthentic {
+    /// How many sequence numbers it keeps.
+    const LAST: usize = 8;
+
+    fn note(&mut self, seq: u64) {
+        self.count += 1;
+        if self.last.len() == Self::LAST {
+            self.last.pop_front();
+        }
+        self.last.push_back(seq);
     }
 }
 
@@ -155,7 +193,9 @@ impl HomeLog {
         "The backend's log is shorter than this home read";
 
     /// Reads the log from the replica, if any, and then the backend, as
-    /// writer `me`, which signs with `signer`.
+    /// writer `me`, which signs with `signer`. A home with a replica halts
+    /// once it read more than `max_unauthentic` records that no writer
+    /// signed, or that don't open.
     pub async fn open(
         me: WriterId,
         signer: HomeKey,
@@ -163,6 +203,7 @@ impl HomeLog {
         account_pk: ed25519::PublicKey,
         backend: Arc<Backend>,
         replica: Option<Replica>,
+        max_unauthentic: u64,
     ) -> Result<Arc<Self>, BackendError> {
         let (writes, writer) = mpsc::channel(Self::WRITES);
         let log = Self {
@@ -176,14 +217,18 @@ impl HomeLog {
             writer: Mutex::new(Some(writer)),
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
+            max_unauthentic,
             halted: watch::channel(None).0,
             closed: watch::channel(false).0,
             stuck: watch::channel(0).0,
         };
         if let Some(replica) = &log.replica {
             let entries = replica.lock().unwrap().take_entries();
-            for (seq, data) in entries {
-                log.apply(seq, &data, false);
+            for (seq, kept) in entries {
+                match kept {
+                    Kept::Record(data) => log.apply(seq, &data, false),
+                    Kept::Hash(hash) => log.apply_unauthentic(seq, hash),
+                }
             }
         }
         // The backend must still have the last record the replica has.
@@ -533,74 +578,116 @@ impl HomeLog {
         }
     }
 
-    /// Applies the record at `seq`, the model's next, keeping its
-    /// ciphertext in the replica if `keep`. A record the model has must be
-    /// the one it read, or the home halts.
+    /// Applies the record at `seq`, the model's next, whose ciphertext is
+    /// `data`, keeping it in the replica if `keep`: all of an authentic
+    /// record, one the model accepted or rejected, and only the hash of one
+    /// that no writer signed or that doesn't open. A record read again must
+    /// be the one read, or the home halts.
     fn apply(&self, seq: u64, data: &[u8], keep: bool) {
-        let mut seen = self.seen.write().unwrap();
-        let Seen {
-            model,
-            moves,
-            changed,
-            hashes,
-        } = &mut *seen;
         let hash = sha256::digest(data).to_array();
-        if seq <= model.seq() {
-            let index =
-                seq.checked_sub(1).and_then(|i| usize::try_from(i).ok());
-            if index.and_then(|index| hashes.get(index)) != Some(&hash) {
+        let mut seen = self.seen.write().unwrap();
+        match seen.next(seq, hash) {
+            Ok(true) if self.halted().is_none() => (),
+            Ok(_) => return,
+            Err(why) => {
                 drop(seen);
-                let why = format!("The backend changed record {seq}");
-                self.halt(&why);
+                return self.halt(&why);
             }
-            return;
         }
-        if seq != model.seq() + 1 || self.halted().is_some() {
-            return;
-        }
-        hashes.push(hash);
+        let authentic = match self.key.open_record(data) {
+            Ok(record) => self.reduce(&mut seen, seq, record, hash),
+            Err(error) => {
+                tracing::warn!("Record {seq} doesn't open: {error}");
+                let _ = seen.model.apply_unreadable(seq);
+                false
+            }
+        };
+        seen.last = Some((seq, hash));
         if keep && let Some(replica) = &self.replica {
-            let mut replica = replica.lock().unwrap();
-            if let Err(error) = replica.append(seq, data) {
+            let kept = match authentic {
+                true => Kept::Record(data.to_vec()),
+                false => Kept::Hash(hash),
+            };
+            if let Err(error) = replica.lock().unwrap().append(seq, &kept) {
                 tracing::warn!("Failed to keep record {seq}: {error}");
             }
         }
-        match self.key.open_record(data) {
-            Ok(record) => {
-                // Whose record it is, once the model checked its signature.
-                let outcome = match model.apply(seq, record) {
-                    Ok(accepted) => {
-                        let record = accepted.record;
-                        match &record.body {
-                            Body::Head { chat, head, .. } => {
-                                let head = *head;
-                                moves.insert(*chat, HeadMove { seq, head });
-                            }
-                            Body::Routine { routine, .. } => {
-                                changed.insert(routine.id, record.at);
-                            }
-                            _ => (),
-                        }
-                        Some((record.as_ref(), Ok(())))
-                    }
-                    Err(NotApplied::Rejected { re, rejection }) =>
-                        Some((re, Err(rejection))),
-                    Err(NotApplied::Dropped | NotApplied::OutOfOrder) => None,
-                };
-                if let Some((re, outcome)) = outcome
-                    && re.writer == self.me
-                {
-                    let mut mine = self.mine.lock().unwrap();
-                    mine.entry(re.n).or_insert((hash, outcome));
-                }
-            }
-            Err(error) => {
-                tracing::warn!("Record {seq} doesn't open: {error}");
-                let _ = model.apply_unreadable(seq);
-            }
+        if !authentic {
+            seen.unauthentic.note(seq);
         }
         drop(seen);
+        self.after_apply(seq);
+    }
+
+    /// Applies record `seq` from the replica, which kept only its hash, as
+    /// no writer signed it or it doesn't open.
+    fn apply_unauthentic(&self, seq: u64, hash: [u8; 32]) {
+        let mut seen = self.seen.write().unwrap();
+        if seen.next(seq, hash) != Ok(true) {
+            return;
+        }
+        let _ = seen.model.apply_unreadable(seq);
+        seen.last = Some((seq, hash));
+        seen.unauthentic.note(seq);
+        drop(seen);
+        self.after_apply(seq);
+    }
+
+    /// Hands authentic `record`, at `seq`, to the model, and notes what it
+    /// says of the home's own records. Returns whether it was authentic:
+    /// accepted, or rejected, but not dropped.
+    fn reduce(
+        &self,
+        seen: &mut Seen,
+        seq: u64,
+        record: SignedRecord,
+        hash: [u8; 32],
+    ) -> bool {
+        // Whose record it is, once the model checked its signature.
+        let outcome = match seen.model.apply(seq, record) {
+            Ok(accepted) => {
+                let record = accepted.record;
+                match &record.body {
+                    Body::Head { chat, head, .. } => {
+                        let head = *head;
+                        seen.moves.insert(*chat, HeadMove { seq, head });
+                    }
+                    Body::Routine { routine, .. } => {
+                        seen.changed.insert(routine.id, record.at);
+                    }
+                    _ => (),
+                }
+                (record.as_ref(), Ok(()))
+            }
+            Err(NotApplied::Rejected { re, rejection }) => (re, Err(rejection)),
+            Err(NotApplied::Dropped | NotApplied::OutOfOrder) => return false,
+        };
+        let (re, outcome) = outcome;
+        if re.writer == self.me {
+            let mut mine = self.mine.lock().unwrap();
+            mine.entry(re.n).or_insert((hash, outcome));
+        }
+        true
+    }
+
+    /// Tells the waiters that record `seq` is applied, unless a home with a
+    /// replica has now read too many unauthentic records, which halts it.
+    fn after_apply(&self, seq: u64) {
+        let unauthentic = self.read_unauthentic().count;
+        if self.replica.is_some() && unauthentic > self.max_unauthentic {
+            let max = self.max_unauthentic;
+            let why = format!(
+                "Read {unauthentic} records that no writer signed or that \
+                 don't open, more than {max}"
+            );
+            self.halt(&why);
+        }
         self.applied.send_replace(seq);
+    }
+
+    /// The records read that no writer signed, or that don't open.
+    pub fn read_unauthentic(&self) -> Unauthentic {
+        self.seen.read().unwrap().unauthentic.clone()
     }
 
     fn seq(&self) -> u64 {
@@ -633,12 +720,25 @@ pub struct Replica {
     /// Opened to append.
     file: File,
     /// The entries read when it was opened, until taken.
-    entries: Vec<(u64, Vec<u8>)>,
+    entries: Vec<(u64, Kept)>,
+}
+
+/// What the replica keeps of a record.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Kept {
+    /// An authentic record's ciphertext.
+    Record(Vec<u8>),
+    /// The hash of the ciphertext of a record that no writer signed, or
+    /// that doesn't open, which a home needs only to tell that the backend
+    /// changed it.
+    Hash([u8; 32]),
 }
 
 impl Replica {
     /// Each entry's header: its sequence number and its length, big-endian.
     const HEADER_LEN: usize = 8 + 4;
+    /// Set in an entry's length if it is a hash alone.
+    const HASH_ONLY: u32 = 1 << 31;
 
     /// Opens the replica at `path`, keeping its entries from sequence
     /// number 1 on, up to the first that doesn't follow or is torn.
@@ -653,14 +753,22 @@ impl Replica {
             let seq = u64::from_be_bytes(header[..8].try_into().unwrap());
             let len = u32::from_be_bytes(header[8..].try_into().unwrap());
             let start = at + Self::HEADER_LEN;
-            let Some(record) = data.get(start..start + len as usize) else {
+            let end = start + (len & !Self::HASH_ONLY) as usize;
+            let Some(body) = data.get(start..end) else {
                 break;
+            };
+            let kept = match len & Self::HASH_ONLY != 0 {
+                true => match <[u8; 32]>::try_from(body) {
+                    Ok(hash) => Kept::Hash(hash),
+                    Err(_) => break,
+                },
+                false => Kept::Record(body.to_vec()),
             };
             if seq != entries.len() as u64 + 1 {
                 break;
             }
-            entries.push((seq, record.to_vec()));
-            at = start + len as usize;
+            entries.push((seq, kept));
+            at = end;
         }
         let mut options = OpenOptions::new();
         options.create(true).append(true);
@@ -674,13 +782,21 @@ impl Replica {
         Ok(Self { file, entries })
     }
 
-    fn take_entries(&mut self) -> Vec<(u64, Vec<u8>)> {
+    fn take_entries(&mut self) -> Vec<(u64, Kept)> {
         std::mem::take(&mut self.entries)
     }
 
-    fn append(&mut self, seq: u64, data: &[u8]) -> io::Result<()> {
-        let len = u32::try_from(data.len()).map_err(io::Error::other)?;
-        let entry = [&seq.to_be_bytes()[..], &len.to_be_bytes(), data].concat();
+    fn append(&mut self, seq: u64, kept: &Kept) -> io::Result<()> {
+        let (body, flag) = match kept {
+            Kept::Record(data) => (data.as_slice(), 0),
+            Kept::Hash(hash) => (hash.as_slice(), Self::HASH_ONLY),
+        };
+        let len = u32::try_from(body.len())
+            .ok()
+            .filter(|len| len & Self::HASH_ONLY == 0)
+            .ok_or_else(|| io::Error::other("Too long to keep"))?;
+        let len = (len | flag).to_be_bytes();
+        let entry = [&seq.to_be_bytes()[..], &len, body].concat();
         self.file.write_all(&entry)
     }
 }
@@ -691,28 +807,32 @@ mod test {
 
     use super::*;
 
+    /// Its entries, a record's ciphertext or a hash alone, read back as they
+    /// were kept, up to the first that doesn't follow or is torn.
     #[test]
     fn the_replica_keeps_what_reads_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("replica");
         let mut replica = Replica::open(&path).unwrap();
         assert!(replica.take_entries().is_empty());
-        replica.append(1, b"one").unwrap();
-        replica.append(2, b"two").unwrap();
+        let one = Kept::Record(b"one".to_vec());
+        let two = Kept::Hash([2; 32]);
+        replica.append(1, &one).unwrap();
+        replica.append(2, &two).unwrap();
         drop(replica);
 
         let mut replica = Replica::open(&path).unwrap();
         let entries = replica.take_entries();
-        assert_eq!(entries, [(1, b"one".to_vec()), (2, b"two".to_vec())]);
+        assert_eq!(entries, [(1, one), (2, two)]);
         // A torn entry, then one out of order, are dropped.
-        replica.append(3, b"three").unwrap();
+        replica.append(3, &Kept::Record(b"three".to_vec())).unwrap();
         replica.file.write_all(&[0, 0, 0]).unwrap();
         drop(replica);
         let len = fs::metadata(&path).unwrap().len();
         let mut replica = Replica::open(&path).unwrap();
         assert_eq!(replica.take_entries().len(), 3);
         assert_eq!(fs::metadata(&path).unwrap().len(), len - 3);
-        replica.append(5, b"five").unwrap();
+        replica.append(5, &Kept::Record(b"five".to_vec())).unwrap();
         drop(replica);
         let mut replica = Replica::open(&path).unwrap();
         assert_eq!(replica.take_entries().len(), 3);

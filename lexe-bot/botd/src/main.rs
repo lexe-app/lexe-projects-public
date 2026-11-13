@@ -28,7 +28,12 @@ struct Args {
 enum Command {
     /// Runs the daemon: as a lexe.cloud tenant service if hostd started it,
     /// otherwise as this machine's home.
-    Run,
+    Run {
+        /// How many records that no writer signed, or that don't open, a
+        /// machine home reads before it halts.
+        #[arg(long, default_value_t = Start::MAX_UNAUTHENTIC)]
+        max_unauthentic: u64,
+    },
     /// Runs the tool server, which lets whoever reaches it act on this
     /// machine as its user.
     ///
@@ -64,8 +69,9 @@ fn main() -> anyhow::Result<()> {
     lexe_bot_botd::install_crypto();
     // Read before any thread starts, which `start::forget_env` needs.
     let start = match args.command {
-        Command::Run => {
-            let start = Start::from_env(args.state_dir.clone())?;
+        Command::Run { max_unauthentic } => {
+            let mut start = Start::from_env(args.state_dir.clone())?;
+            start.max_unauthentic = max_unauthentic;
             // SAFETY: No other thread runs yet.
             unsafe { start::forget_env() };
             Some(start)
@@ -89,7 +95,7 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
         Ok(state_dir.join(MachineFiles::SOCKET))
     };
     match args.command {
-        Command::Run => {
+        Command::Run { .. } => {
             logging::init("info");
             let start = start.context("Read before the runtime")?;
             let running = Running::start(start, &RealWiring::default()).await?;

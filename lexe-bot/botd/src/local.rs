@@ -111,11 +111,11 @@ pub struct About {
     pub halted: Option<String>,
     /// Why the log is unavailable now, if it is.
     pub log: Option<String>,
-    /// How many records the model dropped as not signed by their writer,
-    /// which only a writer's bug or the server's tampering makes.
-    pub dropped: u64,
-    /// The sequence numbers of the last few dropped.
-    pub dropped_last: Vec<u64>,
+    /// How many records were read that no writer signed, or that don't
+    /// open, which only a writer's bug or the server's tampering makes.
+    pub unauthentic: u64,
+    /// The sequence numbers of the last few.
+    pub unauthentic_last: Vec<u64>,
 }
 
 /// A chat, as `chats` lists it.
@@ -174,17 +174,16 @@ impl Conn {
     async fn serve(home: Arc<Home>, stream: UnixStream) {
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
-        let (seq, dropped) = home
-            .log
-            .read(|model| (model.seq(), model.dropped().clone()));
+        let seq = home.log.read(|model| model.seq());
+        let unauthentic = home.log.read_unauthentic();
         let about = LocalReply::About(About {
             home: home.id(),
             account: home.config.account,
             seq,
             halted: home.log.halted(),
             log: home.log.unavailable(),
-            dropped: dropped.count,
-            dropped_last: dropped.last.into(),
+            unauthentic: unauthentic.count,
+            unauthentic_last: unauthentic.last.into(),
         });
         if Self::write(&mut write, &ToCli::Local(about)).await.is_err() {
             return;

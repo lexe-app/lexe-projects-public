@@ -44,9 +44,14 @@ pub struct Start {
     /// Signs the home's records.
     pub home_key: HomeKey,
     pub place: Place,
+    /// How many records that no writer signed, or that don't open, a
+    /// machine home reads before it halts.
+    pub max_unauthentic: u64,
 }
 
 impl Start {
+    pub const MAX_UNAUTHENTIC: u64 = 10_000;
+
     /// As a tenant service if hostd set `$CREDENTIALS_DIRECTORY`, otherwise
     /// from the machine's state directory: `state_dir`, or the default.
     pub fn from_env(state_dir: Option<PathBuf>) -> anyhow::Result<Self> {
@@ -81,6 +86,7 @@ impl Start {
             config,
             home_key,
             place,
+            max_unauthentic: Self::MAX_UNAUTHENTIC,
         })
     }
 
@@ -105,6 +111,7 @@ impl Start {
             config,
             home_key,
             place,
+            max_unauthentic: Self::MAX_UNAUTHENTIC,
         })
     }
 }

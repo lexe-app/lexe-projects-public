@@ -243,7 +243,7 @@ async fn the_local_socket_counts_dropped_records() {
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let local = Connection::open(&socket).await.unwrap();
     assert_eq!(
-        (local.about.dropped, local.about.dropped_last),
+        (local.about.unauthentic, local.about.unauthentic_last),
         (1, vec![seq])
     );
     running.stop().await;

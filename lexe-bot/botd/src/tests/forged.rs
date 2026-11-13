@@ -102,7 +102,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
     // counts what was dropped.
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let mut local = Connection::open(&socket).await.unwrap();
-    assert_eq!(local.about.dropped, 4);
+    assert_eq!(local.about.unauthentic, 4);
     let request = Request::Send {
         chat: c,
         text: "never mind".to_owned(),

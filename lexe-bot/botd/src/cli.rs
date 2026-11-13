@@ -200,8 +200,8 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
         seq,
         halted,
         log,
-        dropped,
-        dropped_last,
+        unauthentic,
+        unauthentic_last,
     } = &conn.about;
     println!("home      {home}");
     println!("account   {account}");
@@ -212,11 +212,11 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
     if let Some(why) = log {
         println!("LOG       {why}");
     }
-    if *dropped > 0 {
-        let last = dropped_last.iter().map(u64::to_string);
+    if *unauthentic > 0 {
+        let last = unauthentic_last.iter().map(u64::to_string);
         let last = last.collect::<Vec<_>>().join(", ");
-        println!("DROPPED   {dropped} records not signed by their writer");
-        println!("          the last at {last}");
+        println!("DROPPED   {unauthentic} records no writer signed, or that");
+        println!("          don't open, the last at {last}");
     }
     loop {
         let message = conn.recv().await?.context("botd hung up")?;
@@ -510,8 +510,8 @@ mod test {
             seq: 0,
             halted: None,
             log: None,
-            dropped: 0,
-            dropped_last: Vec::new(),
+            unauthentic: 0,
+            unauthentic_last: Vec::new(),
         };
         let re = RecordRef {
             writer: WriterId::from_array([2; 16]),

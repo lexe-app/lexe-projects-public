@@ -3,10 +3,17 @@
 
 use std::fs;
 
-use lexe_bot_core::{api::SealedRecord, log::HomeKind};
+use lexe_bot_core::{
+    api::SealedRecord,
+    log::{Body, HomeKind},
+};
 
 use super::*;
-use crate::{cli::Connection, start::MachineFiles};
+use crate::{
+    cli::Connection,
+    start::MachineFiles,
+    test_utils::{Device, TestWiring},
+};
 
 /// Runs a turn on a machine home and stops it, returning the chat and the
 /// replica's bytes.
@@ -62,4 +69,54 @@ async fn a_changed_record_halts_the_home() {
         .unwrap();
     world.backend.replace(last.seq, SealedRecord(sealed));
     assert_halts(&world, &replica).await;
+}
+
+/// Records that no writer signed, or that don't open, take only their hash
+/// in the replica, and a machine home that has read more of them than its
+/// bound halts, saying why, after a restart too.
+#[tokio::test(flavor = "multi_thread")]
+async fn unauthentic_records_fill_nothing() {
+    let world = World::new(HomeKind::Machine).await;
+    let stranger = lexe_crypto::ed25519::KeyPair::from_seed(&[7; 32]);
+    let mut forger =
+        Device::with_signer(&world.account, world.device.writer, stranger);
+    for _ in 0..3 {
+        let chat = chat_id();
+        forger.write(&world.backend, Body::Delete { chat });
+    }
+    let big = Request::Send {
+        chat: chat_id(),
+        text: "x".repeat(500_000),
+        attachments: Vec::new(),
+    };
+    forger.write(
+        &world.backend,
+        Body::Request {
+            request: big,
+            run: None,
+        },
+    );
+    world.backend.append(vec![SealedRecord(vec![0; 100_000])]);
+    let seq = world.backend.log().len() as u64;
+
+    let (running, _) = world.start(Vec::new()).await;
+    running.stop().await;
+    let replica = world.dir.path().join(MachineFiles::REPLICA);
+    assert!(fs::metadata(&replica).unwrap().len() < 20_000);
+
+    // Started again with a bound of 4, it reads the 5 from the replica.
+    let mut start = world.start_config();
+    start.max_unauthentic = 4;
+    let wiring = TestWiring {
+        harness: Arc::new(ScriptedHarness::new(Vec::new())),
+        computer: world.computer.clone(),
+    };
+    let running = Running::start(start, &wiring).await.unwrap();
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let local = Connection::open(&socket).await.unwrap();
+    assert_eq!(local.about.unauthentic, 5);
+    assert_eq!(local.about.unauthentic_last.last(), Some(&seq));
+    let halted = local.about.halted.clone().unwrap();
+    assert!(halted.contains("more than 4"), "{halted}");
+    running.stop().await;
 }
