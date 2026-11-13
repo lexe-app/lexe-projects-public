@@ -10,11 +10,12 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId, NodeId, WriterId},
     log::{
         Body, HomeKind as LogHomeKind, Node, Outcome, Payload, Record,
-        RecordRef, Request, model::Model,
+        RecordRef, Request, SignedRecord, model::Model,
     },
     session::{ComputerState, DeltaField, RunState, ToClient},
 };
 use lexe_byte_array::ByteArray;
+use lexe_crypto::ed25519;
 
 use crate::{
     markdown::{MarkdownStream, MdBlock},
@@ -95,10 +96,11 @@ pub(crate) enum MarkdownField {
 }
 
 impl AccountState {
-    pub fn new(device: WriterId) -> Self {
+    /// The state of an account whose key is `account_pk`, on device `device`.
+    pub fn new(device: WriterId, account_pk: ed25519::PublicKey) -> Self {
         Self {
             device,
-            model: Model::new(),
+            model: Model::new(account_pk),
             outbox: Vec::new(),
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
@@ -116,7 +118,8 @@ impl AccountState {
     // --- Inputs --- //
 
     /// Applies the log's record at `seq`.
-    pub fn apply(&mut self, seq: u64, record: Record) {
+    pub fn apply(&mut self, seq: u64, signed: SignedRecord) {
+        let record = signed.record();
         if record.writer == self.device {
             self.outbox.retain(|mine| mine.n > record.n);
         }
@@ -131,7 +134,7 @@ impl AccountState {
             self.live.retain(|live| live.id != node.id);
         }
         // A rejected record changes nothing, and the model keeps why.
-        let _ = self.model.apply(seq, record);
+        let _ = self.model.apply(seq, signed);
     }
 
     /// Notes a turn that ended early, or a request of this device's that

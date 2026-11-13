@@ -70,8 +70,9 @@ A `chat` update that opens another chat means the old blocks are gone, and a
 
 `Client::fake` serves an in-memory account and a scripted agent, with no
 server.
-Its homes write real log records, which the client reads with the same
-reducer as it will a real log, so the views are those of the real client.
+Its homes write real log records, signed as a real home's are, which the
+client reads with the same reducer as it will a real log, so the views are
+those of the real client.
 
 - Any account number and password sign in, except the password
   `wrong password`, which fails as a wrong password would.

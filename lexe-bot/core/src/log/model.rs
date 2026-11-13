@@ -4,6 +4,14 @@
 //!
 //! # Rules
 //!
+//! A record's signature is checked first, against its writer's key: a
+//! home's own once a `home` record names it, and otherwise the account key,
+//! which signs every device's. So a home's first record must follow the
+//! `home` record that names it. A record that fails is *dropped* as if it
+//! weren't in the log, and [`Model::dropped`] notes it. Unlike a rejected
+//! record, it doesn't count for its writer, so nobody can spend another
+//! writer's `n`.
+//!
 //! Each kind of record has a writer and preconditions (see [`Body`]). A
 //! record that breaks them is *rejected*: it changes nothing but its
 //! writer's count, and [`Model::rejected`] notes it with a [`Rejection`].
@@ -49,23 +57,26 @@
 //! writing the user node twice.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
 };
 
 use lexe_byte_array::ByteArray;
+use lexe_crypto::ed25519;
 
 use crate::{
     ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
         Body, Home, Node, Payload, Prompt, Record, RecordRef, Request, Routine,
-        Settings,
+        Settings, SignedRecord,
     },
 };
 
 /// The log's model. See the [module docs](self).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Model {
+    /// The account key's, which signs devices' records.
+    account_pk: ed25519::PublicKey,
     /// The last sequence number applied, 0 before any.
     seq: u64,
     homes: BTreeMap<HomeId, Home>,
@@ -92,6 +103,7 @@ pub struct Model {
     writers: BTreeMap<WriterId, u64>,
     skips: Vec<Skip>,
     missing: Vec<Range<u64>>,
+    dropped: Dropped,
     rejected: Vec<(u64, Rejection)>,
     stray_answers: Vec<(u64, StrayAnswer)>,
 }
@@ -142,6 +154,14 @@ pub struct Skip {
     pub seq: u64,
 }
 
+/// The records dropped for a signature that isn't their writer's.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Dropped {
+    pub count: u64,
+    /// The sequence numbers of the last few, oldest first.
+    pub last: VecDeque<u64>,
+}
+
 /// Why a record was rejected.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, thiserror::Error)]
 pub enum Rejection {
@@ -149,6 +169,11 @@ pub enum Rejection {
     /// Changes nothing, and isn't noted.
     #[error("Out of sequence order")]
     OutOfOrder,
+    /// Not signed by its writer's key. Dropped as if it weren't in the log:
+    /// unlike a rejected record, it doesn't count for its writer. Noted in
+    /// [`Model::dropped`], not [`Model::rejected`].
+    #[error("Not signed by its writer")]
+    BadSignature,
     #[error("Doesn't open or parse")]
     Unreadable,
     #[error("Its writer's count repeats")]
@@ -236,16 +261,44 @@ struct EarlyAnswer {
 }
 
 impl Model {
-    pub fn new() -> Self {
-        Self::default()
+    /// The model of an empty log, whose devices sign with the account key
+    /// `account_pk`.
+    pub fn new(account_pk: ed25519::PublicKey) -> Self {
+        Self {
+            account_pk,
+            seq: 0,
+            homes: BTreeMap::new(),
+            settings: None,
+            chats: BTreeMap::new(),
+            deleted: BTreeSet::new(),
+            requested_chats: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            routines: BTreeMap::new(),
+            prompts: BTreeMap::new(),
+            requests: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            user_nodes: BTreeMap::new(),
+            early_answers: BTreeMap::new(),
+            writers: BTreeMap::new(),
+            skips: Vec::new(),
+            missing: Vec::new(),
+            dropped: Dropped::default(),
+            rejected: Vec::new(),
+            stray_answers: Vec::new(),
+        }
     }
 
     // --- Reading the log --- //
 
-    /// Applies `record`, at sequence number `seq`. Sequence numbers must
-    /// rise; a gap is noted in [`Self::missing`].
-    pub fn apply(&mut self, seq: u64, record: Record) -> Result<(), Rejection> {
+    /// Applies `record`, at sequence number `seq`, if its writer signed it.
+    /// Sequence numbers must rise; a gap is noted in [`Self::missing`].
+    pub fn apply(
+        &mut self,
+        seq: u64,
+        record: SignedRecord,
+    ) -> Result<(), Rejection> {
         self.advance(seq)?;
+        let record = self.check_signature(seq, record)?;
         let result = self
             .count(seq, &record)
             .and_then(|()| self.apply_body(seq, record));
@@ -272,6 +325,25 @@ impl Model {
         }
         self.seq = seq;
         Ok(())
+    }
+
+    /// The record, if its writer's key signed it; otherwise notes it as
+    /// dropped.
+    fn check_signature(
+        &mut self,
+        seq: u64,
+        signed: SignedRecord,
+    ) -> Result<Record, Rejection> {
+        let home = HomeId::from_array(signed.record.writer.to_array());
+        let pk = self
+            .homes
+            .get(&home)
+            .map_or(&self.account_pk, |home| &home.pk);
+        if !signed.is_signed_by(pk) {
+            self.dropped.note(seq);
+            return Err(Rejection::BadSignature);
+        }
+        Ok(signed.record)
     }
 
     /// Counts the record against its writer, noting a skip.
@@ -805,6 +877,11 @@ impl Model {
         &self.missing
     }
 
+    /// The records dropped for a signature that isn't their writer's.
+    pub fn dropped(&self) -> &Dropped {
+        &self.dropped
+    }
+
     /// The rejected records, by sequence number, and why.
     pub fn rejected(&self) -> &[(u64, Rejection)] {
         &self.rejected
@@ -817,13 +894,32 @@ impl Model {
     }
 }
 
+impl Dropped {
+    /// How many sequence numbers [`Self::last`] keeps.
+    const LAST: usize = 8;
+
+    fn note(&mut self, seq: u64) {
+        self.count += 1;
+        if self.last.len() == Self::LAST {
+            self.last.pop_front();
+        }
+        self.last.push_back(seq);
+    }
+}
+
 #[cfg(test)]
 mod test {
-    use lexe_crypto::ed25519;
+    use std::time::Instant;
+
+    use lexe_crypto::{ed25519, rng::FastRng};
     use proptest::prelude::*;
+    use secrecy::Secret;
 
     use super::*;
-    use crate::log::{Gate, HomeKind, Mode, Outcome, Part, Schedule};
+    use crate::{
+        keys::AgentSecret,
+        log::{Gate, HomeKind, Mode, Outcome, Part, Schedule},
+    };
 
     fn device() -> WriterId {
         WriterId::from_array([0xd0; 16])
@@ -835,6 +931,30 @@ mod test {
 
     fn other_home() -> HomeId {
         HomeId::from_array([0xa2; 16])
+    }
+
+    fn third_home() -> HomeId {
+        HomeId::from_array([0xa3; 16])
+    }
+
+    /// A home that no `home` record names.
+    fn nobodys_home() -> HomeId {
+        HomeId::from_array([0xa9; 16])
+    }
+
+    fn account_key() -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[0xac; 32])
+    }
+
+    /// The key an honest `writer` signs with: a home's own, for the tests'
+    /// homes, and otherwise the account key, as a device's.
+    fn key_of(writer: WriterId) -> ed25519::KeyPair {
+        let id = HomeId::from_array(writer.to_array());
+        let homes = [home(), other_home(), third_home(), nobodys_home()];
+        match homes.contains(&id) {
+            true => home_key(id),
+            false => account_key(),
+        }
     }
 
     fn chat(byte: u8) -> ChatId {
@@ -1004,20 +1124,36 @@ mod test {
         }
     }
 
-    /// A log as it is written: stamps each writer's count and each record's
-    /// sequence number, and applies each to a model.
-    #[derive(Default)]
+    /// A record of `writer`'s, as `v1`.
+    fn record(writer: WriterId, n: u64, body: Body) -> Record {
+        Record {
+            v: Record::VERSION,
+            writer,
+            n,
+            at: 0,
+            body,
+        }
+    }
+
+    /// A log as it is written: signs each record with its writer's key,
+    /// stamps each writer's count and each record's sequence number, and
+    /// applies each to a model.
     struct Log {
         model: Model,
-        /// Every record, at its sequence number minus one.
-        records: Vec<Record>,
+        /// Every record, at its sequence number minus one; `None` for one
+        /// that didn't open.
+        records: Vec<Option<SignedRecord>>,
         counts: BTreeMap<WriterId, u64>,
     }
 
     impl Log {
         /// A log in which a device has added [`home`].
         fn new() -> Self {
-            let mut log = Self::default();
+            let mut log = Self {
+                model: Model::new(*account_key().public_key()),
+                records: Vec::new(),
+                counts: BTreeMap::new(),
+            };
             log.ok(device(), home_body(home(), false));
             log
         }
@@ -1029,18 +1165,55 @@ mod test {
         ) -> (u64, RecordRef, Result<(), Rejection>) {
             let writer = writer.into();
             let n = self.counts.entry(writer).or_default();
-            let record = Record {
-                v: Record::VERSION,
-                writer,
-                n: *n,
-                at: 0,
-                body,
-            };
+            let record = record(writer, *n, body);
             *n += 1;
             let name = record.as_ref();
-            self.records.push(record.clone());
+            let (seq, result) = self.append(&key_of(writer), record);
+            (seq, name, result)
+        }
+
+        /// Appends `record`, signed by `key`, and applies it.
+        fn append(
+            &mut self,
+            key: &ed25519::KeyPair,
+            record: Record,
+        ) -> (u64, Result<(), Rejection>) {
+            let signed = SignedRecord::sign(key, record);
+            self.records.push(Some(signed.clone()));
             let seq = self.records.len() as u64;
-            (seq, name, self.model.apply(seq, record))
+            (seq, self.model.apply(seq, signed))
+        }
+
+        /// Writes `body` as `writer` with its next `n`, signed by `key`,
+        /// which isn't its key.
+        fn forge(
+            &mut self,
+            key: &ed25519::KeyPair,
+            writer: impl Into<WriterId>,
+            body: Body,
+        ) -> (u64, Result<(), Rejection>) {
+            let writer = writer.into();
+            let n = self.counts.get(&writer).copied().unwrap_or(0);
+            self.append(key, record(writer, n, body))
+        }
+
+        /// Forges a record, and checks that the model dropped it, changing
+        /// nothing it shows, its writer's count included.
+        fn forges(
+            &mut self,
+            key: &ed25519::KeyPair,
+            writer: impl Into<WriterId>,
+            body: Body,
+        ) {
+            let before = view(&self.model);
+            let rejected = self.model.rejected().len();
+            let dropped = self.model.dropped().count;
+            let (seq, result) = self.forge(key, writer, body);
+            assert_eq!(result, Err(Rejection::BadSignature), "seq {seq}");
+            assert_eq!(view(&self.model), before, "seq {seq}");
+            assert_eq!(self.model.rejected().len(), rejected);
+            assert_eq!(self.model.dropped().count, dropped + 1);
+            assert_eq!(self.model.dropped().last.back(), Some(&seq));
         }
 
         /// Writes a record the model accepts.
@@ -1275,9 +1448,9 @@ mod test {
         assert_eq!(log.model.stray_answers(), []);
 
         for end in start + 1..=log.records.len() {
-            let mut model = Model::new();
+            let mut model = Model::new(*account_key().public_key());
             for (seq, record) in (1..).zip(log.records[..end].to_vec()) {
-                model.apply(seq, record).unwrap();
+                model.apply(seq, record.unwrap()).unwrap();
             }
             let written = |n: usize| end >= start + n;
             let open = model.open_turn(&c).collect::<Vec<_>>();
@@ -1393,6 +1566,138 @@ mod test {
         assert_eq!(retired.pk, pk);
     }
 
+    /// Routine 1 of `home`, which runs once at 0.
+    fn routine_of(home: HomeId) -> Routine {
+        Routine {
+            id: RoutineId::from_array([1; 16]),
+            home,
+            schedule: Schedule::At { at: 0 },
+            prompt: String::new(),
+            chat: None,
+            enabled: true,
+            deleted: false,
+        }
+    }
+
+    fn prompt_body() -> Body {
+        Body::Prompt(Prompt {
+            system: String::new(),
+            tools: vec![],
+        })
+    }
+
+    /// A record that its writer's key didn't sign is dropped as if it
+    /// weren't in the log: it counts for nobody, so its writer's next record
+    /// takes the same `n`, and only the last few are noted.
+    #[test]
+    fn a_record_signed_by_the_wrong_key_is_dropped() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let stranger = ed25519::KeyPair::from_seed(&[0xee; 32]);
+        let first = log.records.len() as u64 + 1;
+        let new = Body::Request {
+            request: new_chat(c),
+        };
+        log.forges(&stranger, device(), new);
+        log.forges(&stranger, home(), chat_body(c, "Cats", None));
+        log.forges(&account_key(), home(), chat_body(c, "Cats", None));
+
+        let new = log.request(new_chat(c));
+        assert_eq!(new.n, 1);
+        log.ok(home(), chat_body(c, "Cats", None));
+        assert_eq!(log.model.next_n(&home().into()), 1);
+        assert_eq!(log.model.skips(), []);
+        assert_eq!(log.model.rejected(), []);
+        let last = VecDeque::from([first, first + 1, first + 2]);
+        assert_eq!(log.model.dropped(), &Dropped { count: 3, last });
+
+        // Unknown kinds too.
+        for _ in 0..10 {
+            log.forges(&stranger, device(), Body::Unknown);
+        }
+        let end = log.records.len() as u64;
+        let last = log.model.dropped().last.iter().copied();
+        assert!(last.eq(end - 7..=end));
+        assert_eq!(log.model.dropped().count, 13);
+    }
+
+    /// Whoever holds the agent secret, as a host does, has the cloud home's
+    /// key and no other: it can write as the cloud home, and not as a device
+    /// or a machine home.
+    #[test]
+    fn a_host_writes_only_as_the_cloud_home() {
+        let mut log = Log::new();
+        let laptop = other_home();
+        let machine = Home {
+            home_kind: HomeKind::Machine,
+            ..home_record(laptop)
+        };
+        log.ok(device(), Body::Home(machine));
+        let m = chat(1);
+        let new = log.request(new_chat_on(laptop, m));
+        log.ok(laptop, chat_body_on(laptop, m, "Taxes", None));
+        log.ok(laptop, user(1, m, None, Some(new)));
+        log.ok(laptop, tool_call(2, m, 1, Some(Gate::Approval)));
+
+        let host = home_key(home());
+        let request = |request| Body::Request { request };
+        let as_device = [
+            request(send(m)),
+            request(new_chat_on(laptop, chat(2))),
+            request(Request::Approve {
+                chat: m,
+                call: id(2),
+                allow: true,
+                sig: None,
+            }),
+            request(Request::Routine(routine_of(laptop))),
+            Body::Settings(Settings {
+                model: None,
+                mode: Mode::Auto,
+                unattended: true,
+                wallet_budget: None,
+            }),
+            home_body(third_home(), false),
+            home_body(laptop, true),
+            Body::Delete { chat: m },
+        ];
+        for body in as_device {
+            log.forges(&host, device(), body);
+        }
+        let as_laptop = [
+            request(send(m)),
+            chat_body_on(laptop, m, "Pwned", None),
+            approval(3, m, 2, true, None),
+            ack(new),
+            Body::Routine {
+                routine: routine_of(laptop),
+                re: None,
+            },
+            prompt_body(),
+            Body::Unknown,
+        ];
+        for body in as_laptop {
+            log.forges(&host, laptop, body);
+        }
+
+        // What it writes as the cloud home is the cloud home's.
+        log.ok(home(), prompt_body());
+        assert_eq!(pending(&log.model, laptop), [new]);
+        assert_eq!(log.model.dropped().count, 15);
+    }
+
+    /// A home's records count only once a `home` record names it: before,
+    /// they are checked against the account key, and dropped.
+    #[test]
+    fn a_home_writes_only_once_named() {
+        let mut log = Log::new();
+        let laptop = other_home();
+        log.forges(&home_key(laptop), laptop, prompt_body());
+        log.ok(device(), home_body(laptop, false));
+        log.ok(laptop, prompt_body());
+        assert_eq!(log.model.next_n(&laptop.into()), 1);
+    }
+
     /// A writer's count that skips means the server withheld records.
     #[test]
     fn a_withheld_record_shows_as_a_skip() {
@@ -1402,13 +1707,7 @@ mod test {
         log.ok(home(), user(1, c, None, None));
 
         // The server withholds the home's next record.
-        let withheld = Record {
-            v: Record::VERSION,
-            writer: home().into(),
-            n: 2,
-            at: 0,
-            body: assistant(2, c, 1),
-        };
+        let withheld = record(home().into(), 2, assistant(2, c, 1));
         *log.counts.get_mut(&home().into()).unwrap() += 1;
         log.ok(home(), assistant(3, c, 1));
         assert_eq!(
@@ -1421,20 +1720,26 @@ mod test {
         );
         assert_eq!(log.model.next_n(&home().into()), 4);
 
-        // A record the reader has seen again is rejected.
+        // A record the reader has seen is rejected, though its writer signed
+        // it: one with a count seen before, and the very same record again.
         let mut replay = withheld;
         replay.n = 1;
+        let (_, replayed) = log.append(&home_key(home()), replay);
+        assert_eq!(replayed, Err(Rejection::Replayed));
+        let again = log.records[2].clone().unwrap();
+        assert_eq!(again.record().writer, home().into());
         let seq = log.records.len() as u64 + 1;
-        assert_eq!(log.model.apply(seq, replay), Err(Rejection::Replayed));
+        assert_eq!(log.model.apply(seq, again), Err(Rejection::Replayed));
         assert_eq!(log.model.next_n(&home().into()), 4);
+        assert_eq!(log.model.dropped().count, 0);
     }
 
     #[test]
     fn sequence_numbers_and_counts_rise() {
         let mut log = Log::new();
-        let record = log.records[0].clone();
+        let first = log.records[0].clone().unwrap();
         let before = view(&log.model);
-        let out_of_order = log.model.apply(1, record.clone());
+        let out_of_order = log.model.apply(1, first);
         assert_eq!(out_of_order, Err(Rejection::OutOfOrder));
         let out_of_order = log.model.apply_unreadable(0);
         assert_eq!(out_of_order, Err(Rejection::OutOfOrder));
@@ -1450,12 +1755,8 @@ mod test {
         // The largest count has no successor, so it is refused, and the
         // writer's count doesn't wrap.
         let writer = WriterId::from_array([0xee; 16]);
-        let at = |n| Record {
-            v: Record::VERSION,
-            writer,
-            n,
-            at: 0,
-            body: Body::Unknown,
+        let at = |n| {
+            SignedRecord::sign(&account_key(), record(writer, n, Body::Unknown))
         };
         assert_eq!(log.model.apply(5, at(u64::MAX - 1)), Ok(()));
         assert_eq!(log.model.next_n(&writer), u64::MAX);
@@ -1471,7 +1772,7 @@ mod test {
         let mut log = Log::new();
         let (c, d) = (chat(1), chat(2));
         log.ok(device(), home_body(other_home(), false));
-        let retired = HomeId::from_array([0xa3; 16]);
+        let retired = third_home();
         log.ok(device(), home_body(retired, true));
         let new = log.request(new_chat(c));
         log.ok(home(), chat_body(c, "Cats", None));
@@ -1574,15 +1875,11 @@ mod test {
         let n = log.counts[&home().into()];
         let later = Record {
             v: 2,
-            writer: home().into(),
-            n,
-            at: 0,
-            body: head(c, None, None),
+            ..record(home().into(), n, head(c, None, None))
         };
-        let seq = log.records.len() as u64 + 1;
-        log.records.push(later.clone());
         *log.counts.get_mut(&home().into()).unwrap() += 1;
-        assert_eq!(log.model.apply(seq, later), Err(Version));
+        let (_, result) = log.append(&home_key(home()), later);
+        assert_eq!(result, Err(Version));
         assert_eq!(log.model.next_n(&home().into()), n + 1);
         log.ok(home(), Body::Unknown);
 
@@ -1607,11 +1904,6 @@ mod test {
             sig: None,
         };
         Body::Node(node(id(3), chat(1), Some(id(parent)), payload))
-    }
-
-    /// A home that no `home` record names.
-    fn nobodys_home() -> HomeId {
-        HomeId::from_array([0xa9; 16])
     }
 
     /// A record whose `re` answers nothing still applies.
@@ -1784,6 +2076,95 @@ mod test {
         assert_eq!(log.model.prompt(&home()).unwrap().system, "two");
     }
 
+    /// What a cold start costs: opening and applying 100,000 records, as a
+    /// reader of a long log from its start does. Prints the times; run it
+    /// optimized: `cargo test -p lexe-bot-core --release --lib --
+    /// --ignored --nocapture cold_start`.
+    #[test]
+    #[ignore]
+    fn cold_start_cost() {
+        const RECORDS: usize = 100_000;
+        let mut log = Log::new();
+        let c = chat(1);
+        log.ok(home(), chat_body(c, "Cats", None));
+
+        // Turns of four records each: a request, its user node, a reply of
+        // about a paragraph, and the ack.
+        let text = "The quick brown fox jumps over the lazy dog. ".repeat(10);
+        let mut head = None;
+        let mut next_id = 0;
+        while log.records.len() < RECORDS {
+            let request = log.request(Request::Send {
+                chat: c,
+                text: text.clone(),
+                attachments: vec![],
+            });
+            for payload in [
+                Payload::User {
+                    text: text.clone(),
+                    attachments: vec![],
+                    author: device(),
+                    from: Some(request),
+                },
+                Payload::Assistant {
+                    text: text.clone(),
+                    reasoning: None,
+                    model: ModelId::from("glm-5.3"),
+                    usage: None,
+                },
+            ] {
+                next_id += 1;
+                let id = honest_id(next_id);
+                log.ok(home(), Body::Node(node(id, c, head, payload)));
+                head = Some(id);
+            }
+            log.ok(home(), ack(request));
+        }
+        let log_key = AgentSecret::new(Secret::new([1; 32])).derive_log_key();
+        let mut rng = FastRng::from_u64(1);
+        let sealed = log.records[..RECORDS]
+            .iter()
+            .map(|signed| {
+                let record = signed.as_ref().unwrap().record();
+                let key = key_of(record.writer);
+                log_key.seal_record(&mut rng, &key, record).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let bytes = sealed.iter().map(Vec::len).sum::<usize>();
+
+        let start = Instant::now();
+        let opened = sealed
+            .iter()
+            .map(|sealed| log_key.open_record(sealed).unwrap())
+            .collect::<Vec<_>>();
+        let opening = start.elapsed();
+
+        let account_pk = *account_key().public_key();
+        let home_pk = *home_key(home()).public_key();
+        let start = Instant::now();
+        let signed = opened.iter().filter(|signed| {
+            let pk = match signed.record().writer == home().into() {
+                true => &home_pk,
+                false => &account_pk,
+            };
+            signed.is_signed_by(pk)
+        });
+        assert_eq!(signed.count(), RECORDS);
+        let checking = start.elapsed();
+
+        let start = Instant::now();
+        let mut model = Model::new(account_pk);
+        for (seq, record) in (1..).zip(opened) {
+            model.apply(seq, record).unwrap();
+        }
+        let applying = start.elapsed();
+        println!(
+            "{RECORDS} records, {bytes} bytes sealed: opening {opening:?}, \
+             applying {applying:?}, of which checking signatures about \
+             {checking:?}",
+        );
+    }
+
     // --- Property tests --- //
 
     /// The chats an honest device and home work on, apart from those of
@@ -1853,10 +2234,7 @@ mod test {
                     ..node(id, chat, parent, payload)
                 })
             });
-        let other_homes = prop_oneof![
-            Just(other_home()),
-            Just(HomeId::from_array([0xa3; 16])),
-        ];
+        let other_homes = prop_oneof![Just(other_home()), Just(third_home()),];
         prop_oneof![
             (other_homes, any::<bool>(), any::<bool>()).prop_map(
                 |(id, retired, rekeyed)| {
@@ -2253,17 +2631,21 @@ mod test {
                     Action::Garbage { writer, body, odds } => match odds {
                         // Withheld by the server.
                         0 => *log.counts.entry(writer).or_default() += 1,
-                        // Didn't open: pushed as v0, which no writer writes.
+                        // Didn't open.
                         1 => {
-                            log.records.push(Record {
-                                v: 0,
-                                writer,
-                                n: 0,
-                                at: 0,
-                                body: Body::Unknown,
-                            });
+                            log.records.push(None);
                             let seq = log.records.len() as u64;
                             log.model.apply_unreadable(seq).unwrap();
+                        }
+                        // Signed by the wrong key: the cloud home's, as a
+                        // host can, or the account key's for the cloud home.
+                        2 => {
+                            let key = match writer == home().into() {
+                                true => account_key(),
+                                false => home_key(home()),
+                            };
+                            let (_, result) = log.forge(&key, writer, *body);
+                            prop_assert_eq!(result, Err(Rejection::BadSignature));
                         }
                         _ => {
                             let _ = log.write(writer, *body);
@@ -2276,11 +2658,11 @@ mod test {
                 }
             }
 
-            let mut fresh = Model::new();
+            let mut fresh = Model::new(*account_key().public_key());
             for (seq, record) in (1..).zip(log.records.clone()) {
-                match record.v {
-                    0 => fresh.apply_unreadable(seq).unwrap(),
-                    _ => drop(fresh.apply(seq, record)),
+                match record {
+                    Some(record) => drop(fresh.apply(seq, record)),
+                    None => fresh.apply_unreadable(seq).unwrap(),
                 }
             }
             prop_assert_eq!(view(&fresh), view(&log.model));

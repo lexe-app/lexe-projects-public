@@ -444,7 +444,7 @@ fn output_part(part: &Part) -> Option<OutputPart> {
 mod test {
     use lexe_bot_core::{
         ids::{HomeId, ModelId, WriterId},
-        log::{Body, Home, HomeKind, Outcome, Record},
+        log::{Body, Home, HomeKind, Outcome, Record, SignedRecord},
         session::{DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;
@@ -463,6 +463,10 @@ mod test {
 
     fn home() -> HomeId {
         HomeId::from_array([0xa1; 16])
+    }
+
+    fn account_key() -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[0xac; 32])
     }
 
     fn home_key() -> ed25519::KeyPair {
@@ -488,7 +492,7 @@ mod test {
         /// A log with a home, and a chat on it that this device asked for.
         fn new() -> Self {
             let mut log = Self {
-                state: AccountState::new(device()),
+                state: AccountState::new(device(), *account_key().public_key()),
                 seq: 0,
                 counts: HashMap::new(),
             };
@@ -519,10 +523,15 @@ mod test {
             self.append(record)
         }
 
+        /// Appends `record`, signed by its writer's key.
         fn append(&mut self, record: Record) -> RecordRef {
             self.seq += 1;
             let re = record.as_ref();
-            self.state.apply(self.seq, record);
+            let key = match record.writer == home().into() {
+                true => home_key(),
+                false => account_key(),
+            };
+            self.state.apply(self.seq, SignedRecord::sign(&key, record));
             re
         }
 

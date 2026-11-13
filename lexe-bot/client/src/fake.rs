@@ -33,15 +33,13 @@ use lexe_bot_core::{
     keys::{BotSeed, HomeKey, validate_password},
     log::{
         Body, Gate, Home, HomeKind, Mode, Node, Outcome, Part, Payload, Record,
-        RecordRef, Request, Settings, Usage,
+        RecordRef, Request, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     session::{ComputerState, DeltaField, Run, RunState, ToClient, ToHome},
 };
-use lexe_crypto::{
-    ed25519,
-    rng::{RngExt, SysRng},
-};
+use lexe_byte_array::ByteArray;
+use lexe_crypto::{ed25519, rng::SysRng};
 use secrecy::ExposeSecret;
 use serde_json::json;
 
@@ -84,7 +82,7 @@ struct FakeBackend {
 /// The fake server, and the fake homes it serves.
 struct World {
     /// The log, from sequence number 1.
-    log: Vec<Record>,
+    log: Vec<SignedRecord>,
     /// Each writer's count of its records.
     counts: BTreeMap<WriterId, u64>,
     homes: BTreeMap<HomeId, FakeHome>,
@@ -92,6 +90,8 @@ struct World {
     uploads: Vec<Record>,
     /// This device.
     device: WriterId,
+    /// Signs the devices' records.
+    account_key: ed25519::KeyPair,
     account: AccountNumber,
     email: Option<String>,
     credits_cents: i64,
@@ -1121,9 +1121,10 @@ impl Ctx {
 
     /// Appends `record` to the log, for the homes and the client.
     fn append(&self, world: &mut World, record: Record) {
-        let seq = world.append(record.clone());
+        let seq = world.append(record);
+        let signed = world.log.last().expect("Just appended").clone();
         if let Some(client) = self.client.upgrade() {
-            client.update_account(|account| account.state.apply(seq, record));
+            client.update_account(|account| account.state.apply(seq, signed));
         }
     }
 
@@ -1159,6 +1160,7 @@ impl World {
             homes: BTreeMap::new(),
             uploads: Vec::new(),
             device: WriterId::from_rng(&mut rng),
+            account_key: ed25519::KeyPair::from_rng(&mut rng),
             account: AccountNumber::from_rng(&mut rng),
             email,
             credits_cents: 1_000,
@@ -1271,7 +1273,7 @@ impl World {
     }
 
     fn add_home(&mut self, home: HomeId, kind: HomeKind, name: &str, at: u64) {
-        let mut fake = FakeHome::new(home, kind);
+        let mut fake = FakeHome::new(home, kind, self.account_key.public_key());
         // The home reads the log from the start, as `botd` does.
         for (i, record) in self.log.iter().enumerate() {
             let _ = fake.model.apply(i as u64 + 1, record.clone());
@@ -1292,17 +1294,28 @@ impl World {
         );
     }
 
-    /// Appends `record` to the log; returns its sequence number.
+    /// Signs `record` with its writer's key and appends it to the log;
+    /// returns its sequence number.
     fn append(&mut self, record: Record) -> u64 {
         let count = self.counts.entry(record.writer).or_default();
         *count = (*count).max(record.n + 1);
-        self.log.push(record.clone());
+        let signed = SignedRecord::sign(self.key_of(record.writer), record);
+        self.log.push(signed.clone());
         let seq = self.log.len() as u64;
         for home in self.homes.values_mut() {
             // A rejected record changes nothing; botd would log it.
-            let _ = home.model.apply(seq, record.clone());
+            let _ = home.model.apply(seq, signed.clone());
         }
         seq
+    }
+
+    /// The key `writer` signs with: a home's own, and otherwise the account
+    /// key, as a device's.
+    fn key_of(&self, writer: WriterId) -> &ed25519::KeyPair {
+        match self.homes.get(&HomeId::from_array(writer.to_array())) {
+            Some(home) => home.key.key_pair(),
+            None => &self.account_key,
+        }
     }
 
     /// Writes `body` as `writer`, at `at`; returns its name.
@@ -1322,11 +1335,12 @@ impl World {
 
     /// `home`, or a stand-in for a home whose account a sign-up replaced
     /// while its tasks still run. The stand-in has no session, and the
-    /// reducer rejects what it writes.
+    /// reducer drops what it writes, as no `home` record names it.
     fn home(&mut self, home: HomeId) -> &mut FakeHome {
-        self.homes
-            .entry(home)
-            .or_insert_with(|| FakeHome::new(home, HomeKind::Machine))
+        let account_pk = self.account_key.public_key();
+        self.homes.entry(home).or_insert_with(|| {
+            FakeHome::new(home, HomeKind::Machine, account_pk)
+        })
     }
 
     fn credits(&self) -> Option<CreditsView> {
@@ -1337,7 +1351,8 @@ impl World {
 
     /// The account as a client that just read the whole log has it.
     fn account(&self) -> Account {
-        let mut state = AccountState::new(self.device);
+        let account_pk = *self.account_key.public_key();
+        let mut state = AccountState::new(self.device, account_pk);
         for (i, record) in self.log.iter().enumerate() {
             state.apply(i as u64 + 1, record.clone());
         }
@@ -1353,7 +1368,7 @@ impl World {
             email: self.email.clone(),
             password_change: None,
             account_key: ed25519::KeyPair::from_seed(
-                &SysRng::new().gen_bytes(),
+                self.account_key.secret_key(),
             ),
             state,
         }
@@ -1361,12 +1376,17 @@ impl World {
 }
 
 impl FakeHome {
-    fn new(id: HomeId, kind: HomeKind) -> Self {
+    /// A home of the account whose key is `account_pk`.
+    fn new(
+        id: HomeId,
+        kind: HomeKind,
+        account_pk: &ed25519::PublicKey,
+    ) -> Self {
         Self {
             id,
             kind,
             key: HomeKey::from_rng(&mut SysRng::new()),
-            model: Model::new(),
+            model: Model::new(*account_pk),
             taken: BTreeSet::new(),
             busy: BTreeSet::new(),
             stopping: BTreeSet::new(),

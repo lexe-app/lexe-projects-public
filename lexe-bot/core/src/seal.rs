@@ -220,7 +220,10 @@ mod test {
     use crate::{
         ids::{ChatId, WriterId},
         keys::AgentSecret,
-        log::Body,
+        log::{
+            Body,
+            model::{Model, Rejection},
+        },
     };
 
     fn log_key(byte: u8) -> LogKey {
@@ -273,6 +276,46 @@ mod test {
     }
 
     proptest! {
+        /// A key holder who changes any one bit of a sealed record's
+        /// plaintext, frame and all, makes a record that doesn't open, or
+        /// that the model drops: never one that it applies.
+        #[test]
+        fn a_changed_bit_never_applies(bit in any::<prop::sample::Index>()) {
+            let key = log_key(1);
+            let mut rng = FastRng::from_u64(1);
+            let writer = writer_key();
+            // A device's, which an empty model applies.
+            let record = Record {
+                body: Body::Delete {
+                    chat: ChatId::from_array([2; 16]),
+                },
+                ..record(0)
+            };
+            let json = serde_json::to_vec(&record).unwrap();
+            let sig = SignedRecord::sign_json(&writer, &json);
+            let mut plaintext = Vec::new();
+            frame::write(&mut plaintext, &[sig.as_slice(), &json].concat());
+            let mut seal = |plaintext: &[u8]| {
+                key.0.encrypt(&mut rng, &[LogKey::RECORD_AAD], None, &|out| {
+                    out.extend_from_slice(plaintext)
+                })
+            };
+            // `None` for a record that doesn't open.
+            let apply = |sealed: &[u8]| {
+                let opened = key.open_record(sealed).ok()?;
+                Some(Model::new(*writer.public_key()).apply(1, opened))
+            };
+
+            prop_assert_eq!(apply(&seal(&plaintext)), Some(Ok(())));
+            let bit = bit.index(plaintext.len() * 8);
+            plaintext[bit / 8] ^= 1 << (bit % 8);
+            let result = apply(&seal(&plaintext));
+            prop_assert!(
+                matches!(result, None | Some(Err(Rejection::BadSignature))),
+                "{result:?}",
+            );
+        }
+
         #[test]
         fn padme_rounds_up_little(len in 0usize..=1 << 30) {
             let padded = frame::padme(len);
