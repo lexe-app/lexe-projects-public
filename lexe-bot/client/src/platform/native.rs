@@ -5,14 +5,14 @@
 //! read.
 
 use std::{
-    fs::Permissions,
-    path::Path,
+    fs::{OpenOptions, Permissions, TryLockError},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures_channel::mpsc;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, future};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::runtime::Handle;
 use tokio_tungstenite::{
@@ -22,7 +22,7 @@ use tokio_tungstenite::{
 
 use crate::platform::{
     BoxFuture, CONNECT_TIMEOUT, HTTP_TIMEOUT, HttpRequest, HttpResponse, Kept,
-    KeptData, Method, Platform, PlatformError, Socket, SocketMessage,
+    KeptData, Lease, Method, Platform, PlatformError, Socket, SocketMessage,
 };
 
 /// The app's [`Platform`].
@@ -33,6 +33,9 @@ pub struct NativePlatform {
     db: Arc<Mutex<Connection>>,
     /// Where secrets go; `None` for the database.
     secrets: Option<Arc<dyn SecretStore>>,
+    /// The file whose lock is the lease; `None` in memory, where this
+    /// client is the only one.
+    lock: Option<PathBuf>,
 }
 
 /// Where the app keeps secrets, such as the OS keychain.
@@ -75,7 +78,13 @@ impl NativePlatform {
         #[cfg(unix)]
         helpers::make_private(dir, &path).map_err(storage)?;
         let db = Connection::open(&path).map_err(storage)?;
-        Self::with_db(runtime, db, secrets)
+        let lock = dir.join("lexe-bot.lock");
+        helpers::create_private(&lock).map_err(storage)?;
+        let platform = Self::with_db(runtime, db, secrets)?;
+        Ok(Self {
+            lock: Some(lock),
+            ..platform
+        })
     }
 
     fn with_db(
@@ -126,6 +135,7 @@ impl NativePlatform {
             tls: Arc::new(tls),
             db: Arc::new(Mutex::new(db)),
             secrets,
+            lock: None,
         })
     }
 
@@ -298,6 +308,32 @@ impl Platform for NativePlatform {
         })
     }
 
+    /// A lock on a file in the data directory, which a second process
+    /// finds held.
+    fn lease(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<Lease>, PlatformError>> {
+        let Some(path) = self.lock.clone() else {
+            return Box::pin(async { Ok(Some(Lease::new(()))) });
+        };
+        Box::pin(async move {
+            let file = OpenOptions::new().write(true).open(&path);
+            let file = file.map_err(storage)?;
+            match file.try_lock() {
+                Ok(()) => Ok(Some(Lease::new(file))),
+                Err(TryLockError::WouldBlock) => Ok(None),
+                Err(TryLockError::Error(e)) => Err(storage(e)),
+            }
+        })
+    }
+
+    /// Processes can't ask each other.
+    fn ask_for_lease(&self) {}
+
+    fn lease_asked(&self) -> BoxFuture<'static, ()> {
+        Box::pin(future::pending())
+    }
+
     fn load_log(
         &self,
         after: u64,
@@ -438,7 +474,7 @@ fn storage(error: impl std::fmt::Display) -> PlatformError {
 }
 
 mod helpers {
-    use std::{fs::OpenOptions, io};
+    use std::io;
 
     use super::*;
 
@@ -616,6 +652,19 @@ mod test {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// One process at a time holds the lease on a data directory.
+    #[tokio::test]
+    async fn leases_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || NativePlatform::open(Handle::current(), dir.path(), None);
+        let (first, second) = (open().unwrap(), open().unwrap());
+        let lease = first.lease().await.unwrap();
+        assert!(lease.is_some());
+        assert!(second.lease().await.unwrap().is_none());
+        drop(lease);
+        assert!(second.lease().await.unwrap().is_some());
     }
 
     /// An existing database, and its directory, become this user's alone,

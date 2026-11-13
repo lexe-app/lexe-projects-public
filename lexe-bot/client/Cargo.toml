@@ -60,6 +60,7 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = [
     "AbortSignal",
     "BinaryType",
+    "BroadcastChannel",
     "CloseEvent",
     "DomException",
     "Headers",

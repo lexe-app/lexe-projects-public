@@ -254,7 +254,7 @@ export type Intent = { "kind": "sign_up", password: string, email: string | null
 /**
  * The invite that signing up needs, except on a dev server.
  */
-invite: string | null, } | { "kind": "discard_sign_up" } | { "kind": "sign_in", 
+invite: string | null, } | { "kind": "use_here" } | { "kind": "discard_sign_up" } | { "kind": "sign_in", 
 /**
  * As typed: ten digits, spaces allowed.
  */
@@ -408,7 +408,7 @@ account: string,
 /**
  * The code, in groups of four letters and digits.
  */
-code: string, } | { "kind": "ready", account: AccountView, } | { "kind": "locked", 
+code: string, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "locked", 
 /**
  * The account number, as `1234 567 890`.
  */

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use futures_channel::mpsc;
+use futures_channel::{mpsc, oneshot};
 use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
@@ -70,8 +70,8 @@ use crate::{
     config::Config,
     intent::Intent,
     platform::{
-        BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Method, Platform,
-        PlatformError, Socket, SocketMessage, native::NativePlatform,
+        BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Lease, Method,
+        Platform, PlatformError, Socket, SocketMessage, native::NativePlatform,
     },
     update::Update,
     view::{
@@ -816,6 +816,24 @@ struct TestPlatform {
     servers: Arc<Mutex<Servers>>,
     /// Fails to store the outbox's records, as a full disk would.
     full: AtomicBool,
+    /// The lease, as the tabs of one browser share it.
+    leases: Arc<Mutex<Leases>>,
+}
+
+#[derive(Default)]
+struct Leases {
+    held: bool,
+    /// The holder's, which an ask fires.
+    asked: Vec<oneshot::Sender<()>>,
+}
+
+/// Lets the lease go once dropped.
+struct TestLease(Arc<Mutex<Leases>>);
+
+impl Drop for TestLease {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().held = false;
+    }
 }
 
 impl Platform for TestPlatform {
@@ -954,6 +972,31 @@ impl Platform for TestPlatform {
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         self.native.clear()
     }
+
+    fn lease(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<Lease>, PlatformError>> {
+        let mut leases = self.leases.lock().unwrap();
+        let lease = (!leases.held).then(|| {
+            leases.held = true;
+            Lease::new(TestLease(self.leases.clone()))
+        });
+        Box::pin(async { Ok(lease) })
+    }
+
+    fn ask_for_lease(&self) {
+        for asked in self.leases.lock().unwrap().asked.drain(..) {
+            let _ = asked.send(());
+        }
+    }
+
+    fn lease_asked(&self) -> BoxFuture<'static, ()> {
+        let (asked, heard) = oneshot::channel();
+        self.leases.lock().unwrap().asked.push(asked);
+        Box::pin(async {
+            let _ = heard.await;
+        })
+    }
 }
 
 // --- The tests --- //
@@ -1065,6 +1108,7 @@ fn client() -> (Client, Arc<TestPlatform>) {
         native: NativePlatform::new(Handle::current()),
         servers: Arc::new(Mutex::new(Servers::default())),
         full: AtomicBool::new(false),
+        leases: Arc::default(),
     });
     (Client::new(config(), platform.clone()), platform)
 }
@@ -1113,6 +1157,7 @@ async fn sign_in_elsewhere(
         native: NativePlatform::new(Handle::current()),
         servers: platform.servers.clone(),
         full: AtomicBool::new(false),
+        leases: Arc::default(),
     });
     let client = Client::new(config(), platform);
     let mut watch = Watch::new(&client);
@@ -1759,9 +1804,15 @@ async fn holds_intents_while_starting() {
     client.dispatch(Intent::Lock);
     let mut watch = Watch::new(&client);
     watch
-        .until("locked", |w| matches!(w.session, Some(SessionView::Locked { .. })))
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { .. }))
+        })
         .await;
-    let seed = platform.native.load_secret("seed".to_owned()).await.unwrap();
+    let seed = platform
+        .native
+        .load_secret("seed".to_owned())
+        .await
+        .unwrap();
     assert_eq!(seed, None);
 }
 
@@ -2000,6 +2051,40 @@ async fn finishes_a_sign_up_whose_answer_was_lost() {
                     ..
                 })
             )
+        })
+        .await;
+}
+
+/// One client at a time has the account on a device: a second shows that
+/// it is open elsewhere, does nothing else, and takes it with `use_here`,
+/// which locks the first.
+#[tokio::test]
+async fn one_client_at_a_time() {
+    let (first, platform) = client();
+    let mut watch = Watch::new(&first);
+    sign_up(&first, &mut watch).await;
+
+    let tab = Arc::new(TestPlatform {
+        native: NativePlatform::new(Handle::current()),
+        servers: platform.servers.clone(),
+        full: AtomicBool::new(false),
+        leases: platform.leases.clone(),
+    });
+    let second = Client::new(config(), tab);
+    let mut second_watch = Watch::new(&second);
+    let elsewhere = |w: &Watch| {
+        matches!(w.session, Some(SessionView::OpenElsewhere { .. }))
+    };
+    second_watch.until("open elsewhere", elsewhere).await;
+    second.dispatch(Intent::SignOut);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(elsewhere(&second_watch));
+
+    second.dispatch(Intent::UseHere);
+    watch.until("the first let go", elsewhere).await;
+    second_watch
+        .until("started here", |w| {
+            matches!(w.session, Some(SessionView::SignedOut { .. }))
         })
         .await;
 }

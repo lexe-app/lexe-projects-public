@@ -136,6 +136,8 @@ those of the real client.
 - `stop` stops a turn, including one waiting for an approval.
 - Settings take effect at once, and a home writes each routine it is asked
   for, but runs none.
+- One tab at a time has the account, as with the real client: a second
+  shows `open_elsewhere` until `use_here`.
 
 ## Intents
 
@@ -143,6 +145,7 @@ those of the real client.
 |---|---|---|
 | `sign_up` | password, email, invite | `session`: working, then `recovery_code` |
 | `discard_sign_up` | | `session`: `signed_out` with no unfinished sign-up |
+| `use_here` | | from `open_elsewhere`: the other tab or window locks and lets go, and this one starts |
 | `sign_in` | account, password | `session`: working, then `ready` |
 | `recover` | account, code, password | as for `sign_in` |
 | `recovery_code_saved` | | `session`: `ready` |
@@ -179,7 +182,11 @@ Where the server asks for an invite, `sign_up` without a good one ends
 A sign-up whose answer was lost may have gone through: `signed_out`'s
 `sign_up_unfinished` says so, and the next `sign_up` with the same password
 finishes it, whatever else it says, while another password fails.
-Every intent waits until the session has left `starting`.
+Every intent waits until the session has left `starting`, then runs.
+One client at a time has the account on a device, a tab or a window, so that
+no two write as the same device: another shows `open_elsewhere`, and does
+nothing until `use_here`, which on the web asks the one that has it to lock
+and let go. Natively, where processes can't ask, it only tries again.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.
 
@@ -187,7 +194,7 @@ attachment lists are empty unless another client sent some.
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked` |
+| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked`, `open_elsewhere` |
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

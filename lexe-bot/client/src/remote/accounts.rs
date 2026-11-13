@@ -71,6 +71,13 @@ impl Ctx {
     };
 
     pub(super) async fn account(&self, intent: Intent) {
+        // Without the lease, a client does nothing but ask for it.
+        let held = self.lock().lease.is_some();
+        match intent {
+            Intent::UseHere if !held => return self.use_here().await,
+            _ if !held => return,
+            _ => (),
+        }
         match intent {
             Intent::SignUp {
                 password,

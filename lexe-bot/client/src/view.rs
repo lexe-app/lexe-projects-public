@@ -45,6 +45,10 @@ pub enum SessionView {
     },
     /// Signed in and unlocked.
     Ready { account: AccountView },
+    /// Another tab or window on this device has the account open, and one
+    /// at a time may. `use_here` asks it to let go, and takes the account
+    /// here; natively, where processes can't ask each other, it tries again.
+    OpenElsewhere { error: Option<ErrorView> },
     /// Signed in, but locked until `unlock` with the password.
     Locked {
         /// The account number, as `1234 567 890`.

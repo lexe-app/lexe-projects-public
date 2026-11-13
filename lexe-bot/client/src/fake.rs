@@ -52,7 +52,7 @@ use crate::{
     intent::Intent,
     keys::Keys,
     password::check_password,
-    platform::{BoxFuture, Platform},
+    platform::{BoxFuture, Lease, Platform},
     view::{
         ComputerView, CreditsView, ErrorKind, ErrorView, HomeState,
         PairingState, SessionStep, SessionTask, SyncState, WakeStep,
@@ -69,19 +69,21 @@ impl Client {
     /// if `signed_in`. See the [module docs](self).
     pub fn fake(platform: Arc<dyn Platform>, signed_in: bool) -> Self {
         let world = World::seed(platform.now_ms());
-        let session = match signed_in {
-            true => Session::Ready(Box::new(world.account())),
-            false => Session::SignedOut { error: None },
-        };
         let backend = FakeBackend {
             world: Arc::new(Mutex::new(world)),
+            signed_in,
+            lease: Arc::default(),
         };
-        Self::with_backend(platform, session, Box::new(backend))
+        Self::with_backend(platform, Session::Starting, Box::new(backend))
     }
 }
 
 struct FakeBackend {
     world: Arc<Mutex<World>>,
+    /// Whether the account starts signed in.
+    signed_in: bool,
+    /// As the real client's: one client at a time has the account.
+    lease: Arc<Mutex<Option<Lease>>>,
 }
 
 /// The fake server, and the fake homes it serves.
@@ -141,15 +143,19 @@ struct Ctx {
     world: Arc<Mutex<World>>,
     client: Weak<Inner>,
     platform: Arc<dyn Platform>,
+    signed_in: bool,
+    lease: Arc<Mutex<Option<Lease>>>,
 }
 
 impl Backend for FakeBackend {
+    fn start(&self, inner: &Arc<Inner>) {
+        let ctx = self.ctx(inner);
+        let start = async move { ctx.take_lease(false).await };
+        inner.platform.spawn(Box::pin(start));
+    }
+
     fn run(&self, inner: &Arc<Inner>, effect: Effect) {
-        let ctx = Ctx {
-            world: self.world.clone(),
-            client: Arc::downgrade(inner),
-            platform: inner.platform.clone(),
-        };
+        let ctx = self.ctx(inner);
         let task: BoxFuture<'static, ()> = match effect {
             Effect::Account(intent) =>
                 Box::pin(async move { ctx.account(intent).await }),
@@ -174,6 +180,18 @@ impl Backend for FakeBackend {
     }
 }
 
+impl FakeBackend {
+    fn ctx(&self, inner: &Arc<Inner>) -> Ctx {
+        Ctx {
+            world: self.world.clone(),
+            client: Arc::downgrade(inner),
+            platform: inner.platform.clone(),
+            signed_in: self.signed_in,
+            lease: self.lease.clone(),
+        }
+    }
+}
+
 // --- The account --- //
 
 impl Ctx {
@@ -182,7 +200,51 @@ impl Ctx {
     /// How often the agent streams a piece.
     const DELTA_INTERVAL: Duration = Duration::from_millis(30);
 
+    /// Takes the lease, asking the client that holds it to let go if
+    /// `ask`, then shows the account as it starts; or shows that another
+    /// client has it.
+    async fn take_lease(&self, ask: bool) {
+        if ask {
+            self.platform.ask_for_lease();
+        }
+        let tries = if ask { 40 } else { 1 };
+        for _ in 0..tries {
+            if let Ok(Some(lease)) = self.platform.lease().await {
+                *self.held() = Some(lease);
+                // Asked for it, this client lets it go.
+                let ctx = self.clone();
+                self.platform.spawn(Box::pin(async move {
+                    ctx.platform.lease_asked().await;
+                    ctx.held().take();
+                    let session = Session::OpenElsewhere { error: None };
+                    ctx.update(|current| *current = session);
+                }));
+                let session = match self.signed_in {
+                    true => Session::Ready(Box::new(self.lock().account())),
+                    false => Session::SignedOut { error: None },
+                };
+                return self.update(|current| *current = session);
+            }
+            self.platform.sleep(Duration::from_millis(250)).await;
+        }
+        let error = ask.then(|| {
+            ErrorView::new(ErrorKind::Other, "It's still open elsewhere")
+        });
+        self.update(|current| *current = Session::OpenElsewhere { error });
+    }
+
+    fn held(&self) -> MutexGuard<'_, Option<Lease>> {
+        self.lease.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     async fn account(&self, intent: Intent) {
+        // Without the lease, a client does nothing but ask for it.
+        let held = self.held().is_some();
+        match intent {
+            Intent::UseHere if !held => return self.take_lease(true).await,
+            _ if !held => return,
+            _ => (),
+        }
         match intent {
             Intent::SignUp {
                 password, email, ..

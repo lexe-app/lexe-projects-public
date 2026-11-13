@@ -16,6 +16,19 @@ pub mod native;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+/// A client's hold on what its device keeps. Dropping it lets go.
+pub struct Lease {
+    _held: Box<dyn MaybeSendSync>,
+}
+
+impl Lease {
+    pub fn new(held: impl MaybeSendSync + 'static) -> Self {
+        Self {
+            _held: Box::new(held),
+        }
+    }
+}
+
 /// The longest an HTTP request may take, its body read.
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest opening a WebSocket may take.
@@ -140,6 +153,21 @@ pub trait Platform: MaybeSendSync + 'static {
 
     /// Deletes everything stored: the replica, values and secrets.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
+
+    // --- The lease --- //
+
+    /// Takes the lease on what this device keeps of the account, which one
+    /// client holds at a time, so that no two write as this device: `None`
+    /// while another holds it.
+    fn lease(&self)
+    -> BoxFuture<'static, Result<Option<Lease>, PlatformError>>;
+
+    /// Asks the client that holds the lease to let it go, where clients can
+    /// ask: on the web, but not between processes.
+    fn ask_for_lease(&self);
+
+    /// Completes once another client asks this one to let go of the lease.
+    fn lease_asked(&self) -> BoxFuture<'static, ()>;
 }
 
 /// An entry of the log, as the replica keeps it.

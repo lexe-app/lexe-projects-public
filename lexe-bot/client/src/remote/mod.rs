@@ -45,7 +45,7 @@ use crate::{
     config::Config,
     intent::Intent,
     keys::{Device, Keys},
-    platform::{BoxFuture, Platform, PlatformError},
+    platform::{BoxFuture, Lease, Platform, PlatformError},
     remote::{
         http::{ApiError, Http},
         sessions::Command,
@@ -101,7 +101,16 @@ struct Shared {
     /// Tells the outbox's keeper that the outbox changed.
     outbox: Option<UnboundedSender<()>>,
     /// The account's intents, which one task runs in turn.
-    intents: Option<UnboundedSender<Intent>>,
+    intents: Option<UnboundedSender<Job>>,
+    /// This client's hold on what the device keeps, while it has it.
+    lease: Option<Lease>,
+}
+
+/// What the task that runs the account's intents does, in turn.
+enum Job {
+    Intent(Intent),
+    /// Another client asked for the lease.
+    Release,
 }
 
 /// What the device keeps of its account: enough to unlock it offline.
@@ -169,10 +178,15 @@ impl Backend for Remote {
         let (intents, mut queued) = mpsc::unbounded();
         ctx.lock().intents = Some(intents);
         inner.platform.spawn(Box::pin(async move {
-            ctx.start().await;
+            if ctx.take_lease().await {
+                ctx.start().await;
+            }
             // One at a time, so that what one keeps can't race another's.
-            while let Some(intent) = queued.next().await {
-                ctx.account(intent).await;
+            while let Some(job) = queued.next().await {
+                match job {
+                    Job::Intent(intent) => ctx.account(intent).await,
+                    Job::Release => ctx.release().await,
+                }
             }
         }));
     }
@@ -187,7 +201,7 @@ impl Backend for Remote {
                 shared.epoch += 1;
             }
             if let Some(intents) = &shared.intents {
-                let _ = intents.unbounded_send(intent);
+                let _ = intents.unbounded_send(Job::Intent(intent));
             }
             return;
         }
@@ -219,6 +233,15 @@ impl Backend for Remote {
             Effect::Append(_) => return ctx.outbox_changed(),
         };
         ctx.spawn_task(task);
+    }
+}
+
+/// A client that is gone lets go of the lease, and its intents' task ends.
+impl Drop for Remote {
+    fn drop(&mut self) {
+        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.lease = None;
+        shared.intents = None;
     }
 }
 
@@ -256,6 +279,69 @@ impl Ctx {
     /// What the backend sends with each ping on a socket a client reads,
     /// which a page can see, unlike the ping: no entry, nor data.
     const KEEPALIVE: &str = r#"{"keepalive":true}"#;
+
+    // --- The lease --- //
+
+    /// How many times `use_here` tries for the lease, and how far apart.
+    const LEASE_TRIES: u32 = 40;
+    const LEASE_RETRY: Duration = Duration::from_millis(250);
+
+    /// Takes the lease, unless another client holds it: whether it did.
+    async fn take_lease(&self) -> bool {
+        let error = match self.platform.lease().await {
+            Ok(Some(lease)) => {
+                self.hold(lease);
+                return true;
+            }
+            Ok(None) => None,
+            Err(e) => Some(e.into()),
+        };
+        let error = error.map(|e: TaskError| e.view());
+        self.set_session(Session::OpenElsewhere { error });
+        false
+    }
+
+    /// Asks the client that holds the lease to let go, and takes it, then
+    /// opens what the device keeps.
+    async fn use_here(&self) {
+        self.platform.ask_for_lease();
+        for _ in 0..Self::LEASE_TRIES {
+            match self.platform.lease().await {
+                Ok(Some(lease)) => {
+                    self.hold(lease);
+                    return self.start().await;
+                }
+                Ok(None) => self.platform.sleep(Self::LEASE_RETRY).await,
+                Err(e) => {
+                    let error = Some(TaskError::from(e).view());
+                    return self.set_session(Session::OpenElsewhere { error });
+                }
+            }
+        }
+        let error =
+            ErrorView::new(ErrorKind::Other, "It's still open elsewhere");
+        let error = Some(error);
+        self.set_session(Session::OpenElsewhere { error });
+    }
+
+    /// Holds `lease`, until another client asks for it.
+    fn hold(&self, lease: Lease) {
+        self.lock().lease = Some(lease);
+        let ctx = self.clone();
+        self.platform.spawn(Box::pin(async move {
+            ctx.platform.lease_asked().await;
+            if let Some(intents) = &ctx.lock().intents {
+                let _ = intents.unbounded_send(Job::Release);
+            }
+        }));
+    }
+
+    /// Lets the lease go to the client that asked: the account locks here.
+    async fn release(&self) {
+        self.end_session().await;
+        self.lock().lease = None;
+        self.set_session(Session::OpenElsewhere { error: None });
+    }
 
     // --- Storage --- //
 

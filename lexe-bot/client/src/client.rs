@@ -124,6 +124,10 @@ pub(crate) enum Session {
         number: AccountNumber,
         error: Option<ErrorView>,
     },
+    /// Another client on this device holds the lease.
+    OpenElsewhere {
+        error: Option<ErrorView>,
+    },
 }
 
 /// A signed-in, unlocked account.
@@ -229,7 +233,8 @@ impl Inner {
             _ => {
                 let now = self.platform.now_ms();
                 let held = std::mem::take(&mut state.held).into_iter();
-                held.flat_map(|intent| state.dispatch(intent, now)).collect()
+                held.flat_map(|intent| state.dispatch(intent, now))
+                    .collect()
             }
         };
         state.emit();
@@ -277,7 +282,8 @@ impl State {
             | Intent::Unlock { .. }
             | Intent::Lock
             | Intent::SignOut
-            | Intent::ChangePassword { .. } => vec![Effect::Account(intent)],
+            | Intent::ChangePassword { .. }
+            | Intent::UseHere => vec![Effect::Account(intent)],
             Intent::RecoveryCodeSaved => {
                 if let Session::RecoveryCode { .. } = self.session {
                     let account = self.session.take_account();
@@ -336,6 +342,9 @@ impl State {
     fn render(&mut self) -> Views {
         let session = match &self.session {
             Session::Starting => SessionView::Starting,
+            Session::OpenElsewhere { error } => SessionView::OpenElsewhere {
+                error: error.clone(),
+            },
             Session::SignedOut { error } => SessionView::SignedOut {
                 error: error.clone(),
                 sign_up_unfinished: self.sign_up_unfinished,
@@ -396,6 +405,7 @@ impl Session {
             Self::RecoveryCode { account, .. } | Self::Ready(account) =>
                 Some(account),
             Self::Starting
+            | Self::OpenElsewhere { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::Locked { .. } => None,
@@ -408,6 +418,7 @@ impl Session {
             Self::RecoveryCode { account, .. } | Self::Ready(account) =>
                 Some(account),
             Self::Starting
+            | Self::OpenElsewhere { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::Locked { .. } => None,
@@ -421,6 +432,7 @@ impl Session {
             Self::RecoveryCode { account, .. } | Self::Ready(account) =>
                 Some(account),
             Self::Starting
+            | Self::OpenElsewhere { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::Locked { .. } => None,
@@ -687,6 +699,7 @@ impl Account {
             }),
             Intent::SignUp { .. }
             | Intent::DiscardSignUp
+            | Intent::UseHere
             | Intent::SignIn { .. }
             | Intent::Recover { .. }
             | Intent::RecoveryCodeSaved

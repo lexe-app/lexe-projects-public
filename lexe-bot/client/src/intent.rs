@@ -24,6 +24,9 @@ pub enum Intent {
         /// The invite that signing up needs, except on a dev server.
         invite: Option<String>,
     },
+    /// Takes the account here from the other tab or window that has it
+    /// open, while the session is `open_elsewhere`.
+    UseHere,
     /// Forgets a sign-up this device began and didn't finish, so that the
     /// next `sign_up` starts another.
     DiscardSignUp,

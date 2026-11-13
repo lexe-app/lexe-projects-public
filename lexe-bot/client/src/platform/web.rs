@@ -12,13 +12,13 @@ use std::{
     time::Duration,
 };
 
-use futures_channel::mpsc;
-use futures_util::StreamExt;
+use futures_channel::{mpsc, oneshot};
+use futures_util::{StreamExt, future};
 use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AbortSignal, BinaryType, CloseEvent, Headers, IdbCursor,
+    AbortSignal, BinaryType, BroadcastChannel, CloseEvent, Headers, IdbCursor,
     IdbCursorDirection, IdbCursorWithValue, IdbDatabase, IdbFactory,
     IdbKeyRange, IdbObjectStore, IdbRequest, IdbTransaction,
     IdbTransactionMode, MessageChannel, MessageEvent,
@@ -27,7 +27,7 @@ use web_sys::{
 
 use crate::platform::{
     BoxFuture, CONNECT_TIMEOUT, HTTP_TIMEOUT, HttpRequest, HttpResponse, Kept,
-    KeptData, Method, Platform, PlatformError, Socket, SocketMessage,
+    KeptData, Lease, Method, Platform, PlatformError, Socket, SocketMessage,
 };
 
 /// The browser's [`Platform`].
@@ -51,12 +51,23 @@ extern "C" {
 impl WebPlatform {
     const DB_NAME: &str = "lexe-bot";
     const DB_VERSION: u32 = 2;
+    /// The Web Lock that is the lease, and the channel that asks for it.
+    const LEASE: &str = "lexe-bot";
     const LOG: &str = "replica";
     const KV: &str = "kv";
     const SECRETS: &str = "secrets";
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The page's Web Locks, where it has them.
+    fn locks() -> Option<JsValue> {
+        let navigator =
+            js_sys::Reflect::get(&js_sys::global(), &"navigator".into())
+                .ok()?;
+        let locks = js_sys::Reflect::get(&navigator, &"locks".into()).ok()?;
+        (!locks.is_undefined()).then_some(locks)
     }
 
     /// The database, opened and set up on first use.
@@ -543,6 +554,89 @@ impl Platform for WebPlatform {
             Ok(())
         })
     }
+
+    /// A Web Lock, held until the promise its callback gives settles, which
+    /// dropping the lease does. Where there are no Web Locks, as in Node,
+    /// this client is the only one.
+    fn lease(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<Lease>, PlatformError>> {
+        Box::pin(async {
+            let Some(locks) = Self::locks() else {
+                return Ok(Some(Lease::new(())));
+            };
+            let mut release = None;
+            let held = Promise::new(&mut |resolve, _reject| {
+                release = Some(resolve);
+            });
+            let release = release.expect("Set at once");
+            let (granted, got) = oneshot::channel();
+            let callback = Closure::once_into_js(move |lock: JsValue| {
+                let granted_now = !lock.is_null();
+                let _ = granted.send(granted_now);
+                match granted_now {
+                    true => JsValue::from(held),
+                    false => JsValue::UNDEFINED,
+                }
+            });
+            let options = js_sys::Object::new();
+            let available = js_sys::Reflect::set(
+                &options,
+                &"ifAvailable".into(),
+                &JsValue::TRUE,
+            );
+            available.map_err(storage)?;
+            let request = js_sys::Reflect::get(&locks, &"request".into());
+            let request = request.map_err(storage)?;
+            let request = request.unchecked_into::<js_sys::Function>();
+            let name = JsValue::from(Self::LEASE);
+            request
+                .call3(&locks, &name, &options, &callback)
+                .map_err(storage)?;
+            match got.await {
+                Ok(true) => Ok(Some(Lease::new(WebLease(release)))),
+                _ => Ok(None),
+            }
+        })
+    }
+
+    fn ask_for_lease(&self) {
+        if Self::locks().is_none() {
+            return;
+        }
+        if let Ok(channel) = BroadcastChannel::new(Self::LEASE) {
+            let _ = channel.post_message(&"release".into());
+            channel.close();
+        }
+    }
+
+    /// Where there are no Web Locks, nobody asks; Node, besides, would keep
+    /// running while a channel listens.
+    fn lease_asked(&self) -> BoxFuture<'static, ()> {
+        let channel = match Self::locks() {
+            Some(_) => BroadcastChannel::new(Self::LEASE).ok(),
+            None => None,
+        };
+        let Some(channel) = channel else {
+            return Box::pin(future::pending());
+        };
+        Box::pin(async move {
+            let asked = Promise::new(&mut |resolve, _reject| {
+                channel.set_onmessage(Some(&resolve));
+            });
+            let _ = JsFuture::from(asked).await;
+            channel.close();
+        })
+    }
+}
+
+/// A held Web Lock, which dropping lets go.
+struct WebLease(js_sys::Function);
+
+impl Drop for WebLease {
+    fn drop(&mut self) {
+        let _ = self.0.call0(&JsValue::NULL);
+    }
 }
 
 fn network(error: JsValue) -> PlatformError {
@@ -692,6 +786,22 @@ mod test {
         );
         let error = refused.await;
         assert!(matches!(error, Err(PlatformError::Network(_))));
+    }
+
+    /// One client at a time holds the lease, where there are Web Locks, as
+    /// in a browser.
+    #[wasm_bindgen_test]
+    async fn leases_one_at_a_time() {
+        let platform = WebPlatform::new();
+        if WebPlatform::locks().is_none() {
+            return;
+        }
+        let lease = platform.lease().await.unwrap();
+        assert!(lease.is_some());
+        assert!(platform.lease().await.unwrap().is_none());
+        drop(lease);
+        platform.sleep(Duration::from_millis(10)).await;
+        assert!(platform.lease().await.unwrap().is_some());
     }
 
     /// Where there is IndexedDB, as in a browser: elsewhere, storage says
