@@ -108,6 +108,11 @@ pub struct About {
     pub seq: u64,
     /// Why the home halted and runs nothing, if it has.
     pub halted: Option<String>,
+    /// How many records the model dropped as not signed by their writer,
+    /// which only a writer's bug or the server's tampering makes.
+    pub dropped: u64,
+    /// The sequence numbers of the last few dropped.
+    pub dropped_last: Vec<u64>,
 }
 
 /// A chat, as `chats` lists it.
@@ -166,11 +171,16 @@ impl Conn {
     async fn serve(home: Arc<Home>, stream: UnixStream) {
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
+        let (seq, dropped) = home
+            .log
+            .read(|model| (model.seq(), model.dropped().clone()));
         let about = LocalReply::About(About {
             home: home.id(),
             account: home.config.account,
-            seq: home.log.read(|model| model.seq()),
+            seq,
             halted: home.log.halted(),
+            dropped: dropped.count,
+            dropped_last: dropped.last.into(),
         });
         if Self::write(&mut write, &ToCli::Local(about)).await.is_err() {
             return;

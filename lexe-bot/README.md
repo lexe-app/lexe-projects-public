@@ -80,6 +80,8 @@ secret, can't write as it.
 It refuses to start if the log names no key for it, or another.
 It acts only on what the reducer accepts: requests signed with the account
 key, and its own.
+`botd status` counts the records the reducer dropped as not signed by their
+writer, which only a writer's bug or the server's tampering makes.
 
 It starts in one of two ways:
 

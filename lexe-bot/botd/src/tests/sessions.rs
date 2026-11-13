@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::TokenMessage,
     ids::WriterId,
-    log::{HomeKind, Outcome},
+    log::{Body, HomeKind, Outcome},
     session::{
         ClientEvent, ClientSession, PairingCode, RunState, ToClient, ToHome,
     },
@@ -226,6 +226,26 @@ async fn pairing() {
     assert_eq!(other.event().await, ClientEvent::PairRequired);
     other.pair(&code).await;
     assert_eq!(other.event().await, ClientEvent::PairFailed);
+    running.stop().await;
+}
+
+/// The local socket tells how many records the model dropped as not
+/// signed by their writer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_local_socket_counts_dropped_records() {
+    let world = World::new(HomeKind::Machine).await;
+    let stranger = ed25519::KeyPair::from_seed(&[7; 32]);
+    let mut forger =
+        Device::with_signer(&world.account, world.device.writer, stranger);
+    forger.write(&world.backend, Body::Delete { chat: chat_id() });
+    let seq = world.backend.log().len() as u64;
+    let (running, _) = world.start(Vec::new()).await;
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let local = Connection::open(&socket).await.unwrap();
+    assert_eq!(
+        (local.about.dropped, local.about.dropped_last),
+        (1, vec![seq])
+    );
     running.stop().await;
 }
 
