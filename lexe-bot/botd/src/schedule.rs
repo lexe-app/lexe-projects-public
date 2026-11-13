@@ -2,12 +2,13 @@
 //! as its latest `routine` record, from a device's `routine` request or
 //! from the agent's own tools.
 //!
-//! The home fires each routine while it is up, by writing the routine's
-//! request as its own, which it then answers as any other. A one-off
-//! routine is turned off as it fires. A cloud home leaves its next alarm
-//! with the backend whenever it changes, and before it stops, so that the
-//! backend wakes it then. Unless the settings allow unattended work,
-//! nothing fires.
+//! The home runs an occurrence of a routine by writing the routine's
+//! request as its own, with `run` naming the occurrence, and answers it as
+//! any other. The log keeps each routine's last run, so a home that was
+//! down runs once what came due meanwhile: the latest occurrence it missed.
+//! A cloud home leaves its next alarm with the backend whenever it changes,
+//! and before it stops, so that the backend wakes it then. Unless the
+//! settings allow unattended work, nothing runs.
 
 use std::{collections::BTreeMap, str::FromStr, sync::Arc, time::Duration};
 
@@ -17,7 +18,7 @@ use lexe_bot_agent::tools::{Tool, ToolContext, ToolError};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
-        Body, Gate, Mode, Request, Routine, Schedule,
+        Body, Gate, Mode, Request, Routine, RoutineRun, Schedule,
         model::{Model, PendingRequest},
     },
 };
@@ -55,59 +56,60 @@ pub fn answer(
     }
 }
 
-/// When `routine` next fires after `after`, in unix milliseconds, if it is
-/// on. A one-off routine is due from its time until it fires.
+/// The first occurrence of `routine` after `after`, in unix milliseconds,
+/// if it is on.
 pub fn next_fire(routine: &Routine, after: u64) -> Option<u64> {
-    if !routine.enabled || routine.deleted {
-        return None;
-    }
-    match &routine.schedule {
-        Schedule::At { at } => Some(*at),
-        Schedule::Cron { expr, tz } => {
-            let cron = Cron::from_str(expr).ok()?;
-            let tz = TimeZone::get(tz).ok()?;
-            let after = Timestamp::from_millisecond(after as i64).ok()?;
-            let next = cron.next(after, &tz)?;
-            u64::try_from(next.as_millisecond()).ok()
-        }
-        Schedule::Unknown => None,
+    helpers::occurrence(routine, after, true)
+}
+
+/// After when `routine`'s occurrences count: its last run, and its latest
+/// change, so that a routine changed or turned back on starts afresh. A
+/// one-off counts from before its time until it runs.
+fn counts_after(
+    routine: &Routine,
+    last_run: Option<u64>,
+    changed: Option<u64>,
+) -> u64 {
+    match routine.schedule {
+        Schedule::At { .. } => last_run.unwrap_or(0),
+        _ => last_run.max(changed).unwrap_or(0),
     }
 }
 
-/// What the schedule does at an instant, from the routines, their last
-/// runs and the clock alone.
+/// What the schedule does at an instant, from the routines, after when
+/// each one's occurrences count, and the clock alone.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Due {
-    /// The routines to fire now.
-    pub fire: Vec<RoutineId>,
+    /// The occurrences to run now.
+    pub runs: Vec<RoutineRun>,
     /// When the home must next be up, in unix milliseconds: the earliest
     /// occurrence not yet run, which is now or past while one is due.
     pub alarm: Option<u64>,
 }
 
-/// What of `routines` is due at `now`, and the next alarm. A routine's
-/// occurrences after its last run, or after `since` if it has none, are due
-/// once their time comes.
-pub fn due(
-    routines: &[Routine],
-    last_runs: &BTreeMap<RoutineId, u64>,
-    since: u64,
-    now: u64,
-) -> Due {
-    let next = |routine: &Routine| {
-        let after = last_runs.get(&routine.id).copied().unwrap_or(since);
-        next_fire(routine, after)
-    };
-    let fire = routines
-        .iter()
-        .filter(|routine| next(routine).is_some_and(|at| at <= now))
-        .map(|routine| routine.id)
-        .collect();
-    let alarm = routines.iter().filter_map(next).min();
-    Due { fire, alarm }
+/// What of `routines`, each with after when its occurrences count, is due
+/// at `now`, and the next alarm. Of a routine's occurrences due, only the
+/// latest runs, so a home that was down runs once what it missed.
+pub fn due(routines: &[(Routine, u64)], now: u64) -> Due {
+    let mut runs = Vec::new();
+    let mut alarm = None::<u64>;
+    for (routine, after) in routines {
+        let Some(next) = next_fire(routine, *after) else {
+            continue;
+        };
+        alarm = Some(alarm.map_or(next, |alarm| alarm.min(next)));
+        if next <= now {
+            let at = helpers::occurrence(routine, now, false).unwrap_or(next);
+            runs.push(RoutineRun {
+                routine: routine.id,
+                at,
+            });
+        }
+    }
+    Due { runs, alarm }
 }
 
-/// Fires each of the home's routines as it comes due, for as long as the
+/// Runs each of the home's routines as it comes due, for as long as the
 /// home runs, and on a cloud home leaves the next alarm with the backend.
 pub async fn run(home: Arc<Home>) {
     /// The wall clock may jump, as when the machine sleeps, so the schedule
@@ -121,31 +123,40 @@ pub async fn run(home: Arc<Home>) {
     };
     let cloud = matches!(home.place, Place::Cloud { .. });
     let mut applied = home.log.subscribe();
-    // TODO(ai): Each routine's last run from the model, once a routine's
-    // requests say which run they are, so that a home that wakes fires what
-    // came due while it slept.
-    let since = time::now_ms();
-    let mut last_runs = BTreeMap::new();
+    // The occurrence each routine last tried to run, which isn't tried again
+    // even if it failed.
+    let mut tried = BTreeMap::<RoutineId, u64>::new();
     let mut alarm = Alarm::default();
     while home.log.halted().is_none() {
-        let routines =
-            home.log.read(|model| helpers::routines(model, home.id()));
+        let routines = home.log.read_routines(|model, changed| {
+            helpers::routines(model, changed, home.id())
+        });
+        let routines = routines
+            .into_iter()
+            .map(|(routine, after)| {
+                let tried = tried.get(&routine.id).copied().unwrap_or(0);
+                (routine, after.max(tried))
+            })
+            .collect::<Vec<_>>();
         let now = time::now_ms();
-        let due = due(&routines, &last_runs, since, now);
+        let due = due(&routines, now);
 
         // The alarm counts what is due, so that a home that dies while
-        // firing is woken to fire it.
+        // running it is woken to run it.
         let left = !cloud || alarm.leave(&home, due.alarm).await;
-        for routine in routines.iter().filter(|r| due.fire.contains(&r.id)) {
-            let id = routine.id;
-            tracing::info!("Routine {id} fires");
-            // A one-off routine is off even if its request was refused.
-            if let Err(error) = helpers::fire(&home, routine).await {
-                tracing::warn!("Routine {id} didn't fire: {error}");
+        for run in &due.runs {
+            let id = run.routine;
+            let Some((routine, _)) = routines.iter().find(|(r, _)| r.id == id)
+            else {
+                continue;
+            };
+            tracing::info!("Routine {id} runs");
+            if let Err(error) = helpers::fire(&home, routine, run.at).await {
+                tracing::warn!("Routine {id} didn't run: {error}");
             }
-            last_runs.insert(id, now);
+            tried.insert(id, run.at);
         }
-        if !due.fire.is_empty() {
+        if !due.runs.is_empty() {
             continue;
         }
 
@@ -360,26 +371,26 @@ impl Tool for CreateRoutine {
 }
 
 impl ListRoutines {
-    /// Lists the home's routines.
+    /// Lists the home's routines, with when each last ran and runs next.
     fn list(&self) -> String {
-        let now = time::now_ms();
-        let routines = self.0.log.read(|model| {
+        let shown = |at: u64| {
+            let at = Timestamp::from_millisecond(i64::try_from(at).ok()?);
+            at.ok().map(|at| at.to_string())
+        };
+        let routines = self.0.log.read_routines(|model, changed| {
             model
                 .routines()
                 .filter(|routine| routine.home == self.0.home)
                 .map(|routine| {
-                    let next = next_fire(routine, now)
-                        .and_then(|at| {
-                            Timestamp::from_millisecond(at as i64).ok()
-                        })
-                        .map(|at| at.to_string());
+                    let after = helpers::after(model, changed, routine);
                     json!({
                         "id": routine.id,
                         "schedule": routine.schedule,
                         "prompt": routine.prompt,
                         "chat": routine.chat,
                         "enabled": routine.enabled,
-                        "next": next,
+                        "last_run": model.last_run(&routine.id).and_then(shown),
+                        "next": next_fire(routine, after).and_then(shown),
                     })
                 })
                 .collect::<Vec<_>>()
@@ -509,8 +520,14 @@ mod helpers {
         Ok(())
     }
 
-    /// The home's routines, unless the settings forbid unattended work.
-    pub(super) fn routines(model: &Model, home: HomeId) -> Vec<Routine> {
+    /// The home's routines, each with after when its occurrences count,
+    /// unless the settings forbid unattended work. `changed` says when each
+    /// routine last changed.
+    pub(super) fn routines(
+        model: &Model,
+        changed: &BTreeMap<RoutineId, u64>,
+        home: HomeId,
+    ) -> Vec<(Routine, u64)> {
         let unattended = model.settings().is_none_or(|s| s.unattended);
         if !unattended {
             return Vec::new();
@@ -518,15 +535,57 @@ mod helpers {
         model
             .routines()
             .filter(|routine| routine.home == home)
-            .cloned()
+            .map(|routine| (routine.clone(), after(model, changed, routine)))
             .collect()
     }
 
-    /// Writes `routine`'s request as the home's own, turning a one-off routine
-    /// off in the same append.
+    /// After when `routine`'s occurrences count, from the model and when
+    /// each routine last changed.
+    pub(super) fn after(
+        model: &Model,
+        changed: &BTreeMap<RoutineId, u64>,
+        routine: &Routine,
+    ) -> u64 {
+        let last_run = model.last_run(&routine.id);
+        counts_after(routine, last_run, changed.get(&routine.id).copied())
+    }
+
+    /// The nearest occurrence of `routine` after `from` if `later`, else at
+    /// or before it, in unix milliseconds, if the routine is on.
+    pub(super) fn occurrence(
+        routine: &Routine,
+        from: u64,
+        later: bool,
+    ) -> Option<u64> {
+        if !routine.enabled || routine.deleted {
+            return None;
+        }
+        match &routine.schedule {
+            Schedule::At { at } => {
+                let fits = if later { *at > from } else { *at <= from };
+                fits.then_some(*at)
+            }
+            Schedule::Cron { expr, tz } => {
+                let cron = Cron::from_str(expr).ok()?;
+                let tz = TimeZone::get(tz).ok()?;
+                let from = i64::try_from(from).ok()?;
+                let from = Timestamp::from_millisecond(from).ok()?;
+                let at = match later {
+                    true => cron.next(from, &tz),
+                    false => cron.last(from, &tz),
+                }?;
+                u64::try_from(at.as_millisecond()).ok()
+            }
+            Schedule::Unknown => None,
+        }
+    }
+
+    /// Writes the request that runs `routine`'s occurrence `at`, as the
+    /// home's own.
     pub(super) async fn fire(
         home: &Home,
         routine: &Routine,
+        at: u64,
     ) -> Result<(), AppendError> {
         let text = routine.prompt.clone();
         let request = match routine.chat {
@@ -543,19 +602,13 @@ mod helpers {
                 model: None,
             },
         };
-        let mut bodies = Vec::new();
-        if let Schedule::At { .. } = routine.schedule {
-            let off = Routine {
-                enabled: false,
-                ..routine.clone()
-            };
-            bodies.push(Body::Routine {
-                routine: off,
-                re: None,
-            });
-        }
-        bodies.push(Body::Request { request, run: None });
-        home.log.append(bodies).await?;
+        let run = Some(RoutineRun {
+            routine: routine.id,
+            at,
+        });
+        home.log
+            .append(vec![Body::Request { request, run }])
+            .await?;
         Ok(())
     }
 
@@ -597,8 +650,9 @@ mod test {
         time.parse::<Timestamp>().unwrap().as_millisecond() as u64
     }
 
-    /// What's due comes from the routines, their last runs and the clock,
-    /// and the alarm counts what's due.
+    /// What's due comes from the routines, after when their occurrences
+    /// count, and the clock alone. Of a routine's occurrences due, only the
+    /// latest runs, and the alarm counts what's due.
     #[test]
     fn due_routines_and_the_alarm() {
         let daily = Schedule::Cron {
@@ -608,48 +662,70 @@ mod test {
         let at = Schedule::At {
             at: ms("2026-11-13T12:00:00Z"),
         };
-        let routines = [routine(1, daily), routine(2, at)];
-        let since = ms("2026-11-13T08:00:00Z");
-        let none = BTreeMap::new();
+        let (daily, once) = (routine(1, daily), routine(2, at));
+        let run = |routine: &Routine, at: &str| RoutineRun {
+            routine: routine.id,
+            at: ms(at),
+        };
+        // Both, with after when each one's occurrences count.
+        let counted = |last_runs: [Option<&str>; 2], changed: &str| {
+            let changed = Some(ms(changed));
+            [&daily, &once]
+                .into_iter()
+                .zip(last_runs)
+                .map(|(r, last)| {
+                    (r.clone(), counts_after(r, last.map(ms), changed))
+                })
+                .collect::<Vec<_>>()
+        };
+        let fresh = counted([None, None], "2026-11-13T08:00:00Z");
 
         // Before either: nothing due, and the alarm at the first.
-        let early = ms("2026-11-13T08:30:00Z");
-        let first = due(&routines, &none, since, early);
-        assert_eq!(first.fire, []);
+        let first = due(&fresh, ms("2026-11-13T08:30:00Z"));
+        assert_eq!(first.runs, []);
         assert_eq!(first.alarm, Some(ms("2026-11-13T09:00:00Z")));
 
         // Past both: both due, and the alarm at the earlier, past.
         let late = ms("2026-11-13T13:00:00Z");
-        let both = due(&routines, &none, since, late);
-        assert_eq!(both.fire, [routines[0].id, routines[1].id]);
+        let both = due(&fresh, late);
+        let runs = [
+            run(&daily, "2026-11-13T09:00:00Z"),
+            run(&once, "2026-11-13T12:00:00Z"),
+        ];
+        assert_eq!(both.runs, runs);
         assert_eq!(both.alarm, Some(ms("2026-11-13T09:00:00Z")));
 
-        // The daily one ran at 9: due again tomorrow.
-        let ran =
-            BTreeMap::from([(routines[0].id, ms("2026-11-13T09:00:01Z"))]);
-        let again = due(&routines[..1], &ran, since, late);
-        assert_eq!(again.fire, []);
+        // Each ran: the daily one is due again tomorrow, the one-off never.
+        let last_runs =
+            [Some("2026-11-13T09:00:00Z"), Some("2026-11-13T12:00:00Z")];
+        let ran = counted(last_runs, "2026-11-13T08:00:00Z");
+        let again = due(&ran, late);
+        assert_eq!(again.runs, []);
         assert_eq!(again.alarm, Some(ms("2026-11-14T09:00:00Z")));
 
-        // Without a last run, what came before `since` isn't due.
-        let later = ms("2026-11-13T10:00:00Z");
-        let before = due(&routines[..1], &none, later, late);
-        assert_eq!(before.fire, []);
+        // Down for three days: the latest occurrence missed runs, once.
+        let woken = due(&ran, ms("2026-11-16T10:00:00Z"));
+        assert_eq!(woken.runs, [run(&daily, "2026-11-16T09:00:00Z")]);
+
+        // What came before a routine's last change isn't due, but a
+        // one-off is due from its time until it runs.
+        let changed = counted([None, None], "2026-11-13T12:30:00Z");
+        assert_eq!(due(&changed, late).runs, [runs[1]]);
 
         // Off or deleted: never due.
         let off = Routine {
             enabled: false,
-            ..routines[1].clone()
+            ..once.clone()
         };
         let gone = Routine {
             deleted: true,
-            ..routines[1].clone()
+            ..once.clone()
         };
-        let never = due(&[off, gone], &none, since, late);
+        let never = due(&[(off, 0), (gone, 0)], late);
         assert_eq!(
             never,
             Due {
-                fire: Vec::new(),
+                runs: Vec::new(),
                 alarm: None,
             }
         );

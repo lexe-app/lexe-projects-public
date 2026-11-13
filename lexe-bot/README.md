@@ -63,6 +63,9 @@ and a replica of the log's ciphertext, as a cache, so a home killed anywhere
 picks up from the log.
 A stop is not in the log, so a home killed after a stop reached it, and
 before the stopped turn ended, goes on with the turn when it starts again.
+A routine runs as a request the home writes with `run` naming the
+occurrence, so the log has each routine's last run, and a home that was
+down runs once what came due meanwhile: the latest occurrence it missed.
 
 The log only grows.
 A machine home whose replica holds more records than the backend's log, or

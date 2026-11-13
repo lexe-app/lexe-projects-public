@@ -41,25 +41,52 @@ impl Cron {
     /// A time that a change of offset skips is taken as the time after the
     /// gap, and one it repeats as the first.
     pub fn next(&self, after: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
-        let mut date = after.to_zoned(tz.clone()).date();
+        self.nearest(after, tz, true)
+    }
+
+    /// The last time at or before `until` that the expression matches in
+    /// `tz`, taking times as [`Self::next`] does.
+    pub fn last(&self, until: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
+        self.nearest(until, tz, false)
+    }
+
+    /// The nearest match after `from` if `later`, else at or before it.
+    fn nearest(
+        &self,
+        from: Timestamp,
+        tz: &TimeZone,
+        later: bool,
+    ) -> Option<Timestamp> {
+        let mut date = from.to_zoned(tz.clone()).date();
         for _ in 0..Self::HORIZON_DAYS {
             if self.matches_day(date) {
-                for hour in Self::bits(self.hours) {
-                    for minute in Self::bits(self.minutes) {
-                        let time = DateTime::from_parts(
-                            date,
-                            jiff::civil::time(hour as i8, minute as i8, 0, 0),
-                        );
-                        let Ok(zoned) = time.to_zoned(tz.clone()) else {
-                            continue;
-                        };
-                        if zoned.timestamp() > after {
-                            return Some(zoned.timestamp());
-                        }
-                    }
+                let minutes = self.minutes;
+                let mut times = Self::bits(self.hours).flat_map(|hour| {
+                    Self::bits(minutes).map(move |minute| (hour, minute))
+                });
+                let matches = |(hour, minute): (u32, u32)| {
+                    let time =
+                        jiff::civil::time(hour as i8, minute as i8, 0, 0);
+                    let zoned = DateTime::from_parts(date, time)
+                        .to_zoned(tz.clone())
+                        .ok()?;
+                    let at = zoned.timestamp();
+                    let fits = if later { at > from } else { at <= from };
+                    fits.then_some(at)
+                };
+                let found = match later {
+                    true => times.find_map(matches),
+                    false => times.rev().find_map(matches),
+                };
+                if found.is_some() {
+                    return found;
                 }
             }
-            date = date.tomorrow().ok()?;
+            date = match later {
+                true => date.tomorrow(),
+                false => date.yesterday(),
+            }
+            .ok()?;
         }
         None
     }
@@ -121,7 +148,7 @@ impl Cron {
     }
 
     /// The values whose bits are set, in order.
-    fn bits(bits: u64) -> impl Iterator<Item = u32> {
+    fn bits(bits: u64) -> impl DoubleEndedIterator<Item = u32> {
         (0..64).filter(move |value| Self::has(bits, *value))
     }
 }
@@ -204,6 +231,37 @@ mod test {
         let cron = Cron::from_str("0 0 31 2 *").unwrap();
         let after = "2026-01-01T00:00:00Z".parse().unwrap();
         assert_eq!(cron.next(after, &TimeZone::UTC), None);
+    }
+
+    #[test]
+    fn last_matches() {
+        let last = |expr: &str, until: &str| {
+            let cron = Cron::from_str(expr).unwrap();
+            let until = until.parse::<Timestamp>().unwrap();
+            let last = cron.last(until, &TimeZone::UTC).unwrap();
+            last.to_string()
+        };
+        // Every day at 9:00: from after it, at it, and from before it.
+        let daily = "0 9 * * *";
+        assert_eq!(last(daily, "2026-11-13T10:00:00Z"), "2026-11-13T09:00:00Z");
+        assert_eq!(last(daily, "2026-11-13T09:00:00Z"), "2026-11-13T09:00:00Z");
+        assert_eq!(last(daily, "2026-11-13T08:59:59Z"), "2026-11-12T09:00:00Z");
+        // Every 15 minutes.
+        let quarters = "*/15 * * * *";
+        assert_eq!(
+            last(quarters, "2026-11-13T08:44:00Z"),
+            "2026-11-13T08:30:00Z",
+        );
+        // Weekdays at 8:30: from a Sunday back to Friday.
+        let weekdays = "30 8 * * 1-5";
+        assert_eq!(
+            last(weekdays, "2026-11-15T20:00:00Z"),
+            "2026-11-13T08:30:00Z",
+        );
+        // The 31st of February never came.
+        let cron = Cron::from_str("0 0 31 2 *").unwrap();
+        let until = "2026-01-01T00:00:00Z".parse().unwrap();
+        assert_eq!(cron.last(until, &TimeZone::UTC), None);
     }
 
     #[test]

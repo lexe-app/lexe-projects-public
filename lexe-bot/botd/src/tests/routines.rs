@@ -2,7 +2,9 @@
 
 use lexe_bot_core::{
     ids::{RoutineId, WriterId},
-    log::{Body, HomeKind, Mode, Outcome, Routine, Schedule, Settings},
+    log::{
+        Body, HomeKind, Mode, Outcome, Routine, RoutineRun, Schedule, Settings,
+    },
 };
 
 use super::*;
@@ -44,10 +46,8 @@ async fn a_routine_fires_and_leaves_its_alarm() {
     let home = world.home;
     let (running, _) = world.start(vec![vec![say("Here is the news")]]).await;
 
-    let soon = Schedule::At {
-        at: time::now_ms() + 300,
-    };
-    let once = routine(home, soon, "Check the news");
+    let at = time::now_ms() + 300;
+    let once = routine(home, Schedule::At { at }, "Check the news");
     let daily = routine(home, daily_at_nine(), "Good morning");
     let bad = Schedule::Cron {
         expr: "61 * * * *".to_owned(),
@@ -63,7 +63,7 @@ async fn a_routine_fires_and_leaves_its_alarm() {
     assert!(model.routine(&daily.id).is_some());
     assert!(model.routine(&bad.id).is_none());
 
-    // It fires, starting a new chat with its prompt, from the home.
+    // It runs, starting a new chat with its prompt, from the home.
     let chat = world
         .until("the routine's chat", |model| {
             chat_starting(model, "Check the news")
@@ -81,8 +81,20 @@ async fn a_routine_fires_and_leaves_its_alarm() {
         panic!("Not a user node");
     };
     assert_eq!(author, WriterId::from(home));
-    // The one-off is off now, so it never fires again.
-    assert!(!model.routine(&once.id).unwrap().enabled);
+    // The log has its run, so it never runs again.
+    assert_eq!(model.last_run(&once.id), Some(at));
+    let runs = test_utils::records(&world.backend, &world.account)
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Request { run, .. } => run,
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let run = RoutineRun {
+        routine: once.id,
+        at,
+    };
+    assert_eq!(runs, [run]);
 
     // The alarm is the daily one's next time.
     let next = schedule::next_fire(&daily, time::now_ms()).unwrap() / 1000;
@@ -159,4 +171,41 @@ async fn a_failed_alarm_update() {
         })
         .await;
     running.stop().await;
+}
+
+/// A home woken after a routine came due runs it then, and once: the log
+/// has the run, so the home started again runs nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_woken_home_fires_what_came_due() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let (running, _) = world.start(Vec::new()).await;
+    let at = time::now_ms() + 300;
+    let once = routine(home, Schedule::At { at }, "While you slept");
+    let re = world.request(Request::Routine(once.clone()));
+    world.answered(re).await;
+    running.stop().await;
+
+    // Down when it came due.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(chat_starting(&world.model(), "While you slept").is_none());
+
+    let (running, _) = world.start(vec![vec![say("Caught up")]]).await;
+    let chat = world
+        .until("the routine's chat", |model| {
+            chat_starting(model, "While you slept")
+        })
+        .await;
+    world
+        .path_is(chat, &["user: While you slept", "assistant: Caught up"])
+        .await;
+    running.stop().await;
+    assert_eq!(world.model().last_run(&once.id), Some(at));
+
+    let records = world.backend.log().len();
+    let (running, _) = world.start(Vec::new()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    running.stop().await;
+    assert_eq!(world.backend.log().len(), records);
+    assert_clean(&world.model(), &home);
 }

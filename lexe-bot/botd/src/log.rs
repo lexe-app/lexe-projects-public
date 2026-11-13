@@ -25,7 +25,7 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{LogEntry, SealedRecord},
-    ids::{ChatId, NodeId, WriterId},
+    ids::{ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
         Body, Record, RecordRef,
@@ -73,6 +73,9 @@ struct Seen {
     model: Model,
     /// Each chat's latest `head` record that the model took.
     moves: BTreeMap<ChatId, HeadMove>,
+    /// When each routine's latest record that the model took was written,
+    /// in unix milliseconds by the home's clock, as only homes write them.
+    changed: BTreeMap<RoutineId, u64>,
     /// Each record's ciphertext's hash, by sequence number from 1.
     hashes: Vec<[u8; 32]>,
 }
@@ -82,6 +85,7 @@ impl Seen {
         Self {
             model: Model::new(account_pk),
             moves: BTreeMap::new(),
+            changed: BTreeMap::new(),
             hashes: Vec::new(),
         }
     }
@@ -187,6 +191,16 @@ impl HomeLog {
     ) -> T {
         let seen = self.seen.read().unwrap();
         f(&seen.model, &seen.moves)
+    }
+
+    /// Reads the model, and when each routine last changed. `f` must not
+    /// block.
+    pub fn read_routines<T>(
+        &self,
+        f: impl FnOnce(&Model, &BTreeMap<RoutineId, u64>) -> T,
+    ) -> T {
+        let seen = self.seen.read().unwrap();
+        f(&seen.model, &seen.changed)
     }
 
     /// The last sequence number applied, which changes as records arrive.
@@ -421,6 +435,7 @@ impl HomeLog {
         let Seen {
             model,
             moves,
+            changed,
             hashes,
         } = &mut *seen;
         let hash = sha256::digest(data).to_array();
@@ -450,8 +465,15 @@ impl HomeLog {
                 let outcome = match model.apply(seq, record) {
                     Ok(accepted) => {
                         let record = accepted.record;
-                        if let Body::Head { chat, head, .. } = record.body {
-                            moves.insert(chat, HeadMove { seq, head });
+                        match &record.body {
+                            Body::Head { chat, head, .. } => {
+                                let head = *head;
+                                moves.insert(*chat, HeadMove { seq, head });
+                            }
+                            Body::Routine { routine, .. } => {
+                                changed.insert(routine.id, record.at);
+                            }
+                            _ => (),
                         }
                         Some((record.as_ref(), Ok(())))
                     }
