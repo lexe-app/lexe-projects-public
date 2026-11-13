@@ -1,0 +1,22 @@
+[package]
+name = "lexe-bot-client"
+description = "lexe.bot: the clients' core, under the web client and the app"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[features]
+# TypeScript declarations of the API's types, which lexe-bot-wasm checks in.
+ts = ["dep:ts-rs"]
+
+[dependencies]
+
+# --- WORKSPACE --- #
+
+pulldown-cmark = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }

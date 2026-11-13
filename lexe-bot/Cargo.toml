@@ -3,7 +3,7 @@
 # public/lexe-cloud is, so that it builds from these sources and this
 # lockfile alone.
 [workspace]
-members = ["agent", "core"]
+members = ["agent", "client", "core"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -21,6 +21,7 @@ lexe-serde = "0.1.27"
 lexe-sha256 = "0.1.27"
 lexe-std = "0.1.27"
 proptest = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
 ring = "0.17"
 secrecy = "0.8"
 serde = { version = "1" }
@@ -36,6 +37,10 @@ snow = { version = "0.10", default-features = false, features = [
 # Without `getrandom`: pairing takes its randomness from the caller.
 spake2 = { version = "0.4", default-features = false }
 thiserror = "2"
+ts-rs = { version = "12", default-features = false, features = [
+    "no-serde-warnings",
+    "serde-compat",
+] }
 unicode-normalization = { version = "0.1", default-features = false }
 zxcvbn = "3"
 

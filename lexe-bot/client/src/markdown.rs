@@ -1,0 +1,1015 @@
+//! Markdown, parsed in the core so that both UIs render the same tree.
+//!
+//! [`parse`] reads CommonMark, with GitHub's tables, strikethrough and task
+//! lists, and `$` math, into [`MdBlock`]s of [`Inline`]s. A model's output is
+//! untrusted, so the tree is safe to render as it is:
+//!
+//! - Raw HTML is text, and an HTML block is a code block.
+//! - A link keeps its URL only for `http`, `https` and `mailto`; any other
+//!   becomes its text.
+//! - An image becomes a link to it, so that no message makes a UI load
+//!   anything.
+//! - Nesting stops at [`MAX_BLOCK_DEPTH`] quotes and lists, and at
+//!   [`MAX_INLINE_DEPTH`] spans; deeper ones are flattened into their parent.
+//!
+//! [`MarkdownStream`] parses a message as it streams in, reparsing only its
+//! unfinished tail.
+
+use pulldown_cmark::{
+    Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser,
+    Tag,
+};
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
+use ts_rs::TS;
+
+/// The most quotes and lists nested in one another.
+pub const MAX_BLOCK_DEPTH: usize = 10;
+/// The most emphasis, strong, strikethrough and link spans nested in one
+/// another.
+pub const MAX_INLINE_DEPTH: usize = 10;
+
+/// A block of markdown, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MdBlock {
+    Paragraph {
+        inlines: Vec<Inline>,
+    },
+    Heading {
+        /// 1 to 6.
+        level: u8,
+        inlines: Vec<Inline>,
+    },
+    Quote {
+        blocks: Vec<MdBlock>,
+    },
+    List {
+        /// The first item's number, for an ordered list.
+        start: Option<u64>,
+        items: Vec<ListItem>,
+    },
+    /// A code block, shown as it is.
+    Code {
+        /// The fence's first word, such as `rust`.
+        lang: Option<String>,
+        text: String,
+    },
+    Table {
+        /// Each column's alignment.
+        align: Vec<Align>,
+        /// The header's cells.
+        head: Vec<Vec<Inline>>,
+        /// Each row's cells, which may be fewer or more than the columns.
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
+    /// A thematic break.
+    Rule,
+}
+
+/// An item of a list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ListItem {
+    /// For a task list's item: whether it is ticked.
+    pub checked: Option<bool>,
+    pub blocks: Vec<MdBlock>,
+}
+
+/// A table column's alignment.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+/// A span of text, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Inline {
+    Text {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    /// TeX, between `$` (inline) or `$$` (`display`).
+    Math {
+        text: String,
+        display: bool,
+    },
+    Emphasis {
+        inlines: Vec<Inline>,
+    },
+    Strong {
+        inlines: Vec<Inline>,
+    },
+    Strikethrough {
+        inlines: Vec<Inline>,
+    },
+    /// An `http`, `https` or `mailto` link, or an image's URL.
+    Link {
+        url: String,
+        inlines: Vec<Inline>,
+    },
+    /// A line break in a paragraph's source, which CommonMark shows as a
+    /// space.
+    SoftBreak,
+    /// A line break shown as one.
+    HardBreak,
+}
+
+/// Parses `text`.
+pub fn parse(text: &str) -> Vec<MdBlock> {
+    Parsed::new(text).blocks
+}
+
+/// A message's markdown as it streams in. A top-level block can't change once
+/// the next one has started and its first two lines are whole, so each
+/// [`push`](Self::push) reparses the text from the line where the last such
+/// block starts.
+///
+/// A link reference definition can change any earlier block, so a text with
+/// one is reparsed whole each time.
+#[derive(Clone, Debug, Default)]
+pub struct MarkdownStream {
+    text: String,
+    /// The blocks before `tail`.
+    done: Vec<MdBlock>,
+    /// Where the unfinished tail starts: the start of a line.
+    tail: usize,
+    tail_blocks: Vec<MdBlock>,
+    /// Whether the text has a reference definition.
+    whole: bool,
+    /// How many bytes all parses so far have read.
+    #[cfg(test)]
+    parsed_len: usize,
+}
+
+impl MarkdownStream {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends `delta` to the text.
+    pub fn push(&mut self, delta: &str) {
+        self.text.push_str(delta);
+        self.reparse();
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The text's blocks, equal to [`parse`]'s.
+    pub fn blocks(&self) -> Vec<MdBlock> {
+        self.done.iter().chain(&self.tail_blocks).cloned().collect()
+    }
+
+    fn reparse(&mut self) {
+        let tail = &self.text[self.tail..];
+        #[cfg(test)]
+        {
+            self.parsed_len += tail.len();
+        }
+        let Parsed {
+            mut blocks,
+            starts,
+            has_definitions,
+        } = Parsed::new(tail);
+
+        if self.whole {
+            self.tail_blocks = blocks;
+            return;
+        }
+        if has_definitions {
+            self.whole = true;
+            self.done.clear();
+            self.tail = 0;
+            return self.reparse();
+        }
+
+        // A block is done once the line where the next one starts, and the
+        // line after it, which can make it a table's head, are whole.
+        let settled = tail.rmatch_indices('\n').nth(1).map(|(i, _)| i);
+        let next = starts
+            .iter()
+            .map(|&start| tail[..start].rfind('\n').map_or(0, |i| i + 1))
+            .enumerate()
+            .skip(1)
+            .rfind(|(_, line)| settled.is_some_and(|settled| *line <= settled));
+        match next {
+            Some((next, line)) if starts.len() == blocks.len() => {
+                let rest = blocks.split_off(next);
+                self.done.append(&mut blocks);
+                self.tail += line;
+                self.tail_blocks = rest;
+            }
+            _ => self.tail_blocks = blocks,
+        }
+    }
+}
+
+// --- Parsing --- //
+
+/// A text's blocks, where each starts, and whether it has a link reference
+/// definition.
+struct Parsed {
+    blocks: Vec<MdBlock>,
+    /// The byte offset of each block's first event.
+    starts: Vec<usize>,
+    has_definitions: bool,
+}
+
+/// A container being built, on [`Builder`]'s stack.
+enum Frame {
+    /// The document, a quote, or a list item.
+    Blocks {
+        kind: BlocksKind,
+        blocks: Vec<MdBlock>,
+    },
+    List {
+        start: Option<u64>,
+        items: Vec<ListItem>,
+    },
+    Inlines {
+        kind: InlinesKind,
+        inlines: Vec<Inline>,
+    },
+    /// A code block, or an HTML block shown as one.
+    Code { lang: Option<String>, text: String },
+    Table {
+        align: Vec<Align>,
+        head: Vec<Vec<Inline>>,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
+    /// The table's head or one of its rows.
+    Row { head: bool, cells: Vec<Vec<Inline>> },
+    /// A container too deep, or of a kind not enabled: what it holds goes
+    /// to the frame below.
+    Flat,
+}
+
+enum BlocksKind {
+    Root,
+    Quote,
+    Item { checked: Option<bool> },
+}
+
+enum InlinesKind {
+    Paragraph,
+    /// Text directly in a list item, as in a tight list. It has no events
+    /// of its own: the next block, or the item's end, closes it.
+    ImplicitParagraph,
+    Heading(u8),
+    Cell,
+    Emphasis,
+    Strong,
+    Strikethrough,
+    /// A link, or `None` for one whose URL is refused: its text stays.
+    Link(Option<String>),
+}
+
+/// Builds blocks from a parser's events.
+struct Builder {
+    stack: Vec<Frame>,
+    block_depth: usize,
+    inline_depth: usize,
+    /// The offset of the latest event at the top level.
+    top_start: usize,
+    starts: Vec<usize>,
+}
+
+impl Parsed {
+    fn new(text: &str) -> Self {
+        let options = Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_MATH;
+        let parser = Parser::new_ext(text, options);
+        let has_definitions =
+            parser.reference_definitions().iter().next().is_some();
+        let mut builder = Builder {
+            stack: vec![Frame::Blocks {
+                kind: BlocksKind::Root,
+                blocks: Vec::new(),
+            }],
+            block_depth: 0,
+            inline_depth: 0,
+            top_start: 0,
+            starts: Vec::new(),
+        };
+        for (event, range) in parser.into_offset_iter() {
+            if builder.stack.len() == 1 {
+                builder.top_start = range.start;
+            }
+            builder.event(event);
+        }
+        builder.close_implicit();
+        let Some(Frame::Blocks { blocks, .. }) =
+            builder.stack.into_iter().next()
+        else {
+            unreachable!("The root is never popped");
+        };
+        Self {
+            blocks,
+            starts: builder.starts,
+            has_definitions,
+        }
+    }
+}
+
+impl Builder {
+    fn event(&mut self, event: Event<'_>) {
+        match event {
+            Event::Start(tag) => self.start(tag),
+            Event::End(_) => self.end(),
+            Event::Text(text) => match self.stack.last_mut() {
+                Some(Frame::Code { text: code, .. }) => code.push_str(&text),
+                _ => self.push_text(&text),
+            },
+            Event::Html(html) => match self.stack.last_mut() {
+                Some(Frame::Code { text: code, .. }) => code.push_str(&html),
+                _ => self.push_text(&html),
+            },
+            Event::InlineHtml(html) => self.push_text(&html),
+            Event::FootnoteReference(label) =>
+                self.push_text(&format!("[^{label}]")),
+            Event::Code(text) => self.push_inline(Inline::Code {
+                text: text.into_string(),
+            }),
+            Event::InlineMath(text) => self.push_inline(Inline::Math {
+                text: text.into_string(),
+                display: false,
+            }),
+            Event::DisplayMath(text) => self.push_inline(Inline::Math {
+                text: text.into_string(),
+                display: true,
+            }),
+            Event::SoftBreak => self.push_inline(Inline::SoftBreak),
+            Event::HardBreak => self.push_inline(Inline::HardBreak),
+            Event::Rule => self.push_block(MdBlock::Rule),
+            Event::TaskListMarker(ticked) => {
+                let item =
+                    self.stack.iter_mut().rev().find_map(|frame| match frame {
+                        Frame::Blocks {
+                            kind: BlocksKind::Item { checked },
+                            ..
+                        } => Some(checked),
+                        _ => None,
+                    });
+                if let Some(checked) = item {
+                    *checked = Some(ticked);
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, tag: Tag<'_>) {
+        let frame = match tag {
+            Tag::Paragraph => {
+                self.close_implicit();
+                Frame::Inlines {
+                    kind: InlinesKind::Paragraph,
+                    inlines: Vec::new(),
+                }
+            }
+            Tag::Heading { level, .. } => {
+                self.close_implicit();
+                Frame::Inlines {
+                    kind: InlinesKind::Heading(heading_level(level)),
+                    inlines: Vec::new(),
+                }
+            }
+            Tag::BlockQuote(_) => {
+                self.close_implicit();
+                self.nest_block(Frame::Blocks {
+                    kind: BlocksKind::Quote,
+                    blocks: Vec::new(),
+                })
+            }
+            Tag::List(start) => {
+                self.close_implicit();
+                self.nest_block(Frame::List {
+                    start,
+                    items: Vec::new(),
+                })
+            }
+            // An item is flat if its list is.
+            Tag::Item => match self.stack.last() {
+                Some(Frame::List { .. }) => Frame::Blocks {
+                    kind: BlocksKind::Item { checked: None },
+                    blocks: Vec::new(),
+                },
+                _ => Frame::Flat,
+            },
+            Tag::CodeBlock(kind) => {
+                self.close_implicit();
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) =>
+                        info.split_whitespace().next().map(str::to_owned),
+                    CodeBlockKind::Indented => None,
+                };
+                Frame::Code {
+                    lang,
+                    text: String::new(),
+                }
+            }
+            Tag::HtmlBlock => {
+                self.close_implicit();
+                Frame::Code {
+                    lang: None,
+                    text: String::new(),
+                }
+            }
+            Tag::Table(align) => {
+                self.close_implicit();
+                Frame::Table {
+                    align: align.into_iter().map(Align::from).collect(),
+                    head: Vec::new(),
+                    rows: Vec::new(),
+                }
+            }
+            Tag::TableHead => Frame::Row {
+                head: true,
+                cells: Vec::new(),
+            },
+            Tag::TableRow => Frame::Row {
+                head: false,
+                cells: Vec::new(),
+            },
+            Tag::TableCell => Frame::Inlines {
+                kind: InlinesKind::Cell,
+                inlines: Vec::new(),
+            },
+            Tag::Emphasis => self.nest_inline(InlinesKind::Emphasis),
+            Tag::Strong => self.nest_inline(InlinesKind::Strong),
+            Tag::Strikethrough => self.nest_inline(InlinesKind::Strikethrough),
+            Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }
+            | Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            } => {
+                let url = match link_type {
+                    LinkType::Email => format!("mailto:{dest_url}"),
+                    _ => dest_url.into_string(),
+                };
+                self.nest_inline(InlinesKind::Link(safe_url(url)))
+            }
+            Tag::FootnoteDefinition(_)
+            | Tag::DefinitionList
+            | Tag::DefinitionListTitle
+            | Tag::DefinitionListDefinition
+            | Tag::Superscript
+            | Tag::Subscript
+            | Tag::MetadataBlock(_) => Frame::Flat,
+        };
+        self.stack.push(frame);
+    }
+
+    /// `frame`, a quote or list, unless that is too deep.
+    fn nest_block(&mut self, frame: Frame) -> Frame {
+        if self.block_depth >= MAX_BLOCK_DEPTH {
+            return Frame::Flat;
+        }
+        self.block_depth += 1;
+        frame
+    }
+
+    /// A span of `kind` in a paragraph, unless that is too deep.
+    fn nest_inline(&mut self, kind: InlinesKind) -> Frame {
+        self.open_implicit();
+        if self.inline_depth >= MAX_INLINE_DEPTH {
+            return Frame::Flat;
+        }
+        self.inline_depth += 1;
+        Frame::Inlines {
+            kind,
+            inlines: Vec::new(),
+        }
+    }
+
+    fn end(&mut self) {
+        self.close_implicit();
+        let frame = self.stack.pop().expect("Every end has a start");
+        match frame {
+            Frame::Blocks { kind, blocks } => match kind {
+                BlocksKind::Root => unreachable!("The root has no end"),
+                BlocksKind::Quote => {
+                    self.block_depth -= 1;
+                    self.push_block(MdBlock::Quote { blocks });
+                }
+                BlocksKind::Item { checked } => {
+                    if let Some(Frame::List { items, .. }) =
+                        self.stack.last_mut()
+                    {
+                        items.push(ListItem { checked, blocks });
+                    }
+                }
+            },
+            Frame::List { start, items } => {
+                self.block_depth -= 1;
+                self.push_block(MdBlock::List { start, items });
+            }
+            Frame::Inlines { kind, inlines } => self.end_inlines(kind, inlines),
+            Frame::Code { lang, text } =>
+                self.push_block(MdBlock::Code { lang, text }),
+            Frame::Table { align, head, rows } =>
+                self.push_block(MdBlock::Table { align, head, rows }),
+            Frame::Row { head, cells } => {
+                if let Some(Frame::Table {
+                    head: table_head,
+                    rows,
+                    ..
+                }) = self.stack.last_mut()
+                {
+                    match head {
+                        true => *table_head = cells,
+                        false => rows.push(cells),
+                    }
+                }
+            }
+            Frame::Flat => (),
+        }
+    }
+
+    fn end_inlines(&mut self, kind: InlinesKind, inlines: Vec<Inline>) {
+        let span = match kind {
+            InlinesKind::Paragraph | InlinesKind::ImplicitParagraph =>
+                return self.push_block(MdBlock::Paragraph { inlines }),
+            InlinesKind::Heading(level) =>
+                return self.push_block(MdBlock::Heading { level, inlines }),
+            InlinesKind::Cell => {
+                if let Some(Frame::Row { cells, .. }) = self.stack.last_mut() {
+                    cells.push(inlines);
+                }
+                return;
+            }
+            InlinesKind::Emphasis => Inline::Emphasis { inlines },
+            InlinesKind::Strong => Inline::Strong { inlines },
+            InlinesKind::Strikethrough => Inline::Strikethrough { inlines },
+            InlinesKind::Link(Some(url)) => Inline::Link { url, inlines },
+            InlinesKind::Link(None) => {
+                self.inline_depth -= 1;
+                for inline in inlines {
+                    self.push_inline(inline);
+                }
+                return;
+            }
+        };
+        self.inline_depth -= 1;
+        self.push_inline(span);
+    }
+
+    /// Adds `block` to the nearest frame that holds blocks.
+    fn push_block(&mut self, block: MdBlock) {
+        self.close_implicit();
+        if self.stack.len() == 1 {
+            self.starts.push(self.top_start);
+        }
+        let frame = self
+            .stack
+            .iter_mut()
+            .rev()
+            .find(|frame| !matches!(frame, Frame::Flat));
+        if let Some(Frame::Blocks { blocks, .. }) = frame {
+            blocks.push(block);
+        }
+    }
+
+    fn push_text(&mut self, text: &str) {
+        self.push_inline(Inline::Text {
+            text: text.to_owned(),
+        });
+    }
+
+    /// Adds `inline` to the nearest frame that holds inlines, merging text.
+    fn push_inline(&mut self, inline: Inline) {
+        self.open_implicit();
+        let frame = self
+            .stack
+            .iter_mut()
+            .rev()
+            .find(|frame| !matches!(frame, Frame::Flat));
+        let Some(Frame::Inlines { inlines, .. }) = frame else {
+            return;
+        };
+        match (inlines.last_mut(), inline) {
+            (Some(Inline::Text { text }), Inline::Text { text: more }) =>
+                text.push_str(&more),
+            (_, inline) => inlines.push(inline),
+        }
+    }
+
+    /// Opens an implicit paragraph if inlines would go into a block
+    /// container.
+    fn open_implicit(&mut self) {
+        let holds_blocks = self
+            .stack
+            .iter()
+            .rev()
+            .find(|frame| !matches!(frame, Frame::Flat))
+            .is_some_and(|frame| matches!(frame, Frame::Blocks { .. }));
+        if holds_blocks {
+            self.stack.push(Frame::Inlines {
+                kind: InlinesKind::ImplicitParagraph,
+                inlines: Vec::new(),
+            });
+        }
+    }
+
+    /// Closes an implicit paragraph on top of the stack.
+    fn close_implicit(&mut self) {
+        let Some(Frame::Inlines {
+            kind: InlinesKind::ImplicitParagraph,
+            ..
+        }) = self.stack.last()
+        else {
+            return;
+        };
+        let Some(Frame::Inlines { inlines, .. }) = self.stack.pop() else {
+            unreachable!("Just matched");
+        };
+        self.push_block(MdBlock::Paragraph { inlines });
+    }
+}
+
+/// `url`, if a UI may link to it.
+fn safe_url(url: String) -> Option<String> {
+    let (scheme, _) = url.split_once(':')?;
+    let safe = ["http", "https", "mailto"]
+        .iter()
+        .any(|safe| scheme.eq_ignore_ascii_case(safe));
+    safe.then_some(url)
+}
+
+fn heading_level(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+impl From<Alignment> for Align {
+    fn from(align: Alignment) -> Self {
+        match align {
+            Alignment::None => Self::None,
+            Alignment::Left => Self::Left,
+            Alignment::Center => Self::Center,
+            Alignment::Right => Self::Right,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn text(text: &str) -> Inline {
+        Inline::Text {
+            text: text.to_owned(),
+        }
+    }
+
+    fn paragraph(inlines: Vec<Inline>) -> MdBlock {
+        MdBlock::Paragraph { inlines }
+    }
+
+    /// Streams `text` in pieces of `len` bytes, or less to keep characters
+    /// whole.
+    fn stream(text: &str, len: usize) -> MarkdownStream {
+        let mut stream = MarkdownStream::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut end = len.min(rest.len());
+            while !rest.is_char_boundary(end) {
+                end += 1;
+            }
+            let (piece, after) = rest.split_at(end);
+            stream.push(piece);
+            rest = after;
+        }
+        stream
+    }
+
+    /// How deep the blocks nest: quotes and lists, and spans.
+    fn depth(blocks: &[MdBlock]) -> (usize, usize) {
+        fn inlines_depth(inlines: &[Inline]) -> usize {
+            inlines
+                .iter()
+                .map(|inline| match inline {
+                    Inline::Emphasis { inlines }
+                    | Inline::Strong { inlines }
+                    | Inline::Strikethrough { inlines }
+                    | Inline::Link { inlines, .. } =>
+                        1 + inlines_depth(inlines),
+                    _ => 0,
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        blocks
+            .iter()
+            .map(|block| match block {
+                MdBlock::Paragraph { inlines }
+                | MdBlock::Heading { inlines, .. } =>
+                    (0, inlines_depth(inlines)),
+                MdBlock::Quote { blocks } => {
+                    let (blocks, inlines) = depth(blocks);
+                    (blocks + 1, inlines)
+                }
+                MdBlock::List { items, .. } => {
+                    let (blocks, inlines) = items
+                        .iter()
+                        .map(|item| depth(&item.blocks))
+                        .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                    (blocks + 1, inlines)
+                }
+                MdBlock::Table { head, rows, .. } => {
+                    let cells = head.iter().chain(rows.iter().flatten());
+                    (0, cells.map(|c| inlines_depth(c)).max().unwrap_or(0))
+                }
+                MdBlock::Code { .. } | MdBlock::Rule => (0, 0),
+            })
+            .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+    }
+
+    #[test]
+    fn parses_a_reply() {
+        let reply = "\
+# Plan
+
+Some *emphasis*, **strong**, ~~struck~~ and `code`, with $x^2$.
+A [link](https://lexe.app \"Lexe\").
+
+- [x] done
+- [ ] todo
+
+2. two
+3. three
+
+> quoted
+
+```rust
+fn main() {}
+```
+
+| a | b |
+|:--|--:|
+| 1 | 2 |
+
+---
+";
+        let blocks = parse(reply);
+        let expected = vec![
+            MdBlock::Heading {
+                level: 1,
+                inlines: vec![text("Plan")],
+            },
+            paragraph(vec![
+                text("Some "),
+                Inline::Emphasis {
+                    inlines: vec![text("emphasis")],
+                },
+                text(", "),
+                Inline::Strong {
+                    inlines: vec![text("strong")],
+                },
+                text(", "),
+                Inline::Strikethrough {
+                    inlines: vec![text("struck")],
+                },
+                text(" and "),
+                Inline::Code {
+                    text: "code".to_owned(),
+                },
+                text(", with "),
+                Inline::Math {
+                    text: "x^2".to_owned(),
+                    display: false,
+                },
+                text("."),
+                Inline::SoftBreak,
+                text("A "),
+                Inline::Link {
+                    url: "https://lexe.app".to_owned(),
+                    inlines: vec![text("link")],
+                },
+                text("."),
+            ]),
+            MdBlock::List {
+                start: None,
+                items: vec![
+                    ListItem {
+                        checked: Some(true),
+                        blocks: vec![paragraph(vec![text("done")])],
+                    },
+                    ListItem {
+                        checked: Some(false),
+                        blocks: vec![paragraph(vec![text("todo")])],
+                    },
+                ],
+            },
+            MdBlock::List {
+                start: Some(2),
+                items: vec![
+                    ListItem {
+                        checked: None,
+                        blocks: vec![paragraph(vec![text("two")])],
+                    },
+                    ListItem {
+                        checked: None,
+                        blocks: vec![paragraph(vec![text("three")])],
+                    },
+                ],
+            },
+            MdBlock::Quote {
+                blocks: vec![paragraph(vec![text("quoted")])],
+            },
+            MdBlock::Code {
+                lang: Some("rust".to_owned()),
+                text: "fn main() {}\n".to_owned(),
+            },
+            MdBlock::Table {
+                align: vec![Align::Left, Align::Right],
+                head: vec![vec![text("a")], vec![text("b")]],
+                rows: vec![vec![vec![text("1")], vec![text("2")]]],
+            },
+            MdBlock::Rule,
+        ];
+        assert_eq!(blocks, expected);
+    }
+
+    /// Nothing in a message makes a UI run or load anything.
+    #[test]
+    fn renders_untrusted_markdown_safely() {
+        let blocks = parse(
+            "<script>alert(1)</script>\n\n\
+             [a](javascript:alert(1)) [b](JAVASCRIPT:x) [c](relative) \
+             ![tracker](https://evil.example/t.png) <x@example.com> \
+             <span>hi</span>",
+        );
+        let expected = vec![
+            MdBlock::Code {
+                lang: None,
+                text: "<script>alert(1)</script>\n".to_owned(),
+            },
+            paragraph(vec![
+                text("a b c "),
+                Inline::Link {
+                    url: "https://evil.example/t.png".to_owned(),
+                    inlines: vec![text("tracker")],
+                },
+                text(" "),
+                Inline::Link {
+                    url: "mailto:x@example.com".to_owned(),
+                    inlines: vec![text("x@example.com")],
+                },
+                text(" <span>hi</span>"),
+            ]),
+        ];
+        assert_eq!(blocks, expected);
+    }
+
+    #[test]
+    fn deep_nesting_is_flattened() {
+        let quotes = ">".repeat(10_000) + " deep";
+        let lists = (0..300).map(|i| format!("{}- {i}\n", "  ".repeat(i)));
+        let lists = lists.collect::<String>();
+        let spans = "*_".repeat(5_000) + "x" + &"_*".repeat(5_000);
+        let links = "[".repeat(5_000) + "x" + &"](https://a)".repeat(5_000);
+        for input in [quotes, lists, spans, links] {
+            let blocks = parse(&input);
+            let (blocks_depth, inlines_depth) = depth(&blocks);
+            assert!(blocks_depth <= MAX_BLOCK_DEPTH, "{blocks_depth}");
+            assert!(inlines_depth <= MAX_INLINE_DEPTH, "{inlines_depth}");
+            // The text survives the flattening, and JSON takes it.
+            let json = serde_json::to_string(&blocks).unwrap();
+            let back = serde_json::from_str::<Vec<MdBlock>>(&json).unwrap();
+            assert_eq!(back, blocks);
+        }
+        let blocks = parse(&(">".repeat(100) + " deep"));
+        let json = serde_json::to_string(&blocks).unwrap();
+        assert!(json.contains("deep"));
+    }
+
+    #[test]
+    fn adversarial_input_parses() {
+        let inputs = [
+            "`".repeat(20_000),
+            "```\n".to_owned() + &"code\n".repeat(10_000),
+            "|".repeat(5_000) + "\n" + &"|-".repeat(2_500) + "\n",
+            "a\\".repeat(10_000),
+            "$".repeat(10_000) + "x",
+            "<".repeat(10_000),
+            "* ".repeat(10_000),
+            "1. ".repeat(5_000),
+            "\u{0}\u{fffd}\r\n\r".repeat(5_000),
+        ];
+        for input in inputs {
+            let blocks = parse(&input);
+            assert_eq!(stream(&input, 997).blocks(), blocks);
+        }
+    }
+
+    #[test]
+    fn streaming_reparses_only_the_tail() {
+        let paragraph = "Some text with *emphasis* and a [link](https://a).";
+        let reply = (0..2_000)
+            .map(|i| format!("{paragraph} {i}\n\n- item\n- item\n\n"))
+            .collect::<String>();
+        let stream = stream(&reply, 3);
+        assert_eq!(stream.blocks(), parse(&reply));
+        // Each piece reparses about one block, not the whole reply.
+        let pieces = reply.len() / 3;
+        assert!(stream.parsed_len < pieces * 100, "{}", stream.parsed_len);
+    }
+
+    #[test]
+    fn a_reference_definition_reparses_whole() {
+        let reply = "[a] and [b]\n\n- x\n\n[a]: https://a\n\nmore [a]\n";
+        for len in [1, 2, 5, 100] {
+            let stream = stream(reply, len);
+            assert!(stream.whole);
+            assert_eq!(stream.blocks(), parse(reply));
+        }
+    }
+
+    /// Pieces of markdown that interact across lines and blocks.
+    fn piece() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "a",
+            "b c",
+            " ",
+            "\n",
+            "\n\n",
+            "- ",
+            "* ",
+            "1. ",
+            "2) ",
+            "> ",
+            "# ",
+            "## ",
+            "```",
+            "~~~",
+            "    ",
+            "  ",
+            "`",
+            "*",
+            "_",
+            "**",
+            "~~",
+            "$",
+            "$$",
+            "[x]",
+            "[x]: https://x\n",
+            "(https://y)",
+            "![",
+            "](",
+            ")",
+            "|",
+            "|---|",
+            ":-:",
+            "---",
+            "===",
+            "<div>",
+            "</div>",
+            "\\",
+            "- [ ] ",
+            "&amp;",
+            "é",
+            "\t",
+        ])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        /// However it is cut, a streamed text parses as it does whole.
+        #[test]
+        fn streaming_equals_parsing(
+            pieces in prop::collection::vec(piece(), 0..60),
+            len in 1usize..12,
+        ) {
+            let text = pieces.concat();
+            prop_assert_eq!(stream(&text, len).blocks(), parse(&text));
+        }
+    }
+}
