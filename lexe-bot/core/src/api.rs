@@ -591,6 +591,8 @@ pub enum BotErrorKind {
     Cloud = 110,
     /// A signup needs an invite, and had none, or one already used.
     InviteRequired = 111,
+    /// The account's log, blobs or homes would exceed its quota.
+    QuotaExceeded = 112,
 }
 
 /// An empty body: `{}`.
@@ -612,7 +614,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -636,6 +638,7 @@ impl BotErrorKind {
         Self::NoCredit,
         Self::Cloud,
         Self::InviteRequired,
+        Self::QuotaExceeded,
     ];
 
     pub const fn code(self) -> ErrorCode {
