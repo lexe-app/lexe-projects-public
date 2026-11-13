@@ -1877,25 +1877,47 @@ async fn holds_intents_while_starting() {
 }
 
 /// A cloud home whose `home` record was lost, as when the device that
-/// signed up closed before it was appended, gets one from the next device
-/// that catches up.
+/// signed up couldn't keep it, gets one from that device once it catches
+/// up, and from no other; a cloud home that only the server lists gets
+/// none.
 #[tokio::test]
-async fn repairs_a_lost_home_record() {
+async fn repairs_only_the_home_it_made() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
-    platform.servers().refuse_appends = true;
+    platform.full.store(true, Ordering::SeqCst);
     sign_up(&client, &mut watch).await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let number = *platform.servers().accounts.keys().next().unwrap();
+    drop(watch);
     drop(client);
-    platform.servers().refuse_appends = false;
+    platform.full.store(false, Ordering::SeqCst);
 
+    let listed = HomeId::from_rng(&mut SysRng::new());
+    let put = platform.servers().homes[&home].clone();
+    platform.servers().homes.insert(listed, put);
+    platform.servers().owners.insert(listed, number);
+
+    // Another device, caught up, writes nothing.
     let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
-    other_watch.until("the cloud home", shows(home)).await;
-    log_holds(&platform, number, 1).await;
-    let model = Writer::of(&other).read(&platform.servers());
-    let found = model.home(&home).unwrap();
-    assert_eq!(found.home_kind, HomeKind::Cloud);
+    let live = |w: &Watch| matches!(w.sync(), Some(SyncState::Live));
+    other_watch.until("live", live).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(platform.servers().logs.get(&number).is_none_or(Vec::is_empty));
+    drop(other_watch);
+    drop(other);
+
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready", Watch::ready).await;
+    watch.until("the cloud home", shows(home)).await;
+    let model = Writer::of(&client).read(&platform.servers());
+    assert!(model.home(&home).is_some());
+    assert!(model.home(&listed).is_none());
+
+    // Once the log has it, the device forgets the home it made.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let made = platform.native.load("made-home".to_owned()).await.unwrap();
+    assert_eq!(made, None);
 }
 
 /// A write that the device can't store is taken back, with an error that

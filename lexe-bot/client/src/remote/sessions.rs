@@ -11,17 +11,16 @@ use std::{collections::BTreeSet, time::Duration};
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
-    api::{
-        BotErrorKind, ErrorResponse, HomeStatus, HomesResponse, TokenMessage,
-    },
-    ids::HomeId,
-    log::{Body, Home, HomeKind},
+    api::{BotErrorKind, ErrorResponse, HomesResponse, TokenMessage},
+    ids::{AccountNumber, HomeId},
+    log::{Body, HomeKind},
     session::{
         ClientEvent, ClientSession, PairError, RunState, ToClient, ToHome,
     },
 };
 use lexe_cloud_core::api::DesktopState;
 use lexe_crypto::rng::SysRng;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     account::AccountState,
@@ -32,6 +31,25 @@ use crate::{
         WakeStep,
     },
 };
+
+/// The cloud home a sign-up on this device made, which the device keeps
+/// until the log has its `home` record: the one home whose record it writes
+/// again, if that was lost. What the server lists is no reason to write one.
+#[derive(Serialize, Deserialize)]
+pub(super) struct MadeHome {
+    pub account: AccountNumber,
+    pub home: HomeId,
+}
+
+/// What [`Ctx::repair_home`] found to do.
+enum Repair {
+    /// Nothing yet: the log isn't caught up, or the record is on its way.
+    Wait,
+    Wrote,
+    /// Nothing ever: the log has the record, or the home is another
+    /// account's.
+    Done,
+}
 
 /// What the client asks of a home's session.
 pub(super) enum Command {
@@ -64,6 +82,8 @@ enum Ended {
 }
 
 impl Ctx {
+    /// Where the device keeps the [`MadeHome`].
+    pub(super) const MADE_HOME: &str = "made-home";
     /// How often the homes' states are read while the account is unlocked.
     const HOMES_POLL: Duration = match cfg!(test) {
         true => Duration::from_millis(100),
@@ -91,7 +111,9 @@ impl Ctx {
             .bot
             .get::<HomesResponse>("/homes", Some(&token))
             .await?;
-        self.repair_homes(&homes.homes);
+        if let Err(e) = self.repair_home().await {
+            self.error(e);
+        }
         // Only a home the log names is reached: the server's word adds none.
         let known = self.read_account(|account| {
             let model = &account.state.model;
@@ -124,40 +146,41 @@ impl Ctx {
         Ok(())
     }
 
-    /// Writes the `home` record of each cloud home the server lists that the
-    /// log, once caught up, has none for, as when a sign-up's was lost. Its
-    /// key derives from the agent secret, so any device can.
-    fn repair_homes(&self, homes: &[HomeStatus]) {
+    /// Writes the `home` record of the cloud home this device made, if the
+    /// log, once caught up, has none, as when the sign-up's was lost.
+    async fn repair_home(&self) -> Result<(), TaskError> {
+        let Some(made) = self.load_json::<MadeHome>(Self::MADE_HOME).await?
+        else {
+            return Ok(());
+        };
         let now = self.platform.now_ms();
-        let wrote = self.update_account(|account| {
+        let repair = self.update_account(|account| {
             let state = &mut account.state;
-            if state.sync != SyncState::Live {
-                return false;
+            if account.number != made.account
+                || state.model.home(&made.home).is_some()
+            {
+                return Repair::Done;
             }
-            let mut wrote = false;
-            for listed in homes.iter().filter(|h| h.kind == HomeKind::Cloud) {
-                let home = listed.home;
-                let writing = state.outbox.iter().any(|mine| {
-                    matches!(&mine.record.body, Body::Home(h) if h.home == home)
-                });
-                if writing || state.model.home(&home).is_some() {
-                    continue;
-                }
-                let pk =
-                    *account.keys.agent.derive_home_key(&home).public_key();
-                let record = Body::Home(Home {
-                    home,
-                    home_kind: HomeKind::Cloud,
-                    name: listed.name.clone(),
-                    pk,
-                    retired: false,
-                });
-                wrote |= state.write(now, record, &account.keys).is_ok();
+            let writing = state.outbox.iter().any(|mine| {
+                matches!(&mine.record.body, Body::Home(h) if h.home == made.home)
+            });
+            if state.sync != SyncState::Live || writing {
+                return Repair::Wait;
             }
-            wrote
+            let record = Self::cloud_home_record(&account.keys, made.home);
+            match state.write(now, record, &account.keys) {
+                Ok(_) => Repair::Wrote,
+                Err(_) => Repair::Wait,
+            }
         });
-        if wrote == Some(true) {
-            self.outbox_changed();
+        match repair {
+            Some(Repair::Done) =>
+                self.keep_json::<MadeHome>(Self::MADE_HOME, None).await,
+            Some(Repair::Wrote) => {
+                self.outbox_changed();
+                Ok(())
+            }
+            Some(Repair::Wait) | None => Ok(()),
         }
     }
 

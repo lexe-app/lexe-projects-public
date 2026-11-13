@@ -37,7 +37,7 @@ use lexe_bot_core::{
     session::ToHome,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     account::AccountState,
@@ -452,6 +452,27 @@ impl Ctx {
                 .await?;
         }
         self.check_epoch(epoch)
+    }
+
+    /// The value kept under `key`, as JSON, if any.
+    async fn load_json<T: DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, TaskError> {
+        let kept = self.platform.load(key.to_owned()).await?;
+        let kept = kept.map(|json| serde_json::from_slice(&json)).transpose();
+        kept.map_err(|e| TaskError::storage(e.to_string()))
+    }
+
+    /// Keeps `value` under `key`, as JSON, or with `None` deletes the key.
+    async fn keep_json<T: Serialize>(
+        &self,
+        key: &str,
+        value: Option<&T>,
+    ) -> Result<(), TaskError> {
+        let json = value.map(|value| serde_json::to_vec(value).expect("JSON"));
+        self.platform.store(key.to_owned(), json).await?;
+        Ok(())
     }
 
     // --- The client --- //

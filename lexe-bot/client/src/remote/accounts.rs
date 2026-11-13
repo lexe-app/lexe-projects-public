@@ -35,7 +35,10 @@ use crate::{
     intent::Intent,
     keys::Keys,
     password::check_password,
-    remote::{Ctx, StoredAccount, TaskError, Unlocked, auth_request},
+    remote::{
+        Ctx, StoredAccount, TaskError, Unlocked, auth_request,
+        sessions::MadeHome,
+    },
     view::{ErrorKind, ErrorView, SessionStep, SessionTask},
 };
 
@@ -174,6 +177,13 @@ impl Ctx {
                     self.post_sign_up(&keys, &unfinished, auth).await?
                 }
             };
+            // Kept first, so that whatever is lost after, this device can
+            // write the home's record again.
+            let made = MadeHome {
+                account: number,
+                home: unfinished.home,
+            };
+            self.keep_json(Self::MADE_HOME, Some(&made)).await?;
             let account = StoredAccount {
                 number,
                 email: unfinished.email,
@@ -218,13 +228,7 @@ impl Ctx {
 
         // The account starts with its cloud home, which the outbox adds to
         // the log once it syncs.
-        let record = Body::Home(Home {
-            home,
-            home_kind: HomeKind::Cloud,
-            name: Self::CLOUD_HOME_NAME.to_owned(),
-            pk: *account.keys.agent.derive_home_key(&home).public_key(),
-            retired: false,
-        });
+        let record = Self::cloud_home_record(&account.keys, home);
         let now = self.platform.now_ms();
         account
             .state
@@ -338,6 +342,17 @@ impl Ctx {
         self.platform.store(Self::SIGN_UP.into(), json).await?;
         self.update(|state| state.sign_up_unfinished = some);
         Ok(())
+    }
+
+    /// The `home` record of the account's cloud home `home`.
+    pub(super) fn cloud_home_record(keys: &Keys, home: HomeId) -> Body {
+        Body::Home(Home {
+            home,
+            home_kind: HomeKind::Cloud,
+            name: Self::CLOUD_HOME_NAME.to_owned(),
+            pk: *keys.agent.derive_home_key(&home).public_key(),
+            retired: false,
+        })
     }
 
     /// Tells the server of the cloud home that signing up created.
