@@ -56,6 +56,7 @@ use crate::{
 mod accounts;
 mod cloud;
 mod http;
+mod outbox;
 mod sessions;
 mod sync;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -97,7 +98,7 @@ struct Shared {
     waking: BTreeSet<HomeId>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
-    /// Tells the sync task that this device wrote.
+    /// Tells the outbox's keeper that the outbox changed.
     outbox: Option<UnboundedSender<()>>,
     /// The account's intents, which one task runs in turn.
     intents: Option<UnboundedSender<Intent>>,
@@ -215,12 +216,7 @@ impl Backend for Remote {
                 ctx.command(home, Command::Pair(code));
                 return;
             }
-            Effect::Append(_) => {
-                if let Some(outbox) = &ctx.lock().outbox {
-                    let _ = outbox.unbounded_send(());
-                }
-                return;
-            }
+            Effect::Append(_) => return ctx.outbox_changed(),
         };
         ctx.spawn_task(task);
     }
@@ -426,7 +422,8 @@ impl Ctx {
         let Some(me) = self.me.clone() else {
             return;
         };
-        let (outbox, wrote) = mpsc::unbounded();
+        let (outbox, changed) = mpsc::unbounded();
+        let (kept, sendable) = mpsc::unbounded();
         let mut shared = self.lock();
         if shared.epoch != me.epoch {
             return;
@@ -436,7 +433,10 @@ impl Ctx {
         drop(shared);
 
         let ctx = self.clone();
-        self.spawn_task(Box::pin(async move { ctx.sync(wrote).await }));
+        let keeper = async move { ctx.keep_outbox(changed, kept).await };
+        self.spawn_task(Box::pin(keeper));
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move { ctx.sync(sendable).await }));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move { ctx.watch_homes().await }));
         let ctx = self.clone();
@@ -498,6 +498,13 @@ impl Ctx {
             let _ = task.done.await;
         }
         account
+    }
+
+    /// Tells the outbox's keeper that the outbox changed.
+    fn outbox_changed(&self) {
+        if let Some(outbox) = &self.lock().outbox {
+            let _ = outbox.unbounded_send(());
+        }
     }
 
     /// This context, for the unlocked account `me`.

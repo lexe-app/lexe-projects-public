@@ -6,8 +6,7 @@
 //! is shorter than the replica, or differs from it, is refused for good.
 //! Only the model reads what a record says, once it checked its signature.
 //!
-//! The outbox is kept on the device, sealed as a blob under the log key, so
-//! that what this device wrote survives a restart before it is appended.
+//! The outbox is appended as [`outbox`](super::outbox) keeps it.
 
 use std::time::Duration;
 
@@ -22,12 +21,9 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, LiveStart, LogEntry, ReadResponse,
         SealedRecord,
     },
-    ids::BlobHash,
-    log::{Record, SignedRecord},
+    log::SignedRecord,
     seal::{self, LogKey},
 };
-use lexe_byte_array::ByteArray;
-use lexe_crypto::rng::SysRng;
 
 use crate::{
     account::AccountState,
@@ -63,12 +59,9 @@ struct Sync {
     log_key: LogKey,
     /// The `n` after this device's last appended record.
     sent: u64,
-    /// The `n`s of the outbox as the device keeps it.
-    kept: Option<Vec<u64>>,
 }
 
 impl Ctx {
-    const OUTBOX: &str = "outbox";
     /// How many records the replica gives at once, when it is read.
     const REPLICA_PAGE: u32 = 1000;
     /// The most log entries the live socket gives at once.
@@ -86,8 +79,9 @@ impl Ctx {
         &self,
         mut account: Box<Account>,
     ) -> Result<Box<Account>, TaskError> {
-        let log_key = account.keys.agent.derive_log_key();
-        match self.load_outbox(&log_key).await {
+        let keys = account.keys.clone();
+        let log_key = &keys.log;
+        match self.load_outbox(log_key).await {
             Ok(outbox) => account.state.outbox = outbox,
             Err(e) => account.state.errors.push(ErrorView::new(
                 ErrorKind::Other,
@@ -115,19 +109,15 @@ impl Ctx {
     }
 
     /// Keeps the replica in step with the server's log, and appends the
-    /// outbox, while the account is unlocked. `outbox` says when this
-    /// device wrote.
-    pub(super) async fn sync(&self, outbox: UnboundedReceiver<()>) {
+    /// outbox, while the account is unlocked. `kept` says when what the
+    /// device keeps of the outbox changed.
+    pub(super) async fn sync(&self, kept: UnboundedReceiver<()>) {
         let Ok(log_key) = self.with_keys(|keys| keys.agent.derive_log_key())
         else {
             return;
         };
-        let mut sync = Sync {
-            log_key,
-            sent: 0,
-            kept: None,
-        };
-        let inputs = outbox
+        let mut sync = Sync { log_key, sent: 0 };
+        let inputs = kept
             .map(|()| Input::Outbox)
             .chain(stream::once(async { Input::Stop }));
         let mut inputs = Box::pin(inputs);
@@ -143,17 +133,14 @@ impl Ctx {
                 Err(e) => self.set_sync(SyncState::Offline { error: e.view() }),
             }
 
-            // Wait to connect again, keeping what this device writes.
+            // Wait to connect again: what this device writes meanwhile is
+            // kept, and sent then.
             let mut wait = self.platform.sleep(backoff);
             loop {
                 match future::select(wait, inputs.next()).await {
                     Either::Left(((), _)) => break,
-                    Either::Right((Some(Input::Outbox), sleeping)) => {
-                        wait = sleeping;
-                        if let Err(e) = self.keep_outbox(&mut sync).await {
-                            self.error(e);
-                        }
-                    }
+                    Either::Right((Some(Input::Outbox), sleeping)) =>
+                        wait = sleeping,
                     Either::Right(_) => return,
                 }
             }
@@ -207,7 +194,6 @@ impl Ctx {
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), inputs);
         loop {
-            self.keep_outbox(sync).await?;
             if seq >= read.latest {
                 self.send_outbox(sync).await?;
             }
@@ -277,6 +263,9 @@ impl Ctx {
             more == Some(true)
         })
         .await;
+        // The log may have taken records of the outbox, which the device then
+        // keeps no more.
+        self.outbox_changed();
         Ok(seq)
     }
 
@@ -309,34 +298,24 @@ impl Ctx {
         items.len() > 0
     }
 
-    /// Appends the outbox's records that weren't, as many at once as an
-    /// append takes.
+    /// Appends the outbox's kept records that weren't, as many at once as
+    /// an append takes.
     async fn send_outbox(&self, sync: &mut Sync) -> Result<(), TaskError> {
         loop {
             let (records, next) = self.read_account(|account| {
-                let unsent = account
-                    .state
-                    .outbox
-                    .iter()
-                    .filter(|record| record.n >= sync.sent);
+                let outbox = account.state.outbox.iter();
+                let kept = outbox.take_while(|mine| mine.kept);
+                let unsent = kept.filter(|mine| mine.record.n >= sync.sent);
                 let mut records = Vec::new();
                 let mut len = 0;
                 let mut next = sync.sent;
-                for record in unsent.take(AppendRequest::MAX_RECORDS) {
-                    let sealed = sync
-                        .log_key
-                        .seal_record(
-                            &mut SysRng::new(),
-                            &account.keys.account,
-                            record,
-                        )
-                        .expect("`write` takes only records that seal");
-                    len += sealed.len();
+                for mine in unsent.take(AppendRequest::MAX_RECORDS) {
+                    len += mine.sealed.len();
                     if len > seal::MAX_APPEND_LEN {
                         break;
                     }
-                    records.push(SealedRecord(sealed));
-                    next = record.n + 1;
+                    records.push(SealedRecord(mine.sealed.clone()));
+                    next = mine.record.n + 1;
                 }
                 (records, next)
             })?;
@@ -344,8 +323,8 @@ impl Ctx {
                 return Ok(());
             }
 
-            // A retry of an append that landed repeats its records' `n`s, so
-            // the model rejects them.
+            // A retry of an append that landed repeats its records, which
+            // the model rejects as replays.
             let token = self.token().await?;
             let request = AppendRequest { records };
             self.bot
@@ -357,56 +336,6 @@ impl Ctx {
                 .await?;
             sync.sent = next;
         }
-    }
-
-    /// Keeps the outbox on the device, if it changed.
-    async fn keep_outbox(&self, sync: &mut Sync) -> Result<(), TaskError> {
-        let outbox = self.read_account(|account| {
-            let outbox = &account.state.outbox;
-            let ns = outbox.iter().map(|record| record.n);
-            let kept = sync
-                .kept
-                .as_ref()
-                .is_some_and(|kept| kept.iter().copied().eq(ns));
-            (!kept).then(|| outbox.clone())
-        })?;
-        let Some(outbox) = outbox else {
-            return Ok(());
-        };
-
-        let data = match outbox.is_empty() {
-            true => None,
-            false => {
-                let json = serde_json::to_vec(&outbox).expect("Serializes");
-                let sealed = sync
-                    .log_key
-                    .seal_blob(&mut SysRng::new(), &json)
-                    .map_err(|e| TaskError::storage(e.to_string()))?;
-                Some([sealed.hash.as_slice(), &sealed.data].concat())
-            }
-        };
-        self.platform.store(Self::OUTBOX.into(), data).await?;
-        sync.kept = Some(outbox.iter().map(|record| record.n).collect());
-        Ok(())
-    }
-
-    /// The outbox the device kept: the hash of the sealed blob, then the
-    /// blob.
-    async fn load_outbox(
-        &self,
-        log_key: &LogKey,
-    ) -> Result<Vec<Record>, TaskError> {
-        let Some(kept) = self.platform.load(Self::OUTBOX.into()).await? else {
-            return Ok(Vec::new());
-        };
-        let (hash, sealed) = kept
-            .split_first_chunk::<32>()
-            .ok_or_else(|| TaskError::storage("Truncated".to_owned()))?;
-        let json = log_key
-            .open_blob(&BlobHash::from_array(*hash), sealed)
-            .map_err(|e| TaskError::storage(e.to_string()))?;
-        serde_json::from_slice(&json)
-            .map_err(|e| TaskError::storage(e.to_string()))
     }
 
     fn set_sync(&self, sync: SyncState) {
@@ -444,9 +373,10 @@ mod bench {
 
     use lexe_bot_core::{
         ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
-        log::{Body, Home, HomeKind, Node, Payload},
+        log::{Body, Home, HomeKind, Node, Payload, Record},
     };
-    use lexe_crypto::ed25519;
+    use lexe_byte_array::ByteArray;
+    use lexe_crypto::{ed25519, rng::SysRng};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::{console_log, wasm_bindgen_test};
 

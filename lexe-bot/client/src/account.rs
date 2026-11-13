@@ -13,12 +13,13 @@ use lexe_bot_core::{
         RecordRef, Request, Routine, Schedule, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest},
     },
-    seal,
     session::{ComputerState, DeltaField, RunState, ToClient},
 };
-use lexe_crypto::ed25519;
+use lexe_crypto::{ed25519, rng::SysRng};
+use serde::{Deserialize, Serialize};
 
 use crate::{
+    keys::Keys,
     markdown::{MarkdownStream, MdBlock},
     view::{
         ApprovalMode, ChatSummary, ChatView, ComputerView, CreditsView,
@@ -36,7 +37,7 @@ pub(crate) struct AccountState {
     pub device_name: Option<String>,
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
-    pub outbox: Vec<Record>,
+    pub outbox: Vec<Outgoing>,
     /// The turns that ended early, by chat.
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
     /// When each chat last changed, by its records' times.
@@ -85,6 +86,44 @@ pub(crate) struct LiveItem {
     pub tool_output: String,
     /// The home finished it; the log has it or will.
     pub finished: bool,
+}
+
+/// A record of this device's that the log doesn't have yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Outgoing {
+    pub record: Record,
+    /// Sealed once, so that every append of it sends the same bytes.
+    #[serde(with = "lexe_serde::base64_or_bytes")]
+    pub sealed: Vec<u8>,
+    /// Stored on the device, so that it may be sent.
+    #[serde(skip)]
+    pub kept: bool,
+}
+
+/// What a record of this device's does, for an error about it: a message
+/// by its start, or else its kind.
+pub(crate) fn describe(body: &Body) -> String {
+    let what = match body {
+        Body::Request { request, .. } => match request {
+            Request::NewChat { text, .. }
+            | Request::Send { text, .. }
+            | Request::Edit { text, .. } =>
+                return format!("“{}”", helpers::pending_title(text)),
+            Request::SetHead { .. } => "the rewind",
+            Request::Regenerate { .. } => "the new answer",
+            Request::Fork { .. } => "the fork",
+            Request::Rename { .. } => "the new title",
+            Request::SetModel { .. } => "the chat's model",
+            Request::Approve { .. } => "the approval",
+            Request::Routine(_) => "the routine",
+            Request::Unknown => "the request",
+        },
+        Body::Delete { .. } => "the deletion",
+        Body::Settings(_) => "the settings",
+        Body::Home(_) => "the home",
+        _ => "the record",
+    };
+    what.to_owned()
 }
 
 /// A request not yet answered.
@@ -164,7 +203,7 @@ impl AccountState {
     /// has them.
     fn logged(&mut self, re: RecordRef) {
         if re.writer == self.device {
-            self.outbox.retain(|mine| mine.n > re.n);
+            self.outbox.retain(|mine| mine.record.n > re.n);
         }
     }
 
@@ -286,13 +325,18 @@ impl AccountState {
         }
     }
 
-    /// A record of this device's, for the outbox and the log, unless it is
-    /// too long to seal.
-    pub fn write(&mut self, at: u64, body: Body) -> Result<Record, ErrorView> {
+    /// A record of this device's, sealed with `keys`, for the outbox and the
+    /// log, unless it is too long to seal.
+    pub fn write(
+        &mut self,
+        at: u64,
+        body: Body,
+        keys: &Keys,
+    ) -> Result<Record, ErrorView> {
         let next_n = self
             .outbox
             .last()
-            .map_or(self.model.next_n(&self.device), |last| last.n + 1);
+            .map_or(self.model.next_n(&self.device), |last| last.record.n + 1);
         let record = Record {
             v: Record::VERSION,
             writer: self.device,
@@ -300,12 +344,17 @@ impl AccountState {
             at,
             body,
         };
-        let json = serde_json::to_vec(&record).expect("Records serialize");
-        if json.len() > seal::MAX_RECORD_JSON_LEN {
-            let message = "Too long to send";
-            return Err(ErrorView::new(ErrorKind::Other, message));
-        }
-        self.outbox.push(record.clone());
+        let sealed = keys
+            .log
+            .seal_record(&mut SysRng::new(), &keys.account, &record)
+            .map_err(|_| {
+                ErrorView::new(ErrorKind::Other, "Too long to send")
+            })?;
+        self.outbox.push(Outgoing {
+            record: record.clone(),
+            sealed,
+            kept: false,
+        });
         Ok(record)
     }
 
@@ -339,16 +388,16 @@ impl AccountState {
             at: None,
             user_node: pending.user_node,
         });
-        let outbox =
-            self.outbox.iter().filter_map(|record| match &record.body {
-                Body::Request { request, .. } => Some(Unanswered {
-                    re: record.as_ref(),
-                    request,
-                    at: Some(record.at),
-                    user_node: None,
-                }),
-                _ => None,
-            });
+        let outbox = self.outbox.iter().map(|mine| &mine.record);
+        let outbox = outbox.filter_map(|record| match &record.body {
+            Body::Request { request, .. } => Some(Unanswered {
+                re: record.as_ref(),
+                request,
+                at: Some(record.at),
+                user_node: None,
+            }),
+            _ => None,
+        });
         logged.chain(outbox)
     }
 
@@ -358,7 +407,7 @@ impl AccountState {
             Body::Delete { chat: deleted } => deleted == chat,
             _ => false,
         };
-        self.outbox.iter().any(deletes)
+        self.outbox.iter().any(|mine| deletes(&mine.record))
     }
 
     /// The home a new chat goes to: the selected one, or the cloud home, or
@@ -549,7 +598,7 @@ impl AccountState {
     /// The settings, with this device's change that the log doesn't have
     /// yet.
     pub fn settings_view(&self) -> SettingsView {
-        let mut mine = self.outbox.iter().rev().map(|record| &record.body);
+        let mut mine = self.outbox.iter().rev().map(|mine| &mine.record.body);
         let written = mine.find_map(|body| match body {
             Body::Settings(settings) => Some(settings),
             _ => None,

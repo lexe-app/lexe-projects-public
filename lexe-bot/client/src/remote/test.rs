@@ -4,7 +4,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -90,6 +93,8 @@ struct Servers {
     /// Bearer tokens: lexe.bot's, by account, and lexe.cloud's, by user.
     tokens: BTreeMap<String, Bearer>,
     homes: BTreeMap<HomeId, PutHomeRequest>,
+    /// Whose each home is, where an account told the server of it.
+    owners: BTreeMap<HomeId, AccountNumber>,
     host: Option<FakeHost>,
     /// The desktop's polls left before its host is ready.
     placing: u32,
@@ -302,9 +307,10 @@ impl Servers {
         path: &str,
         body: &[u8],
     ) -> Answer {
-        bot_account(bearer)?;
+        let account = bot_account(bearer)?;
         let home = path.trim_start_matches("/v1/homes/").parse().unwrap();
         let request = parse::<PutHomeRequest>(body)?;
+        self.owners.insert(home, account);
         let status = HomeStatus {
             home,
             kind: request.kind,
@@ -317,8 +323,10 @@ impl Servers {
     }
 
     fn list_homes(&mut self, bearer: Option<Bearer>) -> Answer {
-        bot_account(bearer)?;
-        let homes = self.homes.iter().map(|(home, put)| HomeStatus {
+        let account = bot_account(bearer)?;
+        let owner = |home| self.owners.get(home).is_none_or(|a| *a == account);
+        let homes = self.homes.iter().filter(|(home, _)| owner(home));
+        let homes = homes.map(|(home, put)| HomeStatus {
             home: *home,
             kind: put.kind,
             name: put.name.clone(),
@@ -771,6 +779,8 @@ impl Writer {
 struct TestPlatform {
     native: NativePlatform,
     servers: Arc<Mutex<Servers>>,
+    /// Fails to store the outbox's records, as a full disk would.
+    full: AtomicBool,
 }
 
 impl Platform for TestPlatform {
@@ -876,6 +886,11 @@ impl Platform for TestPlatform {
         key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let write = key.starts_with("outbox/") && value.is_some();
+        if write && self.full.load(Ordering::SeqCst) {
+            let full = PlatformError::Storage("The disk is full".to_owned());
+            return Box::pin(async { Err(full) });
+        }
         self.native.store(key, value)
     }
 
@@ -1011,6 +1026,7 @@ fn client() -> (Client, Arc<TestPlatform>) {
     let platform = Arc::new(TestPlatform {
         native: NativePlatform::new(Handle::current()),
         servers: Arc::new(Mutex::new(Servers::default())),
+        full: AtomicBool::new(false),
     });
     (Client::new(config(), platform.clone()), platform)
 }
@@ -1058,6 +1074,7 @@ async fn sign_in_elsewhere(
     let platform = Arc::new(TestPlatform {
         native: NativePlatform::new(Handle::current()),
         servers: platform.servers.clone(),
+        full: AtomicBool::new(false),
     });
     let client = Client::new(config(), platform);
     let mut watch = Watch::new(&client);
@@ -1656,4 +1673,63 @@ async fn a_lock_overtakes_an_unlock() {
     }
     assert!(!ready);
     assert_eq!(seed().await.unwrap(), None);
+}
+
+/// A cloud home whose `home` record was lost, as when the device that
+/// signed up closed before it was appended, gets one from the next device
+/// that catches up.
+#[tokio::test]
+async fn repairs_a_lost_home_record() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().refuse_appends = true;
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    drop(client);
+    platform.servers().refuse_appends = false;
+
+    let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
+    other_watch.until("the cloud home", shows(home)).await;
+    log_holds(&platform, number, 1).await;
+    let model = Writer::of(&other).read(&platform.servers());
+    let found = model.home(&home).unwrap();
+    assert_eq!(found.home_kind, HomeKind::Cloud);
+}
+
+/// A write that the device can't store is taken back, with an error that
+/// names it, and sent nowhere.
+#[tokio::test]
+async fn a_write_not_kept_is_taken_back() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    log_holds(&platform, number, 1).await;
+
+    platform.full.store(true, Ordering::SeqCst);
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    watch.until("the error", |w| !w.errors.is_empty()).await;
+    assert!(
+        watch.errors[0].message.contains("“Hi”"),
+        "{:?}",
+        watch.errors
+    );
+    watch.until("no chat", |w| w.chats.is_empty()).await;
+
+    platform.full.store(false, Ordering::SeqCst);
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Again".to_owned(),
+        model: None,
+    });
+    log_holds(&platform, number, 2).await;
+    let model = Writer::of(&client).read(&platform.servers());
+    assert_eq!(model.rejected(), []);
 }

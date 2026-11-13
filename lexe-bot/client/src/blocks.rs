@@ -459,7 +459,10 @@ mod test {
     use lexe_crypto::ed25519;
 
     use super::*;
-    use crate::view::{RunView, TurnOutcome};
+    use crate::{
+        keys::Keys,
+        view::{RunView, TurnOutcome},
+    };
 
     fn device() -> WriterId {
         WriterId::from_array([0xd0; 16])
@@ -473,8 +476,12 @@ mod test {
         HomeId::from_array([0xa1; 16])
     }
 
+    fn keys() -> Keys {
+        Keys::from_seed_bytes([0xac; 32])
+    }
+
     fn account_key() -> ed25519::KeyPair {
-        ed25519::KeyPair::from_seed(&[0xac; 32])
+        keys().account
     }
 
     fn home_key() -> ed25519::KeyPair {
@@ -550,10 +557,8 @@ mod test {
                 text: text.to_owned(),
                 attachments: Vec::new(),
             };
-            let record = self
-                .state
-                .write(0, Body::Request { request, run: None })
-                .unwrap();
+            let body = Body::Request { request, run: None };
+            let record = self.state.write(0, body, &keys()).unwrap();
             self.counts.insert(device(), record.n + 1);
             record
         }
@@ -670,7 +675,7 @@ mod test {
             model: None,
         };
         let body = Body::Request { request, run: None };
-        let record = log.state.write(0, body).unwrap();
+        let record = log.state.write(0, body, &keys()).unwrap();
         let summary = |log: &Log| log.state.chat_summaries().pop().unwrap();
         assert_eq!(summary(&log).title, "Hi there");
         assert!(summary(&log).pending);
@@ -709,7 +714,7 @@ mod test {
             request: rewind,
             run: None,
         };
-        let record = log.state.write(0, body).unwrap();
+        let record = log.state.write(0, body, &keys()).unwrap();
         let re = log.append(record);
         log.write(
             home().into(),
@@ -724,7 +729,7 @@ mod test {
         log.write(home().into(), created("Hello again"));
         assert_eq!(summary(&log).title, "Hello again");
 
-        let record = log.state.write(0, Body::Delete { chat: chat() });
+        let record = log.state.write(0, Body::Delete { chat: chat() }, &keys());
         log.append(record.unwrap());
         assert_eq!(log.state.chat_summaries(), []);
         assert_eq!(log.state.model.rejected(), []);
@@ -772,7 +777,8 @@ mod test {
         log.seq += 1;
         log.state
             .apply(log.seq, SignedRecord::sign(&home_key(), forged));
-        assert_eq!(log.state.outbox, std::slice::from_ref(&record));
+        let outbox = log.state.outbox.iter().map(|mine| &mine.record);
+        assert!(outbox.eq([&record]));
         assert_eq!(log.state.model.next_n(&device()), record.n);
         assert!(log.state.chat_view().is_some());
 

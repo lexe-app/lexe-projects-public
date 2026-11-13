@@ -4,6 +4,7 @@
 use lexe_bot_core::{
     ids::WriterId,
     keys::{AgentSecret, BotSeed},
+    seal::LogKey,
 };
 use lexe_cloud_core::keys::RootSecret;
 use lexe_crypto::{
@@ -22,6 +23,8 @@ pub(crate) struct Keys {
     pub root: RootSecret,
     /// What a home is given.
     pub agent: AgentSecret,
+    /// Seals the log's records and blobs.
+    pub log: LogKey,
 }
 
 /// This install of the client: the writer it is in the log, and the key it
@@ -40,6 +43,7 @@ impl Keys {
         Self {
             account: seed.derive_account_key_pair(),
             root,
+            log: agent.derive_log_key(),
             agent,
             seed,
         }

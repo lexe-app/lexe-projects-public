@@ -434,8 +434,11 @@ impl Account {
                     attachments: Vec::new(),
                     model: model.map(ModelId),
                 };
-                let record =
-                    state.write(now, Body::Request { request, run: None })?;
+                let record = state.write(
+                    now,
+                    Body::Request { request, run: None },
+                    &self.keys,
+                )?;
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
@@ -512,8 +515,11 @@ impl Account {
                     from_chat,
                     head,
                 };
-                let record =
-                    state.write(now, Body::Request { request, run: None })?;
+                let record = state.write(
+                    now,
+                    Body::Request { request, run: None },
+                    &self.keys,
+                )?;
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
@@ -531,7 +537,8 @@ impl Account {
                 if state.open == Some(chat) {
                     state.open = None;
                 }
-                let record = state.write(now, Body::Delete { chat })?;
+                let record =
+                    state.write(now, Body::Delete { chat }, &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
             Intent::Approve { chat, call, allow } => {
@@ -599,7 +606,8 @@ impl Account {
                     unattended,
                     wallet_budget: settings.and_then(|s| s.wallet_budget),
                 };
-                let record = state.write(now, Body::Settings(settings))?;
+                let record =
+                    state.write(now, Body::Settings(settings), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
             Intent::SaveRoutine {
@@ -653,7 +661,11 @@ impl Account {
             | Intent::ChangePassword { .. } =>
                 unreachable!("The session's intents"),
         };
-        let record = state.write(now, Body::Request { request, run: None })?;
+        let record = state.write(
+            now,
+            Body::Request { request, run: None },
+            &self.keys,
+        )?;
         Ok(vec![Effect::Append(vec![record])])
     }
 }

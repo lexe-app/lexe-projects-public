@@ -175,7 +175,7 @@ impl Ctx {
         let now = self.platform.now_ms();
         account
             .state
-            .write(now, record)
+            .write(now, record, &account.keys)
             .expect("A home record seals");
         let me = self.with_me(Some(Unlocked::of(&account)));
         if !self.set_session_in(epoch, Session::RecoveryCode { code, account })

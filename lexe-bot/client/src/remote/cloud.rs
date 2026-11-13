@@ -368,9 +368,13 @@ impl Ctx {
         }
     }
 
-    /// Ok while this task's account is the unlocked one.
+    /// Ok while this task's account is the unlocked one, of a client that
+    /// is still there.
     pub(super) fn check_current(&self) -> Result<(), TaskError> {
         let me = self.me.as_ref().ok_or(TaskError::Stopped)?;
+        if self.client.strong_count() == 0 {
+            return Err(TaskError::Stopped);
+        }
         self.check_epoch(me.epoch)
     }
 }

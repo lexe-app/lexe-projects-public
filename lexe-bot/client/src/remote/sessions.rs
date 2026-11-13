@@ -11,9 +11,9 @@ use std::time::Duration;
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
-    api::{HomesResponse, TokenMessage},
+    api::{HomeStatus, HomesResponse, TokenMessage},
     ids::HomeId,
-    log::HomeKind,
+    log::{Body, Home, HomeKind},
     session::{ClientEvent, ClientSession, PairError, ToHome},
 };
 use lexe_cloud_core::api::DesktopState;
@@ -23,7 +23,8 @@ use crate::{
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
     view::{
-        ComputerView, ErrorKind, ErrorView, HomeState, PairingState, WakeStep,
+        ComputerView, ErrorKind, ErrorView, HomeState, PairingState, SyncState,
+        WakeStep,
     },
 };
 
@@ -81,6 +82,7 @@ impl Ctx {
             .bot
             .get::<HomesResponse>("/homes", Some(&token))
             .await?;
+        self.repair_homes(&homes.homes);
         for home in homes.homes {
             if home.connected {
                 self.connect(home.home);
@@ -102,6 +104,43 @@ impl Ctx {
             self.connection(home.home, state);
         }
         Ok(())
+    }
+
+    /// Writes the `home` record of each cloud home the server lists that the
+    /// log, once caught up, has none for, as when a sign-up's was lost. Its
+    /// key derives from the agent secret, so any device can.
+    fn repair_homes(&self, homes: &[HomeStatus]) {
+        let now = self.platform.now_ms();
+        let wrote = self.update_account(|account| {
+            let state = &mut account.state;
+            if state.sync != SyncState::Live {
+                return false;
+            }
+            let mut wrote = false;
+            for listed in homes.iter().filter(|h| h.kind == HomeKind::Cloud) {
+                let home = listed.home;
+                let writing = state.outbox.iter().any(|mine| {
+                    matches!(&mine.record.body, Body::Home(h) if h.home == home)
+                });
+                if writing || state.model.home(&home).is_some() {
+                    continue;
+                }
+                let pk =
+                    *account.keys.agent.derive_home_key(&home).public_key();
+                let record = Body::Home(Home {
+                    home,
+                    home_kind: HomeKind::Cloud,
+                    name: listed.name.clone(),
+                    pk,
+                    retired: false,
+                });
+                wrote |= state.write(now, record, &account.keys).is_ok();
+            }
+            wrote
+        });
+        if wrote == Some(true) {
+            self.outbox_changed();
+        }
     }
 
     /// Opens a session with `home`, unless one is open, and keeps it open
