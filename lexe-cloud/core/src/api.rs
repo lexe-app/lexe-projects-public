@@ -239,10 +239,13 @@ pub enum DesktopState {
 pub struct Placement {
     pub host_id: HostId,
     pub tenant_id: TenantId,
-    /// hostd's attested TLS endpoint, where the client provisions `R`, once
-    /// the host has an address. The desktop's data disk is attached there
-    /// once the desktop is awake.
+    /// hostd's attested TLS endpoint, where the client provisions the
+    /// tenant, once the host has an address. The desktop's data disk is
+    /// attached there once the desktop is awake.
     pub hostd_url: Option<String>,
+    /// The host passed attestation, so the client may provision the tenant
+    /// there, even while the desktop wakes and its data disk attaches.
+    pub host_ready: bool,
 }
 
 // --- Admin --- //
