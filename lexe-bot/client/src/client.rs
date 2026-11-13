@@ -368,7 +368,8 @@ impl Account {
                     attachments: Vec::new(),
                     model: None,
                 };
-                let record = state.write(now, Body::Request { request });
+                let record =
+                    state.write(now, Body::Request { request, run: None });
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
@@ -444,7 +445,8 @@ impl Account {
                     from_chat,
                     head,
                 };
-                let record = state.write(now, Body::Request { request });
+                let record =
+                    state.write(now, Body::Request { request, run: None });
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
@@ -525,7 +527,7 @@ impl Account {
             | Intent::ChangePassword { .. } =>
                 unreachable!("The session's intents"),
         };
-        let record = state.write(now, Body::Request { request });
+        let record = state.write(now, Body::Request { request, run: None });
         Ok(vec![Effect::Append(vec![record])])
     }
 }

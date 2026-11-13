@@ -246,6 +246,7 @@ mod test {
                     chat: ChatId::from_array([2; 16]),
                     title: "a".repeat(title_len),
                 },
+                run: None,
             },
         }
     }

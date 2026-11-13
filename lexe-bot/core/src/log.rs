@@ -83,9 +83,13 @@ pub enum Body {
     Home(Home),
     /// From a device: the account's preferences. The latest wins.
     Settings(Settings),
-    /// From a device; or from a home, of itself only, for a routine or its
-    /// local CLI: something for a home to do.
-    Request { request: Request },
+    /// From a device; or from a home, of itself only, for its local CLI or
+    /// to run one of its routines: something for a home to do.
+    Request {
+        request: Request,
+        /// Set by a home that runs one of its routines: which occurrence.
+        run: Option<RoutineRun>,
+    },
     /// From a device: a chat's tombstone. It hides the chat and cancels its
     /// pending requests.
     Delete { chat: ChatId },
@@ -422,6 +426,16 @@ pub struct Routine {
     pub deleted: bool,
 }
 
+/// An occurrence of a routine, which a home's request runs. A run whose
+/// `at` isn't after the routine's last is rejected, so each occurrence runs
+/// once.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct RoutineRun {
+    pub routine: RoutineId,
+    /// When the schedule has it run, in unix milliseconds.
+    pub at: u64,
+}
+
 /// When a routine runs, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -751,6 +765,7 @@ mod test {
                         chat: chat(),
                         title: "Cats".to_owned(),
                     },
+                    run: None,
                 },
                 json!({
                     "kind": "request",
@@ -758,6 +773,33 @@ mod test {
                         "kind": "rename",
                         "chat": "02".repeat(16),
                         "title": "Cats",
+                    },
+                    "run": null,
+                }),
+            ),
+            (
+                Body::Request {
+                    request: Request::Send {
+                        chat: chat(),
+                        text: "Summarize my inbox".to_owned(),
+                        attachments: vec![],
+                    },
+                    run: Some(RoutineRun {
+                        routine: RoutineId::from_array([8; 16]),
+                        at: 1_700_000_000_000,
+                    }),
+                },
+                json!({
+                    "kind": "request",
+                    "request": {
+                        "kind": "send",
+                        "chat": "02".repeat(16),
+                        "text": "Summarize my inbox",
+                        "attachments": [],
+                    },
+                    "run": {
+                        "routine": "08".repeat(16),
+                        "at": 1_700_000_000_000_u64,
                     },
                 }),
             ),
@@ -847,6 +889,14 @@ mod test {
         for (body, json) in cases {
             assert_round_trips(&body, json);
         }
+
+        // A request from before runs were in the log is no run.
+        let json = json!({
+            "kind": "request",
+            "request": { "kind": "rename", "chat": "02".repeat(16), "title": "" },
+        });
+        let body = serde_json::from_value::<Body>(json).unwrap();
+        assert!(matches!(body, Body::Request { run: None, .. }));
 
         // A later kind, or a reserved one, parses as unknown.
         for kind in ["checkpoint", "purge", "purged", "from_the_future"] {

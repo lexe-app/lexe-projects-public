@@ -542,7 +542,8 @@ mod test {
                 text: text.to_owned(),
                 attachments: Vec::new(),
             };
-            let record = self.state.write(0, Body::Request { request });
+            let record =
+                self.state.write(0, Body::Request { request, run: None });
             self.counts.insert(device(), record.n + 1);
             record
         }
@@ -623,7 +624,7 @@ mod test {
             attachments: Vec::new(),
             model: None,
         };
-        let re = log.write(device(), Body::Request { request });
+        let re = log.write(device(), Body::Request { request, run: None });
         log.write(
             home().into(),
             Body::Chat {
@@ -748,7 +749,8 @@ mod test {
             text: "From my phone".to_owned(),
             attachments: Vec::new(),
         };
-        let re = log.write(other_device(), Body::Request { request });
+        let re =
+            log.write(other_device(), Body::Request { request, run: None });
         let pending = log.blocks();
         assert!(matches!(
             pending.last().map(|b| &b.content),

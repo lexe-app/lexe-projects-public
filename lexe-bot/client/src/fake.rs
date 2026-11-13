@@ -1463,7 +1463,7 @@ impl<'a> Seeder<'a> {
     }
 
     fn request(&mut self, writer: WriterId, request: Request) -> RecordRef {
-        self.write(writer, Body::Request { request })
+        self.write(writer, Body::Request { request, run: None })
     }
 
     fn new_chat(&mut self, writer: WriterId, text: &str, title: &str) {

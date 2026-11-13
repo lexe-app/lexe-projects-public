@@ -39,6 +39,9 @@
 //! - A request is routed to the home it names, or else to its chat's home,
 //!   which a `chat` record or a pending `new_chat` or `fork` gives. One that
 //!   can't be routed, or is routed to a retired home, is rejected.
+//! - A request's `run` is a home's, and names an enabled routine of that home
+//!   and an occurrence after the routine's last run, which it becomes
+//!   ([`Model::last_run`]). So each occurrence runs once.
 //! - A record whose `re` names a request pending at the writer, of a kind that
 //!   answers it (see [`log`](crate::log)), and about the record's chat if it
 //!   has one, answers it. Any other `re` answers nothing and is noted in
@@ -69,7 +72,7 @@ use crate::{
     ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
         Body, Home, Node, Payload, Prompt, Record, RecordRef, Request, Routine,
-        Settings, SignedRecord,
+        RoutineRun, Settings, SignedRecord,
     },
 };
 
@@ -91,6 +94,8 @@ pub struct Model {
     requested_chats: BTreeMap<ChatId, HomeId>,
     nodes: BTreeMap<NodeId, Entry>,
     routines: BTreeMap<RoutineId, Routine>,
+    /// The occurrence of each routine last run.
+    last_runs: BTreeMap<RoutineId, u64>,
     prompts: BTreeMap<HomeId, Prompt>,
     /// Every request routed, by its name.
     requests: BTreeMap<RecordRef, RequestState>,
@@ -213,6 +218,12 @@ pub enum Rejection {
     BadApproval,
     #[error("A request of a kind this reader doesn't know")]
     UnknownRequest,
+    #[error("No such routine")]
+    UnknownRoutine,
+    #[error("The routine is disabled")]
+    RoutineDisabled,
+    #[error("The routine ran at or after this occurrence")]
+    RanAlready,
 }
 
 /// Why a record's `re` answered nothing.
@@ -275,6 +286,7 @@ impl Model {
             requested_chats: BTreeMap::new(),
             nodes: BTreeMap::new(),
             routines: BTreeMap::new(),
+            last_runs: BTreeMap::new(),
             prompts: BTreeMap::new(),
             requests: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -389,8 +401,8 @@ impl Model {
                 self.check_device(writer)?;
                 self.settings = Some(settings);
             }
-            Body::Request { request } =>
-                self.apply_request(seq, name, request)?,
+            Body::Request { request, run } =>
+                self.apply_request(seq, name, request, run)?,
             Body::Delete { chat } => {
                 self.check_device(writer)?;
                 self.deleted.insert(chat);
@@ -475,12 +487,13 @@ impl Model {
     }
 
     /// Routes `request` to its home, as pending there unless an earlier
-    /// record answered it.
+    /// record answered it, and notes the routine it runs.
     fn apply_request(
         &mut self,
         seq: u64,
         name: RecordRef,
         request: Request,
+        run: Option<RoutineRun>,
     ) -> Result<(), Rejection> {
         let chat = request.chat();
         if chat.is_some_and(|chat| self.deleted.contains(&chat)) {
@@ -493,10 +506,13 @@ impl Model {
             (_, None, Some(chat)) =>
                 self.chat_home(chat).ok_or(Rejection::UnknownChat)?,
         };
-        // A home asks only of itself.
+        // A home asks only of itself, and runs only its own routines.
         let writer = self.home_of(name.writer);
         if writer.is_some_and(|writer| writer != home) {
             return Err(Rejection::NotItsHome);
+        }
+        if let Some(run) = &run {
+            self.check_run(writer.ok_or(Rejection::NotHome)?, run)?;
         }
         match self.homes.get(&home) {
             None => return Err(Rejection::UnknownHome),
@@ -511,6 +527,9 @@ impl Model {
                 return Err(Rejection::ChatExists);
             }
             self.requested_chats.insert(chat, home);
+        }
+        if let Some(run) = run {
+            self.last_runs.insert(run.routine, run.at);
         }
 
         let pending = PendingRequest {
@@ -731,6 +750,29 @@ impl Model {
         (!fits).then_some(StrayAnswer::WrongKind)
     }
 
+    /// Checks that `run` is of an enabled routine of `home`, at an
+    /// occurrence after its last run.
+    fn check_run(
+        &self,
+        home: HomeId,
+        run: &RoutineRun,
+    ) -> Result<(), Rejection> {
+        let routine = self
+            .routine(&run.routine)
+            .ok_or(Rejection::UnknownRoutine)?;
+        if routine.home != home {
+            return Err(Rejection::NotItsHome);
+        }
+        if !routine.enabled {
+            return Err(Rejection::RoutineDisabled);
+        }
+        let last = self.last_run(&run.routine);
+        if last.is_some_and(|last| run.at <= last) {
+            return Err(Rejection::RanAlready);
+        }
+        Ok(())
+    }
+
     fn check_device(&self, writer: WriterId) -> Result<(), Rejection> {
         match self.home_of(writer) {
             Some(_) => Err(Rejection::NotDevice),
@@ -846,6 +888,12 @@ impl Model {
     /// Every routine but the deleted.
     pub fn routines(&self) -> impl Iterator<Item = &Routine> {
         self.routines.values().filter(|routine| !routine.deleted)
+    }
+
+    /// The occurrence of `routine` that its home last ran, in unix
+    /// milliseconds.
+    pub fn last_run(&self, routine: &RoutineId) -> Option<u64> {
+        self.last_runs.get(routine).copied()
     }
 
     /// What a new chat on `home` starts from.
@@ -993,6 +1041,11 @@ mod test {
             retired,
             ..home_record(home)
         })
+    }
+
+    /// A request that runs no routine.
+    fn request_body(request: Request) -> Body {
+        Body::Request { request, run: None }
     }
 
     fn chat_body(chat: ChatId, title: &str, re: Option<RecordRef>) -> Body {
@@ -1247,7 +1300,7 @@ mod test {
 
         /// A device's request, which the model routes.
         fn request(&mut self, request: Request) -> RecordRef {
-            self.ok(device(), Body::Request { request })
+            self.ok(device(), request_body(request))
         }
 
         /// The model's view, but for `writer`'s count.
@@ -1278,10 +1331,11 @@ mod test {
         let writers = model.writers().collect::<Vec<_>>();
         format!(
             "{:?}\n{:?}\n{chats:#?}\n{nodes:?}\n{pending:#?}\n{:?}\n{:?}\n\
-             {writers:?}",
+             {:?}\n{writers:?}",
             model.homes().collect::<Vec<_>>(),
             model.settings(),
             model.routines().collect::<Vec<_>>(),
+            model.last_runs,
             model.prompts,
         )
     }
@@ -1501,12 +1555,10 @@ mod test {
         log.ok(home(), ack(queued));
         assert_eq!(log.model.stray_answers(), []);
         assert_eq!(
-            log.rejects(device(), Body::Request { request: send(c) }),
+            log.rejects(device(), request_body(send(c))),
             Rejection::ChatDeleted,
         );
-        let again = Body::Request {
-            request: new_chat(c),
-        };
+        let again = request_body(new_chat(c));
         assert_eq!(log.rejects(device(), again), Rejection::ChatDeleted);
     }
 
@@ -1532,7 +1584,7 @@ mod test {
             (home().into(), user(1, c, None, Some(new))),
             (home().into(), chat_body(c, "Dogs", Some(rename))),
             (home().into(), ack(new)),
-            (device(), Body::Request { request: send(c) }),
+            (device(), request_body(send(c))),
             (device(), home_body(home(), false)),
         ];
         for (writer, body) in cases {
@@ -1601,10 +1653,7 @@ mod test {
         let c = chat(1);
         let stranger = ed25519::KeyPair::from_seed(&[0xee; 32]);
         let first = log.records.len() as u64 + 1;
-        let new = Body::Request {
-            request: new_chat(c),
-        };
-        log.forges(&stranger, device(), new);
+        log.forges(&stranger, device(), request_body(new_chat(c)));
         log.forges(&stranger, home(), chat_body(c, "Cats", None));
         log.forges(&account_key(), home(), chat_body(c, "Cats", None));
 
@@ -1646,17 +1695,16 @@ mod test {
         log.ok(laptop, tool_call(2, m, 1, Some(Gate::Approval)));
 
         let host = home_key(home());
-        let request = |request| Body::Request { request };
         let as_device = [
-            request(send(m)),
-            request(new_chat_on(laptop, chat(2))),
-            request(Request::Approve {
+            request_body(send(m)),
+            request_body(new_chat_on(laptop, chat(2))),
+            request_body(Request::Approve {
                 chat: m,
                 call: id(2),
                 allow: true,
                 sig: None,
             }),
-            request(Request::Routine(routine_of(laptop))),
+            request_body(Request::Routine(routine_of(laptop))),
             Body::Settings(Settings {
                 model: None,
                 mode: Mode::Auto,
@@ -1671,7 +1719,7 @@ mod test {
             log.forges(&host, device(), body);
         }
         let as_laptop = [
-            request(send(m)),
+            request_body(send(m)),
             chat_body_on(laptop, m, "Pwned", None),
             approval(3, m, 2, true, None),
             ack(new),
@@ -1736,7 +1784,7 @@ mod test {
             Request::Routine(routine_of(home())),
         ];
         for request in mine {
-            log.ok(home(), Body::Request { request });
+            log.ok(home(), request_body(request));
         }
         let others = [
             send(m),
@@ -1749,12 +1797,70 @@ mod test {
             Request::Routine(routine_of(laptop)),
         ];
         for request in others {
-            let rejection = log.rejects(home(), Body::Request { request });
+            let rejection = log.rejects(home(), request_body(request));
             assert_eq!(rejection, Rejection::NotItsHome);
         }
-        let rejection = log.rejects(laptop, Body::Request { request: send(c) });
+        let rejection = log.rejects(laptop, request_body(send(c)));
         assert_eq!(rejection, Rejection::NotItsHome);
         assert_eq!(pending(&log.model, laptop), [to_laptop]);
+    }
+
+    /// A home runs each occurrence of a routine once: a run must be a
+    /// home's, of an enabled routine of its own, after the routine's last.
+    #[test]
+    fn a_routines_occurrence_runs_once() {
+        let mut log = Log::new();
+        let laptop = other_home();
+        log.ok(device(), home_body(laptop, false));
+        let routine = routine_of(home());
+        let id = routine.id;
+        let routine_body = |routine| Body::Routine { routine, re: None };
+        log.ok(home(), routine_body(routine.clone()));
+        let run_on = |home, c, routine, at| Body::Request {
+            request: new_chat_on(home, chat(c)),
+            run: Some(RoutineRun { routine, at }),
+        };
+        let run = |c, at| run_on(home(), c, id, at);
+
+        log.ok(home(), run(1, 100));
+        assert_eq!(log.model.last_run(&id), Some(100));
+        use Rejection::*;
+        let cases = [
+            // Again, or an earlier occurrence.
+            (home().into(), run(2, 100), RanAlready),
+            (home().into(), run(2, 99), RanAlready),
+            // Rejected for another reason: the run isn't taken.
+            (home().into(), run(1, 200), ChatExists),
+            // Not a home's, or not its own routine, or no routine.
+            (device(), run(2, 200), NotHome),
+            (laptop.into(), run_on(laptop, 2, id, 200), NotItsHome),
+            (
+                home().into(),
+                run_on(home(), 2, RoutineId::from_array([9; 16]), 200),
+                UnknownRoutine,
+            ),
+        ];
+        for (writer, body, expected) in cases {
+            let rejection = log.rejects(writer, body.clone());
+            assert_eq!(rejection, expected, "{body:?}");
+        }
+        log.ok(home(), run(2, 101));
+        assert_eq!(log.model.last_run(&id), Some(101));
+
+        // A disabled or deleted routine doesn't run.
+        let disabled = Routine {
+            enabled: false,
+            ..routine.clone()
+        };
+        log.ok(home(), routine_body(disabled));
+        assert_eq!(log.rejects(home(), run(3, 300)), RoutineDisabled);
+        let deleted = Routine {
+            deleted: true,
+            ..routine
+        };
+        log.ok(home(), routine_body(deleted));
+        assert_eq!(log.rejects(home(), run(3, 300)), UnknownRoutine);
+        assert_eq!(log.model.last_run(&id), Some(101));
     }
 
     /// A writer's count that skips means the server withheld records.
@@ -1862,7 +1968,6 @@ mod test {
             unattended: false,
             wallet_budget: None,
         });
-        let request = |request| Body::Request { request };
         let cases = vec![
             // Kinds only devices write, from a home.
             (home().into(), home_body(nobodys_home(), false), NotDevice),
@@ -1901,11 +2006,11 @@ mod test {
             (home().into(), approval(3, c, 2, true, None), BadApproval),
             (home().into(), approval_of(1, 2), BadApproval),
             // Requests that can't be routed.
-            (device(), request(send(chat(9))), UnknownChat),
-            (device(), request(new_chat(c)), ChatExists),
+            (device(), request_body(send(chat(9))), UnknownChat),
+            (device(), request_body(new_chat(c)), ChatExists),
             (
                 device(),
-                request(Request::Fork {
+                request_body(Request::Fork {
                     chat: d,
                     home: home(),
                     from_chat: c,
@@ -1915,15 +2020,15 @@ mod test {
             ),
             (
                 device(),
-                request(new_chat_on(nobodys_home(), chat(5))),
+                request_body(new_chat_on(nobodys_home(), chat(5))),
                 UnknownHome,
             ),
             (
                 device(),
-                request(new_chat_on(retired, chat(5))),
+                request_body(new_chat_on(retired, chat(5))),
                 HomeRetired,
             ),
-            (device(), request(Request::Unknown), UnknownRequest),
+            (device(), request_body(Request::Unknown), UnknownRequest),
         ];
         for (writer, body, expected) in cases {
             let rejection = log.rejects(writer, body.clone());
@@ -2307,7 +2412,7 @@ mod test {
                     Body::Home(home)
                 }
             ),
-            requests.prop_map(|request| Body::Request { request }),
+            requests.prop_map(request_body),
             chats.clone().prop_map(|chat| Body::Delete { chat }),
             (chats.clone(), homes, prop::option::of(res.clone()))
                 .prop_map(|(chat, home, re)| chat_body_on(home, chat, "", re)),

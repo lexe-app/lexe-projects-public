@@ -299,7 +299,7 @@ impl AccountState {
         });
         let outbox =
             self.outbox.iter().filter_map(|record| match &record.body {
-                Body::Request { request } => Some(Unanswered {
+                Body::Request { request, .. } => Some(Unanswered {
                     re: record.as_ref(),
                     request,
                     at: Some(record.at),
@@ -521,7 +521,7 @@ mod helpers {
     /// The chat a record is about, if any.
     pub(super) fn record_chat(body: &Body) -> Option<ChatId> {
         match body {
-            Body::Request { request } => request.chat(),
+            Body::Request { request, .. } => request.chat(),
             Body::Chat { chat, .. } | Body::Head { chat, .. } => Some(*chat),
             Body::Node(node) => Some(node.chat),
             _ => None,
