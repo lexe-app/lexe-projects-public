@@ -44,7 +44,9 @@ pub trait Wiring: Send + Sync {
         tools: Vec<Arc<dyn Tool>>,
     ) -> Arc<dyn Harness>;
 
-    /// The computer of a home at `place`.
+    /// The computer of a home at `place`. On a machine, the agent's tools
+    /// act as `botd`'s user, so they must refuse paths inside the state
+    /// directory.
     fn computer(&self, place: &Place) -> Arc<dyn Computer>;
 }
 
@@ -76,7 +78,8 @@ impl Wiring for RealWiring {
 
     fn computer(&self, place: &Place) -> Arc<dyn Computer> {
         // TODO(ai): The agent crate's `RemoteComputer` to `computer` on a
-        // cloud home, and its `LocalComputer` on a machine home.
+        // cloud home, and its `LocalComputer` on a machine home, whose file
+        // tools refuse paths inside the state directory.
         let _ = place;
         Arc::new(AbsentComputer)
     }

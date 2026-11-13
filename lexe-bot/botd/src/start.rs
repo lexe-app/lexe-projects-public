@@ -107,6 +107,18 @@ impl MachineFiles {
     pub const SOCKET: &str = "botd.sock";
 }
 
+/// Removes from the process's environment what `botd` was given in
+/// confidence, so that no command the agent runs inherits it.
+///
+/// # Safety
+///
+/// No other thread may read or write the environment meanwhile, as when
+/// none runs yet.
+pub unsafe fn forget_env() {
+    // SAFETY: The caller's.
+    unsafe { env::remove_var("CREDENTIALS_DIRECTORY") };
+}
+
 /// `~/.lexe-bot`, the state directory unless another is given.
 pub fn default_state_dir() -> anyhow::Result<PathBuf> {
     let home = env::var_os("HOME").context("HOME is not set")?;

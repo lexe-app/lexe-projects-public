@@ -86,6 +86,11 @@ It starts in one of two ways:
   `~/.lexe-bot/` or `--state-dir`: `secret` (mode 600), `config.json`,
   `paired.json` (the paired devices), `replica`, and `botd.sock`, the local
   socket, which only the machine's user may open.
+  The agent's commands run as that user too, so they could read what
+  `botd` keeps there.
+  Nothing `botd` was given in confidence is in their environment, and its
+  file tools are to refuse paths inside the state directory, but that is no
+  wall against a shell.
 
 Clients reach it through the backend's relay, in agent sessions, or on a
 machine through the local socket.

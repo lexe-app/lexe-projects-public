@@ -57,14 +57,25 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     lexe_bot_botd::install_crypto();
+    // Read before any thread starts, which `start::forget_env` needs.
+    let start = match args.command {
+        Command::Run => {
+            let start = Start::from_env(args.state_dir.clone())?;
+            // SAFETY: No other thread runs yet.
+            unsafe { start::forget_env() };
+            Some(start)
+        }
+        _ => None,
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("Failed to build the Tokio runtime")?;
-    rt.block_on(run(args))
+    rt.block_on(run(args, start))
 }
 
-async fn run(args: Args) -> anyhow::Result<()> {
+/// Runs `args`'s command; `botd run` from `start`.
+async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
     let socket = || -> anyhow::Result<PathBuf> {
         let state_dir = match &args.state_dir {
             Some(dir) => dir.clone(),
@@ -75,7 +86,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
     match args.command {
         Command::Run => {
             logging::init("info");
-            let start = Start::from_env(args.state_dir.clone())?;
+            let start = start.context("Read before the runtime")?;
             let running = Running::start(start, &RealWiring).await?;
             stop_signal().await?;
             running.stop().await;
