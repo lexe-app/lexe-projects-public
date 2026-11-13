@@ -7,7 +7,8 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
 
 - `core/`: `lexe-cloud-core`, the types shared by the host, the verifier
   and the control plane: ids, measurements, release manifest, attestation
-  document, key derivation (see "Keys").
+  document, key derivation (see "Keys"), and the key service's messages
+  (see "The key service").
 - `attest/`: `lexe-cloud-attest`, the verifier library and CLI.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
 - `client/`: `lexe-cloud-client`, which verifies a host and then talks to its
@@ -15,7 +16,8 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
 - `log/`: `lexe-cloud-log`, which publishes the release log (see "Releases").
 - `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client, which
   also seals the host secret for a host it verified (see "Desktop sessions"
-  and "Provisioning from the browser").
+  and "Provisioning from the browser"), and deposits it with a key host it
+  verified (see "The key service").
 - `nix/`: the host image. `flake.nix` builds `lexe-cloud-host`, a NixOS host
   for a confidential VM that runs one NixOS container per tenant, and the
   measured image of that host (see "Building the image").
@@ -41,10 +43,13 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
 - `nix/modules/hostd.nix`: runs `lexe-cloud-hostd` as root and writes
-  `/etc/lexe-cloud/release.json` from `lexe-cloud.release`.
+  `/etc/lexe-cloud/release.json` from `lexe-cloud.release`, and
+  `/etc/lexe-cloud/key-service.json` from `lexe-cloud.keyService` (see "The
+  key service").
 - `nix/modules/debug-access.nix`: sshd on 22022 and the `deploy` user. Debug
   hosts only.
-- `nix/hosts/lexe-cloud-host.nix`: the host and its tenant slots.
+- `nix/hosts/lexe-cloud-host.nix`: the host and its tenant slots, and
+  `staging-log-policy.json`, the log its key service trusts.
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
   Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`, and
   `lexe-cloud-measure`, which predicts a UKI's Azure PCRs.
@@ -188,6 +193,11 @@ on `https://<host>:7443`:
   too, from zero at each start of the container.
 - `POST /session` and `GET /tenants/<tenant_id>/desktop?session=<id>`: a
   tenant's desktop, for its owner (see "Desktop sessions").
+- `POST /keys/deposit/key`, `POST /keys/deposit` and `POST /keys/records`,
+  for a user's client, and `POST /keys/release/begin` and `POST
+  /keys/release`, for the control plane: the key service, on a host whose
+  image names a release log for it, and else 404 `NoKeyService` (see "The
+  key service").
 - `GET /health`: the release.
 
 Errors answer `{ code, msg }`, as lexe-api's `ErrorResponse` does, with
@@ -568,6 +578,147 @@ The relay can refuse service, but it can't learn `H`, nor get it sealed
 to any key but the attested host's, for other ids, or for a disk state
 the host didn't sign; and a sealed request opens once, within a minute,
 on the host that issued its key.
+
+## The key service
+
+A desktop wakes once its user's client provisions it, so a desktop can't
+otherwise wake with nobody present, as a sponsor's scheduled work needs it
+to (lexe.bot's routines). The key service is how it can: hostd keeps users'
+host secrets in memory, each left there by its user's client (a
+*deposit*), and gives one to another host only once it has verified that
+host as a client would (`core/src/key_service.rs`,
+`hostd/src/key_service.rs`). Every host whose image names a release log for
+it runs it; the control plane sends every deposit to one, its key host,
+which takes no tenants. The control plane carries every message and is
+trusted with none: a deposit is sealed to the key host, a release to the
+host it is for, and both answer signed.
+
+The log the key service trusts hosts by is in the image:
+`lexe-cloud.keyService.logPolicy`, a client's `policy.json`
+(`nix/modules/hostd.nix`, which writes it to
+`/etc/lexe-cloud/key-service.json` for `--key-service`). So the control
+plane can't change it, and an image trusts one log: each environment's log
+needs its own build of a release. `nix/hosts/lexe-cloud-host.nix` names
+staging's, the only one so far. The policy's floor is ignored: the key
+service keeps its own, which starts at its host's release and rises with
+every release proof it accepts, so it never releases to a host on an older
+release, or proven at a smaller checkpoint, than one it accepted. Under
+`--platform none`, `{"kind": "fake"}` trusts fake evidence, as the web
+client's dev builds do; a real platform refuses it at start.
+
+A deposit:
+
+1. The client verifies the key host's attestation document for a fresh
+   nonce, as for any host.
+2. `POST /keys/deposit/key` with `{ owner, nonce }`: a fresh X25519 key for
+   that owner, which hostd keeps for a minute in place of any it had (16
+   owners' at most, 503 `AtCapacity` past that), and the policy it releases
+   by, signed by the certificate's key over the deposit transcript (see
+   "Signatures"). The client checks the signature, and that the policy is
+   the one it trusts hosts by, its floor aside; a withdrawal may go to any
+   key host.
+3. `POST /keys/deposit` with `{ owner, sealed }`: sealed as for
+   provisioning (HPKE, with the transcript as `info`), the owner's signature
+   and then the JSON of the deposit, `{ instance_id, data_disk_id,
+   host_secret, service }`, or `null` to withdraw. The key opens one
+   request, whether or not it succeeds (404 `NoDepositKey` after), and the
+   owner must have signed it (403 `NotOwner`). hostd holds the deposit in
+   place of the owner's last one, or drops it, and answers `{ state, sig }`:
+   the JSON of what it now holds for the owner, `{ instance_id,
+   data_disk_id, service, deposited_at }` or `null`, never the secret,
+   signed over the transcript. The client checks that it holds what was
+   sent. With `lexe-cloud.keyService.maxDeposits` deposits (default 4,096),
+   a new owner's is refused, 503 `DepositsFull`, and none is dropped for
+   it.
+
+A release, which the control plane asks for:
+
+1. `POST /keys/release/begin` with `{ owner }`: a nonce for one release of
+   the owner's deposit, kept for a minute (16 at most). 404 `NoDeposit`, 429
+   `ReleaseLimit`.
+2. The control plane fetches the target host's document for that nonce,
+   and asks it for a provision key for the deposit's desktop, a new tenant
+   id and the nonce (`POST /provision/key`).
+3. `POST /keys/release` with `{ owner, nonce, tenant_id, target: { doc,
+   tls_cert, collateral, proof, revocations }, provision_key }`, answered
+   with a `SealedProvisionRequest`, which the control plane gives the
+   target's `POST /provision/sealed`. hostd checks, in this order:
+   1. The nonce was issued for this owner within the minute and not used;
+      this request uses it, whatever follows (404 `NoReleaseNonce`). The
+      owner holds a deposit (404 `NoDeposit`) and is within its limit (429
+      `ReleaseLimit`).
+   2. The target, as a client verifies a host, by the policy and the floor
+      (403 `TargetUntrusted`): its certificate parses, and its document
+      names its VM by its AK certificate (a TDX document, which has none, is
+      refused); the document answers the nonce and binds the certificate;
+      the release proof is signed by the policy's keys, at a checkpoint no
+      smaller than the floor, for a release no older, not debug and not
+      revoked by any of `revocations`; then the evidence, with Intel's
+      collateral at hostd's own clock, whose measurements are that
+      release's.
+   3. Under one lock with what follows: the owner still holds a deposit,
+      and the owner and the target's VM are within their limits.
+   4. The provision key is for an existing data disk or one not attached yet,
+      never a blank one (409 `Conflict`), and the attested certificate's key
+      signed it for `tenant_id`, the deposit's instance and data disk, and
+      the nonce (403 `TargetUntrusted`).
+   5. hostd seals the deposit's provision request to it, with
+      `expect_existing`, the deposit's tenant service and `wait: claimed`,
+      counts and records the release, and raises its floor.
+
+`POST /keys/records` with `{ owner, nonce, user_sig }`, signed by the owner
+(403 `NotOwner`), answers `{ records, sig }`: the JSON of the owner's
+deposit, as above, and its last 64 releases, each `{ at, release, host,
+tenant_id }` (`host` is the SHA-256 of the VM's AK certificate), signed
+over the nonce, the owner and that JSON.
+
+A release counts against two limits for an hour: 6 of an owner's deposit,
+and 16 to a host's VM, by its AK certificate, which survives its reboots
+and hostd's restarts, but not a new VM. Deposits, records, the limits'
+counts, the floor and the keys and nonces issued are in hostd's memory
+only, and go when it stops; as the deposits go with them, a reset count
+releases nothing. A host secret is zeroized when its deposit is replaced,
+withdrawn or dropped, and so are the plaintexts it travels in: the sealed
+deposit as the key host opens it, and the provision request as it seals
+it. A tenant service's config, which may hold secrets, is not, as when
+hostd provisions a tenant.
+
+What the control plane can't do: read a deposit or learn `H`; replay,
+alter or swap a deposit or withdrawal; change the policy; release `H`
+except to a fresh, attested hostd, for the user's own desktop and data
+disk; have a disk formatted; or forge a record. What it can: refuse
+service; use up an owner's hourly limit; pick the key host and the target;
+hold back a revocation or a newer checkpoint, since it brings the proofs,
+as it does for browsers; and erase every deposit and record by deleting
+the key host. With a host it has broken, a tenant's escape say, it gets
+the keys of the offline users it releases to there, within the limits, and
+each release is recorded.
+
+### Signatures
+
+Two kinds of key sign: the user key (ed25519), and hostd's certificate key
+(ECDSA P-256/SHA-256, new at every start). Each message starts with a
+domain, none a prefix of another, then fields of fixed length, then at
+most one JSON, exactly as sent, last. So no signature stands in for
+another, of the same key or the other.
+
+| Key | Domain | Then | Signs |
+|---|---|---|---|
+| user | `lexe.cloud/signup/v1`, `lexe.cloud/auth/v1`, `lexe.cloud/sponsor_grant/v1` | the payload's JSON | the control plane's signed requests |
+| user | `lexe.cloud/session/v1` | nonce, tenant id, the client's session key | a desktop session |
+| user | `lexe.cloud/deposit/v1` | the deposit transcript, then the deposit's JSON | a deposit or withdrawal, inside its sealed plaintext |
+| user | `lexe.cloud/records/v1` | nonce, owner | a records request |
+| certificate | `lexe.cloud session v1` | nonce, tenant id, both session keys | a session |
+| certificate | `lexe.cloud provision v1` | nonce, tenant, instance and data disk ids, provision key, disk state (1 byte) | a provision key; also the provision's HPKE `info` |
+| certificate | `lexe.cloud deposit v1` | nonce, owner, deposit key, policy digest: the deposit transcript | a deposit key; also the deposit's HPKE `info` |
+| certificate | `lexe.cloud deposit state v1` | the deposit transcript, then the state's JSON | the answer to a deposit |
+| certificate | `lexe.cloud records v1` | nonce, owner, then the records' JSON | records |
+
+The policy digest is the SHA-256 of `lexe.cloud target policy v1`, a byte
+for the policy's kind, and, for a log, its every field but the floor, each
+of fixed length or prefixed with its length. The attestation's qualifying
+data is SHA-256 of `lexe.cloud attestation v1`, the nonce and the
+certificate hash, signed by the TPM.
 
 ## Verify a host
 
