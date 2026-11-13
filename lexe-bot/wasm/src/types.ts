@@ -190,7 +190,13 @@ cloud_provider_url: string,
  * This device's name, for the user to tell their devices apart, e.g.
  * "Phone" or "Firefox on Linux".
  */
-device_name: string, };
+device_name: string, 
+/**
+ * The most that this device's copy of the log may take, in bytes,
+ * past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
+ * test sets it.
+ */
+max_replica_bytes: number, };
 
 /**
  * The account's prepaid credit.

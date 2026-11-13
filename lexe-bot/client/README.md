@@ -232,8 +232,11 @@ device that answered, if that was this one.
 `live`, `offline` with an error while it tries again, or `refused` for good.
 The log is refused when the server's lost or changed records this device had
 read, when this device's own records come back out of the order it wrote
-them in, or in other bytes, and when the log holds more than 10,000 records
-that nobody signed, of which the device keeps only the hashes.
+them in, or in other bytes, when the log holds more than 10,000 records
+that nobody signed, of which the device keeps only the hashes, and when this
+device's copy would pass `Config.max_replica_bytes`: by default 2 GiB, twice
+lexe.bot's quota for an account's log, and 512 MiB in a browser.
+Of a record that the server sends again, the device also keeps only the hash.
 A refusal lasts: after a restart or a reload, `sync` is `refused` with the
 same error from the start, and nothing more is sent or read, until a sign-out
 clears the device.

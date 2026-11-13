@@ -150,6 +150,7 @@ impl Ctx {
                     if refused.is_some() {
                         return;
                     }
+                    state.replica_bytes += entry.data.size() as u64;
                     let sealed = match entry.data {
                         KeptData::Signed(sealed) => sealed,
                         KeptData::Unsigned { dropped, .. } =>
@@ -235,7 +236,7 @@ impl Ctx {
         self.set_sync(SyncState::Connecting);
         let token = self.token().await?;
 
-        if let Some(error) = self.too_unsigned() {
+        if let Some(error) = self.too_unsigned().or_else(|| self.too_big(0)) {
             return Ok(Ended::Refused(error));
         }
 
@@ -344,6 +345,11 @@ impl Ctx {
             }
             seq = entry.seq;
         }
+        // At most this, as the replica keeps some of them as hashes.
+        let bytes = entries.iter().map(|entry| entry.data.0.len() as u64);
+        if let Some(error) = self.too_big(bytes.sum()) {
+            return Ok(Took::Refused(error));
+        }
 
         // Opened, applied, then kept, a slice at a time.
         let mut opened = Vec::with_capacity(entries.len());
@@ -395,7 +401,11 @@ impl Ctx {
                 data,
             }
         });
-        self.platform.append_log(kept.collect()).await?;
+        let kept = kept.collect::<Vec<_>>();
+        let bytes =
+            kept.iter().map(|kept| kept.data.size() as u64).sum::<u64>();
+        self.platform.append_log(kept).await?;
+        self.update_account(|account| account.state.replica_bytes += bytes);
         // The log may have taken records of the outbox, which the device then
         // keeps no more.
         self.outbox_changed();
@@ -416,6 +426,19 @@ impl Ctx {
         (unsigned > Self::MAX_UNSIGNED).then(|| {
             let error =
                 format!("The log holds {unsigned} records that nobody signed");
+            helpers::refused(&error)
+        })
+    }
+
+    /// Why the log is refused, if the replica would take more than
+    /// [`Config::max_replica_bytes`](crate::config::Config::max_replica_bytes)
+    /// with `more`.
+    fn too_big(&self, more: u64) -> Option<ErrorView> {
+        let bytes = self.read_account(|account| account.state.replica_bytes);
+        let max = self.config.max_replica_bytes;
+        (bytes.ok()?.saturating_add(more) > max).then(|| {
+            let error =
+                format!("This device's copy of the log would pass {max} bytes");
             helpers::refused(&error)
         })
     }

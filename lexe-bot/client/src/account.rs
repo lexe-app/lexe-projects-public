@@ -57,6 +57,8 @@ pub(crate) struct AccountState {
     /// Of those, the dropped ones that the replica had, which the model
     /// doesn't count as dropped.
     forged_before: u64,
+    /// What the replica takes, in bytes.
+    pub replica_bytes: u64,
     /// The turns that ended early, by chat.
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
     /// When each chat last changed, by its records' times.
@@ -198,6 +200,7 @@ impl AccountState {
             typing: false,
             unsigned: 0,
             forged_before: 0,
+            replica_bytes: 0,
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
             live: Vec::new(),

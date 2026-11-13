@@ -2067,6 +2067,34 @@ async fn stores_what_it_wrote_before_it_lets_go() {
     log_holds(&platform, number, 2).await;
 }
 
+/// A log that would take the replica past the config's limit is refused,
+/// before the replica takes any of it.
+#[tokio::test]
+async fn refuses_a_log_past_the_limit() {
+    let config = Config {
+        max_replica_bytes: 4096,
+        ..config()
+    };
+    let (client, platform) = client_with(config);
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Long ".repeat(1000),
+        model: None,
+    });
+    let refused = |w: &Watch| match w.sync() {
+        Some(SyncState::Refused { error }) => error.message.contains("4096"),
+        _ => false,
+    };
+    watch.until("refused", refused).await;
+    let last = platform.native.last_log().await.unwrap();
+    assert_eq!(last.map(|entry| entry.seq), Some(1));
+}
+
 /// Of a record the server sends again, which the model rejects as a replay,
 /// the replica keeps only the hash, however often it comes, and reads it so
 /// across a restart.

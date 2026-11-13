@@ -27,6 +27,10 @@ pub struct Config {
     /// This device's name, for the user to tell their devices apart, e.g.
     /// "Phone" or "Firefox on Linux".
     pub device_name: String,
+    /// The most that this device's copy of the log may take, in bytes,
+    /// past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
+    /// test sets it.
+    pub max_replica_bytes: u64,
 }
 
 /// A deployment of lexe.bot and the lexe.cloud it uses.
@@ -42,6 +46,13 @@ pub enum Environment {
 }
 
 impl Config {
+    /// Natively, twice lexe.bot's quota of 1 GiB for an account's log; on
+    /// the web, where a browser may give a page less, half of it.
+    pub const MAX_REPLICA_BYTES: u64 = match cfg!(target_arch = "wasm32") {
+        true => 512 * 1024 * 1024,
+        false => 2 * 1024 * 1024 * 1024,
+    };
+
     /// A dev stack's, at the given URLs.
     pub fn dev(
         backend_url: String,
@@ -56,6 +67,7 @@ impl Config {
             release_log: None,
             cloud_provider_url,
             device_name,
+            max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
 
@@ -74,6 +86,7 @@ impl Config {
             // verifying proxy, once the image carries it.
             cloud_provider_url: "http://127.0.0.1:8080/v1".to_owned(),
             device_name,
+            max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
 }
