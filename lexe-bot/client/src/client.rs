@@ -20,7 +20,8 @@ use futures_core::Stream;
 use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
     log::{
-        Body, Gate, Mode, Payload, Record, Request, Routine, Schedule, Settings,
+        Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
+        Routine, Schedule, Settings,
     },
     session::ToHome,
 };
@@ -585,8 +586,15 @@ impl Account {
                 state.selected = Some(state.known_home(&home)?);
                 return Ok(Vec::new());
             }
-            Intent::Wake { home } =>
-                return Ok(vec![Effect::Wake(state.known_home(&home)?)]),
+            Intent::Wake { home } => {
+                let home = state.known_home(&home)?;
+                let kind = state.model.home(&home).map(|home| home.home_kind);
+                if kind != Some(LogHomeKind::Cloud) {
+                    let error = "Only the cloud home wakes";
+                    return Err(ErrorView::new(ErrorKind::Other, error));
+                }
+                return Ok(vec![Effect::Wake(home)]);
+            }
             Intent::Pair { home, code } => {
                 let home = state.known_home(&home)?;
                 return Ok(vec![Effect::Pair { home, code }]);

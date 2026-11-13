@@ -108,6 +108,10 @@ struct Servers {
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
     hold_appends: bool,
+    /// How many times a client reached each home through the relay.
+    relayed: BTreeMap<HomeId, u32>,
+    /// How many times the cloud home was woken.
+    wakes: u32,
 }
 
 /// A `botd`'s end of its sessions.
@@ -405,6 +409,7 @@ impl Servers {
             .unwrap();
         let put = &self.homes[&home];
         self.placing = 2;
+        self.wakes += 1;
         Ok(json!(HomeStatus {
             home,
             kind: put.kind,
@@ -574,9 +579,16 @@ async fn botd(
     };
     let token = serde_json::from_str::<TokenMessage>(&first).unwrap().token;
     let (mut session, received) = {
-        let servers = servers.lock().unwrap();
+        let mut servers = servers.lock().unwrap();
         assert!(servers.tokens.contains_key(&token));
+        *servers.relayed.entry(home).or_default() += 1;
+        // As the relay does: 1008, with lexe.bot's error as the reason.
         let Some(botd) = servers.botds.get(&home) else {
+            let error = ErrorResponse::new(BotErrorKind::NotConnected, "No");
+            let _ = to_client.try_send(SocketMessage::Close {
+                code: 1008,
+                reason: serde_json::to_string(&error).unwrap(),
+            });
             return;
         };
         let session = HomeSession::new(
@@ -1317,6 +1329,22 @@ async fn wakes_and_provisions_the_cloud_home() {
         })
         .await;
 
+    // Its `botd` isn't up yet, so the relay says so, and the client waits
+    // for a wake rather than call again.
+    watch
+        .until("asleep", |w| state(w) == Some(HomeState::Asleep))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(platform.servers().relayed[&home], 1);
+    client.dispatch(Intent::Focus { chat: None });
+    for _ in 0..100 {
+        if platform.servers().wakes == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(platform.servers().wakes, 2);
+
     let servers = platform.servers();
     let [provisioned] = servers.provisioned.as_slice() else {
         panic!("Not provisioned once");
@@ -1813,4 +1841,48 @@ async fn refuses_a_log_that_differs() {
     let refused =
         |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
     watch.until("refused", refused).await;
+}
+
+/// A home that the server lists but that the log doesn't name is neither
+/// shown nor reached.
+#[tokio::test]
+async fn reaches_only_the_homes_the_log_names() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(cloud)).await;
+
+    let stranger = HomeId::from_rng(&mut SysRng::new());
+    let (agent, account_pk) = client.inner().read(|state| {
+        let account = state.session.account().unwrap();
+        let agent = AgentSecret::new(secrecy::Secret::new(
+            *account.keys.agent.expose_secret(),
+        ));
+        (agent, *account.keys.account.public_key())
+    });
+    {
+        let mut servers = platform.servers();
+        let put = PutHomeRequest {
+            kind: HomeKind::Machine,
+            name: "Stranger".to_owned(),
+        };
+        servers.homes.insert(stranger, put);
+        servers.botds.insert(
+            stranger,
+            FakeBotd {
+                psk: agent.derive_session_psk(&stranger),
+                config: HomeSessionConfig {
+                    home: stranger,
+                    account_pk,
+                    paired: None,
+                },
+                code: None,
+                received: Arc::default(),
+            },
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(platform.servers().relayed.get(&stranger), None);
+    assert!(!shows(stranger)(&watch));
 }

@@ -18,11 +18,11 @@ use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AbortSignal, BinaryType, Headers, IdbCursor, IdbCursorDirection,
-    IdbCursorWithValue, IdbDatabase, IdbFactory, IdbKeyRange, IdbObjectStore,
-    IdbRequest, IdbTransaction, IdbTransactionMode, MessageChannel,
-    MessageEvent, ReadableStreamDefaultReader, Request, RequestInit, Response,
-    WebSocket,
+    AbortSignal, BinaryType, CloseEvent, Headers, IdbCursor,
+    IdbCursorDirection, IdbCursorWithValue, IdbDatabase, IdbFactory,
+    IdbKeyRange, IdbObjectStore, IdbRequest, IdbTransaction,
+    IdbTransactionMode, MessageChannel, MessageEvent,
+    ReadableStreamDefaultReader, Request, RequestInit, Response, WebSocket,
 };
 
 use crate::platform::{
@@ -319,6 +319,7 @@ impl Platform for WebPlatform {
                     let len = match &message {
                         SocketMessage::Text(text) => text.len(),
                         SocketMessage::Binary(data) => data.len(),
+                        SocketMessage::Close { .. } => 0,
                     };
                     if len > max_message_len {
                         return too_long();
@@ -332,10 +333,16 @@ impl Platform for WebPlatform {
                     }
                 }
             });
-            let on_close = Closure::<dyn FnMut(JsValue)>::new({
+            let on_close = Closure::<dyn FnMut(CloseEvent)>::new({
                 let in_tx = in_tx.clone();
-                move |_| {
-                    in_tx.borrow_mut().take();
+                move |event: CloseEvent| {
+                    let Some(mut in_tx) = in_tx.borrow_mut().take() else {
+                        return;
+                    };
+                    let _ = in_tx.try_send(SocketMessage::Close {
+                        code: event.code(),
+                        reason: event.reason(),
+                    });
                 }
             });
             socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -384,6 +391,7 @@ impl Platform for WebPlatform {
                             socket.send_with_str(&text),
                         SocketMessage::Binary(data) =>
                             socket.send_with_u8_array(&data),
+                        SocketMessage::Close { .. } => break,
                     };
                     if sent.is_err() {
                         break;

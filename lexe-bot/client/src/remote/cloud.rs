@@ -75,7 +75,7 @@ impl Ctx {
     /// Wakes cloud home `home`, and provisions its host, reporting each
     /// step in the home's state.
     pub(super) async fn wake(&self, home: HomeId) {
-        if !self.lock().waking.insert(home) {
+        if !self.is_cloud(home) || !self.lock().waking.insert(home) {
             return;
         }
         let woken = self.wake_cloud(home).await;

@@ -258,7 +258,15 @@ impl Platform for NativePlatform {
                             SocketMessage::Text(text.as_str().to_owned()),
                         Message::Binary(data) =>
                             SocketMessage::Binary(data.to_vec()),
-                        Message::Close(_) => break,
+                        Message::Close(frame) => {
+                            if let Some(frame) = frame {
+                                let _ = in_tx.try_send(SocketMessage::Close {
+                                    code: frame.code.into(),
+                                    reason: frame.reason.to_string(),
+                                });
+                            }
+                            break;
+                        }
                         Message::Ping(_)
                         | Message::Pong(_)
                         | Message::Frame(_) => continue,
@@ -274,6 +282,7 @@ impl Platform for NativePlatform {
                     let message = match message {
                         SocketMessage::Text(text) => Message::text(text),
                         SocketMessage::Binary(data) => Message::binary(data),
+                        SocketMessage::Close { .. } => break,
                     };
                     if sink.send(message).await.is_err() {
                         return;

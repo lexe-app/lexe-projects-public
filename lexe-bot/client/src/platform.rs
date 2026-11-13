@@ -248,6 +248,12 @@ impl Socket {
 pub enum SocketMessage {
     Text(String),
     Binary(Vec<u8>),
+    /// The close frame the server ended with, the socket's last message;
+    /// sent, a close.
+    Close {
+        code: u16,
+        reason: String,
+    },
 }
 
 /// Why a platform service failed.

@@ -48,8 +48,11 @@ enum Input {
 
 /// How a connection to the log ended, short of an error.
 enum Ended {
-    /// The socket closed: connect again.
-    Closed,
+    /// The socket closed: connect again, sooner if the connection did any
+    /// good.
+    Closed {
+        useful: bool,
+    },
     Stopped,
     /// The server's log doesn't continue the replica.
     Refused(ErrorView),
@@ -172,7 +175,9 @@ impl Ctx {
                 Ok(Ended::Refused(error)) => {
                     return self.set_sync(SyncState::Refused { error });
                 }
-                Ok(Ended::Closed) => backoff = Duration::from_secs(1),
+                Ok(Ended::Closed { useful: true }) =>
+                    backoff = Duration::from_secs(1),
+                Ok(Ended::Closed { useful: false }) => (),
                 Err(e) => self.set_sync(SyncState::Offline { error: e.view() }),
             }
 
@@ -233,6 +238,7 @@ impl Ctx {
         // Caught up a page at a time, at the pace the device takes them; the
         // live socket then has only what is appended.
         let mut latest = read.latest;
+        let mut useful = false;
         while seq < latest {
             let path =
                 format!("/log/read?after={seq}&limit={}", Self::READ_PAGE);
@@ -247,6 +253,7 @@ impl Ctx {
                 break;
             }
             latest = latest.max(page.latest);
+            useful = true;
             match self.take_entries(sync, seq, latest, page.records).await? {
                 Took::Up(up) => seq = up,
                 Took::Refused(error) => return Ok(Ended::Refused(error)),
@@ -272,6 +279,7 @@ impl Ctx {
             self.send_outbox(sync).await?;
             match inputs.next().await {
                 Some(Input::Socket(messages)) => {
+                    useful = true;
                     let entries = helpers::entries(&messages)?;
                     let took = self.take_entries(sync, seq, seq, entries);
                     match took.await? {
@@ -281,7 +289,7 @@ impl Ctx {
                     }
                 }
                 Some(Input::Outbox) => (),
-                Some(Input::Closed) => return Ok(Ended::Closed),
+                Some(Input::Closed) => return Ok(Ended::Closed { useful }),
                 Some(Input::Stop) | None => return Ok(Ended::Stopped),
             }
         }
@@ -485,6 +493,7 @@ mod helpers {
             SocketMessage::Text(text) if text == Ctx::KEEPALIVE => None,
             SocketMessage::Text(text) => Some(text.as_bytes()),
             SocketMessage::Binary(bytes) => Some(bytes.as_slice()),
+            SocketMessage::Close { .. } => None,
         });
         let entry = |json| {
             serde_json::from_slice::<LogEntry>(json)
@@ -503,6 +512,7 @@ mod helpers {
             let len = |message: &SocketMessage| match message {
                 SocketMessage::Text(text) => text.len(),
                 SocketMessage::Binary(bytes) => bytes.len(),
+                SocketMessage::Close { .. } => 0,
             };
             let mut bytes = len(&first);
             let mut batch = vec![first];

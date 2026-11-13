@@ -6,12 +6,14 @@
 //! Each home's session is a task that connects again after a break, for as
 //! long as the account is unlocked; the client sends it [`Command`]s.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
-    api::{HomeStatus, HomesResponse, TokenMessage},
+    api::{
+        BotErrorKind, ErrorResponse, HomeStatus, HomesResponse, TokenMessage,
+    },
     ids::HomeId,
     log::{Body, Home, HomeKind},
     session::{
@@ -51,8 +53,12 @@ enum Input {
 
 /// How a session ended.
 enum Ended {
-    /// The socket closed, so the home may be gone: connect again later.
-    Closed,
+    /// The socket closed, so the home may be gone: connect again later,
+    /// sooner if the session did any good.
+    Closed { useful: bool },
+    /// The relay said the home isn't connected: connect again once the
+    /// server says it is, or a wake.
+    NotConnected,
     /// The account is no longer unlocked.
     Stopped,
 }
@@ -86,7 +92,16 @@ impl Ctx {
             .get::<HomesResponse>("/homes", Some(&token))
             .await?;
         self.repair_homes(&homes.homes);
-        for home in homes.homes {
+        // Only a home the log names is reached: the server's word adds none.
+        let known = self.read_account(|account| {
+            let model = &account.state.model;
+            let homes = homes.homes.iter();
+            let known = homes
+                .filter(|h| model.home(&h.home).is_some_and(|h| !h.retired));
+            known.map(|h| h.home).collect::<BTreeSet<_>>()
+        })?;
+        for home in homes.homes.into_iter().filter(|h| known.contains(&h.home))
+        {
             if home.connected {
                 self.connect(home.home);
                 continue;
@@ -191,7 +206,16 @@ impl Ctx {
             self.update_account(|account| account.state.session_ended(home));
             match ended {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
-                Ok(Ended::Closed) => backoff = Duration::from_secs(1),
+                Ok(Ended::NotConnected) => {
+                    let state = match self.is_cloud(home) {
+                        true => HomeState::Asleep,
+                        false => HomeState::Offline,
+                    };
+                    return self.connection(home, state);
+                }
+                Ok(Ended::Closed { useful: true }) =>
+                    backoff = Duration::from_secs(1),
+                Ok(Ended::Closed { useful: false }) => (),
                 Err(e) =>
                     self.connection(home, HomeState::Failed { error: e.view() }),
             }
@@ -235,9 +259,11 @@ impl Ctx {
             .map(Input::Socket)
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), commands);
+        let mut useful = false;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
+                    useful = true;
                     let event = session.recv(&message).map_err(|e| {
                         let message = format!("The home's session broke: {e}");
                         TaskError::Other(ErrorView::new(
@@ -249,8 +275,11 @@ impl Ctx {
                         self.on_event(home, &mut session, event);
                     }
                 }
-                Input::Socket(SocketMessage::Text(_)) => (),
-                Input::Closed => return Ok(Ended::Closed),
+                Input::Socket(SocketMessage::Close { code, reason })
+                    if helpers::not_connected(code, &reason) =>
+                    return Ok(Ended::NotConnected),
+                Input::Socket(_) => (),
+                Input::Closed => return Ok(Ended::Closed { useful }),
                 Input::Command(Command::Send(message)) => {
                     // A message the session doesn't take now is dropped: it
                     // matters only to the session it was meant for.
@@ -344,5 +373,17 @@ impl Ctx {
                 unpaired(Some("That code is wrong, or it expired")),
             ),
         }
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// Whether a close is the relay's 1008 for a home that isn't connected,
+    /// with lexe.bot's `{ code, msg }` as the reason.
+    pub(super) fn not_connected(code: u16, reason: &str) -> bool {
+        let refused = serde_json::from_str::<ErrorResponse>(reason);
+        let kind = refused.ok().and_then(|refused| refused.kind());
+        code == 1008 && kind == Some(BotErrorKind::NotConnected)
     }
 }

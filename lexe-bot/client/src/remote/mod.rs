@@ -50,7 +50,7 @@ use crate::{
         http::{ApiError, Http},
         sessions::Command,
     },
-    view::{ErrorKind, ErrorView, ModelView},
+    view::{ErrorKind, ErrorView, HomeState, ModelView},
 };
 
 mod accounts;
@@ -203,10 +203,10 @@ impl Backend for Remote {
             }
             Effect::Session { home, message } => {
                 let focus = matches!(message, ToHome::Focus { .. });
-                let sent = ctx.command(home, Command::Send(message));
-                // Focus wakes a cloud home that sleeps, so that it is up by
+                ctx.command(home, Command::Send(message));
+                // Focus wakes a cloud home that isn't up, so that it is by
                 // the time the user sends.
-                if sent || !focus || !ctx.is_cloud(home) {
+                if !focus || ctx.is_online(home) || !ctx.is_cloud(home) {
                     return;
                 }
                 let ctx = ctx.clone();
@@ -534,6 +534,15 @@ impl Ctx {
         let models = models.collect::<Vec<_>>();
         self.update_account(|account| account.state.models = models);
         Ok(())
+    }
+
+    /// Whether `home`'s session is open.
+    fn is_online(&self, home: HomeId) -> bool {
+        let online = self.read_account(|account| {
+            let state = account.state.connections.get(&home);
+            matches!(state, Some(HomeState::Online { .. }))
+        });
+        online.unwrap_or(false)
     }
 
     /// Whether `home` is a cloud home.
