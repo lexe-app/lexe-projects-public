@@ -1,7 +1,13 @@
 //! The relay's home end: the clients that reach this home through the
-//! backend, each in an agent session of its own, all on one WebSocket.
+//! backend, all on one WebSocket. Each client's agent session runs on a
+//! task of its own, with a queue of its own from the hub.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
@@ -9,7 +15,7 @@ use lexe_bot_core::{
     session::{HomeEvent, HomeSession, HomeSessionConfig},
 };
 use lexe_crypto::rng::SysRng;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
@@ -17,6 +23,14 @@ use crate::{
     home::Home,
     hub::{ClientId, Hub, Outbound},
     time,
+};
+
+/// How often the relay is pinged. A socket that hears nothing for two of
+/// these is dropped for a new one.
+const PING_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(30)
 };
 
 /// Holds the relay's home end for as long as the home runs, reconnecting
@@ -35,235 +49,244 @@ pub async fn run(home: Arc<Home>) {
     }
 }
 
-/// A client's connection through the relay.
-struct Conn {
-    session: HomeSession,
-    /// Once admitted.
-    client: Option<ClientId>,
-}
-
+/// Serves one connection of the relay, until it closes.
 async fn serve(home: &Arc<Home>) -> Result<(), BackendError> {
-    const PING_INTERVAL: Duration = Duration::from_secs(30);
+    /// How many messages the sessions may queue for the socket.
+    const SOCKET_QUEUE: usize = 64;
     let (mut socket_tx, mut socket_rx) =
         home.backend.relay(home.id()).await?.split();
     tracing::info!("Relay connected");
-    let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
-    let mut relay = Relay {
-        home,
-        tx,
-        conns: BTreeMap::new(),
-        clients: BTreeMap::new(),
-        rng: SysRng::new(),
-    };
+    let (out_tx, mut out_rx) = mpsc::channel(SOCKET_QUEUE);
+    // Each session's queue of the client's messages.
+    let mut sessions = BTreeMap::<u32, mpsc::Sender<Vec<u8>>>::new();
+    let mut tasks = JoinSet::new();
     let mut ping = tokio::time::interval(PING_INTERVAL);
-    let result = loop {
-        let out = tokio::select! {
-            message = socket_rx.next() => match message {
-                Some(Ok(Message::Binary(data))) =>
+    let mut heard = Instant::now();
+    loop {
+        tokio::select! {
+            message = socket_rx.next() => {
+                let message = match message {
+                    Some(message) => message?,
+                    None => return Ok(()),
+                };
+                heard = Instant::now();
+                let data = match message {
+                    Message::Binary(data) => data,
+                    Message::Close(_) => return Ok(()),
+                    _ => continue,
+                };
+                let RelayMessage { conn, event } =
                     match RelayMessage::decode(&data) {
-                        Ok(message) => relay.take(message),
+                        Ok(message) => message,
                         Err(error) => {
                             tracing::warn!("{error}");
                             continue;
                         }
-                    },
-                Some(Ok(Message::Close(_))) | None => break Ok(()),
-                Some(Ok(_)) => continue,
-                Some(Err(error)) => break Err(error.into()),
-            },
-            Some((client, outbound)) = rx.recv() =>
-                relay.send(client, outbound),
-            _ = ping.tick() => {
-                let message = Message::Ping(Default::default());
-                if let Err(error) = socket_tx.send(message).await {
-                    break Err(error.into());
+                    };
+                match event {
+                    RelayEvent::Open => {
+                        let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+                        sessions.insert(conn, tx);
+                        let session = Session::new(home.clone(), conn, &out_tx);
+                        tasks.spawn(session.run(rx));
+                    }
+                    // A client that floods its session is hung up on.
+                    RelayEvent::Data(data) => {
+                        let flooded = sessions
+                            .get(&conn)
+                            .is_some_and(|tx| tx.try_send(data).is_err());
+                        if flooded {
+                            sessions.remove(&conn);
+                        }
+                    }
+                    RelayEvent::Close => {
+                        sessions.remove(&conn);
+                    }
                 }
-                continue;
             }
-            () = home.stopped() => break Ok(()),
-        };
-        let mut sent = Ok(());
-        for message in out {
-            let data = message.encode();
-            sent = socket_tx.send(Message::Binary(data.into())).await;
-            if sent.is_err() {
-                break;
+            Some(message) = out_rx.recv() => {
+                if message.event == RelayEvent::Close {
+                    sessions.remove(&message.conn);
+                }
+                let data = message.encode();
+                socket_tx.send(Message::Binary(data.into())).await?;
             }
+            _ = ping.tick() => {
+                if heard.elapsed() > 2 * PING_INTERVAL {
+                    return Err(BackendError::Silent);
+                }
+                socket_tx.send(Message::Ping(Default::default())).await?;
+            }
+            Some(_) = tasks.join_next() => (),
+            () = home.stopped() => return Ok(()),
         }
-        if let Err(error) = sent {
-            break Err(error.into());
-        }
-    };
-    for client in relay.clients.keys() {
-        home.hub.disconnect(*client);
     }
-    result
 }
 
-/// The sessions on one relay connection.
-struct Relay<'a> {
-    home: &'a Arc<Home>,
-    /// Where the hub sends the admitted clients' messages.
-    tx: mpsc::Sender<(ClientId, Outbound)>,
-    conns: BTreeMap<u32, Conn>,
-    /// Each admitted client's connection.
-    clients: BTreeMap<ClientId, u32>,
+/// A client's session through the relay.
+struct Session {
+    home: Arc<Home>,
+    conn: u32,
+    session: HomeSession,
+    /// To the relay's socket.
+    out: mpsc::Sender<RelayMessage>,
+    /// Once admitted: the client, and the hub's queue of its messages.
+    client: Option<(ClientId, mpsc::Receiver<(ClientId, Outbound)>)>,
     rng: SysRng,
 }
 
-impl Relay<'_> {
-    /// Takes a message from the relay, returning what to send back.
-    fn take(&mut self, message: RelayMessage) -> Vec<RelayMessage> {
-        let conn = message.conn;
-        match message.event {
-            RelayEvent::Open => {
-                let config = self.session_config();
-                let session =
-                    HomeSession::new(&mut self.rng, &self.home.psk, config);
-                let fresh = Conn {
-                    session,
-                    client: None,
-                };
-                if let Some(old) = self.conns.insert(conn, fresh) {
-                    self.drop_client(old.client);
-                }
-                Vec::new()
-            }
-            RelayEvent::Data(data) => self.recv(conn, &data),
-            RelayEvent::Close => {
-                if let Some(old) = self.conns.remove(&conn) {
-                    self.drop_client(old.client);
-                }
-                Vec::new()
-            }
+/// What a session takes next.
+enum Input {
+    /// A message from the client.
+    Client(Vec<u8>),
+    /// A message for the client.
+    Hub(Outbound),
+}
+
+impl Session {
+    fn new(
+        home: Arc<Home>,
+        conn: u32,
+        out: &mpsc::Sender<RelayMessage>,
+    ) -> Self {
+        let paired = home
+            .pairing
+            .as_ref()
+            .map(|pairing| pairing.lock().unwrap().keys().to_vec());
+        let config = HomeSessionConfig {
+            home: home.id(),
+            account_pk: home.config.account_pk,
+            paired,
+        };
+        let mut rng = SysRng::new();
+        let session = HomeSession::new(&mut rng, &home.psk, config);
+        Self {
+            home,
+            conn,
+            session,
+            out: out.clone(),
+            client: None,
+            rng,
         }
     }
 
-    /// Takes a session message on `conn`.
-    fn recv(&mut self, conn: u32, data: &[u8]) -> Vec<RelayMessage> {
-        let Some(session) = self.conns.get_mut(&conn) else {
-            return Vec::new();
+    /// Runs the session on the client's messages, `inbound`, until either
+    /// end hangs up or the hub closes the client.
+    async fn run(mut self, mut inbound: mpsc::Receiver<Vec<u8>>) {
+        loop {
+            let input = tokio::select! {
+                data = inbound.recv() => match data {
+                    Some(data) => Input::Client(data),
+                    None => break,
+                },
+                outbound = Self::next_outbound(&mut self.client) =>
+                    match outbound {
+                        Some(outbound) => Input::Hub(outbound),
+                        // The hub closed the client, which fell behind.
+                        None => break,
+                    },
+            };
+            let fine = match input {
+                Input::Client(data) => self.take(&data),
+                Input::Hub(Outbound::Session(message)) =>
+                    self.session.send(&message).is_ok(),
+                Input::Hub(Outbound::Answered { .. }) => true,
+            };
+            if !fine || !self.flush().await {
+                break;
+            }
+        }
+        let close = RelayMessage {
+            conn: self.conn,
+            event: RelayEvent::Close,
         };
-        let event = match session.session.recv(data) {
+        let _ = self.out.send(close).await;
+    }
+
+    /// The hub's next message for the client, once admitted.
+    async fn next_outbound(
+        client: &mut Option<(ClientId, mpsc::Receiver<(ClientId, Outbound)>)>,
+    ) -> Option<Outbound> {
+        match client {
+            Some((_, rx)) => rx.recv().await.map(|(_, outbound)| outbound),
+            None => future::pending().await,
+        }
+    }
+
+    /// Takes a message from the client, returning whether the session goes
+    /// on.
+    fn take(&mut self, data: &[u8]) -> bool {
+        let event = match self.session.recv(data) {
             Ok(event) => event,
             Err(error) => {
-                tracing::info!("Session {conn} ended: {error}");
-                let old = self.conns.remove(&conn);
-                self.drop_client(old.and_then(|old| old.client));
-                let event = RelayEvent::Close;
-                return vec![RelayMessage { conn, event }];
+                tracing::info!("Session {} ended: {error}", self.conn);
+                return false;
             }
         };
-        if let Some(event) = event {
-            self.take_event(conn, event);
-        }
-        self.outgoing(conn)
-    }
-
-    fn take_event(&mut self, conn: u32, event: HomeEvent) {
-        let home = self.home;
-        let Some(session) = self.conns.get_mut(&conn) else {
-            return;
-        };
+        let Some(event) = event else { return true };
         match event {
-            HomeEvent::Authenticated { admitted: true, .. } => self.admit(conn),
+            HomeEvent::Authenticated { admitted: true, .. } => self.admit(),
             HomeEvent::Authenticated {
                 admitted: false, ..
             } => tracing::info!("An unpaired device connected"),
             HomeEvent::Message(message) =>
-                if let Some(client) = session.client {
-                    home.take(client, message);
+                if let Some((client, _)) = &self.client {
+                    self.home.take(*client, message);
                 },
             HomeEvent::PairRequested => {
+                let home = &self.home;
                 let mut pairing =
                     home.pairing.as_ref().map(|p| p.lock().unwrap());
                 let code = pairing.as_mut().and_then(|pairing| pairing.code());
                 let now = time::now_secs();
-                if let Err(error) =
-                    session.session.pair(&mut self.rng, code, now)
+                if let Err(error) = self.session.pair(&mut self.rng, code, now)
                 {
                     tracing::info!("A device didn't pair: {error}");
                 }
             }
             HomeEvent::Paired { device_pk } => {
                 tracing::info!("Paired device {device_pk}");
-                if let Some(pairing) = &home.pairing
+                if let Some(pairing) = &self.home.pairing
                     && let Err(error) =
                         pairing.lock().unwrap().paired(device_pk)
                 {
                     tracing::warn!("Failed to keep the paired key: {error}");
                 }
-                self.admit(conn);
+                self.admit();
             }
             HomeEvent::PairFailed =>
                 tracing::info!("A device's pairing failed"),
         }
+        true
     }
 
-    /// Admits `conn`'s client, which gets the status first.
-    fn admit(&mut self, conn: u32) {
-        let Some(session) = self.conns.get_mut(&conn) else {
-            return;
-        };
-        let client = self.home.hub.connect(self.tx.clone());
-        session.client = Some(client);
-        self.clients.insert(client, conn);
+    /// Admits the client, which gets the status first.
+    fn admit(&mut self) {
+        let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let client = self.home.hub.connect(tx);
+        self.client = Some((client, rx));
     }
 
-    /// Sends the hub's message to `client`.
-    fn send(
-        &mut self,
-        client: ClientId,
-        outbound: Outbound,
-    ) -> Vec<RelayMessage> {
-        let Outbound::Session(message) = outbound else {
-            return Vec::new();
-        };
-        let Some(conn) = self.clients.get(&client).copied() else {
-            return Vec::new();
-        };
-        let Some(session) = self.conns.get_mut(&conn) else {
-            return Vec::new();
-        };
-        if let Err(error) = session.session.send(&message) {
-            tracing::debug!("Failed to send to {conn}: {error}");
-        }
-        self.outgoing(conn)
-    }
-
-    /// What `conn`'s session has to send.
-    fn outgoing(&mut self, conn: u32) -> Vec<RelayMessage> {
-        let Some(session) = self.conns.get_mut(&conn) else {
-            return Vec::new();
-        };
-        session
-            .session
-            .outgoing()
-            .into_iter()
-            .map(|data| RelayMessage {
-                conn,
+    /// Sends what the session has for the client, returning whether the
+    /// relay's socket still takes it.
+    async fn flush(&mut self) -> bool {
+        for data in self.session.outgoing() {
+            let message = RelayMessage {
+                conn: self.conn,
                 event: RelayEvent::Data(data),
-            })
-            .collect()
-    }
-
-    fn drop_client(&mut self, client: Option<ClientId>) {
-        if let Some(client) = client {
-            self.clients.remove(&client);
-            self.home.hub.disconnect(client);
+            };
+            if self.out.send(message).await.is_err() {
+                return false;
+            }
         }
+        true
     }
+}
 
-    fn session_config(&self) -> HomeSessionConfig {
-        let paired = self
-            .home
-            .pairing
-            .as_ref()
-            .map(|pairing| pairing.lock().unwrap().keys().to_vec());
-        HomeSessionConfig {
-            home: self.home.id(),
-            account_pk: self.home.config.account_pk,
-            paired,
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some((client, _)) = &self.client {
+            self.home.hub.disconnect(*client);
         }
     }
 }

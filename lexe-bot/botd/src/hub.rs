@@ -1,7 +1,12 @@
 //! What the home tells its clients, through every session: the computer and
 //! each chat's run, and the items still being made, which a client that
-//! starts watching mid-run gets in full so far. None of it lasts; the log
-//! has everything that must.
+//! starts watching mid-run gets so far. None of it lasts; the log has
+//! everything that must.
+//!
+//! Each client has a queue of its own. A delta that finds it full is
+//! dropped, as the finished item makes up for it. Any other message that
+//! finds it full closes the client, which gets a fresh status when it comes
+//! back.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -62,12 +67,26 @@ struct Client {
 /// An item still being made: each field's text so far.
 struct OpenItem {
     id: NodeId,
-    fields: Vec<(DeltaField, String)>,
+    fields: Vec<(DeltaField, Kept)>,
+}
+
+/// What is kept of a field's text so far: at most [`Hub::KEPT`] bytes of
+/// its tail.
+#[derive(Default)]
+struct Kept {
+    text: String,
+    /// Whether text before the tail was dropped.
+    cut: bool,
 }
 
 impl Hub {
     /// How many messages a client may fall behind before it misses some.
     pub const CLIENT_QUEUE: usize = 1024;
+    /// How much of each field of an unfinished item is kept for clients
+    /// that start watching later.
+    const KEPT: usize = 1 << 20;
+    /// What starts a field's text that was cut.
+    const CUT_MARK: &str = "…";
     /// How many answers it remembers.
     const RECENT_ANSWERS: usize = 256;
 
@@ -97,8 +116,9 @@ impl Hub {
             watching: None,
             submitted: BTreeSet::new(),
         };
-        client.send(status);
-        state.clients.insert(id, client);
+        if client.send(status) {
+            state.clients.insert(id, client);
+        }
         id
     }
 
@@ -116,38 +136,54 @@ impl Hub {
         };
         watcher.watching = chat;
         let Some(chat) = chat else { return };
-        if let Some(run) = state.runs.get(&chat) {
-            watcher.send(ToClient::Run(run.clone()));
-        }
-        for item in state.items.get(&chat).into_iter().flatten() {
-            for (field, text) in &item.fields {
-                watcher.send(ToClient::Delta {
-                    chat,
-                    item: item.id,
-                    field: *field,
-                    text: text.clone(),
+        let run = state.runs.get(&chat).cloned().map(ToClient::Run);
+        let deltas =
+            state
+                .items
+                .get(&chat)
+                .into_iter()
+                .flatten()
+                .flat_map(|item| {
+                    item.fields.iter().map(|(field, kept)| ToClient::Delta {
+                        chat,
+                        item: item.id,
+                        field: *field,
+                        text: match kept.cut {
+                            true => format!("{}{}", Self::CUT_MARK, kept.text),
+                            false => kept.text.clone(),
+                        },
+                    })
                 });
-            }
+        let fine = run
+            .into_iter()
+            .chain(deltas)
+            .all(|message| watcher.send(message));
+        if !fine {
+            state.clients.remove(&client);
         }
     }
 
     /// Tells `client` when request `re`, which it submitted, is answered,
     /// or at once if it was.
-    pub fn submitted(&self, client: ClientId, re: RecordRef) {
+    pub fn submitted(&self, client_id: ClientId, re: RecordRef) {
         let mut state = self.state.lock().unwrap();
         let answered = state
             .answered
             .iter()
             .find(|(answered, _)| *answered == re)
             .map(|(_, outcome)| outcome.clone());
-        let Some(client) = state.clients.get_mut(&client) else {
+        let Some(client) = state.clients.get_mut(&client_id) else {
             return;
         };
-        match answered {
+        let fine = match answered {
             Some(outcome) => client.answered(re, outcome),
             None => {
                 client.submitted.insert(re);
+                true
             }
+        };
+        if !fine {
+            state.clients.remove(&client_id);
         }
     }
 
@@ -175,10 +211,15 @@ impl Hub {
             .get_mut(&chat)
             .and_then(|items| items.iter_mut().find(|open| open.id == item));
         if let Some(open) = open {
-            match open.fields.iter_mut().find(|(f, _)| *f == field) {
-                Some((_, so_far)) => so_far.push_str(text),
-                None => open.fields.push((field, text.to_owned())),
-            }
+            let kept =
+                match open.fields.iter_mut().position(|(f, _)| *f == field) {
+                    Some(at) => &mut open.fields[at].1,
+                    None => {
+                        open.fields.push((field, Kept::default()));
+                        &mut open.fields.last_mut().expect("Pushed").1
+                    }
+                };
+            kept.push(text);
         }
         let message = ToClient::Delta {
             chat,
@@ -234,11 +275,10 @@ impl Hub {
     /// Request `re` was answered with `outcome`.
     pub fn answered(&self, re: RecordRef, outcome: &Outcome) {
         let mut state = self.state.lock().unwrap();
-        for client in state.clients.values_mut() {
-            if client.submitted.remove(&re) {
-                client.answered(re, outcome.clone());
-            }
-        }
+        state.clients.retain(|_, client| {
+            !client.submitted.remove(&re)
+                || client.answered(re, outcome.clone())
+        });
         if state.answered.len() == Self::RECENT_ANSWERS {
             state.answered.pop_front();
         }
@@ -254,39 +294,54 @@ impl HubState {
         }
     }
 
-    fn send_status(&self) {
+    fn send_status(&mut self) {
         let status = self.status();
-        for client in self.clients.values() {
-            client.send(status.clone());
-        }
+        self.clients.retain(|_, client| client.send(status.clone()));
     }
 
-    fn send_watchers(&self, chat: ChatId, message: ToClient) {
-        let watchers = self
-            .clients
-            .values()
-            .filter(|client| client.watching == Some(chat));
-        for client in watchers {
-            client.send(message.clone());
+    fn send_watchers(&mut self, chat: ChatId, message: ToClient) {
+        self.clients.retain(|_, client| {
+            client.watching != Some(chat) || client.send(message.clone())
+        });
+    }
+}
+
+impl Kept {
+    /// Adds `text`, keeping only the tail if it grows too long.
+    fn push(&mut self, text: &str) {
+        self.text.push_str(text);
+        if self.text.len() <= Hub::KEPT {
+            return;
         }
+        let mut start = self.text.len() - Hub::KEPT;
+        while !self.text.is_char_boundary(start) {
+            start += 1;
+        }
+        self.text.drain(..start);
+        self.cut = true;
     }
 }
 
 impl Client {
-    /// Sends `message`, or drops it if the client has fallen too far
-    /// behind, as the client catches up from the log.
-    fn send(&self, message: ToClient) {
-        self.send_outbound(Outbound::Session(message));
+    /// Queues `message`, returning whether the client keeps up: a delta
+    /// that finds the queue full is dropped, and any other message closes
+    /// the client.
+    fn send(&self, message: ToClient) -> bool {
+        let droppable = matches!(message, ToClient::Delta { .. });
+        let sent = self.send_outbound(Outbound::Session(message));
+        sent || droppable
     }
 
-    fn answered(&self, re: RecordRef, outcome: Outcome) {
-        self.send_outbound(Outbound::Answered { re, outcome });
+    fn answered(&self, re: RecordRef, outcome: Outcome) -> bool {
+        self.send_outbound(Outbound::Answered { re, outcome })
     }
 
-    fn send_outbound(&self, outbound: Outbound) {
-        if self.tx.try_send((self.id, outbound)).is_err() {
-            tracing::debug!("A client fell behind; dropped a message");
+    fn send_outbound(&self, outbound: Outbound) -> bool {
+        let sent = self.tx.try_send((self.id, outbound)).is_ok();
+        if !sent {
+            tracing::debug!("Client {} fell behind", self.id);
         }
+        sent
     }
 }
 
@@ -352,5 +407,56 @@ mod test {
             status(vec![]),
         ];
         assert_eq!(recv_all(&mut rx), expected);
+    }
+
+    /// A late watcher gets the tail of a long item, marked as cut.
+    #[test]
+    fn a_long_item_is_cut() {
+        let hub = Hub::new(ComputerState::Ready);
+        let chat = ChatId::from_array([1; 16]);
+        let item = NodeId::from_array([2; 16]);
+        hub.set_run(chat, RunState::Thinking, None);
+        hub.begin(chat, item);
+        hub.delta(chat, item, DeltaField::Text, &"a".repeat(Hub::KEPT));
+        hub.delta(chat, item, DeltaField::Text, "é!");
+
+        let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let client = hub.connect(tx);
+        hub.watch(client, Some(chat));
+        let text = recv_all(&mut rx)
+            .into_iter()
+            .find_map(|message| match message {
+                ToClient::Delta { text, .. } => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        let kept = text.strip_prefix(Hub::CUT_MARK).unwrap();
+        assert!(kept.len() <= Hub::KEPT);
+        assert!(kept.ends_with("aé!"));
+    }
+
+    /// A client whose queue is full misses deltas, and is closed by any
+    /// other message.
+    #[test]
+    fn a_client_that_falls_behind() {
+        let hub = Hub::new(ComputerState::Ready);
+        let chat = ChatId::from_array([1; 16]);
+        let item = NodeId::from_array([2; 16]);
+        let (tx, mut rx) = mpsc::channel(2);
+        let client = hub.connect(tx);
+        hub.watch(client, Some(chat));
+        hub.begin(chat, item);
+        for _ in 0..3 {
+            hub.delta(chat, item, DeltaField::Text, "a");
+        }
+        // The status and one delta; the rest were dropped.
+        assert_eq!(recv_all(&mut rx).len(), 2);
+        assert!(!rx.is_closed());
+
+        hub.delta(chat, item, DeltaField::Text, "a");
+        hub.delta(chat, item, DeltaField::Text, "a");
+        hub.finish(chat, item);
+        assert_eq!(recv_all(&mut rx).len(), 2);
+        assert!(rx.is_closed());
     }
 }

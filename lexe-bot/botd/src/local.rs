@@ -188,11 +188,14 @@ impl Conn {
                     Ok(Some(line)) => conn.take(&line).await,
                     _ => return,
                 },
-                Some((_, outbound)) = rx.recv() => vec![match outbound {
-                    Outbound::Session(message) => ToCli::Session(message),
-                    Outbound::Answered { re, outcome } =>
-                        ToCli::Local(LocalReply::Answered { re, outcome }),
-                }],
+                outbound = rx.recv() => match outbound {
+                    Some((_, Outbound::Session(message))) =>
+                        vec![ToCli::Session(message)],
+                    Some((_, Outbound::Answered { re, outcome })) =>
+                        vec![ToCli::Local(LocalReply::Answered { re, outcome })],
+                    // The hub closed it, as it fell behind.
+                    None => return,
+                },
                 line = conn.next_log() =>
                     vec![ToCli::Local(LocalReply::Log { line })],
             };
