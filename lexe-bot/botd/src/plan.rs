@@ -196,7 +196,7 @@ pub fn plan(
             Request::SetHead { head: to, .. } => match (existing, to) {
                 (None, _) =>
                     Step::Now(helpers::refuse(pending, "No such chat")),
-                (_, Some(to)) if model.node(to).is_none() =>
+                (_, Some(to)) if !helpers::on_tree(model, &chat, to) =>
                     Step::Now(helpers::refuse(pending, "No such message")),
                 (Some(_), to) => {
                     let body = Body::Head {
@@ -651,7 +651,7 @@ mod helpers {
         let Some(from) = model.chat(from_chat) else {
             return refuse(pending, "No such chat");
         };
-        if start.is_some_and(|start| model.node(&start).is_none()) {
+        if start.is_some_and(|start| !on_tree(model, from_chat, &start)) {
             return refuse(pending, "No such message");
         }
         let bodies = vec![
@@ -669,6 +669,41 @@ mod helpers {
             },
         ];
         answer(pending.re, bodies)
+    }
+
+    /// Whether `node` is on `chat`'s tree: one of its nodes, or an ancestor
+    /// of one or of its head, as a fork's start is; and of no deleted chat.
+    pub(super) fn on_tree(model: &Model, chat: &ChatId, node: &NodeId) -> bool {
+        let Some(chat) = model.chat(chat) else {
+            return false;
+        };
+        let Some(entry) = model.node(node) else {
+            return false;
+        };
+        if model.chat(&entry.node.chat).is_none() {
+            return false;
+        }
+        if entry.node.chat == chat.id {
+            return true;
+        }
+        // Up from where the chat's own nodes, or its head, leave its own.
+        let own = chat.nodes.iter().collect::<BTreeSet<_>>();
+        let parents = chat
+            .nodes
+            .iter()
+            .filter_map(|id| model.node(id)?.node.parent);
+        let mut starts =
+            parents.chain(chat.head).filter(|id| !own.contains(id));
+        starts.any(|start| {
+            let mut next = Some(start);
+            while let Some(id) = next {
+                if id == *node {
+                    return true;
+                }
+                next = model.node(&id).and_then(|entry| entry.node.parent);
+            }
+            false
+        })
     }
 
     pub(super) fn answer(re: RecordRef, bodies: Vec<Body>) -> Plan {

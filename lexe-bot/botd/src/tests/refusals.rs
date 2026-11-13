@@ -168,3 +168,55 @@ async fn a_message_too_long_for_its_node_is_refused() {
     assert_clean(&world.model(), &world.home);
     running.stop().await;
 }
+
+/// `set_head` takes only a node of the chat's own tree, its fork's start
+/// included, and `fork` only one of the chat it forks; neither takes a
+/// node of a deleted chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn heads_stay_on_their_trees() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("In a")], vec![say("In b")]];
+    let (running, _) = world.start(scripts).await;
+    let home = world.home;
+    let (a, b) = (chat_id(), chat_id());
+    for (chat, text) in [(a, "a"), (b, "b")] {
+        let re = world.new_chat(chat, text);
+        world.answered(re).await;
+    }
+    let in_b = user_node(&world.model(), &b, "b").unwrap();
+
+    // Another chat's node.
+    let set_head = Request::SetHead {
+        chat: a,
+        head: Some(in_b),
+    };
+    assert!(asked(&mut world, set_head).await);
+    let fork = |chat, from_chat, head| Request::Fork {
+        chat,
+        home,
+        from_chat,
+        head: Some(head),
+    };
+    assert!(asked(&mut world, fork(chat_id(), a, in_b)).await);
+
+    // A fork of b may move its head back onto b's message.
+    let forked = chat_id();
+    assert!(!asked(&mut world, fork(forked, b, in_b)).await);
+    let back = Request::SetHead {
+        chat: forked,
+        head: Some(in_b),
+    };
+    assert!(!asked(&mut world, back.clone()).await);
+
+    // Not once b is deleted.
+    world.device.write(&world.backend, Body::Delete { chat: b });
+    assert!(asked(&mut world, back).await);
+    running.stop().await;
+}
+
+/// Asks `request` of the home, returning whether it was refused.
+async fn asked(world: &mut World, request: Request) -> bool {
+    let re = world.request(request);
+    world.answered(re).await;
+    refused(world, re)
+}
