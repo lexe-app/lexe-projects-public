@@ -36,6 +36,7 @@
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
+//! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].
 //! - `GET /v1/admin/accounts` ([`AccountsQuery`]), account (an admin's): →
 //!   [`AccountsResponse`].
 //! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
@@ -52,7 +53,10 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use lexe_cloud_core::api::{DesktopState, SignedRequest as CloudSignedRequest};
+use lexe_cloud_core::{
+    api::{DesktopState, SignedRequest as CloudSignedRequest},
+    keys::UserPk,
+};
 use lexe_crypto::ed25519;
 use lexe_serde::base64_or_bytes;
 use serde::{Deserialize, Serialize};
@@ -109,6 +113,13 @@ pub struct SignupRequest {
     /// An invite an admin made, which a signup needs where the server says
     /// so ([`BotErrorKind::InviteRequired`]). Used once.
     pub invite: Option<String>,
+}
+
+/// `GET /v1/cloud/sponsor`: lexe.bot's sponsor account on lexe.cloud, which
+/// a [`CloudSignup`]'s grant names.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CloudSponsorResponse {
+    pub sponsor_pk: UserPk,
 }
 
 /// The cloud home a signup creates, and lexe.cloud's permission to create
@@ -1126,6 +1137,12 @@ mod test {
         assert_round_trips(
             &HomeQuery { home },
             json!({ "home": "01".repeat(16) }),
+        );
+        assert_round_trips(
+            &CloudSponsorResponse {
+                sponsor_pk: UserPk::from_array([7; 32]),
+            },
+            json!({ "sponsor_pk": "07".repeat(32) }),
         );
         let token = TokenMessage {
             token: "secret".to_owned(),
