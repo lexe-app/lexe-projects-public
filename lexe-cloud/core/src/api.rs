@@ -338,6 +338,9 @@ pub struct FleetTenant {
     pub provisioned: Option<hostd_api::TenantState>,
     /// `None` until its host reports it, while it runs.
     pub load: Option<TenantLoad>,
+    /// Everything its desktop has sent, in bytes. `None` from a fleet that
+    /// doesn't count it, as dev's.
+    pub sent_bytes: Option<u64>,
 }
 
 /// Whether a tenant is running.
@@ -394,6 +397,8 @@ pub struct UserRow {
     /// As in [`Credits::balance_cents`].
     pub balance_cents: i64,
     pub desktops: u64,
+    /// Everything their desktops have sent, in bytes.
+    pub sent_bytes: u64,
     /// Unix seconds.
     pub created_at: u64,
     /// When an admin froze the account, in unix seconds: its desktop sleeps
