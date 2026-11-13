@@ -250,7 +250,9 @@ pub fn change(
 
 /// The `send`s after `opener` that join its turn: those before any request
 /// that waits for the turn to end, whose user nodes aren't written, and
-/// which aren't `taken` already.
+/// which aren't `taken` already. An `approve` waits too, so that it opens
+/// its gate before the sends after it reach the turn, as the log orders
+/// them.
 pub fn steers(
     model: &Model,
     rules: &Rules<'_>,
@@ -280,9 +282,7 @@ pub fn steers(
                 };
                 steers.push((pending.re, steer));
             }
-            Request::Approve { .. }
-            | Request::Rename { .. }
-            | Request::SetModel { .. } => (),
+            Request::Rename { .. } | Request::SetModel { .. } => (),
             _ => break,
         }
     }

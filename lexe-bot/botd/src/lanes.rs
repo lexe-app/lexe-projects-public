@@ -291,8 +291,10 @@ impl ChatLane {
             }
         }
 
+        let stopped = *handed.stopped.borrow();
         let outcome = match end {
-            Ok(TurnEnd::Approval { .. }) => {
+            // A stop handed to a turn as it reached its gate stops it there.
+            Ok(TurnEnd::Approval { .. }) if !stopped => {
                 let waiting = RunState::WaitingApproval;
                 home.hub.set_run(chat, waiting, None);
                 // A harness takes a steer at its gate, so one left there
@@ -311,8 +313,8 @@ impl ChatLane {
                 return Ok(());
             }
             Ok(TurnEnd::Done) => Outcome::Done,
-            Ok(TurnEnd::Stopped) => Outcome::Stopped,
-            Err(_) if *handed.stopped.borrow() => Outcome::Stopped,
+            Ok(TurnEnd::Stopped | TurnEnd::Approval { .. }) => Outcome::Stopped,
+            Err(_) if stopped => Outcome::Stopped,
             Err(error) => {
                 tracing::warn!("A turn of chat {chat} failed: {error}");
                 let message = error.to_string();
