@@ -14,8 +14,23 @@ The private side (control plane, web client, app, docs) is in
   control plane: ids, key derivation, sealed records, the chat log and its
   model, the API's models and the agent session.
   No I/O; it builds for wasm32, so the web client runs the same code.
-- `agent/`: `lexe-bot-agent`, the interfaces `botd` drives an agent through:
-  the harness that runs a turn, and the computer its tools act on.
+- `agent/`: `lexe-bot-agent`, the agent `botd` runs: the interfaces it
+  drives an agent through (the harness that runs a turn, and the computer
+  its tools act on), and their implementations:
+  - `AgentHarness`, a loop of our own over an OpenAI-style chat completions
+    endpoint, which runs each turn from the chat's path in the log alone;
+  - the tools it calls (`read`, `shell`, `edit`, `write`, `search`, `list`),
+    behind a `Tool` trait that `botd` implements for its own;
+  - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
+    tool server (`serve`) that runs inside a cloud home's container.
+
+  The tools' descriptions, schemas and output limits, and the system and
+  summary prompts, are ported by hand from the Rust port of Pi in Maple's
+  repository, at the revision `agent/THIRD-PARTY.md` names; nothing of it
+  is a dependency. To follow upstream, diff `apps/maple-agent/crates/` from
+  that revision to the new one, port what changed in the parts we took
+  (`pi-coding-agent/src/tools/`, `system_prompt.rs`, `compaction.rs`), and
+  update the revision.
 - `client/`: `lexe-bot-client`, the clients' core.
   The web client and the app are UIs over it: they send it the user's intents,
   and render the view models in the updates it streams.
