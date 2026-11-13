@@ -567,6 +567,36 @@ pub struct SponsoredDesktop {
     pub created_at: u64,
 }
 
+/// `GET /api/v1/sponsor/usage?after=<id>&limit=<n>`: what the sponsor's
+/// desktops were charged, entry by entry, after the entry `after` (default
+/// 0), oldest first, at most `limit` (default and at most
+/// [`Self::MAX_LIMIT`]). Paged by `next_after`, it repeats and skips none.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UsageFeed {
+    pub entries: Vec<SponsoredUsage>,
+    /// The next call's `after`: the last entry's id, or this call's `after`
+    /// if it has none.
+    pub next_after: i64,
+}
+
+impl UsageFeed {
+    pub const MAX_LIMIT: u32 = 1_000;
+}
+
+/// A usage entry in the sponsor's ledger, for one of its desktops.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SponsoredUsage {
+    /// The entry's id. Ids increase in the order entries are written.
+    pub id: i64,
+    /// The user whose desktop it charges for.
+    pub user_pk: UserPk,
+    pub what: UsageKind,
+    /// USD cents: negative, a charge, as in the ledger.
+    pub cents: i64,
+    /// Unix seconds.
+    pub at: u64,
+}
+
 // --- Site --- //
 
 /// `GET /api/v1/site`: the deployment serving the site, for anyone.
@@ -620,7 +650,8 @@ pub struct LogWitness {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Credits {
     /// The sum of the ledger's entries. Usage stops at zero, so it is
-    /// negative only after an adjustment.
+    /// negative only after an adjustment, or for a sponsor, which pays for
+    /// its desktops whatever its balance.
     pub balance_cents: i64,
     /// The latest entries, newest first.
     pub entries: Vec<LedgerEntry>,
@@ -655,6 +686,18 @@ pub enum LedgerKind {
     Usage,
     /// Made by Lexe by hand, either way.
     Adjustment,
+}
+
+/// What a [`LedgerKind::Usage`] entry charges for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageKind {
+    /// Time awake.
+    Awake,
+    /// The data disk, awake or asleep.
+    Disk,
+    /// Data sent.
+    Data,
 }
 
 /// What lexe.cloud charges, in USD cents.
