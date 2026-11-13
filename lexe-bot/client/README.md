@@ -169,5 +169,23 @@ attachment lists are empty unless another client sent some.
 A block is a `user` message, a `pending_send`, an `assistant` reply, the
 `reasoning` before it, a `tool_call` with its status and output, an `approval`,
 a `summary`, an `effect`, or a `turn_end` that stopped or failed.
+An answered approval's `at` is when it was answered, and its `by` names the
+device that answered, if that was this one.
+
+## Markdown
+
 Replies, reasoning and summaries come as markdown blocks and inlines, already
-parsed; see `src/markdown.rs` for what a UI may render as is.
+parsed (`src/markdown.rs`): CommonMark, with GitHub's tables, strikethrough
+and task lists, and `$` math.
+A model's output is untrusted, so the tree is safe to render as it is:
+
+- Raw HTML is text, and an HTML block is a code block.
+- A link keeps its URL only for `http`, `https` and `mailto`; any other
+  becomes its text.
+- An image becomes a link to it, labelled with its alt text, and never loads.
+- No link is inside another: an image inside a link is only its alt text.
+- Quotes and lists nest at most 10 deep, and so do spans; deeper ones are
+  flattened into their parent.
+
+A streaming reply's blocks change only at its tail; the rest stay as they
+were.

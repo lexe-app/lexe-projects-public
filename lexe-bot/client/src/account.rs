@@ -29,6 +29,8 @@ use crate::{
 pub(crate) struct AccountState {
     /// This device's writer id.
     pub device: WriterId,
+    /// This device's name, for the user, if the client knows it.
+    pub device_name: Option<String>,
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Record>,
@@ -102,6 +104,7 @@ impl AccountState {
     pub fn new(device: WriterId, account_pk: ed25519::PublicKey) -> Self {
         Self {
             device,
+            device_name: None,
             model: Model::new(account_pk),
             outbox: Vec::new(),
             turn_ends: BTreeMap::new(),

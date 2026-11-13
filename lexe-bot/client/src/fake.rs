@@ -1140,6 +1140,8 @@ impl Ctx {
 impl World {
     /// What a turn costs, in cents.
     const TURN_CENTS: i64 = 3;
+    /// The name this device goes by.
+    const DEVICE_NAME: &str = "This device";
 
     /// An account with no homes.
     fn new(email: Option<String>) -> Self {
@@ -1345,6 +1347,7 @@ impl World {
     fn account(&self) -> Account {
         let account_pk = *self.account_key.public_key();
         let mut state = AccountState::new(self.device, account_pk);
+        state.device_name = Some(Self::DEVICE_NAME.to_owned());
         for (i, record) in self.log.iter().enumerate() {
             state.apply(i as u64 + 1, record.clone());
         }
@@ -2189,13 +2192,22 @@ mod test {
                 && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
         })
         .await;
-        assert!(has(&ui.mirror, |b| matches!(
-            b,
-            BlockContent::Approval {
-                state: ApprovalState::Answered { allow: true },
-                ..
-            }
-        )));
+        // The answer shows when, and that this device gave it.
+        let answered = ui
+            .mirror
+            .blocks
+            .iter()
+            .find(|b| matches!(b.content, BlockContent::Approval { .. }));
+        let answered = answered.unwrap();
+        assert!(answered.at.is_some());
+        let BlockContent::Approval {
+            state: ApprovalState::Answered { allow: true, by },
+            ..
+        } = &answered.content
+        else {
+            panic!("Not answered");
+        };
+        assert_eq!(by.as_deref(), Some(World::DEVICE_NAME));
         assert!(ui.errors.is_empty());
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }

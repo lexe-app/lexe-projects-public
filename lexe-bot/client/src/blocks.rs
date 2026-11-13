@@ -151,11 +151,12 @@ impl Renderer<'_> {
         input: &str,
         gate: Option<Gate>,
     ) {
-        let allowed = rest.iter().find_map(|later| match &later.payload {
+        let approval = rest.iter().find_map(|later| match &later.payload {
             Payload::Approval { call, allow, .. } if *call == node.id =>
-                Some(*allow),
+                Some((*allow, later)),
             _ => None,
         });
+        let allowed = approval.map(|(allow, _)| allow);
         // Its result, before any later call that reuses the provider's id.
         let result = rest
             .iter()
@@ -196,18 +197,25 @@ impl Renderer<'_> {
         );
 
         let Some(gate) = gate else { return };
-        let state = match allowed {
-            Some(allow) => ApprovalState::Answered { allow },
+        let (state, at) = match approval {
+            Some((allow, answer)) => {
+                // The `approve` it answers is the answering device's.
+                let mine =
+                    answer.re.is_some_and(|re| re.writer == self.state.device);
+                let by = self.state.device_name.clone().filter(|_| mine);
+                (ApprovalState::Answered { allow, by }, Some(answer.at))
+            }
             None => match self.answering(node.id) {
-                Some(allow) => ApprovalState::Answering { allow },
-                None => ApprovalState::Asked {
-                    signed: gate == Gate::SignedApproval,
-                },
+                Some(allow) => (ApprovalState::Answering { allow }, None),
+                None => {
+                    let signed = gate == Gate::SignedApproval;
+                    (ApprovalState::Asked { signed }, None)
+                }
             },
         };
         self.push(
             approval_key(node.id),
-            None,
+            at,
             BlockContent::Approval {
                 call: node.id.to_string(),
                 name: name.to_owned(),

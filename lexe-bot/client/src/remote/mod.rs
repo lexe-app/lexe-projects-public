@@ -283,12 +283,14 @@ impl Ctx {
     ) -> Box<crate::client::Account> {
         let device = self.lock().device.clone().expect("Loaded at start");
         let account_pk = *keys.account.public_key();
+        let mut state = crate::account::AccountState::new(device.writer, account_pk);
+        state.device_name = Some(self.config.device_name.clone());
         Box::new(crate::client::Account {
             number: account.number,
             email: account.email.clone(),
             changing_password: false,
             keys,
-            state: crate::account::AccountState::new(device.writer, account_pk),
+            state,
         })
     }
 

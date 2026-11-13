@@ -29,7 +29,11 @@ export type ApprovalState = { "kind": "asked",
  * The answer must be signed, as for a payment, so this device must
  * be unlocked.
  */
-signed: boolean, } | { "kind": "answering", allow: boolean, } | { "kind": "answered", allow: boolean, };
+signed: boolean, } | { "kind": "answering", allow: boolean, } | { "kind": "answered", allow: boolean, 
+/**
+ * The device that answered, by its name, if this client knows it.
+ */
+by: string | null, };
 
 /**
  * A file attached to a message or given back by a tool.

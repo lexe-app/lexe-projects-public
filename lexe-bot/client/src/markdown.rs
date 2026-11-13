@@ -7,8 +7,9 @@
 //! - Raw HTML is text, and an HTML block is a code block.
 //! - A link keeps its URL only for `http`, `https` and `mailto`; any other
 //!   becomes its text.
-//! - An image becomes a link to it, so that no message makes a UI load
-//!   anything.
+//! - An image becomes a link to it, labelled with its alt text, so that no
+//!   message makes a UI load anything; and no link is inside another, so an
+//!   image inside a link is only its alt text.
 //! - Nesting stops at [`MAX_BLOCK_DEPTH`] quotes and lists, and at
 //!   [`MAX_INLINE_DEPTH`] spans; deeper ones are flattened into their parent.
 //!
@@ -465,7 +466,10 @@ impl Builder {
                     LinkType::Email => format!("mailto:{dest_url}"),
                     _ => dest_url.into_string(),
                 };
-                self.nest_inline(InlinesKind::Link(safe_url(url)))
+                // A link inside a link, as an image in one is, keeps only
+                // its text.
+                let url = safe_url(url).filter(|_| !self.in_link());
+                self.nest_inline(InlinesKind::Link(url))
             }
             Tag::FootnoteDefinition(_)
             | Tag::DefinitionList
@@ -476,6 +480,19 @@ impl Builder {
             | Tag::MetadataBlock(_) => Frame::Flat,
         };
         self.stack.push(frame);
+    }
+
+    /// Whether the inlines being built are inside a link.
+    fn in_link(&self) -> bool {
+        self.stack.iter().any(|frame| {
+            matches!(
+                frame,
+                Frame::Inlines {
+                    kind: InlinesKind::Link(Some(_)),
+                    ..
+                }
+            )
+        })
     }
 
     /// `frame`, a quote or list, unless that is too deep.
@@ -885,6 +902,29 @@ fn main() {}
                 text(" <span>hi</span>"),
             ]),
         ];
+        assert_eq!(blocks, expected);
+    }
+
+    /// A link never holds another, as an image inside a link would.
+    #[test]
+    fn a_link_holds_no_link() {
+        let blocks = parse(
+            "[![logo](https://img.example/a.png) Lexe](https://lexe.app) \
+             [*![x](https://img.example/x.png)*](https://outer.example)",
+        );
+        let expected = vec![paragraph(vec![
+            Inline::Link {
+                url: "https://lexe.app".to_owned(),
+                inlines: vec![text("logo Lexe")],
+            },
+            text(" "),
+            Inline::Link {
+                url: "https://outer.example".to_owned(),
+                inlines: vec![Inline::Emphasis {
+                    inlines: vec![text("x")],
+                }],
+            },
+        ])];
         assert_eq!(blocks, expected);
     }
 

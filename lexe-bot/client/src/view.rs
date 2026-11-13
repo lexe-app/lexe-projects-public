@@ -352,11 +352,12 @@ pub enum ApprovalState {
         signed: bool,
     },
     /// This device answered, and the home hasn't taken it yet.
-    Answering {
-        allow: bool,
-    },
+    Answering { allow: bool },
+    /// The block's `at` is when it was answered.
     Answered {
         allow: bool,
+        /// The device that answered, by its name, if this client knows it.
+        by: Option<String>,
     },
 }
 
