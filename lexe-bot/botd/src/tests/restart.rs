@@ -299,3 +299,25 @@ async fn a_clean_stop_leaves_the_turn_open() {
     assert_clean(&world.model(), &home);
     running.stop().await;
 }
+
+/// A turn that waits for the user's approval, at its gate, can't go on by
+/// itself, so a cloud home that stops leaves no alarm for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_at_a_gate_leaves_no_alarm() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let (running, _) = world.start(vec![vec![gated("c1", "rm a.txt")]]).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "remove a.txt");
+    world
+        .path_is(c, &["user: remove a.txt", "call c1 (gated)"])
+        .await;
+    running.stop().await;
+    assert!(
+        world
+            .model()
+            .pending(&home)
+            .any(|pending| pending.re == new)
+    );
+    assert_eq!(world.backend.alarm(&home), Some(None));
+}

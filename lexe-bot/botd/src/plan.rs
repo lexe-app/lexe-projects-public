@@ -248,6 +248,26 @@ pub fn change(
         .find_map(|pending| helpers::change(model, rules, pending))
 }
 
+/// Whether `chat`'s open turn can go on without the user: it waits at no
+/// gate, or what its gate waits for has come, an `approve` or a message
+/// that moves it on.
+pub fn goes_on(model: &Model, chat: &ChatId) -> bool {
+    let Some(opener) = model.open_turn(chat).next() else {
+        return false;
+    };
+    let head = model.chat(chat).and_then(|chat| chat.head);
+    if helpers::awaited(model, head).is_none() {
+        return true;
+    }
+    model.pending(&opener.home).any(|pending| {
+        let moves_on = match pending.request {
+            Request::Approve { .. } => true,
+            _ => pending.request.is_turn() && pending.user_node.is_none(),
+        };
+        moves_on && pending.request.chat() == Some(*chat)
+    })
+}
+
 /// The `send`s after `opener` that join its turn: those before any request
 /// that waits for the turn to end, whose user nodes aren't written, and
 /// which aren't `taken` already. An `approve` waits too, so that it opens
