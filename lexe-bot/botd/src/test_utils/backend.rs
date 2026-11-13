@@ -9,7 +9,10 @@
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use axum::{
@@ -58,6 +61,10 @@ struct Fake {
     gate: watch::Sender<AppendGate>,
     /// How many appends the gate holds.
     held: watch::Sender<usize>,
+    /// How many times the live sockets open so far were stalled.
+    stalls: watch::Sender<u64>,
+    /// How many appends to take but answer as failed.
+    lose: AtomicUsize,
     provider: Provider,
 }
 
@@ -103,6 +110,8 @@ impl FakeBackend {
             latest: watch::channel(0).0,
             gate: watch::channel(AppendGate::default()).0,
             held: watch::channel(0).0,
+            stalls: watch::channel(0).0,
+            lose: AtomicUsize::new(0),
             provider,
         });
         let router = Router::new()
@@ -127,6 +136,24 @@ impl FakeBackend {
     /// The log's records, as sealed.
     pub fn log(&self) -> Vec<LogEntry> {
         self.state.inner.lock().unwrap().log.clone()
+    }
+
+    /// Stalls the live sockets open now: they send nothing more, and answer
+    /// no ping.
+    pub fn stall_live(&self) {
+        self.state.stalls.send_modify(|stalls| *stalls += 1);
+    }
+
+    /// Takes the next `appends` appends, but answers them as failed.
+    pub fn lose_responses(&self, appends: usize) {
+        self.state.lose.store(appends, Ordering::SeqCst);
+    }
+
+    /// Appends the record at `seq` again, as a server replaying it would.
+    pub fn replay(&self, seq: u64) {
+        let index = usize::try_from(seq - 1).unwrap();
+        let data = self.state.inner.lock().unwrap().log[index].data.clone();
+        self.state.push(vec![data]);
     }
 
     /// Drops the log's records after the first `len`, as a server rolling
@@ -328,6 +355,15 @@ async fn append(
     }
     fake.inner.lock().unwrap().appended += request.records.len();
     let first_seq = fake.push(request.records);
+    let lost = fake
+        .lose
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |lose| {
+            lose.checked_sub(1)
+        })
+        .is_ok();
+    if lost {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    }
     Json(AppendResponse { first_seq }).into_response()
 }
 
@@ -367,6 +403,8 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     }
     let mut sent = start.after;
     let mut latest = fake.latest.subscribe();
+    let mut stalls = fake.stalls.subscribe();
+    let stalled_at = *stalls.borrow();
     loop {
         let entries = {
             let inner = fake.inner.lock().unwrap();
@@ -390,8 +428,15 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
                 Some(Ok(_)) => (),
                 _ => return,
             },
+            stalled = stalls.wait_for(|stalls| *stalls > stalled_at) =>
+                if stalled.is_ok() {
+                    break;
+                },
         }
     }
+    // Stalled: holds the socket open, and reads nothing from it.
+    std::future::pending::<()>().await;
+    drop(socket);
 }
 
 async fn home_start(

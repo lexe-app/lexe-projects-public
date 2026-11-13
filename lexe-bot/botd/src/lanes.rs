@@ -7,6 +7,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -229,39 +231,46 @@ impl ChatLane {
             home: home.clone(),
             chat,
             ties: handed.ties.clone(),
+            stopped: handed.stopped.subscribe(),
+            in_flight: None,
         };
         let turn = home.log.read(|model| home.turn(model, &chat));
-        let run = home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
-        tokio::pin!(run);
         let rules = Rules::of(&home);
-        let mut stopping = false;
-        let end = loop {
-            tokio::select! {
-                end = &mut run => break end,
-                _ = self.applied.changed() => {
-                    let (more, deleted) = home.log.read(|model| {
-                        let steered = &handed.steered;
-                        let rng = &mut self.rng;
-                        let more = plan::steers(
-                            model, &rules, chat, &opener, steered, rng,
-                        );
-                        (more, model.chat(&chat).is_none())
-                    });
-                    // A deleted chat's turn writes nothing more.
-                    if deleted {
-                        handed.handle.stop();
+        let end = {
+            let run =
+                home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    end = &mut run => break end,
+                    _ = self.applied.changed() => {
+                        let (more, deleted) = home.log.read(|model| {
+                            let steered = &handed.steered;
+                            let rng = &mut self.rng;
+                            let more = plan::steers(
+                                model, &rules, chat, &opener, steered, rng,
+                            );
+                            (more, model.chat(&chat).is_none())
+                        });
+                        // A deleted chat's turn writes nothing more.
+                        if deleted {
+                            handed.stop();
+                        }
+                        handed.steer(more);
                     }
-                    handed.steer(more);
-                }
-                Some(()) = self.stops.recv() => {
-                    handed.handle.stop();
-                }
-                () = home.stopped(), if !stopping => {
-                    stopping = true;
-                    handed.handle.stop();
+                    Some(()) = self.stops.recv() => handed.stop(),
+                    () = home.stopped(), if !*handed.stopped.borrow() =>
+                        handed.stop(),
                 }
             }
         };
+        // A stopped turn's node may still be on its way to the log, ahead
+        // of the turn's ack.
+        if let Some(append) = sink.in_flight.take()
+            && let Err(error) = append.await
+        {
+            tracing::warn!("A stopped turn's last node failed: {error}");
+        }
 
         let outcome = match end {
             Ok(TurnEnd::Approval { .. }) => {
@@ -284,6 +293,7 @@ impl ChatLane {
             }
             Ok(TurnEnd::Done) => Outcome::Done,
             Ok(TurnEnd::Stopped) => Outcome::Stopped,
+            Err(_) if *handed.stopped.borrow() => Outcome::Stopped,
             Err(error) => {
                 tracing::warn!("A turn of chat {chat} failed: {error}");
                 let message = error.to_string();
@@ -325,6 +335,8 @@ struct Handed {
     ties: Arc<Mutex<BTreeMap<NodeId, Tie>>>,
     /// The `send`s handed as steers.
     steered: BTreeSet<RecordRef>,
+    /// Set once the turn is asked to stop, which the sink heeds too.
+    stopped: watch::Sender<bool>,
 }
 
 impl Handed {
@@ -333,7 +345,14 @@ impl Handed {
             handle,
             ties: Arc::new(Mutex::new(BTreeMap::new())),
             steered: BTreeSet::new(),
+            stopped: watch::channel(false).0,
         }
+    }
+
+    /// Stops the turn, even one waiting for its sink.
+    fn stop(&self) {
+        self.stopped.send_replace(true);
+        self.handle.stop();
     }
 
     /// Hands the turn the answer to its gated call, from `approve`.
@@ -373,7 +392,14 @@ struct ChatSink {
     home: Arc<Home>,
     chat: ChatId,
     ties: Arc<Mutex<BTreeMap<NodeId, Tie>>>,
+    stopped: watch::Receiver<bool>,
+    /// The append of a node the turn stopped waiting for.
+    in_flight: Option<Append>,
 }
+
+/// An append, on its way.
+type Append =
+    Pin<Box<dyn Future<Output = Result<Vec<RecordRef>, AppendError>> + Send>>;
 
 #[async_trait]
 impl TurnSink for ChatSink {
@@ -416,11 +442,19 @@ impl TurnSink for ChatSink {
             payload,
             harness,
         };
-        self.home
-            .log
-            .append(vec![Body::Node(node)])
-            .await
-            .map_err(|error| SinkError(error.to_string()))?;
+        // A stop doesn't wait for the node to be stored, which goes on.
+        let log = self.home.log.clone();
+        let mut append: Append =
+            Box::pin(async move { log.append(vec![Body::Node(node)]).await });
+        let mut stopped = self.stopped.clone();
+        tokio::select! {
+            result = &mut append =>
+                result.map_err(|error| SinkError(error.to_string()))?,
+            _ = stopped.wait_for(|stopped| *stopped) => {
+                self.in_flight = Some(append);
+                return Err(SinkError("The turn was stopped".to_owned()));
+            }
+        };
         self.home.hub.finish(self.chat, item);
         if let Some(run) = run {
             self.home.hub.set_run(self.chat, run, None);

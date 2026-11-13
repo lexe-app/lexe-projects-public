@@ -148,7 +148,8 @@ impl Device {
         }
     }
 
-    pub fn write(&mut self, backend: &FakeBackend, body: Body) -> RecordRef {
+    /// Seals `body` as this device's next record, without appending it.
+    pub fn seal(&mut self, body: Body) -> (RecordRef, SealedRecord) {
         let record = Record {
             v: Record::VERSION,
             writer: self.writer,
@@ -161,8 +162,13 @@ impl Device {
             .key
             .seal_record(&mut SysRng::new(), &self.signer, &record)
             .unwrap();
-        backend.append(vec![SealedRecord(sealed)]);
-        record.as_ref()
+        (record.as_ref(), SealedRecord(sealed))
+    }
+
+    pub fn write(&mut self, backend: &FakeBackend, body: Body) -> RecordRef {
+        let (re, sealed) = self.seal(body);
+        backend.append(vec![sealed]);
+        re
     }
 
     pub fn request(

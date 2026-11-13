@@ -7,6 +7,7 @@ mod restart;
 mod rollback;
 mod routines;
 mod sessions;
+mod unreliable;
 
 use std::{sync::Arc, time::Duration};
 

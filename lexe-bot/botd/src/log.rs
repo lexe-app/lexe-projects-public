@@ -19,7 +19,7 @@ use std::{
     ops::Range,
     path::Path,
     sync::{Arc, Mutex, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -122,9 +122,15 @@ impl AppendError {
 
 impl HomeLog {
     const READ_LIMIT: u32 = 1000;
+    /// How often the live log is pinged. A socket that hears nothing for two
+    /// of these is dropped for a new one.
+    const PING_INTERVAL: Duration = if cfg!(test) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(30)
+    };
     const SHORTER_LOG: &str =
         "The backend's log is shorter than this home read";
-    const PING_INTERVAL: Duration = Duration::from_secs(30);
 
     /// Reads the log from the replica, if any, and then the backend, as
     /// writer `me`, which signs with `signer`.
@@ -279,8 +285,12 @@ impl HomeLog {
     }
 
     /// What became of this home's records `ns`, once the model has them.
+    /// It reads the log itself now and then, so as not to depend on the
+    /// live log alone.
     async fn outcomes(&self, ns: Range<u64>) -> Vec<Applied> {
         let mut applied = self.subscribe();
+        let mut read = tokio::time::interval(2 * Self::PING_INTERVAL);
+        read.tick().await;
         loop {
             {
                 let mut mine = self.mine.lock().unwrap();
@@ -290,7 +300,14 @@ impl HomeLog {
                         .collect();
                 }
             }
-            applied.changed().await.expect("The log holds the sender");
+            tokio::select! {
+                changed = applied.changed() =>
+                    changed.expect("The log holds the sender"),
+                _ = read.tick() =>
+                    if let Err(error) = self.catch_up().await {
+                        tracing::debug!("Failed to read the log: {error}");
+                    },
+            }
         }
     }
 
@@ -335,6 +352,7 @@ impl HomeLog {
     async fn follow_once(&self) -> Result<(), BackendError> {
         let mut socket = self.backend.live(self.seq()).await?;
         let mut ping = tokio::time::interval(Self::PING_INTERVAL);
+        let mut heard = Instant::now();
         loop {
             let message = tokio::select! {
                 message = socket.next() => match message {
@@ -342,10 +360,14 @@ impl HomeLog {
                     None => return Ok(()),
                 },
                 _ = ping.tick() => {
+                    if heard.elapsed() > 2 * Self::PING_INTERVAL {
+                        return Err(BackendError::Silent);
+                    }
                     socket.send(Message::Ping(Default::default())).await?;
                     continue;
                 }
             };
+            heard = Instant::now();
             let entry = match &message {
                 Message::Text(text) =>
                     serde_json::from_str::<LogEntry>(text.as_str()),

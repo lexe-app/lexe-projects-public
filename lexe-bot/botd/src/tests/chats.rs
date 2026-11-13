@@ -1,6 +1,11 @@
 //! Chats through every request a user can make.
 
-use lexe_bot_agent::test_utils::Step;
+use async_trait::async_trait;
+use lexe_bot_agent::{
+    computer::Computer,
+    harness::{Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink},
+    test_utils::{ScriptedHarness, Step},
+};
 use lexe_bot_core::{
     ids::{ModelId, WriterId},
     log::{Body, HomeKind, Outcome, Request},
@@ -550,5 +555,63 @@ async fn requests_about_a_running_turn() {
     let model = world.model();
     assert_eq!(model.rejected(), []);
     assert_eq!(model.stray_answers(), []);
+    running.stop().await;
+}
+
+/// A stop reaches a turn whose harness waits for its sink, as while the
+/// log is slow to take a node.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_reaches_a_turn_waiting_for_the_log() {
+    /// Tells when a turn's run returns.
+    struct Ends(Contract, Arc<tokio::sync::Notify>);
+
+    #[async_trait]
+    impl Harness for Ends {
+        async fn run(
+            &self,
+            turn: Turn,
+            computer: &dyn Computer,
+            out: &mut dyn TurnSink,
+            ctl: &mut TurnControl,
+        ) -> Result<TurnEnd, HarnessError> {
+            let end = self.0.run(turn, computer, out, ctl).await;
+            self.1.notify_one();
+            end
+        }
+
+        async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
+            self.0.compact(turn).await
+        }
+    }
+
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Partly"), say("Never")]];
+    let scripted = Arc::new(ScriptedHarness::new(scripts));
+    let ended = Arc::new(tokio::sync::Notify::new());
+    let harness = Arc::new(Ends(Contract(scripted), ended.clone()));
+    let running = world.start_with(harness).await;
+
+    // The chat and its message go in; the reply waits.
+    world.backend.hold_after(world.backend.appended() + 2);
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.backend.wait_held().await;
+    running.home.stop(c);
+    tokio::time::timeout(PATIENCE, ended.notified())
+        .await
+        .expect("The turn heard the stop");
+
+    world.backend.release();
+    world.answered(new).await;
+    world.path_is(c, &["user: hi", "assistant: Partly"]).await;
+    let acks = test_utils::records(&world.backend, &world.account);
+    let stopped = acks.iter().any(|record| {
+        matches!(
+            &record.body,
+            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+        )
+    });
+    assert!(stopped);
+    assert_clean(&world.model(), &world.home);
     running.stop().await;
 }

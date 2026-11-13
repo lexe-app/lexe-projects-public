@@ -46,6 +46,9 @@ pub enum BackendError {
     Http(#[from] reqwest::Error),
     #[error("WebSocket failed: {0}")]
     WebSocket(#[from] tungstenite::Error),
+    /// A WebSocket heard nothing, not even a pong, for too long.
+    #[error("The backend went silent")]
+    Silent,
     #[error("The backend answered {status}: {msg}")]
     Api {
         status: StatusCode,
@@ -59,7 +62,7 @@ impl BackendError {
     /// server or this home's credentials failed rather than the request.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Http(_) | Self::WebSocket(_) => true,
+            Self::Http(_) | Self::WebSocket(_) | Self::Silent => true,
             Self::Api { status, .. } =>
                 status.is_server_error()
                     || matches!(
