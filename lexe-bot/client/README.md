@@ -186,6 +186,9 @@ Where the server asks for an invite, `sign_up` without a good one ends
 A sign-up whose answer was lost may have gone through: `signed_out`'s
 `sign_up_unfinished` says so, and the next `sign_up` with the same password
 finishes it, whatever else it says, while another password fails.
+The device forgets it only when the server refused it for good, for a bad
+invite or as malformed, or on `discard_sign_up`; after any other error, the
+account may yet be made from it.
 Every intent waits until the session has left `starting`, then runs.
 One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does

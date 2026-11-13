@@ -1338,6 +1338,50 @@ async fn signs_up_with_an_invite() {
     assert_eq!(platform.servers().pending_signups, 0);
 }
 
+/// A sign-up the server refused for a bad invite is forgotten, while one it
+/// may yet make, as when another for the same home is under way, is kept,
+/// and finished by the next with the same password.
+#[tokio::test]
+async fn keeps_a_sign_up_the_server_may_yet_make() {
+    let (client, platform) = client();
+    platform.servers().invite = Some("Let me in".to_owned());
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    let sign_up = |invite: &str| Intent::SignUp {
+        password: PASSWORD.to_owned(),
+        email: None,
+        invite: Some(invite.to_owned()),
+    };
+    let unfinished = |kind, unfinished| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::SignedOut {
+                error: Some(error),
+                sign_up_unfinished,
+            }) => error.kind == kind && *sign_up_unfinished == unfinished,
+            _ => false,
+        }
+    };
+
+    client.dispatch(sign_up("Not the invite"));
+    watch
+        .until("refused", unfinished(ErrorKind::Invite, false))
+        .await;
+
+    platform.servers().pending_signups = u32::MAX;
+    client.dispatch(sign_up("Let me in"));
+    watch
+        .until("still pending", unfinished(ErrorKind::Other, true))
+        .await;
+    platform.servers().pending_signups = 0;
+    client.dispatch(sign_up("Let me in"));
+    watch
+        .until("the code", |w| {
+            matches!(w.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+    assert_eq!(platform.servers().accounts.len(), 1);
+}
+
 #[tokio::test]
 async fn recovers() {
     let (client, platform) = client();

@@ -35,9 +35,7 @@ use crate::{
     intent::Intent,
     keys::Keys,
     password::check_password,
-    remote::{
-        Ctx, StoredAccount, TaskError, Unlocked, auth_request, http::ApiError,
-    },
+    remote::{Ctx, StoredAccount, TaskError, Unlocked, auth_request},
     view::{ErrorKind, ErrorView, SessionStep, SessionTask},
 };
 
@@ -196,12 +194,22 @@ impl Ctx {
             Ok(opened) => opened,
             Err(TaskError::Stopped) => return,
             Err(e) => {
-                // A sign-up the server refused never happened, so the next
-                // is another; one whose outcome is unknown is kept.
-                if let TaskError::Api(ApiError::Refused { status, .. }) = &e
-                    && (400..500).contains(status)
-                    && let Err(e) = self.keep_sign_up(None).await
-                {
+                // A request refused for a bad invite, or as malformed, made
+                // no account and never will, so the next sign-up is another.
+                // After any other answer, the account may yet be made from
+                // it, so its seed is kept.
+                let refused = match &e {
+                    TaskError::Api(e) => matches!(
+                        e.bot_kind(),
+                        Some(
+                            BotErrorKind::InviteRequired
+                                | BotErrorKind::Rejection
+                                | BotErrorKind::BadSignedRequest
+                        )
+                    ),
+                    _ => false,
+                };
+                if refused && let Err(e) = self.keep_sign_up(None).await {
                     self.error(e);
                 }
                 return self.signed_out(epoch, e.view());
