@@ -563,7 +563,9 @@ impl Model {
                 None => answered = true,
             }
         }
-        if !answered {
+        if answered {
+            self.forget_requested_chat(&pending.request);
+        } else {
             self.pending.insert(seq, pending);
         }
         Ok(())
@@ -707,9 +709,21 @@ impl Model {
         };
         match stray {
             Some(stray) => self.stray_answers.push((seq, stray)),
-            None => {
-                self.pending.remove(&state.seq);
+            None =>
+                if let Some(answered) = self.pending.remove(&state.seq) {
+                    self.forget_requested_chat(&answered.request);
+                },
+        }
+    }
+
+    /// Forgets the chat that an answered `new_chat` or `fork` asked for. Its
+    /// home created the chat by now, or refused it.
+    fn forget_requested_chat(&mut self, request: &Request) {
+        match request {
+            Request::NewChat { chat, .. } | Request::Fork { chat, .. } => {
+                self.requested_chats.remove(chat);
             }
+            _ => (),
         }
     }
 
@@ -1861,6 +1875,62 @@ mod test {
         log.ok(home(), routine_body(deleted));
         assert_eq!(log.rejects(home(), run(3, 300)), UnknownRoutine);
         assert_eq!(log.model.last_run(&id), Some(101));
+    }
+
+    /// A `new_chat` that its home refuses requests its chat no longer: a
+    /// later request for the chat is for an unknown chat.
+    #[test]
+    fn a_refused_new_chat_requests_no_chat() {
+        check_refused(new_chat);
+    }
+
+    /// A `fork` that its home refuses requests its chat no longer.
+    #[test]
+    fn a_refused_fork_requests_no_chat() {
+        check_refused(|c| Request::Fork {
+            chat: c,
+            home: home(),
+            from_chat: chat(1),
+            head: None,
+        });
+    }
+
+    /// Checks that the request `asks` makes for a new chat requests the chat
+    /// no longer once refused, whether the refusal follows the request or,
+    /// as the server may place it, comes before it.
+    fn check_refused(asks: impl Fn(ChatId) -> Request) {
+        let mut log = Log::new();
+        let first = log.request(new_chat(chat(1)));
+        log.ok(home(), chat_body(chat(1), "Cats", None));
+        log.ok(home(), ack(first));
+        let refuse = |re| Body::Ack {
+            re,
+            outcome: Outcome::Failed {
+                message: "No".to_owned(),
+            },
+        };
+
+        let c = chat(2);
+        let asked = log.request(asks(c));
+        let queued = log.request(send(c));
+        log.ok(home(), refuse(asked));
+        let rejection = log.rejects(device(), request_body(send(c)));
+        assert_eq!(rejection, Rejection::UnknownChat);
+        assert_eq!(pending(&log.model, home()), [queued]);
+        log.ok(home(), refuse(queued));
+
+        // Refused before the server placed the request.
+        let c = chat(3);
+        let asked = RecordRef {
+            writer: device(),
+            n: log.counts[&device()],
+        };
+        log.ok(home(), refuse(asked));
+        log.request(asks(c));
+        let rejection = log.rejects(device(), request_body(send(c)));
+        assert_eq!(rejection, Rejection::UnknownChat);
+        assert_eq!(pending(&log.model, home()), []);
+        assert_eq!(log.model.stray_answers(), []);
     }
 
     /// A writer's count that skips means the server withheld records.
