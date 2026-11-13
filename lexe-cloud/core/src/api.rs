@@ -205,6 +205,17 @@ pub struct Desktop {
     /// Who provides it, if a sponsor does. The sponsor pays for it, and may
     /// wake it, put it to sleep and delete it, but never open it.
     pub sponsored_by: Option<Sponsor>,
+    /// Its user last turned unattended wakes on at `/app`: a hint for the
+    /// user's browsers, never a reason for one to deposit unasked.
+    #[serde(default)]
+    pub unattended: bool,
+}
+
+/// `PUT /api/v1/desktop/unattended`: whether the user wants unattended
+/// wakes, as `/app` keeps it for their browsers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UnattendedRequest {
+    pub unattended: bool,
 }
 
 /// How a desktop is isolated from others.
