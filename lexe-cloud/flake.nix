@@ -136,6 +136,50 @@
 
       checks.${system} = {
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
+        # A host with a sample tenant service: its template unit is confined,
+        # each slot's instance reaches its own tenant, and hostd learns of it.
+        # Its units are built; nothing boots.
+        tenant-service =
+          let
+            host = lib.nixosSystem {
+              modules = hostModules ++ [
+                self.nixosModules.base-disk
+                { lexe-cloud.tenantServices.sample.command = "${pkgs.coreutils}/bin/sleep infinity"; }
+              ];
+            };
+            # As systemd reads them: each drop-in in its unit's `.d`.
+            units = host.config.environment.etc."systemd/system".source;
+          in
+          pkgs.runCommand "lexe-cloud-tenant-service-check" { } ''
+            template=${units}/lexe-cloud-service-sample@.service
+            for line in DynamicUser=true ProtectSystem=strict ProtectHome=true \
+              PrivateTmp=true PrivateDevices=true NoNewPrivileges=true \
+              MemoryMax=512M CPUQuota=50% TasksMax=256 \
+              'IPAddressDeny=10.0.0.0/8' 'IPAddressDeny=169.254.0.0/16' \
+              'IPAddressDeny=168.63.129.16/32' 'IPAddressDeny=localhost' \
+              'LoadCredential=secret:/run/lexe-cloud/services/%i/sample/secret' \
+              'LoadCredential=config:/run/lexe-cloud/services/%i/sample/config' \
+              'EnvironmentFile=/run/lexe-cloud/services/%i/sample/env' \
+              'BindsTo=lexe-cloud-hostd.service' 'After=lexe-cloud-hostd.service' \
+              'TemporaryFileSystem=/run' 'TemporaryFileSystem=/nix/var' \
+              'BindReadOnlyPaths=/run/nscd/socket'; do
+              grep -qxF "$line" "$template" || { echo "Not in the template: $line"; exit 1; }
+            done
+            grep -qF 'LEXE_CLOUD_SLOT=%i' "$template"
+            # The only host socket it sees is nscd's.
+            test "$(grep -c '^BindReadOnlyPaths=' "$template")" = 1
+            ! grep -q '^BindPaths=' "$template"
+
+            slot1=${units}/lexe-cloud-service-sample@slot1.service.d/overrides.conf
+            grep -qxF 'IPAddressAllow=10.231.2.2/32' "$slot1"
+            grep -qF 'LEXE_CLOUD_TENANT_ADDR=10.231.2.2' "$slot1"
+            # A drop-in, which the template's instance reads, not a unit in
+            # its place.
+            test ! -e ${units}/lexe-cloud-service-sample@slot1.service
+
+            grep -qF -- '--service sample' ${units}/lexe-cloud-hostd.service
+            touch $out
+          '';
         # Both images build, and each manifest is complete and names the UKI
         # on its image's ESP.
         image =

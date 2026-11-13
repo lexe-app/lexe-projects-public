@@ -8,6 +8,7 @@
 //! serves each tenant's desktop to its owner end to end ([`session`],
 //! [`desktop`]). Clients that reach it through the control plane's relay
 //! provision with a request sealed to a key it signed ([`provision`]). It
+//! runs each tenant's service, if it asks for one ([`services`]), and
 //! reports its load to the control plane ([`load`]).
 
 mod api;
@@ -19,24 +20,33 @@ mod load;
 mod platform;
 mod provision;
 mod runner;
+mod services;
 mod session;
 mod storage;
 mod tenants;
 mod tls;
 mod tpm;
 
-use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use axum_server::tls_rustls::RustlsConfig;
 use clap::{Parser, ValueEnum};
-use lexe_cloud_core::hostd_api::ControlToken;
+use lexe_cloud_core::hostd_api::{ControlToken, TenantService};
 use lexe_sha256::sha256;
 use lexe_tokio::{
     notify_once::NotifyOnce,
     task::{self, LxTask},
 };
 use secrecy::ExposeSecret;
+use tokio::signal::{self, unix::SignalKind};
 
 use crate::{
     api::{Release, RouterState},
@@ -46,6 +56,7 @@ use crate::{
     platform::Platform,
     provision::ProvisionKeys,
     runner::{FakeRunner, Runner, SystemdRunner},
+    services::{ChildServices, SystemdServices},
     session::Sessions,
     tenants::Tenants,
 };
@@ -85,12 +96,44 @@ struct Args {
     /// shows.
     #[arg(long, default_value = "127.0.0.1:5901")]
     fake_desktop: SocketAddr,
+    /// A tenant service the host has, repeated for each: its name, which
+    /// names its unit (`lexe-cloud-service-<name>@<slot>.service`). With
+    /// `--platform none`, `<name>=<command>`: hostd runs the command, with
+    /// `sh -c`, as the service.
+    #[arg(long = "service", value_parser = parse_service)]
+    services: Vec<(String, Option<String>)>,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
 enum PlatformArg {
     AzureCvm,
     None,
+}
+
+/// `--service`: a name, as a [`TenantService`] has, and maybe `=<command>`.
+///
+/// [`TenantService`]: lexe_cloud_core::hostd_api::TenantService
+fn parse_service(arg: &str) -> anyhow::Result<(String, Option<String>)> {
+    let (name, command) = match arg.split_once('=') {
+        Some((name, command)) => (name, Some(command.to_owned())),
+        None => (arg, None),
+    };
+    TenantService::new(name.to_owned(), serde_json::Value::Null)?;
+    Ok((name.to_owned(), command))
+}
+
+/// Shuts down on SIGTERM as on Ctrl+C, so that `kill` too sleeps every
+/// tenant: with `--platform none`, hostd's own children are the services,
+/// which would outlive it otherwise.
+fn spawn_sigterm_shutdown(shutdown: &NotifyOnce) -> anyhow::Result<LxTask<()>> {
+    let mut sigterm = signal::unix::signal(SignalKind::terminate())
+        .context("Failed to handle SIGTERM")?;
+    let shutdown = shutdown.clone();
+    Ok(LxTask::spawn("sigterm handler", async move {
+        sigterm.recv().await;
+        tracing::info!("SIGTERM received, starting graceful shutdown");
+        shutdown.send();
+    }))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -107,6 +150,7 @@ fn main() -> anyhow::Result<()> {
 async fn run(args: Args) -> anyhow::Result<()> {
     let mut shutdown = NotifyOnce::new();
     task::spawn_ctrlc_shutdown(&shutdown).detach();
+    spawn_sigterm_shutdown(&shutdown)?.detach();
 
     let release = fs::read(&args.release_file)
         .context("Failed to read the release file")?;
@@ -122,14 +166,34 @@ async fn run(args: Args) -> anyhow::Result<()> {
             let ca_bundle = fs::read(&ca_bundle)
                 .context("Failed to read the Azure vTPM CA bundle")?;
             let platform = Platform::AzureCvm(AzureCvm::new(&ca_bundle)?);
-            let runner = Runner::Systemd(SystemdRunner::new(args.data_disks));
-            (platform, runner, Vnc::Containers)
+            let names = args
+                .services
+                .into_iter()
+                .map(|(name, command)| match command {
+                    None => Ok(name),
+                    Some(_) =>
+                        bail!("--service {name} runs its unit, not a command"),
+                })
+                .collect::<anyhow::Result<BTreeSet<_>>>()?;
+            let services = SystemdServices::new(names);
+            let runner = SystemdRunner::new(args.data_disks, services);
+            (platform, Runner::Systemd(runner), Vnc::Containers)
         }
         PlatformArg::None => {
             tracing::warn!(
                 "--platform none: serving FAKE evidence and tenants"
             );
-            let runner = Runner::Fake(FakeRunner::default());
+            let commands = args
+                .services
+                .into_iter()
+                .map(|(name, command)| match command {
+                    Some(command) => Ok((name, command)),
+                    None => bail!("--service {name} needs =<command>"),
+                })
+                .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
+            let tenant_addr = args.fake_desktop.ip();
+            let services = ChildServices::new(commands, tenant_addr)?;
+            let runner = Runner::Fake(FakeRunner::new(services));
             (Platform::Fake, runner, Vnc::Fake(args.fake_desktop))
         }
     };
@@ -162,10 +226,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     // A previous hostd's tenants have no keys here anymore, so they go.
     let tenants = Arc::new(Tenants::new(args.slots, runner));
-    tenants
-        .reset()
-        .await
-        .context("Failed to reset the tenant slots")?;
+    tenants.reset().await;
 
     // The boot's evidence is fetched now so the first client needn't wait,
     // and again on demand if this fails.

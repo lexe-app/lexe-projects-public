@@ -31,7 +31,9 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   for a machine switched in place onto it, as lexe.cloud's control VMs are.
 - `nix/modules/host.nix`: `lexe-cloud.tenantSlots.<slot>` becomes a container
   with its own uid range, veth, egress policy, bandwidth ceiling and cgroup
-  limits, which hostd starts for a provisioned tenant.
+  limits, which hostd starts for a provisioned tenant, and
+  `lexe-cloud.tenantServices.<name>` a template unit that hostd starts for
+  a tenant that asks for it (see "Tenant services").
 - `nix/modules/warm-store.nix`: once hostd answers, reads what a tenant's
   start reads from the store into the page cache, so that a new host's
   first desktop doesn't wait on cold reads from the OS disk.
@@ -154,7 +156,8 @@ on `https://<host>:7443`:
   (`core/src/attest.rs`) whose evidence signs the nonce and the SHA-256 of
   the endpoint's certificate.
 - `POST /provision`: starts a tenant with the user's host secret `H` and
-  its owner (see "Keys" and "Tenants"); idempotent for a running tenant. A
+  its owner, and its tenant service if it asks for one (see "Keys",
+  "Tenants" and "Tenant services"); idempotent for a running tenant. A
   wrong `H` is a 403. It answers once the tenant's desktop accepts
   connections (15 seconds at most, or the tenant fails), and finishes even
   if its client goes.
@@ -163,9 +166,10 @@ on `https://<host>:7443`:
   request sealed to a key hostd signed (see "Provisioning from the
   browser").
 - `GET /tenants` with `Authorization: Bearer <token>`: each tenant's ids,
-  slot and state (`provisioning`, `running`, or `failed` with a `message`).
-- `POST /tenants/<tenant_id>/sleep` with the same token: stops the tenant
-  and closes its volumes.
+  slot, service, if any, with whether it runs, and state (`provisioning`,
+  `running`, or `failed` with a `message`).
+- `POST /tenants/<tenant_id>/sleep` with the same token: stops the
+  tenant's service and then the tenant, and closes its volumes.
 - `GET /load` with the same token: the host's CPU time, busy and in all,
   and memory, from `/proc`, and each running slot's CPU time and memory,
   from its container's cgroup
@@ -204,16 +208,20 @@ hostd runs as root, since it opens LUKS volumes, mounts them where the
 containers see them and starts the containers; its mounts must land in the
 host's mount namespace, so the unit keeps only the hardening that needs no
 namespace of its own (`nix/modules/hostd.nix` lists what went). Nothing
-outlives it: at start it stops whatever a previous run left in the slots
-and deletes the instance volumes, and when it stops it sleeps every tenant.
+outlives it: at start it stops whatever a previous run left in the slots,
+services included, and deletes the instance volumes, and when it stops it
+sleeps every tenant. A slot that fails to stop at start is logged and
+passed over, and stopped again before it is used. A tenant service's unit
+is bound to hostd's, so it stops with hostd, even if hostd crashes.
 A host switched in place has no user data, so
 `lexe-cloud.hostd.controlTokenFile` makes it a random control token at
 first start, in `/var/lib/lexe-cloud/control-token`.
 
 Off a TEE, `--platform none` serves evidence that is fake on its face,
 tenants that exist only in memory (a data disk then opens only with the
-`H` that first provisioned it), and one VNC server, `--fake-desktop`
-(default `127.0.0.1:5901`), as every tenant's desktop:
+`H` that first provisioned it), one VNC server, `--fake-desktop`
+(default `127.0.0.1:5901`), as every tenant's desktop, and tenant
+services that are commands it runs itself (see "Tenant services"):
 
 ```sh
 cargo run -p lexe-cloud-hostd -- --platform none --listen 127.0.0.1:7443 \
@@ -298,6 +306,7 @@ lexe-cloud keygen -o r.hex    # R, hex; the file must not exist
 lexe-cloud provision https://<host>:7443 --manifest releases.json \
   --root-secret-file r.hex --tenant-id <id> --instance-id <id> --data-disk-id <id> \
   [--expect-existing]    # once the data disk has been provisioned
+  [--service <name> [--service-config <file.json>]]    # see "Tenant services"
 lexe-cloud status https://<host>:7443 --manifest releases.json \
   --control-token-file token
 lexe-cloud sleep https://<host>:7443 --manifest releases.json \
@@ -333,6 +342,53 @@ ssh -N -o ExitOnForwardFailure=yes -p 22022 -J azureuser@104.42.47.113 \
 ```
 For the agent stack, put `TINFOIL_API_KEY=...` in the tenant's
 `/home/agent/env/sensitive.sh`; the router starts when the file changes.
+
+## Tenant services
+
+A tenant service is a program in the measured image that hostd runs for
+one tenant, on the host and outside the tenant's container: the place for
+what the tenant's own root user must not reach. A host has the services
+`lexe-cloud.tenantServices.<name>` declares (`nix/modules/host.nix`; the
+host in `nix/hosts/` has none yet), each with its `command` and its
+`memory`, `cpu` and `tasks` limits, and `hostd.nix` names them to hostd
+with `--service <name>`. A provision request may ask for one, as `service:
+{ name, config }`: a name of 1 to 32 of `[a-z0-9-]`, and any JSON of at
+most 16 KiB as its config. hostd refuses a service the host doesn't have,
+400 `UnknownService`.
+
+hostd starts the service as it provisions the tenant, before it opens the
+tenant's volumes, and stops it before the container when the tenant
+sleeps or fails to start: SIGTERM, then SIGKILL after 5 seconds. A service
+whose container stops later runs on until the tenant sleeps. The service
+gets, on a real host as under `--platform none`:
+
+- `$CREDENTIALS_DIRECTORY/secret`: its secret, `H`'s for its name (see
+  "Keys"), hex.
+- `$CREDENTIALS_DIRECTORY/config`: its client's config.
+- `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and `LEXE_CLOUD_TENANT_ADDR` in
+  its environment: its tenant's slot, id and container address.
+
+On a real host a service is the template unit
+`lexe-cloud-service-<name>@.service`, whose instance is the slot. hostd
+writes the service's files to `/run/lexe-cloud/services/<slot>/<name>/`, a
+tmpfs that only root reads: `secret` and `config`, which the unit loads
+with `LoadCredential=`, and `env`, which holds the tenant's id. The unit
+runs as a dynamic user, with `ProtectSystem=strict`, `ProtectHome`,
+`PrivateTmp`, `PrivateDevices`, `NoNewPrivileges` and the rest of systemd's
+sandboxing. It reaches the internet and its own tenant's container, which
+its slot's drop-in allows, and nothing else: not the host, the VNet,
+link-local addresses (IMDS), Azure's wire server or other tenants
+(`IPAddressDeny=`, the tenants' egress policy's ranges). Of the host's
+sockets, it sees only nscd's, through which it resolves names: `/run` and
+`/nix/var` are empty in its view, but for its credentials, so no daemon
+on the host, D-Bus, systemd or the Nix daemon among them, acts for it.
+The unit is bound to hostd's (`BindsTo=`), so nothing of a tenant
+outlives hostd. `checks.x86_64-linux.tenant-service` evaluates a host
+with a sample service and checks its units.
+
+Under `--platform none`, `--service <name>=<command>` makes hostd run the
+command itself, with `sh -c`, in a process group of its own; the files are
+in a temporary directory, and the tenant's address is the fake desktop's.
 
 ## Desktop sessions
 

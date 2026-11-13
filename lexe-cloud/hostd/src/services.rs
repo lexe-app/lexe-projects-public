@@ -1,0 +1,400 @@
+//! Tenant services: programs in the measured image that hostd runs for one
+//! tenant each, on the host and outside the tenant's container, for what the
+//! tenant's own root user must not reach. A service gets the same on a real
+//! host as under `--platform none`:
+//!
+//! - `$CREDENTIALS_DIRECTORY/secret`: its [`ServiceSecret`], hex.
+//! - `$CREDENTIALS_DIRECTORY/config`: its client's config, as JSON.
+//! - `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and `LEXE_CLOUD_TENANT_ADDR` in
+//!   its environment: its tenant's slot, id, and container address.
+//!
+//! On a real host, a service is the instance `<slot>` of the template unit
+//! `lexe-cloud-service-<name>@.service` that `host.nix` makes, which confines
+//! it and loads its files from where hostd writes them, a tmpfs only root
+//! reads ([`SystemdServices`]). Under `--platform none`, it is its command,
+//! run as a child of hostd ([`ChildServices`]).
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Write},
+    net::IpAddr,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Mutex,
+    time::Duration,
+};
+
+use anyhow::Context;
+use lexe_cloud_core::{
+    hostd_api::TenantService, ids::TenantId, keys::ServiceSecret,
+};
+use lexe_hex::hex;
+use secrecy::ExposeSecret;
+use tempfile::TempDir;
+use tokio::process::{Child, Command};
+
+use crate::{command, runner, storage};
+
+/// Where hostd writes each running service's files on a real host,
+/// `<slot>/<name>/`. `host.nix`'s units load them from here.
+const SERVICES_DIR: &str = "/run/lexe-cloud/services";
+/// How long a child service has to exit once asked to. Its unit on a real
+/// host allows as long (`host.nix`).
+const STOP_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(5)
+};
+/// How long `kill` may take.
+const KILL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A tenant whose service is to start, and the service.
+pub struct ServiceStart<'a> {
+    pub slot: &'a str,
+    pub tenant_id: &'a TenantId,
+    pub service: &'a TenantService,
+    pub secret: ServiceSecret,
+}
+
+/// The template units `host.nix` makes, one for each of the host's tenant
+/// services.
+pub struct SystemdServices {
+    /// The host's services, by name (`--service`).
+    names: BTreeSet<String>,
+    /// [`SERVICES_DIR`], but in tests.
+    dir: PathBuf,
+}
+
+/// `--platform none`: each service is a command that hostd runs itself.
+pub struct ChildServices {
+    /// Each service's command, by name (`--service <name>=<command>`), run
+    /// with `sh -c`.
+    commands: BTreeMap<String, String>,
+    /// Where the running services' files are, `<slot>/<name>/`.
+    dir: TempDir,
+    /// Where every service reaches its tenant: the fake desktop's address.
+    tenant_addr: IpAddr,
+    /// The service running in each slot, by name.
+    running: Mutex<HashMap<String, (String, Child)>>,
+}
+
+impl SystemdServices {
+    pub fn new(names: BTreeSet<String>) -> Self {
+        let dir = PathBuf::from(SERVICES_DIR);
+        Self { names, dir }
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    /// Writes the service's files, where its unit loads them, and starts
+    /// its unit for the slot.
+    pub async fn start(&self, start: ServiceStart<'_>) -> anyhow::Result<()> {
+        self.write_files(&start)?;
+        let unit = unit(start.service.name(), start.slot);
+        runner::systemctl("start", &[unit]).await
+    }
+
+    /// Stops whichever service runs in `slot`, and removes its files.
+    pub async fn stop(&self, slot: &str) -> anyhow::Result<()> {
+        let units = self
+            .names
+            .iter()
+            .map(|name| unit(name, slot))
+            .collect::<Vec<_>>();
+        if !units.is_empty() {
+            runner::systemctl("stop", &units).await?;
+        }
+        remove_dir(&self.dir.join(slot))
+    }
+
+    /// Writes the service's credentials, and its tenant's id, which the rest
+    /// of its environment, the unit's, lacks.
+    fn write_files(&self, start: &ServiceStart<'_>) -> anyhow::Result<()> {
+        let dir = self.dir.join(start.slot).join(start.service.name());
+        write_credentials(&dir, start)?;
+        let env = format!("LEXE_CLOUD_TENANT_ID={}\n", start.tenant_id);
+        write_private(&dir.join("env"), env.as_bytes())
+    }
+
+    pub async fn is_running(
+        &self,
+        slot: &str,
+        name: &str,
+    ) -> anyhow::Result<bool> {
+        runner::is_active(&unit(name, slot)).await
+    }
+}
+
+impl ChildServices {
+    /// The services `commands` names, which reach their tenants at
+    /// `tenant_addr`.
+    pub fn new(
+        commands: BTreeMap<String, String>,
+        tenant_addr: IpAddr,
+    ) -> anyhow::Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("lexe-cloud-services")
+            .tempdir()
+            .context("Failed to create the services' directory")?;
+        Ok(Self {
+            commands,
+            dir,
+            tenant_addr,
+            running: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.commands.contains_key(name)
+    }
+
+    /// Writes the service's files and runs its command, in a process group
+    /// of its own.
+    pub fn start(&self, start: ServiceStart<'_>) -> anyhow::Result<()> {
+        let name = start.service.name();
+        let command = self.commands.get(name).context("No such service")?;
+        let dir = self.dir.path().join(start.slot).join(name);
+        write_credentials(&dir, &start)?;
+
+        let child = Command::new("sh")
+            .args(["-c", command])
+            .env("CREDENTIALS_DIRECTORY", &dir)
+            .env("LEXE_CLOUD_SLOT", start.slot)
+            .env("LEXE_CLOUD_TENANT_ID", start.tenant_id.to_string())
+            .env("LEXE_CLOUD_TENANT_ADDR", self.tenant_addr.to_string())
+            .stdin(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("Failed to run service {name}"))?;
+        let mut running = self.running.lock().unwrap();
+        running.insert(start.slot.to_owned(), (name.to_owned(), child));
+        Ok(())
+    }
+
+    /// Stops the service running in `slot`, if any: SIGTERM to its process
+    /// group, then SIGKILL after [`STOP_GRACE`]. Removes its files.
+    pub async fn stop(&self, slot: &str) -> anyhow::Result<()> {
+        let running = self.running.lock().unwrap().remove(slot);
+        if let Some((name, mut child)) = running
+            && let Some(pid) = child.id()
+        {
+            signal_group(pid, "TERM").await?;
+            let exited = tokio::time::timeout(STOP_GRACE, child.wait()).await;
+            if exited.is_err() {
+                tracing::warn!("Service {name} in {slot} ignored SIGTERM");
+                signal_group(pid, "KILL").await?;
+                child.wait().await.context("Failed to wait for service")?;
+            }
+        }
+        remove_dir(&self.dir.path().join(slot))
+    }
+
+    pub fn is_running(&self, slot: &str, name: &str) -> anyhow::Result<bool> {
+        let mut running = self.running.lock().unwrap();
+        match running.get_mut(slot) {
+            Some((running, child)) if running == name => {
+                let exited =
+                    child.try_wait().context("Failed to check service")?;
+                Ok(exited.is_none())
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+/// The instance of service `name`'s template unit for `slot`.
+fn unit(name: &str, slot: &str) -> String {
+    format!("lexe-cloud-service-{name}@{slot}.service")
+}
+
+/// Writes the service's secret and config into `dir`, which only hostd's
+/// user may enter.
+fn write_credentials(
+    dir: &Path,
+    start: &ServiceStart<'_>,
+) -> anyhow::Result<()> {
+    storage::create_private_dir(dir)?;
+    let secret = hex::encode(start.secret.expose_secret());
+    write_private(&dir.join("secret"), secret.as_bytes())?;
+    let config = serde_json::to_vec(start.service.config())
+        .expect("A JSON value serializes");
+    write_private(&dir.join("config"), &config)
+}
+
+/// Writes `contents` to a new file at `path` that only its owner reads.
+fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(contents))
+        .with_context(|| format!("Failed to write {}", path.display()))
+}
+
+fn remove_dir(dir: &Path) -> anyhow::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e)
+            .with_context(|| format!("Failed to remove {}", dir.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Sends `signal` to the process group `pgid` leads.
+async fn signal_group(pgid: u32, signal: &str) -> anyhow::Result<()> {
+    let mut cmd = Command::new("kill");
+    cmd.args(["-s", signal, "--", &format!("-{pgid}")]);
+    command::run(cmd, None, KILL_TIMEOUT).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod test {
+    use std::{net::Ipv4Addr, path::PathBuf};
+
+    use lexe_byte_array::ByteArray;
+    use lexe_cloud_core::keys::HostSecret;
+    use secrecy::Secret;
+    use serde_json::Value;
+
+    use super::*;
+
+    /// A command that copies what it gets into `out`, then runs until
+    /// stopped, unless `ignore_term`, until killed.
+    pub(crate) fn probe(out: &Path, ignore_term: bool) -> String {
+        let out = out.display();
+        let trap = if ignore_term { "trap '' TERM; " } else { "" };
+        let env = "$CREDENTIALS_DIRECTORY $LEXE_CLOUD_SLOT \
+                   $LEXE_CLOUD_TENANT_ID $LEXE_CLOUD_TENANT_ADDR";
+        format!(
+            "{trap}cp \"$CREDENTIALS_DIRECTORY/secret\" \
+             \"$CREDENTIALS_DIRECTORY/config\" '{out}/' && \
+             echo \"{env}\" > '{out}/env.new' && \
+             mv '{out}/env.new' '{out}/env' && sleep 60"
+        )
+    }
+
+    /// What [`probe`] wrote to `out`, once it has.
+    pub(crate) async fn probed(out: &Path) -> (String, String, Vec<String>) {
+        let env = out.join("env");
+        for _ in 0..100 {
+            if env.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let read = |name| fs::read_to_string(out.join(name)).unwrap();
+        let env = read("env").split_whitespace().map(str::to_owned).collect();
+        (read("secret"), read("config"), env)
+    }
+
+    fn services(out: &Path, ignore_term: bool) -> ChildServices {
+        let commands = [("probe".to_owned(), probe(out, ignore_term))];
+        let tenant_addr = Ipv4Addr::LOCALHOST.into();
+        ChildServices::new(commands.into(), tenant_addr).unwrap()
+    }
+
+    fn start(services: &ChildServices, host_secret: &HostSecret) {
+        let config = serde_json::json!({ "model": "m" });
+        let service = TenantService::new("probe".to_owned(), config).unwrap();
+        let start = ServiceStart {
+            slot: "slot1",
+            tenant_id: &TenantId::from_array([1; 16]),
+            service: &service,
+            secret: host_secret.derive_service_secret("probe"),
+        };
+        services.start(start).unwrap();
+    }
+
+    /// A service gets its secret, its config and its tenant, and its files
+    /// go once it stops on SIGTERM.
+    #[tokio::test]
+    async fn services_get_their_secret_config_and_tenant() {
+        let out = tempfile::tempdir().unwrap();
+        let services = services(out.path(), false);
+        let host_secret = HostSecret::new(Secret::new([7; 32]));
+        start(&services, &host_secret);
+
+        let (secret, config, env) = probed(out.path()).await;
+        let expected = host_secret.derive_service_secret("probe");
+        assert_eq!(secret, hex::encode(expected.expose_secret()));
+        assert_eq!(config, r#"{"model":"m"}"#);
+        let credentials = PathBuf::from(&env[0]);
+        let tenant_id = "01".repeat(16);
+        assert_eq!(env[1..], ["slot1", tenant_id.as_str(), "127.0.0.1"]);
+        assert!(services.is_running("slot1", "probe").unwrap());
+        assert!(!services.is_running("slot1", "other").unwrap());
+        assert!(!services.is_running("slot2", "probe").unwrap());
+
+        services.stop("slot1").await.unwrap();
+        assert!(!services.is_running("slot1", "probe").unwrap());
+        assert!(!credentials.exists());
+        // Stopping again, or a slot with none, does nothing.
+        services.stop("slot1").await.unwrap();
+        services.stop("slot2").await.unwrap();
+    }
+
+    /// A real host's service gets its files where its unit loads them, and
+    /// only root reads them; they go as it stops.
+    #[test]
+    fn systemd_services_write_private_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("services");
+        let services = SystemdServices {
+            names: ["probe".to_owned()].into(),
+            dir: dir.clone(),
+        };
+        let host_secret = HostSecret::new(Secret::new([7; 32]));
+        let service = TenantService::new("probe".to_owned(), Value::Null);
+        let start = ServiceStart {
+            slot: "slot1",
+            tenant_id: &TenantId::from_array([1; 16]),
+            service: &service.unwrap(),
+            secret: host_secret.derive_service_secret("probe"),
+        };
+        services.write_files(&start).unwrap();
+
+        let mode = |path: &Path| {
+            fs::metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        let files = dir.join("slot1/probe");
+        for dir in [&dir, &dir.join("slot1"), &files] {
+            assert_eq!(mode(dir), 0o700, "{}", dir.display());
+        }
+        for name in ["secret", "config", "env"] {
+            assert_eq!(mode(&files.join(name)), 0o600, "{name}");
+        }
+        let read = |name| fs::read_to_string(files.join(name)).unwrap();
+        let secret = host_secret.derive_service_secret("probe");
+        assert_eq!(read("secret"), hex::encode(secret.expose_secret()));
+        assert_eq!(read("config"), "null");
+        let tenant_id = "01".repeat(16);
+        assert_eq!(read("env"), format!("LEXE_CLOUD_TENANT_ID={tenant_id}\n"));
+
+        remove_dir(&dir.join("slot1")).unwrap();
+        assert!(!dir.join("slot1").exists());
+        remove_dir(&dir.join("slot1")).unwrap();
+    }
+
+    /// A service that ignores SIGTERM is killed once its grace is over.
+    #[tokio::test]
+    async fn services_that_ignore_sigterm_are_killed() {
+        let out = tempfile::tempdir().unwrap();
+        let services = services(out.path(), true);
+        start(&services, &HostSecret::new(Secret::new([7; 32])));
+        probed(out.path()).await;
+
+        let stopping = tokio::time::Instant::now();
+        services.stop("slot1").await.unwrap();
+        assert!(stopping.elapsed() >= STOP_GRACE);
+        assert!(!services.is_running("slot1", "probe").unwrap());
+    }
+}

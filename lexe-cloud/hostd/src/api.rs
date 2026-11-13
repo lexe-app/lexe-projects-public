@@ -265,6 +265,8 @@ impl IntoResponse for HostdApiError {
                     TenantError::NotFound(_) => HostdErrorKind::TenantNotFound,
                     TenantError::Conflict(_) => HostdErrorKind::Conflict,
                     TenantError::NoFreeSlot => HostdErrorKind::NoFreeSlot,
+                    TenantError::UnknownService(_) =>
+                        HostdErrorKind::UnknownService,
                     TenantError::Failed(_) => HostdErrorKind::TenantFailed,
                 };
                 (kind, format!("{err:#}"))
@@ -297,7 +299,7 @@ impl IntoResponse for HostdApiError {
 pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
     use HostdErrorKind::*;
     let status = match kind {
-        Rejection => StatusCode::BAD_REQUEST,
+        Rejection | UnknownService => StatusCode::BAD_REQUEST,
         AtCapacity | NoFreeSlot | NoEvidence => StatusCode::SERVICE_UNAVAILABLE,
         Unauthorized => StatusCode::UNAUTHORIZED,
         WrongRootSecret | NotOwner | NoSession => StatusCode::FORBIDDEN,
@@ -673,6 +675,34 @@ mod test {
         assert_eq!(key.data_disk, DataDiskState::Existing);
         assert_eq!(status, StatusCode::OK, "{again}");
         assert_eq!(again["slot"], "slot1");
+    }
+
+    /// A service the host doesn't have is a 400 of its own; a malformed one
+    /// is any malformed request's.
+    #[tokio::test]
+    async fn provision_refuses_unknown_services() {
+        let router = fake_router(false);
+        let with_service = |service: serde_json::Value| {
+            let mut json = serde_json::json!({
+                "tenant_id": "01".repeat(16),
+                "instance_id": "02".repeat(16),
+                "data_disk_id": "03".repeat(16),
+                "expect_existing": false,
+                "owner": "04".repeat(32),
+                "host_secret": "05".repeat(32),
+            });
+            json["service"] = service;
+            post_json("/provision", json)
+        };
+
+        let unknown = with_service(serde_json::json!({ "name": "botd" }));
+        let (status, json) = send(&router, unknown).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["code"], HostdErrorKind::UnknownService.code());
+        let malformed = with_service(serde_json::json!({ "name": "Bot D" }));
+        let (status, json) = send(&router, malformed).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["code"], HostdErrorKind::Rejection.code());
     }
 
     /// The owner is whoever the request names, not a key of the host

@@ -3,8 +3,8 @@
 # tpm2-tools, and Azure's IMDS; the AK certificate's intermediates are
 # vendored, not fetched. On provision it opens a tenant's data disk (an
 # attached Azure disk) and instance volume and starts the tenant in one of
-# the host's slots (host.nix). Also writes /etc/lexe-cloud/release.json, the
-# release the document claims.
+# the host's slots (host.nix), with its tenant service if it asks for one.
+# Also writes /etc/lexe-cloud/release.json, the release the document claims.
 {
   config,
   lib,
@@ -79,6 +79,7 @@ in
             "--data-disks /dev/disk/azure/scsi1"
           ]
           ++ map (slot: "--slot ${slot}") (lib.attrNames cfg.tenantSlots)
+          ++ map (name: "--service ${name}") (lib.attrNames cfg.tenantServices)
           ++ lib.optional (tokenFile != null) "--control-token-file ${tokenFile}"
         );
         Restart = "always";

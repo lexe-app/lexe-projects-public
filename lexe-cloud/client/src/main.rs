@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use lexe_cloud_attest::fetch::INTEL_PCS_URL;
 use lexe_cloud_client::{Collateral, HostClient};
 use lexe_cloud_core::{
-    hostd_api::{ControlToken, ProvisionRequest},
+    hostd_api::{ControlToken, ProvisionRequest, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
     keys::RootSecret,
     release::{ReleaseManifest, VmPolicy},
@@ -83,6 +83,12 @@ struct ProvisionArgs {
     /// format a blank disk in its place.
     #[arg(long)]
     expect_existing: bool,
+    /// A tenant service of the host's to run for the tenant, by name.
+    #[arg(long)]
+    service: Option<String>,
+    /// The service's config, a JSON file; `null` without one.
+    #[arg(long, requires = "service")]
+    service_config: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -148,9 +154,21 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
         .with_context(|| {
             format!("Malformed root secret in {}", path.display())
         })?;
+    let service = match args.service {
+        Some(name) => {
+            let config = match &args.service_config {
+                Some(path) => read_json(path)?,
+                None => serde_json::Value::Null,
+            };
+            Some(TenantService::new(name, config)?)
+        }
+        None => None,
+    };
+
     // The host gets the root secret's host secret and user key, never `R`.
     let request = ProvisionRequest {
         expect_existing: args.expect_existing,
+        service,
         ..ProvisionRequest::new(
             args.tenant_id,
             args.instance_id,

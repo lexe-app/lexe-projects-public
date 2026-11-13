@@ -359,7 +359,7 @@ async fn cryptsetup_open(cmd: Command, key: &DiskKey) -> Result<(), OpenError> {
     }
 }
 
-fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
+pub fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)

@@ -10,6 +10,12 @@
 # starts a slot at boot. What runs inside comes from
 # `lexe-cloud.tenantModule`.
 #
+# A tenant service, `lexe-cloud.tenantServices.<name>`, is a program that
+# hostd runs for one tenant, on the host and outside its container: the
+# place for what the tenant's own root user must not reach. Each is a
+# template unit whose instance is the slot, unprivileged and confined, and
+# reaches only the internet and its own tenant's container.
+#
 # Containers see the host's /nix/store and nix-daemon socket read-only.
 # The socket still accepts connections, so a tenant can build and
 # substitute into the shared store: that is how the agent installs tools,
@@ -31,6 +37,9 @@ let
   # hostd/src/storage.rs.
   containersDir = "/var/lib/nixos-containers";
   homesDir = "/run/lexe-cloud/homes";
+  # Where hostd writes each tenant service's files, `<slot>/<name>/`. It must
+  # match hostd/src/services.rs.
+  servicesDir = "/run/lexe-cloud/services";
 
   # Tenants never reach the host's network, each other, or link-local
   # services such as cloud metadata endpoints (IMDS, 169.254.169.254).
@@ -45,9 +54,11 @@ let
   ++ cfg.tenantDeniedNetworks;
 
   # Each uid range also picks the slot's /24: uid base 131072 is
-  # 10.231.2.0/24, with .1 on the host's side of the veth.
+  # 10.231.2.0/24, with .1 on the host's side of the veth and .2 the
+  # container's.
   subnet = slot: "10.231.${toString (slot.uidBase / 65536)}";
   gateway = slot: "${subnet slot}.1";
+  tenantAddress = slot: "${subnet slot}.2";
 
   # Each slot's veth and the address the host serves it DNS on.
   dnsListeners = lib.concatStringsSep ", " (
@@ -87,6 +98,33 @@ let
     };
   };
 
+  serviceOptions = {
+    options = {
+      command = mkOption {
+        type = types.str;
+        example = "\${pkgs.botd}/bin/botd";
+        description = "The service's command line, its unit's ExecStart.";
+      };
+      memory = mkOption {
+        type = types.str;
+        default = "512M";
+        description = "MemoryMax of each of the service's units.";
+      };
+      cpu = mkOption {
+        type = types.str;
+        default = "50%";
+        description = "CPUQuota of each of the service's units.";
+      };
+      tasks = mkOption {
+        type = types.ints.positive;
+        default = 256;
+        description = "TasksMax of each of the service's units.";
+      };
+    };
+  };
+
+  serviceUnit = name: "lexe-cloud-service-${name}";
+
 in
 {
   imports = [ ./warm-store.nix ];
@@ -99,6 +137,18 @@ in
         Tenant slots, each a NixOS container of the same name that hostd
         starts for a provisioned tenant. A host with one slot is a dedicated
         host.
+      '';
+    };
+    tenantServices = mkOption {
+      type = types.attrsOf (types.submodule serviceOptions);
+      default = { };
+      description = ''
+        Tenant services, by name: programs hostd runs for one tenant each,
+        on the host and outside the tenant's container, when its client
+        asks for one. A service reads its secret and its client's config
+        from `$CREDENTIALS_DIRECTORY/secret` and `config`, and finds its
+        tenant in `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and
+        `LEXE_CLOUD_TENANT_ADDR`.
       '';
     };
     tenantModule = mkOption {
@@ -133,6 +183,16 @@ in
           assertion = lib.allUnique (lib.mapAttrsToList (_: s: s.uidBase) cfg.tenantSlots);
           message = "lexe-cloud.tenantSlots.*.uidBase must be unique";
         }
+      ]
+      ++ lib.mapAttrsToList (name: _: {
+        assertion = builtins.match "[a-z0-9-]{1,32}" name != null;
+        message = "lexe-cloud.tenantServices.${name}: a name is 1 to 32 of a-z, 0-9 and -";
+      }) cfg.tenantServices
+      ++ [
+        {
+          assertion = cfg.tenantServices == { } || config.services.nscd.enable;
+          message = "lexe-cloud.tenantServices resolve names through nscd, which must be enabled";
+        }
       ];
 
     boot.enableContainers = true;
@@ -146,7 +206,7 @@ in
       autoStart = false;
       privateNetwork = true;
       hostAddress = gateway s;
-      localAddress = "${subnet s}.2";
+      localAddress = tenantAddress s;
       privateUsers = s.uidBase;
       extraFlags = [
         # Only `privateUsers = "pick"` makes nspawn idmap the root
@@ -164,51 +224,154 @@ in
       };
     }) cfg.tenantSlots;
 
-    systemd.services = lib.mapAttrs' (
-      name: s:
-      let
-        root = "${containersDir}/${name}";
-      in
-      lib.nameValuePair "container@${name}" {
-        # Only on the tenant's volumes, which hostd mounts: anything written
-        # elsewhere would land on /var in the clear.
-        unitConfig.AssertPathIsMountPoint = [
-          root
-          "${homesDir}/${name}"
-        ];
-        # nspawn creates missing bind-mount parents owned by the tenant's
-        # shifted root, which the mapped root shows as `nobody`; tenant
-        # root could then not even `useradd -m`. Create them as root.
-        preStart = lib.mkAfter ''
-          install -d -o 0 -g 0 -m 755 ${root}/home ${root}/nix ${root}/nix/var ${root}/nix/var/nix
-        '';
-        # The bandwidth ceiling, on the host's end of the veth, which tenant
-        # root can't reconfigure. Downloads leave the host through it and
-        # are shaped, with cake's RTT for long paths so that single flows
-        # fill it. Uploads arrive through it, where they can only be policed,
-        # with 50 ms of burst; they arrive GSO-sized, so the policer's MTU is
-        # the largest GSO packet. The desktop stream to hostd is the user's
-        # own and exempt.
-        postStart =
-          let
-            dev = "ve-${name}";
-            rate = "${toString s.bandwidth}mbit";
-          in
-          lib.mkAfter ''
-            tc qdisc replace dev ${dev} root cake bandwidth ${rate} rtt 300ms
-            tc qdisc replace dev ${dev} clsact
-            tc filter replace dev ${dev} ingress pref 1 protocol ip \
-              flower dst_ip ${gateway s} ip_proto tcp src_port 5901 action pass
-            tc filter replace dev ${dev} ingress pref 2 matchall action police \
-              rate ${rate} burst ${toString (s.bandwidth * 6250)} mtu 64kb conform-exceed drop/ok
+    systemd.services =
+      lib.mapAttrs' (
+        name: s:
+        let
+          root = "${containersDir}/${name}";
+        in
+        lib.nameValuePair "container@${name}" {
+          # Only on the tenant's volumes, which hostd mounts: anything written
+          # elsewhere would land on /var in the clear.
+          unitConfig.AssertPathIsMountPoint = [
+            root
+            "${homesDir}/${name}"
+          ];
+          # nspawn creates missing bind-mount parents owned by the tenant's
+          # shifted root, which the mapped root shows as `nobody`; tenant
+          # root could then not even `useradd -m`. Create them as root.
+          preStart = lib.mkAfter ''
+            install -d -o 0 -g 0 -m 755 ${root}/home ${root}/nix ${root}/nix/var ${root}/nix/var/nix
           '';
-        serviceConfig = {
-          MemoryMax = s.memory;
-          CPUQuota = s.cpu;
-          TasksMax = s.tasks;
-        };
-      }
-    ) cfg.tenantSlots;
+          # The bandwidth ceiling, on the host's end of the veth, which tenant
+          # root can't reconfigure. Downloads leave the host through it and
+          # are shaped, with cake's RTT for long paths so that single flows
+          # fill it. Uploads arrive through it, where they can only be policed,
+          # with 50 ms of burst; they arrive GSO-sized, so the policer's MTU is
+          # the largest GSO packet. The desktop stream to hostd is the user's
+          # own and exempt.
+          postStart =
+            let
+              dev = "ve-${name}";
+              rate = "${toString s.bandwidth}mbit";
+            in
+            lib.mkAfter ''
+              tc qdisc replace dev ${dev} root cake bandwidth ${rate} rtt 300ms
+              tc qdisc replace dev ${dev} clsact
+              tc filter replace dev ${dev} ingress pref 1 protocol ip \
+                flower dst_ip ${gateway s} ip_proto tcp src_port 5901 action pass
+              tc filter replace dev ${dev} ingress pref 2 matchall action police \
+                rate ${rate} burst ${toString (s.bandwidth * 6250)} mtu 64kb conform-exceed drop/ok
+            '';
+          serviceConfig = {
+            MemoryMax = s.memory;
+            CPUQuota = s.cpu;
+            TasksMax = s.tasks;
+          };
+        }
+      ) cfg.tenantSlots
+      # Each tenant service's template unit, whose instance is a slot. hostd
+      # writes the service's files to `<slot>/<name>/` in `servicesDir`,
+      # starts the unit for the slot's tenant, and stops it before the
+      # tenant's container.
+      // lib.mapAttrs' (
+        name: service:
+        lib.nameValuePair "${serviceUnit name}@" {
+          description = "lexe.cloud tenant service ${name} in %i";
+          # Nothing of a tenant outlives hostd: the service stops with it, even
+          # if it crashes, and before it when it stops.
+          bindsTo = [ "lexe-cloud-hostd.service" ];
+          after = [ "lexe-cloud-hostd.service" ];
+          environment.LEXE_CLOUD_SLOT = "%i";
+          serviceConfig = {
+            Type = "exec";
+            ExecStart = service.command;
+            # LEXE_CLOUD_TENANT_ID
+            EnvironmentFile = "${servicesDir}/%i/${name}/env";
+            LoadCredential = [
+              "secret:${servicesDir}/%i/${name}/secret"
+              "config:${servicesDir}/%i/${name}/config"
+            ];
+            Restart = "on-failure";
+            RestartSec = "2s";
+            # SIGTERM, then SIGKILL after as long as hostd gives a service of
+            # its own (hostd/src/services.rs).
+            TimeoutStopSec = "5s";
+
+            MemoryMax = service.memory;
+            CPUQuota = service.cpu;
+            TasksMax = service.tasks;
+
+            # Hardening
+            DynamicUser = true;
+            CapabilityBoundingSet = "";
+            LockPersonality = true;
+            NoNewPrivileges = true;
+            PrivateDevices = true;
+            PrivateTmp = true;
+            ProcSubset = "pid";
+            ProtectClock = true;
+            ProtectControlGroups = true;
+            ProtectHome = true;
+            ProtectHostname = true;
+            ProtectKernelLogs = true;
+            ProtectKernelModules = true;
+            ProtectKernelTunables = true;
+            ProtectProc = "invisible";
+            ProtectSystem = "strict";
+            RestrictAddressFamilies = [
+              "AF_UNIX"
+              "AF_INET"
+              "AF_INET6"
+            ];
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            SystemCallArchitectures = "native";
+            SystemCallFilter = [ "@system-service" ];
+            UMask = "0077";
+
+            # Of the host's sockets, it reaches only nscd's, for names, and its
+            # credentials, which systemd mounts under the empty `/run`: no
+            # daemon on the host acts for it, the Nix daemon's least of all,
+            # whose builders would run outside its network policy.
+            TemporaryFileSystem = [
+              "/run"
+              "/nix/var"
+            ];
+            BindReadOnlyPaths = [ "/run/nscd/socket" ];
+
+            # The internet, and none of what tenants may not reach: not the
+            # host, the VNet, link-local addresses or other tenants. Its slot's
+            # drop-in allows its own tenant's container, which wins over these.
+            # Names resolve through the host's NSS (nscd's socket), so it needs
+            # no DNS server on the host.
+            IPAddressDeny = deniedNetworks ++ [
+              "localhost"
+              "link-local"
+              "multicast"
+              "fc00::/7"
+            ];
+          };
+        }
+      ) cfg.tenantServices
+      # Each service's instance in each slot reaches its own tenant's
+      # container.
+      // lib.listToAttrs (
+        lib.concatLists (
+          lib.mapAttrsToList (
+            name: _:
+            lib.mapAttrsToList (
+              slot: s:
+              lib.nameValuePair "${serviceUnit name}@${slot}" {
+                overrideStrategy = "asDropin";
+                environment.LEXE_CLOUD_TENANT_ADDR = tenantAddress s;
+                serviceConfig.IPAddressAllow = "${tenantAddress s}/32";
+              }
+            ) cfg.tenantSlots
+          ) cfg.tenantServices
+        )
+      );
 
     # Tenants reach the internet through the host. nftables matches
     # interface names with `*`, not iptables' `+`.

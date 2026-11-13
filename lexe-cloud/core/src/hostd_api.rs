@@ -63,9 +63,46 @@ pub struct ProvisionRequest {
     /// Who opens the tenant's desktop: the user key of the root secret the
     /// host secret derives from.
     pub owner: UserPk,
-    /// Both volume keys derive from it. hostd holds it only until it opens
-    /// the volumes.
+    /// Both volume keys derive from it, and the service's secret. hostd
+    /// holds it only until it opens the volumes.
     pub host_secret: HostSecret,
+    /// The tenant service to run for the tenant, if any.
+    pub service: Option<TenantService>,
+}
+
+/// A tenant service for hostd to run for a tenant, on the host and outside
+/// its container: one the host has, by name, with the client's config for
+/// it. Deserializing checks both.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "UncheckedTenantService")]
+pub struct TenantService {
+    name: String,
+    config: serde_json::Value,
+}
+
+/// A [`TenantService`] as it arrives, before its checks.
+#[derive(Deserialize)]
+struct UncheckedTenantService {
+    name: String,
+    #[serde(default)]
+    config: serde_json::Value,
+}
+
+/// Why a [`TenantService`] is malformed.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum TenantServiceError {
+    #[error("A tenant service's name is 1 to 32 of a-z, 0-9 and -")]
+    BadName,
+    #[error("A tenant service's config is at most 16 KiB of JSON")]
+    ConfigTooLarge,
+}
+
+/// A tenant service as a tenant's status shows it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    pub name: String,
+    /// Whether it ran when the status was read.
+    pub running: bool,
 }
 
 /// A tenant on a host, as hostd sees it.
@@ -76,6 +113,8 @@ pub struct TenantStatus {
     pub data_disk_id: DataDiskId,
     /// The host's tenant slot (container) the tenant occupies.
     pub slot: String,
+    /// Its tenant service, if it has one.
+    pub service: Option<ServiceStatus>,
     #[serde(flatten)]
     pub state: TenantState,
     /// When the tenant entered `state`, in milliseconds since the Unix
@@ -177,6 +216,8 @@ pub enum HostdErrorKind {
     /// No provision key for the tenant: none was issued, or it expired or
     /// was used.
     NoProvisionKey = 213,
+    /// The host has no tenant service by the request's name.
+    UnknownService = 214,
 }
 
 /// An empty body: `{}`.
@@ -208,7 +249,64 @@ impl ProvisionRequest {
             expect_existing: false,
             owner: root_secret.derive_user_pk(),
             host_secret: root_secret.derive_host_secret(),
+            service: None,
         }
+    }
+}
+
+impl TenantService {
+    /// The most of its config, serialized.
+    pub const MAX_CONFIG_LEN: usize = 16 * 1024;
+    /// The most of its name.
+    const MAX_NAME_LEN: usize = 32;
+
+    /// The service `name`, as `lexe-cloud.tenantServices` names it, with
+    /// `config`, which it reads as `$CREDENTIALS_DIRECTORY/config`.
+    pub fn new(
+        name: String,
+        config: serde_json::Value,
+    ) -> Result<Self, TenantServiceError> {
+        let good_name = (1..=Self::MAX_NAME_LEN).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+        if !good_name {
+            return Err(TenantServiceError::BadName);
+        }
+        let config_len = serde_json::to_vec(&config)
+            .expect("A JSON value serializes")
+            .len();
+        if config_len > Self::MAX_CONFIG_LEN {
+            return Err(TenantServiceError::ConfigTooLarge);
+        }
+        Ok(Self { name, config })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn config(&self) -> &serde_json::Value {
+        &self.config
+    }
+}
+
+impl fmt::Debug for TenantService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The config may hold secrets.
+        f.debug_struct("TenantService")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TryFrom<UncheckedTenantService> for TenantService {
+    type Error = TenantServiceError;
+
+    fn try_from(
+        unchecked: UncheckedTenantService,
+    ) -> Result<Self, Self::Error> {
+        Self::new(unchecked.name, unchecked.config)
     }
 }
 
@@ -302,6 +400,13 @@ mod test {
             expect_existing: true,
             owner: UserPk::new([4; 32]),
             host_secret: HostSecret::new(Secret::new([5; 32])),
+            service: Some(
+                TenantService::new(
+                    "botd".to_owned(),
+                    serde_json::json!({ "model": "x" }),
+                )
+                .unwrap(),
+            ),
         };
         let json = serde_json::json!({
             "tenant_id": "01".repeat(16),
@@ -310,6 +415,7 @@ mod test {
             "expect_existing": true,
             "owner": "04".repeat(32),
             "host_secret": "05".repeat(32),
+            "service": { "name": "botd", "config": { "model": "x" } },
         });
         assert_eq!(serde_json::to_value(&request).unwrap(), json);
 
@@ -318,7 +424,42 @@ mod test {
         assert!(parsed.expect_existing);
         assert_eq!(parsed.owner, request.owner);
         assert_eq!(parsed.host_secret.expose_secret(), &[5; 32]);
+        assert_eq!(parsed.service, request.service);
         assert!(!format!("{parsed:?}").contains(&"05".repeat(32)));
+    }
+
+    /// A service's name is 1 to 32 of `[a-z0-9-]`, and its config at most
+    /// 16 KiB of JSON, whether made or deserialized. A config may be left
+    /// out, as `null`.
+    #[test]
+    fn tenant_services_are_checked() {
+        use serde_json::{Value, json};
+
+        let parse = serde_json::from_value::<TenantService>;
+        let service = parse(json!({ "name": "bot-d2" })).unwrap();
+        assert_eq!(service.name(), "bot-d2");
+        assert_eq!(service.config(), &Value::Null);
+        parse(json!({ "name": "a".repeat(32) })).unwrap();
+
+        let too_long = "a".repeat(33);
+        for name in ["", "Botd", "bot_d", "bot d", "botd/..", &too_long] {
+            let err = TenantService::new(name.to_owned(), Value::Null);
+            assert_eq!(err, Err(TenantServiceError::BadName), "{name}");
+            parse(json!({ "name": name })).unwrap_err();
+        }
+
+        // `"..."` adds two bytes to the string.
+        let max = TenantService::MAX_CONFIG_LEN;
+        let config = |len: usize| Value::String("x".repeat(len - 2));
+        TenantService::new("botd".to_owned(), config(max)).unwrap();
+        let err = TenantService::new("botd".to_owned(), config(max + 1));
+        assert_eq!(err, Err(TenantServiceError::ConfigTooLarge));
+        parse(json!({ "name": "botd", "config": config(max + 1) }))
+            .unwrap_err();
+
+        let secret = json!({ "key": "sk-secret" });
+        let service = TenantService::new("botd".to_owned(), secret).unwrap();
+        assert!(!format!("{service:?}").contains("sk-secret"));
     }
 
     /// A client provisions with `R`'s host secret and user key, never `R`.
@@ -388,6 +529,10 @@ mod test {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             slot: "slot1".to_owned(),
+            service: Some(ServiceStatus {
+                name: "botd".to_owned(),
+                running: true,
+            }),
             state,
             since: 1_762_473_600_000,
         };
@@ -397,6 +542,7 @@ mod test {
                 "instance_id": "02".repeat(16),
                 "data_disk_id": "03".repeat(16),
                 "slot": "slot1",
+                "service": { "name": "botd", "running": true },
                 "since": 1_762_473_600_000_u64,
             });
             json.as_object_mut()
