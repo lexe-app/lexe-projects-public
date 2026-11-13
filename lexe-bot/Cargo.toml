@@ -36,6 +36,7 @@ snow = { version = "0.10", default-features = false, features = [
 # Without `getrandom`: pairing takes its randomness from the caller.
 spake2 = { version = "0.4", default-features = false }
 thiserror = "2"
+unicode-normalization = { version = "0.1", default-features = false }
 zxcvbn = "3"
 
 # Argon2 at lexe.bot's costs takes minutes unoptimized.

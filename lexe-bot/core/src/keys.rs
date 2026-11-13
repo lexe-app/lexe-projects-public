@@ -39,6 +39,7 @@ use lexe_sha256::sha256;
 use lexe_std::array;
 use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{ids::HomeId, seal::LogKey};
 
@@ -113,12 +114,15 @@ pub enum PasswordError {
 }
 
 /// Checks a new password against the rules, on the client: 10 to 128 bytes,
-/// no whitespace at either end, and a zxcvbn score of 3 or more.
-/// `user_inputs`, such as the email, count against its strength.
+/// no whitespace at either end, and a zxcvbn score of 3 or more, all in the
+/// NFKC form that is stretched. `user_inputs`, such as the email, count
+/// against its strength.
 pub fn validate_password(
     password: &str,
     user_inputs: &[&str],
 ) -> Result<(), PasswordError> {
+    let password = StretchedPassword::normalize(password);
+    let password = password.expose_secret().as_str();
     if password.trim() != password {
         return Err(PasswordError::Whitespace);
     }
@@ -187,13 +191,18 @@ impl StretchedPassword {
 
     /// Stretches `password` with `kdf`, if [`KdfParams::check`] passes.
     /// Takes about a second.
+    ///
+    /// Platforms and keyboards spell the same characters differently, as
+    /// "é" either precomposed or as "e" and a combining accent, so the
+    /// password is normalized to NFKC first.
     pub fn new(password: &str, kdf: &KdfParams) -> Result<Self, InvalidKdf> {
         kdf.check()?;
         Ok(Self::new_unchecked(password, kdf))
     }
 
-    /// Argon2id (version 0x13) of `password`, 32 bytes long.
+    /// Argon2id (version 0x13) of `password` in NFKC, 32 bytes long.
     fn new_unchecked(password: &str, kdf: &KdfParams) -> Self {
+        let password = Self::normalize(password);
         let params = argon2::Params::new(kdf.m, kdf.t, kdf.p, Some(32))
             .expect("Checked params are valid");
         let argon2 = argon2::Argon2::new(
@@ -203,9 +212,17 @@ impl StretchedPassword {
         );
         let mut out = [0u8; 32];
         argon2
-            .hash_password_into(password.as_bytes(), &kdf.salt, &mut out)
+            .hash_password_into(
+                password.expose_secret().as_bytes(),
+                &kdf.salt,
+                &mut out,
+            )
             .expect("The password, salt and output lengths are valid");
         Self(Secret::new(out))
+    }
+
+    fn normalize(password: &str) -> SecretString {
+        SecretString::new(password.nfkc().collect())
     }
 
     pub fn derive_auth_secret(&self) -> AuthSecret {
@@ -658,6 +675,24 @@ mod test {
             hex::encode(&stretched.derive(b"unlock")),
             "280d403d1d2879c7c4f510f571257f17f52bfbbcbfd6c2d03de8cac049c16e78",
         );
+    }
+
+    /// Pins the normalization: two spellings of the same password, one with
+    /// a precomposed "é" and a ligature, stretch the same. Recomputed
+    /// independently with Python's `unicodedata` and `argon2-cffi`.
+    #[test]
+    fn passwords_stretch_in_nfkc() {
+        let composed = "caf\u{e9} \u{fb01}ve";
+        let decomposed = "cafe\u{301} five";
+        assert_ne!(composed.as_bytes(), decomposed.as_bytes());
+        for password in [composed, decomposed] {
+            let stretched =
+                StretchedPassword::new_unchecked(password, &test_kdf());
+            assert_eq!(
+                hex::encode(stretched.0.expose_secret()),
+                "44e21256c1bfb32f5b5b5ddeec5ea1ff53a922a2ee56c6b0407833821e766584",
+            );
+        }
     }
 
     /// The real costs, once, so that the parameters `check` accepts are

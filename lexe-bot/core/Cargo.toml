@@ -27,6 +27,7 @@ serde_with = { workspace = true, features = ["alloc"] }
 snow = { workspace = true }
 spake2 = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
 zxcvbn = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
