@@ -1,6 +1,6 @@
 //! The verifier for the web client, built for `wasm32` with `wasm-bindgen`:
 //! [`verify`] checks a host's attestation document as `lexe-cloud-attest
-//! verify` does, and [`seal_provision`] seals the user's root secret to the
+//! verify` does, and [`seal_provision`] seals the user's host secret to the
 //! host it verified (`lexe_cloud_core::provision`). The browser gets
 //! everything it checks through the control plane's relay, which is
 //! untrusted: the document, the certificate the host presented to the
@@ -14,6 +14,7 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{ReleasePolicy, VerifyError};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
+    hostd_api::ProvisionRequest,
     keys::RootSecret,
     log::Floor,
     measure::{Measurements, Platform, Sha256Digest},
@@ -180,12 +181,14 @@ pub fn verify_at(
     })
 }
 
-/// Seals `root_secret`, 32 bytes, to the provision key of the host [`verify`]
-/// accepted, whose certificate's key is `tls_spki_hex` (its
-/// [`Verified::tls_spki`]). `request_json` is the `ProvisionKeyRequest` the
-/// client sent, and `response_json` hostd's `ProvisionKeyResponse`. Returns
-/// the `SealedProvisionRequest` as JSON, or throws, sealing nothing, if the
-/// certificate's key didn't sign the response.
+/// Seals the provision request for `root_secret`, 32 bytes, to the provision
+/// key of the host [`verify`] accepted, whose certificate's key is
+/// `tls_spki_hex` (its [`Verified::tls_spki`]): the root secret's host secret,
+/// with its user key as the owner. `request_json` is the
+/// `ProvisionKeyRequest` the client sent, and `response_json` hostd's
+/// `ProvisionKeyResponse`. Returns the `SealedProvisionRequest` as JSON, or
+/// throws, sealing nothing, if the certificate's key didn't sign the
+/// response.
 #[wasm_bindgen]
 pub fn seal_provision(
     request_json: &str,
@@ -224,10 +227,16 @@ pub fn seal_provision_with(
     let root_secret = <[u8; 32]>::try_from(root_secret)
         .map_err(|e| Error::Malformed("root secret", e.to_string()))?;
     let root_secret = RootSecret::new(Secret::new(root_secret));
+    let provision = ProvisionRequest::new(
+        request.tenant_id,
+        request.instance_id,
+        request.data_disk_id,
+        &root_secret,
+    );
 
     // The key is the SPKI's bit string: the uncompressed point.
     let host_pk = spki.subject_public_key.raw_bytes();
-    Ok(response.seal(rng, &request, host_pk, root_secret)?)
+    Ok(response.seal(rng, &request, host_pk, provision)?)
 }
 
 /// The certificate's SubjectPublicKeyInfo, DER, hex.
@@ -486,7 +495,12 @@ mod test {
         let sealed = seal(&spki, &[5; 32]).unwrap();
         let opened = key.open(&sealed).unwrap();
         assert!(opened.expect_existing);
-        assert_eq!(opened.root_secret.expose_secret(), &[5; 32]);
+        let root_secret = RootSecret::new(Secret::new([5; 32]));
+        assert_eq!(opened.owner, root_secret.derive_user_pk());
+        assert_eq!(
+            opened.host_secret.expose_secret(),
+            root_secret.derive_host_secret().expose_secret(),
+        );
 
         let (other_spki, _) = hostd_key();
         let err = seal(&other_spki, &[5; 32]).unwrap_err();

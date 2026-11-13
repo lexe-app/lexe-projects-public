@@ -154,9 +154,14 @@ mod test {
     ) -> SealedProvisionRequest {
         let rng = &mut SysRng::new();
         let host_pk = host_key.public_key();
-        response
-            .seal(rng, &request(tenant), host_pk, root_secret(1))
-            .unwrap()
+        let request = request(tenant);
+        let provision = ProvisionRequest::new(
+            request.tenant_id,
+            request.instance_id,
+            request.data_disk_id,
+            &root_secret(1),
+        );
+        response.seal(rng, &request, host_pk, provision).unwrap()
     }
 
     #[test]

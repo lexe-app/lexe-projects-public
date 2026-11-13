@@ -361,13 +361,12 @@ mod test {
 
     /// Tenant `n`'s request, with its own instance and data disk.
     fn request(n: u8, root_secret: u8) -> ProvisionRequest {
-        ProvisionRequest {
-            tenant_id: TenantId::from_array([n; 16]),
-            instance_id: InstanceId::from_array([n; 16]),
-            data_disk_id: DataDiskId::from_array([n; 16]),
-            expect_existing: false,
-            root_secret: RootSecret::new(Secret::new([root_secret; 32])),
-        }
+        ProvisionRequest::new(
+            TenantId::from_array([n; 16]),
+            InstanceId::from_array([n; 16]),
+            DataDiskId::from_array([n; 16]),
+            &RootSecret::new(Secret::new([root_secret; 32])),
+        )
     }
 
     #[tokio::test]

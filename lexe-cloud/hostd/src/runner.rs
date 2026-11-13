@@ -96,7 +96,7 @@ impl Runner {
         }
     }
 
-    /// Checks that `req`'s root secret opens its tenant's data disk, which is
+    /// Checks that `req`'s host secret opens its tenant's data disk, which is
     /// open already.
     pub async fn check_key(
         &self,
@@ -148,10 +148,10 @@ impl SystemdRunner {
         // secret, before anything else is touched.
         let id = &req.data_disk_id;
         let disk = self.find_data_disk(id, req.expect_existing).await?;
-        let key = req.root_secret.derive_data_disk_key(id);
+        let key = req.host_secret.derive_data_disk_key(id);
         storage::open_home(slot, &disk, id, &key).await?;
 
-        let key = req.root_secret.derive_instance_key(&req.instance_id);
+        let key = req.host_secret.derive_instance_key(&req.instance_id);
         storage::open_root(slot, &req.instance_id, &key).await?;
 
         systemctl("start", slot).await?;
@@ -170,7 +170,7 @@ impl SystemdRunner {
         let DataDisk::Labelled(disk) = disk else {
             return Err(detached(id));
         };
-        let key = req.root_secret.derive_data_disk_key(id);
+        let key = req.host_secret.derive_data_disk_key(id);
         storage::test_key(&disk, &key).await?;
         Ok(())
     }
@@ -188,7 +188,7 @@ impl SystemdRunner {
 
 impl FakeRunner {
     fn open(&self, req: &ProvisionRequest) -> Result<(), TenantError> {
-        let key = req.root_secret.derive_data_disk_key(&req.data_disk_id);
+        let key = req.host_secret.derive_data_disk_key(&req.data_disk_id);
         let key_hash = sha256::digest(key.expose_secret());
         let mut disks = self.disks.lock().unwrap();
         match disks.entry(req.data_disk_id) {

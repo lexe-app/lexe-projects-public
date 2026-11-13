@@ -37,7 +37,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     ids::{DataDiskId, InstanceId, TenantId},
-    keys::RootSecret,
+    keys::{HostSecret, RootSecret, UserPk},
 };
 
 /// The control plane's bearer token for one host, which listing and
@@ -46,7 +46,7 @@ use crate::{
 #[derive(Clone)]
 pub struct ControlToken(Secret<String>);
 
-/// Starts a tenant on the host. As it carries the user's root secret, it is
+/// Starts a tenant on the host. As it carries the user's host secret, it is
 /// sent only over a TLS connection whose certificate a verified attestation
 /// document binds, or sealed to a key that certificate's key signed
 /// ([`provision`](crate::provision)).
@@ -60,9 +60,12 @@ pub struct ProvisionRequest {
     /// The data disk was provisioned before, so a blank one in its place is
     /// refused rather than formatted into an empty home.
     pub expect_existing: bool,
-    /// Both volume keys derive from it. hostd holds it only while it opens
+    /// Who opens the tenant's desktop: the user key of the root secret the
+    /// host secret derives from.
+    pub owner: UserPk,
+    /// Both volume keys derive from it. hostd holds it only until it opens
     /// the volumes.
-    pub root_secret: RootSecret,
+    pub host_secret: HostSecret,
 }
 
 /// A tenant on a host, as hostd sees it.
@@ -151,7 +154,8 @@ pub enum HostdErrorKind {
     Unauthorized = 200,
     /// hostd has no control token, so nothing may list or sleep tenants.
     ControlDisabled = 201,
-    /// Not the root secret that provisioned the tenant or its disk.
+    /// Not the host secret, so not the root secret, that provisioned the
+    /// tenant or its disk.
     WrongRootSecret = 202,
     TenantNotFound = 203,
     /// The request conflicts with the host's tenants or disks.
@@ -184,6 +188,26 @@ impl ErrorResponse {
         Self {
             code: kind.code(),
             msg: msg.into(),
+        }
+    }
+}
+
+impl ProvisionRequest {
+    /// A request for these ids from the user's root secret: its host secret,
+    /// with its user key as the owner. It expects no existing data disk.
+    pub fn new(
+        tenant_id: TenantId,
+        instance_id: InstanceId,
+        data_disk_id: DataDiskId,
+        root_secret: &RootSecret,
+    ) -> Self {
+        Self {
+            tenant_id,
+            instance_id,
+            data_disk_id,
+            expect_existing: false,
+            owner: root_secret.derive_user_pk(),
+            host_secret: root_secret.derive_host_secret(),
         }
     }
 }
@@ -276,22 +300,46 @@ mod test {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             expect_existing: true,
-            root_secret: RootSecret::new(Secret::new([4; 32])),
+            owner: UserPk::new([4; 32]),
+            host_secret: HostSecret::new(Secret::new([5; 32])),
         };
         let json = serde_json::json!({
             "tenant_id": "01".repeat(16),
             "instance_id": "02".repeat(16),
             "data_disk_id": "03".repeat(16),
             "expect_existing": true,
-            "root_secret": "04".repeat(32),
+            "owner": "04".repeat(32),
+            "host_secret": "05".repeat(32),
         });
         assert_eq!(serde_json::to_value(&request).unwrap(), json);
 
         let parsed = serde_json::from_value::<ProvisionRequest>(json).unwrap();
         assert_eq!(parsed.data_disk_id, request.data_disk_id);
         assert!(parsed.expect_existing);
-        assert_eq!(parsed.root_secret.expose_secret(), &[4; 32]);
-        assert!(!format!("{parsed:?}").contains(&"04".repeat(32)));
+        assert_eq!(parsed.owner, request.owner);
+        assert_eq!(parsed.host_secret.expose_secret(), &[5; 32]);
+        assert!(!format!("{parsed:?}").contains(&"05".repeat(32)));
+    }
+
+    /// A client provisions with `R`'s host secret and user key, never `R`.
+    #[test]
+    fn provision_request_from_the_root_secret() {
+        let root_secret = RootSecret::new(Secret::new([1; 32]));
+        let request = ProvisionRequest::new(
+            TenantId::from_array([1; 16]),
+            InstanceId::from_array([2; 16]),
+            DataDiskId::from_array([3; 16]),
+            &root_secret,
+        );
+        assert_eq!(request.owner, root_secret.derive_user_pk());
+        let host_secret = root_secret.derive_host_secret();
+        assert_eq!(
+            request.host_secret.expose_secret(),
+            host_secret.expose_secret(),
+        );
+        let json = serde_json::to_string(&request).unwrap();
+        let r = lexe_hex::hex::encode(root_secret.expose_secret());
+        assert!(!json.contains(&r));
     }
 
     #[test]

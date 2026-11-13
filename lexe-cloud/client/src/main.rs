@@ -37,7 +37,8 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Start a tenant on a host with the user's root secret.
+    /// Start a tenant on a host with the user's host secret, derived from
+    /// their root secret.
     Provision(ProvisionArgs),
     /// List a host's tenants.
     Status(StatusArgs),
@@ -147,12 +148,15 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
         .with_context(|| {
             format!("Malformed root secret in {}", path.display())
         })?;
+    // The host gets the root secret's host secret and user key, never `R`.
     let request = ProvisionRequest {
-        tenant_id: args.tenant_id,
-        instance_id: args.instance_id,
-        data_disk_id: args.data_disk_id,
         expect_existing: args.expect_existing,
-        root_secret,
+        ..ProvisionRequest::new(
+            args.tenant_id,
+            args.instance_id,
+            args.data_disk_id,
+            &root_secret,
+        )
     };
 
     let host = connect(&args.host).await?;

@@ -13,7 +13,7 @@
 //! - [`hostd_api`]: the requests and responses of a host's API.
 //! - [`session`]: the end-to-end encrypted desktop session a web client opens
 //!   through the control plane's relay.
-//! - [`provision`]: how a web client gives a host its root secret through the
+//! - [`provision`]: how a web client gives a host its host secret through the
 //!   control plane's relay, sealed to a key the host signed.
 
 pub mod api;

@@ -150,8 +150,8 @@ async fn provision(
     provision_tenant(&state, request).await.map(LxJson)
 }
 
-/// Starts `request`'s tenant, whose owner is then the user key of its root
-/// secret, for `POST /provision` and `POST /provision/sealed` alike. It runs
+/// Starts `request`'s tenant, whose owner is then the request's, for `POST
+/// /provision` and `POST /provision/sealed` alike. It runs
 /// to the end even if the client goes, so that a tenant is never left half
 /// started.
 pub(crate) async fn provision_tenant(
@@ -162,8 +162,7 @@ pub(crate) async fn provision_tenant(
     let sessions = state.sessions.clone();
     let provision = LxTask::spawn("provision", async move {
         let status = tenants.provision(&request).await?;
-        let owner = request.root_secret.derive_user_pk();
-        sessions.set_owner(request.tenant_id, owner);
+        sessions.set_owner(request.tenant_id, request.owner);
         Ok(status)
     });
     provision.await.unwrap_or_else(|e| {
@@ -391,8 +390,8 @@ mod test {
         send(&fake_router(false), request).await
     }
 
-    /// Provisions tenant `01…` with `root_secret`.
-    fn provision_request(root_secret: &str) -> Request<Body> {
+    /// Provisions tenant `01…` with `host_secret`, owned by `04…`.
+    fn provision_request(host_secret: &str) -> Request<Body> {
         post_json(
             "/provision",
             serde_json::json!({
@@ -400,7 +399,8 @@ mod test {
                 "instance_id": "02".repeat(16),
                 "data_disk_id": "03".repeat(16),
                 "expect_existing": false,
-                "root_secret": root_secret,
+                "owner": "04".repeat(32),
+                "host_secret": host_secret,
             }),
         )
     }
@@ -612,12 +612,18 @@ mod test {
         let response =
             serde_json::from_value::<ProvisionKeyResponse>(json).unwrap();
 
+        let provision = ProvisionRequest::new(
+            request.tenant_id,
+            request.instance_id,
+            request.data_disk_id,
+            &session::test::root_secret(root_secret),
+        );
         let sealed = response
             .seal(
                 &mut SysRng::new(),
                 &request,
                 host_key.public_key(),
-                session::test::root_secret(root_secret),
+                provision,
             )
             .unwrap();
         let sealed = post_json("/provision/sealed", to_json(&sealed));
@@ -667,6 +673,34 @@ mod test {
         assert_eq!(key.data_disk, DataDiskState::Existing);
         assert_eq!(status, StatusCode::OK, "{again}");
         assert_eq!(again["slot"], "slot1");
+    }
+
+    /// The owner is whoever the request names, not a key of the host
+    /// secret's: hostd never sees the root secret.
+    #[tokio::test]
+    async fn provision_takes_the_owner_from_the_request() {
+        let router = fake_router(false);
+        let ids = key_request(1);
+        let provision = ProvisionRequest {
+            owner: session::test::root_secret(2).derive_user_pk(),
+            ..ProvisionRequest::new(
+                ids.tenant_id,
+                ids.instance_id,
+                ids.data_disk_id,
+                &session::test::root_secret(1),
+            )
+        };
+        let (status, json) =
+            send(&router, post_json("/provision", to_json(&provision))).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+
+        // The named owner gets as far as checking its key, which is fake
+        // here; the host secret's own user key is refused.
+        let (status, json) = session(&router, 1, 2).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        let (status, json) = session(&router, 1, 1).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["code"], HostdErrorKind::NotOwner.code());
     }
 
     /// After a sleep, the data disk exists, and a wake's new tenant opens it

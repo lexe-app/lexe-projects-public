@@ -7,14 +7,14 @@ plane, web client, ops, docs) is in `../../lexe-cloud/`.
 
 - `core/`: `lexe-cloud-core`, the types shared by the host, the verifier
   and the control plane: ids, measurements, release manifest, attestation
-  document, key derivation.
+  document, key derivation (see "Keys").
 - `attest/`: `lexe-cloud-attest`, the verifier library and CLI.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
 - `client/`: `lexe-cloud-client`, which verifies a host and then talks to its
   hostd, and the `lexe-cloud` CLI.
 - `log/`: `lexe-cloud-log`, which publishes the release log (see "Releases").
 - `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client, which
-  also seals the root secret for a host it verified (see "Desktop sessions"
+  also seals the host secret for a host it verified (see "Desktop sessions"
   and "Provisioning from the browser").
 - `nix/`: the host image. `flake.nix` builds `lexe-cloud-host`, a NixOS host
   for a confidential VM that runs one NixOS container per tenant, and the
@@ -153,13 +153,15 @@ on `https://<host>:7443`:
 - `GET /attest?nonce=<64 hex chars>`: an `AttestationDoc`
   (`core/src/attest.rs`) whose evidence signs the nonce and the SHA-256 of
   the endpoint's certificate.
-- `POST /provision`: starts a tenant with the user's root secret `R` (see
-  "Tenants"); idempotent for a running tenant. A wrong `R` is a 403. It
-  answers once the tenant's desktop accepts connections (15 seconds at
-  most, or the tenant fails), and finishes even if its client goes.
+- `POST /provision`: starts a tenant with the user's host secret `H` and
+  its owner (see "Keys" and "Tenants"); idempotent for a running tenant. A
+  wrong `H` is a 403. It answers once the tenant's desktop accepts
+  connections (15 seconds at most, or the tenant fails), and finishes even
+  if its client goes.
 - `POST /provision/key` and `POST /provision/sealed`: the same, for a
-  client that reaches hostd through the control plane's relay, with `R`
-  sealed to a key hostd signed (see "Provisioning from the browser").
+  client that reaches hostd through the control plane's relay, with the
+  request sealed to a key hostd signed (see "Provisioning from the
+  browser").
 - `GET /tenants` with `Authorization: Bearer <token>`: each tenant's ids,
   slot and state (`provisioning`, `running`, or `failed` with a `message`).
 - `POST /tenants/<tenant_id>/sleep` with the same token: stops the tenant
@@ -210,7 +212,7 @@ first start, in `/var/lib/lexe-cloud/control-token`.
 
 Off a TEE, `--platform none` serves evidence that is fake on its face,
 tenants that exist only in memory (a data disk then opens only with the
-`R` that first provisioned it), and one VNC server, `--fake-desktop`
+`H` that first provisioned it), and one VNC server, `--fake-desktop`
 (default `127.0.0.1:5901`), as every tenant's desktop:
 
 ```sh
@@ -219,10 +221,33 @@ cargo run -p lexe-cloud-hostd -- --platform none --listen 127.0.0.1:7443 \
 curl -k "https://localhost:7443/attest?nonce=$(openssl rand -hex 32)"
 ```
 
+## Keys
+
+A user's root secret `R` never leaves their client. A host gets the host
+secret `H`, which derives from `R` but derives no key that signs as the
+user (`core/src/keys.rs`):
+
+```
+R                     the user's root secret
+├─ user key pair      signs as the user; its public key is the account
+└─ H                  the host secret, provisioned at every wake
+   ├─ data disk key   for each data disk id
+   ├─ instance key    for each instance id
+   └─ service secret  for each tenant service, by name
+```
+
+Each is HKDF-SHA256 under its parent's salt, `LEXE-REALM::RootSecret` or
+`LEXE-REALM::HostSecret` zero-padded to 32 bytes, with the info `user key
+pair`, `host secret`, `data disk || id`, `instance || id` or `service ||
+name`. None may ever change: disks would no longer open, and accounts
+would be lost. A provision request carries `H` and the tenant's owner,
+the user key of the same `R`, both of which its client derives; hostd
+never sees `R`.
+
 ## Storage
 
-A tenant has two LUKS2 volumes with ext4 inside, keyed from `R`
-(`core/src/keys.rs`) and open only while it runs. Their keys reach
+A tenant has two LUKS2 volumes with ext4 inside, keyed from `H` (see
+"Keys") and open only while it runs. Their keys reach
 `cryptsetup` on its stdin and are never written anywhere.
 
 | Volume | Backing | Key | Mounted at |
@@ -264,8 +289,9 @@ The `lexe-cloud` CLI (`client/`) provisions tenants without a browser.
 Every host command first fetches `/attest` with a fresh nonce over TLS
 that records the certificate the host presents, verifies the document as
 `lexe-cloud-attest verify` does (same flags), and then talks to the host
-only over TLS pinned to that certificate. Ids are 16 random bytes, hex
-(`openssl rand -hex 16`).
+only over TLS pinned to that certificate. `provision` reads `R` and sends
+the host `H` and the owner it derives from it. Ids are 16 random bytes,
+hex (`openssl rand -hex 16`).
 
 ```sh
 lexe-cloud keygen -o r.hex    # R, hex; the file must not exist
@@ -326,9 +352,9 @@ relay is untrusted and sees only ciphertext:
 2. `POST /session` with `{ tenant_id, client_pk, nonce, user_sig }`: an
    ephemeral P-256 key (SEC1, uncompressed) and the attestation nonce,
    signed (ed25519) by the user key over `"lexe.cloud/session/v1" || nonce
-   || tenant_id || client_pk`. hostd answers only the tenant's owner, the
-   user key of the `R` that provisioned it (403 otherwise, and for a tenant
-   it doesn't have), with `{ session_id, host_pk, sig }`: its own ephemeral
+   || tenant_id || client_pk`. hostd answers only the tenant's owner, as
+   its provision request named it (403 otherwise, and for a tenant it
+   doesn't have), with `{ session_id, host_pk, sig }`: its own ephemeral
    key, and an ECDSA P-256/SHA-256 signature (`r || s`) by the certificate's
    key over the transcript `"lexe.cloud session v1" || nonce || tenant_id ||
    client_pk || host_pk`. Both ends derive the AES-256-GCM key as HKDF-SHA256
@@ -360,10 +386,10 @@ matches the crate, from the flake's nixpkgs.
 
 ## Provisioning from the browser
 
-The browser can't pin hostd's certificate either, so it can't send `R`
-over attested TLS as the CLI does. It seals `R` to a single-use key that
-the attested certificate's key signed, and the relay forwards ciphertext
-(`core/src/provision.rs`). HPKE is `lexe_crypto::hpke`: RFC 9180
+The browser can't pin hostd's certificate either, so it can't send `H`
+over attested TLS as the CLI does. It seals its provision request to a
+single-use key that the attested certificate's key signed, and the relay
+forwards ciphertext (`core/src/provision.rs`). HPKE is `lexe_crypto::hpke`: RFC 9180
 single-shot base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
 ChaCha20-Poly1305.
 
@@ -385,15 +411,16 @@ ChaCha20-Poly1305.
    `expect_existing` set if `data_disk` is `existing`, to `provision_pk`,
    with the transcript as HPKE `info` and an empty `aad`. In the browser
    this is `lexe-cloud-wasm`'s `seal_provision(request_json,
-   response_json, tls_spki_hex, root_secret)`, core's client half.
+   response_json, tls_spki_hex, root_secret)`, core's client half, which
+   derives `H` and the owner from `R`.
 4. `POST /provision/sealed` with `{ tenant_id, sealed }`, `sealed` being
    HPKE's `enc || ct`, hex. hostd takes the tenant's key, which then opens
    nothing else whether or not this succeeds (404 `NoProvisionKey` if it
    has none, or it expired), opens the request (400 if it doesn't open or
    names other ids than the key's) and provisions it as `POST /provision`
-   does, making `R`'s user key the tenant's owner.
+   does.
 
-The relay can refuse service, but it can't learn `R`, nor get it sealed
+The relay can refuse service, but it can't learn `H`, nor get it sealed
 to any key but the attested host's, for other ids, or for a disk state
 the host didn't sign; and a sealed request opens once, within a minute,
 on the host that issued its key.

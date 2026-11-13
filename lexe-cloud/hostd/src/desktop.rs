@@ -359,13 +359,12 @@ mod test {
     /// sealer and opener, and the desktop's URL.
     async fn open_desktop(host: &FakeHost) -> (Client, Sealer, Opener, String) {
         let addr = host.addr;
-        let provision = ProvisionRequest {
-            tenant_id: tenant(),
-            instance_id: InstanceId::from_array([2; 16]),
-            data_disk_id: DataDiskId::from_array([3; 16]),
-            expect_existing: false,
-            root_secret: root_secret(1),
-        };
+        let provision = ProvisionRequest::new(
+            tenant(),
+            InstanceId::from_array([2; 16]),
+            DataDiskId::from_array([3; 16]),
+            &root_secret(1),
+        );
         let response = post(format!("http://{addr}/provision"), &provision);
         assert_eq!(response.await.status(), 200);
         let (request, secret) = client(&root_secret(1));
@@ -512,13 +511,12 @@ mod test {
     #[tokio::test]
     async fn only_the_owner_opens_a_desktop() {
         let addr = fake_host().await.addr;
-        let provision = ProvisionRequest {
-            tenant_id: tenant(),
-            instance_id: InstanceId::from_array([2; 16]),
-            data_disk_id: DataDiskId::from_array([3; 16]),
-            expect_existing: false,
-            root_secret: root_secret(1),
-        };
+        let provision = ProvisionRequest::new(
+            tenant(),
+            InstanceId::from_array([2; 16]),
+            DataDiskId::from_array([3; 16]),
+            &root_secret(1),
+        );
         let response = post(format!("http://{addr}/provision"), &provision);
         assert_eq!(response.await.status(), 200);
 

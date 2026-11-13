@@ -1,14 +1,21 @@
 //! The root secret `R` and the keys derived from it.
 //!
-//! `R` is the user's: their client generates it, keeps it, and provisions
-//! it to a host over attested TLS at every wake. Nothing on a host or in
-//! the control plane stores it. Every disk key is HKDF-SHA256 of `R` with
-//! `label || id` as info, so a disk opens on any trusted host and the salt
-//! and labels must never change for the life of a disk.
+//! `R` is the user's: their client generates it and keeps it. Nothing on a
+//! host or in the control plane ever sees it. Two things derive from it:
 //!
-//! The user key pair derives the same way, under its own label, and its
-//! public key is the account: [`UserPk`]. Browsers reimplement the
-//! derivation, so it must never change either.
+//! ```text
+//! R  (RootSecret)
+//! ├─ user key pair     signs as the user; its public key is the account
+//! └─ H  (HostSecret)   provisioned to a host at every wake; cannot sign
+//!    ├─ data disk key  for each data disk id
+//!    ├─ instance key   for each instance id
+//!    └─ service secret for each tenant service, by name
+//! ```
+//!
+//! Every derivation is HKDF-SHA256 with the parent's salt and a label (and
+//! an id or name) as info. A disk opens on any trusted host only while the
+//! derivation of its key stays the same, and an account is its user key, so
+//! no salt or label may ever change. Browsers reimplement the user key's.
 
 use std::{fmt, str::FromStr};
 
@@ -29,6 +36,16 @@ use crate::ids::{DataDiskId, InstanceId};
 /// hex string.
 pub struct RootSecret(Secret<[u8; 32]>);
 
+/// What a host is provisioned with: 32 bytes derived from `R`, from which
+/// the tenant's disk keys and service secret derive. Unlike `R`, it derives
+/// no key that signs as the user. Serialized as a 64-character hex string.
+pub struct HostSecret(Secret<[u8; 32]>);
+
+/// A tenant service's own secret, which hostd hands it at start: 32 bytes
+/// derived from the tenant's [`HostSecret`] and the service's name.
+/// Serialized as a 64-character hex string.
+pub struct ServiceSecret(Secret<[u8; 32]>);
+
 /// A LUKS2 volume key: 64 bytes, used as the key file for a single disk.
 pub struct DiskKey(Secret<[u8; 64]>);
 
@@ -42,13 +59,35 @@ impl RootSecret {
     /// We salt the HKDF for domain separation purposes.
     const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::RootSecret");
 
-    pub fn new(bytes: Secret<[u8; 32]>) -> Self {
-        Self(bytes)
-    }
-
     pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
         Self(Secret::new(rng.gen_bytes()))
     }
+
+    /// The key pair behind the user's [`UserPk`], which signs their
+    /// requests to the control plane.
+    pub fn derive_user_key_pair(&self) -> ed25519::KeyPair {
+        let seed = Secret::new(self.derive(&[b"user key pair"]));
+        ed25519::KeyPair::from_seed(seed.expose_secret())
+    }
+
+    /// Convenience function to derive the [`UserPk`].
+    pub fn derive_user_pk(&self) -> UserPk {
+        UserPk::from(*self.derive_user_key_pair().public_key())
+    }
+
+    /// The secret the user's hosts are provisioned with.
+    pub fn derive_host_secret(&self) -> HostSecret {
+        HostSecret::new(Secret::new(self.derive(&[b"host secret"])))
+    }
+
+    fn derive(&self, info: &[&[u8]]) -> [u8; 32] {
+        hkdf_expand(&Self::HKDF_SALT, self.expose_secret(), info)
+    }
+}
+
+impl HostSecret {
+    /// We salt the HKDF for domain separation purposes.
+    const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::HostSecret");
 
     /// The key for a user's portable data disk.
     pub fn derive_data_disk_key(&self, id: &DataDiskId) -> DiskKey {
@@ -60,71 +99,92 @@ impl RootSecret {
         self.derive_disk_key(b"instance", id.as_array())
     }
 
-    /// The key pair behind the user's [`UserPk`], which signs their
-    /// requests to the control plane.
-    pub fn derive_user_key_pair(&self) -> ed25519::KeyPair {
-        let prk = hkdf::Prk::extract(&Self::HKDF_SALT, self.0.expose_secret());
-        let mut seed = [0u8; 32];
-        prk.expand(&[b"user key pair"], &mut seed);
-        let seed = Secret::new(seed);
-        ed25519::KeyPair::from_seed(seed.expose_secret())
-    }
-
-    /// Convenience function to derive the [`UserPk`].
-    pub fn derive_user_pk(&self) -> UserPk {
-        UserPk::from(*self.derive_user_key_pair().public_key())
+    /// The secret of the tenant service `name`.
+    pub fn derive_service_secret(&self, name: &str) -> ServiceSecret {
+        let secret = Secret::new(hkdf_expand(
+            &Self::HKDF_SALT,
+            self.expose_secret(),
+            &[b"service", name.as_bytes()],
+        ));
+        ServiceSecret::new(secret)
     }
 
     fn derive_disk_key(&self, label: &[u8], id: &[u8; 16]) -> DiskKey {
-        let prk = hkdf::Prk::extract(&Self::HKDF_SALT, self.0.expose_secret());
+        let prk = hkdf::Prk::extract(&Self::HKDF_SALT, self.expose_secret());
         let mut key = [0u8; 64];
         prk.expand(&[label, id], &mut key);
         DiskKey(Secret::new(key))
     }
 }
 
-impl ExposeSecret<[u8; 32]> for RootSecret {
-    fn expose_secret(&self) -> &[u8; 32] {
-        self.0.expose_secret()
-    }
+/// HKDF-SHA256 of `ikm` with `salt`, expanded to 32 bytes with `info`.
+fn hkdf_expand(salt: &[u8; 32], ikm: &[u8; 32], info: &[&[u8]]) -> [u8; 32] {
+    let prk = hkdf::Prk::extract(salt, ikm);
+    let mut okm = [0u8; 32];
+    prk.expand(info, &mut okm);
+    okm
 }
 
-impl FromStr for RootSecret {
-    type Err = hex::DecodeError;
+/// A 32-byte secret's constructor, hex serde and `FromStr`, and a `Debug`
+/// that never formats it.
+macro_rules! impl_secret_32 {
+    ($name:ident) => {
+        impl $name {
+            pub fn new(bytes: Secret<[u8; 32]>) -> Self {
+                Self(bytes)
+            }
+        }
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        <[u8; 32]>::from_hex(s).map(|bytes| Self::new(Secret::new(bytes)))
-    }
+        impl ExposeSecret<[u8; 32]> for $name {
+            fn expose_secret(&self) -> &[u8; 32] {
+                self.0.expose_secret()
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = hex::DecodeError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                <[u8; 32]>::from_hex(s)
+                    .map(|bytes| Self::new(Secret::new(bytes)))
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(
+                &self,
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                hexstr_or_bytes::serialize(self.expose_secret(), serializer)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                let bytes =
+                    hexstr_or_bytes::deserialize::<_, [u8; 32]>(deserializer)?;
+                Ok(Self::new(Secret::new(bytes)))
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                // Avoid formatting secrets.
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    };
 }
 
-impl Serialize for RootSecret {
-    fn serialize<S: Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        hexstr_or_bytes::serialize(self.expose_secret(), serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for RootSecret {
-    fn deserialize<D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Self, D::Error> {
-        let bytes = hexstr_or_bytes::deserialize::<_, [u8; 32]>(deserializer)?;
-        Ok(Self::new(Secret::new(bytes)))
-    }
-}
+impl_secret_32!(RootSecret);
+impl_secret_32!(HostSecret);
+impl_secret_32!(ServiceSecret);
 
 impl ExposeSecret<[u8; 64]> for DiskKey {
     fn expose_secret(&self) -> &[u8; 64] {
         self.0.expose_secret()
-    }
-}
-
-impl fmt::Debug for RootSecret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Avoid formatting secrets.
-        f.write_str("RootSecret(..)")
     }
 }
 
@@ -165,24 +225,47 @@ mod test {
         RootSecret::new(Secret::new([byte; 32]))
     }
 
-    #[test]
-    fn derived_keys_are_distinct_per_label_and_id() {
-        let r = root_secret(1);
-        let a = DataDiskId::from_array([1; 16]);
-        let b = DataDiskId::from_array([2; 16]);
-        let same_bytes_as_a = InstanceId::from_array([1; 16]);
-        let ka = r.derive_data_disk_key(&a);
-        let ka = ka.expose_secret();
-        assert_eq!(ka, r.derive_data_disk_key(&a).expose_secret());
-        assert_ne!(ka, r.derive_data_disk_key(&b).expose_secret());
-        let instance_key = r.derive_instance_key(&same_bytes_as_a);
-        assert_ne!(ka, instance_key.expose_secret());
-        let other = root_secret(2);
-        assert_ne!(ka, other.derive_data_disk_key(&a).expose_secret());
+    fn host_secret(byte: u8) -> HostSecret {
+        HostSecret::new(Secret::new([byte; 32]))
     }
 
     #[test]
-    fn root_secret_round_trips_as_hex() {
+    fn derived_keys_are_distinct_per_label_and_id() {
+        let h = host_secret(1);
+        let a = DataDiskId::from_array([1; 16]);
+        let b = DataDiskId::from_array([2; 16]);
+        let same_bytes_as_a = InstanceId::from_array([1; 16]);
+        let ka = h.derive_data_disk_key(&a);
+        let ka = ka.expose_secret();
+        assert_eq!(ka, h.derive_data_disk_key(&a).expose_secret());
+        assert_ne!(ka, h.derive_data_disk_key(&b).expose_secret());
+        let instance_key = h.derive_instance_key(&same_bytes_as_a);
+        assert_ne!(ka, instance_key.expose_secret());
+        let other = host_secret(2);
+        assert_ne!(ka, other.derive_data_disk_key(&a).expose_secret());
+
+        let botd = h.derive_service_secret("botd");
+        let botd = botd.expose_secret();
+        assert_eq!(botd, h.derive_service_secret("botd").expose_secret());
+        assert_ne!(botd, h.derive_service_secret("botd2").expose_secret());
+        assert_ne!(botd, other.derive_service_secret("botd").expose_secret());
+    }
+
+    /// Each derives from `R` under its own label: the host secret is not
+    /// the user key's seed.
+    #[test]
+    fn host_secret_is_not_the_user_key() {
+        let r = root_secret(1);
+        let h = r.derive_host_secret();
+        let seed = *r.derive_user_key_pair().secret_key();
+        assert_ne!(h.expose_secret(), &seed);
+        assert_ne!(h.expose_secret(), r.expose_secret());
+        let other = root_secret(2).derive_host_secret();
+        assert_ne!(h.expose_secret(), other.expose_secret());
+    }
+
+    #[test]
+    fn secrets_round_trip_as_hex() {
         let r = root_secret(0xab);
         let json = serde_json::to_string(&r).unwrap();
         assert_eq!(json, format!("\"{}\"", "ab".repeat(32)));
@@ -192,6 +275,15 @@ mod test {
         assert_eq!(parsed.expose_secret(), r.expose_secret());
         RootSecret::from_str(&"ab".repeat(31)).unwrap_err();
         assert_eq!(format!("{r:?}"), "RootSecret(..)");
+
+        let h = host_secret(0xcd);
+        let json = serde_json::to_string(&h).unwrap();
+        assert_eq!(json, format!("\"{}\"", "cd".repeat(32)));
+        let parsed = serde_json::from_str::<HostSecret>(&json).unwrap();
+        assert_eq!(parsed.expose_secret(), h.expose_secret());
+        assert_eq!(format!("{h:?}"), "HostSecret(..)");
+        let s = h.derive_service_secret("botd");
+        assert_eq!(format!("{s:?}"), "ServiceSecret(..)");
     }
 
     /// Pins the derivations: a change here would lock every existing disk.
@@ -199,22 +291,32 @@ mod test {
     /// Python.
     #[test]
     fn derive_snapshots() {
-        let r = root_secret(0);
+        let h = root_secret(0).derive_host_secret();
+        assert_eq!(
+            hex::encode(h.expose_secret()),
+            "f9c595c84f9d56115586874613ea068d7d79492c0b7a92637927b6428b65de6a",
+        );
 
         let data_disk_key =
-            r.derive_data_disk_key(&DataDiskId::from_array([0; 16]));
+            h.derive_data_disk_key(&DataDiskId::from_array([0; 16]));
         assert_eq!(
             hex::encode(data_disk_key.expose_secret()),
-            "ea8c48b9645e0e45e28c635ad675ff19802ac4ff3cefe254df6aecd76be683b1\
-             2d708ba32aa05ad7eeeaceb41890a02bca780887b34c828fda4af58fe23a6516",
+            "e0888274956ee393d6f67d1d14203cb6b5b76f6816497cf659d0d60fb4928913\
+             0eb9b5a8a5d12981c1db8da10f880bf512e87fa645b54b990f14f72cf4668260",
         );
 
         let instance_key =
-            r.derive_instance_key(&InstanceId::from_array([0; 16]));
+            h.derive_instance_key(&InstanceId::from_array([0; 16]));
         assert_eq!(
             hex::encode(instance_key.expose_secret()),
-            "e0948ae80e612176bd99e96e31cd4a3c729fbb57b753bd72239fd7a4fec748b9\
-             04c35653059c539a0b63a0aeed4c8a2ddb1070e682e0630dc6e36753a24a55fa",
+            "776e00eb1b0bf44292340cf721486011ede2219b7fd636a9228704ec832e7dc8\
+             e39b2435b41a5953094adbe68006f8b7df06ef430cad6e8ecf8a23f483077d6b",
+        );
+
+        let service_secret = h.derive_service_secret("botd");
+        assert_eq!(
+            hex::encode(service_secret.expose_secret()),
+            "074bb07556d2222ca6dff622baa638b45e2d6e061bc643faae6dea7a7b11ef08",
         );
     }
 
