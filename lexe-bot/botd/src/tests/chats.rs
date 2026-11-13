@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::Computer,
-    harness::{Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink},
+    harness::{
+        Control, Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink,
+    },
     test_utils::{NOT_APPROVED, ScriptedHarness, Step},
 };
 use lexe_bot_core::{
@@ -606,6 +608,7 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     // The chat and its message go in; the reply waits.
     world.backend.hold_after(world.backend.appended() + 2);
     let c = chat_id();
+    let mut watcher = Watcher::new(&running, c);
     let new = world.new_chat(c, "hi");
     world.backend.wait_held().await;
     running.home.stop(c);
@@ -616,6 +619,7 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     world.backend.release();
     world.answered(new).await;
     world.path_is(c, &["user: hi", "assistant: Partly"]).await;
+    assert_eq!(watcher.items(), 2);
     let acks = test_utils::records(&world.backend, &world.account);
     let stopped = acks.iter().any(|record| {
         matches!(
@@ -625,6 +629,78 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     });
     assert!(stopped);
     assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
+/// A stopped turn may still finish nodes, as the agent's harness closes the
+/// calls it won't run. Each is stored, and watchers see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_turn_finishes_its_closing_nodes() {
+    /// Waits for a stop, then finishes two replies.
+    struct Closes;
+
+    #[async_trait]
+    impl Harness for Closes {
+        async fn run(
+            &self,
+            _: Turn,
+            _: &dyn Computer,
+            out: &mut dyn TurnSink,
+            ctl: &mut TurnControl,
+        ) -> Result<TurnEnd, HarnessError> {
+            while ctl.recv().await.is_some_and(|c| c != Control::Stop) {}
+            for text in ["Stopped", "Closed"] {
+                let payload = Payload::Assistant {
+                    text: text.to_owned(),
+                    reasoning: None,
+                    model: ModelId::from("glm-5.3"),
+                    usage: None,
+                };
+                let item = out.begin();
+                out.finish(item, payload, None).await?;
+            }
+            Ok(TurnEnd::Stopped)
+        }
+
+        async fn compact(&self, _: Turn) -> Result<Payload, HarnessError> {
+            Err(HarnessError::Invalid("Never compacts".to_owned()))
+        }
+    }
+
+    impl Agent for Closes {
+        fn prompt(&self) -> Prompt {
+            Prompt {
+                system: String::new(),
+                tools: Vec::new(),
+            }
+        }
+
+        fn request(&self, _: &Turn) -> Option<ProviderRequest> {
+            None
+        }
+    }
+
+    let mut world = World::new(HomeKind::Cloud).await;
+    let running = world.start_with(Arc::new(Closes)).await;
+    let c = chat_id();
+    let mut watcher = Watcher::new(&running, c);
+
+    let new = world.new_chat(c, "hi");
+    world.path_is(c, &["user: hi"]).await;
+    running.home.stop(c);
+    world.answered(new).await;
+    let expected = ["user: hi", "assistant: Stopped", "assistant: Closed"];
+    world.path_is(c, &expected).await;
+    let records = test_utils::records(&world.backend, &world.account);
+    let stopped = records.iter().any(|record| {
+        matches!(
+            &record.body,
+            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+        )
+    });
+    assert!(stopped);
+
+    assert_eq!(watcher.items(), world.model().path(&c).len());
     running.stop().await;
 }
 

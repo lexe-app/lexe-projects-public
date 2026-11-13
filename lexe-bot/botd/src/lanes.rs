@@ -283,10 +283,12 @@ impl ChatLane {
         };
         // A stopped turn's node may still be on its way to the log, ahead
         // of the turn's ack.
-        if let Some(append) = sink.in_flight.take()
-            && let Err(error) = append.await
-        {
-            tracing::warn!("A stopped turn's last node failed: {error}");
+        if let Some((item, append)) = sink.in_flight.take() {
+            match append.await {
+                Ok(_) => home.hub.finish(chat, item),
+                Err(error) =>
+                    tracing::warn!("A stopped turn's last node failed: {error}"),
+            }
         }
 
         let outcome = match end {
@@ -410,8 +412,8 @@ struct ChatSink {
     chat: ChatId,
     ties: Arc<Mutex<BTreeMap<NodeId, Tie>>>,
     stopped: watch::Receiver<bool>,
-    /// The append of a node the turn stopped waiting for.
-    in_flight: Option<Append>,
+    /// The node a stop cut the wait for short, and its append.
+    in_flight: Option<(NodeId, Append)>,
 }
 
 /// An append, on its way.
@@ -459,19 +461,25 @@ impl TurnSink for ChatSink {
             payload,
             harness,
         };
-        // A stop doesn't wait for the node to be stored, which goes on.
+        // A stop cuts short the wait for a node the log is slow to take,
+        // whose append goes on. The nodes a harness finishes after the stop
+        // are stored as usual.
         let log = self.home.log.clone();
         let mut append: Append =
             Box::pin(async move { log.append(vec![Body::Node(node)]).await });
-        let mut stopped = self.stopped.clone();
-        tokio::select! {
-            result = &mut append =>
-                result.map_err(|error| SinkError(error.to_string()))?,
-            _ = stopped.wait_for(|stopped| *stopped) => {
-                self.in_flight = Some(append);
-                return Err(SinkError("The turn was stopped".to_owned()));
+        let stored = if *self.stopped.borrow() {
+            append.await
+        } else {
+            let mut stopped = self.stopped.clone();
+            tokio::select! {
+                stored = &mut append => stored,
+                _ = stopped.wait_for(|stopped| *stopped) => {
+                    self.in_flight = Some((item, append));
+                    return Err(SinkError("The turn was stopped".to_owned()));
+                }
             }
         };
+        stored.map_err(|error| SinkError(error.to_string()))?;
         self.home.hub.finish(self.chat, item);
         if let Some(run) = run {
             self.home.hub.set_run(self.chat, run, None);

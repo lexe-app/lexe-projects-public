@@ -23,13 +23,15 @@ use lexe_bot_core::{
     log::{
         HomeKind, Node, Part, Payload, Prompt, RecordRef, Request, model::Model,
     },
-    session::{ComputerState, DeltaField},
+    session::{ComputerState, DeltaField, ToClient},
 };
 use lexe_crypto::rng::SysRng;
 use tempfile::TempDir;
+use tokio::sync::mpsc;
 
 use crate::{
     agent::Agent,
+    hub::{ClientId, Hub, Outbound},
     run::Running,
     start::Start,
     test_utils::{self, Account, Device, TestWiring, backend::FakeBackend},
@@ -188,6 +190,27 @@ impl World {
             allow,
             sig: None,
         })
+    }
+}
+
+/// A client of the home watching one chat.
+struct Watcher(mpsc::Receiver<(ClientId, Outbound)>);
+
+impl Watcher {
+    fn new(running: &Running, chat: ChatId) -> Self {
+        let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let client = running.home.hub.connect(tx);
+        running.home.hub.watch(client, Some(chat));
+        Self(rx)
+    }
+
+    /// How many finished nodes it was told of since the last call.
+    fn items(&mut self) -> usize {
+        let mut items = 0;
+        while let Ok((_, Outbound::Session(message))) = self.0.try_recv() {
+            items += usize::from(matches!(message, ToClient::Item { .. }));
+        }
+        items
     }
 }
 
