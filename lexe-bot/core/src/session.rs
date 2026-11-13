@@ -1,0 +1,1978 @@
+//! The agent session: a client's end-to-end encrypted channel to a home,
+//! through the backend's relay or a machine home's local socket. It carries
+//! what need not last (streamed tokens, run states, hints); everything that
+//! must last goes through the log.
+//!
+//! 1. Handshake: `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, the client initiating,
+//!    with the home's [`SessionPsk`] and the prologue `lexe.bot/session/v1`
+//!    followed by the home id. Only a holder of the agent secret completes it.
+//! 2. The client's first message is [`ToHome::Auth`]: the account key's and the
+//!    device's own key's signatures over `lexe.bot/session-auth/v1` followed by
+//!    the handshake hash. The home takes nothing else until the account's
+//!    passes. A machine home also wants the device paired; an unpaired device
+//!    may only pair.
+//! 3. A session message is JSON. Each WebSocket message is one Noise transport
+//!    message whose plaintext is a flag byte, 1 on a message's last piece and 0
+//!    before it, and up to [`PIECE_LEN`] bytes of it.
+//!
+//! **Pairing** a device with a machine home: the home shows a [`PairingCode`],
+//! and the two run SPAKE2 (Ed25519 group) over it, the device as A with its
+//! key as identity and the home as B with its id. Each confirms the shared key
+//! with an HMAC over its role, the device's key and the handshake hash, so
+//! that no confirmation counts in another session or for another device.
+//!
+//! Both ends are state machines without I/O: the caller feeds each WebSocket
+//! message to `recv`, sends what `outgoing` returns, and owns the socket. Any
+//! error but a failed pairing ends the session.
+
+use std::{cell::Cell, fmt, mem};
+
+use lexe_byte_array::ByteArray;
+use lexe_crypto::{
+    ed25519, hmac,
+    rng::{Crng, RngExt},
+};
+use lexe_serde::hexstr_or_bytes;
+use lexe_std::array;
+use secrecy::{ExposeSecret, Secret};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_with::{DisplayFromStr, serde_as};
+use snow::{
+    HandshakeState, TransportState,
+    params::{CipherChoice, DHChoice, HashChoice, NoiseParams},
+    resolvers::{CryptoResolver, DefaultResolver},
+    types,
+};
+use spake2::{Ed25519Group, Identity, Password, Spake2};
+
+use crate::{
+    ids::{ChatId, HomeId, NodeId},
+    keys::SessionPsk,
+};
+
+/// The most of a message one WebSocket message carries.
+pub const PIECE_LEN: usize = 65_000;
+/// The most a message may take, in pieces.
+pub const MAX_MESSAGE_LEN: usize = 4 * 1024 * 1024;
+
+// --- Messages --- //
+
+/// A message from a client, tagged by its `kind`.
+#[serde_as]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToHome {
+    /// The first message: the client's proof that it holds the account key,
+    /// and the key the device signs with. Sent by [`ClientSession`].
+    Auth {
+        device_pk: ed25519::PublicKey,
+        /// Hex.
+        #[serde_as(as = "DisplayFromStr")]
+        account_sig: ed25519::Signature,
+        /// Hex.
+        #[serde_as(as = "DisplayFromStr")]
+        device_sig: ed25519::Signature,
+    },
+    /// Stream this chat's run to me; `None` to stop.
+    Watch { chat: Option<ChatId> },
+    /// The composer has focus: be ready.
+    Focus { chat: Option<ChatId> },
+    /// The first keystroke: prefill the provider's cache.
+    Typing { chat: ChatId },
+    /// Interrupt the chat's run.
+    Stop { chat: ChatId },
+    /// SPAKE2's message A. Sent by [`ClientSession::pair`].
+    PairStart {
+        #[serde(with = "hexstr_or_bytes")]
+        msg: Vec<u8>,
+    },
+    /// The device's confirmation. Sent by [`ClientSession`].
+    PairConfirm {
+        #[serde(with = "hexstr_or_bytes")]
+        confirm: [u8; 32],
+    },
+    /// A kind this version doesn't know, which the home ignores.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A message from a home, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToClient {
+    /// The computer and each running chat, sent on connect and on change.
+    Status {
+        computer: ComputerState,
+        runs: Vec<Run>,
+    },
+    /// More of an item still being made. After `watch`, a first delta per
+    /// open item carries all of it so far.
+    Delta {
+        chat: ChatId,
+        item: NodeId,
+        /// `field` because the message's own tag is `kind`.
+        field: DeltaField,
+        text: String,
+    },
+    /// The item is finished and in the log.
+    Item { chat: ChatId, node: NodeId },
+    /// A chat's run changed state.
+    Run(Run),
+    /// The device must pair before anything else. Sent by
+    /// [`HomeSession`].
+    PairRequired,
+    /// SPAKE2's message B, and the home's confirmation. Sent by
+    /// [`HomeSession::pair`].
+    PairReply {
+        #[serde(with = "hexstr_or_bytes")]
+        msg: Vec<u8>,
+        #[serde(with = "hexstr_or_bytes")]
+        confirm: [u8; 32],
+    },
+    /// The device is paired, and a full client. Sent by [`HomeSession`].
+    Paired,
+    /// The code was wrong, expired or used up. Sent by [`HomeSession`].
+    PairFailed,
+    /// A kind this version doesn't know, which the client ignores.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The computer the agent's tools act on.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerState {
+    /// Asleep, or not started.
+    Absent,
+    Starting,
+    Ready,
+    Failed,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A chat's run.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub chat: ChatId,
+    pub state: RunState,
+    /// Why the run ended, if it failed.
+    pub error: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Idle,
+    /// The model is answering.
+    Thinking,
+    /// A tool runs.
+    Tool,
+    /// A tool call waits for an `approve` request.
+    WaitingApproval,
+    /// The computer is starting for a tool call.
+    Waking,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Which part of an item a delta extends.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeltaField {
+    Text,
+    Reasoning,
+    ToolInput,
+    ToolOutput,
+    /// A part this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a session ended.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SessionError {
+    /// Not this home's psk or prologue, or not a handshake message.
+    #[error("Handshake failed")]
+    Handshake,
+    /// Tampered with, reordered, or not this session's.
+    #[error("A message doesn't open")]
+    Decrypt,
+    #[error("Malformed message")]
+    Malformed,
+    #[error("Message longer than {MAX_MESSAGE_LEN} bytes")]
+    TooLong,
+    #[error("The account key didn't sign the session")]
+    BadAccountSig,
+    #[error("The device key didn't sign the session")]
+    BadDeviceSig,
+    #[error("A message before auth")]
+    NotAuthenticated,
+    #[error("An unpaired device's message other than pairing")]
+    NotPaired,
+    /// A message this end doesn't take now, or ever from the other end.
+    #[error("Unexpected message")]
+    Unexpected,
+    #[error("The session has ended")]
+    Closed,
+}
+
+// --- Client --- //
+
+/// A client's end of a session.
+pub struct ClientSession {
+    home: HomeId,
+    state: ClientState,
+    outgoing: Vec<Vec<u8>>,
+}
+
+enum ClientState {
+    /// Waits for the home's handshake message, to sign the session.
+    Handshake {
+        handshake: Box<HandshakeState>,
+        account_key: Box<ed25519::KeyPair>,
+        device_key: Box<ed25519::KeyPair>,
+    },
+    Open {
+        channel: Channel,
+        device_pk: ed25519::PublicKey,
+        pairing: Option<ClientPairing>,
+    },
+    Closed,
+}
+
+enum ClientPairing {
+    /// Waits for the home's reply.
+    Started(Box<Spake2<Ed25519Group>>),
+    /// Confirmed; waits for the home's verdict.
+    Confirmed,
+}
+
+/// What a client's session gives its caller.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClientEvent {
+    /// The handshake is done and auth is sent.
+    Open,
+    Message(ToClient),
+    /// The home wants the device paired: call [`ClientSession::pair`].
+    PairRequired,
+    Paired,
+    /// The code was wrong, or the home refused it.
+    PairFailed,
+}
+
+impl ClientSession {
+    /// Starts a session with `home`: queues the first handshake message.
+    /// `device_key` is the install's own key pair.
+    pub fn new<R: Crng>(
+        rng: &mut R,
+        psk: &SessionPsk,
+        home: &HomeId,
+        account_key: ed25519::KeyPair,
+        device_key: ed25519::KeyPair,
+    ) -> Self {
+        let mut handshake = noise::handshake(rng, psk, home, Role::Client);
+        let mut message = vec![0u8; noise::HANDSHAKE_LEN];
+        handshake
+            .write_message(&[], &mut message)
+            .expect("The first handshake message writes");
+        let state = ClientState::Handshake {
+            handshake: Box::new(handshake),
+            account_key: Box::new(account_key),
+            device_key: Box::new(device_key),
+        };
+        Self {
+            home: *home,
+            state,
+            outgoing: vec![message],
+        }
+    }
+
+    /// Takes one WebSocket message from the home.
+    pub fn recv(
+        &mut self,
+        message: &[u8],
+    ) -> Result<Option<ClientEvent>, SessionError> {
+        let state = mem::replace(&mut self.state, ClientState::Closed);
+        let (state, event) = Self::step(state, message, &mut self.outgoing)?;
+        self.state = state;
+        Ok(event)
+    }
+
+    /// Queues `message`: one of `watch`, `focus`, `typing` or `stop`.
+    pub fn send(&mut self, message: &ToHome) -> Result<(), SessionError> {
+        let ClientState::Open { channel, .. } = &mut self.state else {
+            return Err(SessionError::Unexpected);
+        };
+        match message {
+            ToHome::Watch { .. }
+            | ToHome::Focus { .. }
+            | ToHome::Typing { .. }
+            | ToHome::Stop { .. } => channel.send(message, &mut self.outgoing),
+            ToHome::Auth { .. }
+            | ToHome::PairStart { .. }
+            | ToHome::PairConfirm { .. }
+            | ToHome::Unknown => Err(SessionError::Unexpected),
+        }
+    }
+
+    /// Starts pairing with `code`, the code the home shows, as typed.
+    pub fn pair<R: Crng>(
+        &mut self,
+        rng: &mut R,
+        code: &str,
+    ) -> Result<(), PairError> {
+        let code = PairingCode::parse(code)?;
+        let ClientState::Open {
+            channel,
+            device_pk,
+            pairing,
+        } = &mut self.state
+        else {
+            return Err(PairError::NotNow);
+        };
+        let (spake, msg) = Spake2::<Ed25519Group>::start_a_with_rng(
+            &Password::new(code.expose_secret()),
+            &Identity::new(device_pk.as_slice()),
+            &Identity::new(self.home.as_slice()),
+            rng,
+        );
+        channel.send(&ToHome::PairStart { msg }, &mut self.outgoing)?;
+        *pairing = Some(ClientPairing::Started(Box::new(spake)));
+        Ok(())
+    }
+
+    /// Takes the WebSocket messages to send, in order.
+    pub fn outgoing(&mut self) -> Vec<Vec<u8>> {
+        mem::take(&mut self.outgoing)
+    }
+
+    fn step(
+        state: ClientState,
+        message: &[u8],
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<(ClientState, Option<ClientEvent>), SessionError> {
+        match state {
+            ClientState::Handshake {
+                mut handshake,
+                account_key,
+                device_key,
+            } => {
+                let mut payload = vec![0u8; message.len()];
+                handshake
+                    .read_message(message, &mut payload)
+                    .map_err(|_| SessionError::Handshake)?;
+                let mut channel = Channel::new(*handshake)?;
+                let signed = channel.auth_message();
+                let auth = ToHome::Auth {
+                    device_pk: *device_key.public_key(),
+                    account_sig: account_key.sign_raw(&signed),
+                    device_sig: device_key.sign_raw(&signed),
+                };
+                channel.send(&auth, out)?;
+                let state = ClientState::Open {
+                    channel,
+                    device_pk: *device_key.public_key(),
+                    pairing: None,
+                };
+                Ok((state, Some(ClientEvent::Open)))
+            }
+            ClientState::Open {
+                mut channel,
+                device_pk,
+                pairing,
+            } => {
+                let Some(message) = channel.recv::<ToClient>(message)? else {
+                    let state = ClientState::Open {
+                        channel,
+                        device_pk,
+                        pairing,
+                    };
+                    return Ok((state, None));
+                };
+                let (pairing, event) = match (message, pairing) {
+                    (
+                        ToClient::PairReply { msg, confirm },
+                        Some(ClientPairing::Started(spake)),
+                    ) => {
+                        let confirmed =
+                            spake.finish(&msg).ok().and_then(|key| {
+                                let key = Secret::new(
+                                    <[u8; 32]>::try_from(key).ok()?,
+                                );
+                                let confirmer = Confirmer::new(
+                                    &key,
+                                    &device_pk,
+                                    &channel.hash,
+                                );
+                                confirmer
+                                    .verify(Role::Home, &confirm)
+                                    .then_some(confirmer)
+                            });
+                        match confirmed {
+                            Some(confirmer) => {
+                                let confirm = ToHome::PairConfirm {
+                                    confirm: confirmer.confirm(Role::Client),
+                                };
+                                channel.send(&confirm, out)?;
+                                (Some(ClientPairing::Confirmed), None)
+                            }
+                            None => (None, Some(ClientEvent::PairFailed)),
+                        }
+                    }
+                    (ToClient::Paired, Some(ClientPairing::Confirmed)) =>
+                        (None, Some(ClientEvent::Paired)),
+                    (ToClient::PairFailed, _) =>
+                        (None, Some(ClientEvent::PairFailed)),
+                    (ToClient::PairRequired, pairing) =>
+                        (pairing, Some(ClientEvent::PairRequired)),
+                    (ToClient::PairReply { .. } | ToClient::Paired, _) =>
+                        return Err(SessionError::Unexpected),
+                    (message, pairing) =>
+                        (pairing, Some(ClientEvent::Message(message))),
+                };
+                let state = ClientState::Open {
+                    channel,
+                    device_pk,
+                    pairing,
+                };
+                Ok((state, event))
+            }
+            ClientState::Closed => Err(SessionError::Closed),
+        }
+    }
+}
+
+// --- Home --- //
+
+/// What a home knows of its account and devices.
+#[derive(Clone, Debug)]
+pub struct HomeSessionConfig {
+    pub home: HomeId,
+    /// The account key's, which signs each session.
+    pub account_pk: ed25519::PublicKey,
+    /// The devices paired with a machine home; `None` for the cloud home,
+    /// which pairs nothing and admits any device the account key signs
+    /// for.
+    pub paired: Option<Vec<ed25519::PublicKey>>,
+}
+
+/// A home's end of a session.
+pub struct HomeSession {
+    config: HomeSessionConfig,
+    state: HomeState,
+    outgoing: Vec<Vec<u8>>,
+}
+
+enum HomeState {
+    Handshake(Box<HandshakeState>),
+    /// Waits for the client's auth.
+    Auth(Channel),
+    /// An unpaired device on a machine home: only pairing.
+    Unpaired {
+        channel: Channel,
+        device_pk: ed25519::PublicKey,
+        pairing: HomePairing,
+    },
+    Admitted {
+        channel: Channel,
+        device_pk: ed25519::PublicKey,
+    },
+    Closed,
+}
+
+enum HomePairing {
+    Idle,
+    /// SPAKE2's message A, for [`HomeSession::pair`].
+    Requested(Vec<u8>),
+    /// Replied; waits for the device's confirmation.
+    Replied(Box<Confirmer>),
+}
+
+/// What a home's session gives its caller.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HomeEvent {
+    /// The account key signed the session. Unless `admitted`, the device
+    /// must pair first. An admitted device wants a `status` first.
+    Authenticated {
+        device_pk: ed25519::PublicKey,
+        admitted: bool,
+    },
+    Message(ToHome),
+    /// The device wants to pair: call [`HomeSession::pair`].
+    PairRequested,
+    /// The device is paired: keep its key with the home's paired keys, and
+    /// retire the code.
+    Paired {
+        device_pk: ed25519::PublicKey,
+    },
+    /// The device's confirmation was wrong.
+    PairFailed,
+}
+
+/// Why an end didn't pair. The session goes on, unless `Session`.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum PairError {
+    /// A code as typed that isn't 8 digits.
+    #[error("A pairing code is 8 digits")]
+    InvalidCode,
+    /// A client that isn't open, or a home with no request to answer.
+    #[error("Not now")]
+    NotNow,
+    /// A home with no code, or one that expired or ran out of tries. The
+    /// device is told.
+    #[error("No pairing code is open")]
+    NoCode,
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+impl HomeSession {
+    pub fn new<R: Crng>(
+        rng: &mut R,
+        psk: &SessionPsk,
+        config: HomeSessionConfig,
+    ) -> Self {
+        let handshake = noise::handshake(rng, psk, &config.home, Role::Home);
+        Self {
+            config,
+            state: HomeState::Handshake(Box::new(handshake)),
+            outgoing: Vec::new(),
+        }
+    }
+
+    /// Takes one WebSocket message from the client.
+    pub fn recv(
+        &mut self,
+        message: &[u8],
+    ) -> Result<Option<HomeEvent>, SessionError> {
+        let state = mem::replace(&mut self.state, HomeState::Closed);
+        let (state, event) =
+            Self::step(&self.config, state, message, &mut self.outgoing)?;
+        self.state = state;
+        Ok(event)
+    }
+
+    /// Queues `message` for an admitted device. The session sends the
+    /// pairing messages itself.
+    pub fn send(&mut self, message: &ToClient) -> Result<(), SessionError> {
+        let HomeState::Admitted { channel, .. } = &mut self.state else {
+            return Err(SessionError::Unexpected);
+        };
+        match message {
+            ToClient::PairRequired
+            | ToClient::PairReply { .. }
+            | ToClient::Paired
+            | ToClient::PairFailed
+            | ToClient::Unknown => Err(SessionError::Unexpected),
+            _ => channel.send(message, &mut self.outgoing),
+        }
+    }
+
+    /// Answers the device's pairing request with `code`, the one the home
+    /// shows, if it is open at `now`, in unix seconds. Each answer takes one
+    /// of its tries. Without an open code, the device is told it failed.
+    pub fn pair<R: Crng>(
+        &mut self,
+        rng: &mut R,
+        code: Option<&mut PairingCode>,
+        now: u64,
+    ) -> Result<(), PairError> {
+        let HomeState::Unpaired {
+            channel,
+            device_pk,
+            pairing,
+        } = &mut self.state
+        else {
+            return Err(PairError::NotNow);
+        };
+        let HomePairing::Requested(msg) = pairing else {
+            return Err(PairError::NotNow);
+        };
+        let msg = mem::take(msg);
+        *pairing = HomePairing::Idle;
+        let Some(code) = code.and_then(|code| code.take_try(now)) else {
+            channel.send(&ToClient::PairFailed, &mut self.outgoing)?;
+            return Err(PairError::NoCode);
+        };
+
+        let (spake, reply) = Spake2::<Ed25519Group>::start_b_with_rng(
+            &Password::new(code.expose_secret()),
+            &Identity::new(device_pk.as_slice()),
+            &Identity::new(self.config.home.as_slice()),
+            rng,
+        );
+        let confirmer = spake.finish(&msg).ok().and_then(|key| {
+            let key = Secret::new(<[u8; 32]>::try_from(key).ok()?);
+            Some(Confirmer::new(&key, device_pk, &channel.hash))
+        });
+        // A message A that isn't one fails as a wrong code would.
+        let Some(confirmer) = confirmer else {
+            channel.send(&ToClient::PairFailed, &mut self.outgoing)?;
+            return Ok(());
+        };
+        let reply = ToClient::PairReply {
+            msg: reply,
+            confirm: confirmer.confirm(Role::Home),
+        };
+        channel.send(&reply, &mut self.outgoing)?;
+        *pairing = HomePairing::Replied(Box::new(confirmer));
+        Ok(())
+    }
+
+    /// The device's key, once its auth passed.
+    pub fn device_pk(&self) -> Option<&ed25519::PublicKey> {
+        match &self.state {
+            HomeState::Unpaired { device_pk, .. }
+            | HomeState::Admitted { device_pk, .. } => Some(device_pk),
+            HomeState::Handshake(_)
+            | HomeState::Auth(_)
+            | HomeState::Closed => None,
+        }
+    }
+
+    /// Takes the WebSocket messages to send, in order.
+    pub fn outgoing(&mut self) -> Vec<Vec<u8>> {
+        mem::take(&mut self.outgoing)
+    }
+
+    fn step(
+        config: &HomeSessionConfig,
+        state: HomeState,
+        message: &[u8],
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<(HomeState, Option<HomeEvent>), SessionError> {
+        match state {
+            HomeState::Handshake(mut handshake) => {
+                let mut payload = vec![0u8; message.len()];
+                handshake
+                    .read_message(message, &mut payload)
+                    .map_err(|_| SessionError::Handshake)?;
+                let mut reply = vec![0u8; noise::HANDSHAKE_LEN];
+                handshake
+                    .write_message(&[], &mut reply)
+                    .map_err(|_| SessionError::Handshake)?;
+                out.push(reply);
+                Ok((HomeState::Auth(Channel::new(*handshake)?), None))
+            }
+            HomeState::Auth(mut channel) => {
+                let Some(message) = channel.recv::<ToHome>(message)? else {
+                    return Ok((HomeState::Auth(channel), None));
+                };
+                let ToHome::Auth {
+                    device_pk,
+                    account_sig,
+                    device_sig,
+                } = message
+                else {
+                    return Err(SessionError::NotAuthenticated);
+                };
+                let signed = channel.auth_message();
+                ed25519::verify::signed_bytes_by_signer(
+                    &config.account_pk,
+                    &signed,
+                    &account_sig,
+                )
+                .map_err(|_| SessionError::BadAccountSig)?;
+                ed25519::verify::signed_bytes_by_signer(
+                    &device_pk,
+                    &signed,
+                    &device_sig,
+                )
+                .map_err(|_| SessionError::BadDeviceSig)?;
+
+                let admitted = config
+                    .paired
+                    .as_ref()
+                    .is_none_or(|paired| paired.contains(&device_pk));
+                let event = HomeEvent::Authenticated {
+                    device_pk,
+                    admitted,
+                };
+                if admitted {
+                    let state = HomeState::Admitted { channel, device_pk };
+                    return Ok((state, Some(event)));
+                }
+                channel.send(&ToClient::PairRequired, out)?;
+                let state = HomeState::Unpaired {
+                    channel,
+                    device_pk,
+                    pairing: HomePairing::Idle,
+                };
+                Ok((state, Some(event)))
+            }
+            HomeState::Unpaired {
+                mut channel,
+                device_pk,
+                pairing,
+            } => {
+                let Some(message) = channel.recv::<ToHome>(message)? else {
+                    let state = HomeState::Unpaired {
+                        channel,
+                        device_pk,
+                        pairing,
+                    };
+                    return Ok((state, None));
+                };
+                let (pairing, event) = match (message, pairing) {
+                    (ToHome::PairStart { msg }, _) =>
+                        (HomePairing::Requested(msg), HomeEvent::PairRequested),
+                    (
+                        ToHome::PairConfirm { confirm },
+                        HomePairing::Replied(confirmer),
+                    ) => {
+                        if confirmer.verify(Role::Client, &confirm) {
+                            channel.send(&ToClient::Paired, out)?;
+                            let state =
+                                HomeState::Admitted { channel, device_pk };
+                            return Ok((
+                                state,
+                                Some(HomeEvent::Paired { device_pk }),
+                            ));
+                        }
+                        channel.send(&ToClient::PairFailed, out)?;
+                        (HomePairing::Idle, HomeEvent::PairFailed)
+                    }
+                    (ToHome::PairConfirm { .. }, _) =>
+                        return Err(SessionError::Unexpected),
+                    _ => return Err(SessionError::NotPaired),
+                };
+                let state = HomeState::Unpaired {
+                    channel,
+                    device_pk,
+                    pairing,
+                };
+                Ok((state, Some(event)))
+            }
+            HomeState::Admitted {
+                mut channel,
+                device_pk,
+            } => {
+                let message = channel.recv::<ToHome>(message)?;
+                let event = match message {
+                    None => None,
+                    Some(
+                        ToHome::Auth { .. }
+                        | ToHome::PairStart { .. }
+                        | ToHome::PairConfirm { .. },
+                    ) => return Err(SessionError::Unexpected),
+                    Some(message) => Some(HomeEvent::Message(message)),
+                };
+                Ok((HomeState::Admitted { channel, device_pk }, event))
+            }
+            HomeState::Closed => Err(SessionError::Closed),
+        }
+    }
+}
+
+// --- Pairing code --- //
+
+/// The code a machine home shows to pair a device: 8 random digits, shown
+/// as `1234 5678`, good for [`Self::LIFETIME_SECS`] and [`Self::TRIES`]
+/// tries.
+pub struct PairingCode {
+    digits: Secret<String>,
+    /// Unix seconds.
+    expires_at: u64,
+    tries_left: u8,
+}
+
+impl PairingCode {
+    pub const LIFETIME_SECS: u64 = 5 * 60;
+    pub const TRIES: u8 = 3;
+
+    /// A fresh code, from `now` (unix seconds).
+    pub fn from_rng<R: Crng>(rng: &mut R, now: u64) -> Self {
+        let number = rng.gen_range_u32(0..100_000_000);
+        Self {
+            digits: Secret::new(format!("{number:08}")),
+            expires_at: now + Self::LIFETIME_SECS,
+            tries_left: Self::TRIES,
+        }
+    }
+
+    /// The code to show the user.
+    pub fn display(&self) -> String {
+        let digits = self.digits.expose_secret();
+        format!("{} {}", &digits[..4], &digits[4..])
+    }
+
+    /// The digits of a code as typed: 8 digits, spaces ignored.
+    fn parse(code: &str) -> Result<Secret<String>, PairError> {
+        let digits = code.chars().filter(|c| *c != ' ').collect::<String>();
+        let valid =
+            digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_digit());
+        valid
+            .then(|| Secret::new(digits))
+            .ok_or(PairError::InvalidCode)
+    }
+
+    /// The digits, if the code is open at `now`, taking one of its tries.
+    fn take_try(&mut self, now: u64) -> Option<&Secret<String>> {
+        if now >= self.expires_at || self.tries_left == 0 {
+            return None;
+        }
+        self.tries_left -= 1;
+        Some(&self.digits)
+    }
+}
+
+impl fmt::Debug for PairingCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairingCode")
+            .field("expires_at", &self.expires_at)
+            .field("tries_left", &self.tries_left)
+            .finish_non_exhaustive()
+    }
+}
+
+// --- Shared --- //
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Role {
+    Home = 0,
+    Client = 1,
+}
+
+/// The transport after the handshake: seals and opens session messages in
+/// pieces.
+struct Channel {
+    transport: Box<TransportState>,
+    /// The handshake hash, which both ends' signatures and confirmations
+    /// bind.
+    hash: [u8; 32],
+    /// The pieces of a message so far.
+    partial: Vec<u8>,
+}
+
+impl Channel {
+    const AUTH_DOMAIN: &[u8] = b"lexe.bot/session-auth/v1";
+
+    fn new(handshake: HandshakeState) -> Result<Self, SessionError> {
+        let hash = <[u8; 32]>::try_from(handshake.get_handshake_hash())
+            .map_err(|_| SessionError::Handshake)?;
+        let transport = handshake
+            .into_transport_mode()
+            .map_err(|_| SessionError::Handshake)?;
+        Ok(Self {
+            transport: Box::new(transport),
+            hash,
+            partial: Vec::new(),
+        })
+    }
+
+    /// Seals `message` as JSON, in pieces, onto `out`.
+    fn send(
+        &mut self,
+        message: &impl Serialize,
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<(), SessionError> {
+        let json = serde_json::to_vec(message).expect("Messages serialize");
+        if json.len() > MAX_MESSAGE_LEN {
+            return Err(SessionError::TooLong);
+        }
+        let pieces = json.chunks(PIECE_LEN);
+        let last = pieces.len() - 1;
+        for (i, piece) in pieces.enumerate() {
+            let plaintext = [&[u8::from(i == last)][..], piece].concat();
+            let mut sealed = vec![0u8; plaintext.len() + noise::TAG_LEN];
+            self.transport
+                .write_message(&plaintext, &mut sealed)
+                .map_err(|_| SessionError::Closed)?;
+            out.push(sealed);
+        }
+        Ok(())
+    }
+
+    /// Opens one piece: the whole message once its last piece is in, unless
+    /// it is of a kind this version doesn't know, which it skips.
+    fn recv<T: Message>(
+        &mut self,
+        sealed: &[u8],
+    ) -> Result<Option<T>, SessionError> {
+        if sealed.len() > noise::MAX_LEN {
+            return Err(SessionError::Malformed);
+        }
+        let mut plaintext = vec![0u8; sealed.len()];
+        let len = self
+            .transport
+            .read_message(sealed, &mut plaintext)
+            .map_err(|_| SessionError::Decrypt)?;
+        let (flag, piece) = plaintext[..len]
+            .split_first()
+            .ok_or(SessionError::Malformed)?;
+        if piece.len() > PIECE_LEN {
+            return Err(SessionError::Malformed);
+        }
+        if self.partial.len() + piece.len() > MAX_MESSAGE_LEN {
+            return Err(SessionError::TooLong);
+        }
+        self.partial.extend_from_slice(piece);
+        match flag {
+            0 => Ok(None),
+            1 => {
+                let json = mem::take(&mut self.partial);
+                let message = serde_json::from_slice::<T>(&json)
+                    .map_err(|_| SessionError::Malformed)?;
+                Ok(Some(message).filter(|message| !message.is_unknown()))
+            }
+            _ => Err(SessionError::Malformed),
+        }
+    }
+
+    /// What both keys sign in `auth`: the domain, then the handshake hash.
+    fn auth_message(&self) -> Vec<u8> {
+        [Self::AUTH_DOMAIN, &self.hash].concat()
+    }
+}
+
+/// A session message, of either direction.
+trait Message: DeserializeOwned {
+    /// Whether it is of a kind this version doesn't know.
+    fn is_unknown(&self) -> bool;
+}
+
+impl Message for ToHome {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
+impl Message for ToClient {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
+/// A pairing's confirmations: HMAC-SHA256 under SPAKE2's shared key, over
+/// a role byte (0 home, 1 client), the device's key and the handshake hash.
+struct Confirmer {
+    key: hmac::Key,
+    device_pk: ed25519::PublicKey,
+    hash: [u8; 32],
+}
+
+impl Confirmer {
+    const DOMAIN: [u8; 32] = array::pad(*b"lexe.bot/pair-confirm/v1");
+
+    fn new(
+        key: &Secret<[u8; 32]>,
+        device_pk: &ed25519::PublicKey,
+        hash: &[u8; 32],
+    ) -> Self {
+        Self {
+            key: hmac::Key::from_seed(key.expose_secret()),
+            device_pk: *device_pk,
+            hash: *hash,
+        }
+    }
+
+    fn confirm(&self, role: Role) -> [u8; 32] {
+        let tag = self.key.sign_and_append(
+            &Self::DOMAIN,
+            &self.aad(role),
+            Some(0),
+            &|_| (),
+        );
+        <[u8; 32]>::try_from(tag).expect("An HMAC-SHA256 tag")
+    }
+
+    /// Whether `confirm` is `role`'s confirmation. Constant-time.
+    fn verify(&self, role: Role, confirm: &[u8; 32]) -> bool {
+        self.key
+            .verify(&Self::DOMAIN, &self.aad(role), confirm)
+            .is_ok()
+    }
+
+    fn aad(&self, role: Role) -> [&[u8]; 3] {
+        let role: &[u8] = match role {
+            Role::Home => &[0],
+            Role::Client => &[1],
+        };
+        [role, self.device_pk.as_slice(), &self.hash]
+    }
+}
+
+/// The Noise handshake, with snow.
+mod noise {
+    use super::*;
+
+    const PARAMS: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
+    const PROLOGUE: &[u8] = b"lexe.bot/session/v1";
+    /// Noise's limit on a message, and the length of its AEAD tag.
+    pub(super) const MAX_LEN: usize = 65_535;
+    pub(super) const TAG_LEN: usize = 16;
+    /// Each handshake message: an ephemeral key, and an empty payload's tag.
+    pub(super) const HANDSHAKE_LEN: usize = 32 + TAG_LEN;
+
+    /// A handshake with `home`, as `role`, the client initiating.
+    pub(super) fn handshake<R: Crng>(
+        rng: &mut R,
+        psk: &SessionPsk,
+        home: &HomeId,
+        role: Role,
+    ) -> HandshakeState {
+        let params = PARAMS.parse::<NoiseParams>().expect("Valid params");
+        let seed = Secret::new(rng.gen_bytes());
+        let resolver = SeededResolver(Cell::new(Some(seed)));
+        let prologue = [PROLOGUE, home.as_slice()].concat();
+        let builder = snow::Builder::with_resolver(params, Box::new(resolver))
+            .prologue(&prologue)
+            .expect("Set once")
+            .psk(0, psk.expose_secret())
+            .expect("Set once");
+        match role {
+            Role::Client => builder.build_initiator(),
+            Role::Home => builder.build_responder(),
+        }
+        .expect("The builder has what NNpsk0 needs")
+    }
+
+    /// snow's own primitives, with randomness from the caller's [`Crng`]:
+    /// the 32 bytes of one ephemeral key, which snow may draw once.
+    struct SeededResolver(Cell<Option<Secret<[u8; 32]>>>);
+
+    /// The seed of one ephemeral key.
+    struct Seed(Option<Secret<[u8; 32]>>);
+
+    impl CryptoResolver for SeededResolver {
+        fn resolve_rng(&self) -> Option<Box<dyn types::Random>> {
+            Some(Box::new(Seed(self.0.take())))
+        }
+
+        fn resolve_dh(&self, choice: &DHChoice) -> Option<Box<dyn types::Dh>> {
+            DefaultResolver.resolve_dh(choice)
+        }
+
+        fn resolve_hash(
+            &self,
+            choice: &HashChoice,
+        ) -> Option<Box<dyn types::Hash>> {
+            DefaultResolver.resolve_hash(choice)
+        }
+
+        fn resolve_cipher(
+            &self,
+            choice: &CipherChoice,
+        ) -> Option<Box<dyn types::Cipher>> {
+            DefaultResolver.resolve_cipher(choice)
+        }
+    }
+
+    impl types::Random for Seed {
+        fn try_fill_bytes(
+            &mut self,
+            dest: &mut [u8],
+        ) -> Result<(), snow::Error> {
+            match self.0.take() {
+                Some(seed) if dest.len() == 32 => {
+                    dest.copy_from_slice(seed.expose_secret());
+                    Ok(())
+                }
+                _ => Err(snow::Error::Rng),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_crypto::rng::{FastRng, FixedRng};
+    use lexe_hex::hex;
+    use serde_json::json;
+
+    use super::*;
+    use crate::keys::{AgentSecret, BotSeed};
+
+    const NOW: u64 = 1_700_000_000;
+
+    fn home_id() -> HomeId {
+        HomeId::from_array([1; 16])
+    }
+
+    fn psk(agent_secret: u8, home: &HomeId) -> SessionPsk {
+        AgentSecret::new(Secret::new([agent_secret; 32]))
+            .derive_session_psk(home)
+    }
+
+    fn account_key(seed: u8) -> ed25519::KeyPair {
+        BotSeed::new(Secret::new([seed; 32])).derive_account_key_pair()
+    }
+
+    fn device_key(seed: u8) -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[seed; 32])
+    }
+
+    /// A machine home with `paired` devices, or the cloud home for `None`.
+    fn new_home(rng: &mut FastRng, paired: Option<Vec<u8>>) -> HomeSession {
+        let config = HomeSessionConfig {
+            home: home_id(),
+            account_pk: *account_key(0).public_key(),
+            paired: paired.map(|devices| {
+                devices
+                    .into_iter()
+                    .map(|seed| *device_key(seed).public_key())
+                    .collect()
+            }),
+        };
+        HomeSession::new(rng, &psk(0, &home_id()), config)
+    }
+
+    fn new_client(rng: &mut FastRng, device: u8) -> ClientSession {
+        ClientSession::new(
+            rng,
+            &psk(0, &home_id()),
+            &home_id(),
+            account_key(0),
+            device_key(device),
+        )
+    }
+
+    /// Delivers what each end queued to the other until neither has more.
+    fn pump(
+        client: &mut ClientSession,
+        home: &mut HomeSession,
+    ) -> Result<(Vec<ClientEvent>, Vec<HomeEvent>), SessionError> {
+        let (mut client_events, mut home_events) = (Vec::new(), Vec::new());
+        loop {
+            let to_home = client.outgoing();
+            let to_client = home.outgoing();
+            if to_home.is_empty() && to_client.is_empty() {
+                return Ok((client_events, home_events));
+            }
+            for message in to_home {
+                home_events.extend(home.recv(&message)?);
+            }
+            for message in to_client {
+                client_events.extend(client.recv(&message)?);
+            }
+        }
+    }
+
+    /// A client and a home that have opened a session.
+    fn open(
+        rng: &mut FastRng,
+        paired: Option<Vec<u8>>,
+        device: u8,
+    ) -> (ClientSession, HomeSession) {
+        let (mut client, mut home) =
+            (new_client(rng, device), new_home(rng, paired));
+        pump(&mut client, &mut home).unwrap();
+        (client, home)
+    }
+
+    /// A client end that sends whatever a test likes: a handshake, then
+    /// raw messages.
+    struct RawClient {
+        channel: Channel,
+    }
+
+    impl RawClient {
+        fn connect(
+            rng: &mut FastRng,
+            psk: &SessionPsk,
+            home: &mut HomeSession,
+        ) -> Result<Self, SessionError> {
+            let mut handshake =
+                noise::handshake(rng, psk, &home_id(), Role::Client);
+            let mut message = vec![0u8; noise::HANDSHAKE_LEN];
+            handshake.write_message(&[], &mut message).unwrap();
+            home.recv(&message)?;
+            let reply = home.outgoing().pop().unwrap();
+            handshake.read_message(&reply, &mut [0u8; 64]).unwrap();
+            Ok(Self {
+                channel: Channel::new(handshake)?,
+            })
+        }
+
+        /// Sends `message`, returning the home's answer to its last piece.
+        fn send(
+            &mut self,
+            message: &ToHome,
+            home: &mut HomeSession,
+        ) -> Result<Option<HomeEvent>, SessionError> {
+            let mut out = Vec::new();
+            self.channel.send(message, &mut out).unwrap();
+            let mut event = None;
+            for piece in out {
+                event = home.recv(&piece)?;
+            }
+            Ok(event)
+        }
+
+        /// The messages the home queued.
+        fn recv(&mut self, home: &mut HomeSession) -> Vec<ToClient> {
+            home.outgoing()
+                .iter()
+                .filter_map(|piece| self.channel.recv(piece).unwrap())
+                .collect()
+        }
+
+        fn auth(
+            &mut self,
+            account: &ed25519::KeyPair,
+            device: &ed25519::KeyPair,
+            home: &mut HomeSession,
+        ) -> Result<Option<HomeEvent>, SessionError> {
+            let signed = self.channel.auth_message();
+            let auth = ToHome::Auth {
+                device_pk: *device.public_key(),
+                account_sig: account.sign_raw(&signed),
+                device_sig: device.sign_raw(&signed),
+            };
+            self.send(&auth, home)
+        }
+    }
+
+    fn status() -> ToClient {
+        ToClient::Status {
+            computer: ComputerState::Ready,
+            runs: vec![Run {
+                chat: ChatId::from_array([2; 16]),
+                state: RunState::Thinking,
+                error: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_session_opens_and_carries_messages() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) =
+            (new_client(&mut rng, 1), new_home(&mut rng, None));
+        let (client_events, home_events) =
+            pump(&mut client, &mut home).unwrap();
+        assert_eq!(client_events, [ClientEvent::Open]);
+        assert_eq!(
+            home_events,
+            [HomeEvent::Authenticated {
+                device_pk: *device_key(1).public_key(),
+                admitted: true,
+            }]
+        );
+        assert_eq!(home.device_pk(), Some(device_key(1).public_key()));
+
+        home.send(&status()).unwrap();
+        let watch = ToHome::Watch {
+            chat: Some(ChatId::from_array([2; 16])),
+        };
+        client.send(&watch).unwrap();
+        let (client_events, home_events) =
+            pump(&mut client, &mut home).unwrap();
+        assert_eq!(client_events, [ClientEvent::Message(status())]);
+        assert_eq!(home_events, [HomeEvent::Message(watch)]);
+
+        // Each end sends its own auth and pairing messages, and nobody
+        // else's.
+        assert_eq!(
+            client.send(&ToHome::PairStart { msg: vec![] }),
+            Err(SessionError::Unexpected),
+        );
+        assert_eq!(home.send(&ToClient::Paired), Err(SessionError::Unexpected));
+    }
+
+    /// A message longer than a piece arrives in pieces, whole only at the
+    /// last.
+    #[test]
+    fn a_message_splits_across_pieces() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) = open(&mut rng, None, 1);
+        let delta = ToClient::Delta {
+            chat: ChatId::from_array([2; 16]),
+            item: NodeId::from_array([3; 16]),
+            field: DeltaField::ToolOutput,
+            text: "x".repeat(2 * PIECE_LEN + 10),
+        };
+        home.send(&delta).unwrap();
+        let pieces = home.outgoing();
+        assert_eq!(pieces.len(), 3);
+        assert!(
+            pieces
+                .iter()
+                .all(|p| p.len() <= 1 + PIECE_LEN + noise::TAG_LEN)
+        );
+        assert_eq!(client.recv(&pieces[0]), Ok(None));
+        assert_eq!(client.recv(&pieces[1]), Ok(None));
+        assert_eq!(
+            client.recv(&pieces[2]),
+            Ok(Some(ClientEvent::Message(delta)))
+        );
+
+        let too_long = ToClient::Delta {
+            chat: ChatId::from_array([2; 16]),
+            item: NodeId::from_array([3; 16]),
+            field: DeltaField::Text,
+            text: "x".repeat(MAX_MESSAGE_LEN),
+        };
+        assert_eq!(home.send(&too_long), Err(SessionError::TooLong));
+    }
+
+    #[test]
+    fn the_handshake_needs_the_homes_psk() {
+        let mut rng = FastRng::from_u64(1);
+        let other_home = HomeId::from_array([9; 16]);
+        let wrong = [
+            // Another account's agent secret.
+            (psk(1, &home_id()), home_id()),
+            // Another home's psk, or this home's psk with another's id in
+            // the prologue.
+            (psk(0, &other_home), home_id()),
+            (psk(0, &home_id()), other_home),
+        ];
+        for (psk, home_in_prologue) in wrong {
+            let mut client = ClientSession::new(
+                &mut rng,
+                &psk,
+                &home_in_prologue,
+                account_key(0),
+                device_key(1),
+            );
+            let mut home = new_home(&mut rng, None);
+            let first = client.outgoing().pop().unwrap();
+            assert_eq!(home.recv(&first), Err(SessionError::Handshake));
+            assert_eq!(home.recv(&first), Err(SessionError::Closed));
+        }
+    }
+
+    #[test]
+    fn the_home_checks_auth() {
+        let mut rng = FastRng::from_u64(1);
+
+        // Another account's key.
+        let mut client = ClientSession::new(
+            &mut rng,
+            &psk(0, &home_id()),
+            &home_id(),
+            account_key(1),
+            device_key(1),
+        );
+        let mut home = new_home(&mut rng, None);
+        assert_eq!(
+            pump(&mut client, &mut home),
+            Err(SessionError::BadAccountSig),
+        );
+
+        // A device key that didn't sign.
+        let mut home = new_home(&mut rng, None);
+        let mut raw =
+            RawClient::connect(&mut rng, &psk(0, &home_id()), &mut home)
+                .unwrap();
+        let signed = raw.channel.auth_message();
+        let auth = ToHome::Auth {
+            device_pk: *device_key(1).public_key(),
+            account_sig: account_key(0).sign_raw(&signed),
+            device_sig: device_key(2).sign_raw(&signed),
+        };
+        assert_eq!(raw.send(&auth, &mut home), Err(SessionError::BadDeviceSig));
+
+        // Signatures from another session.
+        let mut home = new_home(&mut rng, None);
+        let mut raw =
+            RawClient::connect(&mut rng, &psk(0, &home_id()), &mut home)
+                .unwrap();
+        let other_hash = [&[0u8][..], &raw.channel.hash[1..]].concat();
+        let signed =
+            [b"lexe.bot/session-auth/v1".as_slice(), &other_hash].concat();
+        let auth = ToHome::Auth {
+            device_pk: *device_key(1).public_key(),
+            account_sig: account_key(0).sign_raw(&signed),
+            device_sig: device_key(1).sign_raw(&signed),
+        };
+        assert_eq!(
+            raw.send(&auth, &mut home),
+            Err(SessionError::BadAccountSig)
+        );
+
+        // Anything before auth, and auth again after it.
+        let mut home = new_home(&mut rng, None);
+        let mut raw =
+            RawClient::connect(&mut rng, &psk(0, &home_id()), &mut home)
+                .unwrap();
+        let stop = ToHome::Stop {
+            chat: ChatId::from_array([2; 16]),
+        };
+        assert_eq!(
+            raw.send(&stop, &mut home),
+            Err(SessionError::NotAuthenticated),
+        );
+        let mut home = new_home(&mut rng, None);
+        let mut raw =
+            RawClient::connect(&mut rng, &psk(0, &home_id()), &mut home)
+                .unwrap();
+        raw.auth(&account_key(0), &device_key(1), &mut home)
+            .unwrap();
+        assert_eq!(
+            raw.auth(&account_key(0), &device_key(1), &mut home),
+            Err(SessionError::Unexpected),
+        );
+    }
+
+    #[test]
+    fn a_tampered_frame_ends_the_session() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) = open(&mut rng, None, 1);
+        home.send(&status()).unwrap();
+        home.send(&status()).unwrap();
+        let mut pieces = home.outgoing();
+
+        let mut tampered = pieces[0].clone();
+        tampered[3] ^= 1;
+        assert_eq!(client.recv(&tampered), Err(SessionError::Decrypt));
+        assert_eq!(client.recv(&pieces[0]), Err(SessionError::Closed));
+
+        // Out of order, or replayed.
+        let (mut client, mut home) = open(&mut rng, None, 1);
+        home.send(&status()).unwrap();
+        home.send(&status()).unwrap();
+        pieces = home.outgoing();
+        assert_eq!(client.recv(&pieces[1]), Err(SessionError::Decrypt));
+        let (mut client, mut home) = open(&mut rng, None, 1);
+        home.send(&status()).unwrap();
+        pieces = home.outgoing();
+        client.recv(&pieces[0]).unwrap();
+        assert_eq!(client.recv(&pieces[0]), Err(SessionError::Decrypt));
+    }
+
+    /// A machine home admits its paired devices, and lets any other device
+    /// signed for only pair.
+    #[test]
+    fn a_machine_home_admits_paired_devices() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) =
+            (new_client(&mut rng, 1), new_home(&mut rng, Some(vec![1])));
+        let (_, home_events) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(
+            home_events,
+            [HomeEvent::Authenticated {
+                device_pk: *device_key(1).public_key(),
+                admitted: true,
+            }]
+        );
+
+        let (mut client, mut home) =
+            (new_client(&mut rng, 2), new_home(&mut rng, Some(vec![1])));
+        let (client_events, home_events) =
+            pump(&mut client, &mut home).unwrap();
+        assert_eq!(
+            client_events,
+            [ClientEvent::Open, ClientEvent::PairRequired]
+        );
+        assert_eq!(
+            home_events,
+            [HomeEvent::Authenticated {
+                device_pk: *device_key(2).public_key(),
+                admitted: false,
+            }]
+        );
+        assert_eq!(home.send(&status()), Err(SessionError::Unexpected));
+        let watch = ToHome::Watch { chat: None };
+        client.send(&watch).unwrap();
+        assert_eq!(pump(&mut client, &mut home), Err(SessionError::NotPaired));
+    }
+
+    /// Opens an unpaired device's session with a machine home.
+    fn unpaired(rng: &mut FastRng) -> (ClientSession, HomeSession) {
+        let (mut client, mut home) =
+            (new_client(rng, 2), new_home(rng, Some(vec![1])));
+        pump(&mut client, &mut home).unwrap();
+        (client, home)
+    }
+
+    #[test]
+    fn pairing_with_the_right_code() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) = unpaired(&mut rng);
+        let mut code = PairingCode::from_rng(&mut rng, NOW);
+
+        client.pair(&mut rng, &code.display()).unwrap();
+        let (_, home_events) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(home_events, [HomeEvent::PairRequested]);
+        home.pair(&mut rng, Some(&mut code), NOW).unwrap();
+        let (client_events, home_events) =
+            pump(&mut client, &mut home).unwrap();
+        assert_eq!(client_events, [ClientEvent::Paired]);
+        assert_eq!(
+            home_events,
+            [HomeEvent::Paired {
+                device_pk: *device_key(2).public_key(),
+            }]
+        );
+
+        // A full client now.
+        home.send(&status()).unwrap();
+        client.send(&ToHome::Focus { chat: None }).unwrap();
+        let (client_events, home_events) =
+            pump(&mut client, &mut home).unwrap();
+        assert_eq!(client_events, [ClientEvent::Message(status())]);
+        assert_eq!(
+            home_events,
+            [HomeEvent::Message(ToHome::Focus { chat: None })]
+        );
+        assert_eq!(
+            home.pair(&mut rng, Some(&mut code), NOW),
+            Err(PairError::NotNow),
+        );
+    }
+
+    /// Answering twice takes no try, and leaves the reply standing.
+    #[test]
+    fn a_pairing_request_is_answered_once() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) = unpaired(&mut rng);
+        let mut code = PairingCode::from_rng(&mut rng, NOW);
+        client.pair(&mut rng, &code.display()).unwrap();
+        pump(&mut client, &mut home).unwrap();
+        home.pair(&mut rng, Some(&mut code), NOW).unwrap();
+        assert_eq!(
+            home.pair(&mut rng, Some(&mut code), NOW),
+            Err(PairError::NotNow),
+        );
+        assert_eq!(code.tries_left, PairingCode::TRIES - 1);
+        let (client_events, _) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(client_events, [ClientEvent::Paired]);
+    }
+
+    /// A wrong code fails on the device, which sends no confirmation; the
+    /// code allows three tries in all, and expires.
+    #[test]
+    fn pairing_with_a_wrong_used_or_expired_code() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) = unpaired(&mut rng);
+        let mut code = PairingCode::from_rng(&mut rng, NOW);
+        let wrong = if code.display() == "0000 0000" {
+            "00000001"
+        } else {
+            "00000000"
+        };
+
+        for _ in 0..PairingCode::TRIES {
+            client.pair(&mut rng, wrong).unwrap();
+            pump(&mut client, &mut home).unwrap();
+            home.pair(&mut rng, Some(&mut code), NOW).unwrap();
+            let (client_events, home_events) =
+                pump(&mut client, &mut home).unwrap();
+            assert_eq!(client_events, [ClientEvent::PairFailed]);
+            assert_eq!(home_events, []);
+        }
+        // Used up: even the right code fails now.
+        client.pair(&mut rng, &code.display()).unwrap();
+        pump(&mut client, &mut home).unwrap();
+        assert_eq!(
+            home.pair(&mut rng, Some(&mut code), NOW),
+            Err(PairError::NoCode),
+        );
+        let (client_events, _) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(client_events, [ClientEvent::PairFailed]);
+
+        // Expired, or none open.
+        let mut code = PairingCode::from_rng(&mut rng, NOW);
+        let expired = NOW + PairingCode::LIFETIME_SECS;
+        for code in [Some(&mut code), None] {
+            client.pair(&mut rng, "1234 5678").unwrap();
+            pump(&mut client, &mut home).unwrap();
+            assert_eq!(
+                home.pair(&mut rng, code, expired),
+                Err(PairError::NoCode)
+            );
+            let (client_events, _) = pump(&mut client, &mut home).unwrap();
+            assert_eq!(client_events, [ClientEvent::PairFailed]);
+        }
+
+        assert_eq!(
+            client.pair(&mut rng, "1234567"),
+            Err(PairError::InvalidCode)
+        );
+        assert_eq!(
+            client.pair(&mut rng, "1234 567a"),
+            Err(PairError::InvalidCode)
+        );
+    }
+
+    /// Runs pairing for `device` over a raw client up to the home's reply,
+    /// returning SPAKE2's key for this session.
+    fn pair_raw(
+        rng: &mut FastRng,
+        home: &mut HomeSession,
+        code: &mut PairingCode,
+        device: u8,
+    ) -> (RawClient, Secret<[u8; 32]>) {
+        let mut raw =
+            RawClient::connect(rng, &psk(0, &home_id()), home).unwrap();
+        raw.auth(&account_key(0), &device_key(device), home)
+            .unwrap();
+        assert_eq!(raw.recv(home), [ToClient::PairRequired]);
+        let device_pk = *device_key(device).public_key();
+        let (spake, msg) = Spake2::<Ed25519Group>::start_a_with_rng(
+            &Password::new(code.digits.expose_secret()),
+            &Identity::new(device_pk.as_slice()),
+            &Identity::new(home_id().as_slice()),
+            &mut *rng,
+        );
+        raw.send(&ToHome::PairStart { msg }, home).unwrap();
+        home.pair(rng, Some(code), NOW).unwrap();
+        let replies = raw.recv(home);
+        let [ToClient::PairReply { msg, .. }] = &replies[..] else {
+            panic!("No reply");
+        };
+        let key = <[u8; 32]>::try_from(spake.finish(msg).unwrap()).unwrap();
+        (raw, Secret::new(key))
+    }
+
+    /// A confirmation counts only in its own session and for its own device.
+    #[test]
+    fn a_confirmation_counts_once() {
+        let mut rng = FastRng::from_u64(1);
+        let mut code = PairingCode::from_rng(&mut rng, NOW);
+        code.tries_left = u8::MAX;
+
+        let device_pk = *device_key(2).public_key();
+        let mut first_home = new_home(&mut rng, Some(vec![]));
+        let (first, first_key) =
+            pair_raw(&mut rng, &mut first_home, &mut code, 2);
+        let first_hash = first.channel.hash;
+        let replayed = Confirmer::new(&first_key, &device_pk, &first_hash)
+            .confirm(Role::Client);
+
+        // Replayed on another session.
+        let mut home = new_home(&mut rng, Some(vec![]));
+        let (mut raw, _) = pair_raw(&mut rng, &mut home, &mut code, 2);
+        let confirm = ToHome::PairConfirm { confirm: replayed };
+        assert_eq!(
+            raw.send(&confirm, &mut home),
+            Ok(Some(HomeEvent::PairFailed))
+        );
+        assert_eq!(raw.recv(&mut home), [ToClient::PairFailed]);
+
+        // This session's key, but another session's hash or device, or the
+        // home's role.
+        let other_device = *device_key(3).public_key();
+        for forge in 0..3 {
+            let mut home = new_home(&mut rng, Some(vec![]));
+            let (mut raw, key) = pair_raw(&mut rng, &mut home, &mut code, 2);
+            let hash = raw.channel.hash;
+            let confirm = match forge {
+                0 => Confirmer::new(&key, &device_pk, &first_hash)
+                    .confirm(Role::Client),
+                1 => Confirmer::new(&key, &other_device, &hash)
+                    .confirm(Role::Client),
+                _ =>
+                    Confirmer::new(&key, &device_pk, &hash).confirm(Role::Home),
+            };
+            let confirm = ToHome::PairConfirm { confirm };
+            let event = raw.send(&confirm, &mut home);
+            assert_eq!(event, Ok(Some(HomeEvent::PairFailed)), "{forge}");
+        }
+
+        // And the real one, in a session of its own.
+        let mut home = new_home(&mut rng, Some(vec![]));
+        let (mut raw, key) = pair_raw(&mut rng, &mut home, &mut code, 2);
+        let hash = raw.channel.hash;
+        let confirm = ToHome::PairConfirm {
+            confirm: Confirmer::new(&key, &device_pk, &hash)
+                .confirm(Role::Client),
+        };
+        assert_eq!(
+            raw.send(&confirm, &mut home),
+            Ok(Some(HomeEvent::Paired {
+                device_pk: *device_key(2).public_key()
+            })),
+        );
+        assert_eq!(raw.recv(&mut home), [ToClient::Paired]);
+    }
+
+    #[test]
+    fn pairing_codes() {
+        let mut rng = FastRng::from_u64(1);
+        let mut code = PairingCode::from_rng(&mut rng, NOW);
+        let shown = code.display();
+        assert_eq!(shown.len(), 9);
+        assert_eq!(shown.as_bytes()[4], b' ');
+        let digits = PairingCode::parse(&shown).unwrap();
+        assert_eq!(digits.expose_secret(), code.digits.expose_secret());
+        assert!(!format!("{code:?}").contains(&shown[..4]));
+
+        for _ in 0..PairingCode::TRIES {
+            assert!(code.take_try(NOW).is_some());
+        }
+        assert!(code.take_try(NOW).is_none());
+        let mut code = PairingCode::from_rng(&mut rng, NOW);
+        assert!(
+            code.take_try(NOW + PairingCode::LIFETIME_SECS - 1)
+                .is_some()
+        );
+        assert!(code.take_try(NOW + PairingCode::LIFETIME_SECS).is_none());
+    }
+
+    /// A newer end's messages, and their nested kinds, are skipped or read
+    /// as unknown, so that neither end drops the session over them.
+    #[test]
+    fn messages_from_the_future_are_skipped() {
+        let mut rng = FastRng::from_u64(1);
+        let future = json!({ "kind": "summon", "chat": "02".repeat(16) });
+
+        // Before auth, and after it.
+        let mut home = new_home(&mut rng, None);
+        let mut raw =
+            RawClient::connect(&mut rng, &psk(0, &home_id()), &mut home)
+                .unwrap();
+        let send_raw = |raw: &mut RawClient, home: &mut HomeSession| {
+            let mut out = Vec::new();
+            raw.channel.send(&future, &mut out).unwrap();
+            home.recv(&out[0])
+        };
+        assert_eq!(send_raw(&mut raw, &mut home), Ok(None));
+        raw.auth(&account_key(0), &device_key(1), &mut home)
+            .unwrap();
+        assert_eq!(send_raw(&mut raw, &mut home), Ok(None));
+        let stop = ToHome::Stop {
+            chat: ChatId::from_array([2; 16]),
+        };
+        assert_eq!(
+            raw.send(&stop, &mut home),
+            Ok(Some(HomeEvent::Message(stop))),
+        );
+
+        // From the home.
+        let (mut client, mut home) = open(&mut rng, None, 1);
+        let HomeState::Admitted { channel, .. } = &mut home.state else {
+            panic!("Not admitted");
+        };
+        channel.send(&future, &mut home.outgoing).unwrap();
+        let later_status = json!({
+            "kind": "status",
+            "computer": "hibernating",
+            "runs": [{
+                "chat": "02".repeat(16),
+                "state": "dreaming",
+                "error": null,
+            }],
+        });
+        channel.send(&later_status, &mut home.outgoing).unwrap();
+        let later_delta = json!({
+            "kind": "delta",
+            "chat": "02".repeat(16),
+            "item": "03".repeat(16),
+            "field": "audio",
+            "text": "",
+        });
+        channel.send(&later_delta, &mut home.outgoing).unwrap();
+        let (events, _) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(
+            events,
+            [
+                ClientEvent::Message(ToClient::Status {
+                    computer: ComputerState::Unknown,
+                    runs: vec![Run {
+                        chat: ChatId::from_array([2; 16]),
+                        state: RunState::Unknown,
+                        error: None,
+                    }],
+                }),
+                ClientEvent::Message(ToClient::Delta {
+                    chat: ChatId::from_array([2; 16]),
+                    item: NodeId::from_array([3; 16]),
+                    field: DeltaField::Unknown,
+                    text: String::new(),
+                }),
+            ]
+        );
+        assert_eq!(
+            home.send(&ToClient::Unknown),
+            Err(SessionError::Unexpected)
+        );
+        assert_eq!(
+            client.send(&ToHome::Unknown),
+            Err(SessionError::Unexpected)
+        );
+    }
+
+    /// Pins every message's JSON, which every client reads and writes.
+    #[test]
+    fn message_json_snapshots() {
+        let chat = ChatId::from_array([2; 16]);
+        let to_home = [
+            (
+                ToHome::Auth {
+                    device_pk: ed25519::PublicKey::new([1; 32]),
+                    account_sig: ed25519::Signature::new([2; 64]),
+                    device_sig: ed25519::Signature::new([3; 64]),
+                },
+                json!({
+                    "kind": "auth",
+                    "device_pk": "01".repeat(32),
+                    "account_sig": "02".repeat(64),
+                    "device_sig": "03".repeat(64),
+                }),
+            ),
+            (
+                ToHome::Watch { chat: Some(chat) },
+                json!({ "kind": "watch", "chat": "02".repeat(16) }),
+            ),
+            (
+                ToHome::Focus { chat: None },
+                json!({ "kind": "focus", "chat": null }),
+            ),
+            (
+                ToHome::Typing { chat },
+                json!({ "kind": "typing", "chat": "02".repeat(16) }),
+            ),
+            (
+                ToHome::Stop { chat },
+                json!({ "kind": "stop", "chat": "02".repeat(16) }),
+            ),
+            (
+                ToHome::PairStart { msg: vec![4, 5] },
+                json!({ "kind": "pair_start", "msg": "0405" }),
+            ),
+            (
+                ToHome::PairConfirm { confirm: [6; 32] },
+                json!({ "kind": "pair_confirm", "confirm": "06".repeat(32) }),
+            ),
+        ];
+        for (message, json) in to_home {
+            assert_eq!(serde_json::to_value(&message).unwrap(), json);
+            assert_eq!(
+                serde_json::from_value::<ToHome>(json).unwrap(),
+                message
+            );
+        }
+
+        let to_client = [
+            (
+                status(),
+                json!({
+                    "kind": "status",
+                    "computer": "ready",
+                    "runs": [{
+                        "chat": "02".repeat(16),
+                        "state": "thinking",
+                        "error": null,
+                    }],
+                }),
+            ),
+            (
+                ToClient::Delta {
+                    chat,
+                    item: NodeId::from_array([3; 16]),
+                    field: DeltaField::Reasoning,
+                    text: "Hm".to_owned(),
+                },
+                json!({
+                    "kind": "delta",
+                    "chat": "02".repeat(16),
+                    "item": "03".repeat(16),
+                    "field": "reasoning",
+                    "text": "Hm",
+                }),
+            ),
+            (
+                ToClient::Item {
+                    chat,
+                    node: NodeId::from_array([3; 16]),
+                },
+                json!({
+                    "kind": "item",
+                    "chat": "02".repeat(16),
+                    "node": "03".repeat(16),
+                }),
+            ),
+            (
+                ToClient::Run(Run {
+                    chat,
+                    state: RunState::WaitingApproval,
+                    error: Some("No".to_owned()),
+                }),
+                json!({
+                    "kind": "run",
+                    "chat": "02".repeat(16),
+                    "state": "waiting_approval",
+                    "error": "No",
+                }),
+            ),
+            (ToClient::PairRequired, json!({ "kind": "pair_required" })),
+            (
+                ToClient::PairReply {
+                    msg: vec![4],
+                    confirm: [6; 32],
+                },
+                json!({
+                    "kind": "pair_reply",
+                    "msg": "04",
+                    "confirm": "06".repeat(32),
+                }),
+            ),
+            (ToClient::Paired, json!({ "kind": "paired" })),
+            (ToClient::PairFailed, json!({ "kind": "pair_failed" })),
+        ];
+        for (message, json) in to_client {
+            assert_eq!(serde_json::to_value(&message).unwrap(), json);
+            assert_eq!(
+                serde_json::from_value::<ToClient>(json).unwrap(),
+                message
+            );
+        }
+    }
+
+    /// Pins the handshake: its two messages and its hash, for ephemeral keys
+    /// of all 1s (client) and 2s (home). Recomputed independently with
+    /// Python's `noiseprotocol`.
+    #[test]
+    fn handshake_snapshot() {
+        let psk = psk(0, &home_id());
+        let mut client = noise::handshake(
+            &mut FixedRng(vec![1; 32]),
+            &psk,
+            &home_id(),
+            Role::Client,
+        );
+        let mut home = noise::handshake(
+            &mut FixedRng(vec![2; 32]),
+            &psk,
+            &home_id(),
+            Role::Home,
+        );
+        let mut first = vec![0u8; noise::HANDSHAKE_LEN];
+        client.write_message(&[], &mut first).unwrap();
+        home.read_message(&first, &mut [0u8; 64]).unwrap();
+        let mut second = vec![0u8; noise::HANDSHAKE_LEN];
+        home.write_message(&[], &mut second).unwrap();
+        client.read_message(&second, &mut [0u8; 64]).unwrap();
+        assert_eq!(client.get_handshake_hash(), home.get_handshake_hash());
+
+        assert_eq!(
+            hex::encode(&first),
+            "a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\
+             a4d352042940278442a0f36105b02e25",
+        );
+        assert_eq!(
+            hex::encode(&second),
+            "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59\
+             34b888a6439570359005b431691b0775",
+        );
+        assert_eq!(
+            hex::encode(client.get_handshake_hash()),
+            "af72a5c20590f263c2d78655a9d04628d9c63f2bf38ab3159aae3cc09accb06e",
+        );
+    }
+
+    /// Pins a pairing's confirmations, which every client computes.
+    /// Recomputed independently with Python's `hmac`.
+    #[test]
+    fn confirmation_snapshot() {
+        let confirmer = Confirmer::new(
+            &Secret::new([7; 32]),
+            &ed25519::PublicKey::new([8; 32]),
+            &[9; 32],
+        );
+        assert_eq!(
+            hex::encode(&confirmer.confirm(Role::Home)),
+            "22803e4942b7e1736b29b90d35f539ea4f45ee2e02a1ea511a01741322385a4b",
+        );
+        assert_eq!(
+            hex::encode(&confirmer.confirm(Role::Client)),
+            "704432258c32d0515408c0fde9e780e418a2eeb5a3557723ce0e8ccd64cca815",
+        );
+    }
+}

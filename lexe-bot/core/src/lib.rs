@@ -7,9 +7,12 @@
 //! - [`keys`]: the password, the seeds and every key derived from them.
 //! - [`log`]: the records of an account's log, and the model they build.
 //! - [`seal`]: sealing records and blobs under the log key.
+//! - [`session`]: the end-to-end encrypted agent session between a client and a
+//!   home, and pairing.
 
 pub mod api;
 pub mod ids;
 pub mod keys;
 pub mod log;
 pub mod seal;
+pub mod session;
