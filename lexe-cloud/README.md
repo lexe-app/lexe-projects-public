@@ -32,6 +32,9 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/host.nix`: `lexe-cloud.tenantSlots.<slot>` becomes a container
   with its own uid range, veth, egress policy, bandwidth ceiling and cgroup
   limits, which hostd starts for a provisioned tenant.
+- `nix/modules/warm-store.nix`: once hostd answers, reads what a tenant's
+  start reads from the store into the page cache, so that a new host's
+  first desktop doesn't wait on cold reads from the OS disk.
 - `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Brave,
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
