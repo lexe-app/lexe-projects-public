@@ -953,6 +953,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexe-bot-wasm"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "lexe-bot-client",
+ "serde_json",
+ "ts-rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "lexe-byte-array"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"

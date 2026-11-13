@@ -1,0 +1,143 @@
+# lexe-bot-client: the clients' core
+
+The web client and the app are UIs over this crate.
+A UI sends the client the user's intents, and renders the view models in the
+updates the client streams.
+Keys, the log's replica, sync, the agent session and markdown parsing all live
+here, so a UI holds no state of its own beyond what it last received.
+
+The types a UI sees are plain data, defined in `src/intent.rs`,
+`src/update.rs`, `src/view.rs` and `src/markdown.rs`.
+In JSON, ids are lowercase hex strings, times are unix milliseconds, and an
+enum with data is an object tagged by its `kind`.
+`../wasm/src/types.ts` declares the same types in TypeScript.
+
+## The web client
+
+From `public/lexe-bot`, `just wasm-build <dir>` builds the module into `<dir>`
+(relative to `public/lexe-bot`): `lexe_bot_wasm.js`, `lexe_bot_wasm_bg.wasm`,
+and `lexe_bot_wasm.d.ts`, which includes every type in `types.ts`.
+The declarations use `Symbol.dispose`, so a `tsconfig.json` that checks them
+needs `esnext` in its `lib`.
+
+```ts
+import init, { Client, type Update } from "./lexe_bot_wasm.js";
+
+await init();
+const client = Client.fake(true); // false: start signed out
+const subscription = client.subscribe((update: Update) => {
+  // Apply the update; see below.
+});
+client.dispatch({ kind: "send", chat: null, text: "Look at my notes" });
+subscription.close();
+```
+
+`dispatch` throws if its argument isn't an `Intent`.
+`subscribe` calls back from the event loop, never during `dispatch`.
+`just wasm-smoke` builds the module and drives the fake through a chat from
+Node, with `../wasm/smoke.mjs`, which is also an example of applying updates.
+
+## The app
+
+With the `fake` feature, a native client of the fake runs on a tokio runtime
+whose timer is enabled:
+
+```rust
+let runtime = tokio::runtime::Handle::current();
+let platform = Arc::new(NativePlatform::new(runtime));
+let client = Client::fake(platform, true);
+let mut updates = client.subscribe(); // a `Stream` of `Update`s
+client.dispatch(Intent::Send { chat: None, text: "Hi".to_owned() });
+```
+
+## Applying updates
+
+Each update but `blocks` holds the whole new value of the view it names, so a
+UI replaces its copy.
+A new subscriber first gets one update of each view, which together give the
+state as it is.
+
+The open chat is a header (`chat`) and a list of keyed blocks (`blocks`).
+A block's key stays the same for as long as the block is shown, even as a
+streamed reply lands in the log.
+A `blocks` update holds only the blocks that are new or changed, each whole.
+If the order changed, it also holds every key in order, and a block whose key
+is missing from them is removed.
+A `chat` update that opens another chat means the old blocks are gone, and a
+`blocks` update with every block follows.
+
+## The fake
+
+`Client::fake` serves an in-memory account and a scripted agent, with no
+server.
+Its homes write real log records, which the client reads with the same
+reducer as it will a real log, so the views are those of the real client.
+
+- Any account number and password sign in, except the password
+  `wrong password`, which fails as a wrong password would.
+  The same goes for unlocking and changing the password.
+- Signing up checks the password's strength, then shows a real recovery code
+  for a new, empty account.
+  Recovering takes any well-formed recovery code.
+- The account starts with three chats: a markdown reply, tool calls with an
+  approval, and a report with an edited message, an email sent (an effect), and
+  a failed turn.
+- "Cloud" sleeps until a send, a focus or `wake`, then goes through each step
+  of a wake.
+- "Work laptop" is a machine home this device isn't paired with.
+  It answers requests, but streams nothing until paired with the code
+  `1234 5678`.
+- The agent answers a message with reasoning, a markdown reply, a shell
+  command and its output, and a call to write a file that waits for approval.
+  The turn goes on once the call is answered.
+- A message with "quick" in it gets a short reply, "long" a long one, and
+  "fail" a turn that fails.
+- `stop` stops a turn, including one waiting for an approval.
+
+## Intents
+
+| `kind` | Fields | What comes of it |
+|---|---|---|
+| `sign_up` | password, email | `session`: working, then `recovery_code` |
+| `sign_in` | account, password | `session`: working, then `ready` |
+| `recover` | account, code, password | as for `sign_in` |
+| `recovery_code_saved` | | `session`: `ready` |
+| `unlock` | password | `session`: `ready`, or `locked` with an error |
+| `lock`, `sign_out` | | `session`: `locked`, or `signed_out` |
+| `change_password` | current, password | `ready`'s `password_change` |
+| `open_chat` | chat, or null | `chat`, then all of `blocks` |
+| `send` | chat, or null for a new one, text | a `pending_send` block, then a `user` block |
+| `stop` | chat | a `turn_end` block |
+| `rewind` | chat, node of a `user` block | `composer` with its text, then `blocks` |
+| `edit` | chat, node of a `user` block, text | a new branch |
+| `regenerate` | chat, node | a new branch |
+| `show_branch` | chat, node from `branches` | the other branch's `blocks` |
+| `fork` | chat, node or null | a new chat, which opens |
+| `rename`, `set_model` | chat, title or model | `chats`, `chat` |
+| `delete` | chat | `chats` |
+| `approve` | chat, call, allow | the `approval` block: asked, answering, answered |
+| `focus`, `typing` | chat, or null | hints: `focus` wakes the cloud home |
+| `select_home` | home | `homes`: where a new chat goes |
+| `wake` | home | `homes`: the cloud home's wake steps |
+| `pair` | home, code | `homes`: the machine home's pairing |
+
+An intent that names an unknown chat, node or home gives an `error` update.
+
+## Updates
+
+| `kind` | Holds |
+|---|---|
+| `session` | `signed_out`, `working` (task, step), `recovery_code`, `ready` (account), `locked` |
+| `chats` | every chat, newest first: title, when it changed, running, pending |
+| `chat` | the open chat: title, model, what the agent is doing, pending; or null |
+| `blocks` | the open chat's new or changed blocks, and every key if the order changed |
+| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed |
+| `credits` | the balance in cents, or null |
+| `composer` | text to put in a chat's composer, after a rewind |
+| `error` | something that failed, for a moment's notice |
+
+A block is a `user` message, a `pending_send`, an `assistant` reply, the
+`reasoning` before it, a `tool_call` with its status and output, an `approval`,
+a `summary`, an `effect`, or a `turn_end` that stopped or failed.
+Replies, reasoning and summaries come as markdown blocks and inlines, already
+parsed; see `src/markdown.rs` for what a UI may render as is.

@@ -1,0 +1,82 @@
+// Drives the fake client through one chat from Node, to check that the module
+// `just wasm-build` makes works: `just wasm-smoke`.
+
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const dir = resolve(process.argv[2]);
+const bindings = pathToFileURL(join(dir, "lexe_bot_wasm.js")).href;
+const { initSync, Client } = await import(bindings);
+initSync({ module: readFileSync(join(dir, "lexe_bot_wasm_bg.wasm")) });
+
+// What the UI would hold: the latest of each view, and the open chat's blocks.
+const views = { blocks: new Map() };
+const waiters = [];
+const client = Client.fake(true);
+client.subscribe((update) => {
+  if (update.kind === "blocks") {
+    if (update.keys) {
+      const blocks = new Map();
+      for (const key of update.keys) blocks.set(key, views.blocks.get(key));
+      views.blocks = blocks;
+    }
+    for (const block of update.blocks) views.blocks.set(block.key, block);
+  } else {
+    views[update.kind] = update;
+  }
+  for (const waiter of waiters.splice(0)) waiter();
+});
+
+/** Resolves with `found()` once it is truthy, after any update. */
+function until(what, found, ms = 30_000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`No ${what}`)), ms);
+    const check = () => {
+      const value = found();
+      if (value) {
+        clearTimeout(timer);
+        resolve(value);
+      } else {
+        waiters.push(check);
+      }
+    };
+    check();
+  });
+}
+
+const blocks = () => [...views.blocks.values()];
+const text = (markdown) => JSON.stringify(markdown);
+
+await until("session", () => views.session?.session.kind === "ready");
+console.log("Signed in; chats:", views.chats.chats.map((c) => c.title));
+
+client.dispatch({ kind: "send", chat: null, text: "Look at my notes" });
+const chat = await until("chat", () => views.chat?.chat);
+console.log("Opened", chat.id, chat.pending ? "(pending)" : "");
+
+const approval = await until("approval", () =>
+  blocks().find(
+    (b) => b.content.kind === "approval" && b.content.state.kind === "asked",
+  ),
+);
+console.log("Asked to approve", approval.content.name);
+client.dispatch({
+  kind: "approve",
+  chat: chat.id,
+  call: approval.content.call,
+  allow: true,
+});
+
+await until("reply", () =>
+  blocks().find(
+    (b) =>
+      b.content.kind === "assistant" &&
+      !b.content.streaming &&
+      text(b.content.markdown).includes("Saved"),
+  ),
+);
+await until("idle", () => views.chat?.chat?.run === "idle");
+const kinds = blocks().map((b) => b.content.kind);
+console.log("Done:", kinds.join(", "));
+process.exit(0);

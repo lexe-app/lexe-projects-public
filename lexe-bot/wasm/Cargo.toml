@@ -1,0 +1,27 @@
+[package]
+name = "lexe-bot-wasm"
+description = "lexe.bot: the clients' core, built for the web client"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+# --- LEXE --- #
+
+lexe-bot-client = { path = "../client", features = ["fake"] }
+
+# --- WORKSPACE --- #
+
+futures-util = { workspace = true }
+js-sys = { workspace = true }
+serde_json = { workspace = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+
+[dev-dependencies]
+lexe-bot-client = { path = "../client", features = ["fake", "ts"] }
+ts-rs = { workspace = true }
