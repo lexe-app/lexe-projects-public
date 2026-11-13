@@ -1,0 +1,296 @@
+//! `shell`: a bash command, whose output streams as it prints.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use lexe_bot_core::log::{Gate, Mode};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    computer::{Exec, ExecEvent, ExitStatus},
+    tools::{
+        Tool, ToolContext, ToolError, args, changes,
+        truncate::{self, Limit},
+    },
+};
+
+/// How much of a command's output is kept, of which the model reads the
+/// end.
+const KEEP: usize = 4 << 20;
+/// The longest timeout, as Pi takes it.
+const MAX_TIMEOUT_SECS: f64 = 2_147_483.647;
+
+pub struct ShellTool;
+
+#[derive(Deserialize)]
+struct Input {
+    command: String,
+    timeout: Option<f64>,
+}
+
+#[async_trait]
+impl Tool for ShellTool {
+    fn name(&self) -> &str {
+        "shell"
+    }
+
+    fn description(&self) -> &str {
+        "Execute a bash command in the home directory. Returns stdout and \
+         stderr. Output is truncated to last 2000 lines or 50KB (whichever \
+         is hit first). Optionally provide a timeout in seconds."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "Shell command to execute",
+                },
+                "timeout": {
+                    "type": "number",
+                    "description": "Timeout in seconds (optional, no default \
+                        timeout)",
+                },
+            },
+            "required": ["command"],
+        })
+    }
+
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+        changes(mode)
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("Execute bash commands (ls, grep, find, etc.)")
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        let Input { command, timeout } = args(input)?;
+        let duration = match timeout {
+            None => None,
+            Some(secs) if secs.is_finite() && secs > 0.0 =>
+                Some(Duration::from_secs_f64(secs.min(MAX_TIMEOUT_SECS))),
+            Some(_) => {
+                let msg = "Invalid timeout: must be a finite number of seconds";
+                return Err(ToolError::Failed(msg.to_owned()));
+            }
+        };
+        let exec = Exec {
+            argv: vec!["bash".to_owned(), "-c".to_owned(), command],
+            timeout: duration,
+            ..Exec::default()
+        };
+        let mut events = cx.computer().await?.exec(exec).await?;
+
+        let mut output = Output::default();
+        let status = loop {
+            match events.next().await {
+                Some(ExecEvent::Stdout(data) | ExecEvent::Stderr(data)) => {
+                    cx.output(&String::from_utf8_lossy(&data));
+                    output.push(&data);
+                }
+                Some(ExecEvent::Exit(status)) => break status,
+                None => break ExitStatus::Killed,
+            }
+        };
+
+        let text = output.text();
+        let status = match (status, timeout) {
+            (ExitStatus::Code(0), _) if text.is_empty() =>
+                return Ok("(no output)".to_owned()),
+            (ExitStatus::Code(0), _) => return Ok(text),
+            (ExitStatus::Code(code), _) =>
+                format!("Command exited with code {code}"),
+            (ExitStatus::Killed, Some(secs)) =>
+                format!("Command timed out after {secs} seconds"),
+            (ExitStatus::Killed, None) => "Command was killed".to_owned(),
+        };
+        let text = match text.is_empty() {
+            true => status,
+            false => format!("{text}\n\n{status}"),
+        };
+        Err(ToolError::Failed(text))
+    }
+}
+
+/// A command's output: its last bytes, and the lines and bytes before them.
+#[derive(Default)]
+struct Output {
+    kept: Vec<u8>,
+    dropped_lines: usize,
+    dropped_bytes: usize,
+    /// Whether a NUL byte came, which makes it binary.
+    binary: bool,
+}
+
+impl Output {
+    fn push(&mut self, data: &[u8]) {
+        self.binary |= data.contains(&0);
+        self.kept.extend_from_slice(data);
+        if self.kept.len() > KEEP {
+            let cut = self.kept.len() - KEEP / 2;
+            self.dropped_bytes += cut;
+            let dropped = self.kept.drain(..cut);
+            self.dropped_lines += dropped.filter(|byte| *byte == b'\n').count();
+        }
+    }
+
+    /// What the model reads: the last lines that fit, with a note on what
+    /// was cut; or, for binary output, its size.
+    fn text(&self) -> String {
+        if self.binary {
+            let size = truncate::size(self.dropped_bytes + self.kept.len());
+            return format!("[Binary output: {size}]");
+        }
+        let text = String::from_utf8_lossy(&self.kept);
+        let kept =
+            truncate::tail(&text, truncate::MAX_LINES, truncate::MAX_BYTES);
+        let Some(cut_by) = kept.cut_by else {
+            return kept.content.trim_end_matches('\n').to_owned();
+        };
+        let end = self.dropped_lines + kept.total_lines;
+        let start = end + 1 - kept.output_lines;
+        let note = if kept.last_line_partial {
+            let line = text.trim_end_matches('\n').rsplit('\n').next();
+            let line = truncate::size(line.unwrap_or_default().len());
+            let shown = truncate::size(kept.output_bytes);
+            format!("[Showing last {shown} of line {end} (line is {line}).]")
+        } else {
+            match cut_by {
+                Limit::Lines =>
+                    format!("[Showing lines {start}-{end} of {end}.]"),
+                Limit::Bytes => format!(
+                    "[Showing lines {start}-{end} of {end} ({} limit).]",
+                    truncate::size(truncate::MAX_BYTES)
+                ),
+            }
+        };
+        let content = &kept.content;
+        format!("{content}\n\n{note}")
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::path::Path;
+
+    use lexe_bot_core::{ids::NodeId, session::ComputerState};
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+    use crate::{
+        computer::local::LocalComputer,
+        test_utils::{ExecOutput, MemoryComputer},
+        tools::test::{failure, run},
+    };
+
+    fn output(stdout: &str, status: ExitStatus) -> ExecOutput {
+        ExecOutput {
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            status,
+        }
+    }
+
+    #[test]
+    fn a_command_runs_with_bash() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        computer
+            .on_exec(|exec| output(&exec.argv.join(" "), ExitStatus::Code(0)));
+        let (result, streamed) =
+            run(&ShellTool, &computer, json!({ "command": "ls -a" }));
+        assert_eq!(result.unwrap(), "bash -c ls -a");
+        assert_eq!(streamed, "bash -c ls -a");
+
+        let input = json!({ "command": "sleep 9", "timeout": 1.5 });
+        run(&ShellTool, &computer, input).0.unwrap();
+        let timeout = computer.execs()[1].timeout;
+        assert_eq!(timeout, Some(Duration::from_millis(1500)));
+        let input = json!({ "command": "sleep 9", "timeout": -1 });
+        let (result, _) = run(&ShellTool, &computer, input);
+        assert!(failure(result).starts_with("Invalid timeout"));
+    }
+
+    #[test]
+    fn a_failed_command_says_how_it_ended() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        computer.on_exec(|exec| match exec.timeout {
+            Some(_) => output("", ExitStatus::Killed),
+            None => output("oops\n", ExitStatus::Code(2)),
+        });
+        let (result, _) = run(&ShellTool, &computer, json!({ "command": "x" }));
+        assert_eq!(failure(result), "oops\n\nCommand exited with code 2");
+        let input = json!({ "command": "x", "timeout": 0.5 });
+        let (result, _) = run(&ShellTool, &computer, input);
+        assert_eq!(failure(result), "Command timed out after 0.5 seconds");
+
+        computer.on_exec(|_| output("", ExitStatus::Code(0)));
+        let (result, _) = run(&ShellTool, &computer, json!({ "command": "x" }));
+        assert_eq!(result.unwrap(), "(no output)");
+    }
+
+    #[test]
+    fn long_output_keeps_its_end() {
+        let mut output = Output::default();
+        for i in 1..=2500 {
+            output.push(format!("{i}\n").as_bytes());
+        }
+        let text = output.text();
+        assert!(text.starts_with("501\n502\n"), "{}", &text[..20]);
+        assert!(text.ends_with("2500\n\n[Showing lines 501-2500 of 2500.]"));
+
+        // Past what is kept, lines are still counted.
+        let mut output = Output::default();
+        let line = format!("{}\n", "z".repeat(1023));
+        for _ in 0..(KEEP / 1024 + 10) {
+            output.push(line.as_bytes());
+        }
+        let lines = KEEP / 1024 + 10;
+        let first = lines - 49;
+        let note = format!(
+            "[Showing lines {first}-{lines} of {lines} (50.0KB limit).]"
+        );
+        assert!(output.text().ends_with(&note), "{note}");
+
+        let mut output = Output::default();
+        output.push(
+            format!("start\n{}", "w".repeat(truncate::MAX_BYTES + 5))
+                .as_bytes(),
+        );
+        assert!(output.text().ends_with(
+            "\n\n[Showing last 50.0KB of line 2 (line is 50.0KB).]"
+        ));
+    }
+
+    #[test]
+    fn binary_output_is_reported_with_its_size() {
+        let mut output = Output::default();
+        output.push(b"text, then ");
+        output.push(&[0; 50 * 1024]);
+        assert_eq!(output.text(), "[Binary output: 50.0KB]");
+    }
+
+    /// The real thing: standard error comes with standard output.
+    #[tokio::test]
+    async fn a_command_runs_on_this_machine() {
+        let home = tempfile::tempdir().unwrap();
+        let computer = LocalComputer::new(home.path().to_owned());
+        let input =
+            json!({ "command": "echo hi > a.txt; cat a.txt nope 2>&1" });
+        let mut sink = crate::test_utils::RecordingSink::default();
+        let item = NodeId::from_array([1; 16]);
+        let mut cx = ToolContext::new(&computer, &mut sink, item);
+        let result = ShellTool.run(input, &mut cx).await;
+        let text = failure(result);
+        assert!(text.starts_with("hi\ncat: nope"), "{text}");
+        assert!(text.ends_with("Command exited with code 1"), "{text}");
+        assert!(Path::new(&home.path().join("a.txt")).exists());
+    }
+}
