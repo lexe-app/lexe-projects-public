@@ -19,7 +19,8 @@
 //! what depends on it, as the nodes a home writes after a rejected one.
 //!
 //! - Devices write `home`, `settings` and `delete`; a home writing one is
-//!   rejected. Anyone may write a `request`.
+//!   rejected. A device may write any `request`, and a home only one of itself:
+//!   about its chat or routine, or for a new chat or fork on it.
 //! - A chat's `chat`, `node` and `head` records are its home's, and a routine's
 //!   are its home's: another writer's are rejected. A home is a writer some
 //!   `home` record named.
@@ -492,6 +493,11 @@ impl Model {
             (_, None, Some(chat)) =>
                 self.chat_home(chat).ok_or(Rejection::UnknownChat)?,
         };
+        // A home asks only of itself.
+        let writer = self.home_of(name.writer);
+        if writer.is_some_and(|writer| writer != home) {
+            return Err(Rejection::NotItsHome);
+        }
         match self.homes.get(&home) {
             None => return Err(Rejection::UnknownHome),
             Some(home) if home.retired => return Err(Rejection::HomeRetired),
@@ -1696,6 +1702,59 @@ mod test {
         log.ok(device(), home_body(laptop, false));
         log.ok(laptop, prompt_body());
         assert_eq!(log.model.next_n(&laptop.into()), 1);
+    }
+
+    /// A home asks only of itself: about its chats and routines, or for a
+    /// new chat or a fork on it. So the cloud home, and whoever holds its
+    /// key, can ask nothing of a machine home.
+    #[test]
+    fn a_home_requests_only_of_itself() {
+        let mut log = Log::new();
+        let laptop = other_home();
+        log.ok(device(), home_body(laptop, false));
+        let (c, m) = (chat(1), chat(2));
+        log.request(new_chat(c));
+        log.ok(home(), chat_body(c, "Cats", None));
+        let to_laptop = log.request(new_chat_on(laptop, m));
+        log.ok(laptop, chat_body_on(laptop, m, "Taxes", None));
+
+        let fork = |chat, home, from_chat| Request::Fork {
+            chat,
+            home,
+            from_chat,
+            head: None,
+        };
+        let mine = [
+            send(c),
+            Request::Rename {
+                chat: c,
+                title: "Dogs".to_owned(),
+            },
+            new_chat(chat(3)),
+            fork(chat(4), home(), c),
+            fork(chat(5), home(), m),
+            Request::Routine(routine_of(home())),
+        ];
+        for request in mine {
+            log.ok(home(), Body::Request { request });
+        }
+        let others = [
+            send(m),
+            Request::SetHead {
+                chat: m,
+                head: None,
+            },
+            new_chat_on(laptop, chat(6)),
+            fork(chat(7), laptop, c),
+            Request::Routine(routine_of(laptop)),
+        ];
+        for request in others {
+            let rejection = log.rejects(home(), Body::Request { request });
+            assert_eq!(rejection, Rejection::NotItsHome);
+        }
+        let rejection = log.rejects(laptop, Body::Request { request: send(c) });
+        assert_eq!(rejection, Rejection::NotItsHome);
+        assert_eq!(pending(&log.model, laptop), [to_laptop]);
     }
 
     /// A writer's count that skips means the server withheld records.

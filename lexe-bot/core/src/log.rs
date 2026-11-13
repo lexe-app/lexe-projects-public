@@ -83,8 +83,8 @@ pub enum Body {
     Home(Home),
     /// From a device: the account's preferences. The latest wins.
     Settings(Settings),
-    /// From a device, or from a home for a routine or its local CLI:
-    /// something for a home to do.
+    /// From a device; or from a home, of itself only, for a routine or its
+    /// local CLI: something for a home to do.
     Request { request: Request },
     /// From a device: a chat's tombstone. It hides the chat and cancels its
     /// pending requests.
