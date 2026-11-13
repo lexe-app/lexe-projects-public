@@ -16,6 +16,7 @@ lexe-hex = "0.1.27"
 lexe-serde = "0.1.27"
 lexe-sha256 = "0.1.27"
 lexe-std = "0.1.27"
+proptest = "1"
 ring = "0.17"
 secrecy = "0.8"
 serde = { version = "1" }
