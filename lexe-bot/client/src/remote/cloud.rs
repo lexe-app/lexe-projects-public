@@ -177,8 +177,16 @@ impl Ctx {
                     proof, revocations, ..
                 },
             ) => {
+                // The floor the config pins, raised by what this device saw.
                 let mut policy = pinned.clone();
-                policy.floor = self.floor(pinned).await?;
+                let stored = self.floor(pinned).await?;
+                policy.floor = match (pinned.floor.clone(), stored) {
+                    (Some(pinned), Some(stored)) => Some(Floor {
+                        tree_size: pinned.tree_size.max(stored.tree_size),
+                        version: pinned.version.max(stored.version),
+                    }),
+                    (pinned, stored) => pinned.or(stored),
+                };
                 let collateral = relayed.collateral.ok_or_else(|| {
                     TaskError::other("The relay sent no collateral")
                 })?;

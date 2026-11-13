@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use dcap_qvl::QuoteCollateralV3;
 use futures_channel::{mpsc, oneshot};
 use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
@@ -44,11 +45,18 @@ use lexe_cloud_core::{
     hostd_api::ProvisionRequest,
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     keys::UserPk,
+    log::{
+        Checkpoint, Floor, InclusionProof, KeyId, LogEntry as CloudLogEntry,
+        LogEvent, LogPolicy, NoteSignature, ReleaseProof, SignatureType,
+        SignedEntry, SignedNote, leaf_hash, node_hash,
+    },
+    measure::Sha256Digest,
     provision::{
         DataDiskState, ProvisionKey, ProvisionKeyRequest,
         SealedProvisionRequest,
     },
-    session::HostSig,
+    release::ImageRelease,
+    session::{HostSig, TrustPolicy},
 };
 use lexe_crypto::{
     ed25519,
@@ -67,7 +75,7 @@ use tokio::{runtime::Handle, time::timeout};
 
 use crate::{
     client::{Client, Updates},
-    config::Config,
+    config::{Config, Environment},
     intent::Intent,
     platform::{
         BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Lease, Method,
@@ -114,6 +122,12 @@ struct Servers {
     wakes: u32,
     /// Loses the answer to the next sign-up, which goes through.
     lose_signup_answer: bool,
+    /// What the relay proves of the host's release, and Intel's collateral
+    /// with it: `fake`, and none, unless set.
+    trust: Option<Value>,
+    collateral: Option<Value>,
+    /// What the host finds of the desktop's disk: blank, unless set.
+    disk: Option<DataDiskState>,
 }
 
 /// A `botd`'s end of its sessions.
@@ -488,8 +502,8 @@ impl Servers {
                 },
             },
             "tls_cert": base64(&host.cert_der),
-            "collateral": null,
-            "policy": { "kind": "fake" },
+            "collateral": self.collateral.clone(),
+            "policy": self.trust.clone().unwrap_or(json!({ "kind": "fake" })),
             "newer_release": null,
         }))
     }
@@ -497,11 +511,8 @@ impl Servers {
     fn provision_key(&mut self, body: &[u8]) -> Answer {
         let request = parse::<ProvisionKeyRequest>(body)?;
         let host = self.host.as_mut().unwrap();
-        let key = ProvisionKey::new(
-            &mut SysRng::new(),
-            request,
-            DataDiskState::Blank,
-        );
+        let disk = self.disk.unwrap_or(DataDiskState::Blank);
+        let key = ProvisionKey::new(&mut SysRng::new(), request, disk);
         let sig = host
             .signer
             .sign(&SystemRandom::new(), &key.transcript())
@@ -1104,13 +1115,18 @@ fn config() -> Config {
 
 /// A client on a fresh device, and the servers it talks to.
 fn client() -> (Client, Arc<TestPlatform>) {
+    client_with(config())
+}
+
+/// [`client`], of `config`.
+fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
     let platform = Arc::new(TestPlatform {
         native: NativePlatform::new(Handle::current()),
         servers: Arc::new(Mutex::new(Servers::default())),
         full: AtomicBool::new(false),
         leases: Arc::default(),
     });
-    (Client::new(config(), platform.clone()), platform)
+    (Client::new(config, platform.clone()), platform)
 }
 
 const PASSWORD: &str = "a long and unusual passphrase";
@@ -2088,3 +2104,228 @@ async fn one_client_at_a_time() {
         })
         .await;
 }
+
+/// A release log of the test's own, whose keys it holds.
+struct TestLog {
+    log: ed25519::KeyPair,
+    release: ed25519::KeyPair,
+    policy: LogPolicy,
+}
+
+impl TestLog {
+    fn new() -> Self {
+        let log = ed25519::KeyPair::from_seed(&[0x10; 32]);
+        let release = ed25519::KeyPair::from_seed(&[0x11; 32]);
+        let policy = LogPolicy {
+            allow_debug: false,
+            floor: None,
+            log_key: *log.public_key(),
+            log_name: "test.lexe.cloud/releases".to_owned(),
+            release_key: *release.public_key(),
+            witness_keys: Vec::new(),
+            witness_threshold: 0,
+        };
+        Self {
+            log,
+            release,
+            policy,
+        }
+    }
+
+    /// A proof of release `version`, the first of a log of `size` entries.
+    fn proof(&self, version: &str, size: u64) -> ReleaseProof {
+        let entry = CloudLogEntry {
+            published_at: 0,
+            event: LogEvent::Release {
+                version: version.parse().unwrap(),
+                image: ImageRelease {
+                    image_id: Sha256Digest::new([1; 32]),
+                    revision: "0".repeat(40),
+                    release_date: "2026-11-13".to_owned(),
+                    release_url: "https://example.com".to_owned(),
+                    debug: false,
+                    azure_cvm: None,
+                    tdx: None,
+                },
+            },
+        };
+        let text = format!("{}\n", serde_json::to_string(&entry).unwrap());
+        let entry =
+            SignedEntry(sign(&text, SignedEntry::KEY_NAME, &self.release));
+        let leaves = (0..size)
+            .map(|i| match i {
+                0 => leaf_hash(entry.0.as_str().as_bytes()),
+                i => leaf_hash(&i.to_be_bytes()),
+            })
+            .collect::<Vec<_>>();
+        let checkpoint = Checkpoint {
+            origin: self.policy.log_name.clone(),
+            tree_size: size,
+            root_hash: merkle::root(&leaves),
+        };
+        let checkpoint =
+            sign(&checkpoint.to_text(), &self.policy.log_name, &self.log);
+        ReleaseProof {
+            entry,
+            proof: InclusionProof {
+                leaf_index: 0,
+                hashes: merkle::path(0, &leaves),
+            },
+            checkpoint,
+        }
+    }
+
+    /// What the relay serves for `proof`.
+    fn trust(&self, proof: ReleaseProof) -> Value {
+        let trust = TrustPolicy::Log {
+            policy: self.policy.clone(),
+            proof,
+            revocations: Vec::new(),
+        };
+        serde_json::to_value(trust).unwrap()
+    }
+}
+
+/// `text` as a note signed by `key`, named `name`.
+fn sign(text: &str, name: &str, key: &ed25519::KeyPair) -> SignedNote {
+    let signature = NoteSignature {
+        name,
+        key_id: KeyId::new(name, SignatureType::Ed25519, key.public_key()),
+        signature: key.sign_raw(text.as_bytes()).as_slice().to_vec(),
+    };
+    SignedNote::new(text, &[signature]).unwrap()
+}
+
+/// RFC 9162's Merkle tree, over its leaves' hashes.
+mod merkle {
+    use super::*;
+
+    /// The largest power of 2 below `n`, n > 1.
+    fn split(n: usize) -> usize {
+        1 << (usize::BITS - 1 - (n - 1).leading_zeros())
+    }
+
+    pub(super) fn root(leaves: &[Sha256Digest]) -> Sha256Digest {
+        match leaves {
+            [leaf] => *leaf,
+            _ => {
+                let (left, right) = leaves.split_at(split(leaves.len()));
+                node_hash(&root(left), &root(right))
+            }
+        }
+    }
+
+    /// The audit path of leaf `m`.
+    pub(super) fn path(m: usize, leaves: &[Sha256Digest]) -> Vec<Sha256Digest> {
+        if leaves.len() == 1 {
+            return Vec::new();
+        }
+        let k = split(leaves.len());
+        let (left, right) = leaves.split_at(k);
+        match m < k {
+            true => [path(m, left), vec![root(right)]].concat(),
+            false => [path(m - k, right), vec![root(left)]].concat(),
+        }
+    }
+}
+
+/// With a release log pinned, a host is trusted only on a proof from that
+/// log, at or above the floor that the config pins and the device saw, and
+/// with real evidence: never a fake one, as only a dev stack's.
+#[tokio::test]
+async fn verifies_the_host_against_the_pinned_log() {
+    let log = TestLog::new();
+    let mut pinned = log.policy.clone();
+    pinned.floor = Some(Floor {
+        tree_size: 1,
+        version: "0.2.0".parse().unwrap(),
+    });
+    let config = Config {
+        environment: Environment::Staging,
+        release_log: Some(pinned.clone()),
+        ..config()
+    };
+    let (client, platform) = client_with(config);
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+
+    // Each case's refusal says something else, so a new one shows.
+    let mut last = None;
+    let mut wake = async |trust: Value| {
+        platform.servers().trust = Some(trust);
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        let failed = |w: &Watch| {
+            let state = w.homes.iter().find(|h| h.id == home.to_string());
+            match state.map(|h| &h.state) {
+                Some(HomeState::Failed { error }) =>
+                    Some(error.message.clone()),
+                _ => None,
+            }
+        };
+        let new =
+            |w: &Watch| failed(w).is_some_and(|m| Some(&m) != last.as_ref());
+        watch.until("a refusal", new).await;
+        last = failed(&watch);
+        last.clone().unwrap()
+    };
+
+    // Fake evidence's policy proves nothing.
+    let refused = wake(json!({ "kind": "fake" })).await;
+    assert!(refused.contains("proved no release"), "{refused}");
+
+    // A release below the pinned floor, even with a lower floor stored.
+    let collateral = QuoteCollateralV3 {
+        pck_crl_issuer_chain: String::new(),
+        root_ca_crl: Vec::new(),
+        pck_crl: Vec::new(),
+        tcb_info_issuer_chain: String::new(),
+        tcb_info: String::new(),
+        tcb_info_signature: Vec::new(),
+        qe_identity_issuer_chain: String::new(),
+        qe_identity: String::new(),
+        qe_identity_signature: Vec::new(),
+        pck_certificate_chain: None,
+    };
+    platform.servers().collateral =
+        Some(serde_json::to_value(collateral).unwrap());
+    let floor_key =
+        format!("release-floor:{}:{}", pinned.log_name, pinned.log_key);
+    let stored = Floor {
+        tree_size: 5,
+        version: "0.1.0".parse().unwrap(),
+    };
+    let stored = serde_json::to_vec(&stored).unwrap();
+    platform
+        .native
+        .store(floor_key, Some(stored))
+        .await
+        .unwrap();
+    let refused = wake(log.trust(log.proof("0.1.0", 8))).await;
+    assert!(refused.contains("older than release 0.2.0"), "{refused}");
+
+    // A checkpoint smaller than the stored floor's.
+    let refused = wake(log.trust(log.proof("0.3.0", 4))).await;
+    assert!(refused.contains("smaller than tree size 5"), "{refused}");
+
+    // A proof signed by another log key.
+    let other = TestLog {
+        log: ed25519::KeyPair::from_seed(&[0x20; 32]),
+        ..TestLog::new()
+    };
+    let refused = wake(log.trust(other.proof("0.3.0", 6))).await;
+    assert!(
+        refused.contains("no signature from the log key"),
+        "{refused}"
+    );
+
+    // Past the log, the evidence is checked, and fake evidence fails.
+    let refused = wake(log.trust(log.proof("0.3.0", 6))).await;
+    assert!(!refused.contains("older") && !refused.contains("smaller"));
+    assert!(refused.contains("failed a check"), "{refused}");
+    assert!(platform.servers().provisioned.is_empty());
+}
+
