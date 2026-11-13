@@ -63,6 +63,12 @@ and a replica of the log's ciphertext, as a cache, so a home killed anywhere
 picks up from the log.
 A stop is not in the log, so a home killed after a stop reached it, and
 before the stopped turn ended, goes on with the turn when it starts again.
+Nor is a home that stops cleanly, as when lexe.cloud puts an idle desktop
+to sleep, the user stopping its turns: a running turn stays open in the
+log, and its chat shows as running, until the next start goes on with it;
+a tool call cut off then gets a result that says it was interrupted.
+While a turn is open, a cloud home that stops leaves its alarm at once, so
+that it is woken again to finish.
 A routine runs as a request the home writes with `run` naming the
 occurrence, so the log has each routine's last run, and a home that was
 down runs once what came due meanwhile: the latest occurrence it missed.

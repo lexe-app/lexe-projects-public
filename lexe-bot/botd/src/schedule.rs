@@ -177,8 +177,15 @@ pub async fn run(home: Arc<Home>) {
             Some(_) = firing.join_next() => (),
             () = home.log.halts() => (),
             () = home.stopped() => {
+                // A turn the stop left open is to go on at once.
                 if cloud {
-                    alarm.leave(&home, due.alarm).await;
+                    let id = home.id();
+                    let open = home.log.read(|model| {
+                        let mut pending = model.pending(&id);
+                        pending.any(|pending| pending.request.is_turn())
+                    });
+                    let at = if open { Some(time::now_ms()) } else { due.alarm };
+                    alarm.leave(&home, at).await;
                 }
                 return;
             }

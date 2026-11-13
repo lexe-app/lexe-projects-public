@@ -178,8 +178,9 @@ impl Running {
         })
     }
 
-    /// Stops cleanly: stops the turns and answers them, leaves the alarm
-    /// and reports the usage, then ends every task.
+    /// Stops cleanly: stops the turns without answering them, so that the
+    /// next start goes on with them, leaves the alarm and reports the
+    /// usage, then ends every task.
     pub async fn stop(mut self) {
         tracing::info!("Stopping");
         self.home.shutdown.send_replace(true);

@@ -64,10 +64,13 @@ pub async fn dispatch(home: Arc<Home>) {
                         ChatLane::new(home.clone(), chat, stops).run().await,
                     None => routine_lane(&home).await,
                 };
-                if let Err(error) = result {
-                    tracing::warn!("Lane {key:?} failed: {error}");
-                    // Its next start picks up from the log.
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                match result {
+                    Ok(()) | Err(AppendError::Stopped) => (),
+                    Err(error) => {
+                        tracing::warn!("Lane {key:?} failed: {error}");
+                        // Its next start picks up from the log.
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
                 }
                 home.lanes.lock().unwrap().remove(&key);
             });
@@ -232,6 +235,7 @@ impl ChatLane {
         // A change being answered, polled beside the turn, so that neither
         // waits on the other.
         let mut answering = None::<Answering>;
+        let mut interrupted = false;
         let end = {
             let run =
                 home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
@@ -280,11 +284,18 @@ impl ChatLane {
                         }
                     }
                     Some(()) = self.stops.recv() => handed.stop(),
-                    () = home.stopped(), if !*handed.stopped.borrow() =>
-                        handed.stop(),
+                    () = home.stopped(), if !interrupted => {
+                        interrupted = true;
+                        handed.interrupt();
+                    }
                 }
             }
         };
+        // A stopping home leaves the turn open in the log, unanswered, as if
+        // killed, for its next start to go on with.
+        if home.stopping() {
+            return Ok(());
+        }
         // A change still being answered, and a stopped turn's node, may be
         // on their way to the log, ahead of the turn's ack.
         if let Some(answering) = answering {
@@ -380,9 +391,14 @@ impl Handed {
         }
     }
 
-    /// Stops the turn, even one waiting for its sink.
+    /// Stops the turn, even one waiting for its sink, as the user asked.
     fn stop(&self) {
         self.stopped.send_replace(true);
+        self.handle.stop();
+    }
+
+    /// Stops the turn as the home stops, which isn't the user's stop.
+    fn interrupt(&self) {
         self.handle.stop();
     }
 
@@ -455,6 +471,11 @@ impl TurnSink for ChatSink {
         mut payload: Payload,
         harness: Option<String>,
     ) -> Result<(), SinkError> {
+        // A stopping home stores no more of a turn, as if killed, so that
+        // its next start goes on with it.
+        if self.home.stopping() {
+            return Err(SinkError("The home is stopping".to_owned()));
+        }
         let tie = self.ties.lock().unwrap().remove(&item);
         let mut re = None;
         match (tie, &mut payload) {

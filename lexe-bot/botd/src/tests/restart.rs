@@ -265,3 +265,37 @@ async fn a_home_starts_only_with_its_named_key() {
     assert_eq!(fs::read_to_string(&path).unwrap(), named);
     assert_eq!(start(&world).await, None);
 }
+
+/// A clean stop isn't the user's: a running turn stays open in the log,
+/// unanswered, as if the home were killed, the cloud home's alarm is now,
+/// and the next start goes on with the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_stop_leaves_the_turn_open() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let scripts = vec![vec![exec("c1", "ls"), Step::Wait]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "list files");
+    world
+        .path_is(c, &["user: list files", "call c1", "result c1: ran ls"])
+        .await;
+    running.stop().await;
+
+    let model = world.model();
+    assert!(model.pending(&home).any(|pending| pending.re == new));
+    let alarm = world.backend.alarm(&home).flatten().unwrap();
+    assert!(alarm <= crate::time::now_secs());
+
+    let (running, _) = world.start(vec![vec![say("Two files")]]).await;
+    world.answered(new).await;
+    let expected = [
+        "user: list files",
+        "call c1",
+        "result c1: ran ls",
+        "assistant: Two files",
+    ];
+    world.path_is(c, &expected).await;
+    assert_clean(&world.model(), &home);
+    running.stop().await;
+}
