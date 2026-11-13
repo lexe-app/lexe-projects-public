@@ -14,7 +14,11 @@ number: string, email: string | null,
  * A `change_password` is under way. A `password_changed` update says
  * how it ended.
  */
-changing_password: boolean, };
+changing_password: boolean, 
+/**
+ * How this device's copy of the account's log stands.
+ */
+sync: SyncView, };
 
 /**
  * A table column's alignment.
@@ -376,6 +380,26 @@ account: string,
  * Why the last unlock failed.
  */
 error: ErrorView | null, };
+
+/**
+ * Where this device's copy of the log is, tagged by its `kind`.
+ */
+export type SyncState = { "kind": "connecting" } | { "kind": "live" } | { "kind": "offline", error: ErrorView, } | { "kind": "refused", error: ErrorView, };
+
+/**
+ * How this device's copy of the account's log stands.
+ */
+export type SyncView = { state: SyncState, 
+/**
+ * Records that the server withheld, which their writers' counts
+ * skipping show: what the chats may be missing.
+ */
+withheld: number, 
+/**
+ * Records in the log that their writers didn't sign, which nothing
+ * shows.
+ */
+forged: number, };
 
 /**
  * Where a tool call is.

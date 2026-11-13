@@ -64,10 +64,13 @@ pub trait Platform: MaybeSendSync + 'static {
         request: HttpRequest,
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>>;
 
-    /// Opens a WebSocket to `url` (`wss://` or `ws://`).
+    /// Opens a WebSocket to `url` (`wss://` or `ws://`), which closes, as if
+    /// the server had closed it, on a message longer than
+    /// `max_message_len`.
     fn connect(
         &self,
         url: String,
+        max_message_len: usize,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>>;
 
     // --- Storage --- //
@@ -135,6 +138,9 @@ pub struct HttpRequest {
     /// e.g. `("authorization", "Bearer …")`.
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
+    /// The longest response body taken. A longer one fails, read no
+    /// further where the platform can stop it.
+    pub max_response_len: usize,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -173,6 +179,9 @@ pub enum PlatformError {
     Network(String),
     #[error("Storage error: {0}")]
     Storage(String),
+    /// The server sent more than the client takes.
+    #[error("The server sent more than {max} bytes")]
+    TooLong { max: usize },
     /// This platform doesn't offer the service.
     #[error("Not supported on this platform: {0}")]
     Unsupported(&'static str),

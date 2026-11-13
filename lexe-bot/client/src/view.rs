@@ -99,6 +99,38 @@ pub struct AccountView {
     /// A `change_password` is under way. A `password_changed` update says
     /// how it ended.
     pub changing_password: bool,
+    /// How this device's copy of the account's log stands.
+    pub sync: SyncView,
+}
+
+/// How this device's copy of the account's log stands.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct SyncView {
+    pub state: SyncState,
+    /// Records that the server withheld, which their writers' counts
+    /// skipping show: what the chats may be missing.
+    pub withheld: u64,
+    /// Records in the log that their writers didn't sign, which nothing
+    /// shows.
+    pub forged: u64,
+}
+
+/// Where this device's copy of the log is, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SyncState {
+    /// Reaching the server.
+    Connecting,
+    /// Up to date, and taking each record as the server appends it.
+    Live,
+    /// The server can't be reached: the chats are as of the last sync, and
+    /// the client tries again.
+    Offline { error: ErrorView },
+    /// The server's log is shorter than this device's copy, or differs from
+    /// it. The client keeps its copy, and reads and sends nothing more.
+    Refused { error: ErrorView },
 }
 
 /// A model a user may choose, for a chat or as the default.

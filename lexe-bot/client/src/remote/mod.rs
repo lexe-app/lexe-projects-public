@@ -5,6 +5,8 @@
 //!   password.
 //! - [`cloud`]: waking and provisioning the cloud home.
 //! - [`http`]: the servers' APIs.
+//! - [`sessions`]: the agent sessions with the homes, and pairing.
+//! - [`sync`]: the replica of the log, and appending to it.
 //!
 //! What the device keeps, through the platform: its own identity and the
 //! account's seed as secrets, the latter only where the platform keeps
@@ -14,9 +16,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
 };
 
-use futures_channel::mpsc::UnboundedSender;
+use futures_channel::mpsc::{self, UnboundedSender};
 use lexe_bot_core::{
     api::{
         AuthRequest, AuthResponse, ModelsResponse, SignedPayload, SignedRequest,
@@ -30,7 +33,8 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    client::{Backend, Client, Effect, Inner, Session, State},
+    account::AccountState,
+    client::{Account, Backend, Client, Effect, Inner, Session, State},
     config::Config,
     keys::{Device, Keys},
     platform::{BoxFuture, Platform, PlatformError},
@@ -45,6 +49,7 @@ mod accounts;
 mod cloud;
 mod http;
 mod sessions;
+mod sync;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test;
 
@@ -80,6 +85,8 @@ struct Shared {
     waking: BTreeSet<HomeId>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
+    /// Tells the sync task that this device wrote.
+    outbox: Option<UnboundedSender<()>>,
 }
 
 /// What the device keeps of its account: enough to unlock it offline.
@@ -152,8 +159,12 @@ impl Backend for Remote {
                 ctx.command(home, Command::Pair(code));
                 return;
             }
-            // TODO(ai): The log, once records are signed.
-            Effect::Append(_) => return,
+            Effect::Append(_) => {
+                if let Some(outbox) = &ctx.lock().outbox {
+                    let _ = outbox.unbounded_send(());
+                }
+                return;
+            }
         };
         inner.platform.spawn(task);
     }
@@ -184,6 +195,9 @@ impl Remote {
 }
 
 impl Ctx {
+    /// The longest wait before connecting again.
+    const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
     // --- Storage --- //
 
     const DEVICE: &str = "device";
@@ -194,19 +208,25 @@ impl Ctx {
     /// kept.
     async fn start(&self) {
         let session = match self.load().await {
-            Ok(session) => session,
+            Ok(None) => Session::SignedOut { error: None },
+            Ok(Some((account, None))) => Session::Locked {
+                number: account.number,
+                error: None,
+            },
+            Ok(Some((account, Some(keys)))) =>
+                return self.unlock_with(&account, keys).await,
             Err(e) => Session::SignedOut {
                 error: Some(e.view()),
             },
         };
-        let ready = matches!(session, Session::Ready(_));
         self.set_session(session);
-        if ready {
-            self.ready();
-        }
     }
 
-    async fn load(&self) -> Result<Session, TaskError> {
+    /// The account the device keeps, if any, with its keys if it keeps the
+    /// seed.
+    async fn load(
+        &self,
+    ) -> Result<Option<(StoredAccount, Option<Keys>)>, TaskError> {
         let device =
             match self.platform.load_secret(Self::DEVICE.into()).await? {
                 Some(json) => serde_json::from_slice::<Device>(&json)
@@ -227,19 +247,9 @@ impl Ctx {
         shared.device = Some(device);
         shared.account = account.clone();
         drop(shared);
-        let Some(account) = account else {
-            return Ok(Session::SignedOut { error: None });
-        };
-        let Some(seed) = seed.and_then(|seed| <[u8; 32]>::try_from(seed).ok())
-        else {
-            return Ok(Session::Locked {
-                number: account.number,
-                error: None,
-            });
-        };
-        Ok(Session::Ready(
-            self.open(&account, Keys::from_seed_bytes(seed)),
-        ))
+        let seed = seed.and_then(|seed| <[u8; 32]>::try_from(seed).ok());
+        let keys = seed.map(Keys::from_seed_bytes);
+        Ok(account.map(|account| (account, keys)))
     }
 
     /// A new identity for this device, kept.
@@ -275,17 +285,14 @@ impl Ctx {
 
     // --- The client --- //
 
-    /// The account as the client holds it, unlocked.
-    fn open(
-        &self,
-        account: &StoredAccount,
-        keys: Keys,
-    ) -> Box<crate::client::Account> {
+    /// The account as the client holds it, unlocked, before it reads the
+    /// replica.
+    fn open(&self, account: &StoredAccount, keys: Keys) -> Box<Account> {
         let device = self.lock().device.clone().expect("Loaded at start");
         let account_pk = *keys.account.public_key();
-        let mut state = crate::account::AccountState::new(device.writer, account_pk);
+        let mut state = AccountState::new(device.writer, account_pk);
         state.device_name = Some(self.config.device_name.clone());
-        Box::new(crate::client::Account {
+        Box::new(Account {
             number: account.number,
             email: account.email.clone(),
             changing_password: false,
@@ -294,9 +301,34 @@ impl Ctx {
         })
     }
 
+    /// Opens the account with its keys and reads the replica; then the
+    /// account is ready.
+    async fn unlock_with(&self, account: &StoredAccount, keys: Keys) {
+        let session = match self.read_replica(self.open(account, keys)).await {
+            Ok(account) => Session::Ready(account),
+            Err(e) => Session::Locked {
+                number: account.number,
+                error: Some(e.view()),
+            },
+        };
+        let ready = matches!(session, Session::Ready(_));
+        self.set_session(session);
+        if ready {
+            self.ready();
+        }
+    }
+
     /// Starts what an unlocked account runs.
     fn ready(&self) {
-        // TODO(ai): Sync the log, once records are signed.
+        let (outbox, wrote) = mpsc::unbounded();
+        let mut shared = self.lock();
+        shared.outbox = Some(outbox);
+        let epoch = shared.epoch;
+        drop(shared);
+        let ctx = self.clone();
+        let sync = async move { ctx.sync(epoch, wrote).await };
+        self.platform.spawn(Box::pin(sync));
+
         let ctx = self.clone();
         let homes = async move { ctx.watch_homes().await };
         self.platform.spawn(Box::pin(homes));
@@ -338,6 +370,7 @@ impl Ctx {
         shared.token = None;
         shared.cloud_token = None;
         shared.sessions.clear();
+        shared.outbox = None;
         shared.account.clone()
     }
 
@@ -364,13 +397,23 @@ impl Ctx {
         &self,
         read: impl FnOnce(&Keys) -> R,
     ) -> Result<R, TaskError> {
+        self.read_account(|account| read(&account.keys))
+    }
+
+    /// Reads the unlocked account.
+    fn read_account<R>(
+        &self,
+        read: impl FnOnce(&Account) -> R,
+    ) -> Result<R, TaskError> {
         let client = self.client.upgrade().ok_or(TaskError::Stopped)?;
-        let mut read = Some(read);
-        client.read(|state| match &state.session {
-            Session::Ready(account) | Session::RecoveryCode { account, .. } =>
-                Ok(read.take().expect("Once")(&account.keys)),
-            _ => Err(TaskError::Stopped),
-        })
+        client
+            .read(|state| state.session.account().map(read))
+            .ok_or(TaskError::Stopped)
+    }
+
+    /// The backend's URL for WebSockets.
+    fn ws_base(&self) -> String {
+        self.config.backend_url.replacen("http", "ws", 1)
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -438,6 +481,10 @@ fn fresh(token: &Token, now: u64) -> bool {
 impl TaskError {
     fn storage(message: String) -> Self {
         Self::Platform(PlatformError::Storage(message))
+    }
+
+    fn other(message: &str) -> Self {
+        Self::Other(ErrorView::new(ErrorKind::Other, message))
     }
 
     /// What to tell the user.

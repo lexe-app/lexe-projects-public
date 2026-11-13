@@ -59,8 +59,8 @@ impl Ctx {
         true => Duration::from_millis(100),
         false => Duration::from_secs(30),
     };
-    /// The longest wait before connecting to a home again.
-    const MAX_BACKOFF: Duration = Duration::from_secs(60);
+    /// The longest message a home's session sends: one Noise message.
+    const MAX_RELAYED: usize = 65_535;
 
     /// Keeps the homes' states, and a session with each that is up, while
     /// the account is unlocked.
@@ -170,9 +170,10 @@ impl Ctx {
         commands: &mut (impl stream::Stream<Item = Input> + Unpin),
     ) -> Result<Ended, TaskError> {
         let token = self.token().await?;
-        let base = self.config.backend_url.replacen("http", "ws", 1);
+        let base = self.ws_base();
         let url = format!("{base}/v1/relay/client?home={home}");
-        let Socket { tx, rx } = self.platform.connect(url).await?;
+        let Socket { tx, rx } =
+            self.platform.connect(url, Self::MAX_RELAYED).await?;
         let first = serde_json::to_string(&TokenMessage { token })
             .expect("A token serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(first));
@@ -251,6 +252,9 @@ impl Ctx {
         };
         match event {
             ClientEvent::Open | ClientEvent::Paired => {
+                if self.is_cloud(home) {
+                    self.keep_deposit(home);
+                }
                 self.connection(
                     home,
                     HomeState::Online {

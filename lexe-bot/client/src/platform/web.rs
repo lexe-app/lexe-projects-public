@@ -185,6 +185,7 @@ impl Platform for WebPlatform {
         request: HttpRequest,
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>> {
         Box::pin(async move {
+            let max = request.max_response_len;
             let init = RequestInit::new();
             init.set_method(match request.method {
                 Method::Get => "GET",
@@ -205,18 +206,33 @@ impl Platform for WebPlatform {
                 .await
                 .map_err(network)?
                 .unchecked_into::<Response>();
+            // A browser buffers a body before the page sees it, so a body
+            // too long fails once it has arrived, unless its length says so
+            // first.
+            let declared = response.headers().get("content-length").ok();
+            let declared = declared.flatten().and_then(|len| len.parse().ok());
+            if declared.is_some_and(|len: usize| len > max) {
+                return Err(PlatformError::TooLong { max });
+            }
             let body = response.array_buffer().map_err(network)?;
             let body = JsFuture::from(body).await.map_err(network)?;
+            let body = Uint8Array::new(&body);
+            if body.length() as usize > max {
+                return Err(PlatformError::TooLong { max });
+            }
             Ok(HttpResponse {
                 status: response.status(),
-                body: Uint8Array::new(&body).to_vec(),
+                body: body.to_vec(),
             })
         })
     }
 
+    /// A browser takes the whole of a message before the page sees it, so
+    /// a message too long closes the socket once it has arrived.
     fn connect(
         &self,
         url: String,
+        max_message_len: usize,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         Box::pin(async move {
             let socket = WebSocket::new(&url).map_err(network)?;
@@ -228,6 +244,7 @@ impl Platform for WebPlatform {
             let in_tx = Rc::new(RefCell::new(Some(in_tx)));
             let on_message = Closure::<dyn FnMut(MessageEvent)>::new({
                 let in_tx = in_tx.clone();
+                let socket = socket.clone();
                 move |event: MessageEvent| {
                     let data = event.data();
                     let message = match data.as_string() {
@@ -236,6 +253,15 @@ impl Platform for WebPlatform {
                             Uint8Array::new(&data).to_vec(),
                         ),
                     };
+                    let len = match &message {
+                        SocketMessage::Text(text) => text.len(),
+                        SocketMessage::Binary(data) => data.len(),
+                    };
+                    if len > max_message_len {
+                        in_tx.borrow_mut().take();
+                        let _ = socket.close();
+                        return;
+                    }
                     if let Some(in_tx) = in_tx.borrow().as_ref() {
                         let _ = in_tx.unbounded_send(message);
                     }
@@ -519,6 +545,7 @@ mod test {
             url: "data:text/plain,hello".to_owned(),
             headers: vec![("accept".to_owned(), "text/plain".to_owned())],
             body: None,
+            max_response_len: 5,
         };
         let response = platform.fetch(request).await.unwrap();
         assert_eq!(response.status, 200);
@@ -529,10 +556,12 @@ mod test {
             url: "http://127.0.0.1:1/".to_owned(),
             headers: Vec::new(),
             body: Some(b"{}".to_vec()),
+            max_response_len: 100,
         };
         let error = platform.fetch(refused).await.unwrap_err();
         assert!(matches!(error, PlatformError::Network(_)), "{error}");
-        let error = platform.connect("ws://127.0.0.1:1/".to_owned()).await;
+        let refused = platform.connect("ws://127.0.0.1:1/".to_owned(), 100);
+        let error = refused.await;
         assert!(matches!(error, Err(PlatformError::Network(_))));
     }
 

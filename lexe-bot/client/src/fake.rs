@@ -55,7 +55,7 @@ use crate::{
     platform::{BoxFuture, Platform},
     view::{
         ComputerView, CreditsView, ErrorKind, ErrorView, HomeState,
-        PairingState, SessionStep, SessionTask, WakeStep,
+        PairingState, SessionStep, SessionTask, SyncState, WakeStep,
     },
 };
 
@@ -1359,6 +1359,7 @@ impl World {
         }
         state.credits = self.credits();
         state.models = script::models();
+        state.sync = SyncState::Live;
         Account {
             number: self.account,
             email: self.email.clone(),

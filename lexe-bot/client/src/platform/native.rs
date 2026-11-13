@@ -16,7 +16,8 @@ use lexe_bot_core::api::{LogEntry, SealedRecord};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::runtime::Handle;
 use tokio_tungstenite::{
-    Connector, connect_async_tls_with_config, tungstenite::Message,
+    Connector, connect_async_tls_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
 };
 
 use crate::platform::{
@@ -188,10 +189,24 @@ impl Platform for NativePlatform {
         if let Some(body) = request.body {
             builder = builder.body(body);
         }
+        let max = request.max_response_len;
         Box::pin(async move {
-            let response = builder.send().await.map_err(network)?;
+            let mut response = builder.send().await.map_err(network)?;
             let status = response.status().as_u16();
-            let body = response.bytes().await.map_err(network)?.to_vec();
+            let too_long = PlatformError::TooLong { max };
+            if response
+                .content_length()
+                .is_some_and(|len| len > max as u64)
+            {
+                return Err(too_long);
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(network)? {
+                if body.len() + chunk.len() > max {
+                    return Err(too_long);
+                }
+                body.extend_from_slice(&chunk);
+            }
             Ok(HttpResponse { status, body })
         })
     }
@@ -199,12 +214,20 @@ impl Platform for NativePlatform {
     fn connect(
         &self,
         url: String,
+        max_message_len: usize,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         let connector = Connector::Rustls(self.tls.clone());
         let runtime = self.runtime.clone();
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(max_message_len))
+            .max_frame_size(Some(max_message_len));
         Box::pin(async move {
-            let connected =
-                connect_async_tls_with_config(url, None, true, Some(connector));
+            let connected = connect_async_tls_with_config(
+                url,
+                Some(config),
+                true,
+                Some(connector),
+            );
             let (socket, _) = connected.await.map_err(network)?;
             let (mut sink, mut stream) = socket.split();
             let (in_tx, in_rx) = mpsc::unbounded();
@@ -519,8 +542,9 @@ mod test {
             url,
             headers: vec![("authorization".to_owned(), "Bearer t".to_owned())],
             body: Some(b"{}".to_vec()),
+            max_response_len: 2,
         };
-        let response = platform.fetch(request).await.unwrap();
+        let response = platform.fetch(request.clone()).await.unwrap();
         assert_eq!(response.status, 409);
         assert_eq!(response.body, b"no");
 
@@ -529,6 +553,7 @@ mod test {
             url: "http://127.0.0.1:1/".to_owned(),
             headers: Vec::new(),
             body: None,
+            max_response_len: 100,
         };
         let error = platform.fetch(nowhere).await.unwrap_err();
         assert!(matches!(error, PlatformError::Network(_)));
@@ -551,7 +576,7 @@ mod test {
         });
 
         let platform = NativePlatform::new(Handle::current());
-        let mut socket = platform.connect(url).await.unwrap();
+        let mut socket = platform.connect(url, 100).await.unwrap();
         let messages = [
             SocketMessage::Text("hi".to_owned()),
             SocketMessage::Binary(vec![1, 2]),
@@ -562,6 +587,50 @@ mod test {
         let echoed = socket.rx.by_ref().take(2).collect::<Vec<_>>().await;
         assert_eq!(echoed, messages);
         // The server's close ends the stream.
+        assert_eq!(socket.rx.next().await, None);
+    }
+
+    /// An answer or a message longer than the caller takes is refused,
+    /// not read whole.
+    #[tokio::test]
+    async fn refuses_what_is_too_long() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // An answer that says its length, one that doesn't, then a socket
+        // that sends a message of 3 bytes.
+        tokio::spawn(async move {
+            let answers = [
+                "content-length: 3\r\n\r\nabc",
+                "transfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            ];
+            for answer in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await.unwrap();
+                let response =
+                    format!("HTTP/1.1 200 OK\r\nconnection: close\r\n{answer}");
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket =
+                tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(Message::binary(vec![0; 3])).await.unwrap();
+            let _ = socket.next().await;
+        });
+
+        let platform = NativePlatform::new(Handle::current());
+        for _ in 0..2 {
+            let request = HttpRequest {
+                method: Method::Get,
+                url: format!("http://{addr}/"),
+                headers: Vec::new(),
+                body: None,
+                max_response_len: 2,
+            };
+            let error = platform.fetch(request).await.unwrap_err();
+            assert!(matches!(error, PlatformError::TooLong { max: 2 }));
+        }
+        let url = format!("ws://{addr}/");
+        let mut socket = platform.connect(url, 2).await.unwrap();
         assert_eq!(socket.rx.next().await, None);
     }
 }

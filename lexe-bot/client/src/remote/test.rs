@@ -12,15 +12,20 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 use lexe_bot_core::{
     api::{
-        Account as BotAccount, AuthResponse, BotErrorKind, ErrorResponse,
-        HomeStatus, HomesResponse, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, PutHomeRequest,
+        Account as BotAccount, AppendRequest, AppendResponse, AuthResponse,
+        BotErrorKind, ErrorResponse, HomeStatus, HomesResponse, LiveStart,
+        LogEntry, LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        LoginStartResponse, PutHomeRequest, ReadResponse, SealedRecord,
         SetPasswordRequest, SignedPayload, SignedRequest, SignupResponse,
         TokenMessage,
     },
-    ids::{AccountNumber, HomeId, WriterId},
-    keys::{BotSeed, HomeKey, KdfParams, SealedSeed, SessionPsk},
-    log::{Body, Home, HomeKind, Record, SignedRecord},
+    ids::{AccountNumber, HomeId, ModelId, NodeId, WriterId},
+    keys::{AgentSecret, BotSeed, HomeKey, KdfParams, SealedSeed, SessionPsk},
+    log::{
+        Body, Home, HomeKind, Node, Outcome, Payload, Record, Request,
+        model::{Model, PendingRequest},
+    },
+    seal::LogKey,
     session::{
         ComputerState, HomeEvent, HomeSession, HomeSessionConfig, PairingCode,
         ToClient, ToHome,
@@ -67,8 +72,8 @@ use crate::{
     },
     update::Update,
     view::{
-        ComputerView, ErrorKind, HomeState, PairingState, SessionStep,
-        SessionView, WakeStep,
+        Block, BlockContent, ChatSummary, ComputerView, ErrorKind, HomeState,
+        PairingState, SessionStep, SessionView, SyncState, WakeStep,
     },
 };
 
@@ -91,6 +96,11 @@ struct Servers {
     provisioned: Vec<ProvisionRequest>,
     /// The homes whose `botd` is connected, as each knows the account.
     botds: BTreeMap<HomeId, FakeBotd>,
+    logs: BTreeMap<AccountNumber, Vec<LogEntry>>,
+    /// The server ends of the live sockets, by account.
+    live: Vec<(AccountNumber, mpsc::UnboundedSender<SocketMessage>)>,
+    /// Refuses appends, as a server out of service would.
+    refuse_appends: bool,
 }
 
 /// A `botd`'s end of its sessions.
@@ -157,6 +167,9 @@ impl Servers {
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
                 self.put_home(bearer, path, &body),
             (Method::Get, "/v1/homes") => self.list_homes(bearer),
+            (Method::Post, "/v1/log/append") => self.append(bearer, &body, now),
+            (Method::Get, "/v1/log/read") =>
+                self.read_log(bearer, path.split_once('?').unwrap().1),
             (Method::Get, "/v1/models") => bot_account(bearer).map(|_| {
                 json!({
                     "models": [
@@ -312,6 +325,66 @@ impl Servers {
         });
         Ok(json!(HomesResponse {
             homes: homes.collect()
+        }))
+    }
+
+    fn append(
+        &mut self,
+        bearer: Option<Bearer>,
+        body: &[u8],
+        now: u64,
+    ) -> Answer {
+        let account = bot_account(bearer)?;
+        if self.refuse_appends {
+            return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
+        }
+        let request = parse::<AppendRequest>(body)?;
+        let first_seq = self.push(account, request.records, now);
+        Ok(json!(AppendResponse { first_seq }))
+    }
+
+    /// Appends `records` to `account`'s log, and sends them to its live
+    /// sockets.
+    fn push(
+        &mut self,
+        account: AccountNumber,
+        records: Vec<SealedRecord>,
+        now: u64,
+    ) -> u64 {
+        let log = self.logs.entry(account).or_default();
+        let first_seq = log.len() as u64 + 1;
+        for data in records {
+            let seq = log.len() as u64 + 1;
+            let entry = LogEntry { seq, at: now, data };
+            let json = serde_json::to_string(&entry).unwrap();
+            self.live.retain(|(to, live)| {
+                *to != account
+                    || live
+                        .unbounded_send(SocketMessage::Text(json.clone()))
+                        .is_ok()
+            });
+            log.push(entry);
+        }
+        first_seq
+    }
+
+    fn read_log(&mut self, bearer: Option<Bearer>, query: &str) -> Answer {
+        let account = bot_account(bearer)?;
+        let param = |name: &str| {
+            let mut params = query.split('&');
+            let value =
+                params.find_map(|p| p.strip_prefix(name)?.strip_prefix('='));
+            value.unwrap().parse::<usize>().unwrap()
+        };
+        let log = self
+            .logs
+            .get(&account)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let records = log.iter().skip(param("after")).take(param("limit"));
+        Ok(json!(ReadResponse {
+            records: records.cloned().collect(),
+            latest: log.len() as u64,
         }))
     }
 
@@ -542,6 +615,154 @@ async fn botd(
     }
 }
 
+/// The server's end of a live socket: the log after where the client
+/// starts, then each entry as it is appended.
+async fn live_log(
+    servers: Arc<Mutex<Servers>>,
+    mut from_client: mpsc::UnboundedReceiver<SocketMessage>,
+    to_client: mpsc::UnboundedSender<SocketMessage>,
+) {
+    let Some(SocketMessage::Text(first)) = from_client.next().await else {
+        return;
+    };
+    let start = serde_json::from_str::<LiveStart>(&first).unwrap();
+    let mut servers = servers.lock().unwrap();
+    let Some(Bearer::Bot(account)) = servers.tokens.get(&start.token).cloned()
+    else {
+        return;
+    };
+    let log = servers
+        .logs
+        .get(&account)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for entry in log.iter().skip(start.after as usize) {
+        let json = serde_json::to_string(entry).unwrap();
+        let _ = to_client.unbounded_send(SocketMessage::Text(json));
+    }
+    servers.live.push((account, to_client));
+}
+
+/// The account's secrets, as its homes and other devices hold them, for
+/// writing to its log.
+struct Writer {
+    account: AccountNumber,
+    account_key: ed25519::KeyPair,
+    agent: AgentSecret,
+    log_key: LogKey,
+}
+
+impl Writer {
+    /// Another device of the account.
+    fn device() -> WriterId {
+        WriterId::from_array([9; 16])
+    }
+
+    /// The signed-in account of `client`.
+    fn of(client: &Client) -> Self {
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            let agent = account.keys.agent.expose_secret();
+            Self {
+                account: account.number,
+                account_key: account.keys.seed.derive_account_key_pair(),
+                agent: AgentSecret::new(secrecy::Secret::new(*agent)),
+                log_key: account.keys.agent.derive_log_key(),
+            }
+        })
+    }
+
+    /// The log, as its model reads it.
+    fn read(&self, servers: &Servers) -> Model {
+        let mut model = Model::new(*self.account_key.public_key());
+        for entry in servers.logs.get(&self.account).into_iter().flatten() {
+            let signed = self.log_key.open_record(&entry.data.0).unwrap();
+            let _ = model.apply(entry.seq, signed);
+        }
+        model
+    }
+
+    /// Appends `body`, as `writer`: another device, or a home.
+    fn write(&self, servers: &mut Servers, writer: WriterId, body: Body) {
+        let n = self.read(servers).next_n(&writer);
+        let record = Record {
+            v: Record::VERSION,
+            writer,
+            n,
+            at: 0,
+            body,
+        };
+        let home = HomeId::from_array(writer.to_array());
+        let home_key = self.agent.derive_home_key(&home);
+        let key = match writer == Self::device() {
+            true => &self.account_key,
+            false => home_key.key_pair(),
+        };
+        let sealed = self.log_key.seal_record(&mut SysRng::new(), key, &record);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        servers.push(
+            self.account,
+            vec![SealedRecord(sealed.unwrap())],
+            now.as_secs(),
+        );
+    }
+
+    /// Answers `home`'s pending requests as the home would: a new chat or
+    /// a send gets the user's message and a reply.
+    fn answer(&self, servers: &mut Servers, home: HomeId) {
+        let model = self.read(servers);
+        let pending = model.pending(&home).cloned().collect::<Vec<_>>();
+        for PendingRequest { re, request, .. } in pending {
+            let (chat, text) = match request {
+                Request::NewChat { chat, text, .. } => {
+                    let title = text.clone();
+                    let body = Body::Chat {
+                        chat,
+                        home,
+                        title,
+                        model: None,
+                        re: None,
+                    };
+                    self.write(servers, home.into(), body);
+                    (chat, text)
+                }
+                Request::Send { chat, text, .. } => (chat, text),
+                _ => panic!("Not asked for"),
+            };
+            let user = Payload::User {
+                text: text.clone(),
+                attachments: Vec::new(),
+                author: re.writer,
+                from: Some(re),
+            };
+            let reply = Payload::Assistant {
+                text: format!("Re: {text}"),
+                reasoning: None,
+                model: ModelId::from("glm-5.3"),
+                usage: None,
+            };
+            for payload in [user, reply] {
+                let parent = self.read(servers).chat(&chat).unwrap().head;
+                let node = Node {
+                    id: NodeId::from_rng(&mut SysRng::new()),
+                    chat,
+                    parent,
+                    at: 0,
+                    re: None,
+                    payload,
+                    harness: None,
+                };
+                self.write(servers, home.into(), Body::Node(node));
+            }
+            let ack = Body::Ack {
+                re,
+                outcome: Outcome::Done,
+            };
+            self.write(servers, home.into(), ack);
+        }
+    }
+}
+
 // --- The platform --- //
 
 /// The native platform, with `fetch` answered by [`Servers`].
@@ -579,22 +800,27 @@ impl Platform for TestPlatform {
         Box::pin(async move { Ok(response) })
     }
 
-    /// The relay's client end, to a fake `botd`.
+    /// The live log, or the relay's client end to a fake `botd`.
     fn connect(
         &self,
         url: String,
+        _max_message_len: usize,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
-        let home = url.split_once("home=").unwrap().1.parse::<HomeId>();
         let servers = self.servers.clone();
-        let (to_home, from_client) = mpsc::unbounded();
-        let (to_client, from_home) = mpsc::unbounded();
-        self.native.spawn(Box::pin(async move {
-            botd(servers, home.unwrap(), from_client, to_client).await;
-        }));
+        let (to_server, from_client) = mpsc::unbounded();
+        let (to_client, from_server) = mpsc::unbounded();
+        let server: BoxFuture<'static, ()> = match url.split_once("home=") {
+            Some((_, home)) => {
+                let home = home.parse::<HomeId>().unwrap();
+                Box::pin(botd(servers, home, from_client, to_client))
+            }
+            None => Box::pin(live_log(servers, from_client, to_client)),
+        };
+        self.native.spawn(server);
         Box::pin(async move {
             Ok(Socket {
-                tx: to_home,
-                rx: from_home,
+                tx: to_server,
+                rx: from_server,
             })
         })
     }
@@ -667,10 +893,13 @@ impl Platform for TestPlatform {
 
 // --- The tests --- //
 
-/// The updates a client sends, and the latest session and homes.
+/// The updates a client sends, and the latest views.
 struct Watch {
     updates: Updates,
     session: Option<SessionView>,
+    chats: Vec<ChatSummary>,
+    /// The open chat's.
+    blocks: Vec<Block>,
     homes: Vec<crate::view::HomeView>,
     models: Vec<crate::view::ModelView>,
     password_changed: Option<Option<crate::view::ErrorView>>,
@@ -682,6 +911,8 @@ impl Watch {
         Self {
             updates: client.subscribe(),
             session: None,
+            chats: Vec::new(),
+            blocks: Vec::new(),
             homes: Vec::new(),
             models: Vec::new(),
             password_changed: None,
@@ -696,6 +927,20 @@ impl Watch {
             let update = next.await.unwrap_or_else(|_| panic!("No {what}"));
             match update.expect("The client lives") {
                 Update::Session { session } => self.session = Some(session),
+                Update::Chats { chats } => self.chats = chats,
+                Update::Blocks { keys, blocks, .. } => {
+                    let keys = keys.unwrap_or_else(|| {
+                        self.blocks.iter().map(|b| b.key.clone()).collect()
+                    });
+                    let mut by_key = self
+                        .blocks
+                        .drain(..)
+                        .chain(blocks)
+                        .map(|block| (block.key.clone(), block))
+                        .collect::<BTreeMap<_, _>>();
+                    self.blocks =
+                        keys.iter().filter_map(|k| by_key.remove(k)).collect();
+                }
                 Update::Homes { homes } => self.homes = homes,
                 Update::Error { error } => self.errors.push(error),
                 Update::PasswordChanged { error } =>
@@ -712,6 +957,24 @@ impl Watch {
 
     fn ready(&self) -> bool {
         matches!(self.session, Some(SessionView::Ready { .. }))
+    }
+
+    fn sync(&self) -> Option<&SyncState> {
+        match &self.session {
+            Some(SessionView::Ready { account }) => Some(&account.sync.state),
+            _ => None,
+        }
+    }
+
+    /// The open chat's messages: whose, and what they say.
+    fn messages(&self) -> Vec<(bool, String)> {
+        let messages =
+            self.blocks.iter().filter_map(|block| match &block.content {
+                BlockContent::User { mine, text, .. } =>
+                    Some((*mine, text.clone())),
+                _ => None,
+            });
+        messages.collect()
     }
 
     fn signed_out_with(&self, kind: ErrorKind) -> bool {
@@ -770,32 +1033,40 @@ impl TestPlatform {
     }
 }
 
-/// Puts `home` in the client's model, at sequence number `seq`.
-// TODO(ai): The log's own `home` record, once the client syncs it.
-fn add_home(client: &Client, home: HomeId, kind: HomeKind, seq: u64) {
-    client.inner().update(|state| {
-        let account = state.session.account_mut().unwrap();
-        let pk = match kind {
-            HomeKind::Cloud =>
-                *account.keys.agent.derive_home_key(&home).public_key(),
-            _ => *HomeKey::from_rng(&mut SysRng::new()).public_key(),
-        };
-        let record = Record {
-            v: Record::VERSION,
-            writer: WriterId::from_array([9; 16]),
-            n: seq - 1,
-            at: 0,
-            body: Body::Home(Home {
-                home,
-                home_kind: kind,
-                name: format!("{kind:?}"),
-                pk,
-                retired: false,
-            }),
-        };
-        let record = SignedRecord::sign(&account.keys.account, record);
-        account.state.apply(seq, record);
+/// Whether the client shows `home`.
+fn shows(home: HomeId) -> impl Fn(&Watch) -> bool {
+    move |w| w.homes.iter().any(|h| h.id == home.to_string())
+}
+
+/// A client on another device of the same account, signed in.
+async fn sign_in_elsewhere(
+    platform: &TestPlatform,
+    number: AccountNumber,
+) -> (Client, Watch) {
+    let platform = Arc::new(TestPlatform {
+        native: NativePlatform::new(Handle::current()),
+        servers: platform.servers.clone(),
     });
+    let client = Client::new(config(), platform);
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.dispatch(Intent::SignIn {
+        account: number.to_string(),
+        password: PASSWORD.to_owned(),
+    });
+    watch.until("ready", Watch::ready).await;
+    (client, watch)
+}
+
+/// Waits until the account's log holds `len` records.
+async fn log_holds(platform: &TestPlatform, number: AccountNumber, len: usize) {
+    for _ in 0..1000 {
+        if platform.servers().logs.get(&number).map_or(0, Vec::len) >= len {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("The log never held {len} records");
 }
 
 #[tokio::test]
@@ -980,7 +1251,7 @@ async fn wakes_and_provisions_the_cloud_home() {
     let home = *platform.servers().homes.keys().next().unwrap();
     let number = *platform.servers().accounts.keys().next().unwrap();
 
-    add_home(&client, home, HomeKind::Cloud, 1);
+    watch.until("the cloud home", shows(home)).await;
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -1039,8 +1310,17 @@ async fn opens_sessions_and_pairs() {
     sign_up(&client, &mut watch).await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
     let machine = HomeId::from_rng(&mut SysRng::new());
-    add_home(&client, cloud, HomeKind::Cloud, 1);
-    add_home(&client, machine, HomeKind::Machine, 2);
+    let home = Home {
+        home: machine,
+        home_kind: HomeKind::Machine,
+        name: "Laptop".to_owned(),
+        pk: *HomeKey::from_rng(&mut SysRng::new()).public_key(),
+        retired: false,
+    };
+    let writer = Writer::of(&client);
+    writer.write(&mut platform.servers(), Writer::device(), Body::Home(home));
+    watch.until("the cloud home", shows(cloud)).await;
+    watch.until("the machine", shows(machine)).await;
 
     // Both homes' `botd`s are connected; the machine pairs.
     let (agent, account_pk) = client.inner().read(|state| {
@@ -1146,4 +1426,134 @@ async fn opens_sessions_and_pairs() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(*received.lock().unwrap(), [ToHome::Focus { chat: None }]);
+}
+
+/// A chat's whole life across two devices, against a home that answers in
+/// the log: each device's message shows at once, then as the home wrote
+/// it, on both.
+#[tokio::test]
+async fn syncs_a_chat_across_devices() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    watch.until("the cloud home", shows(home)).await;
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    watch
+        .until("the send", |w| {
+            let pending = w.blocks.iter().map(|b| &b.content);
+            pending.eq([&BlockContent::PendingSend {
+                text: "Hi".to_owned(),
+                attachments: Vec::new(),
+            }])
+        })
+        .await;
+    log_holds(&platform, number, 2).await;
+    writer.answer(&mut platform.servers(), home);
+    watch
+        .until("the reply", |w| {
+            let titled = w.chats.first().is_some_and(|c| c.title == "Hi");
+            titled && w.blocks.len() == 2
+        })
+        .await;
+    assert_eq!(watch.messages(), [(true, "Hi".to_owned())]);
+
+    // Another device reads the whole log, and its message reaches the first.
+    let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
+    other_watch.until("the chat", |w| w.chats.len() == 1).await;
+    let chat = other_watch.chats[0].id.clone();
+    other.dispatch(Intent::OpenChat {
+        chat: Some(chat.clone()),
+    });
+    other_watch
+        .until("the blocks", |w| w.blocks.len() == 2)
+        .await;
+    assert_eq!(other_watch.messages(), [(false, "Hi".to_owned())]);
+    other.dispatch(Intent::Send {
+        chat: Some(chat),
+        text: "From elsewhere".to_owned(),
+        model: None,
+    });
+    log_holds(&platform, number, 7).await;
+    writer.answer(&mut platform.servers(), home);
+    let both = [
+        (true, "Hi".to_owned()),
+        (false, "From elsewhere".to_owned()),
+    ];
+    watch.until("the other's", |w| w.messages() == both).await;
+    let model = writer.read(&platform.servers());
+    assert_eq!(model.rejected(), []);
+    assert_eq!(model.dropped().count, 0);
+}
+
+/// A server whose log goes back on what this device read is refused for
+/// good, and the replica keeps all it had.
+#[tokio::test]
+async fn refuses_a_log_that_shrinks() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+
+    {
+        let mut servers = platform.servers();
+        servers.logs.get_mut(&number).unwrap().pop();
+        servers.live.clear();
+    }
+    let refused =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
+    watch.until("refused", refused).await;
+    let last = platform.native.last_log().await.unwrap();
+    assert_eq!(last.map(|entry| entry.seq), Some(1));
+    assert_eq!(watch.homes.len(), 1);
+}
+
+/// What this device wrote while the server took no appends survives a
+/// restart, and is appended once it does.
+#[tokio::test]
+async fn keeps_the_outbox_across_a_restart() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+
+    platform.servers().refuse_appends = true;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    drop(client);
+
+    platform.servers().refuse_appends = false;
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready", Watch::ready).await;
+    watch.until("the chat", |w| w.chats.len() == 1).await;
+    log_holds(&platform, number, 2).await;
+    let writer = Writer::of(&client);
+    let model = writer.read(&platform.servers());
+    let [pending] = model.pending(&home).collect::<Vec<_>>()[..] else {
+        panic!("Not one request");
+    };
+    assert!(
+        matches!(&pending.request, Request::NewChat { text, .. } if text == "Hi")
+    );
 }

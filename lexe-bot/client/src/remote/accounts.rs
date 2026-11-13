@@ -14,7 +14,7 @@ use lexe_bot_core::{
     },
     ids::{AccountNumber, HomeId},
     keys::{AuthSecret, BotSeed, KdfParams, StretchedPassword, UnlockKey},
-    log::HomeKind,
+    log::{Body, Home, HomeKind},
 };
 use lexe_cloud_core::{
     api::{
@@ -42,6 +42,7 @@ struct Stretched {
 }
 
 impl Ctx {
+    const CLOUD_HOME_NAME: &str = "Cloud";
     /// How many times a signup is tried while another for the same cloud
     /// home is under way, and how long apart.
     const SIGNUP_TRIES: u32 = 5;
@@ -155,8 +156,22 @@ impl Ctx {
             Err(e) => return self.signed_out(e.view()),
         };
 
+        // The account starts with its cloud home, which the outbox adds to
+        // the log once it syncs.
         let code = keys.seed.recovery_code().expose_secret().clone();
-        let account = self.open(&account, keys);
+        let mut account = self.open(&account, keys);
+        let record = Body::Home(Home {
+            home,
+            home_kind: HomeKind::Cloud,
+            name: Self::CLOUD_HOME_NAME.to_owned(),
+            pk: *account.keys.agent.derive_home_key(&home).public_key(),
+            retired: false,
+        });
+        let now = self.platform.now_ms();
+        account
+            .state
+            .write(now, record)
+            .expect("A home record seals");
         self.set_session(Session::RecoveryCode { code, account });
         if let Err(e) = self.register_cloud_home(home).await {
             self.error(e);
@@ -166,12 +181,10 @@ impl Ctx {
 
     /// Tells the server of the cloud home that signing up created.
     async fn register_cloud_home(&self, home: HomeId) -> Result<(), TaskError> {
-        // TODO(ai): Write the cloud home's `home` record, with its home key,
-        // once records are signed.
         let token = self.token().await?;
         let request = PutHomeRequest {
             kind: HomeKind::Cloud,
-            name: "Cloud".to_owned(),
+            name: Self::CLOUD_HOME_NAME.to_owned(),
         };
         let path = format!("/homes/{home}");
         self.bot
@@ -207,10 +220,14 @@ impl Ctx {
 
             // The server took the password, so a seed that doesn't open is
             // the server's fault.
-            let seed =
-                stretched.unlock.open_seed(&sealed.sealed_seed).map_err(
-                    |_| other("The server's copy of the account doesn't open"),
-                )?;
+            let seed = stretched
+                .unlock
+                .open_seed(&sealed.sealed_seed)
+                .map_err(|_| {
+                    TaskError::other(
+                        "The server's copy of the account doesn't open",
+                    )
+                })?;
             let account = StoredAccount {
                 number,
                 email: None,
@@ -411,11 +428,12 @@ impl Ctx {
         password: String,
         kdf: KdfParams,
     ) -> Result<Stretched, TaskError> {
-        kdf.check().map_err(|e| other(&e.to_string()))?;
+        kdf.check().map_err(|e| TaskError::other(&e.to_string()))?;
         let stretched = self
             .blocking(move || StretchedPassword::new(&password, &kdf))
             .await;
-        let stretched = stretched.map_err(|e| other(&e.to_string()))?;
+        let stretched =
+            stretched.map_err(|e| TaskError::other(&e.to_string()))?;
         Ok(Stretched {
             auth: stretched.derive_auth_secret(),
             unlock: stretched.derive_unlock_key(),
@@ -440,9 +458,7 @@ impl Ctx {
         keys: Keys,
     ) {
         self.step(task, SessionStep::Syncing);
-        // TODO(ai): Open the replica, once records are signed.
-        self.set_session(Session::Ready(self.open(account, keys)));
-        self.ready();
+        self.unlock_with(account, keys).await;
     }
 
     fn step(&self, task: SessionTask, step: SessionStep) {
@@ -478,8 +494,4 @@ fn parse_number(account: &str) -> Result<AccountNumber, TaskError> {
 
 fn not_this_account() -> ErrorView {
     ErrorView::new(ErrorKind::RecoveryCode, "Not this account's recovery code")
-}
-
-fn other(message: &str) -> TaskError {
-    TaskError::Other(ErrorView::new(ErrorKind::Other, message))
 }

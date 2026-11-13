@@ -550,8 +550,10 @@ mod test {
                 text: text.to_owned(),
                 attachments: Vec::new(),
             };
-            let record =
-                self.state.write(0, Body::Request { request, run: None });
+            let record = self
+                .state
+                .write(0, Body::Request { request, run: None })
+                .unwrap();
             self.counts.insert(device(), record.n + 1);
             record
         }
@@ -653,6 +655,79 @@ mod test {
             },
         );
         log
+    }
+
+    /// A chat's whole life: asked for and shown at once, created and
+    /// answered by its home, rewound, renamed, then deleted.
+    #[test]
+    fn a_chats_whole_life() {
+        let mut log = Log::new();
+        let request = Request::NewChat {
+            chat: chat(),
+            home: home(),
+            text: "Hi there".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let body = Body::Request { request, run: None };
+        let record = log.state.write(0, body).unwrap();
+        let summary = |log: &Log| log.state.chat_summaries().pop().unwrap();
+        assert_eq!(summary(&log).title, "Hi there");
+        assert!(summary(&log).pending);
+
+        let re = log.append(record);
+        let created = |title: &str| Body::Chat {
+            chat: chat(),
+            home: home(),
+            title: title.to_owned(),
+            model: None,
+            re: None,
+        };
+        log.write(home().into(), created("Greeting"));
+        log.user(id(1), "Hi there", re);
+        log.assistant(id(2), "Hello", "");
+        let ack = |re| Body::Ack {
+            re,
+            outcome: Outcome::Done,
+        };
+        log.write(home().into(), ack(re));
+        assert!(!summary(&log).pending);
+        assert_eq!(summary(&log).title, "Greeting");
+
+        // A second turn, then the head moved back to before it.
+        let record = log.send("More");
+        let re = log.append(record);
+        log.user(id(3), "More", re);
+        log.assistant(id(4), "Yes", "");
+        log.write(home().into(), ack(re));
+        assert_eq!(log.keys().len(), 4);
+        let rewind = Request::SetHead {
+            chat: chat(),
+            head: Some(id(2)),
+        };
+        let body = Body::Request {
+            request: rewind,
+            run: None,
+        };
+        let record = log.state.write(0, body).unwrap();
+        let re = log.append(record);
+        log.write(
+            home().into(),
+            Body::Head {
+                chat: chat(),
+                head: Some(id(2)),
+                re: Some(re),
+            },
+        );
+        assert_eq!(log.keys(), [id(1).to_string(), id(2).to_string()]);
+
+        log.write(home().into(), created("Hello again"));
+        assert_eq!(summary(&log).title, "Hello again");
+
+        let record = log.state.write(0, Body::Delete { chat: chat() });
+        log.append(record.unwrap());
+        assert_eq!(log.state.chat_summaries(), []);
+        assert_eq!(log.state.model.rejected(), []);
     }
 
     /// A send shows at once, stays while the log has only the request, and

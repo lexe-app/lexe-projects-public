@@ -13,6 +13,7 @@ use lexe_bot_core::{
         RecordRef, Request, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest},
     },
+    seal,
     session::{ComputerState, DeltaField, RunState, ToClient},
 };
 use lexe_crypto::ed25519;
@@ -21,7 +22,8 @@ use crate::{
     markdown::{MarkdownStream, MdBlock},
     view::{
         ChatSummary, ChatView, ComputerView, CreditsView, ErrorKind, ErrorView,
-        HomeKind, HomeState, HomeView, ModelView, RunView, TurnOutcome,
+        HomeKind, HomeState, HomeView, ModelView, RunView, SyncState, SyncView,
+        TurnOutcome,
     },
 };
 
@@ -52,6 +54,8 @@ pub(crate) struct AccountState {
     pub credits: Option<CreditsView>,
     /// The models a user may choose.
     pub models: Vec<ModelView>,
+    /// Where the copy of the log is, as the backend reports it.
+    pub sync: SyncState,
     /// The finished nodes' markdown, parsed once.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
     /// Errors to show once.
@@ -116,6 +120,7 @@ impl AccountState {
             selected: None,
             credits: None,
             models: Vec::new(),
+            sync: SyncState::Connecting,
             markdown: HashMap::new(),
             errors: Vec::new(),
         }
@@ -147,6 +152,11 @@ impl AccountState {
         if let Body::Node(node) = &record.body {
             self.live.retain(|live| live.id != node.id);
         }
+    }
+
+    /// Notes a record at `seq` that didn't open.
+    pub fn apply_unreadable(&mut self, seq: u64) {
+        let _ = self.model.apply_unreadable(seq);
     }
 
     /// Takes this device's records up to `re` out of the outbox, as the log
@@ -275,8 +285,9 @@ impl AccountState {
         }
     }
 
-    /// A record of this device's, for the outbox and the log.
-    pub fn write(&mut self, at: u64, body: Body) -> Record {
+    /// A record of this device's, for the outbox and the log, unless it is
+    /// too long to seal.
+    pub fn write(&mut self, at: u64, body: Body) -> Result<Record, ErrorView> {
         let next_n = self
             .outbox
             .last()
@@ -288,8 +299,13 @@ impl AccountState {
             at,
             body,
         };
+        let json = serde_json::to_vec(&record).expect("Records serialize");
+        if json.len() > seal::MAX_RECORD_JSON_LEN {
+            let message = "Too long to send";
+            return Err(ErrorView::new(ErrorKind::Other, message));
+        }
         self.outbox.push(record.clone());
-        record
+        Ok(record)
     }
 
     // --- Reading --- //
@@ -504,6 +520,16 @@ impl AccountState {
             run: self.run(&id),
             pending: true,
         })
+    }
+
+    /// How the copy of the log stands.
+    pub fn sync_view(&self) -> SyncView {
+        let skips = self.model.skips().iter();
+        SyncView {
+            state: self.sync.clone(),
+            withheld: skips.map(|s| s.missing.end - s.missing.start).sum(),
+            forged: self.model.dropped().count,
+        }
     }
 
     /// Every home but the retired.

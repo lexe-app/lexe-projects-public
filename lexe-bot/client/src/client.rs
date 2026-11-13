@@ -319,6 +319,7 @@ impl State {
                     number: account.number.to_string(),
                     email: account.email.clone(),
                     changing_password: account.changing_password,
+                    sync: account.state.sync_view(),
                 },
             },
             Session::Locked { number, error } => SessionView::Locked {
@@ -351,6 +352,18 @@ impl State {
 }
 
 impl Session {
+    /// The unlocked account.
+    pub fn account(&self) -> Option<&Account> {
+        match self {
+            Self::RecoveryCode { account, .. } | Self::Ready(account) =>
+                Some(account),
+            Self::Starting
+            | Self::SignedOut { .. }
+            | Self::Working { .. }
+            | Self::Locked { .. } => None,
+        }
+    }
+
     /// The unlocked account.
     pub fn account_mut(&mut self) -> Option<&mut Account> {
         match self {
@@ -411,7 +424,7 @@ impl Account {
                     model: model.map(ModelId),
                 };
                 let record =
-                    state.write(now, Body::Request { request, run: None });
+                    state.write(now, Body::Request { request, run: None })?;
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
@@ -489,7 +502,7 @@ impl Account {
                     head,
                 };
                 let record =
-                    state.write(now, Body::Request { request, run: None });
+                    state.write(now, Body::Request { request, run: None })?;
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
@@ -507,7 +520,7 @@ impl Account {
                 if state.open == Some(chat) {
                     state.open = None;
                 }
-                let record = state.write(now, Body::Delete { chat });
+                let record = state.write(now, Body::Delete { chat })?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
             Intent::Approve { chat, call, allow } => {
@@ -570,7 +583,7 @@ impl Account {
             | Intent::ChangePassword { .. } =>
                 unreachable!("The session's intents"),
         };
-        let record = state.write(now, Body::Request { request, run: None });
+        let record = state.write(now, Body::Request { request, run: None })?;
         Ok(vec![Effect::Append(vec![record])])
     }
 }

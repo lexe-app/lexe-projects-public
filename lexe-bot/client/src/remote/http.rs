@@ -46,6 +46,9 @@ pub(crate) enum ApiError {
 }
 
 impl Http {
+    /// The longest answer taken from an API, unless a route says otherwise.
+    pub const MAX_RESPONSE: usize = 1024 * 1024;
+
     pub fn new(
         platform: Arc<dyn Platform>,
         base: String,
@@ -63,7 +66,17 @@ impl Http {
         path: &str,
         token: Option<&str>,
     ) -> Result<T, ApiError> {
-        self.send(Method::Get, path, None, token).await
+        self.get_at_most(path, token, Self::MAX_RESPONSE).await
+    }
+
+    /// [`Self::get`], of an answer of at most `max` bytes.
+    pub async fn get_at_most<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        max: usize,
+    ) -> Result<T, ApiError> {
+        self.send(Method::Get, path, None, token, max).await
     }
 
     pub async fn post<B: Serialize, T: DeserializeOwned>(
@@ -73,7 +86,8 @@ impl Http {
         token: Option<&str>,
     ) -> Result<T, ApiError> {
         let body = serde_json::to_vec(body).expect("Requests serialize");
-        self.send(Method::Post, path, Some(body), token).await
+        let max = Self::MAX_RESPONSE;
+        self.send(Method::Post, path, Some(body), token, max).await
     }
 
     pub async fn put<B: Serialize, T: DeserializeOwned>(
@@ -83,7 +97,8 @@ impl Http {
         token: Option<&str>,
     ) -> Result<T, ApiError> {
         let body = serde_json::to_vec(body).expect("Requests serialize");
-        self.send(Method::Put, path, Some(body), token).await
+        let max = Self::MAX_RESPONSE;
+        self.send(Method::Put, path, Some(body), token, max).await
     }
 
     async fn send<T: DeserializeOwned>(
@@ -92,6 +107,7 @@ impl Http {
         path: &str,
         body: Option<Vec<u8>>,
         token: Option<&str>,
+        max_response_len: usize,
     ) -> Result<T, ApiError> {
         let mut headers =
             vec![("accept".to_owned(), "application/json".into())];
@@ -106,6 +122,7 @@ impl Http {
             url: format!("{}{path}", self.base),
             headers,
             body,
+            max_response_len,
         };
         let response = self.platform.fetch(request).await.map_err(|e| {
             ApiError::Network {
