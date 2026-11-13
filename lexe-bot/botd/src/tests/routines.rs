@@ -1,7 +1,7 @@
 //! Routines: answered, fired, and the alarm left behind.
 
 use lexe_bot_core::{
-    ids::RoutineId,
+    ids::{RoutineId, WriterId},
     log::{Body, HomeKind, Mode, Outcome, Routine, Schedule, Settings},
 };
 
@@ -80,7 +80,7 @@ async fn a_routine_fires_and_leaves_its_alarm() {
     let Payload::User { author, .. } = first.payload else {
         panic!("Not a user node");
     };
-    assert_eq!(author, lexe_bot_core::ids::WriterId::from(home));
+    assert_eq!(author, WriterId::from(home));
     // The one-off is off now, so it never fires again.
     assert!(!model.routine(&once.id).unwrap().enabled);
 

@@ -1,12 +1,17 @@
 //! The CLI: talks to a running `botd` over its local socket.
 
-use std::{collections::BTreeSet, io::Write, path::Path};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, VecDeque},
+    io::{self, Write},
+    path::Path,
+};
 
 use anyhow::{Context, bail};
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{Node, Outcome, Payload, RecordRef, Request},
-    session::{DeltaField, RunState, ToClient, ToHome},
+    log::{Node, Outcome, Part, Payload, RecordRef, Request},
+    session::{DeltaField, Run, RunState, ToClient, ToHome},
 };
 use lexe_crypto::rng::SysRng;
 use tokio::{
@@ -17,12 +22,17 @@ use tokio::{
     },
 };
 
-use crate::local::{About, FromCli, LocalReply, LocalRequest, ToCli};
+use crate::{
+    local::{About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli},
+    time,
+};
 
 /// A connection to `botd`'s local socket.
 pub struct Connection {
     lines: Lines<BufReader<OwnedReadHalf>>,
     write: OwnedWriteHalf,
+    /// What came while [`Self::reply`] waited for something else, in order.
+    later: VecDeque<ToCli>,
     /// The home, as `botd` says first.
     pub about: About,
 }
@@ -30,8 +40,14 @@ pub struct Connection {
 impl Connection {
     pub async fn open(socket: &Path) -> anyhow::Result<Self> {
         let stream = UnixStream::connect(socket).await.with_context(|| {
-            format!("No botd at {}; is it running?", socket.display())
+            let socket = socket.display();
+            format!("No botd at {socket}; is it running?")
         })?;
+        Self::on(stream).await
+    }
+
+    /// A connection on `stream`, once `botd` says who it is.
+    async fn on(stream: UnixStream) -> anyhow::Result<Self> {
         let (read, write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
         let first = lines.next_line().await?.context("botd hung up")?;
@@ -43,6 +59,7 @@ impl Connection {
         Ok(Self {
             lines,
             write,
+            later: VecDeque::new(),
             about,
         })
     }
@@ -59,19 +76,28 @@ impl Connection {
 
     /// The next line from `botd`; `None` once it hangs up.
     pub async fn recv(&mut self) -> anyhow::Result<Option<ToCli>> {
+        if let Some(message) = self.later.pop_front() {
+            return Ok(Some(message));
+        }
+        self.read().await
+    }
+
+    async fn read(&mut self) -> anyhow::Result<Option<ToCli>> {
         let Some(line) = self.lines.next_line().await? else {
             return Ok(None);
         };
         Ok(Some(serde_json::from_str(&line)?))
     }
 
-    /// Waits for a reply that `pick` takes, skipping others.
+    /// Waits for a reply that `pick` takes, keeping the others for
+    /// [`Self::recv`].
     async fn reply<T>(
         &mut self,
-        mut pick: impl FnMut(LocalReply) -> Option<T>,
+        mut pick: impl FnMut(&LocalReply) -> Option<T>,
     ) -> anyhow::Result<T> {
         loop {
-            match self.recv().await?.context("botd hung up")? {
+            let message = self.read().await?.context("botd hung up")?;
+            match &message {
                 ToCli::Local(LocalReply::Error { message }) =>
                     bail!("{message}"),
                 ToCli::Local(reply) =>
@@ -80,6 +106,7 @@ impl Connection {
                     },
                 ToCli::Session(_) => (),
             }
+            self.later.push_back(message);
         }
     }
 
@@ -87,7 +114,7 @@ impl Connection {
     async fn submit(&mut self, request: Request) -> anyhow::Result<RecordRef> {
         self.send(LocalRequest::Submit { request }).await?;
         self.reply(|reply| match reply {
-            LocalReply::Submitted { re } => Some(re),
+            LocalReply::Submitted { re } => Some(*re),
             _ => None,
         })
         .await
@@ -144,7 +171,8 @@ impl Connection {
     async fn path(&mut self, chat: ChatId) -> anyhow::Result<Vec<Node>> {
         self.send(LocalRequest::Path { chat }).await?;
         self.reply(|reply| match reply {
-            LocalReply::Path { chat: of, nodes } if of == chat => Some(nodes),
+            LocalReply::Path { chat: of, nodes } if *of == chat =>
+                Some(nodes.clone()),
             _ => None,
         })
         .await
@@ -183,9 +211,9 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
         if let ToCli::Session(ToClient::Status { computer, runs }) = message {
             println!("computer  {computer:?}");
             for run in runs {
-                let error =
-                    run.error.map(|e| format!(": {e}")).unwrap_or_default();
-                println!("running   {} {:?}{error}", run.chat, run.state);
+                let Run { chat, state, error } = run;
+                let error = error.map(|e| format!(": {e}")).unwrap_or_default();
+                println!("running   {chat} {state:?}{error}");
             }
             return Ok(());
         }
@@ -199,11 +227,11 @@ pub async fn pair(socket: &Path) -> anyhow::Result<()> {
     let (code, expires_at) = conn
         .reply(|reply| match reply {
             LocalReply::PairCode { code, expires_at } =>
-                Some((code, expires_at)),
+                Some((code.clone(), *expires_at)),
             _ => None,
         })
         .await?;
-    let minutes = expires_at.saturating_sub(crate::time::now_secs()) / 60;
+    let minutes = expires_at.saturating_sub(time::now_secs()) / 60;
     println!("Pairing code: {code}");
     println!("Type it on the new device within {minutes} minutes.");
     Ok(())
@@ -215,11 +243,11 @@ pub async fn chats(socket: &Path) -> anyhow::Result<()> {
     conn.send(LocalRequest::Chats).await?;
     let mut chats = conn
         .reply(|reply| match reply {
-            LocalReply::Chats { chats } => Some(chats),
+            LocalReply::Chats { chats } => Some(chats.clone()),
             _ => None,
         })
         .await?;
-    chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated));
+    chats.sort_by_key(|chat| Reverse(chat.updated));
     for chat in chats {
         let here = if chat.home == conn.about.home {
             ""
@@ -227,7 +255,8 @@ pub async fn chats(socket: &Path) -> anyhow::Result<()> {
             " (another home)"
         };
         let running = if chat.running { " [running]" } else { "" };
-        println!("{}  {}{here}{running}", chat.chat, chat.title);
+        let ChatSummary { chat, title, .. } = chat;
+        println!("{chat}  {title}{here}{running}");
     }
     Ok(())
 }
@@ -370,7 +399,7 @@ impl View {
                     self.streaming = Some(item);
                 }
                 print!("{text}");
-                let _ = std::io::stdout().flush();
+                let _ = io::stdout().flush();
             }
             ToClient::Item { chat, node } if Some(chat) == self.chat => {
                 if self.streaming == Some(node) {
@@ -429,14 +458,14 @@ impl View {
                     let text = output
                         .iter()
                         .filter_map(|part| match part {
-                            lexe_bot_core::log::Part::Text { text } =>
-                                Some(text.as_str()),
+                            Part::Text { text } => Some(text.as_str()),
                             _ => None,
                         })
                         .collect::<Vec<_>>()
                         .join("");
                     let label = if *is_error { "error" } else { "result" };
-                    println!("[{label}] {}", text.trim_end());
+                    let text = text.trim_end();
+                    println!("[{label}] {text}");
                 }
                 Payload::Summary { text } => println!("[summary] {text}"),
                 Payload::Effect { what, .. } => println!("[effect] {what}"),
@@ -449,5 +478,55 @@ impl View {
         if self.streaming.take().is_some() {
             println!();
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::ids::{AccountNumber, HomeId, WriterId};
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+
+    /// A reply waited for keeps what came before it, such as an answer.
+    #[tokio::test]
+    async fn a_reply_keeps_what_came_first() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let about = About {
+            home: HomeId::from_array([1; 16]),
+            account: AccountNumber::new(1_234_567_890).unwrap(),
+            seq: 0,
+            halted: None,
+        };
+        let re = RecordRef {
+            writer: WriterId::from_array([2; 16]),
+            n: 0,
+        };
+        let chat = ChatId::from_array([3; 16]);
+        let lines = [
+            LocalReply::About(about),
+            LocalReply::Answered {
+                re,
+                outcome: Outcome::Done,
+            },
+            LocalReply::Path {
+                chat,
+                nodes: Vec::new(),
+            },
+        ];
+        for line in lines {
+            let mut json = serde_json::to_vec(&ToCli::Local(line)).unwrap();
+            json.push(b'\n');
+            theirs.write_all(&json).await.unwrap();
+        }
+
+        let mut conn = Connection::on(ours).await.unwrap();
+        assert!(conn.path(chat).await.unwrap().is_empty());
+        let answered = conn.recv().await.unwrap().unwrap();
+        let ToCli::Local(LocalReply::Answered { re: answered, .. }) = answered
+        else {
+            panic!("Not the answer");
+        };
+        assert_eq!(answered, re);
     }
 }

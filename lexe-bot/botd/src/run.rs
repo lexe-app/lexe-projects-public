@@ -4,11 +4,13 @@ use std::{
     collections::BTreeMap,
     fs,
     future::Future,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use anyhow::Context;
+use futures_util::future;
 use lexe_bot_core::{api::UsageReport, ids::WriterId, log::Body};
 use tokio::{sync::watch, task::JoinHandle};
 
@@ -169,7 +171,7 @@ impl Running {
         tracing::info!("Stopping");
         self.home.shutdown.send_replace(true);
         let finishing = self.finishing.iter_mut().map(|task| &mut task.0);
-        let finishing = futures_util::future::join_all(finishing);
+        let finishing = future::join_all(finishing);
         if tokio::time::timeout(Self::STOP_GRACE, finishing)
             .await
             .is_err()
@@ -220,11 +222,11 @@ mod helpers {
     }
 
     /// Creates `dir`, which only its owner may enter.
-    pub(super) fn create_private_dir(
-        dir: &std::path::Path,
-    ) -> anyhow::Result<()> {
-        fs::create_dir_all(dir)
-            .with_context(|| format!("Failed to create {}", dir.display()))?;
+    pub(super) fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
+        fs::create_dir_all(dir).with_context(|| {
+            let dir = dir.display();
+            format!("Failed to create {dir}")
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

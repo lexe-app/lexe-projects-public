@@ -149,7 +149,7 @@ impl Hub {
                         item: item.id,
                         field: *field,
                         text: match kept.cut {
-                            true => format!("{}{}", Self::CUT_MARK, kept.text),
+                            true => [Self::CUT_MARK, &kept.text].concat(),
                             false => kept.text.clone(),
                         },
                     })
@@ -339,7 +339,8 @@ impl Client {
     fn send_outbound(&self, outbound: Outbound) -> bool {
         let sent = self.tx.try_send((self.id, outbound)).is_ok();
         if !sent {
-            tracing::debug!("Client {} fell behind", self.id);
+            let id = self.id;
+            tracing::debug!("Client {id} fell behind");
         }
         sent
     }

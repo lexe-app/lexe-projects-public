@@ -236,6 +236,7 @@ impl ChatLane {
         };
         let turn = home.log.read(|model| home.turn(model, &chat));
         let rules = Rules::of(&home);
+        let mut refused = BTreeSet::new();
         let end = {
             let run =
                 home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
@@ -257,6 +258,22 @@ impl ChatLane {
                             handed.stop();
                         }
                         handed.steer(more);
+
+                        // A turn doesn't hold up a rename or a model
+                        // change. One the log refuses waits for the turn
+                        // to end, to be refused then.
+                        let change = home.log.read(|model| {
+                            plan::change(model, &rules, chat).filter(|change| {
+                                !change.requests().any(|re| refused.contains(&re))
+                            })
+                        });
+                        if let Some(change) = change {
+                            let requests = change.requests().collect::<Vec<_>>();
+                            if let Err(error) = home.answer(change).await {
+                                tracing::warn!("Answering {requests:?}: {error}");
+                                refused.extend(requests);
+                            }
+                        }
                     }
                     Some(()) = self.stops.recv() => handed.stop(),
                     () = home.stopped(), if !*handed.stopped.borrow() =>

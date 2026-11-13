@@ -25,8 +25,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    agent::Tool, cron::Cron, home::Home, log::HomeLog, plan::Answers,
-    start::Place, time,
+    agent::Tool,
+    cron::Cron,
+    home::Home,
+    log::{AppendError, HomeLog},
+    plan::Answers,
+    start::Place,
+    time,
 };
 
 /// Answers a `routine` request: the routine as it asks, or a refusal.
@@ -469,7 +474,7 @@ mod helpers {
     pub(super) async fn fire(
         home: &Home,
         routine: &Routine,
-    ) -> Result<(), crate::log::AppendError> {
+    ) -> Result<(), AppendError> {
         let text = routine.prompt.clone();
         let request = match routine.chat {
             Some(chat) => Request::Send {

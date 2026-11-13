@@ -1,9 +1,12 @@
 //! Clients: through the relay, mid-stream and pairing, and on the local
 //! socket.
 
+use std::fs;
+
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::TokenMessage,
+    ids::WriterId,
     log::{HomeKind, Outcome},
     session::{ClientEvent, ClientSession, RunState, ToClient, ToHome},
 };
@@ -200,7 +203,7 @@ async fn pairing() {
         })
         .await;
     let paired =
-        std::fs::read_to_string(world.dir.path().join(MachineFiles::PAIRED))
+        fs::read_to_string(world.dir.path().join(MachineFiles::PAIRED))
             .unwrap();
     let device = ed25519::KeyPair::from_seed(&seed);
     assert!(paired.contains(&device.public_key().to_string()));
@@ -260,7 +263,7 @@ async fn the_local_socket() {
     assert_eq!(streamed, "Hello from here");
     // The home wrote the request as its own.
     let re = submitted.unwrap();
-    assert_eq!(re.writer, lexe_bot_core::ids::WriterId::from(world.home));
+    assert_eq!(re.writer, WriterId::from(world.home));
 
     local.send(LocalRequest::Chats).await.unwrap();
     let chats = loop {

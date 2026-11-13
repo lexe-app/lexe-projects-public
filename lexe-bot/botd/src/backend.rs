@@ -183,7 +183,8 @@ impl Backend {
         body: &B,
     ) -> Result<R, BackendError> {
         let token = self.token().await?;
-        let url = format!("{}{path}", self.url);
+        let base = &self.url;
+        let url = format!("{base}{path}");
         let request = self.http.request(method.clone(), url).bearer_auth(token);
         let request = match method {
             Method::GET => request.query(body),
@@ -207,7 +208,8 @@ impl Backend {
             lifetime_secs: Self::TOKEN_LIFETIME_SECS,
         });
         let signed = SignedRequest::sign(&self.key_pair, &payload);
-        let url = format!("{}/v1/auth", self.url);
+        let base = &self.url;
+        let url = format!("{base}/v1/auth");
         let response = self.http.post(url).json(&signed).send().await?;
         let auth = Self::parse::<AuthResponse>(response).await?;
         let fresh = Token {
@@ -240,7 +242,10 @@ impl Backend {
     ) -> Result<WebSocket, BackendError> {
         let url = match self.url.strip_prefix("http") {
             Some(rest) => format!("ws{rest}{path}"),
-            None => format!("{}{path}", self.url),
+            None => {
+                let base = &self.url;
+                format!("{base}{path}")
+            }
         };
         let (mut socket, _) = tokio_tungstenite::connect_async(url).await?;
         let first = serde_json::to_string(first).expect("Serializes");

@@ -129,17 +129,19 @@ mod helpers {
     use super::*;
 
     pub(super) fn read_secret(path: &Path) -> anyhow::Result<AgentSecret> {
+        let shown = path.display();
         let hex = fs::read_to_string(path)
-            .with_context(|| format!("Failed to read {}", path.display()))?;
+            .with_context(|| format!("Failed to read {shown}"))?;
         AgentSecret::from_str(hex.trim())
-            .with_context(|| format!("{} is not a hex secret", path.display()))
+            .with_context(|| format!("{shown} is not a hex secret"))
     }
 
     pub(super) fn read_config(path: &Path) -> anyhow::Result<HomeConfig> {
+        let shown = path.display();
         let json = fs::read(path)
-            .with_context(|| format!("Failed to read {}", path.display()))?;
+            .with_context(|| format!("Failed to read {shown}"))?;
         serde_json::from_slice(&json)
-            .with_context(|| format!("Malformed config {}", path.display()))
+            .with_context(|| format!("Malformed config {shown}"))
     }
 
     /// Refuses a file that anyone but its owner may read or write.
@@ -147,14 +149,13 @@ mod helpers {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let meta = fs::metadata(path).with_context(|| {
-                format!("Failed to read {}", path.display())
-            })?;
+            let shown = path.display();
+            let meta = fs::metadata(path)
+                .with_context(|| format!("Failed to read {shown}"))?;
             let mode = meta.permissions().mode();
             ensure!(
                 mode & 0o077 == 0,
-                "{} is readable by others (mode {mode:o}); chmod 600 it",
-                path.display(),
+                "{shown} is readable by others (mode {mode:o}); chmod 600 it",
             );
         }
         Ok(())

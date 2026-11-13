@@ -167,7 +167,7 @@ async fn a_chats_life() {
         ]
     );
     let second_node = user_node(&model, &c, "second").unwrap();
-    let lexe_bot_core::log::Payload::User { from, author, .. } =
+    let Payload::User { from, author, .. } =
         &model.node(&second_node).unwrap().node.payload
     else {
         panic!("Not a user node");
@@ -612,6 +612,71 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
         )
     });
     assert!(stopped);
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
+/// A rename or a model change isn't held up by a running turn, and an edit
+/// or a regeneration of another chat's message is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_during_a_turn_and_other_chats_messages() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Hi")], vec![say("Working"), Step::Wait]];
+    let (running, _) = world.start(scripts).await;
+    let (a, b) = (chat_id(), chat_id());
+    let new = world.new_chat(a, "in a");
+    world.answered(new).await;
+
+    // Renamed and changed while b's turn waits.
+    world.new_chat(b, "in b");
+    world
+        .until("b's turn", |model| {
+            let last = path(model, &b).last()?.clone();
+            (last == "assistant: Working").then_some(())
+        })
+        .await;
+    let rename = world.request(Request::Rename {
+        chat: b,
+        title: "Renamed".to_owned(),
+    });
+    let set_model = world.request(Request::SetModel {
+        chat: b,
+        model: ModelId::from("kimi-k3"),
+    });
+    world.answered(rename).await;
+    world.answered(set_model).await;
+    let model = world.model();
+    assert!(model.running(&b));
+    let chat = model.chat(&b).unwrap();
+    assert_eq!(chat.title, "Renamed");
+    assert_eq!(chat.model, Some(ModelId::from("kimi-k3")));
+    running.home.stop(b);
+
+    // Chat a's message, edited or regenerated in chat b.
+    let in_a = user_node(&world.model(), &a, "in a").unwrap();
+    let edit = world.request(Request::Edit {
+        chat: b,
+        node: in_a,
+        text: "no".to_owned(),
+        attachments: Vec::new(),
+    });
+    let regenerate = world.request(Request::Regenerate {
+        chat: b,
+        node: in_a,
+    });
+    world.answered(edit).await;
+    world.answered(regenerate).await;
+    let records = test_utils::records(&world.backend, &world.account);
+    let refused = |request| {
+        records.iter().any(|record| {
+            matches!(
+                &record.body,
+                Body::Ack { re, outcome: Outcome::Failed { .. } }
+                    if *re == request
+            )
+        })
+    };
+    assert!(refused(edit) && refused(regenerate));
     assert_clean(&world.model(), &world.home);
     running.stop().await;
 }

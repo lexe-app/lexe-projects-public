@@ -15,8 +15,8 @@
 //!   whichever comes first. Any other `approve` is refused.
 //! - The home never writes a message under a call without a result. It hands
 //!   the message to the harness as a steer, which closes the call first.
-//! - `rename` and `set_model` are answered at once; `set_head` waits for the
-//!   turn to end.
+//! - `rename` and `set_model` are answered at once, even while a turn runs;
+//!   `set_head` waits for the turn to end.
 
 use std::collections::BTreeSet;
 
@@ -25,7 +25,7 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
         Body, Gate, Node, Outcome, Payload, RecordRef, Request,
-        model::{Chat, Model, PendingRequest},
+        model::{Model, PendingRequest},
     },
 };
 use lexe_crypto::{ed25519, rng::Crng};
@@ -187,26 +187,11 @@ pub fn plan(
             return helpers::refuse(pending, "No such chat");
         }
         let step = match &pending.request {
-            Request::Rename { title, .. } => match existing {
-                Some(existing) => Step::Now(helpers::chat_record(
-                    existing,
-                    title.clone(),
-                    existing.model.clone(),
-                    pending.re,
-                )),
-                None => Step::Wait,
-            },
-            Request::SetModel { model: wanted, .. } => match existing {
-                Some(_) if !rules.models.contains(wanted) =>
-                    Step::Now(helpers::refuse(pending, "No such model")),
-                Some(existing) => Step::Now(helpers::chat_record(
-                    existing,
-                    existing.title.clone(),
-                    Some(wanted.clone()),
-                    pending.re,
-                )),
-                None => Step::Wait,
-            },
+            Request::Rename { .. } | Request::SetModel { .. } =>
+                match helpers::change(model, rules, pending) {
+                    Some(answers) => Step::Now(Plan::Answer(answers)),
+                    None => Step::Wait,
+                },
             Request::SetHead { .. } if after_opener => Step::Wait,
             Request::SetHead { head: to, .. } => match (existing, to) {
                 (None, _) =>
@@ -249,6 +234,20 @@ pub fn plan(
         suspended: suspended.map(|opener| opener.re),
     }
 }
+
+/// The answer to `chat`'s first `rename` or `set_model`, which a running
+/// turn doesn't hold up.
+pub fn change(
+    model: &Model,
+    rules: &Rules<'_>,
+    chat: ChatId,
+) -> Option<Answers> {
+    model
+        .pending(&rules.home)
+        .filter(|pending| pending.request.chat() == Some(chat))
+        .find_map(|pending| helpers::change(model, rules, pending))
+}
+
 /// The `send`s after `opener` that join its turn: those before any request
 /// that waits for the turn to end, whose user nodes aren't written, and
 /// which aren't `taken` already.
@@ -466,7 +465,7 @@ fn prepare(
             attachments,
             ..
         } if !written => {
-            let parent = helpers::user_node(model, node)?.parent;
+            let parent = helpers::user_node(model, &chat, node)?.parent;
             let mut bodies = Vec::new();
             if head != parent {
                 bodies.push(Body::Head {
@@ -479,7 +478,7 @@ fn prepare(
             bodies
         }
         Request::Regenerate { node, .. } => {
-            helpers::user_node(model, node)?;
+            helpers::user_node(model, &chat, node)?;
             match helpers::stepped_back(model, head, *node, opener.seq, moved) {
                 true => Vec::new(),
                 false => vec![Body::Head {
@@ -595,13 +594,48 @@ mod helpers {
     }
 
     /// `node`, if it is a user message.
+    /// The answer to `pending`, if it is a `rename` or `set_model` of a chat
+    /// that exists.
+    pub(super) fn change(
+        model: &Model,
+        rules: &Rules<'_>,
+        pending: &PendingRequest,
+    ) -> Option<Answers> {
+        let chat = model.chat(&pending.request.chat()?)?;
+        let (title, wanted) = match &pending.request {
+            Request::Rename { title, .. } =>
+                (title.clone(), chat.model.clone()),
+            Request::SetModel { model: wanted, .. } => {
+                if !rules.models.contains(wanted) {
+                    return Some(Answers::refused(
+                        [pending.re],
+                        "No such model",
+                    ));
+                }
+                (chat.title.clone(), Some(wanted.clone()))
+            }
+            _ => return None,
+        };
+        let body = Body::Chat {
+            chat: chat.id,
+            home: chat.home,
+            title,
+            model: wanted,
+            re: Some(pending.re),
+        };
+        Some(Answers::done(pending.re, vec![body]))
+    }
+
+    /// `node`, if it is a user message on `chat`'s path.
     pub(super) fn user_node<'m>(
         model: &'m Model,
+        chat: &ChatId,
         node: &NodeId,
     ) -> Result<&'m Node, &'static str> {
         model
-            .node(node)
-            .map(|entry| &entry.node)
+            .path(chat)
+            .into_iter()
+            .find(|on| on.id == *node)
             .filter(|node| matches!(node.payload, Payload::User { .. }))
             .ok_or("Not a message of this chat")
     }
@@ -625,7 +659,7 @@ mod helpers {
             Body::Chat {
                 chat,
                 home: rules.home,
-                title: format!("{} (fork)", from.title),
+                title: [&from.title, " (fork)"].concat(),
                 model: from.model.clone(),
                 re: Some(pending.re),
             },
@@ -636,22 +670,6 @@ mod helpers {
             },
         ];
         answer(pending.re, bodies)
-    }
-
-    pub(super) fn chat_record(
-        chat: &Chat,
-        title: String,
-        model: Option<ModelId>,
-        re: RecordRef,
-    ) -> Plan {
-        let body = Body::Chat {
-            chat: chat.id,
-            home: chat.home,
-            title,
-            model,
-            re: Some(re),
-        };
-        answer(re, vec![body])
     }
 
     pub(super) fn answer(re: RecordRef, bodies: Vec<Body>) -> Plan {
@@ -670,7 +688,7 @@ mod helpers {
             return "New chat".to_owned();
         }
         match line.char_indices().nth(MAX_CHARS) {
-            Some((at, _)) => format!("{}…", &line[..at]),
+            Some((at, _)) => [&line[..at], "…"].concat(),
             None => line.to_owned(),
         }
     }
