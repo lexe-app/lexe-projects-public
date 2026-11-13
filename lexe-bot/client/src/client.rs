@@ -11,7 +11,7 @@
 use std::{
     collections::HashMap,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     task::{Context, Poll},
 };
 
@@ -55,6 +55,8 @@ pub(crate) struct Inner {
     pub platform: Arc<dyn Platform>,
     state: Mutex<State>,
     backend: Box<dyn Backend>,
+    /// Itself, to run the intents held while starting.
+    me: Weak<Inner>,
 }
 
 /// What needs the network, which the backend does.
@@ -95,6 +97,8 @@ pub(crate) struct State {
     once: Vec<Update>,
     /// A sign-up this device began may have reached the server.
     pub sign_up_unfinished: bool,
+    /// What the user did while the client started, to run once it has.
+    held: Vec<Intent>,
 }
 
 /// The account on this device.
@@ -163,14 +167,15 @@ impl Client {
             subscribers: Vec::new(),
             once: Vec::new(),
             sign_up_unfinished: false,
+            held: Vec::new(),
         };
         state.emit();
-        let inner = Inner {
+        let inner = Arc::new_cyclic(|me| Inner {
             platform,
             state: Mutex::new(state),
             backend,
-        };
-        let inner = Arc::new(inner);
+            me: me.clone(),
+        });
         inner.backend.start(&inner);
         Self { inner }
     }
@@ -218,7 +223,22 @@ impl Inner {
     pub fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
         let mut state = self.lock();
         let result = change(&mut state);
+        // What the user did while the client started runs once it has.
+        let effects = match state.session {
+            Session::Starting => Vec::new(),
+            _ => {
+                let now = self.platform.now_ms();
+                let held = std::mem::take(&mut state.held).into_iter();
+                held.flat_map(|intent| state.dispatch(intent, now)).collect()
+            }
+        };
         state.emit();
+        drop(state);
+        if let Some(me) = self.me.upgrade() {
+            for effect in effects {
+                self.backend.run(&me, effect);
+            }
+        }
         result
     }
 
@@ -246,6 +266,7 @@ impl State {
     /// Applies `intent`, at `now` in unix milliseconds.
     fn dispatch(&mut self, intent: Intent, now: u64) -> Vec<Effect> {
         if let Session::Starting = self.session {
+            self.held.push(intent);
             return Vec::new();
         }
         match intent {

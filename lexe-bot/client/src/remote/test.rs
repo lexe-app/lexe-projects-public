@@ -1746,6 +1746,25 @@ async fn a_lock_overtakes_an_unlock() {
     assert_eq!(seed().await.unwrap(), None);
 }
 
+/// What the user does while the client starts runs once it has: a lock
+/// while it opens the account with its kept seed locks it.
+#[tokio::test]
+async fn holds_intents_while_starting() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    drop(client);
+
+    let client = Client::new(config(), platform.clone());
+    client.dispatch(Intent::Lock);
+    let mut watch = Watch::new(&client);
+    watch
+        .until("locked", |w| matches!(w.session, Some(SessionView::Locked { .. })))
+        .await;
+    let seed = platform.native.load_secret("seed".to_owned()).await.unwrap();
+    assert_eq!(seed, None);
+}
+
 /// A cloud home whose `home` record was lost, as when the device that
 /// signed up closed before it was appended, gets one from the next device
 /// that catches up.
