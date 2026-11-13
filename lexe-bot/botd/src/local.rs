@@ -44,7 +44,8 @@ pub enum FromCli {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalRequest {
-    /// Appends `request` to the log as the home's own.
+    /// Appends `request` to the log as the home's own. It must be of this
+    /// home, as the log requires of a home's request.
     Submit { request: Request },
     /// Opens a pairing code, replacing any open one.
     Pair,
@@ -231,6 +232,12 @@ impl Conn {
                 return Vec::new();
             }
             FromCli::Local(LocalRequest::Submit { request }) => {
+                let id = home.id();
+                let ours =
+                    home.log.read(|model| helpers::is_of(model, &request, id));
+                if !ours {
+                    return error("Not a request of this home".to_owned());
+                }
                 let body = Body::Request { request, run: None };
                 let re = match home.log.append(vec![body]).await {
                     Ok(refs) => refs[0],
@@ -315,6 +322,26 @@ impl ChatSummary {
             model: chat.model.clone(),
             running: model.running(&chat.id),
             updated: head.map(|entry| entry.node.at),
+        }
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// Whether `request` is of home `home`: it names the home, or it is
+    /// about one of the home's chats.
+    pub(super) fn is_of(
+        model: &Model,
+        request: &Request,
+        home: HomeId,
+    ) -> bool {
+        match request.named_home() {
+            Some(named) => named == home,
+            None => request
+                .chat()
+                .and_then(|chat| model.chat(&chat))
+                .is_some_and(|chat| chat.home == home),
         }
     }
 }

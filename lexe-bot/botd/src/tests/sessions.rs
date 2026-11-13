@@ -322,6 +322,40 @@ async fn the_local_socket() {
     assert_eq!((glm.input_tokens, glm.output_tokens), (100, 1));
 }
 
+/// The CLI's requests are the home's own, so they must be of this home:
+/// one of another is refused, and the log never sees it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_requests_only_of_its_home() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let other = HomeId::from_rng(&mut SysRng::new());
+    world
+        .device
+        .add_home(&world.backend, other, HomeKind::Cloud, "Cloud");
+    let (running, _) = world.start(Vec::new()).await;
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let mut local = Connection::open(&socket).await.unwrap();
+    let records = world.backend.log().len();
+
+    let request = Request::NewChat {
+        chat: chat_id(),
+        home: other,
+        text: "hi".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+    };
+    local.send(LocalRequest::Submit { request }).await.unwrap();
+    let message = loop {
+        if let Some(ToCli::Local(LocalReply::Error { message })) =
+            local.recv().await.unwrap()
+        {
+            break message;
+        }
+    };
+    assert_eq!(message, "Not a request of this home");
+    assert_eq!(world.backend.log().len(), records);
+    running.stop().await;
+}
+
 /// A code's three tries count across sessions, and an expired code pairs
 /// nothing.
 #[tokio::test(flavor = "multi_thread")]

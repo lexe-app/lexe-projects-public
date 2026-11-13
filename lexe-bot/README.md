@@ -115,8 +115,9 @@ A model `botd` knows answers in up to 16k tokens, and its chats compact at
 
 Clients reach it through the backend's relay, in agent sessions, or on a
 machine through the local socket.
-The local socket speaks the session's messages as JSON lines, plus `submit`,
-`pair`, `chats`, `path` and `logs`, which only the CLI sends.
+The local socket speaks the session's messages as JSON lines, plus `submit`
+(a request the home writes as its own, of itself only), `pair`, `chats`,
+`path` and `logs`, which only the CLI sends.
 The CLI: `botd status`, `pair`, `chats`, `chat [id]` (a chat in the terminal,
 with `/stop`, `/approve` and `/deny`), `send [--chat id] <text>` and `logs`.
 `RUST_LOG` sets the daemon's log levels.
