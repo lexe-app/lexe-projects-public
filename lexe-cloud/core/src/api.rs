@@ -563,8 +563,18 @@ pub struct SponsoredDesktop {
     pub disk_gb: Option<u32>,
     /// Everything it has sent, in bytes.
     pub sent_bytes: u64,
+    /// When the sponsor held it asleep, in unix seconds, if it does.
+    pub held_at: Option<u64>,
     /// Unix seconds.
     pub created_at: u64,
+}
+
+/// `PUT /api/v1/sponsor/desktops/{user_pk}/hold`: holds the desktop asleep,
+/// putting it to sleep, or lets it wake again. While held, its wake is
+/// refused, its user's included.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct HoldRequest {
+    pub hold: bool,
 }
 
 /// `GET /api/v1/sponsor/usage?after=<id>&limit=<n>`: what the sponsor's
