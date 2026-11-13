@@ -502,7 +502,7 @@ pub struct LedgerEntry {
 pub enum LedgerKind {
     /// A paid [`Topup`].
     Topup,
-    /// What a desktop used: awake time or disk.
+    /// What a desktop used: awake time, disk or data sent.
     Usage,
     /// Made by Lexe by hand, either way.
     Adjustment,
@@ -515,6 +515,8 @@ pub struct Prices {
     pub awake_hour_cents: u32,
     /// Per GB of data disk per 30-day month, awake or asleep.
     pub disk_gb_month_cents: u32,
+    /// Per GB, 10^9 bytes, a desktop sends, its screen included.
+    pub data_gb_cents: u32,
 }
 
 /// Who a top-up pays.
