@@ -36,7 +36,8 @@
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
-//! - `GET /v1/admin/accounts`, account (an admin's): → [`AccountsResponse`].
+//! - `GET /v1/admin/accounts` ([`AccountsQuery`]), account (an admin's): →
+//!   [`AccountsResponse`].
 //! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
 //!   lexe.cloud's `AdjustRequest` → nothing (204).
 //! - `POST /v1/admin/invites`, account (an admin's): → [`InviteResponse`].
@@ -454,10 +455,26 @@ pub struct UsageReport {
 
 // --- Admin --- //
 
-/// `GET /v1/admin/accounts`: every account, newest first.
+/// `GET /v1/admin/accounts?after=<account>&limit=<n>`: a page of the
+/// accounts, by number.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AccountsQuery {
+    /// The accounts after this one; from the first if `None`.
+    pub after: Option<AccountNumber>,
+    /// At most [`Self::MAX_LIMIT`], which is the default.
+    pub limit: Option<u32>,
+}
+
+/// A page of the accounts, by number.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AccountsResponse {
     pub accounts: Vec<AccountRow>,
+    /// The next page's `after`, if there may be one.
+    pub next_after: Option<AccountNumber>,
+}
+
+impl AccountsQuery {
+    pub const MAX_LIMIT: u32 = 1_000;
 }
 
 /// An account, as an admin sees it.
@@ -1131,6 +1148,7 @@ mod test {
         assert_round_trips(
             &AccountsResponse {
                 accounts: vec![row],
+                next_after: Some(account()),
             },
             json!({
                 "accounts": [{
@@ -1141,6 +1159,7 @@ mod test {
                     "held_at": NOW,
                     "created_at": NOW,
                 }],
+                "next_after": 1_234_567_890,
             }),
         );
         let invite = InviteResponse {
