@@ -364,6 +364,7 @@ lexe-cloud provision https://<host>:7443 --manifest releases.json \
   --root-secret-file r.hex --tenant-id <id> --instance-id <id> --data-disk-id <id> \
   [--expect-existing]    # once the data disk has been provisioned
   [--service <name> [--service-config <file.json>]]    # see "Tenant services"
+  [--wait claimed]    # answer once it has its slot (see "Provisioning")
 lexe-cloud status https://<host>:7443 --manifest releases.json \
   --control-token-file token
 lexe-cloud sleep https://<host>:7443 --manifest releases.json \

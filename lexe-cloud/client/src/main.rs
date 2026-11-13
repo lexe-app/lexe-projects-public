@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use lexe_cloud_attest::fetch::INTEL_PCS_URL;
 use lexe_cloud_client::{Collateral, HostClient};
 use lexe_cloud_core::{
-    hostd_api::{ControlToken, ProvisionRequest, TenantService},
+    hostd_api::{ControlToken, ProvisionRequest, ProvisionWait, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
     keys::RootSecret,
     release::{ReleaseManifest, VmPolicy},
@@ -89,6 +89,11 @@ struct ProvisionArgs {
     /// The service's config, a JSON file; `null` without one.
     #[arg(long, requires = "service")]
     service_config: Option<PathBuf>,
+    /// When the host answers: `desktop`, once the tenant's desktop accepts
+    /// connections, or `claimed`, once the tenant has its slot and its
+    /// service has started. Provisioning goes on to the end either way.
+    #[arg(long, default_value = "desktop", value_parser = parse_wait)]
+    wait: ProvisionWait,
 }
 
 #[derive(clap::Args)]
@@ -169,6 +174,7 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
     let request = ProvisionRequest {
         expect_existing: args.expect_existing,
         service,
+        wait: args.wait,
         ..ProvisionRequest::new(
             args.tenant_id,
             args.instance_id,
@@ -235,6 +241,13 @@ async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
     Ok(host)
 }
 
+/// Parses a [`ProvisionWait`] by its name in the hostd API.
+fn parse_wait(name: &str) -> anyhow::Result<ProvisionWait> {
+    serde_json::from_value(name.into()).with_context(|| {
+        format!("Expected `desktop` or `claimed`, not `{name}`")
+    })
+}
+
 fn read_control_token(path: &Path) -> anyhow::Result<ControlToken> {
     let token = fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
@@ -256,12 +269,21 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 #[cfg(test)]
 mod test {
     use clap::CommandFactory;
+    use lexe_cloud_core::hostd_api::ProvisionWait;
 
-    use super::Args;
+    use super::{Args, parse_wait};
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
     #[test]
     fn verify_cli() {
         Args::command().debug_assert();
+    }
+
+    /// `--wait` takes the API's names.
+    #[test]
+    fn parses_wait() {
+        assert_eq!(parse_wait("desktop").unwrap(), ProvisionWait::Desktop);
+        assert_eq!(parse_wait("claimed").unwrap(), ProvisionWait::Claimed);
+        assert!(parse_wait("Claimed").is_err());
     }
 }
