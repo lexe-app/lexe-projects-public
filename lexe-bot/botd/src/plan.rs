@@ -10,8 +10,9 @@
 //! - A `send` that follows it, before any request that would move the head,
 //!   joins it as a steer, if the harness takes it before the turn ends. Other
 //!   turn requests wait for their own turn.
-//! - A turn at a gated call waits for an `approve` of it, which continues it;
-//!   any other `approve` is refused.
+//! - A turn at a gated call waits for an `approve` of it, which continues it,
+//!   or a `send`, which it takes after finishing the call as not approved,
+//!   whichever comes first. Any other `approve` is refused.
 //! - `rename` and `set_model` are answered at once; `set_head` waits for the
 //!   turn to end.
 
@@ -113,11 +114,13 @@ enum Step {
     Wait,
 }
 
-/// `chat`'s lane's next step. Draws node ids from `rng`.
+/// `chat`'s lane's next step. Draws node ids from `rng`. `declined` are the
+/// `send`s a harness left untaken at a gate, which wait for its answer.
 pub fn plan(
     model: &Model,
     rules: &Rules<'_>,
     chat: ChatId,
+    declined: &BTreeSet<RecordRef>,
     rng: &mut impl Crng,
 ) -> Plan {
     let pending = model
@@ -189,7 +192,7 @@ pub fn plan(
             )),
             request if request.is_turn() => match opener {
                 Some(opener) if opener.re == pending.re =>
-                    turn(model, rules, chat, opener, all, rng),
+                    turn(model, rules, chat, opener, all, declined, rng),
                 _ => Step::Wait,
             },
             _ => Step::Wait,
@@ -262,6 +265,7 @@ fn turn(
     chat: ChatId,
     opener: &PendingRequest,
     pending: &[&PendingRequest],
+    declined: &BTreeSet<RecordRef>,
     rng: &mut impl Crng,
 ) -> Step {
     let head = model.chat(&chat).and_then(|chat| chat.head);
@@ -270,11 +274,20 @@ fn turn(
         Err(why) => return Step::Now(helpers::refuse(opener, why)),
     };
 
-    // A turn at a gated call goes on once an approval of it comes.
+    let steers = steers(model, rules, chat, opener, &BTreeSet::new(), rng);
+
+    // A turn at a gated call goes on at whichever comes first: an approval
+    // of the call, or a `send` the harness hasn't declined, which it takes
+    // after finishing the call as not approved.
     let mut approval = None;
     if prepare.is_empty()
         && let Some(call) = helpers::awaited(model, head)
     {
+        let first_send = steers
+            .iter()
+            .find(|(send, _)| !declined.contains(send))
+            .and_then(|(send, _)| pending.iter().find(|p| p.re == *send))
+            .map(|send| send.seq);
         let approve =
             pending.iter().find_map(|pending| match pending.request {
                 Request::Approve {
@@ -282,32 +295,33 @@ fn turn(
                     allow,
                     sig,
                     ..
-                } if pending.seq > opener.seq && asked == call.id =>
+                } if pending.seq > opener.seq
+                    && first_send.is_none_or(|send| pending.seq < send)
+                    && asked == call.id =>
                     Some((pending, allow, sig)),
                 _ => None,
             });
-        let Some((approve, allow, sig)) = approve else {
-            return Step::Wait;
-        };
-        if let Err(why) =
-            helpers::check_approval(call, allow, sig, rules.account_pk)
-        {
-            return Step::Now(helpers::refuse(approve, why));
+        match approve {
+            Some((approve, allow, sig)) => {
+                let account_pk = rules.account_pk;
+                if let Err(why) =
+                    helpers::check_approval(call, allow, sig, account_pk)
+                {
+                    return Step::Now(helpers::refuse(approve, why));
+                }
+                let answer = Approval {
+                    node: NodeId::from_rng(rng),
+                    call: call.id,
+                    allow,
+                    sig,
+                };
+                approval = Some((approve.re, answer));
+            }
+            None if first_send.is_none() => return Step::Wait,
+            None => (),
         }
-        let node = NodeId::from_rng(rng);
-        let call = call.id;
-        approval = Some((
-            approve.re,
-            Approval {
-                node,
-                call,
-                allow,
-                sig,
-            },
-        ));
     }
 
-    let steers = steers(model, rules, chat, opener, &BTreeSet::new(), rng);
     Step::Now(Plan::Turn(Box::new(TurnPlan {
         opener: opener.clone(),
         prepare,

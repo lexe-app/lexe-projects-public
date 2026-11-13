@@ -314,3 +314,89 @@ async fn two_chats_at_once() {
     assert_clean(&world.model(), &world.home);
     running.stop().await;
 }
+
+/// A message sent to a chat that waits at a gate moves it on: the call ends
+/// as not approved, and a later approval of it is refused. An approval that
+/// comes first still opens the gate, and a message after it follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_moves_on_from_a_gate() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![gated("c1", "rm a.txt")],
+        vec![say("Kept it")],
+        vec![gated("c2", "rm b.txt")],
+        vec![say("Removed it")],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let gate = |name: &'static str| {
+        move |model: &Model| {
+            let head = head(model, &c)?;
+            (path(model, &c).last()? == name).then_some(head)
+        }
+    };
+
+    let new = world.new_chat(c, "remove a.txt");
+    let call = world.until("the first gate", gate("call c1 (gated)")).await;
+    let send = world.send(c, "never mind");
+    world.answered(new).await;
+    world.answered(send).await;
+    world
+        .path_is(
+            c,
+            &[
+                "user: remove a.txt",
+                "call c1 (gated)",
+                "error c1: Not approved",
+                "user: never mind",
+                "assistant: Kept it",
+            ],
+        )
+        .await;
+    let late = world.approve(c, call, true);
+    world.answered(late).await;
+
+    // The approval first, then a message, both while it waits.
+    let send = world.send(c, "remove b.txt");
+    let call = world
+        .until("the second gate", gate("call c2 (gated)"))
+        .await;
+    world.approve(c, call, true);
+    let after = world.send(c, "and then?");
+    world.answered(send).await;
+    world.answered(after).await;
+    let model = world.model();
+    let tail = path(&model, &c);
+    assert_eq!(
+        tail[5..],
+        [
+            "user: remove b.txt",
+            "call c2 (gated)",
+            "allowed",
+            "result c2: ran rm b.txt",
+            "user: and then?",
+            "assistant: Removed it",
+        ]
+    );
+
+    let rms = world
+        .computer
+        .execs()
+        .iter()
+        .map(|e| e.argv.join(" "))
+        .collect::<Vec<_>>();
+    assert_eq!(rms, ["rm b.txt"]);
+    let acks = test_utils::records(&world.backend, &world.account)
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Ack { re, outcome } => Some((re, outcome)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let refused = acks.iter().any(|(re, outcome)| {
+        *re == late && matches!(outcome, Outcome::Failed { .. })
+    });
+    assert!(refused);
+    assert_clean(&model, &world.home);
+    running.stop().await;
+}

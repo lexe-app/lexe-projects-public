@@ -93,9 +93,9 @@ async fn run(kill: Option<usize>) -> Run {
 
     // The first home's start may itself be held, so it runs on a task of
     // its own.
-    let harness = Arc::new(ScriptedHarness::new(scripts()));
+    let scripted = Arc::new(ScriptedHarness::new(scripts()));
     let wiring = TestWiring {
-        harness,
+        harness: Arc::new(GateRule(scripted)),
         computer: world.computer.clone(),
     };
     let start = world.start_config();
