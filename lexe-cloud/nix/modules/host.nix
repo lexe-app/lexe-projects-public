@@ -89,6 +89,8 @@ let
 
 in
 {
+  imports = [ ./warm-store.nix ];
+
   options.lexe-cloud = {
     tenantSlots = mkOption {
       type = types.attrsOf (types.submodule slotOptions);
