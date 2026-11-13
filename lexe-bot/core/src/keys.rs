@@ -12,7 +12,8 @@
 //!                                          the AgentSecret A, its service
 //!                                          secret for `lexe-bot`
 //!
-//! AgentSecret A ─┬─ "agent key"           → the agent key pair
+//! AgentSecret A ─┬─ "log key"             → LogKey: seals records, blobs
+//!                ├─ "agent key"           → the agent key pair
 //!                ├─ "session psk" || home → SessionPsk
 //!                └─ "cache secret"        → CacheSecret
 //! ```
@@ -39,7 +40,7 @@ use lexe_std::array;
 use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::ids::HomeId;
+use crate::{ids::HomeId, seal::LogKey};
 
 // --- Password --- //
 
@@ -424,6 +425,11 @@ impl AgentSecret {
         Self(bytes)
     }
 
+    pub fn derive_log_key(&self) -> LogKey {
+        let key = Secret::new(self.derive(&[b"log key"]));
+        LogKey::new(key.expose_secret())
+    }
+
     /// Signs a home's requests to lexe.bot's backend.
     pub fn derive_agent_key_pair(&self) -> ed25519::KeyPair {
         let seed = Secret::new(self.derive(&[b"agent key"]));
@@ -806,6 +812,10 @@ mod test {
     #[test]
     fn agent_secret_snapshots() {
         let a = agent_secret(0);
+        assert_eq!(
+            hex::encode(&a.derive(&[b"log key"])),
+            "06992ffbbe8c282e97f4bc95a4bb571f4a1ad76a096115662f4d3d4f36b862f8",
+        );
         assert_eq!(
             a.derive_agent_key_pair().public_key().to_string(),
             "377c3c2356b731373675f364c586e7a55939b2f460c2ce5db74e078aeae0a498",

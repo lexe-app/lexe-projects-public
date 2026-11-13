@@ -5,7 +5,9 @@
 //!   and blobs.
 //! - [`keys`]: the password, the seeds and every key derived from them.
 //! - [`log`]: the records of an account's log.
+//! - [`seal`]: sealing records and blobs under the log key.
 
 pub mod ids;
 pub mod keys;
 pub mod log;
+pub mod seal;
