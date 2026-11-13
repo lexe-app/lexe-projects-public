@@ -1,0 +1,1174 @@
+//! The log: one append-only log per account, which the server keeps as
+//! ciphertext and numbers from 1 with no gaps. Devices and homes append
+//! [`Record`]s to it, each sealed under the log key, and each keeps a
+//! replica.
+//!
+//! Devices write *requests* (send this, rewind to there, fork here) and the
+//! account's homes and settings; a chat's home alone writes the chat: its
+//! nodes, its head and its title. A home takes the requests addressed to it
+//! in the log's order and answers each exactly once, with a record whose
+//! `re` names the request. A request with no answer after it is pending,
+//! and is how a home that just woke finds its work.
+//!
+//! Every record that changes something is the latest of its kind and wins,
+//! except nodes, which are immutable: a chat is a tree of nodes, and its
+//! head names the node it ends at.
+
+use lexe_byte_array::ByteArray;
+use lexe_crypto::ed25519;
+use lexe_sha256::sha256;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use serde_with::{DisplayFromStr, serde_as};
+
+use crate::ids::{
+    BlobHash, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
+};
+
+/// A record's plaintext, as JSON.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    /// [`Record::VERSION`].
+    pub v: u8,
+    pub writer: WriterId,
+    /// The writer's count of its records, from 0 with no gaps, so a reader
+    /// who sees it skip knows records are missing.
+    pub n: u64,
+    /// Unix milliseconds, by the writer's clock.
+    pub at: u64,
+    pub body: Body,
+}
+
+/// Names a record: its writer, and the writer's count at it. A record's
+/// `re` names the request it answers.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct RecordRef {
+    pub writer: WriterId,
+    pub n: u64,
+}
+
+/// What a record says, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Body {
+    /// From a device: a home of the account, or its retirement. The latest
+    /// for a home id wins.
+    Home(Home),
+    /// From a device: the account's preferences. The latest wins.
+    Settings(Settings),
+    /// From a device, or from a home for a routine or its local CLI:
+    /// something for a home to do.
+    Request { request: Request },
+    /// From a device: a chat's tombstone. It hides the chat and cancels its
+    /// pending requests.
+    Delete { chat: ChatId },
+    /// From the chat's home: creates the chat or changes its title or
+    /// model. The latest wins, and a chat's home never changes.
+    Chat {
+        chat: ChatId,
+        home: HomeId,
+        title: String,
+        /// `None` for the account's default.
+        model: Option<ModelId>,
+        re: Option<RecordRef>,
+    },
+    /// From the chat's home: a node of the chat's tree, a child of the
+    /// chat's head, which it becomes. Immutable.
+    Node(Node),
+    /// From the chat's home: moves the head, as for a rewind, a fork's
+    /// start, or the step back before an edit's or a regeneration's
+    /// sibling.
+    Head {
+        chat: ChatId,
+        /// `None` for an empty chat.
+        head: Option<NodeId>,
+        re: Option<RecordRef>,
+    },
+    /// From a home: ends a turn whose request it names, or answers or
+    /// refuses any other request.
+    Ack { re: RecordRef, outcome: Outcome },
+    /// From the routine's home: a routine as it is now. The latest for an
+    /// id wins.
+    Routine {
+        routine: Routine,
+        re: Option<RecordRef>,
+    },
+    /// From a home: the opening prompt and tool declarations a new chat on
+    /// it starts from, written whenever they change. The latest wins.
+    Prompt(Prompt),
+    /// A kind this version doesn't know, such as a later version's.
+    /// `checkpoint`, for a home's digest of the log so far, and `purge` and
+    /// `purged`, for deleting what no chat reaches, are reserved. Readers
+    /// count it and otherwise skip it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A home: one `botd`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Home {
+    pub home: HomeId,
+    /// `home_kind` because the body's own tag is `kind`.
+    pub home_kind: HomeKind,
+    /// Shown to the user, e.g. "Cloud" or "Max's MacBook".
+    pub name: String,
+    /// Retiring a home is final. It cancels the home's pending requests,
+    /// and its later records, and requests to it, are rejected.
+    pub retired: bool,
+}
+
+/// Where a home runs.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeKind {
+    /// The account's lexe.cloud desktop.
+    Cloud,
+    /// The user's own machine.
+    Machine,
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Account-wide preferences.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// The model a chat uses unless it names its own; `None` for the
+    /// provider's default.
+    pub model: Option<ModelId>,
+    pub mode: Mode,
+    /// Whether homes may work with nobody present: routines, and waking
+    /// the cloud home for them.
+    pub unattended: bool,
+    /// Without one, the agent may not pay.
+    pub wallet_budget: Option<WalletBudget>,
+}
+
+/// Which tool calls wait for the user's approval.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Calls that change something wait.
+    Ask,
+    /// Calls run without asking, payments over the budget excepted.
+    Auto,
+    /// A mode this version doesn't know, which it reads as `ask`.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the agent may spend from the wallet without asking.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct WalletBudget {
+    pub per_day_sat: u64,
+}
+
+/// A node of a chat's tree: a message, a tool call or its result, or
+/// something that stands for what precedes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub id: NodeId,
+    /// The chat it was written for. A fork's nodes descend from another
+    /// chat's, which are shared and not copied.
+    pub chat: ChatId,
+    /// The chat's head when it was written; `None` for a root.
+    pub parent: Option<NodeId>,
+    /// Unix milliseconds.
+    pub at: u64,
+    /// The `approve` request an approval node answers. No other node
+    /// answers a request.
+    pub re: Option<RecordRef>,
+    pub payload: Payload,
+    /// The harness's own entry for this node, as JSON text kept byte for
+    /// byte, for exact replay.
+    pub harness: Option<String>,
+}
+
+/// What a node holds, tagged by its `kind`.
+#[serde_as]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Payload {
+    User {
+        text: String,
+        attachments: Vec<BlobRef>,
+        /// The device that sent it, or the home for a routine.
+        author: WriterId,
+        /// The request that made it, which a device ties its own copy of
+        /// the message to. Not an answer.
+        from: Option<RecordRef>,
+    },
+    Assistant {
+        text: String,
+        reasoning: Option<String>,
+        model: ModelId,
+        usage: Option<Usage>,
+    },
+    ToolCall {
+        /// The provider's id for the call, which its result names.
+        call: String,
+        name: String,
+        /// The call's arguments, as JSON text kept byte for byte, which an
+        /// approval's signature covers.
+        input: String,
+        /// Set if the call waits for an approval node.
+        gate: Option<Gate>,
+    },
+    /// The user's answer to the gated tool call `call`, its parent.
+    Approval {
+        call: NodeId,
+        allow: bool,
+        /// The `approve` request's, for a signed approval. Hex.
+        #[serde_as(as = "Option<DisplayFromStr>")]
+        sig: Option<ed25519::Signature>,
+    },
+    ToolResult {
+        call: String,
+        output: Vec<Part>,
+        is_error: bool,
+    },
+    /// Compaction: stands for everything before it on the path.
+    Summary { text: String },
+    /// Something that can't be taken back, such as a message sent or a
+    /// payment made. Rewinding or forking past it says so.
+    Effect { what: String, detail: Value },
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a tool call waits for before it runs.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gate {
+    /// An `approve` request.
+    Approval,
+    /// An `approve` request signed by the account key, as for a payment
+    /// ([`Request::approval_message`]).
+    SignedApproval,
+    /// A gate this version doesn't know, which no approval opens.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A sealed blob a node or request refers to.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct BlobRef {
+    pub hash: BlobHash,
+    /// The file's name, if it had one.
+    pub name: Option<String>,
+    /// e.g. `image/png`.
+    pub media_type: String,
+    /// The plaintext's length in bytes.
+    pub size: u64,
+}
+
+/// A model's token counts for one response.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Of the input, those read from the provider's cache.
+    pub cached_tokens: u64,
+}
+
+/// A piece of a tool's output, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Part {
+    Text {
+        text: String,
+    },
+    /// A file, such as a screenshot.
+    Blob {
+        blob: BlobRef,
+    },
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How a request ended, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Outcome {
+    Done,
+    /// A turn that `stop` interrupted.
+    Stopped,
+    /// A turn that failed, or a request refused, with why, for the user.
+    Failed {
+        message: String,
+    },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Something for a home to do, tagged by its `kind`. The home is the
+/// chat's, except where the request names one.
+#[serde_as]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Request {
+    /// Starts a chat on `home` with a first message, and a turn. The device
+    /// draws `chat`.
+    NewChat {
+        chat: ChatId,
+        home: HomeId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        /// `None` for the account's default.
+        model: Option<ModelId>,
+    },
+    /// A message, and a turn. One sent while a turn runs steers it or
+    /// follows it, as the harness allows.
+    Send {
+        chat: ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+    },
+    /// Rewinds: "rewind to this message" sets the head to the message's
+    /// parent, and puts its text back in the composer.
+    SetHead {
+        chat: ChatId,
+        head: Option<NodeId>,
+    },
+    /// A sibling of user node `node` with this text, and a turn from it.
+    Edit {
+        chat: ChatId,
+        node: NodeId,
+        text: String,
+        attachments: Vec<BlobRef>,
+    },
+    /// A turn again from user node `node`.
+    Regenerate {
+        chat: ChatId,
+        node: NodeId,
+    },
+    /// A new chat `chat` on `home` whose head is `head`, a node of
+    /// `from_chat`, so the two share history rather than copy it. The device
+    /// draws `chat`.
+    Fork {
+        chat: ChatId,
+        home: HomeId,
+        from_chat: ChatId,
+        head: Option<NodeId>,
+    },
+    Rename {
+        chat: ChatId,
+        title: String,
+    },
+    SetModel {
+        chat: ChatId,
+        model: ModelId,
+    },
+    /// Answers gated tool call `call`. A signed approval needs `sig`
+    /// ([`Request::approval_message`]).
+    Approve {
+        chat: ChatId,
+        call: NodeId,
+        allow: bool,
+        /// Hex.
+        #[serde_as(as = "Option<DisplayFromStr>")]
+        sig: Option<ed25519::Signature>,
+    },
+    /// Creates, changes or deletes a routine: the routine as it should be.
+    Routine(Routine),
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A prompt a home runs on a schedule.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Routine {
+    pub id: RoutineId,
+    pub home: HomeId,
+    pub schedule: Schedule,
+    pub prompt: String,
+    /// The chat it posts to; `None` for a new chat each time.
+    pub chat: Option<ChatId>,
+    pub enabled: bool,
+    pub deleted: bool,
+}
+
+/// When a routine runs, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Schedule {
+    /// Once, at unix milliseconds `at`.
+    At { at: u64 },
+    /// At every time the cron expression `expr` matches in time zone `tz`,
+    /// an IANA name such as `Europe/Berlin`.
+    Cron { expr: String, tz: String },
+    /// A schedule this version doesn't know, which never runs here.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a new chat on a home starts from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prompt {
+    /// The opening (system) prompt.
+    pub system: String,
+    /// The tools' declarations, as the provider takes them.
+    pub tools: Vec<Value>,
+}
+
+impl Record {
+    pub const VERSION: u8 = 1;
+
+    /// This record's name, for an answer's `re`.
+    pub fn as_ref(&self) -> RecordRef {
+        RecordRef {
+            writer: self.writer,
+            n: self.n,
+        }
+    }
+}
+
+impl Request {
+    /// The chat the request is about: for a fork, the new chat. A routine's
+    /// is about the routine, not the chat it posts to.
+    pub fn chat(&self) -> Option<ChatId> {
+        match self {
+            Self::NewChat { chat, .. }
+            | Self::Send { chat, .. }
+            | Self::SetHead { chat, .. }
+            | Self::Edit { chat, .. }
+            | Self::Regenerate { chat, .. }
+            | Self::Fork { chat, .. }
+            | Self::Rename { chat, .. }
+            | Self::SetModel { chat, .. }
+            | Self::Approve { chat, .. } => Some(*chat),
+            Self::Routine(_) | Self::Unknown => None,
+        }
+    }
+
+    /// The home the request names, where it isn't the chat's.
+    pub fn named_home(&self) -> Option<HomeId> {
+        match self {
+            Self::NewChat { home, .. } | Self::Fork { home, .. } => Some(*home),
+            Self::Routine(routine) => Some(routine.home),
+            _ => None,
+        }
+    }
+
+    /// Whether it starts or joins a turn, which answers it when it ends.
+    pub fn is_turn(&self) -> bool {
+        matches!(
+            self,
+            Self::NewChat { .. }
+                | Self::Send { .. }
+                | Self::Edit { .. }
+                | Self::Regenerate { .. }
+        )
+    }
+
+    /// What the account key signs to approve or deny tool call `call`, a
+    /// node that calls tool `name` with `input`: the domain, the call's node
+    /// id, one byte (1 to allow, 0 to deny), and the SHA-256 of the name's
+    /// length (4 bytes, big-endian), the name and the input. So the
+    /// signature binds what the call does, and not only which node it is.
+    pub fn approval_message(
+        call: &NodeId,
+        allow: bool,
+        name: &str,
+        input: &str,
+    ) -> Vec<u8> {
+        const DOMAIN_SEPARATOR: &[u8] = b"lexe.bot/approve/v1";
+        let name_len =
+            u32::try_from(name.len()).expect("Records are at most 256 KiB");
+        let what = sha256::digest_many(&[
+            &name_len.to_be_bytes(),
+            name.as_bytes(),
+            input.as_bytes(),
+        ]);
+        [
+            DOMAIN_SEPARATOR,
+            call.as_slice(),
+            &[u8::from(allow)],
+            what.as_slice(),
+        ]
+        .concat()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use serde_json::json;
+
+    use super::*;
+
+    fn writer() -> WriterId {
+        WriterId::from_array([1; 16])
+    }
+
+    fn chat() -> ChatId {
+        ChatId::from_array([2; 16])
+    }
+
+    fn home() -> HomeId {
+        HomeId::from_array([3; 16])
+    }
+
+    fn node_id() -> NodeId {
+        NodeId::from_array([4; 16])
+    }
+
+    fn re() -> RecordRef {
+        RecordRef {
+            writer: writer(),
+            n: 5,
+        }
+    }
+
+    fn blob() -> BlobRef {
+        BlobRef {
+            hash: BlobHash::from_array([6; 32]),
+            name: Some("cat.png".to_owned()),
+            media_type: "image/png".to_owned(),
+            size: 7,
+        }
+    }
+
+    fn blob_json() -> Value {
+        json!({
+            "hash": "06".repeat(32),
+            "name": "cat.png",
+            "media_type": "image/png",
+            "size": 7,
+        })
+    }
+
+    fn routine() -> Routine {
+        Routine {
+            id: RoutineId::from_array([8; 16]),
+            home: home(),
+            schedule: Schedule::Cron {
+                expr: "0 9 * * *".to_owned(),
+                tz: "Europe/Berlin".to_owned(),
+            },
+            prompt: "Summarize my inbox".to_owned(),
+            chat: None,
+            enabled: true,
+            deleted: false,
+        }
+    }
+
+    fn routine_json() -> serde_json::Map<String, Value> {
+        let json = json!({
+            "id": "08".repeat(16),
+            "home": "03".repeat(16),
+            "schedule": {
+                "kind": "cron",
+                "expr": "0 9 * * *",
+                "tz": "Europe/Berlin",
+            },
+            "prompt": "Summarize my inbox",
+            "chat": null,
+            "enabled": true,
+            "deleted": false,
+        });
+        json.as_object().unwrap().clone()
+    }
+
+    /// `json` with `kind` added first.
+    fn tagged(kind: &str, json: Value) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("kind".to_owned(), json!(kind));
+        map.extend(json.as_object().unwrap().clone());
+        Value::Object(map)
+    }
+
+    fn assert_round_trips<T>(value: &T, json: Value)
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        assert_eq!(serde_json::to_value(value).unwrap(), json);
+        assert_eq!(&serde_json::from_value::<T>(json).unwrap(), value);
+    }
+
+    /// Pins a whole record, which every reader of every version parses.
+    #[test]
+    fn record_json_snapshot() {
+        let record = Record {
+            v: Record::VERSION,
+            writer: writer(),
+            n: 5,
+            at: 1_700_000_000_000,
+            body: Body::Delete { chat: chat() },
+        };
+        let json = json!({
+            "v": 1,
+            "writer": "01".repeat(16),
+            "n": 5,
+            "at": 1_700_000_000_000_u64,
+            "body": { "kind": "delete", "chat": "02".repeat(16) },
+        });
+        assert_round_trips(&record, json);
+        assert_eq!(record.as_ref(), re());
+        assert_eq!(
+            serde_json::to_value(re()).unwrap(),
+            json!({ "writer": "01".repeat(16), "n": 5 }),
+        );
+    }
+
+    /// Pins every body.
+    #[test]
+    fn body_json_snapshots() {
+        let node = Node {
+            id: node_id(),
+            chat: chat(),
+            parent: Some(NodeId::from_array([9; 16])),
+            at: 1_700_000_000_000,
+            re: Some(re()),
+            payload: Payload::Summary {
+                text: "So far".to_owned(),
+            },
+            harness: Some(
+                "{\"pi\": 1, \"big\": 18446744073709551616}".to_owned(),
+            ),
+        };
+        let cases = [
+            (
+                Body::Home(Home {
+                    home: home(),
+                    home_kind: HomeKind::Machine,
+                    name: "Max's MacBook".to_owned(),
+                    retired: false,
+                }),
+                json!({
+                    "kind": "home",
+                    "home": "03".repeat(16),
+                    "home_kind": "machine",
+                    "name": "Max's MacBook",
+                    "retired": false,
+                }),
+            ),
+            (
+                Body::Settings(Settings {
+                    model: Some(ModelId::from("glm-5.3")),
+                    mode: Mode::Ask,
+                    unattended: true,
+                    wallet_budget: Some(WalletBudget {
+                        per_day_sat: 10_000,
+                    }),
+                }),
+                json!({
+                    "kind": "settings",
+                    "model": "glm-5.3",
+                    "mode": "ask",
+                    "unattended": true,
+                    "wallet_budget": { "per_day_sat": 10_000 },
+                }),
+            ),
+            (
+                Body::Request {
+                    request: Request::Rename {
+                        chat: chat(),
+                        title: "Cats".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "request",
+                    "request": {
+                        "kind": "rename",
+                        "chat": "02".repeat(16),
+                        "title": "Cats",
+                    },
+                }),
+            ),
+            (
+                Body::Delete { chat: chat() },
+                json!({ "kind": "delete", "chat": "02".repeat(16) }),
+            ),
+            (
+                Body::Chat {
+                    chat: chat(),
+                    home: home(),
+                    title: "Cats".to_owned(),
+                    model: None,
+                    re: Some(re()),
+                },
+                json!({
+                    "kind": "chat",
+                    "chat": "02".repeat(16),
+                    "home": "03".repeat(16),
+                    "title": "Cats",
+                    "model": null,
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
+                Body::Node(node),
+                json!({
+                    "kind": "node",
+                    "id": "04".repeat(16),
+                    "chat": "02".repeat(16),
+                    "parent": "09".repeat(16),
+                    "at": 1_700_000_000_000_u64,
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                    "payload": { "kind": "summary", "text": "So far" },
+                    "harness": "{\"pi\": 1, \"big\": 18446744073709551616}",
+                }),
+            ),
+            (
+                Body::Head {
+                    chat: chat(),
+                    head: None,
+                    re: None,
+                },
+                json!({
+                    "kind": "head",
+                    "chat": "02".repeat(16),
+                    "head": null,
+                    "re": null,
+                }),
+            ),
+            (
+                Body::Ack {
+                    re: re(),
+                    outcome: Outcome::Failed {
+                        message: "No such model".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "ack",
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                    "outcome": { "kind": "failed", "message": "No such model" },
+                }),
+            ),
+            (
+                Body::Routine {
+                    routine: routine(),
+                    re: Some(re()),
+                },
+                json!({
+                    "kind": "routine",
+                    "routine": Value::Object(routine_json()),
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
+                Body::Prompt(Prompt {
+                    system: "You are helpful.".to_owned(),
+                    tools: vec![json!({ "type": "function" })],
+                }),
+                json!({
+                    "kind": "prompt",
+                    "system": "You are helpful.",
+                    "tools": [{ "type": "function" }],
+                }),
+            ),
+        ];
+        for (body, json) in cases {
+            assert_round_trips(&body, json);
+        }
+
+        // A later kind, or a reserved one, parses as unknown.
+        for kind in ["checkpoint", "purge", "purged", "from_the_future"] {
+            let json = json!({ "kind": kind, "digest": "00" });
+            let body = serde_json::from_value::<Body>(json).unwrap();
+            assert_eq!(body, Body::Unknown);
+        }
+    }
+
+    /// Pins every payload.
+    #[test]
+    fn payload_json_snapshots() {
+        let cases = [
+            (
+                Payload::User {
+                    text: "Hi".to_owned(),
+                    attachments: vec![blob()],
+                    author: writer(),
+                    from: Some(re()),
+                },
+                json!({
+                    "kind": "user",
+                    "text": "Hi",
+                    "attachments": [blob_json()],
+                    "author": "01".repeat(16),
+                    "from": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
+                Payload::Assistant {
+                    text: "Hello".to_owned(),
+                    reasoning: Some("Greet back".to_owned()),
+                    model: ModelId::from("glm-5.3"),
+                    usage: Some(Usage {
+                        input_tokens: 10,
+                        output_tokens: 2,
+                        cached_tokens: 8,
+                    }),
+                },
+                json!({
+                    "kind": "assistant",
+                    "text": "Hello",
+                    "reasoning": "Greet back",
+                    "model": "glm-5.3",
+                    "usage": {
+                        "input_tokens": 10,
+                        "output_tokens": 2,
+                        "cached_tokens": 8,
+                    },
+                }),
+            ),
+            (
+                Payload::ToolCall {
+                    call: "call_1".to_owned(),
+                    name: "pay".to_owned(),
+                    input: "{\"sats\": 1000}".to_owned(),
+                    gate: Some(Gate::SignedApproval),
+                },
+                json!({
+                    "kind": "tool_call",
+                    "call": "call_1",
+                    "name": "pay",
+                    "input": "{\"sats\": 1000}",
+                    "gate": "signed_approval",
+                }),
+            ),
+            (
+                Payload::Approval {
+                    call: node_id(),
+                    allow: true,
+                    sig: Some(ed25519::Signature::new([10; 64])),
+                },
+                json!({
+                    "kind": "approval",
+                    "call": "04".repeat(16),
+                    "allow": true,
+                    "sig": "0a".repeat(64),
+                }),
+            ),
+            (
+                Payload::ToolResult {
+                    call: "call_1".to_owned(),
+                    output: vec![
+                        Part::Text {
+                            text: "a.txt".to_owned(),
+                        },
+                        Part::Blob { blob: blob() },
+                    ],
+                    is_error: false,
+                },
+                json!({
+                    "kind": "tool_result",
+                    "call": "call_1",
+                    "output": [
+                        { "kind": "text", "text": "a.txt" },
+                        { "kind": "blob", "blob": blob_json() },
+                    ],
+                    "is_error": false,
+                }),
+            ),
+            (
+                Payload::Summary {
+                    text: "So far".to_owned(),
+                },
+                json!({ "kind": "summary", "text": "So far" }),
+            ),
+            (
+                Payload::Effect {
+                    what: "Paid an invoice".to_owned(),
+                    detail: json!({ "sats": 1000 }),
+                },
+                json!({
+                    "kind": "effect",
+                    "what": "Paid an invoice",
+                    "detail": { "sats": 1000 },
+                }),
+            ),
+        ];
+        for (payload, json) in cases {
+            assert_round_trips(&payload, json);
+        }
+        let later = json!({ "kind": "image", "blob": blob_json() });
+        let payload = serde_json::from_value::<Payload>(later).unwrap();
+        assert_eq!(payload, Payload::Unknown);
+        assert_eq!(
+            serde_json::to_value(Gate::Approval).unwrap(),
+            json!("approval")
+        );
+
+        let outcomes = [
+            (Outcome::Done, json!({ "kind": "done" })),
+            (Outcome::Stopped, json!({ "kind": "stopped" })),
+        ];
+        for (outcome, json) in outcomes {
+            assert_round_trips(&outcome, json);
+        }
+    }
+
+    /// A newer writer's kinds, nested anywhere, parse as unknown, so that
+    /// an older reader takes the record and doesn't freeze the chat.
+    #[test]
+    fn nested_kinds_from_the_future_parse_as_unknown() {
+        fn future<T: for<'de> Deserialize<'de>>(value: Value) -> T {
+            serde_json::from_value(value).unwrap()
+        }
+        assert_eq!(future::<HomeKind>(json!("satellite")), HomeKind::Unknown);
+        assert_eq!(future::<Mode>(json!("yolo")), Mode::Unknown);
+        assert_eq!(future::<Gate>(json!("biometric")), Gate::Unknown);
+        assert_eq!(
+            future::<Schedule>(json!({ "kind": "sunrise", "lat": 52 })),
+            Schedule::Unknown,
+        );
+        assert_eq!(
+            future::<Outcome>(json!({ "kind": "paused", "until": 9 })),
+            Outcome::Unknown,
+        );
+
+        // A whole record whose nested kinds are a later version's.
+        let json = json!({
+            "v": 1,
+            "writer": "01".repeat(16),
+            "n": 0,
+            "at": 0,
+            "body": {
+                "kind": "node",
+                "id": "04".repeat(16),
+                "chat": "02".repeat(16),
+                "parent": null,
+                "at": 0,
+                "re": null,
+                "payload": {
+                    "kind": "tool_result",
+                    "call": "call_1",
+                    "output": [{ "kind": "video", "frames": 3 }],
+                    "is_error": false,
+                },
+                "harness": null,
+                "signature": "from the future",
+            },
+        });
+        let record = serde_json::from_value::<Record>(json).unwrap();
+        let Body::Node(node) = record.body else {
+            panic!("Not a node");
+        };
+        let Payload::ToolResult { output, .. } = node.payload else {
+            panic!("Not a result");
+        };
+        assert_eq!(output, [Part::Unknown]);
+    }
+
+    /// Pins every request.
+    #[test]
+    fn request_json_snapshots() {
+        let sig = ed25519::Signature::new([10; 64]);
+        let cases = [
+            (
+                Request::NewChat {
+                    chat: chat(),
+                    home: home(),
+                    text: "Hi".to_owned(),
+                    attachments: vec![],
+                    model: Some(ModelId::from("glm-5.3")),
+                },
+                json!({
+                    "kind": "new_chat",
+                    "chat": "02".repeat(16),
+                    "home": "03".repeat(16),
+                    "text": "Hi",
+                    "attachments": [],
+                    "model": "glm-5.3",
+                }),
+            ),
+            (
+                Request::Send {
+                    chat: chat(),
+                    text: "Hi".to_owned(),
+                    attachments: vec![blob()],
+                },
+                json!({
+                    "kind": "send",
+                    "chat": "02".repeat(16),
+                    "text": "Hi",
+                    "attachments": [blob_json()],
+                }),
+            ),
+            (
+                Request::SetHead {
+                    chat: chat(),
+                    head: Some(node_id()),
+                },
+                json!({
+                    "kind": "set_head",
+                    "chat": "02".repeat(16),
+                    "head": "04".repeat(16),
+                }),
+            ),
+            (
+                Request::Edit {
+                    chat: chat(),
+                    node: node_id(),
+                    text: "Hi again".to_owned(),
+                    attachments: vec![],
+                },
+                json!({
+                    "kind": "edit",
+                    "chat": "02".repeat(16),
+                    "node": "04".repeat(16),
+                    "text": "Hi again",
+                    "attachments": [],
+                }),
+            ),
+            (
+                Request::Regenerate {
+                    chat: chat(),
+                    node: node_id(),
+                },
+                json!({
+                    "kind": "regenerate",
+                    "chat": "02".repeat(16),
+                    "node": "04".repeat(16),
+                }),
+            ),
+            (
+                Request::Fork {
+                    chat: chat(),
+                    home: home(),
+                    from_chat: ChatId::from_array([11; 16]),
+                    head: None,
+                },
+                json!({
+                    "kind": "fork",
+                    "chat": "02".repeat(16),
+                    "home": "03".repeat(16),
+                    "from_chat": "0b".repeat(16),
+                    "head": null,
+                }),
+            ),
+            (
+                Request::Rename {
+                    chat: chat(),
+                    title: "Cats".to_owned(),
+                },
+                json!({
+                    "kind": "rename",
+                    "chat": "02".repeat(16),
+                    "title": "Cats",
+                }),
+            ),
+            (
+                Request::SetModel {
+                    chat: chat(),
+                    model: ModelId::from("glm-5.3"),
+                },
+                json!({
+                    "kind": "set_model",
+                    "chat": "02".repeat(16),
+                    "model": "glm-5.3",
+                }),
+            ),
+            (
+                Request::Approve {
+                    chat: chat(),
+                    call: node_id(),
+                    allow: true,
+                    sig: Some(sig),
+                },
+                json!({
+                    "kind": "approve",
+                    "chat": "02".repeat(16),
+                    "call": "04".repeat(16),
+                    "allow": true,
+                    "sig": "0a".repeat(64),
+                }),
+            ),
+            (
+                Request::Routine(routine()),
+                tagged("routine", Value::Object(routine_json())),
+            ),
+        ];
+        for (request, json) in cases {
+            assert_round_trips(&request, json);
+        }
+
+        let once = Schedule::At { at: 1 };
+        assert_round_trips(&once, json!({ "kind": "at", "at": 1 }));
+        let later = json!({ "kind": "pin_chat", "chat": "02".repeat(16) });
+        let request = serde_json::from_value::<Request>(later).unwrap();
+        assert_eq!(request, Request::Unknown);
+    }
+
+    #[test]
+    fn requests_name_their_chat_and_home() {
+        let fork = Request::Fork {
+            chat: chat(),
+            home: home(),
+            from_chat: ChatId::from_array([11; 16]),
+            head: None,
+        };
+        assert_eq!(fork.chat(), Some(chat()));
+        assert_eq!(fork.named_home(), Some(home()));
+        let send = Request::Send {
+            chat: chat(),
+            text: String::new(),
+            attachments: vec![],
+        };
+        assert_eq!(send.chat(), Some(chat()));
+        assert_eq!(send.named_home(), None);
+        let routine = Request::Routine(Routine {
+            chat: Some(chat()),
+            ..routine()
+        });
+        assert_eq!(routine.chat(), None);
+        assert_eq!(routine.named_home(), Some(home()));
+    }
+
+    /// Pins what the account key signs to approve a call. Recomputed
+    /// independently with Python's `hashlib` and `cryptography`.
+    #[test]
+    fn approval_signature_snapshot() {
+        let (name, input) = ("pay", "{\"sats\": 1000}");
+        let message = Request::approval_message(&node_id(), true, name, input);
+        let what = "cef386137be06fabfdc1fe6c1646557e\
+                    2b9627b5763c1084f805ce5e224d74bf";
+        let expected = [
+            b"lexe.bot/approve/v1".as_slice(),
+            &[4; 16],
+            &[1],
+            &lexe_hex::hex::decode(what).unwrap(),
+        ]
+        .concat();
+        assert_eq!(message, expected);
+
+        let key_pair = ed25519::KeyPair::from_seed(&[0; 32]);
+        assert_eq!(
+            key_pair.sign_raw(&message).to_string(),
+            "6e0a9160d97ee640f92e21d01edd027f495da869150669249add5dddc62002d9\
+             e64ee6736644205d3c33043812a8837da1582effd2f1e22f216c9e3f68351309",
+        );
+
+        // Denying, another tool, or other input are other messages.
+        let denied = Request::approval_message(&node_id(), false, name, input);
+        assert_eq!(denied[..35], message[..35]);
+        assert_eq!(denied[35], 0);
+        let others = [("pay", "{\"sats\": 1001}"), ("pa", "y{\"sats\": 1000}")];
+        for (name, input) in others {
+            let other =
+                Request::approval_message(&node_id(), true, name, input);
+            assert_ne!(other, message);
+        }
+    }
+
+    #[test]
+    fn turn_requests() {
+        let send = Request::Send {
+            chat: chat(),
+            text: String::new(),
+            attachments: vec![],
+        };
+        assert!(send.is_turn());
+        let rename = Request::Rename {
+            chat: chat(),
+            title: String::new(),
+        };
+        assert!(!rename.is_turn());
+    }
+}

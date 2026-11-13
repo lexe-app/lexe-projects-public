@@ -22,6 +22,8 @@ lexe-std = { workspace = true }
 argon2 = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serde_with = { workspace = true, features = ["alloc"] }
 thiserror = { workspace = true }
 zxcvbn = { workspace = true }
 
