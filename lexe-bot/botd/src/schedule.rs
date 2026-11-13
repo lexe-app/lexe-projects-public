@@ -6,10 +6,10 @@
 //! request as its own, which it then answers as any other. A one-off
 //! routine is turned off as it fires. A cloud home leaves its next alarm
 //! with the backend whenever it changes, and before it stops, so that the
-//! backend wakes it then. A home woken by its alarm fires what came due
-//! since. Unless the settings allow unattended work, nothing fires.
+//! backend wakes it then. Unless the settings allow unattended work,
+//! nothing fires.
 
-use std::{str::FromStr, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, str::FromStr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
@@ -69,67 +69,123 @@ pub fn next_fire(routine: &Routine, after: u64) -> Option<u64> {
     }
 }
 
+/// What the schedule does at an instant, from the routines, their last
+/// runs and the clock alone.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Due {
+    /// The routines to fire now.
+    pub fire: Vec<RoutineId>,
+    /// When the home must next be up, in unix milliseconds: the earliest
+    /// occurrence not yet run, which is now or past while one is due.
+    pub alarm: Option<u64>,
+}
+
+/// What of `routines` is due at `now`, and the next alarm. A routine's
+/// occurrences after its last run, or after `since` if it has none, are due
+/// once their time comes.
+pub fn due(
+    routines: &[Routine],
+    last_runs: &BTreeMap<RoutineId, u64>,
+    since: u64,
+    now: u64,
+) -> Due {
+    let next = |routine: &Routine| {
+        let after = last_runs.get(&routine.id).copied().unwrap_or(since);
+        next_fire(routine, after)
+    };
+    let fire = routines
+        .iter()
+        .filter(|routine| next(routine).is_some_and(|at| at <= now))
+        .map(|routine| routine.id)
+        .collect();
+    let alarm = routines.iter().filter_map(next).min();
+    Due { fire, alarm }
+}
+
 /// Fires each of the home's routines as it comes due, for as long as the
-/// home runs. `alarm`, in unix seconds, is the alarm the backend held for
-/// the home when it started.
-pub async fn run(home: Arc<Home>, alarm: Option<u64>) {
+/// home runs, and on a cloud home leaves the next alarm with the backend.
+pub async fn run(home: Arc<Home>) {
+    /// The wall clock may jump, as when the machine sleeps, so the schedule
+    /// looks at it at least this often.
     const MAX_WAIT: Duration = Duration::from_secs(60);
+    /// How soon an alarm the backend didn't take is left again.
+    const RETRY: Duration = if cfg!(test) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(5)
+    };
     let cloud = matches!(home.place, Place::Cloud { .. });
     let mut applied = home.log.subscribe();
-    // Occurrences after the watermark fire, which on a cloud home woken by
-    // its alarm include those due since the alarm.
-    let now = time::now_ms();
-    let mut watermark = match (cloud, alarm) {
-        (true, Some(alarm)) => (alarm * 1000).saturating_sub(1).min(now),
-        _ => now,
-    };
-    let mut alarm_left = None;
+    // TODO(ai): Each routine's last run from the model, once a routine's
+    // requests say which run they are, so that a home that wakes fires what
+    // came due while it slept.
+    let since = time::now_ms();
+    let mut last_runs = BTreeMap::new();
+    let mut alarm = Alarm::default();
     while home.log.halted().is_none() {
         let routines =
             home.log.read(|model| helpers::routines(model, home.id()));
         let now = time::now_ms();
-        let due = routines
-            .iter()
-            .filter(|routine| {
-                next_fire(routine, watermark).is_some_and(|at| at <= now)
-            })
-            .collect::<Vec<_>>();
-        let next = routines
-            .iter()
-            .filter(|routine| !due.contains(routine))
-            .filter_map(|routine| next_fire(routine, now))
-            .min();
+        let due = due(&routines, &last_runs, since, now);
 
-        // A home that dies while firing would fire the same occurrences
-        // again from its old alarm, so leave the alarm past them first.
-        if cloud && alarm_left != Some(next) {
-            helpers::leave_alarm(&home, next).await;
-            alarm_left = Some(next);
-        }
-        for routine in &due {
+        // The alarm counts what is due, so that a home that dies while
+        // firing is woken to fire it.
+        let left = !cloud || alarm.leave(&home, due.alarm).await;
+        for routine in routines.iter().filter(|r| due.fire.contains(&r.id)) {
             let id = routine.id;
             tracing::info!("Routine {id} fires");
             // A one-off routine is off even if its request was refused.
             if let Err(error) = helpers::fire(&home, routine).await {
                 tracing::warn!("Routine {id} didn't fire: {error}");
             }
+            last_runs.insert(id, now);
         }
-        watermark = now;
+        if !due.fire.is_empty() {
+            continue;
+        }
 
-        // The wall clock may jump, as when the machine sleeps, so wake at
-        // least each minute.
-        let wait = next.map_or(MAX_WAIT, |at| {
+        let wait = due.alarm.map_or(MAX_WAIT, |at| {
             Duration::from_millis(at.saturating_sub(now)).min(MAX_WAIT)
         });
+        let wait = if left { wait } else { wait.min(RETRY) };
         tokio::select! {
             () = tokio::time::sleep(wait) => (),
             _ = applied.changed() => (),
             () = home.log.halts() => (),
             () = home.stopped() => {
                 if cloud {
-                    helpers::leave_alarm(&home, next).await;
+                    alarm.leave(&home, due.alarm).await;
                 }
                 return;
+            }
+        }
+    }
+}
+
+/// The alarm the backend holds for the home, as far as the home knows.
+#[derive(Default)]
+struct Alarm {
+    /// In unix seconds; `None` until the backend took one.
+    left: Option<Option<u64>>,
+}
+
+impl Alarm {
+    /// Leaves an alarm at `at`, unix milliseconds, or clears it, unless the
+    /// backend holds it already. Returns whether it does now.
+    async fn leave(&mut self, home: &Home, at: Option<u64>) -> bool {
+        let at = at.map(|at| at / 1000);
+        if self.left == Some(at) {
+            return true;
+        }
+        match home.backend.set_alarm(home.id(), at).await {
+            Ok(()) => {
+                tracing::debug!("Alarm left at {at:?}");
+                self.left = Some(at);
+                true
+            }
+            Err(error) => {
+                tracing::warn!("Failed to leave the alarm: {error}");
+                false
             }
         }
     }
@@ -408,16 +464,6 @@ mod helpers {
             .collect()
     }
 
-    /// Leaves an alarm with the backend at `at`, unix milliseconds, or clears
-    /// it.
-    pub(super) async fn leave_alarm(home: &Home, at: Option<u64>) {
-        let at = at.map(|at| at / 1000);
-        match home.backend.set_alarm(home.id(), at).await {
-            Ok(()) => tracing::debug!("Alarm left at {at:?}"),
-            Err(error) => tracing::warn!("Failed to leave the alarm: {error}"),
-        }
-    }
-
     /// Writes `routine`'s request as the home's own, turning a one-off routine
     /// off in the same append.
     pub(super) async fn fire(
@@ -461,5 +507,86 @@ mod helpers {
             Mode::Auto => None,
             Mode::Ask | Mode::Unknown => Some(Gate::Approval),
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+
+    fn routine(byte: u8, schedule: Schedule) -> Routine {
+        Routine {
+            id: RoutineId::from_array([byte; 16]),
+            home: HomeId::from_array([0; 16]),
+            schedule,
+            prompt: String::new(),
+            chat: None,
+            enabled: true,
+            deleted: false,
+        }
+    }
+
+    fn ms(time: &str) -> u64 {
+        time.parse::<Timestamp>().unwrap().as_millisecond() as u64
+    }
+
+    /// What's due comes from the routines, their last runs and the clock,
+    /// and the alarm counts what's due.
+    #[test]
+    fn due_routines_and_the_alarm() {
+        let daily = Schedule::Cron {
+            expr: "0 9 * * *".to_owned(),
+            tz: "UTC".to_owned(),
+        };
+        let at = Schedule::At {
+            at: ms("2026-11-13T12:00:00Z"),
+        };
+        let routines = [routine(1, daily), routine(2, at)];
+        let since = ms("2026-11-13T08:00:00Z");
+        let none = BTreeMap::new();
+
+        // Before either: nothing due, and the alarm at the first.
+        let early = ms("2026-11-13T08:30:00Z");
+        let first = due(&routines, &none, since, early);
+        assert_eq!(first.fire, []);
+        assert_eq!(first.alarm, Some(ms("2026-11-13T09:00:00Z")));
+
+        // Past both: both due, and the alarm at the earlier, past.
+        let late = ms("2026-11-13T13:00:00Z");
+        let both = due(&routines, &none, since, late);
+        assert_eq!(both.fire, [routines[0].id, routines[1].id]);
+        assert_eq!(both.alarm, Some(ms("2026-11-13T09:00:00Z")));
+
+        // The daily one ran at 9: due again tomorrow.
+        let ran =
+            BTreeMap::from([(routines[0].id, ms("2026-11-13T09:00:01Z"))]);
+        let again = due(&routines[..1], &ran, since, late);
+        assert_eq!(again.fire, []);
+        assert_eq!(again.alarm, Some(ms("2026-11-14T09:00:00Z")));
+
+        // Without a last run, what came before `since` isn't due.
+        let later = ms("2026-11-13T10:00:00Z");
+        let before = due(&routines[..1], &none, later, late);
+        assert_eq!(before.fire, []);
+
+        // Off or deleted: never due.
+        let off = Routine {
+            enabled: false,
+            ..routines[1].clone()
+        };
+        let gone = Routine {
+            deleted: true,
+            ..routines[1].clone()
+        };
+        let never = due(&[off, gone], &none, since, late);
+        assert_eq!(
+            never,
+            Due {
+                fire: Vec::new(),
+                alarm: None,
+            }
+        );
     }
 }

@@ -65,6 +65,8 @@ struct Fake {
     stalls: watch::Sender<u64>,
     /// How many appends to take but answer as failed.
     lose: AtomicUsize,
+    /// How many alarms to refuse.
+    refuse_alarms: AtomicUsize,
     provider: Provider,
 }
 
@@ -112,6 +114,7 @@ impl FakeBackend {
             held: watch::channel(0).0,
             stalls: watch::channel(0).0,
             lose: AtomicUsize::new(0),
+            refuse_alarms: AtomicUsize::new(0),
             provider,
         });
         let router = Router::new()
@@ -147,6 +150,11 @@ impl FakeBackend {
     /// Takes the next `appends` appends, but answers them as failed.
     pub fn lose_responses(&self, appends: usize) {
         self.state.lose.store(appends, Ordering::SeqCst);
+    }
+
+    /// Refuses the next `alarms` alarms, as a failing server would.
+    pub fn refuse_alarms(&self, alarms: usize) {
+        self.state.refuse_alarms.store(alarms, Ordering::SeqCst);
     }
 
     /// Appends the record at `seq` again, as a server replaying it would.
@@ -468,6 +476,13 @@ async fn alarm(
 ) -> Response {
     if !fake.authorized(&headers) {
         return unauthorized();
+    }
+    let refused = fake
+        .refuse_alarms
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok();
+    if refused {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
     let mut inner = fake.inner.lock().unwrap();
     inner.alarms.insert(request.home, request.at);

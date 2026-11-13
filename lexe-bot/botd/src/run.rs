@@ -153,7 +153,7 @@ impl Running {
         }
         let finishing = vec![
             Task::spawn(lanes::dispatch(home.clone())),
-            Task::spawn(schedule::run(home.clone(), started.alarm)),
+            Task::spawn(schedule::run(home.clone())),
             Task::spawn(helpers::report_usage(home.clone())),
         ];
         Ok(Self {

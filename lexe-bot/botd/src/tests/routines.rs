@@ -2,7 +2,7 @@
 
 use lexe_bot_core::{
     ids::RoutineId,
-    log::{Body, HomeKind, Outcome, Routine, Schedule},
+    log::{Body, HomeKind, Mode, Outcome, Routine, Schedule, Settings},
 };
 
 use super::*;
@@ -107,39 +107,56 @@ async fn a_routine_fires_and_leaves_its_alarm() {
     assert!(refused);
 }
 
-/// A cloud home woken by its alarm fires what came due since the alarm.
+/// With unattended work off, nothing fires and no alarm is left; turned
+/// on, what is due fires.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_woken_home_fires_what_came_due() {
+async fn unattended_off() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-
-    // A daily routine whose time was two minutes ago.
-    let due = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(2);
-    let due = due.to_zoned(jiff::tz::TimeZone::UTC);
-    let expr = format!("{} {} * * *", due.minute(), due.hour());
-    let schedule = Schedule::Cron {
-        expr,
-        tz: "UTC".to_owned(),
+    let settings = |unattended| {
+        Body::Settings(Settings {
+            model: None,
+            mode: Mode::Ask,
+            unattended,
+            wallet_budget: None,
+        })
     };
-    let daily = routine(home, schedule, "Daily digest");
-    let (running, _) = world.start(Vec::new()).await;
-    let re = world.request(Request::Routine(daily));
+    world.device.write(&world.backend, settings(false));
+    let (running, _) = world.start(vec![vec![say("Done")]]).await;
+    let now = Schedule::At { at: time::now_ms() };
+    let re = world.request(Request::Routine(routine(home, now, "Now")));
     world.answered(re).await;
-    running.stop().await;
-    assert!(chat_starting(&world.model(), "Daily digest").is_none());
-
-    // Woken by an alarm three minutes ago, it fires the routine.
-    let alarm = time::now_secs() - 3 * 60;
-    world.backend.set_alarm(home, Some(alarm));
-    let (running, _) = world.start(vec![vec![say("Digest")]]).await;
-    let chat = world
-        .until("the routine's chat", |model| {
-            chat_starting(model, "Daily digest")
+    world
+        .until("no alarm", |_| {
+            (world.backend.alarm(&home) == Some(None)).then_some(())
         })
         .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(chat_starting(&world.model(), "Now").is_none());
+
+    world.device.write(&world.backend, settings(true));
+    let chat = world
+        .until("the routine's chat", |model| chat_starting(model, "Now"))
+        .await;
+    world.path_is(chat, &["user: Now", "assistant: Done"]).await;
+    running.stop().await;
+}
+
+/// An alarm the backend refuses is left again, not taken as left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_alarm_update() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    world.backend.refuse_alarms(3);
+    let (running, _) = world.start(Vec::new()).await;
+    let daily = routine(home, daily_at_nine(), "Good morning");
+    let re = world.request(Request::Routine(daily.clone()));
+    world.answered(re).await;
+    let next = schedule::next_fire(&daily, time::now_ms()).unwrap() / 1000;
     world
-        .path_is(chat, &["user: Daily digest", "assistant: Digest"])
+        .until("the alarm", |_| {
+            (world.backend.alarm(&home) == Some(Some(next))).then_some(())
+        })
         .await;
     running.stop().await;
-    assert_clean(&world.model(), &home);
 }
