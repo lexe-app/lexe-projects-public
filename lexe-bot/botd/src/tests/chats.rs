@@ -1,0 +1,316 @@
+//! Chats through every request a user can make.
+
+use lexe_bot_agent::test_utils::Step;
+use lexe_bot_core::{
+    ids::ModelId,
+    log::{Body, HomeKind, Outcome, Request},
+};
+
+use super::*;
+
+/// A chat's whole life, on a machine home.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chats_life() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let scripts = vec![
+        // A reply.
+        vec![say("Hello there")],
+        // A tool call.
+        vec![exec("c1", "ls"), say("One file")],
+        // A gated call, allowed, and what follows it.
+        vec![gated("c2", "rm a.txt")],
+        vec![say("Removed")],
+        // A gated call, denied.
+        vec![gated("c3", "rm b.txt")],
+        vec![say("Kept it")],
+        // Stopped mid-turn.
+        vec![say("Working"), Step::Wait, say("Never said")],
+        // Steered mid-turn.
+        vec![say("Thinking"), Step::Wait, say("Did both")],
+        // An edit, and a regeneration.
+        vec![say("Hi again")],
+        vec![say("Hi once more")],
+        // After the model changed.
+        vec![say("From kimi")],
+    ];
+    let (running, harness) = world.start(scripts).await;
+    let c = chat_id();
+
+    // A new chat, and its reply.
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    world
+        .path_is(c, &["user: hi", "assistant: Hello there"])
+        .await;
+    assert_eq!(world.model().chat(&c).unwrap().title, "hi");
+
+    // A tool call runs on the computer.
+    let send = world.send(c, "list files");
+    world.answered(send).await;
+    let model = world.model();
+    assert_eq!(
+        path(&model, &c)[2..],
+        [
+            "user: list files",
+            "call c1",
+            "result c1: ran ls",
+            "assistant: One file",
+        ]
+    );
+
+    // A gated call waits, the chat still running, until it is approved.
+    let send = world.send(c, "remove a.txt");
+    let call = world
+        .until("the gated call", |model| {
+            let head = head(model, &c)?;
+            (path(model, &c).last()? == "call c2 (gated)").then_some(head)
+        })
+        .await;
+    assert!(world.model().running(&c));
+    assert!(world.computer.execs().iter().all(|e| e.argv[0] != "rm"));
+    let approve = world.approve(c, call, true);
+    world.answered(send).await;
+    let model = world.model();
+    assert_eq!(
+        path(&model, &c)[6..],
+        [
+            "user: remove a.txt",
+            "call c2 (gated)",
+            "allowed",
+            "result c2: ran rm a.txt",
+            "assistant: Removed",
+        ]
+    );
+    let approval = model.node(&head(&model, &c).unwrap()).unwrap();
+    let approval = model.node(&approval.node.parent.unwrap()).unwrap();
+    let approval = model.node(&approval.node.parent.unwrap()).unwrap();
+    assert_eq!(approval.node.re, Some(approve));
+
+    // A gated call, denied, never runs.
+    let send = world.send(c, "remove b.txt");
+    let call = world
+        .until("the gated call", |model| {
+            let head = head(model, &c)?;
+            (path(model, &c).last()? == "call c3 (gated)").then_some(head)
+        })
+        .await;
+    world.approve(c, call, false);
+    world.answered(send).await;
+    let model = world.model();
+    assert_eq!(
+        path(&model, &c)[11..],
+        [
+            "user: remove b.txt",
+            "call c3 (gated)",
+            "denied",
+            "error c3: Denied",
+            "assistant: Kept it",
+        ]
+    );
+    let rms = world
+        .computer
+        .execs()
+        .iter()
+        .filter(|e| e.argv[0] == "rm")
+        .count();
+    assert_eq!(rms, 1);
+
+    // An approval of a call that waits for none is refused.
+    let late = world.approve(c, call, true);
+    world.answered(late).await;
+
+    // Stopped mid-turn.
+    let send = world.send(c, "work");
+    world
+        .until("the turn to start", |model| {
+            path(model, &c)
+                .last()
+                .is_some_and(|last| last == "assistant: Working")
+                .then_some(())
+        })
+        .await;
+    running.home.stop(c);
+    world.answered(send).await;
+    assert_eq!(
+        path(&world.model(), &c).last().unwrap(),
+        "assistant: Working"
+    );
+
+    // Steered mid-turn: the second message joins the first's turn, and
+    // both are answered when it ends.
+    let first = world.send(c, "first");
+    world
+        .until("the turn to start", |model| {
+            path(model, &c)
+                .last()
+                .is_some_and(|last| last == "assistant: Thinking")
+                .then_some(())
+        })
+        .await;
+    let second = world.send(c, "second");
+    world.answered(first).await;
+    world.answered(second).await;
+    let model = world.model();
+    let tail = path(&model, &c);
+    assert_eq!(
+        tail[tail.len() - 4..],
+        [
+            "user: first",
+            "assistant: Thinking",
+            "user: second",
+            "assistant: Did both",
+        ]
+    );
+    let second_node = user_node(&model, &c, "second").unwrap();
+    let lexe_bot_core::log::Payload::User { from, author, .. } =
+        &model.node(&second_node).unwrap().node.payload
+    else {
+        panic!("Not a user node");
+    };
+    assert_eq!(*from, Some(second));
+    assert_eq!(*author, world.device.writer);
+
+    // Rewind to before "first".
+    let first_node = user_node(&model, &c, "first").unwrap();
+    let parent = model.node(&first_node).unwrap().node.parent;
+    let rewind = world.request(Request::SetHead {
+        chat: c,
+        head: parent,
+    });
+    world.answered(rewind).await;
+    assert_eq!(
+        path(&world.model(), &c).last().unwrap(),
+        "assistant: Working"
+    );
+
+    // Edit the first message: a sibling of it, and a turn.
+    let hi = user_node(&model, &c, "hi").unwrap();
+    let edit = world.request(Request::Edit {
+        chat: c,
+        node: hi,
+        text: "hello".to_owned(),
+        attachments: Vec::new(),
+    });
+    world.answered(edit).await;
+    world
+        .path_is(c, &["user: hello", "assistant: Hi again"])
+        .await;
+
+    // Regenerate from it: another reply beside the first.
+    let model = world.model();
+    let hello = user_node(&model, &c, "hello").unwrap();
+    let regenerate = world.request(Request::Regenerate {
+        chat: c,
+        node: hello,
+    });
+    world.answered(regenerate).await;
+    world
+        .path_is(c, &["user: hello", "assistant: Hi once more"])
+        .await;
+    assert_eq!(world.model().node(&hello).unwrap().children.len(), 2);
+
+    // Fork from the edited message: shared history, a chat of its own.
+    let f = chat_id();
+    let home = world.home;
+    let fork = world.request(Request::Fork {
+        chat: f,
+        home,
+        from_chat: c,
+        head: Some(hello),
+    });
+    world.answered(fork).await;
+    let model = world.model();
+    assert_eq!(path(&model, &f), ["user: hello"]);
+    assert_eq!(model.chat(&f).unwrap().title, "hi (fork)");
+
+    // Rename, and change the model: one the provider has, one it hasn't.
+    let rename = world.request(Request::Rename {
+        chat: c,
+        title: "Greetings".to_owned(),
+    });
+    let set_model = world.request(Request::SetModel {
+        chat: c,
+        model: ModelId::from("kimi-k3"),
+    });
+    let bad_model = world.request(Request::SetModel {
+        chat: c,
+        model: ModelId::from("no-such-model"),
+    });
+    world.answered(bad_model).await;
+    let model = world.model();
+    let chat = model.chat(&c).unwrap();
+    assert_eq!(chat.title, "Greetings");
+    assert_eq!(chat.model, Some(ModelId::from("kimi-k3")));
+    let _ = (rename, set_model);
+    let acks = test_utils::records(&world.backend, &world.account)
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Ack { re, outcome } => Some((re, outcome)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let outcome = |re| {
+        acks.iter()
+            .find(|(of, _)| *of == re)
+            .map(|(_, o)| o.clone())
+    };
+    assert!(matches!(outcome(bad_model), Some(Outcome::Failed { .. })));
+    assert!(matches!(outcome(late), Some(Outcome::Failed { .. })));
+
+    // The next turn runs on the chat's model.
+    let send = world.send(c, "again");
+    world.answered(send).await;
+    let turns = harness.turns();
+    assert_eq!(turns.last().unwrap().model, ModelId::from("kimi-k3"));
+    assert_eq!(turns[0].model, ModelId::from("glm-5.3"));
+
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
+/// Two chats run their turns at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_chats_at_once() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let script = || vec![say("Working"), Step::Wait, say("Done")];
+    let (running, _) = world.start(vec![script(), script()]).await;
+    let (a, b) = (chat_id(), chat_id());
+    let new_a = world.new_chat(a, "a");
+    let new_b = world.new_chat(b, "b");
+
+    // Both turns wait mid-way at once.
+    world
+        .until("both turns to start", |model| {
+            let working = |chat| {
+                path(model, chat)
+                    .last()
+                    .is_some_and(|last| last == "assistant: Working")
+            };
+            (working(&a) && working(&b)).then_some(())
+        })
+        .await;
+    assert!(world.model().running(&a));
+    assert!(world.model().running(&b));
+
+    // Each goes on when its own message comes.
+    let more_b = world.send(b, "go on");
+    world.answered(new_b).await;
+    world.answered(more_b).await;
+    assert!(world.model().running(&a));
+    world.send(a, "go on");
+    world.answered(new_a).await;
+    world
+        .path_is(
+            a,
+            &[
+                "user: a",
+                "assistant: Working",
+                "user: go on",
+                "assistant: Done",
+            ],
+        )
+        .await;
+
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}

@@ -1,0 +1,235 @@
+//! Stand-ins for tests, and for running `botd` alone: a fake backend, an
+//! account with a device that writes as a user would, and the wiring that
+//! gives a home the agent crate's scripted harness and in-memory computer.
+
+pub mod backend;
+
+use std::{fs, path::Path, sync::Arc};
+
+use async_trait::async_trait;
+use lexe_bot_agent::{computer::Computer, harness::Harness};
+use lexe_bot_core::{
+    api::{self, HomeConfig, SealedRecord},
+    ids::{AccountNumber, HomeId, WriterId},
+    keys::{AgentSecret, BotSeed},
+    log::{
+        Body, Home, HomeKind, Record, RecordRef, Request, Usage, model::Model,
+    },
+    seal::LogKey,
+};
+use lexe_crypto::{ed25519, rng::SysRng};
+use secrecy::{ExposeSecret, Secret};
+
+use self::backend::FakeBackend;
+use crate::{
+    agent::{Completed, Completion, Provider, ProviderError, Tool, Wiring},
+    start::{MachineFiles, Place},
+    tap::Tap,
+};
+
+/// The account of a test: its keys, all from fixed seeds.
+pub struct Account {
+    pub number: AccountNumber,
+    seed: BotSeed,
+    agent: [u8; 32],
+}
+
+impl Account {
+    pub fn new() -> Self {
+        Self {
+            number: AccountNumber::new(1_234_567_890).expect("10 digits"),
+            seed: BotSeed::new(Secret::new([1; 32])),
+            agent: [2; 32],
+        }
+    }
+
+    pub fn account_key(&self) -> ed25519::KeyPair {
+        self.seed.derive_account_key_pair()
+    }
+
+    pub fn agent_secret(&self) -> AgentSecret {
+        AgentSecret::new(Secret::new(self.agent))
+    }
+
+    pub fn log_key(&self) -> LogKey {
+        self.agent_secret().derive_log_key()
+    }
+
+    /// The config a client writes for `home`.
+    pub fn config(&self, backend_url: &str, home: HomeId) -> HomeConfig {
+        HomeConfig {
+            backend_url: backend_url.to_owned(),
+            provider_url: "http://127.0.0.1:1/v1".to_owned(),
+            home,
+            account: self.number,
+            account_pk: *self.account_key().public_key(),
+        }
+    }
+
+    /// Writes a machine home's state directory at `dir`, for `home`.
+    pub fn write_state_dir(&self, dir: &Path, backend_url: &str, home: HomeId) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(dir).unwrap();
+        let config =
+            serde_json::to_vec(&self.config(backend_url, home)).unwrap();
+        fs::write(dir.join(MachineFiles::CONFIG), config).unwrap();
+        let secret = dir.join(MachineFiles::SECRET);
+        let hex = lexe_hex::hex::encode(self.agent_secret().expose_secret());
+        fs::write(&secret, hex).unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let _ = fs::remove_file(dir.join(MachineFiles::REPLICA));
+    }
+
+    /// Writes a tenant service's credentials directory at `dir`, for
+    /// `home`.
+    pub fn write_credentials(
+        &self,
+        dir: &Path,
+        backend_url: &str,
+        home: HomeId,
+    ) {
+        fs::create_dir_all(dir).unwrap();
+        let config =
+            serde_json::to_vec(&self.config(backend_url, home)).unwrap();
+        fs::write(dir.join("config"), config).unwrap();
+        let hex = lexe_hex::hex::encode(self.agent_secret().expose_secret());
+        fs::write(dir.join("secret"), hex).unwrap();
+    }
+}
+
+impl Default for Account {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A device of the account, which writes straight into the fake's log.
+pub struct Device {
+    pub writer: WriterId,
+    key: LogKey,
+    /// Signs its records: the account key.
+    signer: ed25519::KeyPair,
+    /// Gives the cloud home's key.
+    agent: AgentSecret,
+    n: u64,
+}
+
+impl Device {
+    pub fn new(account: &Account) -> Self {
+        Self {
+            writer: WriterId::from_rng(&mut SysRng::new()),
+            key: account.log_key(),
+            signer: account.account_key(),
+            agent: account.agent_secret(),
+            n: 0,
+        }
+    }
+
+    pub fn write(&mut self, backend: &FakeBackend, body: Body) -> RecordRef {
+        let record = Record {
+            v: Record::VERSION,
+            writer: self.writer,
+            n: self.n,
+            at: crate::time::now_ms(),
+            body,
+        };
+        self.n += 1;
+        let sealed = self
+            .key
+            .seal_record(&mut SysRng::new(), &self.signer, &record)
+            .unwrap();
+        backend.append(vec![SealedRecord(sealed)]);
+        record.as_ref()
+    }
+
+    pub fn request(
+        &mut self,
+        backend: &FakeBackend,
+        request: Request,
+    ) -> RecordRef {
+        self.write(backend, Body::Request { request, run: None })
+    }
+
+    /// Adds home `home` to the account.
+    pub fn add_home(
+        &mut self,
+        backend: &FakeBackend,
+        home: HomeId,
+        home_kind: HomeKind,
+        name: &str,
+    ) {
+        let body = Body::Home(Home {
+            home,
+            home_kind,
+            name: name.to_owned(),
+            pk: *self.agent.derive_home_key(&home).public_key(),
+            retired: false,
+        });
+        self.write(backend, body);
+    }
+}
+
+/// The fake's log, read into a model as a client would.
+pub fn model(backend: &FakeBackend, account: &Account) -> Model {
+    read(backend, account).0
+}
+
+/// The records of the fake's log that the model accepted, in order.
+pub fn records(backend: &FakeBackend, account: &Account) -> Vec<Record> {
+    read(backend, account).1
+}
+
+/// The fake's log read into a model, and the records it accepted.
+fn read(backend: &FakeBackend, account: &Account) -> (Model, Vec<Record>) {
+    let key = account.log_key();
+    let mut model = Model::new(*account.account_key().public_key());
+    let mut accepted = Vec::new();
+    for entry in backend.log() {
+        match key.open_record(&entry.data.0) {
+            Ok(record) => accepted.extend(model.apply(entry.seq, record).ok()),
+            Err(_) => drop(model.apply_unreadable(entry.seq)),
+        }
+    }
+    let records = accepted.into_iter().map(|accepted| accepted.record);
+    (model, records.collect())
+}
+
+/// Gives a home a harness and a computer of the test's, and a provider that
+/// answers anything with fixed usage.
+pub struct TestWiring {
+    pub harness: Arc<dyn Harness>,
+    pub computer: Arc<dyn Computer>,
+}
+
+impl Wiring for TestWiring {
+    fn provider(&self, _: &str, _: &api::Provider) -> Arc<dyn Provider> {
+        Arc::new(FixedProvider)
+    }
+
+    fn harness(&self, _: Arc<Tap>, _: Vec<Arc<dyn Tool>>) -> Arc<dyn Harness> {
+        self.harness.clone()
+    }
+
+    fn computer(&self, _: &Place) -> Arc<dyn Computer> {
+        self.computer.clone()
+    }
+}
+
+/// Answers every request with the same usage.
+struct FixedProvider;
+
+#[async_trait]
+impl Provider for FixedProvider {
+    async fn complete(
+        &self,
+        _: Completion,
+    ) -> Result<Completed, ProviderError> {
+        let usage = Usage {
+            input_tokens: 100,
+            output_tokens: 1,
+            cached_tokens: 0,
+        };
+        Ok(Completed { usage: Some(usage) })
+    }
+}

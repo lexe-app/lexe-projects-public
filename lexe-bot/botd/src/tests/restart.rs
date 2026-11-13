@@ -1,0 +1,221 @@
+//! A home killed at every step of a turn, and started again.
+
+use std::collections::BTreeMap;
+
+use lexe_bot_core::{
+    ids::WriterId,
+    log::{Body, HomeKind, Record},
+};
+
+use super::*;
+use crate::{agent::Wiring, test_utils::TestWiring};
+
+/// The turn's scripts: a call and a gated call; then, once it is approved,
+/// the model's reply. A reply ends the turn, since the scripted harness
+/// can't tell one followed by calls from its last.
+fn scripts() -> [Vec<Step>; 2] {
+    [
+        vec![exec("c1", "ls"), gated("c2", "rm a.txt")],
+        vec![say("Done")],
+    ]
+}
+
+/// What a home killed partway through the turn has left to play, judged
+/// from the path it left: the first script from its first step not
+/// started, and the whole second.
+fn left(model: &Model, chat: &ChatId) -> Vec<Vec<Step>> {
+    let path = path(model, chat);
+    let has = |node: &str| path.iter().any(|n| n == node);
+    let [first, second] = scripts();
+    if !has("call c2 (gated)") {
+        let started = ["call c1", "call c2 (gated)"]
+            .iter()
+            .take_while(|node| has(node))
+            .count();
+        return vec![first[started..].to_vec(), second];
+    }
+    vec![second]
+}
+
+/// The home's records, with node ids numbered in the order they appear and
+/// times left out, so that two runs compare.
+fn normalized(records: &[Record], home: &HomeId) -> Vec<String> {
+    let mut ids = BTreeMap::new();
+    let mut number = |id: &NodeId| {
+        let next = ids.len();
+        *ids.entry(*id).or_insert(next)
+    };
+    records
+        .iter()
+        .filter(|record| record.writer == WriterId::from(*home))
+        .map(|record| {
+            let body = match &record.body {
+                Body::Node(node) => {
+                    let id = number(&node.id);
+                    let parent = node.parent.as_ref().map(&mut number);
+                    format!(
+                        "node {id} under {parent:?} re {:?}: {}",
+                        node.re.map(|re| re.n),
+                        describe(node),
+                    )
+                }
+                Body::Head { head, .. } =>
+                    format!("head {:?}", head.as_ref().map(&mut number)),
+                Body::Ack { re, outcome } =>
+                    format!("ack {} {outcome:?}", re.n),
+                Body::Chat { title, .. } => format!("chat {title}"),
+                Body::Prompt(_) => "prompt".to_owned(),
+                body => format!("{body:?}"),
+            };
+            format!("{}: {body}", record.n)
+        })
+        .collect()
+}
+
+/// What a run of the turn left.
+struct Run {
+    /// The home's records, normalized.
+    log: Vec<String>,
+    /// How often each command ran.
+    ran: BTreeMap<String, usize>,
+    killed: bool,
+}
+
+/// Runs the turn to its end, killing the home once it has appended `kill`
+/// records, if it gets that far, and starting it again.
+async fn run(kill: Option<usize>) -> Run {
+    let mut world = World::new(HomeKind::Machine).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    if let Some(kill) = kill {
+        world.backend.hold_after(kill);
+    }
+
+    // The first home's start may itself be held, so it runs on a task of
+    // its own.
+    let harness = Arc::new(ScriptedHarness::new(scripts()));
+    let wiring = TestWiring {
+        harness,
+        computer: world.computer.clone(),
+    };
+    let start = world.start_config();
+    let mut first = tokio::spawn(async move {
+        let wiring: &dyn Wiring = &wiring;
+        let running = Running::start(start, wiring).await.unwrap();
+        std::future::pending::<()>().await;
+        drop(running);
+    });
+
+    // Drive the turn: approve the gated call once it waits.
+    let mut approved = false;
+    let mut killed = false;
+    let mut second = None;
+    loop {
+        let model = world.model();
+        if !model.pending(&world.home).any(|p| p.re == new) {
+            break;
+        }
+        let waits = path(&model, &c)
+            .last()
+            .is_some_and(|last| last == "call c2 (gated)");
+        if waits && !approved {
+            approved = true;
+            let call = head(&model, &c).unwrap();
+            world.approve(c, call, true);
+        }
+        let held = tokio::time::timeout(
+            Duration::from_millis(10),
+            world.backend.wait_held(),
+        )
+        .await
+        .is_ok();
+        if held && !killed {
+            // Kill it, drop what it was appending, and start another.
+            killed = true;
+            first.abort();
+            let _ = (&mut first).await;
+            world.backend.drop_held();
+            let model = world.model();
+            let (running, _) = world.start(left(&model, &c)).await;
+            second = Some(running);
+            break;
+        }
+    }
+    if killed {
+        loop {
+            let model = world.model();
+            if !model.pending(&world.home).any(|p| p.re == new) {
+                break;
+            }
+            let waits = path(&model, &c)
+                .last()
+                .is_some_and(|last| last == "call c2 (gated)");
+            if waits && !approved {
+                approved = true;
+                let call = head(&model, &c).unwrap();
+                world.approve(c, call, true);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    world.answered(new).await;
+    assert_clean(&world.model(), &world.home);
+    first.abort();
+    if let Some(running) = second {
+        running.stop().await;
+    }
+
+    let records = test_utils::records(&world.backend, &world.account);
+    let mut ran = BTreeMap::new();
+    for exec in world.computer.execs() {
+        *ran.entry(exec.argv.join(" ")).or_default() += 1;
+    }
+    Run {
+        log: normalized(&records, &world.home),
+        ran,
+        killed,
+    }
+}
+
+/// Killed after each of its records, a home ends the turn with the log an
+/// uninterrupted run leaves, but for the error result of a call it was
+/// killed during, and runs no call twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_killed_anywhere_goes_on() {
+    let whole = run(None).await;
+    let ran =
+        BTreeMap::from([("ls".to_owned(), 1), ("rm a.txt".to_owned(), 1)]);
+    assert_eq!(whole.ran, ran);
+    let len = whole.log.len();
+
+    let mut interruptions = Vec::new();
+    for kill in 0..len {
+        let run = run(Some(kill)).await;
+        let log = &run.log;
+        assert!(run.killed, "Never killed after {kill}");
+        assert_eq!(run.ran, ran, "Killed after {kill}");
+        assert_eq!(log.len(), len, "Killed after {kill}: {log:#?}");
+        for (got, want) in log.iter().zip(&whole.log) {
+            // A call killed while it ran ends in an error, not its result.
+            let interrupted = got.contains("error c")
+                && got.ends_with("Interrupted; not run again")
+                && want.contains("result c");
+            if interrupted {
+                interruptions.push(kill);
+            } else {
+                assert_eq!(got, want, "Killed after {kill}: {log:#?}");
+            }
+        }
+    }
+    // Only a kill between a call's start and its result leaves an error:
+    // after the ungated call's node, and after the gated one's approval.
+    let after = |node: &str| {
+        whole
+            .log
+            .iter()
+            .position(|record| record.contains(node))
+            .unwrap()
+            + 1
+    };
+    assert_eq!(interruptions, [after("call c1"), after("allowed")]);
+}

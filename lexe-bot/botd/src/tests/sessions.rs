@@ -1,0 +1,297 @@
+//! Clients: through the relay, mid-stream and pairing, and on the local
+//! socket.
+
+use futures_util::{SinkExt, StreamExt};
+use lexe_bot_core::{
+    api::TokenMessage,
+    log::{HomeKind, Outcome},
+    session::{ClientEvent, ClientSession, RunState, ToClient, ToHome},
+};
+use lexe_crypto::{ed25519, rng::RngExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, tungstenite::Message,
+};
+
+use super::*;
+use crate::{
+    cli::Connection,
+    local::{LocalReply, LocalRequest, ToCli},
+    start::MachineFiles,
+};
+
+/// A client of the home through the relay, as a device of the account.
+struct RelayClient {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    session: ClientSession,
+}
+
+impl RelayClient {
+    async fn connect(world: &World, device_key: ed25519::KeyPair) -> Self {
+        let home = world.home;
+        world
+            .until("the relay", |_| {
+                world.backend.relay_connected(&home).then_some(())
+            })
+            .await;
+        let url = world.backend.url.replacen("http", "ws", 1);
+        let url = format!("{url}/v1/relay/client?home={home}");
+        let (mut socket, _) =
+            tokio_tungstenite::connect_async(url).await.unwrap();
+        let token = TokenMessage {
+            token: world.backend.token(),
+        };
+        let token = serde_json::to_string(&token).unwrap();
+        socket.send(Message::text(token)).await.unwrap();
+        let psk = world.account.agent_secret().derive_session_psk(&home);
+        let session = ClientSession::new(
+            &mut SysRng::new(),
+            &psk,
+            &home,
+            world.account.account_key(),
+            device_key,
+        );
+        let mut client = Self { socket, session };
+        client.flush().await;
+        client
+    }
+
+    async fn flush(&mut self) {
+        for message in self.session.outgoing() {
+            let message = Message::Binary(message.into());
+            self.socket.send(message).await.unwrap();
+        }
+    }
+
+    /// The session's next event.
+    async fn event(&mut self) -> ClientEvent {
+        let next = async {
+            loop {
+                let message = self.socket.next().await.unwrap().unwrap();
+                let Message::Binary(data) = message else {
+                    continue;
+                };
+                let event = self.session.recv(&data).unwrap();
+                self.flush().await;
+                if let Some(event) = event {
+                    return event;
+                }
+            }
+        };
+        tokio::time::timeout(PATIENCE, next)
+            .await
+            .expect("An event")
+    }
+
+    /// The next message from the home that `pick` takes.
+    async fn message<T>(&mut self, pick: impl Fn(&ToClient) -> Option<T>) -> T {
+        loop {
+            if let ClientEvent::Message(message) = self.event().await
+                && let Some(picked) = pick(&message)
+            {
+                return picked;
+            }
+        }
+    }
+
+    async fn send(&mut self, message: ToHome) {
+        self.session.send(&message).unwrap();
+        self.flush().await;
+    }
+
+    async fn pair(&mut self, code: &str) {
+        self.session.pair(&mut SysRng::new(), code).unwrap();
+        self.flush().await;
+    }
+}
+
+fn device_key() -> ed25519::KeyPair {
+    ed25519::KeyPair::from_seed(&device_seed())
+}
+
+fn device_seed() -> [u8; 32] {
+    SysRng::new().gen_bytes()
+}
+
+/// A client that starts watching mid-reply gets the reply so far, then the
+/// rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_connects_mid_stream() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![say("Hello there friend")]]).await;
+    // The prompt, then the chat and its user node, go in; the reply waits.
+    world.backend.hold_after(3);
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.backend.wait_held().await;
+
+    let mut client = RelayClient::connect(&world, device_key()).await;
+    assert_eq!(client.event().await, ClientEvent::Open);
+    let runs = client
+        .message(|message| match message {
+            ToClient::Status { runs, .. } => Some(runs.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].chat, runs[0].state), (c, RunState::Thinking));
+
+    client.send(ToHome::Watch { chat: Some(c) }).await;
+    let text = client
+        .message(|message| match message {
+            ToClient::Delta { chat, text, .. } if *chat == c =>
+                Some(text.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(text, "Hello there friend");
+
+    world.backend.release();
+    let node = client
+        .message(|message| match message {
+            ToClient::Item { chat, node } if *chat == c => Some(*node),
+            _ => None,
+        })
+        .await;
+    world.answered(new).await;
+    assert_eq!(head(&world.model(), &c), Some(node));
+    client
+        .message(|message| match message {
+            ToClient::Run(run) if run.state == RunState::Idle => Some(()),
+            _ => None,
+        })
+        .await;
+    running.stop().await;
+}
+
+/// A machine home pairs a device that has its code, and only that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing() {
+    let world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let mut local = Connection::open(&socket).await.unwrap();
+    local.send(LocalRequest::Pair).await.unwrap();
+    let code = loop {
+        if let Some(ToCli::Local(LocalReply::PairCode { code, .. })) =
+            local.recv().await.unwrap()
+        {
+            break code;
+        }
+    };
+
+    // An unpaired device may only pair.
+    let seed = device_seed();
+    let device = ed25519::KeyPair::from_seed(&seed);
+    let mut client = RelayClient::connect(&world, device).await;
+    assert_eq!(client.event().await, ClientEvent::Open);
+    assert_eq!(client.event().await, ClientEvent::PairRequired);
+
+    // A wrong code fails, and a right one pairs.
+    let wrong =
+        code.replacen(&code[..1], if &code[..1] == "1" { "2" } else { "1" }, 1);
+    client.pair(&wrong).await;
+    assert_eq!(client.event().await, ClientEvent::PairFailed);
+    client.pair(&code).await;
+    assert_eq!(client.event().await, ClientEvent::Paired);
+    client
+        .message(|message| {
+            matches!(message, ToClient::Status { .. }).then_some(())
+        })
+        .await;
+    let paired =
+        std::fs::read_to_string(world.dir.path().join(MachineFiles::PAIRED))
+            .unwrap();
+    let device = ed25519::KeyPair::from_seed(&seed);
+    assert!(paired.contains(&device.public_key().to_string()));
+
+    // The paired device is admitted at once from then on.
+    let mut again = RelayClient::connect(&world, device).await;
+    assert_eq!(again.event().await, ClientEvent::Open);
+    again
+        .message(|message| {
+            matches!(message, ToClient::Status { .. }).then_some(())
+        })
+        .await;
+
+    // Pairing used up the code, so another device fails.
+    let mut other = RelayClient::connect(&world, device_key()).await;
+    assert_eq!(other.event().await, ClientEvent::Open);
+    assert_eq!(other.event().await, ClientEvent::PairRequired);
+    other.pair(&code).await;
+    assert_eq!(other.event().await, ClientEvent::PairFailed);
+    running.stop().await;
+}
+
+/// The local socket: the session's messages, and the CLI's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_local_socket() {
+    let world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(vec![vec![say("Hello from here")]]).await;
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let mut local = Connection::open(&socket).await.unwrap();
+    assert_eq!(local.about.home, world.home);
+
+    let c = chat_id();
+    local.send(ToHome::Watch { chat: Some(c) }).await.unwrap();
+    let request = Request::NewChat {
+        chat: c,
+        home: world.home,
+        text: "hi".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+    };
+    local.send(LocalRequest::Submit { request }).await.unwrap();
+    let mut streamed = String::new();
+    let mut submitted = None;
+    let outcome = loop {
+        match local.recv().await.unwrap().unwrap() {
+            ToCli::Local(LocalReply::Submitted { re }) => submitted = Some(re),
+            ToCli::Local(LocalReply::Answered { re, outcome }) => {
+                assert_eq!(Some(re), submitted);
+                break outcome;
+            }
+            ToCli::Session(ToClient::Delta { text, .. }) =>
+                streamed.push_str(&text),
+            _ => (),
+        }
+    };
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(streamed, "Hello from here");
+    // The home wrote the request as its own.
+    let re = submitted.unwrap();
+    assert_eq!(re.writer, lexe_bot_core::ids::WriterId::from(world.home));
+
+    local.send(LocalRequest::Chats).await.unwrap();
+    let chats = loop {
+        if let Some(ToCli::Local(LocalReply::Chats { chats })) =
+            local.recv().await.unwrap()
+        {
+            break chats;
+        }
+    };
+    assert_eq!(chats.len(), 1);
+    assert_eq!((chats[0].chat, chats[0].title.as_str()), (c, "hi"));
+
+    local.send(LocalRequest::Path { chat: c }).await.unwrap();
+    let nodes = loop {
+        if let Some(ToCli::Local(LocalReply::Path { nodes, .. })) =
+            local.recv().await.unwrap()
+        {
+            break nodes;
+        }
+    };
+    let nodes = nodes.iter().map(describe).collect::<Vec<_>>();
+    assert_eq!(nodes, ["user: hi", "assistant: Hello from here"]);
+
+    // A keystroke prefills the provider's cache, whose tokens the home
+    // reports as it stops.
+    local.send(ToHome::Typing { chat: c }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    running.stop().await;
+    let usage = world.backend.usage();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].home, world.home);
+    let glm = &usage[0].models[&ModelId::from("glm-5.3")];
+    assert_eq!((glm.input_tokens, glm.output_tokens), (100, 1));
+}

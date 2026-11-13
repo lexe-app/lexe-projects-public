@@ -1,0 +1,543 @@
+//! A fake of lexe.bot's backend, in memory and in process, with the routes
+//! a home uses: auth, the log, `home/start`, the alarm, usage and the
+//! relay's two ends. It checks signatures and tokens but not scopes, and
+//! keeps one account.
+//!
+//! Tests can hold appends past a number of records, to stop a home as if
+//! killed between two of its records, and then drop them unapplied.
+
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Json, Router,
+    extract::{
+        Query, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+};
+use lexe_bot_core::{
+    api::{
+        AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
+        BotErrorKind, Empty, ErrorResponse, HomeQuery, HomeStartRequest,
+        HomeStartResponse, LiveStart, LogEntry, Provider, ReadQuery,
+        ReadResponse, RelayEvent, RelayMessage, SealedRecord, SignedPayload,
+        SignedRequest, TokenMessage, UsageReport,
+    },
+    ids::{HomeId, ModelId},
+};
+use lexe_crypto::rng::{RngExt, SysRng};
+use lexe_hex::hex;
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
+
+use crate::time;
+
+/// The fake backend, serving until dropped.
+pub struct FakeBackend {
+    /// `http://127.0.0.1:<port>`.
+    pub url: String,
+    state: Arc<Fake>,
+    server: JoinHandle<()>,
+}
+
+/// What the routes share.
+struct Fake {
+    inner: Mutex<Inner>,
+    /// The log's last sequence number, for the live log.
+    latest: watch::Sender<u64>,
+    gate: watch::Sender<AppendGate>,
+    /// How many appends the gate holds.
+    held: watch::Sender<usize>,
+    provider: Provider,
+}
+
+#[derive(Default)]
+struct Inner {
+    log: Vec<LogEntry>,
+    /// How many records came through the append route: the homes'.
+    appended: usize,
+    tokens: BTreeMap<String, ()>,
+    alarms: BTreeMap<HomeId, Option<u64>>,
+    usage: Vec<UsageReport>,
+    /// Each home's end of the relay.
+    homes: BTreeMap<HomeId, mpsc::UnboundedSender<RelayMessage>>,
+    /// Each client's end of the relay: its home, and its socket.
+    clients: BTreeMap<u32, (HomeId, mpsc::UnboundedSender<Option<Vec<u8>>>)>,
+    next_conn: u32,
+}
+
+/// Which appends the fake takes.
+#[derive(Copy, Clone, Debug, Default)]
+struct AppendGate {
+    /// Appends that would take the records appended through the route past
+    /// this many wait.
+    hold_after: Option<usize>,
+    /// Bumped to drop the appends waiting, unapplied.
+    epoch: u64,
+}
+
+impl FakeBackend {
+    /// Serves on a free port of localhost.
+    pub async fn start() -> Self {
+        Self::start_on(SocketAddr::from(([127, 0, 0, 1], 0))).await
+    }
+
+    pub async fn start_on(addr: SocketAddr) -> Self {
+        let provider = Provider {
+            key: "fake-provider-key".to_owned(),
+            models: vec![ModelId::from("glm-5.3"), ModelId::from("kimi-k3")],
+            default_model: ModelId::from("glm-5.3"),
+        };
+        let state = Arc::new(Fake {
+            inner: Mutex::new(Inner::default()),
+            latest: watch::channel(0).0,
+            gate: watch::channel(AppendGate::default()).0,
+            held: watch::channel(0).0,
+            provider,
+        });
+        let router = Router::new()
+            .route("/v1/auth", post(auth))
+            .route("/v1/log/append", post(append))
+            .route("/v1/log/read", get(read))
+            .route("/v1/log/live", get(live))
+            .route("/v1/home/start", post(home_start))
+            .route("/v1/home/alarm", put(alarm))
+            .route("/v1/home/usage", post(usage))
+            .route("/v1/relay/home", get(relay_home))
+            .route("/v1/relay/client", get(relay_client))
+            .with_state(state.clone());
+        let listener = TcpListener::bind(addr).await.expect("Binds");
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("Serves");
+        });
+        Self { url, state, server }
+    }
+
+    /// The log's records, as sealed.
+    pub fn log(&self) -> Vec<LogEntry> {
+        self.state.inner.lock().unwrap().log.clone()
+    }
+
+    /// Appends `records` at once, as a device would, past any hold.
+    pub fn append(&self, records: Vec<SealedRecord>) -> u64 {
+        self.state.push(records)
+    }
+
+    /// Holds every append that would take the records appended through the
+    /// route, which homes use and devices don't, past `records`.
+    pub fn hold_after(&self, records: usize) {
+        self.state
+            .gate
+            .send_modify(|gate| gate.hold_after = Some(records));
+    }
+
+    /// Takes the appends held, and every one after.
+    pub fn release(&self) {
+        self.state.gate.send_modify(|gate| gate.hold_after = None);
+    }
+
+    /// Drops the appends held, unapplied, and takes every one after.
+    pub fn drop_held(&self) {
+        self.state.gate.send_modify(|gate| {
+            gate.epoch += 1;
+            gate.hold_after = None;
+        });
+    }
+
+    /// Waits until an append is held.
+    pub async fn wait_held(&self) {
+        let mut held = self.state.held.subscribe();
+        let _ = held.wait_for(|held| *held > 0).await;
+    }
+
+    /// The alarm the home last left, in unix seconds: `Some(None)` if it
+    /// cleared it, and `None` if it left none.
+    pub fn alarm(&self, home: &HomeId) -> Option<Option<u64>> {
+        self.state.inner.lock().unwrap().alarms.get(home).copied()
+    }
+
+    pub fn set_alarm(&self, home: HomeId, at: Option<u64>) {
+        self.state.inner.lock().unwrap().alarms.insert(home, at);
+    }
+
+    /// The usage reports so far.
+    pub fn usage(&self) -> Vec<UsageReport> {
+        self.state.inner.lock().unwrap().usage.clone()
+    }
+
+    /// Whether `home` holds the relay's home end.
+    pub fn relay_connected(&self, home: &HomeId) -> bool {
+        let inner = self.state.inner.lock().unwrap();
+        inner.homes.get(home).is_some_and(|tx| !tx.is_closed())
+    }
+
+    /// A bearer token, for a client of the relay.
+    pub fn token(&self) -> String {
+        self.state.mint_token()
+    }
+}
+
+impl Drop for FakeBackend {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Fake {
+    fn push(&self, records: Vec<SealedRecord>) -> u64 {
+        let mut inner = self.inner.lock().unwrap();
+        let first_seq = inner.log.len() as u64 + 1;
+        let at = time::now_secs();
+        for (seq, data) in (first_seq..).zip(records) {
+            inner.log.push(LogEntry { seq, at, data });
+        }
+        let latest = inner.log.len() as u64;
+        drop(inner);
+        self.latest.send_replace(latest);
+        first_seq
+    }
+
+    fn mint_token(&self) -> String {
+        let token = hex::encode(&SysRng::new().gen_bytes::<32>());
+        self.inner.lock().unwrap().tokens.insert(token.clone(), ());
+        token
+    }
+
+    fn minted(&self, token: &str) -> bool {
+        self.inner.lock().unwrap().tokens.contains_key(token)
+    }
+
+    /// Whether `headers` carry a token the fake minted.
+    fn authorized(&self, headers: &HeaderMap) -> bool {
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        self.minted(token)
+    }
+}
+
+/// Counts a held append while it lives.
+struct Held<'a>(&'a watch::Sender<usize>);
+
+impl<'a> Held<'a> {
+    fn new(held: &'a watch::Sender<usize>) -> Self {
+        held.send_modify(|held| *held += 1);
+        Self(held)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|held| *held -= 1);
+    }
+}
+
+fn unauthorized() -> Response {
+    error(StatusCode::UNAUTHORIZED, BotErrorKind::Unauthorized)
+}
+
+fn error(status: StatusCode, kind: BotErrorKind) -> Response {
+    let body = ErrorResponse::new(kind, format!("{kind:?}"));
+    (status, Json(body)).into_response()
+}
+
+// --- Routes --- //
+
+async fn auth(
+    State(fake): State<Arc<Fake>>,
+    Json(signed): Json<SignedRequest>,
+) -> Response {
+    let Ok(SignedPayload::Auth(request)) = signed.verify(time::now_secs())
+    else {
+        return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadSignedRequest);
+    };
+    let token = fake.mint_token();
+    let expires_at = time::now_secs() + u64::from(request.lifetime_secs);
+    Json(AuthResponse { token, expires_at }).into_response()
+}
+
+async fn append(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<AppendRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    let mut gate = fake.gate.subscribe();
+    let epoch = gate.borrow().epoch;
+    let mut holding = None;
+    let taken = loop {
+        let now = *gate.borrow_and_update();
+        if now.epoch != epoch {
+            break false;
+        }
+        let len = fake.inner.lock().unwrap().appended;
+        let fits = now
+            .hold_after
+            .is_none_or(|max| len + request.records.len() <= max);
+        if fits {
+            break true;
+        }
+        if holding.is_none() {
+            holding = Some(Held::new(&fake.held));
+        }
+        if gate.changed().await.is_err() {
+            break false;
+        }
+    };
+    drop(holding);
+    if !taken {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    }
+    fake.inner.lock().unwrap().appended += request.records.len();
+    let first_seq = fake.push(request.records);
+    Json(AppendResponse { first_seq }).into_response()
+}
+
+async fn read(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Query(query): Query<ReadQuery>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    let inner = fake.inner.lock().unwrap();
+    let records = inner
+        .log
+        .iter()
+        .skip(query.after as usize)
+        .take(query.limit as usize)
+        .cloned()
+        .collect();
+    let latest = inner.log.len() as u64;
+    Json(ReadResponse { records, latest }).into_response()
+}
+
+async fn live(State(fake): State<Arc<Fake>>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| live_socket(fake, socket))
+}
+
+async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
+    let Some(Ok(Message::Text(first))) = socket.recv().await else {
+        return;
+    };
+    let Ok(start) = serde_json::from_str::<LiveStart>(first.as_str()) else {
+        return;
+    };
+    if !fake.minted(&start.token) {
+        return;
+    }
+    let mut sent = start.after;
+    let mut latest = fake.latest.subscribe();
+    loop {
+        let entries = {
+            let inner = fake.inner.lock().unwrap();
+            inner
+                .log
+                .iter()
+                .skip(sent as usize)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for entry in entries {
+            sent = entry.seq;
+            let json = serde_json::to_string(&entry).expect("Serializes");
+            if socket.send(Message::Text(json.into())).await.is_err() {
+                return;
+            }
+        }
+        tokio::select! {
+            changed = latest.changed() => if changed.is_err() { return },
+            message = socket.recv() => match message {
+                Some(Ok(_)) => (),
+                _ => return,
+            },
+        }
+    }
+}
+
+async fn home_start(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<HomeStartRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    let alarm = fake
+        .inner
+        .lock()
+        .unwrap()
+        .alarms
+        .get(&request.home)
+        .copied();
+    let response = HomeStartResponse {
+        provider: fake.provider.clone(),
+        alarm: alarm.flatten(),
+    };
+    Json(response).into_response()
+}
+
+async fn alarm(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<AlarmRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    let mut inner = fake.inner.lock().unwrap();
+    inner.alarms.insert(request.home, request.at);
+    Json(Empty {}).into_response()
+}
+
+async fn usage(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(report): Json<UsageReport>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    fake.inner.lock().unwrap().usage.push(report);
+    Json(Empty {}).into_response()
+}
+
+async fn relay_home(
+    State(fake): State<Arc<Fake>>,
+    Query(query): Query<HomeQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| relay_home_socket(fake, query.home, socket))
+}
+
+/// The home's end: replaces its old one, whose clients it hangs up on.
+async fn relay_home_socket(
+    fake: Arc<Fake>,
+    home: HomeId,
+    mut socket: WebSocket,
+) {
+    if !authenticate(&fake, &mut socket).await {
+        return;
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        inner.homes.insert(home, tx);
+        let old = inner
+            .clients
+            .iter()
+            .filter(|(_, (of, _))| *of == home)
+            .map(|(conn, _)| *conn)
+            .collect::<Vec<_>>();
+        for conn in old {
+            if let Some((_, client)) = inner.clients.remove(&conn) {
+                let _ = client.send(None);
+            }
+        }
+    }
+    loop {
+        tokio::select! {
+            message = socket.recv() => {
+                let Some(Ok(message)) = message else { break };
+                let Message::Binary(data) = message else { continue };
+                let Ok(message) = RelayMessage::decode(&data) else { continue };
+                let inner = fake.inner.lock().unwrap();
+                let Some((_, client)) = inner.clients.get(&message.conn) else {
+                    continue;
+                };
+                let _ = match message.event {
+                    RelayEvent::Data(data) => client.send(Some(data)),
+                    RelayEvent::Close => client.send(None),
+                    RelayEvent::Open => Ok(()),
+                };
+            }
+            Some(message) = rx.recv() => {
+                let data = message.encode();
+                if socket.send(Message::Binary(data.into())).await.is_err() {
+                    break;
+                }
+            }
+            else => break,
+        }
+    }
+}
+
+async fn relay_client(
+    State(fake): State<Arc<Fake>>,
+    Query(query): Query<HomeQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| relay_client_socket(fake, query.home, socket))
+}
+
+/// A client's end: numbered, and opened and closed at its home's.
+async fn relay_client_socket(
+    fake: Arc<Fake>,
+    home: HomeId,
+    mut socket: WebSocket,
+) {
+    if !authenticate(&fake, &mut socket).await {
+        return;
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (conn, to_home) = {
+        let mut inner = fake.inner.lock().unwrap();
+        let Some(to_home) = inner.homes.get(&home).cloned() else {
+            return;
+        };
+        inner.next_conn += 1;
+        let conn = inner.next_conn;
+        inner.clients.insert(conn, (home, tx));
+        (conn, to_home)
+    };
+    let send = |event| to_home.send(RelayMessage { conn, event });
+    let _ = send(RelayEvent::Open);
+    loop {
+        tokio::select! {
+            message = socket.recv() => match message {
+                Some(Ok(Message::Binary(data))) => {
+                    let _ = send(RelayEvent::Data(data.to_vec()));
+                }
+                Some(Ok(_)) => (),
+                _ => break,
+            },
+            data = rx.recv() => match data {
+                Some(Some(data)) => {
+                    let message = Message::Binary(data.into());
+                    if socket.send(message).await.is_err() {
+                        break;
+                    }
+                }
+                _ => break,
+            },
+        }
+    }
+    let _ = send(RelayEvent::Close);
+    fake.inner.lock().unwrap().clients.remove(&conn);
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+/// Takes a socket's first message, a token, if the fake minted it.
+async fn authenticate(fake: &Fake, socket: &mut WebSocket) -> bool {
+    let Some(Ok(Message::Text(first))) = socket.recv().await else {
+        return false;
+    };
+    serde_json::from_str::<TokenMessage>(first.as_str())
+        .is_ok_and(|first| fake.minted(&first.token))
+}

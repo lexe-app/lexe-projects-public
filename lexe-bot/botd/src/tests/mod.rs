@@ -1,0 +1,278 @@
+//! `botd` end to end: a home against the fake backend, driving the agent
+//! crate's scripted harness and in-memory computer.
+
+mod chats;
+mod restart;
+mod routines;
+mod sessions;
+
+use std::{sync::Arc, time::Duration};
+
+use lexe_bot_agent::{
+    computer::{Exec, ExitStatus},
+    test_utils::{ExecOutput, MemoryComputer, ScriptedHarness, Step},
+};
+use lexe_bot_core::{
+    ids::{ChatId, HomeId, ModelId, NodeId},
+    log::{HomeKind, Node, Part, Payload, RecordRef, Request, model::Model},
+    session::{ComputerState, DeltaField},
+};
+use lexe_crypto::rng::SysRng;
+use tempfile::TempDir;
+
+use crate::{
+    run::Running,
+    start::Start,
+    test_utils::{self, Account, Device, TestWiring, backend::FakeBackend},
+};
+
+/// How long a test waits for the home before it fails.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A home's world: the backend, the account and one of its devices, and
+/// the home's computer.
+struct World {
+    backend: FakeBackend,
+    account: Account,
+    device: Device,
+    home: HomeId,
+    kind: HomeKind,
+    computer: Arc<MemoryComputer>,
+    /// A machine home's state directory, or a cloud home's credentials.
+    dir: TempDir,
+}
+
+impl World {
+    async fn new(kind: HomeKind) -> Self {
+        crate::install_crypto();
+        let backend = FakeBackend::start().await;
+        let account = Account::new();
+        let mut device = Device::new(&account);
+        let home = HomeId::from_rng(&mut SysRng::new());
+        device.add_home(&backend, home, kind, "Home");
+        let dir = tempfile::tempdir().unwrap();
+        match kind {
+            HomeKind::Machine =>
+                account.write_state_dir(dir.path(), &backend.url, home),
+            _ => account.write_credentials(dir.path(), &backend.url, home),
+        }
+        let computer = Arc::new(MemoryComputer::new(ComputerState::Ready));
+        computer.on_exec(|exec: &Exec| ExecOutput {
+            stdout: format!("ran {}", exec.argv.join(" ")).into_bytes(),
+            stderr: Vec::new(),
+            status: ExitStatus::Code(0),
+        });
+        Self {
+            backend,
+            account,
+            device,
+            home,
+            kind,
+            computer,
+            dir,
+        }
+    }
+
+    /// What the home is started with, by its kind's contract.
+    fn start_config(&self) -> Start {
+        match self.kind {
+            HomeKind::Machine => Start::machine(self.dir.path()).unwrap(),
+            _ => Start::cloud(self.dir.path(), "127.0.0.1").unwrap(),
+        }
+    }
+
+    /// Starts the home with a scripted harness playing `scripts`.
+    async fn start(
+        &self,
+        scripts: Vec<Vec<Step>>,
+    ) -> (Running, Arc<ScriptedHarness>) {
+        let harness = Arc::new(ScriptedHarness::new(scripts));
+        let wiring = TestWiring {
+            harness: harness.clone(),
+            computer: self.computer.clone(),
+        };
+        let running =
+            Running::start(self.start_config(), &wiring).await.unwrap();
+        (running, harness)
+    }
+
+    fn model(&self) -> Model {
+        test_utils::model(&self.backend, &self.account)
+    }
+
+    fn request(&mut self, request: Request) -> RecordRef {
+        self.device.request(&self.backend, request)
+    }
+
+    /// Waits until `f` finds what it looks for in the log.
+    async fn until<T>(&self, what: &str, f: impl Fn(&Model) -> Option<T>) -> T {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let model = self.model();
+            if let Some(found) = f(&model) {
+                return found;
+            }
+            if tokio::time::Instant::now() > deadline {
+                let chats = model
+                    .chats()
+                    .map(|chat| (chat.title.clone(), path(&model, &chat.id)))
+                    .collect::<Vec<_>>();
+                let pending = model.pending(&self.home).collect::<Vec<_>>();
+                panic!(
+                    "Timed out waiting for {what}.\nChats: {chats:#?}\n\
+                     Pending: {pending:#?}\nRejected: {:?}",
+                    model.rejected(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Waits until request `re` is answered.
+    async fn answered(&self, re: RecordRef) {
+        let home = self.home;
+        self.until("an answer", |model| {
+            let pending = model.pending(&home).any(|p| p.re == re);
+            (!pending).then_some(())
+        })
+        .await;
+    }
+
+    /// Waits until `chat`'s path is `expected`.
+    async fn path_is(&self, chat: ChatId, expected: &[&str]) {
+        self.until(&format!("the path {expected:?}"), |model| {
+            (path(model, &chat) == expected).then_some(())
+        })
+        .await;
+    }
+
+    fn new_chat(&mut self, chat: ChatId, text: &str) -> RecordRef {
+        let home = self.home;
+        self.request(Request::NewChat {
+            chat,
+            home,
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        })
+    }
+
+    fn send(&mut self, chat: ChatId, text: &str) -> RecordRef {
+        self.request(Request::Send {
+            chat,
+            text: text.to_owned(),
+            attachments: Vec::new(),
+        })
+    }
+
+    fn approve(
+        &mut self,
+        chat: ChatId,
+        call: NodeId,
+        allow: bool,
+    ) -> RecordRef {
+        self.request(Request::Approve {
+            chat,
+            call,
+            allow,
+            sig: None,
+        })
+    }
+}
+
+/// Every record took, nothing answered twice, and nothing left pending.
+fn assert_clean(model: &Model, home: &HomeId) {
+    assert_eq!(model.rejected(), []);
+    assert_eq!(model.stray_answers(), []);
+    assert_eq!(model.skips(), []);
+    assert_eq!(model.pending(home).count(), 0);
+}
+
+/// `chat`'s path, each node described.
+fn path(model: &Model, chat: &ChatId) -> Vec<String> {
+    model.path(chat).into_iter().map(describe).collect()
+}
+
+fn describe(node: &Node) -> String {
+    match &node.payload {
+        Payload::User { text, .. } => format!("user: {text}"),
+        Payload::Assistant { text, .. } => format!("assistant: {text}"),
+        Payload::ToolCall { call, gate, .. } => match gate {
+            Some(_) => format!("call {call} (gated)"),
+            None => format!("call {call}"),
+        },
+        Payload::Approval { allow: true, .. } => "allowed".to_owned(),
+        Payload::Approval { allow: false, .. } => "denied".to_owned(),
+        Payload::ToolResult {
+            call,
+            output,
+            is_error,
+        } => {
+            let text = output
+                .iter()
+                .map(|part| match part {
+                    Part::Text { text } => text.as_str(),
+                    _ => "?",
+                })
+                .collect::<String>();
+            let kind = if *is_error { "error" } else { "result" };
+            format!("{kind} {call}: {text}")
+        }
+        Payload::Summary { text } => format!("summary: {text}"),
+        Payload::Effect { what, .. } => format!("effect: {what}"),
+        Payload::Unknown => "unknown".to_owned(),
+    }
+}
+
+/// The head of `chat`.
+fn head(model: &Model, chat: &ChatId) -> Option<NodeId> {
+    model.chat(chat).and_then(|chat| chat.head)
+}
+
+/// A user node of `chat`'s path with `text`.
+fn user_node(model: &Model, chat: &ChatId, text: &str) -> Option<NodeId> {
+    model
+        .path(chat)
+        .into_iter()
+        .find_map(|node| match &node.payload {
+            Payload::User { text: t, .. } if t == text => Some(node.id),
+            _ => None,
+        })
+}
+
+// --- Scripts --- //
+
+/// An assistant reply, streamed word by word.
+fn say(text: &str) -> Step {
+    let deltas = text
+        .split_inclusive(' ')
+        .map(|word| (DeltaField::Text, word.to_owned()))
+        .collect();
+    Step::Item {
+        deltas,
+        payload: Payload::Assistant {
+            text: text.to_owned(),
+            reasoning: None,
+            model: ModelId::from("glm-5.3"),
+            usage: None,
+        },
+    }
+}
+
+fn exec(call: &str, command: &str) -> Step {
+    Step::Exec {
+        call: call.to_owned(),
+        argv: command.split(' ').map(str::to_owned).collect(),
+    }
+}
+
+fn gated(call: &str, command: &str) -> Step {
+    Step::GatedExec {
+        call: call.to_owned(),
+        argv: command.split(' ').map(str::to_owned).collect(),
+    }
+}
+
+fn chat_id() -> ChatId {
+    ChatId::from_rng(&mut SysRng::new())
+}

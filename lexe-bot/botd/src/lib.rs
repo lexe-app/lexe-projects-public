@@ -30,6 +30,10 @@ pub mod run;
 mod schedule;
 pub mod start;
 mod tap;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_utils;
+#[cfg(test)]
+mod tests;
 mod time;
 
 /// Installs ring as rustls' crypto provider, for TLS to the backend.
