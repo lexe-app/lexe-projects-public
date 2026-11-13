@@ -48,6 +48,10 @@ pub trait Platform: MaybeSendSync + 'static {
     /// Completes after `duration`.
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
 
+    /// Lets the platform's other work run, then completes: on the web, the
+    /// event loop's, such as input and rendering.
+    fn yield_now(&self) -> BoxFuture<'static, ()>;
+
     /// Runs `work`, which takes a while without awaiting anything, such as
     /// stretching a password, where it holds up no task if the platform has
     /// such a place.

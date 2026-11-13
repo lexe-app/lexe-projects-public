@@ -76,6 +76,9 @@ impl Ctx {
     /// The longest log entry the server sends: a sealed record, in base64,
     /// in JSON.
     const MAX_ENTRY_LEN: usize = seal::MAX_RECORD_LEN.div_ceil(3) * 4 + 1024;
+    /// About how long the log's records are worked on before the platform's
+    /// other work gets a turn: on the web, a UI on the same thread.
+    const SLICE_MS: u64 = 10;
 
     /// The unlocked account with its replica read, and the outbox the device
     /// kept.
@@ -92,8 +95,6 @@ impl Ctx {
             )),
         }
 
-        // Applying is the costly part, so it holds up no task.
-        let mut log_key = log_key;
         let mut after = 0;
         loop {
             let page =
@@ -102,13 +103,14 @@ impl Ctx {
                 return Ok(account);
             };
             after = last.seq;
-            (account, log_key) = self
-                .blocking(move || {
-                    let opened = helpers::open(&log_key, &page);
-                    helpers::apply(&mut account.state, opened);
-                    (account, log_key)
+            let mut entries = page.into_iter();
+            self.in_slices(|| {
+                self.slice(&mut entries, |entry| {
+                    let signed = log_key.open_record(&entry.data.0).ok();
+                    helpers::apply(&mut account.state, entry.seq, signed);
                 })
-                .await;
+            })
+            .await;
         }
     }
 
@@ -250,17 +252,62 @@ impl Ctx {
             entries.push(entry);
         }
 
-        let opened = helpers::open(&sync.log_key, &entries);
+        // Opened, kept, then applied, a slice at a time.
+        let mut opened = Vec::with_capacity(entries.len());
+        let mut sealed = entries.iter();
+        self.in_slices(|| {
+            self.slice(&mut sealed, |entry| {
+                let signed = sync.log_key.open_record(&entry.data.0).ok();
+                opened.push((entry.seq, signed));
+            })
+        })
+        .await;
         self.platform.append_log(entries).await?;
-        self.update(|state| {
-            if let Some(account) = state.session.account_mut() {
-                helpers::apply(&mut account.state, opened);
-                if seq >= latest {
+        let mut opened = opened.into_iter();
+        self.in_slices(|| {
+            let more = self.update(|state| {
+                let account = state.session.account_mut()?;
+                let more = self.slice(&mut opened, |(seq, signed)| {
+                    helpers::apply(&mut account.state, seq, signed);
+                });
+                if !more && seq >= latest {
                     account.state.sync = SyncState::Live;
                 }
-            }
-        });
+                Some(more)
+            });
+            more.flatten() == Some(true)
+        })
+        .await;
         Ok(seq)
+    }
+
+    /// Runs `slice` until it says there is no more, the platform's other work
+    /// first each time: what woke the caller may have taken a while itself,
+    /// such as reading a page of the replica.
+    async fn in_slices(&self, mut slice: impl FnMut() -> bool) {
+        loop {
+            self.platform.yield_now().await;
+            if !slice() {
+                return;
+            }
+        }
+    }
+
+    /// Runs `each` on the next of `items` until a slice's time is up, and
+    /// says whether any are left.
+    fn slice<I: ExactSizeIterator>(
+        &self,
+        items: &mut I,
+        mut each: impl FnMut(I::Item),
+    ) -> bool {
+        let end = self.platform.now_ms() + Self::SLICE_MS;
+        for item in items.by_ref() {
+            each(item);
+            if self.platform.now_ms() >= end {
+                break;
+            }
+        }
+        items.len() > 0
     }
 
     /// Appends the outbox's records that weren't, as many at once as an
@@ -375,24 +422,15 @@ impl Ctx {
 mod helpers {
     use super::*;
 
-    /// Opens each entry's record, `None` for one that doesn't open.
-    pub(super) fn open(
-        log_key: &LogKey,
-        entries: &[LogEntry],
-    ) -> Vec<(u64, Option<SignedRecord>)> {
-        let open = |entry: &LogEntry| log_key.open_record(&entry.data.0).ok();
-        entries.iter().map(|e| (e.seq, open(e))).collect()
-    }
-
+    /// Applies the record at `seq`, `None` if it didn't open.
     pub(super) fn apply(
         state: &mut AccountState,
-        opened: Vec<(u64, Option<SignedRecord>)>,
+        seq: u64,
+        signed: Option<SignedRecord>,
     ) {
-        for (seq, signed) in opened {
-            match signed {
-                Some(signed) => state.apply(seq, signed),
-                None => state.apply_unreadable(seq),
-            }
+        match signed {
+            Some(signed) => state.apply(seq, signed),
+            None => state.apply_unreadable(seq),
         }
     }
 
@@ -402,37 +440,225 @@ mod helpers {
     }
 }
 
-/// What reading a long replica costs, as an account opens: `just
-/// wasm-bench`. In a browser it also reads the replica from IndexedDB.
+/// What reading a long replica costs, as an account opens, and the longest
+/// it holds the thread: `just wasm-bench`. Reading the replica and taking the
+/// log live need IndexedDB, so they run only in a browser.
 #[cfg(all(test, target_arch = "wasm32"))]
 mod bench {
+    use std::{cell::Cell, rc::Rc, sync::Arc};
+
     use lexe_bot_core::{
-        ids::{ChatId, HomeId, ModelId, NodeId, WriterId},
+        ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
         log::{Body, Home, HomeKind, Node, Payload},
     };
     use lexe_crypto::ed25519;
+    use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::{console_log, wasm_bindgen_test};
 
     use super::*;
     use crate::{
+        client::{Backend, Client, Effect, Inner, Session},
+        config::Config,
         keys::Keys,
-        platform::{Platform, PlatformError, web::WebPlatform},
+        platform::{BoxFuture, Platform, PlatformError, web::WebPlatform},
+        remote::Remote,
     };
 
     const RECORDS: u64 = 100_000;
     const NODES_PER_CHAT: u64 = 100;
+    const SEED: [u8; 32] = [7; 32];
 
     #[wasm_bindgen_test]
     #[ignore]
     async fn reads_a_long_replica() {
-        let keys = Keys::from_seed_bytes([7; 32]);
+        let keys = Keys::from_seed_bytes(SEED);
         let log_key = keys.agent.derive_log_key();
-        let device = WriterId::from_array([1; 16]);
-        let home = HomeId::from_array([2; 16]);
-        let home_key = keys.agent.derive_home_key(&home);
+        let entries = log(&keys);
+        let bytes = entries.iter().map(|e| e.data.0.len()).sum::<usize>();
+        console_log!("{RECORDS} records, {bytes} bytes sealed");
 
-        // A home, then chats whose nodes take turns, as the home writes
-        // them.
+        // The signature checks alone, which most of applying is.
+        let home_key = keys.agent.derive_home_key(&home());
+        let message = [0x5a; 400];
+        let sig = home_key.key_pair().sign_raw(&message);
+        let pk = home_key.public_key();
+        let start = js_sys::Date::now();
+        for _ in 0..10_000 {
+            ed25519::verify::signed_bytes_by_signer(pk, &message, &sig)
+                .unwrap();
+        }
+        let ms = js_sys::Date::now() - start;
+        console_log!("10,000 signature checks: {ms} ms");
+
+        // Opening, then applying, with nothing else to run.
+        let mut state = AccountState::new(device(), *keys.account.public_key());
+        let start = js_sys::Date::now();
+        let opened = entries
+            .iter()
+            .map(|entry| (entry.seq, log_key.open_record(&entry.data.0).ok()));
+        let opened = opened.collect::<Vec<_>>();
+        let opening = js_sys::Date::now() - start;
+        for (seq, signed) in opened {
+            helpers::apply(&mut state, seq, signed);
+        }
+        let applying = js_sys::Date::now() - start - opening;
+        assert_eq!(state.model.seq(), RECORDS);
+        assert_eq!(state.model.rejected(), []);
+        assert_eq!(state.model.dropped().count, 0);
+        let per_record = (opening + applying) * 1000.0 / RECORDS as f64;
+        console_log!(
+            "Opened in {opening} ms, applied in {applying} ms: \
+             {per_record:.1} µs a record"
+        );
+
+        let platform = Arc::new(WebPlatform::new());
+        match platform.clear().await {
+            Ok(()) => (),
+            Err(PlatformError::Unsupported(_)) => return,
+            Err(e) => panic!("{e}"),
+        }
+        let (client, ctx) = ctx(platform.clone());
+
+        // As an account opens: the replica, from IndexedDB.
+        for page in entries.chunks(1000) {
+            platform.append_log(page.to_vec()).await.unwrap();
+        }
+        let watch = Watch::start(&platform);
+        let start = js_sys::Date::now();
+        let read = ctx.read_replica(account()).await.unwrap();
+        let ms = js_sys::Date::now() - start;
+        let (timer, frames) = watch.stop();
+        assert_eq!(read.state.model.seq(), RECORDS);
+        console_log!(
+            "Read the replica in {ms} ms: a timer waited at most {timer} ms, \
+             and frames were at most {frames} ms apart"
+        );
+
+        // As a new device catches up: the log, live, as the socket gives it.
+        platform.clear().await.unwrap();
+        client
+            .inner()
+            .update(|state| state.session = Session::Ready(account()));
+        let sync = Sync {
+            log_key,
+            sent: 0,
+            kept: None,
+        };
+        let watch = Watch::start(&platform);
+        let start = js_sys::Date::now();
+        let mut seq = 0;
+        for batch in entries.chunks(Ctx::LIVE_BATCH) {
+            let json = |entry| serde_json::to_string(entry).unwrap();
+            let messages = batch.iter().map(|e| SocketMessage::Text(json(e)));
+            let messages = messages.collect();
+            seq = ctx
+                .take_entries(&sync, seq, RECORDS, messages)
+                .await
+                .unwrap();
+        }
+        let ms = js_sys::Date::now() - start;
+        let (timer, frames) = watch.stop();
+        console_log!(
+            "Took the log live in {ms} ms: a timer waited at most {timer} ms, \
+             and frames were at most {frames} ms apart"
+        );
+        platform.clear().await.unwrap();
+    }
+
+    /// The longest the thread was held, as seen by a task that sleeps a
+    /// millisecond at a time, and between animation frames.
+    struct Watch {
+        timer: Rc<Cell<f64>>,
+        frames: Rc<Cell<f64>>,
+        done: Rc<Cell<bool>>,
+    }
+
+    impl Watch {
+        fn start(platform: &Arc<WebPlatform>) -> Self {
+            let done = Rc::new(Cell::new(false));
+            let longest = |wait: fn(&WebPlatform) -> BoxFuture<'static, ()>| {
+                let longest = Rc::new(Cell::new(0.0_f64));
+                let (seen, done, platform) =
+                    (longest.clone(), done.clone(), platform.clone());
+                platform.clone().spawn(Box::pin(async move {
+                    while !done.get() {
+                        let start = js_sys::Date::now();
+                        wait(&platform).await;
+                        seen.set(seen.get().max(js_sys::Date::now() - start));
+                    }
+                }));
+                longest
+            };
+            Self {
+                timer: longest(|p| p.sleep(Duration::from_millis(1))),
+                frames: longest(|_| Box::pin(next_frame())),
+                done,
+            }
+        }
+
+        /// The longest a timer waited, and the longest between frames.
+        fn stop(self) -> (f64, f64) {
+            self.done.set(true);
+            (self.timer.get(), self.frames.get())
+        }
+    }
+
+    async fn next_frame() {
+        let frame = js_sys::Promise::new(&mut |resolve, _reject| {
+            let name = JsValue::from_str("requestAnimationFrame");
+            let request = js_sys::Reflect::get(&js_sys::global(), &name);
+            let request = request.unwrap().unchecked_into::<js_sys::Function>();
+            request.call1(&JsValue::NULL, &resolve).unwrap();
+        });
+        let _ = wasm_bindgen_futures::JsFuture::from(frame).await;
+    }
+
+    /// A backend task's context, of a client with nothing else to run.
+    fn ctx(platform: Arc<WebPlatform>) -> (Client, Ctx) {
+        struct Idle;
+        impl Backend for Idle {
+            fn run(&self, _: &Arc<Inner>, _: Effect) {}
+        }
+        let session = Session::SignedOut { error: None };
+        let client = Client::with_backend(platform, session, Box::new(Idle));
+        let remote = Remote {
+            config: Arc::new(Config::dev(
+                "http://bot.test".to_owned(),
+                "http://cloud.test".to_owned(),
+                "http://provider.test".to_owned(),
+                "Bench".to_owned(),
+            )),
+            shared: Arc::default(),
+        };
+        let ctx = remote.ctx(client.inner());
+        (client, ctx)
+    }
+
+    fn account() -> Box<Account> {
+        let keys = Keys::from_seed_bytes(SEED);
+        let state = AccountState::new(device(), *keys.account.public_key());
+        Box::new(Account {
+            number: AccountNumber::new(1_234_567_890).unwrap(),
+            email: None,
+            changing_password: false,
+            keys,
+            state,
+        })
+    }
+
+    fn device() -> WriterId {
+        WriterId::from_array([1; 16])
+    }
+
+    fn home() -> HomeId {
+        HomeId::from_array([2; 16])
+    }
+
+    /// A home, then chats whose nodes take turns, as the home writes them.
+    fn log(keys: &Keys) -> Vec<LogEntry> {
+        let log_key = keys.agent.derive_log_key();
+        let home = home();
+        let home_key = keys.agent.derive_home_key(&home);
         let mut rng = SysRng::new();
         let mut entries = Vec::new();
         let mut seal = |writer, n, body, key| {
@@ -448,15 +674,15 @@ mod bench {
             let data = SealedRecord(sealed);
             entries.push(LogEntry { seq, at: 0, data });
         };
-        let pk = *home_key.public_key();
         let body = Body::Home(Home {
             home,
             home_kind: HomeKind::Cloud,
             name: "Cloud".to_owned(),
-            pk,
+            pk: *home_key.public_key(),
             retired: false,
         });
-        seal(device, 0, body, &keys.account);
+        seal(device(), 0, body, &keys.account);
+
         let text =
             "A sentence of the kind a chat has, give or take. ".repeat(8);
         let mut parent = None;
@@ -490,7 +716,7 @@ mod bench {
                         },
                     };
                     let id = NodeId::from_array((n as u128).to_be_bytes());
-                    let node = Node {
+                    Body::Node(Node {
                         id,
                         chat,
                         parent: parent.replace(id),
@@ -498,65 +724,11 @@ mod bench {
                         re: None,
                         payload,
                         harness: None,
-                    };
-                    Body::Node(node)
+                    })
                 }
             };
             seal(home.into(), n, body, home_key.key_pair());
         }
-        let bytes = entries.iter().map(|e| e.data.0.len()).sum::<usize>();
-        console_log!("{RECORDS} records, {bytes} bytes sealed");
-
-        let platform = WebPlatform::new();
-        let stored = match platform.clear().await {
-            Ok(()) => {
-                for page in entries.chunks(1000) {
-                    platform.append_log(page.to_vec()).await.unwrap();
-                }
-                true
-            }
-            Err(PlatformError::Unsupported(_)) => false,
-            Err(e) => panic!("{e}"),
-        };
-        if stored {
-            let start = js_sys::Date::now();
-            let mut after = 0;
-            loop {
-                let page =
-                    platform.load_log(after, Ctx::REPLICA_PAGE).await.unwrap();
-                let Some(last) = page.last() else { break };
-                after = last.seq;
-            }
-            assert_eq!(after, RECORDS);
-            let ms = js_sys::Date::now() - start;
-            console_log!("Read from IndexedDB: {ms} ms");
-            platform.clear().await.unwrap();
-        }
-
-        // The signature checks alone, which most of applying is.
-        let message = text.as_bytes();
-        let sig = home_key.key_pair().sign_raw(message);
-        let start = js_sys::Date::now();
-        for _ in 0..10_000 {
-            ed25519::verify::signed_bytes_by_signer(&pk, message, &sig)
-                .unwrap();
-        }
-        let ms = js_sys::Date::now() - start;
-        console_log!("10,000 signature checks: {ms} ms");
-
-        let mut state = AccountState::new(device, *keys.account.public_key());
-        let start = js_sys::Date::now();
-        let opened = helpers::open(&log_key, &entries);
-        let opening = js_sys::Date::now() - start;
-        helpers::apply(&mut state, opened);
-        let applying = js_sys::Date::now() - start - opening;
-        assert_eq!(state.model.seq(), RECORDS);
-        assert_eq!(state.model.rejected(), []);
-        assert_eq!(state.model.dropped().count, 0);
-        let per_record = (opening + applying) * 1000.0 / RECORDS as f64;
-        console_log!(
-            "Opened in {opening} ms, applied in {applying} ms: \
-             {per_record:.1} µs a record"
-        );
+        entries
     }
 }

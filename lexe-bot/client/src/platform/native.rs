@@ -159,6 +159,10 @@ impl Platform for NativePlatform {
         Box::pin(tokio::time::sleep(duration))
     }
 
+    fn yield_now(&self) -> BoxFuture<'static, ()> {
+        Box::pin(tokio::task::yield_now())
+    }
+
     fn run_blocking(
         &self,
         work: Box<dyn FnOnce() + Send + 'static>,

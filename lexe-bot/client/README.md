@@ -40,6 +40,12 @@ is `locked` until the password unlocks it.
 What the user does shows at once, and stays on the device, sealed, until the
 server has it, so it survives a reload or a spell offline.
 
+Unlocking reads the whole replica, and checks each record's signature: in a
+browser that takes about 110 µs a record, or 11 s for 100,000, against about
+45 µs natively, a known limit of v1 (`SPEC.md` section 12).
+The client reads and applies the log in slices of about 10 ms, so the page
+stays responsive meanwhile; `just wasm-bench` measures both.
+
 `checkPassword(password, email)` gives the verdict that signing up would give
 on a new password, an `ErrorView` or `null`, quickly enough to call on each
 keystroke; natively it is `password::check_password`.

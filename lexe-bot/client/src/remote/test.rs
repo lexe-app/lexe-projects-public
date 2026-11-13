@@ -784,6 +784,10 @@ impl Platform for TestPlatform {
         self.native.sleep(duration)
     }
 
+    fn yield_now(&self) -> BoxFuture<'static, ()> {
+        self.native.yield_now()
+    }
+
     fn run_blocking(
         &self,
         work: Box<dyn FnOnce() + Send + 'static>,

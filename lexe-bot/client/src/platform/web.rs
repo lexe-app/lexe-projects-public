@@ -17,8 +17,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     BinaryType, Headers, IdbCursor, IdbCursorDirection, IdbCursorWithValue,
     IdbDatabase, IdbFactory, IdbKeyRange, IdbObjectStore, IdbRequest,
-    IdbTransaction, IdbTransactionMode, MessageEvent, Request, RequestInit,
-    Response, WebSocket,
+    IdbTransaction, IdbTransactionMode, MessageChannel, MessageEvent, Request,
+    RequestInit, Response, WebSocket,
 };
 
 use crate::platform::{
@@ -168,6 +168,24 @@ impl Platform for WebPlatform {
         Box::pin(async move {
             // A timer's promise never rejects.
             let _ = JsFuture::from(timeout).await;
+        })
+    }
+
+    /// A message posted to a port arrives as a task of its own, after what
+    /// the event loop has queued, without the delay that browsers add to
+    /// nested timers.
+    fn yield_now(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {
+            let channel = MessageChannel::new().expect("A message channel");
+            let arrived = Promise::new(&mut |resolve, _reject| {
+                channel.port1().set_onmessage(Some(&resolve));
+            });
+            let posted = channel.port2().post_message(&JsValue::UNDEFINED);
+            posted.expect("Undefined posts");
+            // The message's promise never rejects.
+            let _ = JsFuture::from(arrived).await;
+            // Node keeps running while a port listens.
+            channel.port1().close();
         })
     }
 
@@ -529,6 +547,7 @@ mod test {
         let start = platform.now_ms();
         platform.sleep(Duration::from_millis(20)).await;
         assert!(platform.now_ms() >= start + 20);
+        platform.yield_now().await;
 
         let (tx, mut rx) = mpsc::unbounded();
         platform.spawn(Box::pin(async move {

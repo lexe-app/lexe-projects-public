@@ -61,7 +61,8 @@ wasm-test *args:
         just _wasm test "-p lexe-bot-client {{ args }}"
 
 # Time reading a replica of 100,000 records, as an account opens, in release.
-# In a browser, as above, it also times reading them from IndexedDB.
+# In a browser, as above, it also reads them from IndexedDB and takes them
+# live, with the longest the page waited meanwhile.
 wasm-bench:
     just wasm-test --release --lib -- --include-ignored --nocapture \
         reads_a_long_replica
