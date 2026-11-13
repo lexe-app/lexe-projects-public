@@ -4,6 +4,9 @@ Attestable artifacts used by various Lexe projects: the code a machine
 proves it is running, and the code that checks the proof. It is public so
 that anyone can read it, rebuild it, and verify a machine against it.
 
+- `lexe-bot/`: [lexe.bot](https://lexe.bot), an AI agent with its own
+  computer. Its daemon's shared types: key derivation, the sealed chat log
+  and its model, the API and the end-to-end encrypted agent session.
 - `lexe-cloud/`: [lexe.cloud](https://lexe.cloud), a confidential desktop
   on Intel TDX. The measured host image, the daemon inside it, the
   attestation verifier, the release log's tools, and a client CLI.

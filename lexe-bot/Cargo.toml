@@ -1,0 +1,34 @@
+# The public lexe.bot workspace: the agent's daemon and everything it shares
+# with the clients. Separate from the private workspace at the repo root, as
+# public/lexe-cloud is, so that it builds from these sources and this
+# lockfile alone.
+[workspace]
+members = ["agent", "core"]
+resolver = "2"
+
+[workspace.dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+async-trait = "0.1"
+lexe-byte-array = "0.1.27"
+lexe-cloud-core = { path = "../lexe-cloud/core" }
+lexe-crypto = "0.1.27"
+lexe-hex = "0.1.27"
+lexe-serde = "0.1.27"
+lexe-sha256 = "0.1.27"
+lexe-std = "0.1.27"
+ring = "0.17"
+secrecy = "0.8"
+serde = { version = "1" }
+serde_json = "1"
+serde_with = { version = "3", default-features = false, features = ["macros"] }
+# The Noise handshake without `std`, which would pull in getrandom: the
+# session takes its randomness from the caller.
+snow = { version = "0.10", default-features = false, features = [
+    "use-chacha20poly1305",
+    "use-curve25519",
+    "use-sha2",
+] }
+# Without `getrandom`: pairing takes its randomness from the caller.
+spake2 = { version = "0.4", default-features = false }
+thiserror = "2"
+zxcvbn = "3"

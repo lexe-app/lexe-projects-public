@@ -1,0 +1,9 @@
+[package]
+name = "lexe-bot-agent"
+description = "lexe.bot: the harness and computer interfaces"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[dependencies]
+lexe-bot-core = { path = "../core" }
