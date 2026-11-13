@@ -1,27 +1,31 @@
-//! How `botd` builds the agent: the provider, the harness, the tools and
-//! the computer. [`Wiring`] is the one place the real ones are chosen.
-//!
-//! The agent crate doesn't have a tool trait, a provider, a harness of its
-//! own, computers or the tool server yet, so this module has the narrowest
-//! stand-ins for them, each marked with what it waits for.
+//! How `botd` builds the agent from `lexe-bot-agent`'s parts: the
+//! provider, the harness with its tools, and the computer. [`Wiring`] is the
+//! one place they are chosen.
 
-use std::{net::SocketAddr, ops::Range, path::Path, sync::Arc, time::Duration};
+use std::{
+    env,
+    net::SocketAddr,
+    ops::Range,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use anyhow::bail;
+use anyhow::Context;
 use async_trait::async_trait;
 use lexe_bot_agent::{
-    computer::{Computer, ComputerError, DirEntry, Exec, ExecStream},
-    harness::{
-        Control, Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink,
+    agent::{AgentHarness, ModelConfig, Models},
+    computer::{
+        Computer, ComputerError, DirEntry, Exec, ExecStream,
+        local::LocalComputer, remote::RemoteComputer, server,
     },
+    harness::{Harness, Turn},
+    provider::{Provider, Request, openai::OpenAi},
+    tools::{self, Tool},
 };
-use lexe_bot_core::{
-    api,
-    ids::{ModelId, NodeId},
-    log::{Gate, Mode, Part, Payload, Prompt, Usage},
-    session::{ComputerState, DeltaField},
-};
-use serde_json::{Value, json};
+use lexe_bot_core::{api, ids::ModelId, log::Prompt, session::ComputerState};
+use secrecy::SecretString;
+use tokio::net::TcpListener;
 
 use crate::{start::Place, tap::Tap};
 
@@ -42,16 +46,37 @@ pub trait Wiring: Send + Sync {
         &self,
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
-    ) -> Arc<dyn Harness>;
+    ) -> Arc<dyn Agent>;
 
-    /// The computer of a home at `place`. On a machine, the agent's tools
-    /// act as `botd`'s user, so they must refuse paths inside the state
-    /// directory.
+    /// The computer of a home at `place`. On a machine, its file calls must
+    /// refuse paths inside the state directory.
     fn computer(&self, place: &Place) -> Arc<dyn Computer>;
 }
 
+/// A harness, and what `botd` asks of one besides turns.
+pub trait Agent: Harness {
+    /// What a new chat starts from.
+    fn prompt(&self) -> Prompt;
+
+    /// The request `turn`'s next step makes, which a prefill sends ahead of
+    /// it, if the harness can tell.
+    fn request(&self, turn: &Turn) -> Option<Request>;
+}
+
 /// The parts `botd run` uses.
-pub struct RealWiring;
+pub struct RealWiring {
+    /// Where a machine's agent works, and its relative paths resolve.
+    pub home: PathBuf,
+}
+
+impl Default for RealWiring {
+    /// A machine's agent works in the user's home directory.
+    fn default() -> Self {
+        Self {
+            home: helpers::home_dir(),
+        }
+    }
+}
 
 impl Wiring for RealWiring {
     fn provider(
@@ -59,290 +84,245 @@ impl Wiring for RealWiring {
         url: &str,
         provider: &api::Provider,
     ) -> Arc<dyn Provider> {
-        // TODO(ai): The agent crate's OpenAI-style provider, at `url` with
-        // `provider.key`.
-        let _ = (url, provider);
-        Arc::new(NoProvider)
+        let key = SecretString::new(provider.key.clone());
+        Arc::new(OpenAi::new(url, Some(key)))
     }
 
     fn harness(
         &self,
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
-    ) -> Arc<dyn Harness> {
-        // TODO(ai): The agent crate's harness, calling the model through
-        // `tap`, with `tools` besides its own.
-        let _ = (tap, tools);
-        Arc::new(EchoHarness)
+    ) -> Arc<dyn Agent> {
+        let models = models(tap.models());
+        let tools = tools::builtin().into_iter().chain(tools).collect();
+        Arc::new(AgentHarness::new(tap, tools, models))
     }
 
     fn computer(&self, place: &Place) -> Arc<dyn Computer> {
-        // TODO(ai): The agent crate's `RemoteComputer` to `computer` on a
-        // cloud home, and its `LocalComputer` on a machine home, whose file
-        // tools refuse paths inside the state directory.
-        let _ = place;
-        Arc::new(AbsentComputer)
+        match place {
+            Place::Cloud { computer } => helpers::remote(*computer),
+            Place::Machine { state_dir } =>
+                Arc::new(Guarded::new(self.home.clone(), state_dir)),
+        }
     }
 }
 
-/// `botd computer --listen <addr>`: the tool server, in the tenant's
-/// container.
+impl Agent for AgentHarness {
+    fn prompt(&self) -> Prompt {
+        AgentHarness::prompt(self, &[])
+    }
+
+    fn request(&self, turn: &Turn) -> Option<Request> {
+        AgentHarness::request(self, turn).ok()
+    }
+}
+
+/// How the harness uses each model the provider serves: one `botd` knows
+/// by its window, and any other as if its window were 32k tokens.
+pub fn models(served: &[ModelId]) -> Models {
+    /// Tinfoil's chat models, whose windows are 128k tokens or more.
+    const KNOWN: [&str; 6] = [
+        "deepseek-v4-1-flash",
+        "gemma4-31b",
+        "glm-5-3",
+        "gpt-oss-120b",
+        "kimi-k3-1-pro",
+        "llama3-3-70b",
+    ];
+    let known = ModelConfig {
+        max_tokens: 16_384,
+        compact_at: Some(96_000),
+    };
+    let other = ModelConfig {
+        max_tokens: 4_096,
+        compact_at: Some(24_000),
+    };
+    let by_id = served
+        .iter()
+        .filter(|model| KNOWN.contains(&model.0.as_str()))
+        .map(|model| (model.clone(), known))
+        .collect();
+    Models { by_id, other }
+}
+
+/// `botd computer --listen <addr>`: the tool server, serving this machine
+/// as its user, from its home directory.
 pub async fn serve_computer(listen: SocketAddr) -> anyhow::Result<()> {
-    // TODO(ai): Call the agent crate's tool server.
-    bail!("The tool server isn't built yet; can't listen on {listen}")
-}
-
-/// What a new chat on this home starts from: the opening prompt, and the
-/// declarations of `tools` besides the harness's own.
-pub fn prompt(tools: &[Arc<dyn Tool>]) -> Prompt {
-    // TODO(ai): The harness's own opening prompt and tools.
-    Prompt {
-        system: "You are lexe.bot, an agent with a computer of its own."
-            .to_owned(),
-        tools: tools.iter().map(|tool| declaration(&**tool)).collect(),
-    }
-}
-
-/// `tool` declared to the model, as chat completions take it.
-pub fn declaration(tool: &dyn Tool) -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": tool.name(),
-            "description": tool.description(),
-            "parameters": tool.schema(),
-        },
-    })
-}
-
-// --- Tool --- //
-
-// TODO(ai): The agent crate's `Tool` trait, which the routine tools
-// implement instead.
-/// A tool the model may call.
-#[async_trait]
-pub trait Tool: Send + Sync {
-    fn name(&self) -> &'static str;
-
-    /// For the model.
-    fn description(&self) -> &'static str;
-
-    /// The JSON schema of its input.
-    fn schema(&self) -> Value;
-
-    /// What a call waits for in `mode` before it runs.
-    fn gate(&self, mode: Mode) -> Option<Gate>;
-
-    /// Runs a call with `input`, JSON text, returning its output for the
-    /// model, or why it failed.
-    async fn run(&self, input: &str) -> Result<String, String>;
-}
-
-// --- Provider --- //
-
-// TODO(ai): The agent crate's `Provider` trait and its request, which the
-// tap wraps instead.
-/// A model provider: an OpenAI-style chat completions endpoint.
-#[async_trait]
-pub trait Provider: Send + Sync {
-    async fn complete(
-        &self,
-        request: Completion,
-    ) -> Result<Completed, ProviderError>;
-}
-
-/// A chat completions request.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Completion {
-    pub model: ModelId,
-    pub messages: Vec<Value>,
-    pub tools: Vec<Value>,
-    /// One, to prefill the provider's cache.
-    pub max_tokens: Option<u32>,
-    /// The provider's prompt cache namespace.
-    pub cache_key: Option<String>,
-}
-
-/// What a completion reports besides its output.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Completed {
-    pub usage: Option<Usage>,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("Provider: {0}")]
-pub struct ProviderError(pub String);
-
-/// The request a turn from `turn` would start with, as a prefill sends it.
-pub fn completion(turn: &Turn) -> Completion {
-    // TODO(ai): The harness's own first request for `turn`, so that the
-    // prefill warms the cache the turn then reads.
-    let mut messages =
-        vec![json!({ "role": "system", "content": turn.prompt.system })];
-    for node in &turn.path {
-        let (role, content) = match &node.payload {
-            Payload::User { text, .. } => ("user", text),
-            Payload::Assistant { text, .. } => ("assistant", text),
-            _ => continue,
-        };
-        messages.push(json!({ "role": role, "content": content }));
-    }
-    Completion {
-        model: turn.model.clone(),
-        messages,
-        tools: turn.prompt.tools.clone(),
-        max_tokens: None,
-        cache_key: None,
-    }
-}
-
-/// No provider: every request fails.
-struct NoProvider;
-
-#[async_trait]
-impl Provider for NoProvider {
-    async fn complete(
-        &self,
-        _: Completion,
-    ) -> Result<Completed, ProviderError> {
-        Err(ProviderError("No provider client yet".to_owned()))
-    }
-}
-
-// --- Harness --- //
-
-/// A harness that answers each message by echoing it, streamed, so that a
-/// home can be run end to end before the real harness is wired in.
-// TODO(ai): Remove once `RealWiring` uses the agent crate's harness.
-struct EchoHarness;
-
-impl EchoHarness {
-    const WORD_DELAY: Duration = Duration::from_millis(40);
-
-    /// Finishes `item` as the reply `text`.
-    async fn reply(
-        out: &mut dyn TurnSink,
-        item: NodeId,
-        text: String,
-        model: &ModelId,
-    ) -> Result<(), HarnessError> {
-        let payload = Payload::Assistant {
-            text,
-            reasoning: None,
-            model: model.clone(),
-            usage: None,
-        };
-        out.finish(item, payload, None).await?;
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl Harness for EchoHarness {
-    async fn run(
-        &self,
-        turn: Turn,
-        _: &dyn Computer,
-        out: &mut dyn TurnSink,
-        ctl: &mut TurnControl,
-    ) -> Result<TurnEnd, HarnessError> {
-        // A path that ends in a reply is a finished turn.
-        let last = turn.path.last().map(|node| &node.payload);
-        if let Some(Payload::Assistant { .. }) = last {
-            return Ok(TurnEnd::Done);
-        }
-
-        // A call left at the head was interrupted, so it ends in an error.
-        if let Some(Payload::ToolCall { call, .. }) = last {
-            let item = out.begin();
-            let payload = Payload::ToolResult {
-                call: call.clone(),
-                output: vec![Part::Text {
-                    text: "Interrupted; not run again".to_owned(),
-                }],
-                is_error: true,
-            };
-            out.finish(item, payload, None).await?;
-        }
-
-        let mut said =
-            turn.path.iter().rev().find_map(|node| match &node.payload {
-                Payload::User { text, .. } => Some(text.clone()),
-                _ => None,
-            });
-        while let Some(text) = said.take() {
-            let item = out.begin();
-            let mut reply = String::new();
-            let mut control = None;
-            for word in format!("You said: {text}").split_inclusive(' ') {
-                control = ctl.try_recv();
-                if matches!(control, Some(Control::Stop | Control::Steer(_))) {
-                    break;
-                }
-                tokio::time::sleep(Self::WORD_DELAY).await;
-                out.delta(item, DeltaField::Text, word);
-                reply.push_str(word);
-            }
-            Self::reply(out, item, reply, &turn.model).await?;
-            match control {
-                Some(Control::Stop) => return Ok(TurnEnd::Stopped),
-                Some(Control::Steer(steer)) => {
-                    let payload = Payload::User {
-                        text: steer.text.clone(),
-                        attachments: steer.attachments,
-                        author: steer.author,
-                        from: steer.from,
-                    };
-                    out.finish(steer.node, payload, None).await?;
-                    said = Some(steer.text);
-                }
-                Some(Control::Approval(_)) | None => (),
-            }
-        }
-        Ok(TurnEnd::Done)
-    }
-
-    async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
-        let len = turn.path.len();
-        Ok(Payload::Summary {
-            text: format!("{len} messages"),
-        })
-    }
+    let home = helpers::home_dir();
+    let listener = TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("Failed to listen on {listen}"))?;
+    let shown = home.display();
+    tracing::info!("Serving the computer at {listen}, from {shown}");
+    let computer = Arc::new(LocalComputer::new(home));
+    server::serve(listener, computer)
+        .await
+        .context("The tool server failed")
 }
 
 // --- Computer --- //
 
-/// No computer: a tool call fails as if it were asleep.
-// TODO(ai): Remove once `RealWiring` uses the agent crate's computers.
-struct AbsentComputer;
+/// A machine, whose file calls refuse paths inside `botd`'s state
+/// directory, which the agent, as `botd`'s user, could otherwise read. Its
+/// commands can still reach them.
+struct Guarded {
+    computer: LocalComputer,
+    /// Where relative paths resolve.
+    home: PathBuf,
+    /// The state directory, resolved.
+    private: PathBuf,
+}
+
+impl Guarded {
+    fn new(home: PathBuf, state_dir: &Path) -> Self {
+        Self {
+            computer: LocalComputer::new(home.clone()),
+            private: Self::resolved(state_dir),
+            home,
+        }
+    }
+
+    /// Refuses `path` if it is inside the state directory.
+    fn check(&self, path: &Path) -> Result<(), ComputerError> {
+        let path = self.home.join(path);
+        match Self::resolved(&path).starts_with(&self.private) {
+            true => Err(ComputerError::PermissionDenied(path)),
+            false => Ok(()),
+        }
+    }
+
+    /// `path` with its links resolved as far as it exists, and its `..`s
+    /// taken one component at a time, as the system would.
+    fn resolved(path: &Path) -> PathBuf {
+        let mut resolved = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::CurDir => (),
+                other => {
+                    resolved.push(other);
+                    if let Ok(real) = resolved.canonicalize() {
+                        resolved = real;
+                    }
+                }
+            }
+        }
+        resolved
+    }
+}
 
 #[async_trait]
-impl Computer for AbsentComputer {
+impl Computer for Guarded {
     fn state(&self) -> ComputerState {
-        ComputerState::Absent
+        self.computer.state()
     }
 
     async fn ready(&self) -> Result<(), ComputerError> {
-        Err(ComputerError::Unavailable)
+        self.computer.ready().await
     }
 
-    async fn exec(&self, _: Exec) -> Result<ExecStream, ComputerError> {
-        Err(ComputerError::Unavailable)
+    async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError> {
+        self.computer.exec(cmd).await
     }
 
     async fn read(
         &self,
-        _: &Path,
-        _: Option<Range<u64>>,
+        path: &Path,
+        range: Option<Range<u64>>,
     ) -> Result<Vec<u8>, ComputerError> {
-        Err(ComputerError::Unavailable)
+        self.check(path)?;
+        self.computer.read(path, range).await
     }
 
-    async fn write(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
-        Err(ComputerError::Unavailable)
+    async fn write(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        self.check(path)?;
+        self.computer.write(path, data).await
     }
 
-    async fn list(&self, _: &Path) -> Result<Vec<DirEntry>, ComputerError> {
-        Err(ComputerError::Unavailable)
+    async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+        self.check(path)?;
+        self.computer.list(path).await
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// The user's home directory, where a machine's agent works.
+    pub(super) fn home_dir() -> PathBuf {
+        env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from)
+    }
+
+    /// A client of the tool server at `addr`, which is ready once the server
+    /// answers.
+    pub(super) fn remote(addr: SocketAddr) -> Arc<dyn Computer> {
+        /// How often the tool server is asked whether it is up.
+        const EVERY: Duration = Duration::from_secs(2);
+        let remote =
+            Arc::new(RemoteComputer::new(addr, ComputerState::Starting));
+        let weak = Arc::downgrade(&remote);
+        tokio::spawn(async move {
+            while let Some(remote) = weak.upgrade() {
+                let state = match remote.ping().await {
+                    Ok(()) => ComputerState::Ready,
+                    Err(_) => ComputerState::Starting,
+                };
+                remote.set_state(state);
+                drop(remote);
+                tokio::time::sleep(EVERY).await;
+            }
+        });
+        remote
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::fs;
+
+    use super::*;
+
+    fn denied<T>(result: Result<T, ComputerError>) -> bool {
+        matches!(result, Err(ComputerError::PermissionDenied(_)))
+    }
+
+    /// File calls inside the state directory are refused, however the path
+    /// gets there, and others go through.
+    #[tokio::test]
+    async fn the_state_directory_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let state = home.join(".lexe-bot");
+        fs::create_dir(&state).unwrap();
+        fs::write(state.join("secret"), "hex").unwrap();
+        std::os::unix::fs::symlink(&state, home.join("link")).unwrap();
+        let computer = Guarded::new(home.clone(), &state);
+
+        let refused = [
+            ".lexe-bot/secret",
+            "./.lexe-bot/new",
+            "docs/../.lexe-bot/secret",
+            "link/secret",
+            ".lexe-bot",
+        ];
+        for path in refused {
+            let path = Path::new(path);
+            assert!(denied(computer.read(path, None).await), "{path:?}");
+            assert!(denied(computer.write(path, b"x").await), "{path:?}");
+            assert!(denied(computer.list(path).await), "{path:?}");
+        }
+        let absolute = state.join("secret");
+        assert!(computer.read(&absolute, None).await.is_err());
+
+        computer.write(Path::new("notes.txt"), b"hi").await.unwrap();
+        let read = computer.read(Path::new("notes.txt"), None).await;
+        assert_eq!(read.unwrap(), b"hi");
+        assert_eq!(fs::read_to_string(state.join("secret")).unwrap(), "hex");
     }
 }

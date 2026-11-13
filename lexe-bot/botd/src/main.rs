@@ -29,9 +29,14 @@ enum Command {
     /// Runs the daemon: as a lexe.cloud tenant service if hostd started it,
     /// otherwise as this machine's home.
     Run,
-    /// Runs the tool server, in the tenant's container.
+    /// Runs the tool server, which lets whoever reaches it act on this
+    /// machine as its user.
+    ///
+    /// It has no authentication, so it listens on loopback unless told
+    /// otherwise. A tenant's container, which only its host reaches, passes
+    /// `--listen 0.0.0.0:3300`.
     Computer {
-        #[arg(long)]
+        #[arg(long, default_value = "127.0.0.1:3300")]
         listen: SocketAddr,
     },
     /// The home, its computer and its running chats.
@@ -87,7 +92,7 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
         Command::Run => {
             logging::init("info");
             let start = start.context("Read before the runtime")?;
-            let running = Running::start(start, &RealWiring).await?;
+            let running = Running::start(start, &RealWiring::default()).await?;
             stop_signal().await?;
             running.stop().await;
             Ok(())

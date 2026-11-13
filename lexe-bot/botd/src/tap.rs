@@ -1,17 +1,23 @@
 //! The inference tap: every model request goes through it. It picks a model
-//! the provider serves, names the provider's prompt cache for the account,
-//! counts the tokens each model used for `home/usage`, and sends prefills.
+//! the provider serves, names the provider's prompt cache for the chat,
+//! retries what may be retried, counts the tokens each model used for
+//! `home/usage`, and sends prefills.
 
 use std::{
     collections::BTreeMap,
+    str::FromStr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
+use futures_util::stream;
+use lexe_bot_agent::provider::{
+    Event, Provider, ProviderError, Request, ResponseStream,
+};
 use lexe_bot_core::{
     api,
-    ids::{ChatId, ModelId},
+    ids::{ChatId, ModelId, NodeId},
     keys::CacheSecret,
     log::Usage,
 };
@@ -20,17 +26,15 @@ use lexe_hex::hex;
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 
-use crate::agent::{Completed, Completion, Provider, ProviderError};
-
 /// Wraps the provider. See the module docs.
 pub struct Tap {
     inner: Arc<dyn Provider>,
-    /// The provider's prompt cache namespace: the account's alone.
-    cache_key: String,
+    /// Names the provider's prompt caches, for the account alone.
+    cache: CacheSecret,
     models: Vec<ModelId>,
     default_model: ModelId,
     /// Each model's tokens since the last report.
-    usage: Mutex<BTreeMap<ModelId, Usage>>,
+    usage: Arc<Mutex<BTreeMap<ModelId, Usage>>>,
     /// When each chat was last prefilled.
     prefilled: Mutex<BTreeMap<ChatId, Instant>>,
 }
@@ -38,28 +42,28 @@ pub struct Tap {
 impl Tap {
     /// How long a prefill keeps the cache warm enough not to send another.
     const PREFILL_INTERVAL: Duration = Duration::from_secs(60);
+    /// How often a request that failed in a way that may pass is sent.
+    const TRIES: u32 = 3;
+    /// How long before the first retry; each waits twice as long.
+    const RETRY_AFTER: Duration = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_millis(500)
+    };
 
     pub fn new(
         inner: Arc<dyn Provider>,
-        cache: &CacheSecret,
+        cache: CacheSecret,
         provider: &api::Provider,
     ) -> Self {
         Self {
             inner,
-            cache_key: Self::cache_key(cache),
+            cache,
             models: provider.models.clone(),
             default_model: provider.default_model.clone(),
-            usage: Mutex::new(BTreeMap::new()),
+            usage: Arc::new(Mutex::new(BTreeMap::new())),
             prefilled: Mutex::new(BTreeMap::new()),
         }
-    }
-
-    /// The cache namespace: a hash of the cache secret, so that the
-    /// provider sees no secret and no other account shares it.
-    fn cache_key(cache: &CacheSecret) -> String {
-        const DOMAIN: &[u8] = b"lexe.bot/cache-key/v1";
-        let digest = sha256::digest_many(&[DOMAIN, cache.expose_secret()]);
-        hex::encode(&digest.as_slice()[..16])
     }
 
     /// `wanted` if the provider serves it, else the provider's default.
@@ -82,14 +86,15 @@ impl Tap {
 
     /// Puts back usage that wasn't reported.
     pub fn restore_usage(&self, usage: BTreeMap<ModelId, Usage>) {
+        let mut counts = self.usage.lock().unwrap();
         for (model, usage) in usage {
-            self.count(model, usage);
+            Self::count(&mut counts, model, usage);
         }
     }
 
     /// Prefills the provider's cache with `request`, the chat's next, unless
     /// the chat was prefilled lately.
-    pub async fn prefill(&self, chat: ChatId, request: Completion) {
+    pub async fn prefill(&self, chat: ChatId, request: Request) {
         {
             let mut prefilled = self.prefilled.lock().unwrap();
             let now = Instant::now();
@@ -101,17 +106,37 @@ impl Tap {
             }
             prefilled.insert(chat, now);
         }
-        let request = Completion {
+        let request = Request {
             max_tokens: Some(1),
             ..request
         };
-        if let Err(error) = self.complete(request).await {
+        let response = match self.stream(request).await {
+            Ok(stream) => stream.response().await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = response {
             tracing::debug!("Prefill failed: {error}");
         }
     }
 
-    fn count(&self, model: ModelId, usage: Usage) {
-        let mut counts = self.usage.lock().unwrap();
+    /// The provider's cache key for the chat whose path starts at `root`,
+    /// which the harness gives as the request's key. Hashing the root with
+    /// the cache secret keeps the secret from the provider and the cache
+    /// from other accounts, and a chat's forks share the key.
+    fn cache_key(&self, root: Option<&str>) -> String {
+        const DOMAIN: &[u8] = b"lexe.bot/cache-key/v1";
+        let root = root.and_then(|root| NodeId::from_str(root).ok());
+        let root = root.as_ref().map_or(&[][..], |root| root.as_slice());
+        let secret = self.cache.expose_secret();
+        let digest = sha256::digest_many(&[DOMAIN, secret, root]);
+        hex::encode(&digest.as_slice()[..16])
+    }
+
+    fn count(
+        counts: &mut BTreeMap<ModelId, Usage>,
+        model: ModelId,
+        usage: Usage,
+    ) {
         let total = counts.entry(model).or_insert(Usage {
             input_tokens: 0,
             output_tokens: 0,
@@ -121,95 +146,163 @@ impl Tap {
         total.output_tokens += usage.output_tokens;
         total.cached_tokens += usage.cached_tokens;
     }
+
+    /// Whether the same request may yet succeed: the network or the
+    /// provider failed, rather than the request.
+    fn retryable(error: &ProviderError) -> bool {
+        match error {
+            ProviderError::Transport(_) => true,
+            ProviderError::Status { status, .. } =>
+                *status == 429 || *status >= 500,
+            ProviderError::TooLong(_) | ProviderError::Response(_) => false,
+        }
+    }
 }
 
 #[async_trait]
 impl Provider for Tap {
-    async fn complete(
+    async fn stream(
         &self,
-        request: Completion,
-    ) -> Result<Completed, ProviderError> {
+        request: Request,
+    ) -> Result<ResponseStream, ProviderError> {
         let model = self.model(Some(&request.model));
-        let request = Completion {
+        let cache_key = self.cache_key(request.cache_key.as_deref());
+        let request = Request {
             model: model.clone(),
-            cache_key: Some(self.cache_key.clone()),
+            cache_key: Some(cache_key),
             ..request
         };
-        let completed = self.inner.complete(request).await?;
-        if let Some(usage) = completed.usage {
-            self.count(model, usage);
-        }
-        Ok(completed)
+
+        // Sends it until it starts streaming, or fails for good.
+        let mut wait = Self::RETRY_AFTER;
+        let mut tries = 1;
+        let inner = loop {
+            match self.inner.stream(request.clone()).await {
+                Ok(inner) => break inner,
+                Err(error)
+                    if tries < Self::TRIES && Self::retryable(&error) =>
+                {
+                    tracing::debug!("Retrying a model request: {error}");
+                    tokio::time::sleep(wait).await;
+                    wait *= 2;
+                    tries += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+
+        // Counts the usage the final response reports.
+        let state = (inner, self.usage.clone(), model);
+        let events =
+            stream::unfold(state, |(mut inner, usage, model)| async move {
+                let event = inner.next().await?;
+                if let Ok(Event::Done(response)) = &event
+                    && let Some(used) = response.usage
+                {
+                    let counts = &mut usage.lock().unwrap();
+                    Self::count(counts, model.clone(), used);
+                }
+                Some((event, (inner, usage, model)))
+            });
+        Ok(ResponseStream::new(events))
     }
 }
 
 #[cfg(test)]
 mod test {
+    use lexe_bot_agent::provider::{Response, Stop};
     use lexe_bot_core::keys::AgentSecret;
     use secrecy::Secret;
 
     use super::*;
 
-    /// Answers each request with fixed usage, keeping what it was sent.
+    /// Fails each request's first try as unreachable, then answers it with
+    /// fixed usage, keeping what it was sent.
     #[derive(Default)]
-    struct Recorder(Mutex<Vec<Completion>>);
+    struct Flaky(Mutex<Vec<Request>>);
 
     #[async_trait]
-    impl Provider for Recorder {
-        async fn complete(
+    impl Provider for Flaky {
+        async fn stream(
             &self,
-            request: Completion,
-        ) -> Result<Completed, ProviderError> {
-            self.0.lock().unwrap().push(request);
+            request: Request,
+        ) -> Result<ResponseStream, ProviderError> {
+            let mut sent = self.0.lock().unwrap();
+            sent.push(request.clone());
+            if sent.len() % 2 == 1 {
+                let down = "Unreachable".to_owned();
+                return Err(ProviderError::Transport(down));
+            }
             let usage = Usage {
                 input_tokens: 10,
                 output_tokens: 2,
                 cached_tokens: 8,
             };
-            Ok(Completed { usage: Some(usage) })
+            let response = Response {
+                model: request.model,
+                text: "Hi".to_owned(),
+                reasoning: None,
+                calls: Vec::new(),
+                usage: Some(usage),
+                stop: Stop::End,
+            };
+            let events = [Ok(Event::Done(response))];
+            Ok(ResponseStream::new(stream::iter(events)))
         }
     }
 
-    fn request(model: &str) -> Completion {
-        Completion {
+    fn request(model: &str, root: Option<NodeId>) -> Request {
+        Request {
             model: ModelId::from(model),
             messages: Vec::new(),
             tools: Vec::new(),
             max_tokens: None,
-            cache_key: None,
+            cache_key: root.map(|root| root.to_string()),
+            params: Default::default(),
         }
     }
 
     #[tokio::test]
-    async fn the_tap_picks_names_counts_and_prefills() {
-        let recorder = Arc::new(Recorder::default());
+    async fn the_tap_picks_names_retries_counts_and_prefills() {
+        let flaky = Arc::new(Flaky::default());
         let provider = api::Provider {
             key: "key".to_owned(),
-            models: vec![ModelId::from("glm-5.3"), ModelId::from("kimi-k3")],
-            default_model: ModelId::from("glm-5.3"),
+            models: vec![ModelId::from("glm-5-3"), ModelId::from("kimi-k3")],
+            default_model: ModelId::from("glm-5-3"),
         };
-        let cache =
-            AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
-        let tap = Tap::new(recorder.clone(), &cache, &provider);
+        let secret = AgentSecret::new(Secret::new([1; 32]));
+        let cache = secret.derive_cache_secret();
+        let tap = Tap::new(flaky.clone(), cache, &provider);
+        let a = NodeId::from_array([1; 16]);
+        let b = NodeId::from_array([2; 16]);
 
-        tap.complete(request("kimi-k3")).await.unwrap();
-        tap.complete(request("no-such-model")).await.unwrap();
+        for request in [request("kimi-k3", Some(a)), request("nope", Some(b))] {
+            tap.stream(request).await.unwrap().response().await.unwrap();
+        }
         let chat = ChatId::from_array([1; 16]);
-        tap.prefill(chat, request("kimi-k3")).await;
-        tap.prefill(chat, request("kimi-k3")).await;
+        tap.prefill(chat, request("kimi-k3", Some(a))).await;
+        tap.prefill(chat, request("kimi-k3", Some(a))).await;
 
-        let sent = recorder.0.lock().unwrap().clone();
-        let models =
-            sent.iter().map(|r| r.model.0.as_str()).collect::<Vec<_>>();
-        assert_eq!(models, ["kimi-k3", "glm-5.3", "kimi-k3"]);
-        let key = Tap::cache_key(&cache);
-        assert_eq!(key.len(), 32);
-        assert!(sent.iter().all(|r| r.cache_key.as_ref() == Some(&key)));
-        assert_eq!(sent[2].max_tokens, Some(1));
+        // Each was tried twice, and the prefill was sent once.
+        let sent = flaky.0.lock().unwrap().clone();
+        let models = sent.iter().map(|r| r.model.0.as_str());
+        let models = models.collect::<Vec<_>>();
+        let expected = ["kimi-k3", "kimi-k3", "glm-5-3", "glm-5-3"];
+        assert_eq!(models[..4], expected);
+        assert_eq!(models[4..], ["kimi-k3", "kimi-k3"]);
+        assert_eq!(sent[5].max_tokens, Some(1));
+
+        // A chat's key, the same for its forks, another for other chats.
+        let keys = sent.iter().map(|r| r.cache_key.clone().unwrap());
+        let keys = keys.collect::<Vec<_>>();
+        assert_eq!(keys[0].len(), 32);
+        assert_eq!(keys[0], keys[4]);
+        assert_ne!(keys[0], keys[2]);
+        assert_ne!(keys[0], a.to_string());
 
         let usage = tap.take_usage();
         assert_eq!(usage[&ModelId::from("kimi-k3")].input_tokens, 20);
-        assert_eq!(usage[&ModelId::from("glm-5.3")].output_tokens, 2);
+        assert_eq!(usage[&ModelId::from("glm-5-3")].output_tokens, 2);
         assert!(tap.take_usage().is_empty());
         tap.restore_usage(usage.clone());
         assert_eq!(tap.take_usage(), usage);

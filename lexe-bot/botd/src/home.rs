@@ -5,10 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use lexe_bot_agent::{
-    computer::Computer,
-    harness::{Harness, Turn},
-};
+use lexe_bot_agent::{computer::Computer, harness::Turn};
 use lexe_bot_core::{
     api::HomeConfig,
     ids::{ChatId, HomeId},
@@ -19,7 +16,7 @@ use lexe_bot_core::{
 use tokio::sync::{mpsc, watch};
 
 use crate::{
-    agent,
+    agent::Agent,
     backend::Backend,
     hub::{ClientId, Hub},
     lanes::LaneKey,
@@ -37,7 +34,7 @@ pub struct Home {
     pub backend: Arc<Backend>,
     pub log: Arc<HomeLog>,
     pub hub: Hub,
-    pub harness: Arc<dyn Harness>,
+    pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
     pub tap: Arc<Tap>,
     /// What a new chat on this home starts from.
@@ -107,14 +104,13 @@ impl Home {
     /// Prefills the provider's cache for `chat`'s next turn, in the
     /// background.
     pub fn prefill(self: &Arc<Self>, chat: ChatId) {
-        let turn = self.log.read(|model| {
-            model.chat(&chat).is_some().then(|| self.turn(model, &chat))
+        let request = self.log.read(|model| {
+            model.chat(&chat)?;
+            self.harness.request(&self.turn(model, &chat))
         });
-        let Some(turn) = turn else { return };
+        let Some(request) = request else { return };
         let tap = self.tap.clone();
-        tokio::spawn(async move {
-            tap.prefill(chat, agent::completion(&turn)).await
-        });
+        tokio::spawn(async move { tap.prefill(chat, request).await });
     }
 
     /// Takes a message from admitted client `client`.

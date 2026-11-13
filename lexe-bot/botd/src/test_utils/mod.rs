@@ -7,13 +7,22 @@ pub mod backend;
 use std::{fs, path::Path, sync::Arc};
 
 use async_trait::async_trait;
-use lexe_bot_agent::{computer::Computer, harness::Harness};
+use lexe_bot_agent::{
+    computer::Computer,
+    harness::Turn,
+    provider::{
+        self, Event, Provider, ProviderError, Response, ResponseStream, Stop,
+    },
+    test_utils::ScriptedHarness,
+    tools::Tool,
+};
 use lexe_bot_core::{
     api::{self, HomeConfig, SealedRecord},
     ids::{AccountNumber, HomeId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey},
     log::{
-        Body, Home, HomeKind, Record, RecordRef, Request, Usage, model::Model,
+        Body, Home, HomeKind, Prompt, Record, RecordRef, Request, Usage,
+        model::Model,
     },
     seal::LogKey,
 };
@@ -22,7 +31,7 @@ use secrecy::{ExposeSecret, Secret};
 
 use self::backend::FakeBackend;
 use crate::{
-    agent::{Completed, Completion, Provider, ProviderError, Tool, Wiring},
+    agent::{Agent, Wiring},
     start::{MachineFiles, Place},
     tap::Tap,
 };
@@ -232,7 +241,7 @@ fn home_key(agent: &AgentSecret, home: &HomeId) -> HomeKey {
 /// Gives a home a harness and a computer of the test's, and a provider that
 /// answers anything with fixed usage.
 pub struct TestWiring {
-    pub harness: Arc<dyn Harness>,
+    pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
 }
 
@@ -241,7 +250,7 @@ impl Wiring for TestWiring {
         Arc::new(FixedProvider)
     }
 
-    fn harness(&self, _: Arc<Tap>, _: Vec<Arc<dyn Tool>>) -> Arc<dyn Harness> {
+    fn harness(&self, _: Arc<Tap>, _: Vec<Arc<dyn Tool>>) -> Arc<dyn Agent> {
         self.harness.clone()
     }
 
@@ -250,20 +259,51 @@ impl Wiring for TestWiring {
     }
 }
 
+/// The scripted harness, with a fixed prompt, and the request a turn would
+/// make: its model and its root as the cache key.
+impl Agent for ScriptedHarness {
+    fn prompt(&self) -> Prompt {
+        Prompt {
+            system: "You are helpful.".to_owned(),
+            tools: Vec::new(),
+        }
+    }
+
+    fn request(&self, turn: &Turn) -> Option<provider::Request> {
+        Some(provider::Request {
+            model: turn.model.clone(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_tokens: None,
+            cache_key: turn.path.first().map(|node| node.id.to_string()),
+            params: Default::default(),
+        })
+    }
+}
+
 /// Answers every request with the same usage.
 struct FixedProvider;
 
 #[async_trait]
 impl Provider for FixedProvider {
-    async fn complete(
+    async fn stream(
         &self,
-        _: Completion,
-    ) -> Result<Completed, ProviderError> {
+        request: provider::Request,
+    ) -> Result<ResponseStream, ProviderError> {
         let usage = Usage {
             input_tokens: 100,
             output_tokens: 1,
             cached_tokens: 0,
         };
-        Ok(Completed { usage: Some(usage) })
+        let response = Response {
+            model: request.model,
+            text: String::new(),
+            reasoning: None,
+            calls: Vec::new(),
+            usage: Some(usage),
+            stop: Stop::End,
+        };
+        let events = [Ok(Event::Done(response))];
+        Ok(ResponseStream::new(futures_util::stream::iter(events)))
     }
 }

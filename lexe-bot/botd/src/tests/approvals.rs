@@ -93,6 +93,19 @@ impl Harness for Pays {
     }
 }
 
+impl Agent for Pays {
+    fn prompt(&self) -> Prompt {
+        Prompt {
+            system: String::new(),
+            tools: Vec::new(),
+        }
+    }
+
+    fn request(&self, _: &Turn) -> Option<ProviderRequest> {
+        None
+    }
+}
+
 /// An `approve` of `call` signed by `key`, or unsigned.
 fn approve(
     chat: ChatId,

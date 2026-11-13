@@ -82,15 +82,26 @@ It starts in one of two ways:
   The provider's URL is the config's, never the server's.
   `LEXE_CLOUD_TENANT_ADDR` is the tenant's container, whose tool server
   (`botd computer --listen 0.0.0.0:3300`) is its computer.
+  The tool server has no authentication, so it listens on loopback unless
+  told otherwise.
 - On the user's machine (a machine home), from its state directory,
   `~/.lexe-bot/` or `--state-dir`: `secret` (mode 600), `config.json`,
   `paired.json` (the paired devices), `replica`, and `botd.sock`, the local
   socket, which only the machine's user may open.
-  The agent's commands run as that user too, so they could read what
-  `botd` keeps there.
+  The agent works in `$HOME`, and its commands run as that user too, so
+  they could read what `botd` keeps there.
   Nothing `botd` was given in confidence is in their environment, and its
-  file tools are to refuse paths inside the state directory, but that is no
-  wall against a shell.
+  file tools refuse paths inside the state directory, but that is no wall
+  against a shell.
+
+Every model request goes through `botd`'s tap, which picks a model the
+provider serves, retries what may pass, and counts the tokens for
+`home/usage`.
+It keys the provider's prompt cache per chat, with a hash of the cache
+secret and the chat's root node id, so that the provider sees no secret and
+no other account shares the cache.
+A model `botd` knows answers in up to 16k tokens, and its chats compact at
+96k; any other, 4k and 24k.
 
 Clients reach it through the backend's relay, in agent sessions, or on a
 machine through the local socket.
@@ -108,7 +119,3 @@ cargo run -p lexe-bot-botd --features test-utils --example fake-backend -- /tmp/
 cargo run -p lexe-bot-botd -- --state-dir /tmp/botd run      # another terminal
 cargo run -p lexe-bot-botd -- --state-dir /tmp/botd chat     # and another
 ```
-
-Until the agent crate's harness, provider and computers are wired in
-(`botd/src/agent.rs`), `botd run` answers by echoing each message, and has
-no computer.

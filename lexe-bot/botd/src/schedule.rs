@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, str::FromStr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
+use lexe_bot_agent::tools::{Tool, ToolContext, ToolError};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
@@ -21,11 +22,10 @@ use lexe_bot_core::{
     },
 };
 use lexe_crypto::rng::SysRng;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
-    agent::Tool,
     cron::Cron,
     home::Home,
     log::{AppendError, HomeLog},
@@ -251,57 +251,10 @@ impl Routines {
     }
 }
 
-#[async_trait]
-impl Tool for CreateRoutine {
-    fn name(&self) -> &'static str {
-        "create_routine"
-    }
-
-    fn description(&self) -> &'static str {
-        "Schedule a prompt to run later, once or repeatedly, even when nobody \
-         is here. Give either `cron` (with `tz`) or `at`. Each run posts the \
-         prompt to `chat`, or to a new chat if none is given."
-    }
-
-    fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "prompt": {
-                    "type": "string",
-                    "description": "What to do each time it runs.",
-                },
-                "cron": {
-                    "type": "string",
-                    "description": "Repeats: minute hour day-of-month month \
-                                    day-of-week, e.g. \"0 9 * * 1-5\".",
-                },
-                "tz": {
-                    "type": "string",
-                    "description": "The IANA time zone of `cron`, e.g. \
-                                    \"Europe/Berlin\". UTC if omitted.",
-                },
-                "at": {
-                    "type": "string",
-                    "description": "Runs once, at this RFC 3339 time, e.g. \
-                                    \"2026-11-14T09:00:00+01:00\".",
-                },
-                "chat": {
-                    "type": "string",
-                    "description": "The chat id to post in.",
-                },
-            },
-            "required": ["prompt"],
-        })
-    }
-
-    fn gate(&self, mode: Mode) -> Option<Gate> {
-        helpers::gate_in_ask(mode)
-    }
-
-    async fn run(&self, input: &str) -> Result<String, String> {
-        let input = serde_json::from_str::<CreateInput>(input)
-            .map_err(|e| format!("Invalid input: {e}"))?;
+impl CreateRoutine {
+    /// Creates the routine `input` asks for.
+    async fn create(&self, input: Value) -> Result<String, String> {
+        let input = helpers::input::<CreateInput>(input)?;
         let schedule = match (input.cron, input.at) {
             (Some(expr), None) => Schedule::Cron {
                 expr,
@@ -341,24 +294,74 @@ impl Tool for CreateRoutine {
 }
 
 #[async_trait]
-impl Tool for ListRoutines {
-    fn name(&self) -> &'static str {
-        "list_routines"
+impl Tool for CreateRoutine {
+    fn name(&self) -> &str {
+        "create_routine"
     }
 
-    fn description(&self) -> &'static str {
-        "List the routines scheduled here, with when each next runs."
+    fn description(&self) -> &str {
+        "Schedule a prompt to run later, once or repeatedly, even when nobody \
+         is here. Give either `cron` (with `tz`) or `at`. Each run posts the \
+         prompt to `chat`, or to a new chat if none is given."
     }
 
     fn schema(&self) -> Value {
-        json!({ "type": "object", "properties": {} })
+        json!({
+            "type": "object",
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "description": "What to do each time it runs.",
+                },
+                "cron": {
+                    "type": "string",
+                    "description": "Repeats: minute hour day-of-month month \
+                                    day-of-week, e.g. \"0 9 * * 1-5\".",
+                },
+                "tz": {
+                    "type": "string",
+                    "description": "The IANA time zone of `cron`, e.g. \
+                                    \"Europe/Berlin\". UTC if omitted.",
+                },
+                "at": {
+                    "type": "string",
+                    "description": "Runs once, at this RFC 3339 time, e.g. \
+                                    \"2026-11-14T09:00:00+01:00\".",
+                },
+                "chat": {
+                    "type": "string",
+                    "description": "The chat id to post in.",
+                },
+            },
+            "required": ["prompt"],
+        })
     }
 
-    fn gate(&self, _: Mode) -> Option<Gate> {
-        None
+    fn snippet(&self) -> Option<&str> {
+        Some("Schedule a prompt to run later, once or repeatedly")
     }
 
-    async fn run(&self, _: &str) -> Result<String, String> {
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+        helpers::gate_in_ask(mode)
+    }
+
+    /// A stop waits for it, as its append can't be dropped halfway.
+    fn cancellable(&self) -> bool {
+        false
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.create(input).await.map_err(ToolError::Failed)
+    }
+}
+
+impl ListRoutines {
+    /// Lists the home's routines.
+    fn list(&self) -> String {
         let now = time::now_ms();
         let routines = self.0.log.read(|model| {
             model
@@ -381,17 +384,62 @@ impl Tool for ListRoutines {
                 })
                 .collect::<Vec<_>>()
         });
-        Ok(Value::Array(routines).to_string())
+        Value::Array(routines).to_string()
+    }
+}
+
+#[async_trait]
+impl Tool for ListRoutines {
+    fn name(&self) -> &str {
+        "list_routines"
+    }
+
+    fn description(&self) -> &str {
+        "List the routines scheduled here, with when each next runs."
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("List the scheduled routines")
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok(self.list())
+    }
+}
+
+impl DeleteRoutine {
+    /// Deletes the routine `input` names.
+    async fn delete(&self, input: Value) -> Result<String, String> {
+        let input = helpers::input::<DeleteInput>(input)?;
+        let routine = self.0.get(&input.id).ok_or("No such routine")?;
+        let deleted = Routine {
+            deleted: true,
+            ..routine
+        };
+        self.0.write(deleted).await?;
+        Ok(format!("Deleted routine {}", input.id))
     }
 }
 
 #[async_trait]
 impl Tool for DeleteRoutine {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "delete_routine"
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Delete a routine by its id, so that it never runs again."
     }
 
@@ -405,20 +453,25 @@ impl Tool for DeleteRoutine {
         })
     }
 
-    fn gate(&self, mode: Mode) -> Option<Gate> {
+    fn snippet(&self) -> Option<&str> {
+        Some("Delete a routine")
+    }
+
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
         helpers::gate_in_ask(mode)
     }
 
-    async fn run(&self, input: &str) -> Result<String, String> {
-        let input = serde_json::from_str::<DeleteInput>(input)
-            .map_err(|e| format!("Invalid input: {e}"))?;
-        let routine = self.0.get(&input.id).ok_or("No such routine")?;
-        let deleted = Routine {
-            deleted: true,
-            ..routine
-        };
-        self.0.write(deleted).await?;
-        Ok(format!("Deleted routine {}", input.id))
+    /// A stop waits for it, as its append can't be dropped halfway.
+    fn cancellable(&self) -> bool {
+        false
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.delete(input).await.map_err(ToolError::Failed)
     }
 }
 
@@ -504,6 +557,13 @@ mod helpers {
         bodies.push(Body::Request { request, run: None });
         home.log.append(bodies).await?;
         Ok(())
+    }
+
+    /// A call's input, as `T`.
+    pub(super) fn input<T: DeserializeOwned>(
+        input: Value,
+    ) -> Result<T, String> {
+        serde_json::from_value(input).map_err(|e| format!("Invalid input: {e}"))
     }
 
     /// Changes something, so it waits for approval when the mode asks.

@@ -12,24 +12,24 @@ mod unreliable;
 
 use std::{sync::Arc, time::Duration};
 
-use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::{Computer, Exec, ExitStatus},
-    harness::{
-        Control, Harness, HarnessError, Steer, Turn, TurnControl, TurnEnd,
-        TurnSink,
-    },
+    harness::{Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink},
+    provider::Request as ProviderRequest,
     test_utils::{ExecOutput, MemoryComputer, ScriptedHarness, Step},
 };
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
-    log::{HomeKind, Node, Part, Payload, RecordRef, Request, model::Model},
+    log::{
+        HomeKind, Node, Part, Payload, Prompt, RecordRef, Request, model::Model,
+    },
     session::{ComputerState, DeltaField},
 };
 use lexe_crypto::rng::SysRng;
 use tempfile::TempDir;
 
 use crate::{
+    agent::Agent,
     run::Running,
     start::Start,
     test_utils::{self, Account, Device, TestWiring, backend::FakeBackend},
@@ -90,18 +90,16 @@ impl World {
         }
     }
 
-    /// Starts the home with a scripted harness playing `scripts`, keeping
-    /// the harness's contract.
+    /// Starts the home with a scripted harness playing `scripts`.
     async fn start(
         &self,
         scripts: Vec<Vec<Step>>,
     ) -> (Running, Arc<ScriptedHarness>) {
         let scripted = Arc::new(ScriptedHarness::new(scripts));
-        let harness = Arc::new(Contract(scripted.clone()));
-        (self.start_with(harness).await, scripted)
+        (self.start_with(scripted.clone()).await, scripted)
     }
 
-    async fn start_with(&self, harness: Arc<dyn Harness>) -> Running {
+    async fn start_with(&self, harness: Arc<dyn Agent>) -> Running {
         let wiring = TestWiring {
             harness,
             computer: self.computer.clone(),
@@ -251,114 +249,6 @@ fn user_node(model: &Model, chat: &ChatId, text: &str) -> Option<NodeId> {
             Payload::User { text: t, .. } if t == text => Some(node.id),
             _ => None,
         })
-}
-
-/// The scripted harness, keeping two rules of the harness's contract:
-///
-/// - A path that ends in the model's reply is a finished turn, which ends at
-///   once.
-/// - At a gated call whose approval `ctl` doesn't hold, a message finishes the
-///   call as not approved, and then is finished itself, before the script
-///   plays.
-// TODO(ai): Drop once the agent crate's scripted harness keeps the rules.
-pub(crate) struct Contract(pub Arc<ScriptedHarness>);
-
-#[async_trait]
-impl Harness for Contract {
-    async fn run(
-        &self,
-        mut turn: Turn,
-        computer: &dyn Computer,
-        out: &mut dyn TurnSink,
-        ctl: &mut TurnControl,
-    ) -> Result<TurnEnd, HarnessError> {
-        let replied = turn.path.last().is_some_and(|node| {
-            matches!(node.payload, Payload::Assistant { .. })
-        });
-        if replied {
-            return Ok(TurnEnd::Done);
-        }
-
-        let (mut inner, handle) = TurnControl::new();
-        let gated = turn.path.last().filter(|node| {
-            matches!(node.payload, Payload::ToolCall { gate: Some(_), .. })
-        });
-        if let Some(call) = gated.cloned() {
-            match ctl.approval(&call.id) {
-                Some(approval) => drop(handle.approve(approval)),
-                None => match ctl.try_recv() {
-                    Some(Control::Steer(steer)) => {
-                        let nodes = Self::move_on(call, steer, out).await?;
-                        turn.path.extend(nodes);
-                    }
-                    Some(Control::Stop) => return Ok(TurnEnd::Stopped),
-                    _ => return Ok(TurnEnd::Approval { call: call.id }),
-                },
-            }
-        }
-
-        // The scripted harness gets every other control, now and later.
-        let forward = |control| match control {
-            Control::Stop => handle.stop(),
-            Control::Steer(steer) => handle.steer(steer),
-            Control::Approval(approval) => handle.approve(approval),
-        };
-        while let Some(control) = ctl.try_recv() {
-            forward(control);
-        }
-        let run = self.0.run(turn, computer, out, &mut inner);
-        tokio::pin!(run);
-        loop {
-            tokio::select! {
-                end = &mut run => return end,
-                Some(control) = ctl.recv() => drop(forward(control)),
-            }
-        }
-    }
-
-    async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
-        self.0.compact(turn).await
-    }
-}
-
-impl Contract {
-    /// Finishes gated call `call` as not approved, then `steer`'s message,
-    /// returning both nodes.
-    async fn move_on(
-        call: Node,
-        steer: Steer,
-        out: &mut dyn TurnSink,
-    ) -> Result<[Node; 2], HarnessError> {
-        let Payload::ToolCall { call: call_id, .. } = &call.payload else {
-            unreachable!("A gated call");
-        };
-        let item = out.begin();
-        let result = Payload::ToolResult {
-            call: call_id.clone(),
-            output: vec![Part::Text {
-                text: "Not approved".to_owned(),
-            }],
-            is_error: true,
-        };
-        out.finish(item, result.clone(), None).await?;
-        let user = Payload::User {
-            text: steer.text,
-            attachments: steer.attachments,
-            author: steer.author,
-            from: None,
-        };
-        out.finish(steer.node, user.clone(), None).await?;
-        let node = |id, parent, payload| Node {
-            id,
-            chat: call.chat,
-            parent: Some(parent),
-            at: 0,
-            re: None,
-            payload,
-            harness: None,
-        };
-        Ok([node(item, call.id, result), node(steer.node, item, user)])
-    }
 }
 
 // --- Scripts --- //

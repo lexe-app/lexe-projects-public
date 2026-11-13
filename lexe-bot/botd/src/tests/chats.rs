@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::Computer,
     harness::{Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink},
-    test_utils::{ScriptedHarness, Step},
+    test_utils::{NOT_APPROVED, ScriptedHarness, Step},
 };
 use lexe_bot_core::{
     ids::{ModelId, WriterId},
@@ -325,6 +325,7 @@ async fn two_chats_at_once() {
 /// comes first still opens the gate, and a message after it follows.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_moves_on_from_a_gate() {
+    let not_approved = format!("error c1: {NOT_APPROVED}");
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![
         vec![gated("c1", "rm a.txt")],
@@ -352,7 +353,7 @@ async fn a_message_moves_on_from_a_gate() {
             &[
                 "user: remove a.txt",
                 "call c1 (gated)",
-                "error c1: Not approved",
+                &not_approved,
                 "user: never mind",
                 "assistant: Kept it",
             ],
@@ -411,6 +412,7 @@ async fn a_message_moves_on_from_a_gate() {
 /// gate, and after a turn that failed just after storing a call.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_never_lands_under_an_open_call() {
+    let not_approved = format!("error c1: {NOT_APPROVED}");
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![
         vec![gated("c1", "rm a.txt")],
@@ -441,7 +443,7 @@ async fn a_message_never_lands_under_an_open_call() {
             &[
                 "user: remove a.txt",
                 "call c1 (gated)",
-                "error c1: Not approved",
+                &not_approved,
                 "user: never mind",
                 "assistant: Kept it",
             ],
@@ -563,7 +565,7 @@ async fn requests_about_a_running_turn() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     /// Tells when a turn's run returns.
-    struct Ends(Contract, Arc<tokio::sync::Notify>);
+    struct Ends(ScriptedHarness, Arc<tokio::sync::Notify>);
 
     #[async_trait]
     impl Harness for Ends {
@@ -584,11 +586,21 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
         }
     }
 
+    impl Agent for Ends {
+        fn prompt(&self) -> Prompt {
+            self.0.prompt()
+        }
+
+        fn request(&self, turn: &Turn) -> Option<ProviderRequest> {
+            self.0.request(turn)
+        }
+    }
+
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![vec![say("Partly"), say("Never")]];
-    let scripted = Arc::new(ScriptedHarness::new(scripts));
+    let scripted = ScriptedHarness::new(scripts);
     let ended = Arc::new(tokio::sync::Notify::new());
-    let harness = Arc::new(Ends(Contract(scripted), ended.clone()));
+    let harness = Arc::new(Ends(scripted, ended.clone()));
     let running = world.start_with(harness).await;
 
     // The chat and its message go in; the reply waits.

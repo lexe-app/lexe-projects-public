@@ -15,7 +15,7 @@ use lexe_bot_core::{api::UsageReport, ids::WriterId, log::Body};
 use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
-    agent::{self, Wiring},
+    agent::Wiring,
     backend::Backend,
     home::Home,
     hub::Hub,
@@ -107,10 +107,10 @@ impl Running {
 
         let provider = wiring.provider(&config.provider_url, &started.provider);
         let cache = secret.derive_cache_secret();
-        let tap = Arc::new(Tap::new(provider, &cache, &started.provider));
+        let tap = Arc::new(Tap::new(provider, cache, &started.provider));
         let tools = schedule::tools(log.clone(), id);
-        let prompt = agent::prompt(&tools);
         let harness = wiring.harness(tap.clone(), tools);
+        let prompt = harness.prompt();
         let computer = wiring.computer(&place);
         let home = Arc::new(Home {
             psk: secret.derive_session_psk(&id),
