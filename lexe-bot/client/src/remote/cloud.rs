@@ -90,7 +90,6 @@ impl Ctx {
     }
 
     async fn wake_cloud(&self, home: HomeId) -> Result<(), TaskError> {
-        let epoch = self.lock().epoch;
         let step = |step| self.connection(home, HomeState::Waking { step });
 
         step(WakeStep::Placing);
@@ -99,7 +98,7 @@ impl Ctx {
         self.bot
             .post::<_, HomeStatus>(&path, &Empty {}, Some(&token))
             .await?;
-        let (desktop, placement) = self.placed(epoch).await?;
+        let (desktop, placement) = self.placed().await?;
 
         step(WakeStep::Verifying);
         let attested = self.verify_host(&desktop).await?;
@@ -107,7 +106,7 @@ impl Ctx {
         step(WakeStep::Provisioning);
         self.provision(home, &desktop, &placement, &attested)
             .await?;
-        self.check_epoch(epoch)?;
+        self.check_current()?;
 
         // `botd` starts now: its session follows once it is up.
         step(WakeStep::Starting);
@@ -116,14 +115,11 @@ impl Ctx {
     }
 
     /// The desktop, once its host is ready to be provisioned.
-    async fn placed(
-        &self,
-        epoch: u64,
-    ) -> Result<(Desktop, Placement), TaskError> {
+    async fn placed(&self) -> Result<(Desktop, Placement), TaskError> {
         let polls =
             Self::PLACEMENT_TIMEOUT.as_secs() / Self::PLACEMENT_POLL.as_secs();
         for _ in 0..polls {
-            self.check_epoch(epoch)?;
+            self.check_current()?;
             let token = self.cloud_token().await?;
             let desktop =
                 self.cloud.get::<Desktop>("/desktop", Some(&token)).await?;
@@ -359,18 +355,23 @@ impl Ctx {
 
     /// Sets how `home` shows.
     pub(super) fn connection(&self, home: HomeId, state: HomeState) {
-        self.update(|client| {
-            if let Some(account) = client.session.account_mut() {
-                account.state.connections.insert(home, state);
-            }
+        self.update_account(|account| {
+            account.state.connections.insert(home, state);
         });
     }
 
+    /// Ok while the attempt or the unlock `epoch` names is the latest.
     pub(super) fn check_epoch(&self, epoch: u64) -> Result<(), TaskError> {
         match self.lock().epoch == epoch {
             true => Ok(()),
             false => Err(TaskError::Stopped),
         }
+    }
+
+    /// Ok while this task's account is the unlocked one.
+    pub(super) fn check_current(&self) -> Result<(), TaskError> {
+        let me = self.me.as_ref().ok_or(TaskError::Stopped)?;
+        self.check_epoch(me.epoch)
     }
 }
 

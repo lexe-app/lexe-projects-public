@@ -125,7 +125,11 @@ pub(crate) struct Account {
     pub email: Option<String>,
     /// A `change_password` is under way.
     pub changing_password: bool,
-    pub keys: Keys,
+    /// Shared with the tasks working for this unlock.
+    pub keys: Arc<Keys>,
+    /// Names this unlock, so that a task working for an earlier one, or for
+    /// another account, can't reach it.
+    pub epoch: u64,
     pub state: AccountState,
 }
 

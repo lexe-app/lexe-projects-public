@@ -65,8 +65,7 @@ impl Ctx {
     /// Keeps the homes' states, and a session with each that is up, while
     /// the account is unlocked.
     pub(super) async fn watch_homes(&self) {
-        let epoch = self.lock().epoch;
-        while self.check_epoch(epoch).is_ok() {
+        while self.check_current().is_ok() {
             if let Err(e) = self.read_homes().await {
                 self.error(e);
             }
@@ -117,7 +116,7 @@ impl Ctx {
         let epoch = shared.epoch;
         drop(shared);
         let ctx = self.clone();
-        self.platform.spawn(Box::pin(async move {
+        self.spawn_task(Box::pin(async move {
             ctx.keep_session(home, epoch, rx).await;
             let mut shared = ctx.lock();
             if shared.epoch == epoch {
@@ -147,11 +146,7 @@ impl Ctx {
         while self.check_epoch(epoch).is_ok() {
             self.connection(home, HomeState::Connecting);
             let ended = self.session(home, &mut commands).await;
-            self.update(|state| {
-                if let Some(account) = state.session.account_mut() {
-                    account.state.session_ended(home);
-                }
-            });
+            self.update_account(|account| account.state.session_ended(home));
             match ended {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
                 Ok(Ended::Closed) => backoff = Duration::from_secs(1),
@@ -263,8 +258,7 @@ impl Ctx {
                 );
                 // Stream the open chat if it is this home's. The home's first
                 // delta per item then carries all of it.
-                let watch = self.update(|state| {
-                    let account = state.session.account_mut()?;
+                let watch = self.update_account(|account| {
                     let chat = account.state.open?;
                     (account.state.chat_home(&chat) == Some(home)).then(|| {
                         account.state.forget_live(chat);
@@ -276,10 +270,8 @@ impl Ctx {
                 }
             }
             ClientEvent::Message(message) => {
-                self.update(|state| {
-                    if let Some(account) = state.session.account_mut() {
-                        account.state.on_message(home, message);
-                    }
+                self.update_account(|account| {
+                    account.state.on_message(home, message);
                 });
             }
             ClientEvent::PairRequired => self.connection(home, unpaired(None)),

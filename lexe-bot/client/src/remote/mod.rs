@@ -19,7 +19,14 @@ use std::{
     time::Duration,
 };
 
-use futures_channel::mpsc::{self, UnboundedSender};
+use futures_channel::{
+    mpsc::{self, UnboundedSender},
+    oneshot,
+};
+use futures_util::{
+    StreamExt,
+    future::{AbortHandle, Abortable},
+};
 use lexe_bot_core::{
     api::{
         AuthRequest, AuthResponse, ModelsResponse, SignedPayload, SignedRequest,
@@ -36,6 +43,7 @@ use crate::{
     account::AccountState,
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     config::Config,
+    intent::Intent,
     keys::{Device, Keys},
     platform::{BoxFuture, Platform, PlatformError},
     remote::{
@@ -78,15 +86,21 @@ struct Shared {
     token: Option<Token>,
     /// lexe.cloud's for the user key.
     cloud_token: Option<Token>,
-    /// Counts the account's locks and sign-outs, each of which ends the
-    /// tasks working for it.
+    /// Counts the ends of unlocked sessions, and the starts of attempts to
+    /// open one: what a task working for an earlier one finds changed.
     epoch: u64,
+    /// The unlocked account's, while there is one.
+    unlocked: Option<Unlocked>,
+    /// The unlocked account's tasks, which end with it.
+    tasks: Vec<Task>,
     /// The cloud homes waking, each by one task.
     waking: BTreeSet<HomeId>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the sync task that this device wrote.
     outbox: Option<UnboundedSender<()>>,
+    /// The account's intents, which one task runs in turn.
+    intents: Option<UnboundedSender<Intent>>,
 }
 
 /// What the device keeps of its account: enough to unlock it offline.
@@ -97,6 +111,21 @@ struct StoredAccount {
     kdf: KdfParams,
     sealed_seed: SealedSeed,
     sealed_wallet_seed: Option<SealedSeed>,
+}
+
+/// An unlocked account, as the tasks working for it hold it: its own keys,
+/// and the epoch that names it, so that no task reaches another's.
+#[derive(Clone)]
+struct Unlocked {
+    epoch: u64,
+    keys: Arc<Keys>,
+}
+
+/// A task of an unlocked account's.
+struct Task {
+    abort: AbortHandle,
+    /// Ends once the task has.
+    done: oneshot::Receiver<()>,
 }
 
 /// A bearer token, until it expires.
@@ -115,6 +144,8 @@ struct Ctx {
     shared: Arc<Mutex<Shared>>,
     bot: Http,
     cloud: Http,
+    /// The unlocked account the task works for, if any.
+    me: Option<Unlocked>,
 }
 
 /// Why a backend task stopped.
@@ -134,17 +165,41 @@ enum TaskError {
 impl Backend for Remote {
     fn start(&self, inner: &Arc<Inner>) {
         let ctx = self.ctx(inner);
-        inner
-            .platform
-            .spawn(Box::pin(async move { ctx.start().await }));
+        let (intents, mut queued) = mpsc::unbounded();
+        ctx.lock().intents = Some(intents);
+        inner.platform.spawn(Box::pin(async move {
+            ctx.start().await;
+            // One at a time, so that what one keeps can't race another's.
+            while let Some(intent) = queued.next().await {
+                ctx.account(intent).await;
+            }
+        }));
     }
 
     fn run(&self, inner: &Arc<Inner>, effect: Effect) {
         let ctx = self.ctx(inner);
+        if let Effect::Account(intent) = effect {
+            let mut shared = ctx.lock();
+            // A lock or a sign-out overtakes at once any attempt under way,
+            // which stops at its next step; it then runs after it.
+            if matches!(intent, Intent::Lock | Intent::SignOut) {
+                shared.epoch += 1;
+            }
+            if let Some(intents) = &shared.intents {
+                let _ = intents.unbounded_send(intent);
+            }
+            return;
+        }
+
+        // The rest are the unlocked account's.
+        let unlocked = ctx.lock().unlocked.clone();
+        let ctx = ctx.with_me(unlocked);
         let task: BoxFuture<'static, ()> = match effect {
-            Effect::Account(intent) =>
-                Box::pin(async move { ctx.account(intent).await }),
-            Effect::Wake(home) => Box::pin(async move { ctx.wake(home).await }),
+            Effect::Account(_) => unreachable!("Run above"),
+            Effect::Wake(home) => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.wake(home).await })
+            }
             Effect::Session { home, message } => {
                 let focus = matches!(message, ToHome::Focus { .. });
                 let sent = ctx.command(home, Command::Send(message));
@@ -153,6 +208,7 @@ impl Backend for Remote {
                 if sent || !focus || !ctx.is_cloud(home) {
                     return;
                 }
+                let ctx = ctx.clone();
                 Box::pin(async move { ctx.wake(home).await })
             }
             Effect::Pair { home, code } => {
@@ -166,7 +222,7 @@ impl Backend for Remote {
                 return;
             }
         };
-        inner.platform.spawn(task);
+        ctx.spawn_task(task);
     }
 }
 
@@ -190,6 +246,7 @@ impl Remote {
             platform,
             config: self.config.clone(),
             shared: self.shared.clone(),
+            me: None,
         }
     }
 }
@@ -213,8 +270,10 @@ impl Ctx {
                 number: account.number,
                 error: None,
             },
-            Ok(Some((account, Some(keys)))) =>
-                return self.unlock_with(&account, keys).await,
+            Ok(Some((account, Some(keys)))) => {
+                let epoch = self.lock().epoch;
+                return self.unlock_with(&account, keys, epoch).await;
+            }
             Err(e) => Session::SignedOut {
                 error: Some(e.view()),
             },
@@ -263,82 +322,187 @@ impl Ctx {
     }
 
     /// Keeps `account`, and its seed where the platform keeps secrets
-    /// safely.
+    /// safely, unless the attempt `epoch` names was overtaken.
     async fn keep(
         &self,
+        epoch: u64,
         account: &StoredAccount,
         keys: &Keys,
+    ) -> Result<(), TaskError> {
+        self.check_epoch(epoch)?;
+        self.keep_account(account).await?;
+        self.keep_seed(epoch, keys).await
+    }
+
+    /// Keeps `account`: sealed, it unlocks nothing alone.
+    async fn keep_account(
+        &self,
+        account: &StoredAccount,
     ) -> Result<(), TaskError> {
         let json = serde_json::to_vec(account).expect("Accounts serialize");
         self.platform
             .store(Self::ACCOUNT.into(), Some(json))
             .await?;
+        self.lock().account = Some(account.clone());
+        Ok(())
+    }
+
+    /// Keeps the seed where the platform keeps secrets safely, unless the
+    /// attempt `epoch` names was overtaken. A lock or sign-out that overtook
+    /// it while the seed was stored runs once it ends, and deletes the seed.
+    async fn keep_seed(
+        &self,
+        epoch: u64,
+        keys: &Keys,
+    ) -> Result<(), TaskError> {
+        self.check_epoch(epoch)?;
         if self.platform.keeps_secrets() {
             let seed = keys.seed_bytes().to_vec();
             self.platform
                 .store_secret(Self::SEED.into(), Some(seed))
                 .await?;
         }
-        self.lock().account = Some(account.clone());
-        Ok(())
+        self.check_epoch(epoch)
     }
 
     // --- The client --- //
 
     /// The account as the client holds it, unlocked, before it reads the
     /// replica.
-    fn open(&self, account: &StoredAccount, keys: Keys) -> Box<Account> {
-        let device = self.lock().device.clone().expect("Loaded at start");
+    fn open(
+        &self,
+        account: &StoredAccount,
+        keys: Keys,
+        epoch: u64,
+    ) -> Result<Box<Account>, TaskError> {
+        let device = self.lock().device.clone().ok_or(TaskError::Stopped)?;
         let account_pk = *keys.account.public_key();
         let mut state = AccountState::new(device.writer, account_pk);
         state.device_name = Some(self.config.device_name.clone());
-        Box::new(Account {
+        Ok(Box::new(Account {
             number: account.number,
             email: account.email.clone(),
             changing_password: false,
-            keys,
+            keys: Arc::new(keys),
+            epoch,
             state,
-        })
+        }))
     }
 
-    /// Opens the account with its keys and reads the replica; then the
-    /// account is ready.
-    async fn unlock_with(&self, account: &StoredAccount, keys: Keys) {
-        let session = match self.read_replica(self.open(account, keys)).await {
+    /// Opens the account with its keys and reads the replica; then, unless
+    /// the attempt `epoch` started was overtaken, the account is ready.
+    async fn unlock_with(
+        &self,
+        account: &StoredAccount,
+        keys: Keys,
+        epoch: u64,
+    ) {
+        let read = async {
+            let opened = self.open(account, keys, epoch)?;
+            self.read_replica(opened).await
+        };
+        let session = match read.await {
             Ok(account) => Session::Ready(account),
+            Err(TaskError::Stopped) => return,
             Err(e) => Session::Locked {
                 number: account.number,
                 error: Some(e.view()),
             },
         };
-        let ready = matches!(session, Session::Ready(_));
-        self.set_session(session);
-        if ready {
-            self.ready();
+        let ready = match &session {
+            Session::Ready(account) => Some(Unlocked::of(account)),
+            _ => None,
+        };
+        if !self.set_session_in(epoch, session) {
+            return;
+        }
+        if let Some(me) = ready {
+            self.with_me(Some(me)).ready();
         }
     }
 
-    /// Starts what an unlocked account runs.
+    /// Starts what the unlocked account runs, as its tasks.
     fn ready(&self) {
+        let Some(me) = self.me.clone() else {
+            return;
+        };
         let (outbox, wrote) = mpsc::unbounded();
         let mut shared = self.lock();
+        if shared.epoch != me.epoch {
+            return;
+        }
         shared.outbox = Some(outbox);
-        let epoch = shared.epoch;
+        shared.unlocked = Some(me);
         drop(shared);
-        let ctx = self.clone();
-        let sync = async move { ctx.sync(epoch, wrote).await };
-        self.platform.spawn(Box::pin(sync));
 
         let ctx = self.clone();
-        let homes = async move { ctx.watch_homes().await };
-        self.platform.spawn(Box::pin(homes));
+        self.spawn_task(Box::pin(async move { ctx.sync(wrote).await }));
         let ctx = self.clone();
-        let models = async move {
+        self.spawn_task(Box::pin(async move { ctx.watch_homes().await }));
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
             if let Err(e) = ctx.read_models().await {
                 ctx.error(e);
             }
+        }));
+    }
+
+    /// Spawns `task` as one of the unlocked account's, which ends with it.
+    fn spawn_task(&self, task: BoxFuture<'static, ()>) {
+        let Some(me) = &self.me else {
+            return;
         };
-        self.platform.spawn(Box::pin(models));
+        let (abort, registration) = AbortHandle::new_pair();
+        let (finished, done) = oneshot::channel();
+        let mut shared = self.lock();
+        if shared.epoch != me.epoch {
+            return;
+        }
+        shared
+            .tasks
+            .retain_mut(|task| matches!(task.done.try_recv(), Ok(None)));
+        shared.tasks.push(Task { abort, done });
+        drop(shared);
+        self.platform.spawn(Box::pin(async move {
+            let _ = Abortable::new(task, registration).await;
+            let _ = finished.send(());
+        }));
+    }
+
+    /// Starts an attempt to change the session, as an account intent does:
+    /// ends the unlocked account's session, if any, and gives the epoch
+    /// that names the attempt, which a later one overtakes.
+    async fn begin(&self) -> u64 {
+        self.end_session().await;
+        self.lock().epoch
+    }
+
+    /// Ends the unlocked account's session: its tokens go, and its tasks
+    /// are cancelled and waited for, so that none acts once the state
+    /// changes. Gives what the device keeps of the account.
+    async fn end_session(&self) -> Option<StoredAccount> {
+        let (tasks, account) = {
+            let mut shared = self.lock();
+            shared.epoch += 1;
+            shared.unlocked = None;
+            shared.token = None;
+            shared.cloud_token = None;
+            shared.sessions.clear();
+            shared.outbox = None;
+            (std::mem::take(&mut shared.tasks), shared.account.clone())
+        };
+        for task in &tasks {
+            task.abort.abort();
+        }
+        for task in tasks {
+            let _ = task.done.await;
+        }
+        account
+    }
+
+    /// This context, for the unlocked account `me`.
+    fn with_me(&self, me: Option<Unlocked>) -> Self {
+        Self { me, ..self.clone() }
     }
 
     /// Reads the models a user may choose.
@@ -354,37 +518,33 @@ impl Ctx {
             name: model.name,
         });
         let models = models.collect::<Vec<_>>();
-        self.update(|state| {
-            if let Some(account) = state.session.account_mut() {
-                account.state.models = models;
-            }
-        });
+        self.update_account(|account| account.state.models = models);
         Ok(())
-    }
-
-    /// Ends what the unlocked account ran: its tokens, and its tasks once
-    /// they next look.
-    fn forget(&self) -> Option<StoredAccount> {
-        let mut shared = self.lock();
-        shared.epoch += 1;
-        shared.token = None;
-        shared.cloud_token = None;
-        shared.sessions.clear();
-        shared.outbox = None;
-        shared.account.clone()
     }
 
     /// Whether `home` is a cloud home.
     fn is_cloud(&self, home: HomeId) -> bool {
-        let kind = self.update(|state| {
-            let account = state.session.account_mut()?;
+        let kind = self.read_account(|account| {
             Some(account.state.model.home(&home)?.home_kind)
         });
-        kind.flatten() == Some(HomeKind::Cloud)
+        kind.ok().flatten() == Some(HomeKind::Cloud)
     }
 
     fn set_session(&self, session: Session) {
         self.update(|state| state.session = session);
+    }
+
+    /// Sets the session, unless the attempt `epoch` started was overtaken:
+    /// whether it did.
+    fn set_session_in(&self, epoch: u64, session: Session) -> bool {
+        let set = self.update(|state| {
+            let current = self.lock().epoch == epoch;
+            if current {
+                state.session = session;
+            }
+            current
+        });
+        set == Some(true)
     }
 
     /// Changes the client's state, if the client is still there.
@@ -392,23 +552,40 @@ impl Ctx {
         Some(self.client.upgrade()?.update(change))
     }
 
-    /// Reads the unlocked account's keys.
+    /// Changes this task's account, if it is still the unlocked one.
+    fn update_account<R>(
+        &self,
+        change: impl FnOnce(&mut Account) -> R,
+    ) -> Option<R> {
+        let me = self.me.as_ref()?;
+        let changed = self.update(|state| {
+            let account = state.session.account_mut()?;
+            (account.epoch == me.epoch).then(|| change(account))
+        });
+        changed.flatten()
+    }
+
+    /// Reads this task's account's keys.
     fn with_keys<R>(
         &self,
         read: impl FnOnce(&Keys) -> R,
     ) -> Result<R, TaskError> {
-        self.read_account(|account| read(&account.keys))
+        let me = self.me.as_ref().ok_or(TaskError::Stopped)?;
+        Ok(read(&me.keys))
     }
 
-    /// Reads the unlocked account.
+    /// Reads this task's account, if it is still the unlocked one.
     fn read_account<R>(
         &self,
         read: impl FnOnce(&Account) -> R,
     ) -> Result<R, TaskError> {
+        let me = self.me.as_ref().ok_or(TaskError::Stopped)?;
         let client = self.client.upgrade().ok_or(TaskError::Stopped)?;
-        client
-            .read(|state| state.session.account().map(read))
-            .ok_or(TaskError::Stopped)
+        let read = client.read(|state| {
+            let account = state.session.account()?;
+            (account.epoch == me.epoch).then(|| read(account))
+        });
+        read.ok_or(TaskError::Stopped)
     }
 
     /// The backend's URL for WebSockets.
@@ -476,6 +653,15 @@ fn auth_request(key: &ed25519::KeyPair, now: u64) -> SignedRequest {
 /// Whether `token` lives on for at least a minute after `now`.
 fn fresh(token: &Token, now: u64) -> bool {
     token.expires_at > now + 60
+}
+
+impl Unlocked {
+    fn of(account: &Account) -> Self {
+        Self {
+            epoch: account.epoch,
+            keys: account.keys.clone(),
+        }
+    }
 }
 
 impl TaskError {

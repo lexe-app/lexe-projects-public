@@ -9,7 +9,7 @@ use std::{
 };
 
 use futures_channel::mpsc;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AppendRequest, AppendResponse, AuthResponse,
@@ -101,6 +101,8 @@ struct Servers {
     live: Vec<(AccountNumber, mpsc::UnboundedSender<SocketMessage>)>,
     /// Refuses appends, as a server out of service would.
     refuse_appends: bool,
+    /// Holds appends until cleared, as a server slow to answer would.
+    hold_appends: bool,
 }
 
 /// A `botd`'s end of its sessions.
@@ -800,8 +802,14 @@ impl Platform for TestPlatform {
         request: HttpRequest,
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>> {
         let now = self.now_ms() / 1000;
-        let response = self.servers.lock().unwrap().handle(&request, now);
-        Box::pin(async move { Ok(response) })
+        let servers = self.servers.clone();
+        Box::pin(async move {
+            let append = request.url.ends_with("/log/append");
+            while append && servers.lock().unwrap().hold_appends {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(servers.lock().unwrap().handle(&request, now))
+        })
     }
 
     /// The live log, or the relay's client end to a fake `botd`.
@@ -1560,4 +1568,92 @@ async fn keeps_the_outbox_across_a_restart() {
     assert!(
         matches!(&pending.request, Request::NewChat { text, .. } if text == "Hi")
     );
+}
+
+/// Signing out ends the account's tasks before anything else happens: a
+/// sync task of one account, waiting on an append, never seals or sends
+/// what the next account writes.
+#[tokio::test]
+async fn an_accounts_tasks_end_with_it() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let first = *platform.servers().accounts.keys().next().unwrap();
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    log_holds(&platform, first, 1).await;
+
+    platform.servers().hold_appends = true;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "For the first".to_owned(),
+        model: None,
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    client.dispatch(Intent::SignOut);
+    watch
+        .until("signed out", |w| {
+            w.session == Some(SessionView::SignedOut { error: None })
+        })
+        .await;
+
+    sign_up(&client, &mut watch).await;
+    platform.servers().hold_appends = false;
+    let second = platform
+        .servers()
+        .accounts
+        .keys()
+        .copied()
+        .find(|a| *a != first);
+    let second = second.unwrap();
+    log_holds(&platform, second, 1).await;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "For the second".to_owned(),
+        model: None,
+    });
+    log_holds(&platform, second, 2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Every record of the second account's opens with its keys, and the
+    // first's log has only its own home.
+    let writer = Writer::of(&client);
+    assert_eq!(writer.read(&platform.servers()).seq(), 2);
+    assert_eq!(platform.servers().logs[&first].len(), 1);
+}
+
+/// A lock while an unlock is under way wins, and the seed isn't kept.
+#[tokio::test]
+async fn a_lock_overtakes_an_unlock() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let locked =
+        |w: &Watch| matches!(w.session, Some(SessionView::Locked { .. }));
+    client.dispatch(Intent::Lock);
+    watch.until("locked", locked).await;
+    let seed = || platform.native.load_secret("seed".to_owned());
+    assert_eq!(seed().await.unwrap(), None);
+
+    client.dispatch(Intent::Unlock {
+        password: PASSWORD.to_owned(),
+    });
+    watch
+        .until("unlocking", |w| {
+            matches!(w.session, Some(SessionView::Working { .. }))
+        })
+        .await;
+    client.dispatch(Intent::Lock);
+    watch.until("locked", locked).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut ready = false;
+    while let Some(Some(update)) = watch.updates.next().now_or_never() {
+        let session = match update {
+            Update::Session { session } => session,
+            _ => continue,
+        };
+        ready |= matches!(session, SessionView::Ready { .. });
+    }
+    assert!(!ready);
+    assert_eq!(seed().await.unwrap(), None);
 }

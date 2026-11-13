@@ -31,7 +31,7 @@ use crate::{
     intent::Intent,
     keys::Keys,
     password::check_password,
-    remote::{Ctx, StoredAccount, TaskError, auth_request},
+    remote::{Ctx, StoredAccount, TaskError, Unlocked, auth_request},
     view::{ErrorKind, ErrorView, SessionStep, SessionTask},
 };
 
@@ -82,19 +82,20 @@ impl Ctx {
         email: Option<String>,
         invite: Option<String>,
     ) {
+        let epoch = self.begin().await;
         if let Err(error) = check_password(&password, email.as_deref()) {
-            return self.signed_out(error);
+            return self.signed_out(epoch, error);
         }
         let task = SessionTask::SignUp;
         let signed_up = async {
-            self.step(task, SessionStep::Stretching);
+            self.step(epoch, task, SessionStep::Stretching);
             let keys = Keys::from_rng(&mut SysRng::new());
             let kdf = KdfParams::from_rng(&mut SysRng::new());
             let stretched = self.stretch(password, kdf.clone()).await?;
             let sealed_seed =
                 stretched.unlock.seal_seed(&mut SysRng::new(), &keys.seed);
 
-            self.step(task, SessionStep::Contacting);
+            self.step(epoch, task, SessionStep::Contacting);
             let sponsor = self
                 .bot
                 .get::<CloudSponsorResponse>("/cloud/sponsor", None)
@@ -148,18 +149,22 @@ impl Ctx {
                 sealed_seed,
                 sealed_wallet_seed: None,
             };
-            self.keep(&account, &keys).await?;
+            self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys, home))
         };
-        let (account, keys, home) = match signed_up.await {
-            Ok(signed_up) => signed_up,
-            Err(e) => return self.signed_out(e.view()),
+        let opened = async {
+            let (account, keys, home) = signed_up.await?;
+            let code = keys.seed.recovery_code().expose_secret().clone();
+            Ok::<_, TaskError>((self.open(&account, keys, epoch)?, code, home))
+        };
+        let (mut account, code, home) = match opened.await {
+            Ok(opened) => opened,
+            Err(TaskError::Stopped) => return,
+            Err(e) => return self.signed_out(epoch, e.view()),
         };
 
         // The account starts with its cloud home, which the outbox adds to
         // the log once it syncs.
-        let code = keys.seed.recovery_code().expose_secret().clone();
-        let mut account = self.open(&account, keys);
         let record = Body::Home(Home {
             home,
             home_kind: HomeKind::Cloud,
@@ -172,11 +177,15 @@ impl Ctx {
             .state
             .write(now, record)
             .expect("A home record seals");
-        self.set_session(Session::RecoveryCode { code, account });
-        if let Err(e) = self.register_cloud_home(home).await {
-            self.error(e);
+        let me = self.with_me(Some(Unlocked::of(&account)));
+        if !self.set_session_in(epoch, Session::RecoveryCode { code, account })
+        {
+            return;
         }
-        self.ready();
+        if let Err(e) = me.register_cloud_home(home).await {
+            me.error(e);
+        }
+        me.ready();
     }
 
     /// Tells the server of the cloud home that signing up created.
@@ -194,21 +203,22 @@ impl Ctx {
     }
 
     async fn sign_in(&self, account: String, password: String) {
+        let epoch = self.begin().await;
         let task = SessionTask::SignIn;
         let signed_in = async {
             let number = parse_number(&account)?;
-            self.step(task, SessionStep::Contacting);
+            self.step(epoch, task, SessionStep::Contacting);
             let request = LoginStartRequest { account: number };
             let start = self
                 .bot
                 .post::<_, LoginStartResponse>("/login/start", &request, None)
                 .await?;
 
-            self.step(task, SessionStep::Stretching);
+            self.step(epoch, task, SessionStep::Stretching);
             let stretched = self.stretch(password, start.kdf.clone()).await?;
 
             // Proving the password to the server, then opening the seed.
-            self.step(task, SessionStep::Unlocking);
+            self.step(epoch, task, SessionStep::Unlocking);
             let request = LoginFinishRequest {
                 account: number,
                 auth_secret: stretched.auth,
@@ -236,16 +246,18 @@ impl Ctx {
                 sealed_wallet_seed: sealed.sealed_wallet_seed,
             };
             let keys = Keys::new(seed);
-            self.keep(&account, &keys).await?;
+            self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys))
         };
         match signed_in.await {
-            Ok((account, keys)) => self.unlocked(task, &account, keys).await,
-            Err(e) => self.signed_out(e.view()),
+            Ok((account, keys)) =>
+                self.unlocked(epoch, task, &account, keys).await,
+            Err(e) => self.signed_out(epoch, e.view()),
         }
     }
 
     async fn recover(&self, account: String, code: String, password: String) {
+        let epoch = self.begin().await;
         let task = SessionTask::Recover;
         let recovered = async {
             let number = parse_number(&account)?;
@@ -259,7 +271,7 @@ impl Ctx {
             let keys = Keys::new(seed);
 
             // The seed's account key proves the account is the code's.
-            self.step(task, SessionStep::Contacting);
+            self.step(epoch, task, SessionStep::Contacting);
             let token = self.token_for(&keys).await.map_err(|e| match e {
                 TaskError::Api(e) if e.bot_kind().is_some() =>
                     TaskError::Other(not_this_account()),
@@ -271,7 +283,7 @@ impl Ctx {
                 return Err(TaskError::Other(not_this_account()));
             }
 
-            self.step(task, SessionStep::Stretching);
+            self.step(epoch, task, SessionStep::Stretching);
             let kdf = KdfParams::from_rng(&mut SysRng::new());
             let stretched = self.stretch(password, kdf.clone()).await?;
             let sealed_seed =
@@ -295,54 +307,63 @@ impl Ctx {
                 sealed_seed,
                 sealed_wallet_seed: None,
             };
-            self.keep(&account, &keys).await?;
+            self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys))
         };
         match recovered.await {
-            Ok((account, keys)) => self.unlocked(task, &account, keys).await,
-            Err(e) => self.signed_out(e.view()),
+            Ok((account, keys)) =>
+                self.unlocked(epoch, task, &account, keys).await,
+            Err(e) => self.signed_out(epoch, e.view()),
         }
     }
 
     // --- Lock and sign out --- //
 
     async fn unlock(&self, password: String) {
+        let epoch = self.begin().await;
         let Some(account) = self.lock().account.clone() else {
             return;
         };
+        let number = account.number;
         let task = SessionTask::Unlock;
-        self.step(task, SessionStep::Stretching);
-        let stretched = match self.stretch(password, account.kdf.clone()).await
-        {
-            Ok(stretched) => stretched,
-            Err(e) => return self.locked(account.number, Some(e.view())),
+        let unlocked = async {
+            self.step(epoch, task, SessionStep::Stretching);
+            let stretched = self.stretch(password, account.kdf.clone()).await?;
+            self.step(epoch, task, SessionStep::Unlocking);
+            let seed = stretched
+                .unlock
+                .open_seed(&account.sealed_seed)
+                .map_err(|_| {
+                    let error =
+                        ErrorView::new(ErrorKind::BadLogin, "Wrong password");
+                    TaskError::Other(error)
+                })?;
+            let keys = Keys::new(seed);
+            self.keep(epoch, &account, &keys).await?;
+            Ok::<_, TaskError>(keys)
         };
-        self.step(task, SessionStep::Unlocking);
-        let Ok(seed) = stretched.unlock.open_seed(&account.sealed_seed) else {
-            let error = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
-            return self.locked(account.number, Some(error));
-        };
-        let keys = Keys::new(seed);
-        if let Err(e) = self.keep(&account, &keys).await {
-            return self.locked(account.number, Some(e.view()));
+        match unlocked.await {
+            Ok(keys) => self.unlocked(epoch, task, &account, keys).await,
+            Err(TaskError::Stopped) => (),
+            Err(e) => self.locked(epoch, number, Some(e.view())),
         }
-        self.unlocked(task, &account, keys).await;
     }
 
+    /// Locks the account: its seed is gone before it shows as locked.
     async fn lock_account(&self) {
-        let Some(number) = self.forget().map(|account| account.number) else {
+        let Some(account) = self.end_session().await else {
             return;
         };
-        self.locked(number, None);
-        if let Err(e) =
-            self.platform.store_secret(Self::SEED.into(), None).await
-        {
-            self.error(e.into());
-        }
+        let deleted = self.platform.store_secret(Self::SEED.into(), None);
+        let error = deleted.await.err().map(|e| TaskError::from(e).view());
+        self.set_session(Session::Locked {
+            number: account.number,
+            error,
+        });
     }
 
     async fn sign_out(&self) {
-        self.forget();
+        self.end_session().await;
         self.lock().account = None;
         self.set_session(Session::SignedOut { error: None });
         // The device's identity goes too: it was the account's.
@@ -353,21 +374,24 @@ impl Ctx {
             Ok::<_, TaskError>(())
         };
         if let Err(e) = cleared.await {
-            self.signed_out(e.view());
+            self.set_session(Session::SignedOut {
+                error: Some(e.view()),
+            });
         }
     }
 
     // --- The password --- //
 
     async fn change_password(&self, current: String, password: String) {
-        let Some(account) = self.lock().account.clone() else {
+        let (Some(account), Some(me)) = ({
+            let shared = self.lock();
+            (shared.account.clone(), shared.unlocked.clone())
+        }) else {
             return;
         };
-        self.update(|state| {
-            if let Some(account) = state.session.account_mut() {
-                account.changing_password = true;
-            }
-        });
+        let epoch = me.epoch;
+        let ctx = self.with_me(Some(me));
+        ctx.update_account(|account| account.changing_password = true);
         let changed = async {
             check_password(&password, account.email.as_deref())
                 .map_err(TaskError::Other)?;
@@ -402,17 +426,20 @@ impl Ctx {
                 sealed_seed: sealed_seed.clone(),
                 sealed_wallet_seed: sealed_wallet_seed.clone(),
             };
-            let token = self.token().await?;
+            let token = ctx.token().await?;
             self.bot
                 .put::<_, Empty>("/account/password", &request, Some(&token))
                 .await?;
+            // The account as the server now has it, and the seed unless the
+            // device locked meanwhile.
             let account = StoredAccount {
                 kdf,
                 sealed_seed,
                 sealed_wallet_seed,
                 ..account
             };
-            self.keep(&account, &Keys::new(seed)).await?;
+            self.keep_account(&account).await?;
+            self.keep_seed(epoch, &Keys::new(seed)).await?;
             Ok::<_, TaskError>(())
         };
         let error = changed.await.err().map(|e| e.view());
@@ -450,27 +477,37 @@ impl Ctx {
         Ok(response.token)
     }
 
-    /// `task` unlocked the account: reads it, then it is ready.
+    /// `task`, the attempt `epoch` names, unlocked the account: reads it,
+    /// then it is ready.
     async fn unlocked(
         &self,
+        epoch: u64,
         task: SessionTask,
         account: &StoredAccount,
         keys: Keys,
     ) {
-        self.step(task, SessionStep::Syncing);
-        self.unlock_with(account, keys).await;
+        self.step(epoch, task, SessionStep::Syncing);
+        self.unlock_with(account, keys, epoch).await;
     }
 
-    fn step(&self, task: SessionTask, step: SessionStep) {
-        self.set_session(Session::Working { task, step });
+    // The attempt `epoch` names shows where it is, unless it was overtaken.
+
+    fn step(&self, epoch: u64, task: SessionTask, step: SessionStep) {
+        self.set_session_in(epoch, Session::Working { task, step });
     }
 
-    fn signed_out(&self, error: ErrorView) {
-        self.set_session(Session::SignedOut { error: Some(error) });
+    fn signed_out(&self, epoch: u64, error: ErrorView) {
+        let error = Some(error);
+        self.set_session_in(epoch, Session::SignedOut { error });
     }
 
-    fn locked(&self, number: AccountNumber, error: Option<ErrorView>) {
-        self.set_session(Session::Locked { number, error });
+    fn locked(
+        &self,
+        epoch: u64,
+        number: AccountNumber,
+        error: Option<ErrorView>,
+    ) {
+        self.set_session_in(epoch, Session::Locked { number, error });
     }
 
     /// Shows `error` for a moment.

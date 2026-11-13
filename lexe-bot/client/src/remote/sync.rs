@@ -117,7 +117,7 @@ impl Ctx {
     /// Keeps the replica in step with the server's log, and appends the
     /// outbox, while the account is unlocked. `outbox` says when this
     /// device wrote.
-    pub(super) async fn sync(&self, epoch: u64, outbox: UnboundedReceiver<()>) {
+    pub(super) async fn sync(&self, outbox: UnboundedReceiver<()>) {
         let Ok(log_key) = self.with_keys(|keys| keys.agent.derive_log_key())
         else {
             return;
@@ -133,7 +133,7 @@ impl Ctx {
         let mut inputs = Box::pin(inputs);
 
         let mut backoff = Duration::from_secs(1);
-        while self.check_epoch(epoch).is_ok() {
+        while self.check_current().is_ok() {
             match self.connect_log(&mut sync, &mut inputs).await {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
                 Ok(Ended::Refused(error)) => {
@@ -265,17 +265,16 @@ impl Ctx {
         self.platform.append_log(entries).await?;
         let mut opened = opened.into_iter();
         self.in_slices(|| {
-            let more = self.update(|state| {
-                let account = state.session.account_mut()?;
+            let more = self.update_account(|account| {
                 let more = self.slice(&mut opened, |(seq, signed)| {
                     helpers::apply(&mut account.state, seq, signed);
                 });
                 if !more && seq >= latest {
                     account.state.sync = SyncState::Live;
                 }
-                Some(more)
+                more
             });
-            more.flatten() == Some(true)
+            more == Some(true)
         })
         .await;
         Ok(seq)
@@ -411,11 +410,7 @@ impl Ctx {
     }
 
     fn set_sync(&self, sync: SyncState) {
-        self.update(|state| {
-            if let Some(account) = state.session.account_mut() {
-                account.state.sync = sync;
-            }
-        });
+        self.update_account(|account| account.state.sync = sync);
     }
 }
 
