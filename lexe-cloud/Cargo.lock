@@ -1680,6 +1680,7 @@ name = "lexe-cloud-core"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "dcap-qvl",
  "lexe-byte-array",
  "lexe-crypto",
  "lexe-hex",
