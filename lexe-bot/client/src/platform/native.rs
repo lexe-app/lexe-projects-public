@@ -5,6 +5,7 @@
 //! read.
 
 use std::{
+    fs::Permissions,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -74,6 +75,8 @@ impl NativePlatform {
         std::fs::create_dir_all(dir).map_err(storage)?;
         let path = dir.join("lexe-bot.sqlite");
         helpers::create_private(&path).map_err(storage)?;
+        #[cfg(unix)]
+        helpers::make_private(dir, &path).map_err(storage)?;
         let db = Connection::open(&path).map_err(storage)?;
         Self::with_db(runtime, db, secrets)
     }
@@ -83,8 +86,10 @@ impl NativePlatform {
         db: Connection,
         secrets: Option<Arc<dyn SecretStore>>,
     ) -> Result<Self, PlatformError> {
+        // What is deleted, secrets among it, is overwritten.
         db.execute_batch(
-            "DROP TABLE IF EXISTS log;
+            "PRAGMA secure_delete = ON;
+             DROP TABLE IF EXISTS log;
              CREATE TABLE IF NOT EXISTS replica (
                  seq INTEGER PRIMARY KEY,
                  at INTEGER NOT NULL,
@@ -428,8 +433,48 @@ mod helpers {
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
         options.open(path).map(drop)
+    }
+
+    /// Makes `dir` this user's alone, and the database at `path` in it with
+    /// its journal's files, whatever modes they had: a symlink, or a file of
+    /// another user's, is refused.
+    #[cfg(unix)]
+    pub(super) fn make_private(dir: &Path, path: &Path) -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        // SAFETY: `geteuid` has no preconditions, and never fails.
+        let me = unsafe { libc::geteuid() };
+        let own = |path: &Path, dir: bool, mode: u32| -> io::Result<()> {
+            let found = std::fs::symlink_metadata(path)?;
+            let kind = if dir { found.is_dir() } else { found.is_file() };
+            if !kind || found.uid() != me {
+                let path = path.display();
+                let error = format!("{path} isn't this user's own");
+                return Err(io::Error::other(error));
+            }
+            std::fs::set_permissions(path, Permissions::from_mode(mode))?;
+            let set = std::fs::symlink_metadata(path)?.permissions().mode();
+            if set & 0o777 != mode {
+                let error = format!("{} keeps mode {set:o}", path.display());
+                return Err(io::Error::other(error));
+            }
+            Ok(())
+        };
+        own(dir, true, 0o700)?;
+        own(path, false, 0o600)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sibling = path.with_file_name(format!("{name}{suffix}"));
+            if std::fs::symlink_metadata(&sibling).is_ok() {
+                own(&sibling, false, 0o600)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Kept> {
@@ -556,6 +601,50 @@ mod test {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// An existing database, and its directory, become this user's alone,
+    /// whatever modes they had; a symlink in the database's place is
+    /// refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn makes_the_database_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lexe-bot.sqlite");
+        let journal = dir.path().join("lexe-bot.sqlite-journal");
+        let set = |path: &Path, mode| {
+            std::fs::set_permissions(path, Permissions::from_mode(mode))
+                .unwrap()
+        };
+        let mode = |path: &Path| {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        drop(
+            NativePlatform::open(Handle::current(), dir.path(), None).unwrap(),
+        );
+        std::fs::write(&journal, b"").unwrap();
+        set(dir.path(), 0o755);
+        set(&path, 0o644);
+        set(&journal, 0o666);
+        drop(
+            NativePlatform::open(Handle::current(), dir.path(), None).unwrap(),
+        );
+        assert_eq!(mode(dir.path()), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&journal), 0o600);
+
+        let other = tempfile::tempdir().unwrap();
+        let target = other.path().join("elsewhere");
+        std::fs::write(&target, b"").unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        let link = linked.path().join("lexe-bot.sqlite");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(
+            NativePlatform::open(Handle::current(), linked.path(), None)
+                .is_err()
+        );
     }
 
     #[tokio::test]

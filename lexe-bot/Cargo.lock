@@ -1904,6 +1904,7 @@ dependencies = [
  "lexe-hex",
  "lexe-serde",
  "lexe-sha256",
+ "libc",
  "proptest",
  "pulldown-cmark",
  "rcgen",
