@@ -593,7 +593,6 @@ mod helpers {
         false
     }
 
-    /// `node`, if it is a user message.
     /// The answer to `pending`, if it is a `rename` or `set_model` of a chat
     /// that exists.
     pub(super) fn change(

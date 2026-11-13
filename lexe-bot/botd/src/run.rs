@@ -137,7 +137,10 @@ impl Running {
             shutdown: watch::channel(false).0,
         });
 
-        let mut serving = vec![Task::spawn(home.log.clone().follow())];
+        let mut serving = vec![
+            Task::spawn(home.log.clone().follow()),
+            Task::spawn(home.log.clone().write()),
+        ];
         // What a new chat starts from, if it changed.
         if home
             .log

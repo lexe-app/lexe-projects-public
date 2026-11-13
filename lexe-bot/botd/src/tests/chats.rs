@@ -704,6 +704,56 @@ async fn a_stopped_turn_finishes_its_closing_nodes() {
     running.stop().await;
 }
 
+/// A rename, a model change, a stop and another chat's turn, each written
+/// while the backend holds back a turn's append, wait on no one: the stop
+/// reaches the turn at once, and the rest are answered once the backend
+/// lets go.
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_while_an_append_is_held() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Partly"), say("Never")], vec![say("In b")]];
+    let (running, _) = world.start(scripts).await;
+    let (a, b) = (chat_id(), chat_id());
+
+    // Chat a and its message go in; its reply waits.
+    world.backend.hold_after(world.backend.appended() + 2);
+    let new = world.new_chat(a, "in a");
+    world.backend.wait_held().await;
+    let rename = world.request(Request::Rename {
+        chat: a,
+        title: "Renamed".to_owned(),
+    });
+    let set_model = world.request(Request::SetModel {
+        chat: a,
+        model: ModelId::from("kimi-k3"),
+    });
+    let other = world.new_chat(b, "in b");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    running.home.stop(a);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    world.backend.release();
+    for re in [new, rename, set_model, other] {
+        world.answered(re).await;
+    }
+    world.path_is(a, &["user: in a", "assistant: Partly"]).await;
+    world.path_is(b, &["user: in b", "assistant: In b"]).await;
+    let model = world.model();
+    let chat = model.chat(&a).unwrap();
+    assert_eq!(chat.title, "Renamed");
+    assert_eq!(chat.model, Some(ModelId::from("kimi-k3")));
+    let records = test_utils::records(&world.backend, &world.account);
+    let stopped = records.iter().any(|record| {
+        matches!(
+            &record.body,
+            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+        )
+    });
+    assert!(stopped);
+    assert_clean(&model, &world.home);
+    running.stop().await;
+}
+
 /// A rename or a model change isn't held up by a running turn, and an edit
 /// or a regeneration of another chat's message is refused.
 #[tokio::test(flavor = "multi_thread")]

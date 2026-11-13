@@ -7,7 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
+    future::{self, Future},
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -29,7 +29,6 @@ use tokio::{
 };
 
 use crate::{
-    backend::Backoff,
     home::Home,
     log::AppendError,
     plan::{self, Answers, Plan, Rules, TurnPlan},
@@ -85,7 +84,6 @@ pub async fn dispatch(home: Arc<Home>) {
 
 /// Answers the routine requests until none is pending.
 async fn routine_lane(home: &Home) -> Result<(), AppendError> {
-    let mut backoff = Backoff::new();
     while !home.stopping() && home.log.halted().is_none() {
         let next = home.log.read(|model| {
             let pending = model
@@ -96,29 +94,24 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
         let Some(answers) = next else { break };
         let requests = answers.requests().collect();
         let result = home.answer(answers).await;
-        settle(home, requests, result, &mut backoff).await?;
+        settle(home, requests, result).await?;
     }
     Ok(())
 }
 
-/// Settles a step that answers `requests`, by `result`: retries it later if
-/// the network or the server failed, and refuses the requests if the log
-/// will never take the step's records.
+/// Settles a step that answers `requests`, by `result`: refuses the
+/// requests if the log will never take the step's records. An append retries
+/// the network and the server itself, so it fails for good.
 async fn settle(
     home: &Home,
     requests: Vec<RecordRef>,
     result: Result<(), AppendError>,
-    backoff: &mut Backoff,
 ) -> Result<(), AppendError> {
     match result {
         Ok(()) => Ok(()),
-        // A halted home answers nothing.
-        Err(error @ AppendError::Halted(_)) => Err(error),
-        Err(error) if error.is_transient() => {
-            tracing::warn!("Retrying {requests:?} after: {error}");
-            backoff.wait().await;
-            Ok(())
-        }
+        // A halted or stopping home answers nothing.
+        Err(error @ (AppendError::Halted(_) | AppendError::Stopped)) =>
+            Err(error),
         Err(error) => {
             tracing::warn!("Refusing {requests:?}: {error}");
             let refusal = Answers::refused(requests, &error.to_string());
@@ -153,7 +146,6 @@ impl ChatLane {
     }
 
     async fn run(mut self) -> Result<(), AppendError> {
-        let mut backoff = Backoff::new();
         while !self.home.stopping() && self.home.log.halted().is_none() {
             let rules = Rules::of(&self.home);
             let next = self.home.log.read_moves(|model, moves| {
@@ -167,7 +159,7 @@ impl ChatLane {
                 Plan::Answer(answers) => self.home.answer(answers).await,
                 Plan::Turn(turn) => self.run_turn(*turn).await,
             };
-            settle(&self.home, requests, result, &mut backoff).await?;
+            settle(&self.home, requests, result).await?;
         }
         self.home.hub.set_run(self.chat, RunState::Idle, None);
         Ok(())
@@ -237,6 +229,9 @@ impl ChatLane {
         let turn = home.log.read(|model| home.turn(model, &chat));
         let rules = Rules::of(&home);
         let mut refused = BTreeSet::new();
+        // A change being answered, polled beside the turn, so that neither
+        // waits on the other.
+        let mut answering = None::<Answering>;
         let end = {
             let run =
                 home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
@@ -244,6 +239,15 @@ impl ChatLane {
             loop {
                 tokio::select! {
                     end = &mut run => break end,
+                    (requests, result) = helpers::poll(&mut answering) => {
+                        answering = None;
+                        if let Err(error) = result {
+                            tracing::warn!("Answering {requests:?}: {error}");
+                            refused.extend(requests);
+                        }
+                        // Another change may wait already.
+                        self.applied.mark_changed();
+                    }
                     _ = self.applied.changed() => {
                         let (more, deleted) = home.log.read(|model| {
                             let steered = &handed.steered;
@@ -267,12 +271,12 @@ impl ChatLane {
                                 !change.requests().any(|re| refused.contains(&re))
                             })
                         });
-                        if let Some(change) = change {
+                        if let Some(change) = change.filter(|_| answering.is_none()) {
                             let requests = change.requests().collect::<Vec<_>>();
-                            if let Err(error) = home.answer(change).await {
-                                tracing::warn!("Answering {requests:?}: {error}");
-                                refused.extend(requests);
-                            }
+                            let home = home.clone();
+                            answering = Some(Box::pin(async move {
+                                (requests, home.answer(change).await)
+                            }));
                         }
                     }
                     Some(()) = self.stops.recv() => handed.stop(),
@@ -281,8 +285,14 @@ impl ChatLane {
                 }
             }
         };
-        // A stopped turn's node may still be on its way to the log, ahead
-        // of the turn's ack.
+        // A change still being answered, and a stopped turn's node, may be
+        // on their way to the log, ahead of the turn's ack.
+        if let Some(answering) = answering {
+            let (requests, result) = answering.await;
+            if let Err(error) = result {
+                tracing::warn!("Answering {requests:?}: {error}");
+            }
+        }
         if let Some((item, append)) = sink.in_flight.take() {
             match append.await {
                 Ok(_) => home.hub.finish(chat, item),
@@ -418,6 +428,11 @@ struct ChatSink {
     in_flight: Option<(NodeId, Append)>,
 }
 
+/// A change being answered: the requests it answers, and how.
+type Answering = Pin<
+    Box<dyn Future<Output = (Vec<RecordRef>, Result<(), AppendError>)> + Send>,
+>;
+
 /// An append, on its way.
 type Append =
     Pin<Box<dyn Future<Output = Result<Vec<RecordRef>, AppendError>> + Send>>;
@@ -503,5 +518,19 @@ impl ChatSink {
             ComputerState::Ready => RunState::Tool,
             _ => RunState::Waking,
         })
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// What `answering` answers, once it has; pending while there is none.
+    pub(super) async fn poll(
+        answering: &mut Option<Answering>,
+    ) -> (Vec<RecordRef>, Result<(), AppendError>) {
+        match answering {
+            Some(answering) => answering.await,
+            None => future::pending().await,
+        }
     }
 }

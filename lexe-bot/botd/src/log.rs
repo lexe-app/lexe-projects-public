@@ -4,8 +4,10 @@
 //!
 //! The model is fed by one reader in sequence order, this home's own
 //! records included, so that everything the home does it decides from the
-//! log alone. An append returns once its records are in the model and the
-//! model took them.
+//! log alone. One writer task owns the home's record count and sends its
+//! records in order; an append hands it records, and returns once they are
+//! in the model and the model took them. No lock is held while a record is
+//! sent, so an append never waits on another caller's future.
 //!
 //! The log only grows. A backend that shows a shorter log than the home
 //! read, or another record where the home read one, could reopen what the
@@ -36,7 +38,7 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
@@ -54,9 +56,10 @@ pub struct HomeLog {
     seen: RwLock<Seen>,
     /// The last sequence number applied.
     applied: watch::Sender<u64>,
-    /// The `n` of this home's next record, held while appending so that its
-    /// records go in order.
-    next_n: tokio::sync::Mutex<u64>,
+    /// Batches to the writer, which sends them in order.
+    writes: mpsc::Sender<Batch>,
+    /// The writer's end, until it runs.
+    writer: Mutex<Option<mpsc::Receiver<Batch>>>,
     /// What became of each of this home's records since it started, by `n`:
     /// the hash of the first ciphertext seen with that `n`, and whether the
     /// model took it.
@@ -67,6 +70,14 @@ pub struct HomeLog {
 }
 
 type Applied = ([u8; 32], Result<(), Rejection>);
+
+/// Records for the writer to append, and where it says what became of them:
+/// the `n`s they took and their ciphertexts' hashes, once the backend took
+/// them.
+struct Batch {
+    bodies: Vec<Body>,
+    sent: oneshot::Sender<Result<(Range<u64>, Vec<[u8; 32]>), AppendError>>,
+}
 
 /// What the home has read of the log.
 struct Seen {
@@ -111,21 +122,14 @@ pub enum AppendError {
     Refused(String),
     #[error("The home halted: {0}")]
     Halted(String),
-}
-
-impl AppendError {
-    /// Whether the same records may yet be taken: the network or the server
-    /// failed, rather than the records.
-    pub fn is_transient(&self) -> bool {
-        match self {
-            Self::Backend(error) => error.is_transient(),
-            Self::TooLong(_) | Self::Refused(_) | Self::Halted(_) => false,
-        }
-    }
+    #[error("The home is stopping")]
+    Stopped,
 }
 
 impl HomeLog {
     const READ_LIMIT: u32 = 1000;
+    /// How many batches may wait for the writer.
+    const WRITES: usize = 64;
     /// How often the live log is pinged. A socket that hears nothing for two
     /// of these is dropped for a new one.
     const PING_INTERVAL: Duration = if cfg!(test) {
@@ -146,14 +150,16 @@ impl HomeLog {
         backend: Arc<Backend>,
         replica: Option<Replica>,
     ) -> Result<Arc<Self>, BackendError> {
-        let mut log = Self {
+        let (writes, writer) = mpsc::channel(Self::WRITES);
+        let log = Self {
             me,
             signer,
             key,
             backend,
             seen: RwLock::new(Seen::new(account_pk)),
             applied: watch::channel(0).0,
-            next_n: tokio::sync::Mutex::new(0),
+            writes,
+            writer: Mutex::new(Some(writer)),
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
             halted: watch::channel(None).0,
@@ -174,7 +180,6 @@ impl HomeLog {
             }
         }
         log.catch_up().await?;
-        *log.next_n.get_mut() = log.read(|model| model.next_n(&me));
         Ok(Arc::new(log))
     }
 
@@ -235,24 +240,21 @@ impl HomeLog {
     }
 
     /// Appends `bodies` as this home's records, in order, and returns their
-    /// names once the model took them.
+    /// names once the model took them. The writer sends them.
     pub async fn append(
         &self,
         bodies: Vec<Body>,
     ) -> Result<Vec<RecordRef>, AppendError> {
-        let mut next_n = self.next_n.lock().await;
-        if let Some(why) = self.halted() {
-            return Err(AppendError::Halted(why));
+        if bodies.is_empty() {
+            return Ok(Vec::new());
         }
-        let ns = *next_n..*next_n + bodies.len() as u64;
-        let sealed = self.seal(ns.start, bodies)?;
-        let hashes = sealed
-            .iter()
-            .map(|record| sha256::digest(&record.0).to_array())
-            .collect::<Vec<_>>();
-        self.send(sealed, &ns).await?;
-        *next_n = ns.end;
-        drop(next_n);
+        let (sent, taken) = oneshot::channel();
+        let batch = Batch { bodies, sent };
+        self.writes
+            .send(batch)
+            .await
+            .map_err(|_| AppendError::Stopped)?;
+        let (ns, hashes) = taken.await.map_err(|_| AppendError::Stopped)??;
 
         // The model must take each, and not another record with its `n`.
         let outcomes = self.outcomes(ns.clone()).await;
@@ -265,11 +267,45 @@ impl HomeLog {
             },
         );
         if let Some(why) = refused {
-            let mut next_n = self.next_n.lock().await;
-            *next_n = (*next_n).max(self.read(|model| model.next_n(&self.me)));
             return Err(AppendError::Refused(why));
         }
         Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
+    }
+
+    /// The writer: sends the records handed to it, in order, for as long as
+    /// the home runs. It alone counts this home's records. Run once.
+    pub async fn write(self: Arc<Self>) {
+        let mut writes = self.writer.lock().unwrap().take().expect("Once");
+        let mut next_n = 0;
+        while let Some(Batch { bodies, sent }) = writes.recv().await {
+            // The log may hold records of this home that the writer didn't
+            // count, as before a restart, or after a refusal.
+            next_n = next_n.max(self.read(|model| model.next_n(&self.me)));
+            let ns = next_n..next_n + bodies.len() as u64;
+            let result = self.write_one(ns.clone(), bodies).await;
+            if result.is_ok() {
+                next_n = ns.end;
+            }
+            let _ = sent.send(result);
+        }
+    }
+
+    /// Seals and sends `bodies` as records `ns`, returning their hashes.
+    async fn write_one(
+        &self,
+        ns: Range<u64>,
+        bodies: Vec<Body>,
+    ) -> Result<(Range<u64>, Vec<[u8; 32]>), AppendError> {
+        if let Some(why) = self.halted() {
+            return Err(AppendError::Halted(why));
+        }
+        let sealed = self.seal(ns.start, bodies)?;
+        let hashes = sealed
+            .iter()
+            .map(|record| sha256::digest(&record.0).to_array())
+            .collect::<Vec<_>>();
+        self.send(sealed, &ns).await?;
+        Ok((ns, hashes))
     }
 
     /// `bodies` as this home's records from `first_n`, sealed.
@@ -341,6 +377,9 @@ impl HomeLog {
             };
             tracing::warn!("Append failed, retrying: {error}");
             backoff.wait().await;
+            if let Some(why) = self.halted() {
+                return Err(AppendError::Halted(why));
+            }
             // A failed response may hide an append that landed.
             if self.catch_up().await.is_ok() {
                 let next_n = self.read(|model| model.next_n(&self.me));
