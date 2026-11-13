@@ -36,7 +36,10 @@
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
-//! - `POST /v1/admin/invites`, admin: → [`InviteResponse`].
+//! - `GET /v1/admin/accounts`, account (an admin's): → [`AccountsResponse`].
+//! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
+//!   lexe.cloud's `AdjustRequest` → nothing (204).
+//! - `POST /v1/admin/invites`, account (an admin's): → [`InviteResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
 //! - `GET /v1/relay/client?home=<id>`, account: a WebSocket of
@@ -450,6 +453,28 @@ pub struct UsageReport {
 }
 
 // --- Admin --- //
+
+/// `GET /v1/admin/accounts`: every account, newest first.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AccountsResponse {
+    pub accounts: Vec<AccountRow>,
+}
+
+/// An account, as an admin sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AccountRow {
+    pub account: AccountNumber,
+    pub email: Option<String>,
+    /// USD cents.
+    pub balance_cents: i64,
+    /// How many homes it has, its cloud home included.
+    pub homes: u32,
+    /// When its desktop was held for want of credit, in unix seconds, if
+    /// it is.
+    pub held_at: Option<u64>,
+    /// Unix seconds.
+    pub created_at: u64,
+}
 
 /// `POST /v1/admin/invites`: an invite, which one signup may use.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -1091,6 +1116,38 @@ mod test {
         assert_round_trips(&token, json!({ "token": "secret" }));
         assert!(!format!("{token:?}").contains("secret"));
         assert_eq!(serde_json::to_value(Scope::Agent).unwrap(), json!("agent"));
+    }
+
+    #[test]
+    fn admin_json_snapshots() {
+        let row = AccountRow {
+            account: account(),
+            email: None,
+            balance_cents: -5,
+            homes: 2,
+            held_at: Some(NOW),
+            created_at: NOW,
+        };
+        assert_round_trips(
+            &AccountsResponse {
+                accounts: vec![row],
+            },
+            json!({
+                "accounts": [{
+                    "account": 1_234_567_890,
+                    "email": null,
+                    "balance_cents": -5,
+                    "homes": 2,
+                    "held_at": NOW,
+                    "created_at": NOW,
+                }],
+            }),
+        );
+        let invite = InviteResponse {
+            code: "secret".to_owned(),
+        };
+        assert_round_trips(&invite, json!({ "code": "secret" }));
+        assert!(!format!("{invite:?}").contains("secret"));
     }
 
     #[test]
