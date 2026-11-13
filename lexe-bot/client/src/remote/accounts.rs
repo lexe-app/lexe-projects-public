@@ -71,11 +71,15 @@ impl Ctx {
     };
 
     pub(super) async fn account(&self, intent: Intent) {
-        // Without the lease, a client does nothing but ask for it.
-        let held = self.lock().lease.is_some();
+        // Without the lease, a client does nothing but ask for it; one that
+        // couldn't read what the device keeps does nothing.
+        let (held, started) = {
+            let shared = self.lock();
+            (shared.lease.is_some(), shared.device.is_some())
+        };
         match intent {
             Intent::UseHere if !held => return self.use_here().await,
-            _ if !held => return,
+            _ if !held || !started => return,
             _ => (),
         }
         match intent {
@@ -598,7 +602,7 @@ impl Ctx {
         kdf.check().map_err(|e| TaskError::other(&e.to_string()))?;
         let stretched = self
             .blocking(move || StretchedPassword::new(&password, &kdf))
-            .await;
+            .await?;
         let stretched =
             stretched.map_err(|e| TaskError::other(&e.to_string()))?;
         Ok(Stretched {

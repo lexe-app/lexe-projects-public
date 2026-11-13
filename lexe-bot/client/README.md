@@ -187,6 +187,9 @@ One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does
 nothing until `use_here`, which on the web asks the one that has it to lock
 and let go. Natively, where processes can't ask, it only tries again.
+A client that can't read what the device keeps shows `failed`, with the
+error, and ignores every intent; restarting it, or reloading the page, tries
+again.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.
 
@@ -194,7 +197,7 @@ attachment lists are empty unless another client sent some.
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked`, `open_elsewhere` |
+| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked`, `open_elsewhere`, `failed` |
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

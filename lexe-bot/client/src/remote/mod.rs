@@ -288,16 +288,17 @@ impl Ctx {
 
     /// Takes the lease, unless another client holds it: whether it did.
     async fn take_lease(&self) -> bool {
-        let error = match self.platform.lease().await {
+        let session = match self.platform.lease().await {
             Ok(Some(lease)) => {
                 self.hold(lease);
                 return true;
             }
-            Ok(None) => None,
-            Err(e) => Some(e.into()),
+            Ok(None) => Session::OpenElsewhere { error: None },
+            Err(e) => Session::Failed {
+                error: TaskError::from(e).view(),
+            },
         };
-        let error = error.map(|e: TaskError| e.view());
-        self.set_session(Session::OpenElsewhere { error });
+        self.set_session(session);
         false
     }
 
@@ -364,9 +365,7 @@ impl Ctx {
                 let epoch = self.lock().epoch;
                 return self.unlock_with(&account, keys, epoch).await;
             }
-            Err(e) => Session::SignedOut {
-                error: Some(e.view()),
-            },
+            Err(e) => Session::Failed { error: e.view() },
         };
         self.set_session(session);
     }
@@ -713,17 +712,18 @@ impl Ctx {
         self.platform.now_ms() / 1000
     }
 
-    /// Runs `work` where it holds up no task, and gives back its result.
+    /// Runs `work` where it holds up no task, and gives back its result;
+    /// an error if it panicked.
     async fn blocking<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> T {
+    ) -> Result<T, TaskError> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let work = Box::new(move || {
             let _ = tx.send(work());
         });
         self.platform.run_blocking(work).await;
-        rx.await.expect("The work ran")
+        rx.await.map_err(|_| TaskError::other("The work failed"))
     }
 
     // --- Tokens --- //

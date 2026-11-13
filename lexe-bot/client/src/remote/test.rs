@@ -2105,6 +2105,36 @@ async fn one_client_at_a_time() {
         .await;
 }
 
+/// A device whose record can't be read shows that it failed, and does
+/// nothing after.
+#[tokio::test]
+async fn fails_to_start_on_what_it_cant_read() {
+    let (client, platform) = client();
+    Watch::new(&client).until("start", Watch::started).await;
+    drop(client);
+
+    let garbage = Some(b"not a device".to_vec());
+    platform
+        .native
+        .store_secret("device".to_owned(), garbage)
+        .await
+        .unwrap();
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let failed =
+        |w: &Watch| matches!(w.session, Some(SessionView::Failed { .. }));
+    watch.until("failed", failed).await;
+
+    client.dispatch(Intent::SignUp {
+        password: PASSWORD.to_owned(),
+        email: None,
+        invite: None,
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(failed(&watch));
+    assert!(platform.servers().accounts.is_empty());
+}
+
 /// A release log of the test's own, whose keys it holds.
 struct TestLog {
     log: ed25519::KeyPair,

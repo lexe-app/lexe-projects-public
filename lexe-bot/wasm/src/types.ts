@@ -408,7 +408,7 @@ account: string,
 /**
  * The code, in groups of four letters and digits.
  */
-code: string, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "locked", 
+code: string, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "locked", 
 /**
  * The account number, as `1234 567 890`.
  */

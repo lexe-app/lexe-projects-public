@@ -128,6 +128,10 @@ pub(crate) enum Session {
     OpenElsewhere {
         error: Option<ErrorView>,
     },
+    /// What the device keeps couldn't be read.
+    Failed {
+        error: ErrorView,
+    },
 }
 
 /// A signed-in, unlocked account.
@@ -345,6 +349,9 @@ impl State {
             Session::OpenElsewhere { error } => SessionView::OpenElsewhere {
                 error: error.clone(),
             },
+            Session::Failed { error } => SessionView::Failed {
+                error: error.clone(),
+            },
             Session::SignedOut { error } => SessionView::SignedOut {
                 error: error.clone(),
                 sign_up_unfinished: self.sign_up_unfinished,
@@ -406,6 +413,7 @@ impl Session {
                 Some(account),
             Self::Starting
             | Self::OpenElsewhere { .. }
+            | Self::Failed { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::Locked { .. } => None,
@@ -419,6 +427,7 @@ impl Session {
                 Some(account),
             Self::Starting
             | Self::OpenElsewhere { .. }
+            | Self::Failed { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::Locked { .. } => None,
@@ -433,6 +442,7 @@ impl Session {
                 Some(account),
             Self::Starting
             | Self::OpenElsewhere { .. }
+            | Self::Failed { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::Locked { .. } => None,
