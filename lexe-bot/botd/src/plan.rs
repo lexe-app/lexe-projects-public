@@ -13,6 +13,8 @@
 //! - A turn at a gated call waits for an `approve` of it, which continues it,
 //!   or a `send`, which it takes after finishing the call as not approved,
 //!   whichever comes first. Any other `approve` is refused.
+//! - The home never writes a message under a call without a result. It hands
+//!   the message to the harness as a steer, which closes the call first.
 //! - `rename` and `set_model` are answered at once; `set_head` waits for the
 //!   turn to end.
 
@@ -138,13 +140,11 @@ enum Step {
     Wait,
 }
 
-/// `chat`'s lane's next step. Draws node ids from `rng`. `declined` are the
-/// `send`s a harness left untaken at a gate, which wait for its answer.
+/// `chat`'s lane's next step. Draws node ids from `rng`.
 pub fn plan(
     model: &Model,
     rules: &Rules<'_>,
     chat: ChatId,
-    declined: &BTreeSet<RecordRef>,
     rng: &mut impl Crng,
 ) -> Plan {
     let pending = model
@@ -234,7 +234,7 @@ pub fn plan(
             )),
             request if request.is_turn() => match opener {
                 Some(opener) if opener.re == pending.re =>
-                    turn(model, rules, chat, opener, all, declined, rng),
+                    turn(model, rules, chat, opener, all, rng),
                 _ => Step::Wait,
             },
             _ => Step::Wait,
@@ -288,13 +288,26 @@ pub fn steers(
     steers
 }
 
-/// The requests a turn of `chat` that ends now answers: the one that opened
-/// it, and those whose user nodes it wrote.
-pub fn joined(model: &Model, chat: &ChatId) -> Vec<RecordRef> {
+/// The requests a turn of `chat` that ends now with `outcome` answers: the
+/// one that opened it, and those whose user nodes it wrote. A turn done
+/// without its opener's message, which it was handed to take, leaves the
+/// opener for a turn of its own.
+pub fn joined(
+    model: &Model,
+    chat: &ChatId,
+    outcome: &Outcome,
+) -> Vec<RecordRef> {
+    // A regeneration has no message, so only the turn it opens takes it.
+    let opener_taken = |opener: &PendingRequest| {
+        matches!(opener.request, Request::Regenerate { .. })
+            || *outcome != Outcome::Done
+    };
     model
         .open_turn(chat)
         .enumerate()
-        .filter(|(i, pending)| *i == 0 || pending.user_node.is_some())
+        .filter(|(i, pending)| {
+            pending.user_node.is_some() || (*i == 0 && opener_taken(pending))
+        })
         .map(|(_, pending)| pending.re)
         .collect()
 }
@@ -307,27 +320,26 @@ fn turn(
     chat: ChatId,
     opener: &PendingRequest,
     pending: &[&PendingRequest],
-    declined: &BTreeSet<RecordRef>,
     rng: &mut impl Crng,
 ) -> Step {
     let head = model.chat(&chat).and_then(|chat| chat.head);
-    let prepare = match prepare(model, rules, chat, opener, head, rng) {
-        Ok(prepare) => prepare,
-        Err(why) => return Step::Now(helpers::refuse(opener, why)),
-    };
-
-    let steers = steers(model, rules, chat, opener, &BTreeSet::new(), rng);
+    let (prepare, message) =
+        match prepare(model, rules, chat, opener, head, rng) {
+            Ok(prepared) => prepared,
+            Err(why) => return Step::Now(helpers::refuse(opener, why)),
+        };
+    let mut steers = steers(model, rules, chat, opener, &BTreeSet::new(), rng);
+    steers.splice(0..0, message.map(|message| (opener.re, message)));
 
     // A turn at a gated call goes on at whichever comes first: an approval
-    // of the call, or a `send` the harness hasn't declined, which it takes
-    // after finishing the call as not approved.
+    // of the call, or a `send`, which the harness takes after finishing the
+    // call as not approved.
     let mut approval = None;
     if prepare.is_empty()
         && let Some(call) = helpers::awaited(model, head)
     {
         let first_send = steers
-            .iter()
-            .find(|(send, _)| !declined.contains(send))
+            .first()
             .and_then(|(send, _)| pending.iter().find(|p| p.re == *send))
             .map(|send| send.seq);
         let approve =
@@ -373,7 +385,9 @@ fn turn(
 }
 
 /// What the opener asks for before its turn runs that isn't written yet,
-/// or why it is refused.
+/// or why it is refused. A message for a head that is a call without a
+/// result goes to the harness instead, as the turn's steering message, so
+/// that the harness closes the call first.
 fn prepare(
     model: &Model,
     rules: &Rules<'_>,
@@ -381,7 +395,9 @@ fn prepare(
     opener: &PendingRequest,
     head: Option<NodeId>,
     rng: &mut impl Crng,
-) -> Result<Vec<Body>, &'static str> {
+) -> Result<(Vec<Body>, Option<Steer>), &'static str> {
+    let open_call = helpers::open_call(model, head);
+    let mut message = None;
     let user = |parent, text: &String, attachments: &Vec<_>, rng: &mut _| {
         let payload = Payload::User {
             text: text.clone(),
@@ -398,6 +414,13 @@ fn prepare(
             payload,
             harness: None,
         })
+    };
+    let steer = |text: &String, attachments: &Vec<_>, rng: &mut _| Steer {
+        node: NodeId::from_rng(rng),
+        text: text.clone(),
+        attachments: attachments.clone(),
+        author: opener.re.writer,
+        from: Some(opener.re),
     };
     let written = opener.user_node.is_some();
     let prepare = match &opener.request {
@@ -417,10 +440,18 @@ fn prepare(
                     re: None,
                 });
             }
-            if !written {
+            if !written && open_call {
+                message = Some(steer(text, attachments, rng));
+            } else if !written {
                 bodies.push(user(head, text, attachments, rng));
             }
             bodies
+        }
+        Request::Send {
+            text, attachments, ..
+        } if !written && open_call => {
+            message = Some(steer(text, attachments, rng));
+            Vec::new()
         }
         Request::Send {
             text, attachments, ..
@@ -456,7 +487,7 @@ fn prepare(
         }
         _ => Vec::new(),
     };
-    Ok(prepare)
+    Ok((prepare, message))
 }
 
 mod helpers {
@@ -493,6 +524,18 @@ mod helpers {
             }
             Gate::Unknown => Err("A gate this home doesn't know"),
         }
+    }
+
+    /// Whether the head is a tool call without a result: a call, or its
+    /// approval.
+    pub(super) fn open_call(model: &Model, head: Option<NodeId>) -> bool {
+        let payload = head.and_then(|head| model.node(&head));
+        payload.is_some_and(|entry| {
+            matches!(
+                entry.node.payload,
+                Payload::ToolCall { .. } | Payload::Approval { .. }
+            )
+        })
     }
 
     /// The gated tool call at the head, if any, which a turn waits on.

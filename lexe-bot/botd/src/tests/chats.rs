@@ -400,3 +400,71 @@ async fn a_message_moves_on_from_a_gate() {
     assert_clean(&model, &world.home);
     running.stop().await;
 }
+
+/// A message to a chat whose head is a call without a result never lands
+/// under the call: the harness closes the call first. So after a stop at a
+/// gate, and after a turn that failed just after storing a call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_never_lands_under_an_open_call() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![gated("c1", "rm a.txt")],
+        vec![say("Kept it")],
+        vec![exec("c2", "ls")],
+        vec![say("Listed nothing")],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+
+    // Stopped at a gate, then a message.
+    let new = world.new_chat(c, "remove a.txt");
+    let call = world
+        .until("the gate", |model| {
+            let last = path(model, &c).last()?.clone();
+            (last == "call c1 (gated)")
+                .then(|| head(model, &c))
+                .flatten()
+        })
+        .await;
+    running.home.stop(c);
+    world.answered(new).await;
+    let send = world.send(c, "never mind");
+    world.answered(send).await;
+    world
+        .path_is(
+            c,
+            &[
+                "user: remove a.txt",
+                "call c1 (gated)",
+                "error c1: Not approved",
+                "user: never mind",
+                "assistant: Kept it",
+            ],
+        )
+        .await;
+    let late = world.approve(c, call, true);
+    world.answered(late).await;
+
+    // A turn that fails just after storing a call, then a message.
+    world.computer.set_state(ComputerState::Failed);
+    let send = world.send(c, "list files");
+    world.answered(send).await;
+    assert_eq!(path(&world.model(), &c).last().unwrap(), "call c2");
+    world.computer.set_state(ComputerState::Ready);
+    let again = world.send(c, "try again");
+    world.answered(again).await;
+    let model = world.model();
+    assert_eq!(
+        path(&model, &c)[5..],
+        [
+            "user: list files",
+            "call c2",
+            "error c2: Interrupted; not run again",
+            "user: try again",
+            "assistant: Listed nothing",
+        ]
+    );
+    assert!(world.computer.execs().is_empty());
+    assert_clean(&model, &world.home);
+    running.stop().await;
+}

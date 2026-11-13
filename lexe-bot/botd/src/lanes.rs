@@ -130,9 +130,6 @@ struct ChatLane {
     stops: mpsc::UnboundedReceiver<()>,
     applied: watch::Receiver<u64>,
     rng: SysRng,
-    /// The `send`s a harness ended a turn at a gate without taking, so that
-    /// they wait for the gate's answer rather than run the turn again.
-    declined: BTreeSet<RecordRef>,
 }
 
 impl ChatLane {
@@ -147,7 +144,6 @@ impl ChatLane {
             chat,
             stops,
             rng: SysRng::new(),
-            declined: BTreeSet::new(),
         }
     }
 
@@ -156,8 +152,7 @@ impl ChatLane {
         while !self.home.stopping() {
             let rules = Rules::of(&self.home);
             let next = self.home.log.read(|model| {
-                let (chat, declined) = (self.chat, &self.declined);
-                plan::plan(model, &rules, chat, declined, &mut self.rng)
+                plan::plan(model, &rules, self.chat, &mut self.rng)
             });
             let requests = next.requests();
             let result = match next {
@@ -259,21 +254,21 @@ impl ChatLane {
 
         let outcome = match end {
             Ok(TurnEnd::Approval { .. }) => {
-                let declined = home.log.read(|model| {
-                    let written = |send| {
-                        model.pending(&home.id()).any(|pending| {
-                            pending.re == send && pending.user_node.is_some()
-                        })
-                    };
-                    let steered = handed.steered.iter().copied();
-                    steered.filter(|send| !written(*send)).collect::<Vec<_>>()
-                });
-                if !declined.is_empty() {
-                    tracing::warn!("The harness left messages at a gate");
-                    self.declined.extend(declined);
-                }
                 let waiting = RunState::WaitingApproval;
                 home.hub.set_run(chat, waiting, None);
+                // A harness takes a steer at its gate, so one left there
+                // would only be handed to it again. Wait for the log
+                // instead.
+                let left = home.log.read(|model| {
+                    model.pending(&home.id()).any(|pending| {
+                        handed.steered.contains(&pending.re)
+                            && pending.user_node.is_none()
+                    })
+                });
+                if left {
+                    tracing::error!("The harness left a message at a gate");
+                    let _ = self.applied.changed().await;
+                }
                 return Ok(());
             }
             Ok(TurnEnd::Done) => Outcome::Done,
@@ -289,10 +284,11 @@ impl ChatLane {
 
     /// Ends the chat's open turn with `outcome`, answering every request
     /// that joined it.
-    async fn end_turn(&mut self, outcome: Outcome) -> Result<(), AppendError> {
-        self.declined.clear();
-        let joined =
-            self.home.log.read(|model| plan::joined(model, &self.chat));
+    async fn end_turn(&self, outcome: Outcome) -> Result<(), AppendError> {
+        let joined = self
+            .home
+            .log
+            .read(|model| plan::joined(model, &self.chat, &outcome));
         let bodies = joined
             .iter()
             .map(|re| Body::Ack {
