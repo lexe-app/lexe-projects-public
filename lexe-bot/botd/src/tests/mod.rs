@@ -3,6 +3,7 @@
 
 mod approvals;
 mod chats;
+mod forged;
 mod real_model;
 mod refusals;
 mod restart;
