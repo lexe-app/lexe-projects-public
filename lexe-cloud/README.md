@@ -51,17 +51,19 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/hosts/lexe-cloud-host.nix`: the host and its tenant slots, and
   `staging-log-policy.json`, the log its key service trusts.
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
-  Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`, and
-  `lexe-cloud-measure`, which predicts a UKI's Azure PCRs.
+  Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`,
+  `lexe-cloud-measure`, which predicts a UKI's Azure PCRs, and `botd`, from
+  lexe.bot's public workspace beside this one (`../lexe-bot`).
 - `nix/tests/tenant-service.nix`: two slots' instances of a tenant service
   at once, on a VM (see "Tenant services").
 
 ## Build
 
-`nix flake check path:./public/lexe-cloud` builds the host and checks
-formatting. `path:` copies the directory as is: new files need not be
-committed, but a Cargo `target/` in it is copied too, so build with
-`CARGO_TARGET_DIR` elsewhere.
+`nix flake check 'path:./public?dir=lexe-cloud'` builds the host and checks
+formatting. `botd` is built from `../lexe-bot`, so the flake's source is
+`public/`, both workspaces. `path:` copies the directory as is: new files
+need not be committed, but a Cargo `target/` in it is copied too, so build
+with `CARGO_TARGET_DIR` elsewhere.
 
 ## Building the image
 
@@ -87,15 +89,15 @@ Build on an x86_64-linux machine such as `lexe-dev-hetzner` (the Mac
 cannot); unprivileged user namespaces are not needed:
 
 ```sh
-rsync -a --delete --exclude=target public/lexe-cloud/ dev@167.235.130.194:lexe-cloud-image/
-ssh dev@167.235.130.194 'bash -lc "cd lexe-cloud-image && nix build --print-out-paths path:.#image-azure path:.#manifest"'
+rsync -a --delete --exclude=target public/ dev@167.235.130.194:lexe-cloud-image/
+ssh dev@167.235.130.194 'bash -lc "cd lexe-cloud-image && nix build --print-out-paths path:.?dir=lexe-cloud#image-azure path:.?dir=lexe-cloud#manifest"'
 ```
 
 To check that a build is reproducible, rebuild it in place; `--rebuild`
 fails if any output differs. On another machine, compare `sha256sum`s.
 
 ```sh
-nix build --rebuild path:.#nixosConfigurations.lexe-cloud-image.config.system.build.{initialRamdisk,intermediateImage,uki,image,azureImage}
+nix build --rebuild path:.?dir=lexe-cloud#nixosConfigurations.lexe-cloud-image.config.system.build.{initialRamdisk,intermediateImage,uki,image,azureImage}
 ```
 
 To boot it on Azure, upload the VHD into a standard disk (Azure takes
