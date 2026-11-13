@@ -335,13 +335,14 @@ impl KeyService {
     ///    floor ([`VerifiedTarget::verify`]).
     /// 3. Under one lock with what follows: the owner must still hold a
     ///    deposit, and both the owner and the target's VM be within their
-    ///    limits.
+    ///    limits, and the target's release must be no older than the floor as
+    ///    it is now, which another release may have raised meanwhile.
     /// 4. The provision key must not be for a blank disk, and must be the
     ///    attested target's, for the request's tenant, the deposit's instance
     ///    and data disk, and the nonce.
     /// 5. Seals the request, which expects an existing data disk and runs the
-    ///    deposit's tenant service, then counts and records the release and
-    ///    raises the floor.
+    ///    deposit's tenant service, then counts and records the release, and
+    ///    raises the floor, which only ever rises.
     pub fn release(
         &self,
         request: &ReleaseRequest,
@@ -374,6 +375,9 @@ impl KeyService {
         let now_instant = Instant::now();
         state.check_owner(owner, now_instant)?;
         state.check_host(&target.host, now_instant)?;
+        if let Some(floor) = &target.floor {
+            state.check_floor(floor)?;
+        }
         let deposit = state
             .owners
             .get(owner)
@@ -426,8 +430,8 @@ impl KeyService {
             "Released a deposit"
         );
         state.record(owner, record, now_instant);
-        if let Some(floor) = target.floor {
-            state.floor = floor;
+        if let Some(floor) = &target.floor {
+            state.raise_floor(floor);
         }
         Ok(sealed)
     }
@@ -477,6 +481,28 @@ impl KeyState {
             return Err(KeyServiceError::HostLimit(*host));
         }
         Ok(())
+    }
+
+    /// Checks that a target verified at `floor` is no older than the floor
+    /// is now.
+    fn check_floor(&self, floor: &Floor) -> Result<(), KeyServiceError> {
+        if floor.version < self.floor.version {
+            let msg = format!(
+                "Release {} is older than release {}, accepted since",
+                floor.version, self.floor.version,
+            );
+            return Err(KeyServiceError::TargetUntrusted(msg));
+        }
+        Ok(())
+    }
+
+    /// Raises the floor to `floor`, part by part, where it is higher.
+    fn raise_floor(&mut self, floor: &Floor) {
+        let Floor { tree_size, version } = floor;
+        self.floor.tree_size = self.floor.tree_size.max(*tree_size);
+        if *version > self.floor.version {
+            self.floor.version = version.clone();
+        }
     }
 
     /// Counts a release of `owner`'s deposit at `now` against both limits,
@@ -1358,6 +1384,28 @@ mod test {
         state.check_owner(&owner_pk(1), later).unwrap();
         let vm_a = Sha256Digest::new(sha256::digest(b"vm-a").to_array());
         state.check_host(&vm_a, later).unwrap();
+    }
+
+    /// The floor only rises: a target verified at an older floor is refused
+    /// once a release raised it, and a release at a smaller checkpoint
+    /// raises the version alone.
+    #[test]
+    fn the_floor_only_rises() {
+        let key_host = KeyHost::new(Log::new().policy(), "0.1.0");
+        let mut state = key_host.service.state.lock().unwrap();
+        state.raise_floor(&floor(5, "0.2.0"));
+        assert_eq!(state.floor, floor(5, "0.2.0"));
+
+        // Verified against the floor before that raise, then checked under
+        // the lock after it.
+        let err = state.check_floor(&floor(5, "0.1.0"));
+        assert_err(err, |e| matches!(e, KeyServiceError::TargetUntrusted(_)));
+        state.check_floor(&floor(9, "0.2.0")).unwrap();
+
+        state.raise_floor(&floor(3, "0.3.0"));
+        assert_eq!(state.floor, floor(5, "0.3.0"));
+        state.raise_floor(&floor(9, "0.1.0"));
+        assert_eq!(state.floor, floor(9, "0.3.0"));
     }
 
     /// An owner's records keep the latest [`MAX_RECORDS`] releases.

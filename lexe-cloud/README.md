@@ -681,14 +681,17 @@ A release, which the control plane asks for:
       collateral at hostd's own clock, whose measurements are that
       release's.
    3. Under one lock with what follows: the owner still holds a deposit,
-      and the owner and the target's VM are within their limits.
+      the owner and the target's VM are within their limits, and the
+      target's release is no older than the floor as it now is, which
+      another release may have raised since step 2.
    4. The provision key is for an existing data disk or one not attached yet,
       never a blank one (409 `Conflict`), and the attested certificate's key
       signed it for `tenant_id`, the deposit's instance and data disk, and
       the nonce (403 `TargetUntrusted`).
    5. hostd seals the deposit's provision request to it, with
       `expect_existing`, the deposit's tenant service and `wait: claimed`,
-      counts and records the release, and raises its floor.
+      counts and records the release, and raises its floor, which only
+      ever rises.
 
 `POST /keys/records` with `{ owner, nonce, user_sig }`, signed by the owner
 (403 `NotOwner`), answers `{ records, sig }`: the JSON of the owner's
