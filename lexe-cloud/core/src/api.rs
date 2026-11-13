@@ -550,10 +550,14 @@ pub struct SponsoredDesktopRequest {
     pub grant: SignedRequest,
 }
 
-/// `POST /api/v1/sponsor/desktops/{user_pk}/wake`'s body, empty, so that
-/// options can be added.
+/// `POST /api/v1/sponsor/desktops/{user_pk}/wake`'s body.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SponsoredWakeRequest {}
+pub struct SponsoredWakeRequest {
+    /// Have the key service provision the desktop with its user's deposit,
+    /// with nobody present.
+    #[serde(default)]
+    pub unattended: bool,
+}
 
 /// A desktop as its sponsor sees it: `GET /api/v1/sponsor/desktops/{user_pk}`,
 /// and what the sponsor's other routes for it return.
