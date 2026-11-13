@@ -132,6 +132,12 @@ pub trait Platform: MaybeSendSync + 'static {
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
+    /// Stores each of `writes` as [`Self::store`] does, all or none.
+    fn store_all(
+        &self,
+        writes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
+
     /// Whether secrets stored here are kept where only this user and app
     /// can read them, such as the OS keychain. If so, the client keeps the
     /// account's seed across restarts, and stays unlocked; if not, it keeps

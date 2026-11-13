@@ -164,17 +164,36 @@ impl WebPlatform {
         key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.set_all(name, vec![(key, value)])
+    }
+
+    /// Sets or deletes each key of `writes` in store `name`, in one
+    /// transaction, which commits only if every request succeeds.
+    fn set_all(
+        &self,
+        name: &'static str,
+        writes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
         let mode = IdbTransactionMode::Readwrite;
         self.with_store(name, mode, async move |store| {
-            let key = JsValue::from(key);
-            let request = match value {
-                Some(value) => {
-                    let value = Uint8Array::from(value.as_slice());
-                    store.put_with_key(&value, &key)
-                }
-                None => store.delete(&key),
-            };
-            helpers::done(&request.map_err(storage)?).await.map(drop)
+            let mut last = None;
+            for (key, value) in writes {
+                let key = JsValue::from(key);
+                let request = match value {
+                    Some(value) => {
+                        let value = Uint8Array::from(value.as_slice());
+                        store.put_with_key(&value, &key)
+                    }
+                    None => store.delete(&key),
+                };
+                last = Some(request.map_err(storage)?);
+            }
+            // A transaction's requests complete in order, and one that
+            // fails aborts the rest.
+            match last {
+                Some(last) => helpers::done(&last).await.map(drop),
+                None => Ok(()),
+            }
         })
     }
 }
@@ -530,6 +549,13 @@ impl Platform for WebPlatform {
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
         self.set(Self::KV, key, value)
+    }
+
+    fn store_all(
+        &self,
+        writes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.set_all(Self::KV, writes)
     }
 
     fn keeps_secrets(&self) -> bool {

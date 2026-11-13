@@ -1,14 +1,20 @@
 //! The outbox as the device keeps it: each record of this device's that the
-//! log doesn't have yet, stored as soon as it is written and whatever the
-//! sync's state, so that it survives a restart before it is appended. Each
-//! is a blob sealed under the log key, stored under its `n`, and an index
-//! lists them, with the hashes of those the log took lately. Only what is
-//! stored is sent.
+//! log doesn't have yet, stored as soon as it can be and whatever the sync's
+//! state, so that it survives a restart before it is appended. Each is a
+//! blob sealed under the log key, stored under its `n`, and an index lists
+//! them, with the hashes of those the log took lately. A record and the
+//! index that names it are stored as one, and only then is it sent.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
-use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use futures_util::StreamExt;
+use futures_channel::{
+    mpsc::{UnboundedReceiver, UnboundedSender},
+    oneshot,
+};
+use futures_util::{
+    StreamExt,
+    future::{self, Either},
+};
 use lexe_bot_core::{ids::BlobHash, seal::LogKey};
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::SysRng;
@@ -19,6 +25,14 @@ use crate::{
     remote::{Ctx, TaskError},
     view::{ErrorKind, ErrorView},
 };
+
+/// What the outbox's keeper is told.
+pub(super) enum Keep {
+    /// The outbox changed.
+    Changed,
+    /// Store what isn't, then answer.
+    Flush(oneshot::Sender<()>),
+}
 
 /// The outbox's index, as the device keeps it.
 #[derive(Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -31,13 +45,18 @@ struct Index {
 
 impl Ctx {
     const OUTBOX: &str = "outbox";
+    /// How soon a failed store is tried again, at first.
+    const KEEP_RETRY: Duration = match cfg!(test) {
+        true => Duration::from_millis(50),
+        false => Duration::from_secs(1),
+    };
 
     /// Keeps the outbox as it changes, while the account is unlocked:
     /// `changed` says when it did, and `kept` tells the sync task once what
     /// it may send has. `stored` is what the device kept already.
     pub(super) async fn keep_outbox(
         &self,
-        mut changed: UnboundedReceiver<()>,
+        mut changed: UnboundedReceiver<Keep>,
         kept: UnboundedSender<()>,
     ) {
         let mut stored = match self.load_index().await {
@@ -47,88 +66,114 @@ impl Ctx {
                 Index::default()
             }
         };
+        let mut flushes = Vec::<oneshot::Sender<()>>::new();
+        // While stores fail, how long until the next try.
+        let mut retry = None;
         loop {
-            if let Err(e) = self.keep_changes(&mut stored).await {
-                self.error(e);
+            match self.keep_changes(&mut stored).await {
+                Ok(()) => {
+                    retry = None;
+                    for flushed in flushes.drain(..) {
+                        let _ = flushed.send(());
+                    }
+                    let _ = kept.unbounded_send(());
+                }
+                Err(TaskError::Stopped) => return,
+                Err(e) => {
+                    // Said once, while it keeps failing.
+                    if retry.is_none() {
+                        self.error(e);
+                    }
+                    let after =
+                        retry.map_or(Self::KEEP_RETRY, |after| after * 2);
+                    retry = Some(after.min(Self::MAX_BACKOFF));
+                }
             }
-            let _ = kept.unbounded_send(());
-            if changed.next().await.is_none() {
-                return;
+
+            // Until a change, or the next try.
+            let next = match retry {
+                None => changed.next().await,
+                Some(after) => {
+                    let sleep = self.platform.sleep(after);
+                    match future::select(changed.next(), sleep).await {
+                        Either::Left((next, _)) => next,
+                        Either::Right(((), _)) => continue,
+                    }
+                }
+            };
+            match next {
+                Some(Keep::Changed) => (),
+                Some(Keep::Flush(flushed)) => flushes.push(flushed),
+                None => return,
             }
         }
     }
 
-    /// Stores what was written since, then the index, then deletes what the
-    /// log took, so that the index never names a record that isn't there.
+    /// Stores what was written since, the index that names it, and the
+    /// deletion of what the log took, as one; then what was written may be
+    /// sent.
     async fn keep_changes(&self, stored: &mut Index) -> Result<(), TaskError> {
         let keys = self.me.as_ref().ok_or(TaskError::Stopped)?.keys.clone();
-        let log_key = &keys.log;
-        let new = self.read_account(|account| {
-            let outbox = account.state.outbox.iter();
-            outbox
-                .filter(|mine| !mine.kept)
-                .cloned()
-                .collect::<Vec<_>>()
+        let (new, index) = self.read_account(|account| {
+            let state = &account.state;
+            let outbox = state.outbox.iter();
+            let new = outbox.filter(|mine| !mine.kept).cloned();
+            let index = Index {
+                ns: state.outbox.iter().map(|mine| mine.record.n).collect(),
+                recent: state.recent.iter().copied().collect(),
+            };
+            (new.collect::<Vec<_>>(), index)
         })?;
-        for mine in new {
-            let n = mine.record.n;
-            if let Err(e) = self.store_outgoing(log_key, &mine).await {
-                // What came after it goes too, or this device's count would
-                // skip.
-                self.update_account(|account| {
-                    let outbox = &mut account.state.outbox;
-                    outbox.retain(|mine| mine.kept || mine.record.n < n);
-                    let what = account::describe(&mine.record.body);
-                    let message =
-                        format!("Not saved, so not sent: {what}: {e}");
-                    account
-                        .state
-                        .errors
-                        .push(ErrorView::new(ErrorKind::Other, message));
-                });
-                break;
-            }
-            self.update_account(|account| {
-                let outbox = account.state.outbox.iter_mut();
-                if let Some(mine) = outbox.into_iter().find(|m| m.record.n == n)
-                {
-                    mine.kept = true;
-                }
-            });
-        }
-
-        let index = self.read_account(|account| Index {
-            ns: account.state.outbox.iter().map(|m| m.record.n).collect(),
-            recent: account.state.recent.iter().copied().collect(),
-        })?;
-        if index == *stored {
+        if new.is_empty() && index == *stored {
             return Ok(());
         }
+
+        let mut writes = Vec::with_capacity(new.len() + 1);
+        for mine in &new {
+            let blob = Self::seal_outgoing(&keys.log, mine)?;
+            writes.push((helpers::key(mine.record.n), Some(blob)));
+        }
         let json = serde_json::to_vec(&index).expect("Serializes");
-        self.platform.store(Self::OUTBOX.into(), Some(json)).await?;
-        // A record the index doesn't name is never read, so one that stays
-        // only takes space.
-        for n in stored.ns.iter().filter(|n| !index.ns.contains(n)) {
-            let _ = self.platform.store(helpers::key(*n), None).await;
+        writes.push((Self::OUTBOX.to_owned(), Some(json)));
+        let taken = stored.ns.iter().filter(|n| !index.ns.contains(n));
+        writes.extend(taken.map(|n| (helpers::key(*n), None)));
+        if let Err(e) = self.platform.store_all(writes).await {
+            let message = match new.first() {
+                Some(mine) => {
+                    let what = account::describe(&mine.record.body);
+                    format!("Not saved yet, so not sent: {what}: {e}")
+                }
+                None => format!("Not saved: {e}"),
+            };
+            return Err(TaskError::Other(ErrorView::new(
+                ErrorKind::Other,
+                message,
+            )));
         }
         *stored = index;
+
+        self.update_account(|account| {
+            let outbox = account.state.outbox.iter_mut();
+            let is_new = |mine: &&mut Outgoing| {
+                new.iter().any(|new| new.record.n == mine.record.n)
+            };
+            for mine in outbox.filter(is_new) {
+                mine.kept = true;
+            }
+        });
         Ok(())
     }
 
-    /// Stores `mine`: its blob's hash, then the blob.
-    async fn store_outgoing(
-        &self,
+    /// `mine`, as it is stored: its blob's hash, then the blob.
+    fn seal_outgoing(
         log_key: &LogKey,
         mine: &Outgoing,
-    ) -> Result<(), TaskError> {
+    ) -> Result<Vec<u8>, TaskError> {
         let json = serde_json::to_vec(mine).expect("Serializes");
         let sealed = log_key
             .seal_blob(&mut SysRng::new(), &json)
             .map_err(|e| TaskError::storage(e.to_string()))?;
-        let value = [sealed.hash.as_slice(), &sealed.data].concat();
-        let key = helpers::key(mine.record.n);
-        self.platform.store(key, Some(value)).await?;
-        Ok(())
+        Ok([sealed.hash.as_slice(), &sealed.data].concat())
     }
 
     async fn load_index(&self) -> Result<Index, TaskError> {

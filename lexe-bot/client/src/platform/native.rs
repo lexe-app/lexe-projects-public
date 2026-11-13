@@ -28,7 +28,8 @@ use crate::platform::{
     KeptData, Lease, Method, Platform, PlatformError, Socket, SocketMessage,
 };
 
-/// The app's [`Platform`].
+/// The app's [`Platform`]. A clone shares its database.
+#[derive(Clone)]
 pub struct NativePlatform {
     runtime: Handle,
     http: reqwest::Client,
@@ -448,6 +449,19 @@ impl Platform for NativePlatform {
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
         self.db(move |db| helpers::set(db, "kv", &key, value.as_deref()))
+    }
+
+    fn store_all(
+        &self,
+        writes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.db(move |db| {
+            let tx = db.transaction()?;
+            for (key, value) in &writes {
+                helpers::set(&tx, "kv", key, value.as_deref())?;
+            }
+            tx.commit()
+        })
     }
 
     fn keeps_secrets(&self) -> bool {

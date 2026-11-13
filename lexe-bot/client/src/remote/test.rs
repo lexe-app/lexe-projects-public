@@ -953,12 +953,21 @@ impl Platform for TestPlatform {
         key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        let write = key.starts_with("outbox/") && value.is_some();
+        self.store_all(vec![(key, value)])
+    }
+
+    fn store_all(
+        &self,
+        writes: Vec<(String, Option<Vec<u8>>)>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let write = writes
+            .iter()
+            .any(|(key, value)| key.starts_with("outbox/") && value.is_some());
         if write && self.full.load(Ordering::SeqCst) {
             let full = PlatformError::Storage("The disk is full".to_owned());
             return Box::pin(async { Err(full) });
         }
-        self.native.store(key, value)
+        self.native.store_all(writes)
     }
 
     fn keeps_secrets(&self) -> bool {
@@ -1902,7 +1911,13 @@ async fn repairs_only_the_home_it_made() {
     let live = |w: &Watch| matches!(w.sync(), Some(SyncState::Live));
     other_watch.until("live", live).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(platform.servers().logs.get(&number).is_none_or(Vec::is_empty));
+    assert!(
+        platform
+            .servers()
+            .logs
+            .get(&number)
+            .is_none_or(Vec::is_empty)
+    );
     drop(other_watch);
     drop(other);
 
@@ -1920,10 +1935,10 @@ async fn repairs_only_the_home_it_made() {
     assert_eq!(made, None);
 }
 
-/// A write that the device can't store is taken back, with an error that
-/// names it, and sent nowhere.
+/// A write that the device can't store is sent nowhere, with an error that
+/// names it, until it is stored, which is tried again meanwhile.
 #[tokio::test]
-async fn a_write_not_kept_is_taken_back() {
+async fn sends_a_write_once_stored() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
@@ -1944,17 +1959,55 @@ async fn a_write_not_kept_is_taken_back() {
         "{:?}",
         watch.errors
     );
-    watch.until("no chat", |w| w.chats.is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(platform.servers().logs[&number].len(), 1);
+    assert_eq!(watch.chats.len(), 1);
 
     platform.full.store(false, Ordering::SeqCst);
-    client.dispatch(Intent::Send {
-        chat: None,
-        text: "Again".to_owned(),
-        model: None,
-    });
     log_holds(&platform, number, 2).await;
     let model = Writer::of(&client).read(&platform.servers());
     assert_eq!(model.rejected(), []);
+}
+
+/// A client asked for the account first stores what it wrote, so that the
+/// client that takes it sends it.
+#[tokio::test]
+async fn stores_what_it_wrote_before_it_lets_go() {
+    let (first, platform) = client();
+    let mut watch = Watch::new(&first);
+    sign_up(&first, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    log_holds(&platform, number, 1).await;
+
+    platform.full.store(true, Ordering::SeqCst);
+    first.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    watch.until("not stored", |w| !w.errors.is_empty()).await;
+
+    // Another tab, of the same storage.
+    let tab = Arc::new(TestPlatform {
+        native: platform.native.clone(),
+        servers: platform.servers.clone(),
+        full: AtomicBool::new(false),
+        leases: platform.leases.clone(),
+    });
+    let second = Client::new(config(), tab);
+    let mut second_watch = Watch::new(&second);
+    second_watch
+        .until("open elsewhere", |w| {
+            matches!(w.session, Some(SessionView::OpenElsewhere { .. }))
+        })
+        .await;
+    second.dispatch(Intent::UseHere);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    platform.full.store(false, Ordering::SeqCst);
+    second_watch.until("ready", Watch::ready).await;
+    log_holds(&platform, number, 2).await;
 }
 
 /// Of a record its writer didn't sign, the replica keeps only the hash, and

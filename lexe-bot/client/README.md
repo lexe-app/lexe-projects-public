@@ -39,6 +39,10 @@ IndexedDB, and the account's seed in memory only: after a reload, the account
 is `locked` until the password unlocks it.
 What the user does shows at once, and stays on the device, sealed, until the
 server has it, so it survives a reload or a spell offline.
+It is sent only once stored, and a store that fails is tried again until it
+succeeds. `dispatch` returns at once, so storing follows a moment after: a
+crash in that moment loses what was shown, a known limit.
+A tab asked to let go of the account first stores what it hasn't.
 
 What the client reads off the network is capped by size before it is
 buffered, with one exception a page can't avoid: a browser takes a whole

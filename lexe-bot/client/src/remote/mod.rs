@@ -25,7 +25,7 @@ use futures_channel::{
 };
 use futures_util::{
     StreamExt,
-    future::{AbortHandle, Abortable},
+    future::{self, AbortHandle, Abortable},
 };
 use lexe_bot_core::{
     api::{
@@ -48,6 +48,7 @@ use crate::{
     platform::{BoxFuture, Lease, Platform, PlatformError},
     remote::{
         http::{ApiError, Http},
+        outbox::Keep,
         sessions::Command,
     },
     view::{ErrorKind, ErrorView, HomeState, ModelView},
@@ -99,7 +100,7 @@ struct Shared {
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the outbox's keeper that the outbox changed.
-    outbox: Option<UnboundedSender<()>>,
+    outbox: Option<UnboundedSender<Keep>>,
     /// The account's intents, which one task runs in turn.
     intents: Option<UnboundedSender<Job>>,
     /// This client's hold on what the device keeps, while it has it.
@@ -285,6 +286,9 @@ impl Ctx {
     /// How many times `use_here` tries for the lease, and how far apart.
     const LEASE_TRIES: u32 = 40;
     const LEASE_RETRY: Duration = Duration::from_millis(250);
+    /// How long a client asked for the lease waits to store what it wrote,
+    /// within the time the asker tries for.
+    const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// Takes the lease, unless another client holds it: whether it did.
     async fn take_lease(&self) -> bool {
@@ -337,8 +341,10 @@ impl Ctx {
         }));
     }
 
-    /// Lets the lease go to the client that asked: the account locks here.
+    /// Lets the lease go to the client that asked, once what this one wrote
+    /// is stored: the account locks here.
     async fn release(&self) {
+        self.flush_outbox().await;
         self.end_session().await;
         self.lock().lease = None;
         self.set_session(Session::OpenElsewhere { error: None });
@@ -618,7 +624,20 @@ impl Ctx {
     /// Tells the outbox's keeper that the outbox changed.
     fn outbox_changed(&self) {
         if let Some(outbox) = &self.lock().outbox {
-            let _ = outbox.unbounded_send(());
+            let _ = outbox.unbounded_send(Keep::Changed);
+        }
+    }
+
+    /// Waits until the outbox's keeper stored what it hadn't, for
+    /// [`Self::FLUSH_TIMEOUT`] at most.
+    async fn flush_outbox(&self) {
+        let (flushed, stored) = oneshot::channel();
+        let asked = self.lock().outbox.as_ref().is_some_and(|outbox| {
+            outbox.unbounded_send(Keep::Flush(flushed)).is_ok()
+        });
+        if asked {
+            let timeout = self.platform.sleep(Self::FLUSH_TIMEOUT);
+            future::select(stored, timeout).await;
         }
     }
 
