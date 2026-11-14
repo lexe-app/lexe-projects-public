@@ -226,6 +226,12 @@ export type ErrorView = { kind: ErrorKind,
  */
 message: string, };
 
+/**
+ * What a fake client starts as, by its name, such as `sync_offline`, so
+ * that a UI can show screens that the fake's flows don't reach.
+ */
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed";
+
 export type HomeKind = "cloud" | "machine";
 
 /**

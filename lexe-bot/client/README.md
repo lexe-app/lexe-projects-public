@@ -24,7 +24,7 @@ needs `esnext` in its `lib`.
 import init, { Client, type Update } from "./lexe_bot_wasm.js";
 
 await init();
-const client = Client.fake(true); // false: start signed out
+const client = Client.fake("signed_in"); // a `FakeScenario`
 const subscription = client.subscribe((update: Update) => {
   // Apply the update; see below.
 });
@@ -68,7 +68,7 @@ keystroke; natively it is `password::check_password`.
 `subscribe` calls back from the event loop, never during `dispatch`.
 `just wasm-smoke` builds the module and drives the fake through a chat from
 Node, with `../wasm/smoke.mjs`, which is also an example of applying updates.
-Node has no Web Locks, so it takes `Client.fakeForTests(signedIn)`, whose
+Node has no Web Locks, so it takes `Client.fakeForTests(scenario)`, whose
 clients all get the account; elsewhere, a client without Web Locks shows
 `failed`.
 
@@ -80,7 +80,7 @@ whose timer is enabled:
 ```rust
 let runtime = tokio::runtime::Handle::current();
 let platform = Arc::new(NativePlatform::new(runtime));
-let client = Client::fake(platform, true);
+let client = Client::fake(platform, Scenario::SignedIn);
 let mut updates = client.subscribe(); // a `Stream` of `Update`s
 client.dispatch(Intent::Send {
     chat: None,
@@ -147,6 +147,19 @@ those of the real client.
   for, but runs none.
 - One tab at a time has the account, as with the real client: a second
   shows `open_elsewhere` until `use_here`.
+
+It starts as its scenario (`FakeScenario`, `fake::Scenario`) says, which it
+takes by name, through the same reducers and views as the real client:
+
+| Scenario | Starts |
+|---|---|
+| `signed_out` | signed out |
+| `signed_in` | signed in |
+| `invite_required` | signed out, where a `sign_up` without an invite ends `signed_out` with an `invite` error, and one with any invite goes on |
+| `sign_up_unfinished` | signed out with `sign_up_unfinished`: a `sign_up` with any password but `wrong password` finishes it, and `discard_sign_up` forgets it |
+| `sync_offline` | signed in, with `sync` `offline`: what the user writes stays pending |
+| `sync_refused` | signed in, with `sync` `refused`: what the user writes stays pending |
+| `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails |
 
 ## Intents
 

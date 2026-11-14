@@ -21,9 +21,11 @@
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
 //!   one, and "fail" a turn that fails. A turn waiting for an approval goes on
 //!   once it is answered. `stop` stops a turn, waiting or not.
+//! - A [`Scenario`] starts it in a state that these flows don't reach.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    str::FromStr,
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
@@ -44,11 +46,14 @@ use lexe_crypto::{
     rng::{RngExt, SysRng},
 };
 use secrecy::ExposeSecret;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+#[cfg(feature = "ts")]
+use ts_rs::TS;
 
 use crate::{
     account::AccountState,
-    client::{Account, Backend, Client, Effect, Inner, Session},
+    client::{Account, Backend, Client, Effect, Inner, Session, State},
     intent::Intent,
     keys::Keys,
     password::check_password,
@@ -64,14 +69,49 @@ pub const WRONG_PASSWORD: &str = "wrong password";
 /// The code that pairs this device with the fake's machine home.
 pub const PAIRING_CODE: &str = "1234 5678";
 
+/// What a fake client starts as, by its name, such as `sync_offline`, so
+/// that a UI can show screens that the fake's flows don't reach.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(rename = "FakeScenario"))]
+#[serde(rename_all = "snake_case")]
+pub enum Scenario {
+    SignedOut,
+    SignedIn,
+    /// Signed out, where a sign-up needs an invite: one without fails with
+    /// an `invite` error, while one with any invite goes on.
+    InviteRequired,
+    /// Signed out, with a sign-up begun on this device that may have gone
+    /// through: `sign_up` with any password but [`WRONG_PASSWORD`] finishes
+    /// it.
+    SignUpUnfinished,
+    /// Signed in, with the server out of reach: what the user writes stays
+    /// pending.
+    SyncOffline,
+    /// Signed in, with the server's log refused for good: what the user
+    /// writes stays pending.
+    SyncRefused,
+    /// Signed in, with the cloud home's start failed, as each wake's does.
+    CloudStartFailed,
+}
+
+impl FromStr for Scenario {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        let name = serde_json::Value::String(name.to_owned());
+        serde_json::from_value(name.clone())
+            .map_err(|_| format!("The fake has no scenario {name}"))
+    }
+}
+
 impl Client {
-    /// A client of the fake account on `platform`: signed out, or signed in
-    /// if `signed_in`. See the [module docs](self).
-    pub fn fake(platform: Arc<dyn Platform>, signed_in: bool) -> Self {
+    /// A client of the fake account on `platform`, starting as `scenario`
+    /// says. See the [module docs](self).
+    pub fn fake(platform: Arc<dyn Platform>, scenario: Scenario) -> Self {
         let world = World::seed(platform.now_ms());
         let backend = FakeBackend {
             world: Arc::new(Mutex::new(world)),
-            signed_in,
+            scenario,
             lease: Arc::default(),
         };
         Self::with_backend(platform, Session::Starting, Box::new(backend))
@@ -80,8 +120,7 @@ impl Client {
 
 struct FakeBackend {
     world: Arc<Mutex<World>>,
-    /// Whether the account starts signed in.
-    signed_in: bool,
+    scenario: Scenario,
     /// As the real client's: one client at a time has the account.
     lease: Arc<Mutex<Option<Lease>>>,
 }
@@ -143,7 +182,7 @@ struct Ctx {
     world: Arc<Mutex<World>>,
     client: Weak<Inner>,
     platform: Arc<dyn Platform>,
-    signed_in: bool,
+    scenario: Scenario,
     lease: Arc<Mutex<Option<Lease>>>,
 }
 
@@ -186,7 +225,7 @@ impl FakeBackend {
             world: self.world.clone(),
             client: Arc::downgrade(inner),
             platform: inner.platform.clone(),
-            signed_in: self.signed_in,
+            scenario: self.scenario,
             lease: self.lease.clone(),
         }
     }
@@ -219,11 +258,7 @@ impl Ctx {
                     let session = Session::OpenElsewhere { error: None };
                     ctx.update(|current| *current = session);
                 }));
-                let session = match self.signed_in {
-                    true => Session::Ready(Box::new(self.lock().account())),
-                    false => Session::SignedOut { error: None },
-                };
-                return self.update(|current| *current = session);
+                return self.start();
             }
             self.platform.sleep(Duration::from_millis(250)).await;
         }
@@ -247,8 +282,13 @@ impl Ctx {
         }
         match intent {
             Intent::SignUp {
-                password, email, ..
-            } => self.sign_up(password, email).await,
+                password,
+                email,
+                invite,
+            } => self.sign_up(password, email, invite).await,
+            Intent::DiscardSignUp => self.update_state(|state| {
+                state.sign_up_unfinished = false;
+            }),
             Intent::SignIn { account, password } =>
                 self.sign_in(account, password).await,
             Intent::Recover {
@@ -275,14 +315,35 @@ impl Ctx {
         }
     }
 
-    async fn sign_up(&self, password: String, email: Option<String>) {
-        if let Err(error) = check_password(&password, email.as_deref()) {
+    async fn sign_up(
+        &self,
+        password: String,
+        email: Option<String>,
+        invite: Option<String>,
+    ) {
+        // A sign-up this device began takes its own password, which the
+        // fake takes to be any but the wrong one.
+        let unfinished = self.read_state(|state| state.sign_up_unfinished);
+        if !unfinished
+            && let Err(error) = check_password(&password, email.as_deref())
+        {
             return self.signed_out(error);
         }
         self.step(SessionTask::SignUp, SessionStep::Stretching)
             .await;
+        if unfinished && password == WRONG_PASSWORD {
+            let message = "Not the password of the sign-up this device began";
+            return self
+                .signed_out(ErrorView::new(ErrorKind::BadLogin, message));
+        }
         self.step(SessionTask::SignUp, SessionStep::Contacting)
             .await;
+        let invited = invite.is_some_and(|invite| !invite.trim().is_empty());
+        if self.scenario == Scenario::InviteRequired && !invited {
+            let message = "A signup needs an invite, and had none, or one \
+                           already used";
+            return self.signed_out(ErrorView::new(ErrorKind::Invite, message));
+        }
 
         let code = BotSeed::from_rng(&mut SysRng::new()).recovery_code();
         let code = code.expose_secret().clone();
@@ -292,9 +353,10 @@ impl Ctx {
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
         // Holding the world, so no record reaches the client between reading
         // the log and the change.
-        let account = Box::new(world.account());
-        self.update(|session| {
-            *session = Session::RecoveryCode { code, account };
+        let account = Box::new(self.scenario_account(&world));
+        self.update_state(|state| {
+            state.sign_up_unfinished = false;
+            state.session = Session::RecoveryCode { code, account };
         });
     }
 
@@ -398,16 +460,88 @@ impl Ctx {
         let mut world = self.lock();
         world.account = number;
         // Holding the world, as in `sign_up`.
-        let account = Box::new(world.account());
+        let account = Box::new(self.scenario_account(&world));
         self.update(|session| *session = Session::Ready(account));
+    }
+
+    /// Shows the account as the scenario starts it.
+    fn start(&self) {
+        let account = match self.scenario {
+            Scenario::SignedOut
+            | Scenario::InviteRequired
+            | Scenario::SignUpUnfinished => None,
+            Scenario::SignedIn
+            | Scenario::SyncOffline
+            | Scenario::SyncRefused
+            | Scenario::CloudStartFailed => {
+                let world = self.lock();
+                Some(Box::new(self.scenario_account(&world)))
+            }
+        };
+        let unfinished = self.scenario == Scenario::SignUpUnfinished;
+        self.update_state(|state| {
+            state.sign_up_unfinished = unfinished;
+            state.session = match account {
+                Some(account) => Session::Ready(account),
+                None => Session::SignedOut { error: None },
+            };
+        });
+    }
+
+    /// The account as a client that just read the whole log has it, and
+    /// as the scenario has it stand.
+    fn scenario_account(&self, world: &World) -> Account {
+        let mut account = world.account();
+        let state = &mut account.state;
+        match self.scenario {
+            Scenario::SyncOffline => {
+                let error = "Network error: lexe.bot can't be reached";
+                let error = ErrorView::new(ErrorKind::Network, error);
+                state.sync = SyncState::Offline { error };
+            }
+            Scenario::SyncRefused => {
+                let error = "The server's log differs from this device's \
+                             copy, so it is no longer synced";
+                let error = ErrorView::new(ErrorKind::Other, error);
+                state.sync = SyncState::Refused { error };
+            }
+            Scenario::CloudStartFailed => {
+                let clouds = world.homes.values();
+                let clouds = clouds.filter(|home| home.kind == HomeKind::Cloud);
+                for cloud in clouds {
+                    let failed = HomeState::Failed {
+                        error: Self::start_failed(),
+                    };
+                    state.connections.insert(cloud.id, failed);
+                }
+            }
+            Scenario::SignedOut
+            | Scenario::SignedIn
+            | Scenario::InviteRequired
+            | Scenario::SignUpUnfinished => (),
+        }
+        account
+    }
+
+    /// Why a cloud home's start failed, in [`Scenario::CloudStartFailed`].
+    fn start_failed() -> ErrorView {
+        let message = "The cloud home's host took too long to start";
+        ErrorView::new(ErrorKind::Other, message)
     }
 }
 
 // --- Homes --- //
 
 impl Ctx {
-    /// Appends the client's uploads to the log, and gets its homes working.
+    /// Appends the client's uploads to the log, and gets its homes working:
+    /// none while the scenario has the server out of reach or refused.
     fn upload(&self) {
+        if matches!(
+            self.scenario,
+            Scenario::SyncOffline | Scenario::SyncRefused
+        ) {
+            return;
+        }
         let mut world = self.lock();
         let uploads = std::mem::take(&mut world.uploads);
         for record in uploads {
@@ -481,6 +615,11 @@ impl Ctx {
         for (step, millis) in steps {
             self.connection(home, HomeState::Waking { step });
             self.platform.sleep(Duration::from_millis(millis)).await;
+        }
+        if self.scenario == Scenario::CloudStartFailed {
+            self.lock().home(home).waking = false;
+            let error = Self::start_failed();
+            return self.connection(home, HomeState::Failed { error });
         }
         {
             let mut world = self.lock();
@@ -1143,9 +1282,20 @@ impl Ctx {
 
     /// Changes the client's session, if the client is still there.
     fn update(&self, change: impl FnOnce(&mut Session)) {
+        self.update_state(|state| change(&mut state.session));
+    }
+
+    fn update_state(&self, change: impl FnOnce(&mut State)) {
         if let Some(client) = self.client.upgrade() {
-            client.update(|state| change(&mut state.session));
+            client.update(change);
         }
+    }
+
+    fn read_state<R: Default>(&self, read: impl FnOnce(&State) -> R) -> R {
+        self.client
+            .upgrade()
+            .map(|client| client.read(read))
+            .unwrap_or_default()
     }
 
     fn with_model<R>(&self, home: HomeId, read: impl FnOnce(&Model) -> R) -> R {
@@ -2070,6 +2220,14 @@ mod test {
         matches!(mirror.session, Some(SessionView::Ready { .. }))
     }
 
+    fn sync_state(mirror: &Mirror) -> Option<SyncState> {
+        match &mirror.session {
+            Some(SessionView::Ready { account }) =>
+                Some(account.sync.state.clone()),
+            _ => None,
+        }
+    }
+
     fn signed_out_with(kind: ErrorKind) -> impl Fn(&Mirror) -> bool {
         move |mirror| match &mirror.session {
             Some(SessionView::SignedOut { error: Some(e), .. }) =>
@@ -2093,9 +2251,9 @@ mod test {
         }
     }
 
-    fn client(signed_in: bool) -> Client {
+    fn client(scenario: Scenario) -> Client {
         let platform = Arc::new(NativePlatform::new(Handle::current()));
-        Client::fake(platform, signed_in)
+        Client::fake(platform, scenario)
     }
 
     fn sign_in(password: &str) -> Intent {
@@ -2107,7 +2265,7 @@ mod test {
 
     #[tokio::test(start_paused = true)]
     async fn signs_in_locks_and_unlocks() {
-        let client = client(false);
+        let client = client(Scenario::SignedOut);
         let mut ui = Ui::new(&client);
         ui.until("session", |m| m.session.is_some()).await;
 
@@ -2169,7 +2327,7 @@ mod test {
 
     #[tokio::test(start_paused = true)]
     async fn signs_up_with_a_recovery_code() {
-        let client = client(false);
+        let client = client(Scenario::SignedOut);
         let mut ui = Ui::new(&client);
         client.dispatch(Intent::SignUp {
             password: "password1".to_owned(),
@@ -2199,11 +2357,189 @@ mod test {
         assert_eq!(ui.mirror.homes.len(), 1);
     }
 
+    /// Each scenario parses from its name, as a page's query string or an
+    /// app's build define gives it, and nothing else does.
+    #[test]
+    fn parses_scenarios_by_name() {
+        let names = [
+            ("signed_out", Scenario::SignedOut),
+            ("signed_in", Scenario::SignedIn),
+            ("invite_required", Scenario::InviteRequired),
+            ("sign_up_unfinished", Scenario::SignUpUnfinished),
+            ("sync_offline", Scenario::SyncOffline),
+            ("sync_refused", Scenario::SyncRefused),
+            ("cloud_start_failed", Scenario::CloudStartFailed),
+        ];
+        for (name, scenario) in names {
+            assert_eq!(name.parse::<Scenario>(), Ok(scenario));
+        }
+        assert!("SignedIn".parse::<Scenario>().is_err());
+    }
+
+    /// Signed out, until it signs up: alike in both plain scenarios.
+    #[tokio::test(start_paused = true)]
+    async fn starts_signed_out_or_in() {
+        let client = client(Scenario::SignedOut);
+        let mut ui = Ui::new(&client);
+        ui.until("signed out", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::SignedOut {
+                    error: None,
+                    sign_up_unfinished: false,
+                })
+            )
+        })
+        .await;
+
+        let client = self::client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        assert_eq!(sync_state(&ui.mirror), Some(SyncState::Live));
+    }
+
+    /// Where an invite is required, a sign-up without one fails as the
+    /// server's refusal does, and one with an invite goes on.
+    #[tokio::test(start_paused = true)]
+    async fn requires_an_invite() {
+        let client = client(Scenario::InviteRequired);
+        let mut ui = Ui::new(&client);
+        let sign_up = |invite: Option<&str>| Intent::SignUp {
+            password: "a long and unusual passphrase".to_owned(),
+            email: None,
+            invite: invite.map(str::to_owned),
+        };
+        client.dispatch(sign_up(None));
+        ui.until("no invite", signed_out_with(ErrorKind::Invite))
+            .await;
+        client.dispatch(sign_up(Some("LEXE-1234")));
+        ui.until("code", |m| {
+            matches!(m.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+    }
+
+    /// A sign-up left unfinished shows on the signed-out view; the wrong
+    /// password doesn't finish it, any other does, and discarding forgets
+    /// it.
+    #[tokio::test(start_paused = true)]
+    async fn finishes_or_discards_an_unfinished_sign_up() {
+        let unfinished = |error: Option<ErrorKind>| {
+            move |m: &Mirror| match &m.session {
+                Some(SessionView::SignedOut {
+                    error: e,
+                    sign_up_unfinished: true,
+                }) => e.as_ref().map(|e| e.kind) == error,
+                _ => false,
+            }
+        };
+        let sign_up = |password: &str| Intent::SignUp {
+            password: password.to_owned(),
+            email: None,
+            invite: None,
+        };
+        let client = client(Scenario::SignUpUnfinished);
+        let mut ui = Ui::new(&client);
+        ui.until("unfinished", unfinished(None)).await;
+        client.dispatch(sign_up(WRONG_PASSWORD));
+        ui.until("wrong password", unfinished(Some(ErrorKind::BadLogin)))
+            .await;
+        client.dispatch(sign_up("any other"));
+        ui.until("code", |m| {
+            matches!(m.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+        client.dispatch(Intent::RecoveryCodeSaved);
+        client.dispatch(Intent::SignOut);
+        ui.until("finished", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::SignedOut {
+                    sign_up_unfinished: false,
+                    ..
+                })
+            )
+        })
+        .await;
+
+        let client = self::client(Scenario::SignUpUnfinished);
+        let mut ui = Ui::new(&client);
+        ui.until("unfinished", unfinished(None)).await;
+        client.dispatch(Intent::DiscardSignUp);
+        ui.until("discarded", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::SignedOut {
+                    sign_up_unfinished: false,
+                    ..
+                })
+            )
+        })
+        .await;
+    }
+
+    /// Offline, or refused, the account shows so, and what the user writes
+    /// stays pending.
+    #[tokio::test(start_paused = true)]
+    async fn keeps_writes_while_offline_or_refused() {
+        for scenario in [Scenario::SyncOffline, Scenario::SyncRefused] {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            match (scenario, sync_state(&ui.mirror)) {
+                (Scenario::SyncOffline, Some(SyncState::Offline { error })) =>
+                    assert_eq!(error.kind, ErrorKind::Network),
+                (Scenario::SyncRefused, Some(SyncState::Refused { .. })) => (),
+                (_, state) => panic!("{scenario:?}: {state:?}"),
+            }
+
+            client.dispatch(Intent::Send {
+                chat: None,
+                text: "Hi".to_owned(),
+                model: None,
+            });
+            let pending = |m: &Mirror| {
+                has(m, |b| matches!(b, BlockContent::PendingSend { .. }))
+            };
+            ui.until("pending send", pending).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            ui.until("still pending", pending).await;
+            assert!(ui.mirror.chats[0].pending);
+        }
+    }
+
+    /// The cloud home shows that its start failed, and each wake goes
+    /// through its steps to fail the same way.
+    #[tokio::test(start_paused = true)]
+    async fn fails_to_start_the_cloud_home() {
+        let client = client(Scenario::CloudStartFailed);
+        let mut ui = Ui::new(&client);
+        let cloud = |m: &Mirror| {
+            let cloud = m
+                .homes
+                .iter()
+                .find(|h| h.kind == crate::view::HomeKind::Cloud);
+            cloud.map(|cloud| (cloud.id.clone(), cloud.state.clone()))
+        };
+        let failed = |m: &Mirror| {
+            matches!(cloud(m), Some((_, HomeState::Failed { .. })))
+        };
+        ui.until("failed", failed).await;
+
+        let (home, _) = cloud(&ui.mirror).unwrap();
+        client.dispatch(Intent::Wake { home });
+        ui.until("waking", |m| {
+            matches!(cloud(m), Some((_, HomeState::Waking { .. })))
+        })
+        .await;
+        ui.until("failed again", failed).await;
+    }
+
     /// A new chat wakes the cloud home, which streams a reply with a tool
     /// call and asks for approval; the approval runs the call.
     #[tokio::test(start_paused = true)]
     async fn runs_a_chat() {
-        let client = client(true);
+        let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
 
@@ -2307,7 +2643,7 @@ mod test {
     /// rewind puts a message back in the composer.
     #[tokio::test(start_paused = true)]
     async fn shows_branches_and_rewinds() {
-        let client = client(true);
+        let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
         let report = ui.mirror.chats[0].id.clone();
@@ -2385,7 +2721,7 @@ mod test {
     /// The machine home streams once paired, and `stop` ends a turn early.
     #[tokio::test(start_paused = true)]
     async fn pairs_and_stops() {
-        let client = client(true);
+        let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
         let laptop = ui.mirror.homes.iter().find(|h| h.name == "Work laptop");
@@ -2455,7 +2791,7 @@ mod test {
     /// writes it, and is gone once deleted.
     #[tokio::test(start_paused = true)]
     async fn sets_settings_and_routines() {
-        let client = client(true);
+        let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
         let auto = SettingsView {
@@ -2500,7 +2836,7 @@ mod test {
     /// `stop` ends a turn that waits for an approval.
     #[tokio::test(start_paused = true)]
     async fn stops_a_turn_at_an_approval() {
-        let client = client(true);
+        let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
         client.dispatch(Intent::Send {
