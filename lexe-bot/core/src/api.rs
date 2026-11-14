@@ -535,6 +535,12 @@ pub struct TopUpRequest {
     pub cents: i64,
     /// `card`, `wallet` or `invoice`.
     pub method: PayMethod,
+    /// For `wallet`: 8 to 64 characters of `[A-Za-z0-9_-]`, else 400. A
+    /// top-up sent again with the same key and `cents` answers with the
+    /// payment made for it, whatever its state, and charges nothing; with
+    /// other `cents`, 400. The other methods ignore it.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 /// A payment, and while it is pending, where to pay it.
@@ -1972,9 +1978,23 @@ mod test {
         assert_round_trips(
             &TopUpRequest {
                 cents: 2_500,
-                method: PayMethod::Card,
+                method: PayMethod::Wallet,
+                idempotency_key: Some("topup-7f3a9c1e".to_owned()),
             },
-            json!({ "cents": 2_500, "method": "card" }),
+            json!({
+                "cents": 2_500,
+                "method": "wallet",
+                "idempotency_key": "topup-7f3a9c1e",
+            }),
+        );
+        let unkeyed = json!({ "cents": 2_500, "method": "card" });
+        assert_eq!(
+            serde_json::from_value::<TopUpRequest>(unkeyed).unwrap(),
+            TopUpRequest {
+                cents: 2_500,
+                method: PayMethod::Card,
+                idempotency_key: None,
+            }
         );
         assert_round_trips(
             &PortalResponse {

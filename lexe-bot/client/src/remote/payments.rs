@@ -69,7 +69,11 @@ impl Ctx {
                     self.bot.post(path, &request, Some(&token)).await?
                 }
                 Some(cents) => {
-                    let request = TopUpRequest { cents, method };
+                    let request = TopUpRequest {
+                        cents,
+                        method,
+                        idempotency_key: None,
+                    };
                     self.bot.post("/topups", &request, Some(&token)).await?
                 }
             };
