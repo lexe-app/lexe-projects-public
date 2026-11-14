@@ -17,7 +17,7 @@ use lexe_bot_core::{
         Record, RecordRef, Request, Routine, Schedule, Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
-    session::{ComputerState, DeltaField, RunState, ToClient},
+    session::{ComputerState, DeltaField, RunState, SandboxState, ToClient},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -33,8 +33,8 @@ use crate::{
         CreditHistoryView, CreditKind, CreditsView, DeletionState,
         DeletionView, DepositView, EarlierDepositView, ErrorKind, ErrorView,
         HomeKind, HomeState, HomeView, ModelView, NotKeptReason, PlanView,
-        RoutineView, RunView, ScheduleView, SettingsView, SyncState, SyncView,
-        TurnOutcome,
+        RoutineView, RunView, SandboxView, ScheduleView, SettingsView,
+        SyncState, SyncView, TurnOutcome,
     },
 };
 
@@ -118,6 +118,8 @@ pub(crate) struct AccountState {
     pub deposit_check: DepositCheck,
     /// What came of each home's alarm, as the server last said.
     pub alarms: BTreeMap<HomeId, AlarmOutcome>,
+    /// Each machine home's sandbox, as its `botd` last said.
+    pub sandboxes: BTreeMap<HomeId, SandboxState>,
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until what this device knows of the credit changes.
     pub refused_wake: Option<RefusedWake>,
@@ -264,6 +266,7 @@ impl AccountState {
             deposit_check: DepositCheck::default(),
             alarms: BTreeMap::new(),
             refused_wake: None,
+            sandboxes: BTreeMap::new(),
             deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
@@ -458,7 +461,15 @@ impl AccountState {
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
         match message {
-            ToClient::Status { computer, runs, .. } => {
+            ToClient::Status {
+                computer,
+                runs,
+                sandbox,
+            } => {
+                match sandbox {
+                    Some(sandbox) => self.sandboxes.insert(home, sandbox),
+                    None => self.sandboxes.remove(&home),
+                };
                 if let Some(HomeState::Online { computer: shown }) =
                     self.connections.get_mut(&home)
                 {
@@ -1109,6 +1120,7 @@ impl AccountState {
                         warning: helpers::deletion_warning(&home.name),
                         state: self.deletions.get(&home.home).cloned(),
                     });
+                let sandbox = self.sandboxes.get(&home.home);
                 Some(HomeView {
                     id: home.home.to_string(),
                     kind,
@@ -1116,6 +1128,7 @@ impl AccountState {
                     selected: selected == Some(home.home),
                     state,
                     deletion,
+                    sandbox: sandbox.map(helpers::sandbox_view),
                 })
             })
             .collect()
@@ -1148,6 +1161,22 @@ mod helpers {
     use std::str::FromStr;
 
     use super::*;
+
+    /// The tools that run programs, which `botd` has ask for approval every
+    /// time while its sandbox is off (`Tool::runs_programs` in
+    /// `lexe-bot-agent`).
+    const ASK_WITHOUT_SANDBOX: [&str; 2] = ["shell", "search"];
+
+    pub(super) fn sandbox_view(sandbox: &SandboxState) -> SandboxView {
+        match sandbox {
+            SandboxState::InForce => SandboxView::InForce,
+            SandboxState::Off { why } => SandboxView::Off {
+                why: why.clone(),
+                asks: ASK_WITHOUT_SANDBOX.map(str::to_owned).to_vec(),
+            },
+            SandboxState::Unknown => SandboxView::Unknown,
+        }
+    }
 
     /// What deleting machine home `name` does, which the user reads before
     /// confirming.

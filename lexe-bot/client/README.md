@@ -183,6 +183,8 @@ takes by name, through the same reducers and views as the real client:
 | `deposit_kept` | signed in, with the cloud home's key kept for unattended wakes |
 | `deposit_earlier` | signed in, with the key kept and an earlier copy on a key host that can no longer be reached |
 | `deposit_failed` | signed in, where this device's last try to keep the key failed, and each try fails, so the cloud home's routines wait for a device |
+| `sandbox_in_force` | signed in, with "Work laptop" paired and its sandbox in force |
+| `sandbox_off` | signed in, with "Work laptop" paired and its sandbox off, so `shell` and `search` ask every time |
 
 ## Intents
 
@@ -270,7 +272,7 @@ attachment lists are empty unless another client sent some.
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
-| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is |
+| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `botd` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks` |
 | `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, and `out_of_credit` at or below zero; or null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last balance |
 | `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |

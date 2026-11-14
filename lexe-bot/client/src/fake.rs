@@ -43,7 +43,10 @@ use lexe_bot_core::{
         SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
-    session::{ComputerState, DeltaField, Run, RunState, ToClient, ToHome},
+    session::{
+        ComputerState, DeltaField, Run, RunState, SandboxState, ToClient,
+        ToHome,
+    },
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
@@ -124,6 +127,11 @@ pub enum Scenario {
     /// failed, and each try fails, so the cloud home's routines wait for a
     /// device.
     DepositFailed,
+    /// Signed in, with "Work laptop" paired, and its sandbox in force.
+    SandboxInForce,
+    /// Signed in, with "Work laptop" paired, and its sandbox off, so its
+    /// programs ask for approval every time.
+    SandboxOff,
 }
 
 impl FromStr for Scenario {
@@ -149,6 +157,19 @@ impl Client {
             Scenario::DepositEarlier => {
                 world.deposit(now, EARLIER_KEY_HOST, 9 * day);
                 world.deposit(now, KEY_HOST, 29 * day);
+            }
+            Scenario::SandboxInForce | Scenario::SandboxOff => {
+                let laptops = world.homes.values_mut();
+                let laptops = laptops.filter(|h| h.kind == HomeKind::Machine);
+                for laptop in laptops {
+                    laptop.session = true;
+                    if scenario == Scenario::SandboxOff {
+                        let why = "bubblewrap can't run here: user namespaces \
+                                   are off"
+                            .to_owned();
+                        laptop.sandbox = Some(SandboxState::Off { why });
+                    }
+                }
             }
             _ => (),
         }
@@ -217,6 +238,8 @@ struct FakeHome {
     /// The chat this device watches.
     watching: Option<ChatId>,
     computer: ComputerState,
+    /// A machine home's sandbox, which its status says.
+    sandbox: Option<SandboxState>,
     runs: BTreeMap<ChatId, RunState>,
     /// What it streamed of each item not yet in the log.
     streamed: BTreeMap<NodeId, (ChatId, Vec<(DeltaField, String)>)>,
@@ -548,7 +571,9 @@ impl Ctx {
             | Scenario::CreditsFail
             | Scenario::DepositKept
             | Scenario::DepositEarlier
-            | Scenario::DepositFailed => {
+            | Scenario::DepositFailed
+            | Scenario::SandboxInForce
+            | Scenario::SandboxOff => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -597,7 +622,9 @@ impl Ctx {
             | Scenario::NoCredit
             | Scenario::CreditsFail
             | Scenario::DepositKept
-            | Scenario::DepositEarlier => (),
+            | Scenario::DepositEarlier
+            | Scenario::SandboxInForce
+            | Scenario::SandboxOff => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -1954,6 +1981,10 @@ impl FakeHome {
                 HomeKind::Cloud => ComputerState::Absent,
                 _ => ComputerState::Ready,
             },
+            sandbox: match kind {
+                HomeKind::Cloud => None,
+                _ => Some(SandboxState::InForce),
+            },
             runs: BTreeMap::new(),
             streamed: BTreeMap::new(),
         }
@@ -1981,7 +2012,7 @@ impl FakeHome {
         ToClient::Status {
             computer: self.computer,
             runs: runs.collect(),
-            sandbox: None,
+            sandbox: self.sandbox.clone(),
         }
     }
 }
@@ -2415,8 +2446,8 @@ mod test {
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
             ChatView, CreditHistoryView, CreditKind, DeletionState,
             DepositView, ErrorView, HomeView, ModelView, NotKeptReason,
-            RoutineView, RunView, ScheduleView, SessionView, SettingsView,
-            ToolStatus, TurnOutcome,
+            RoutineView, RunView, SandboxView, ScheduleView, SessionView,
+            SettingsView, ToolStatus, TurnOutcome,
         },
     };
 
@@ -2801,6 +2832,33 @@ mod test {
         ui.until("kept", kept).await;
     }
 
+    /// A machine home shows its sandbox as its `botd` says: none before it
+    /// says, in force, or off, saying why and which tools then ask every
+    /// time.
+    #[tokio::test(start_paused = true)]
+    async fn shows_a_machine_homes_sandbox() {
+        let sandbox = async |scenario| {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            let homes = ui.mirror.homes.iter();
+            let mut machines =
+                homes.filter(|h| h.kind == crate::view::HomeKind::Machine);
+            machines.next().unwrap().sandbox.clone()
+        };
+
+        assert_eq!(sandbox(Scenario::SignedIn).await, None);
+        let in_force = sandbox(Scenario::SandboxInForce).await;
+        assert_eq!(in_force, Some(SandboxView::InForce));
+        let Some(SandboxView::Off { why, asks }) =
+            sandbox(Scenario::SandboxOff).await
+        else {
+            panic!("Not off");
+        };
+        assert!(why.contains("bubblewrap"));
+        assert_eq!(asks, ["shell", "search"]);
+    }
+
     /// In `credits_fail`, each page's first read fails, keeping the rows
     /// read so far, and reading it again succeeds.
     #[tokio::test(start_paused = true)]
@@ -2896,6 +2954,8 @@ mod test {
             ("deposit_kept", Scenario::DepositKept),
             ("deposit_earlier", Scenario::DepositEarlier),
             ("deposit_failed", Scenario::DepositFailed),
+            ("sandbox_in_force", Scenario::SandboxInForce),
+            ("sandbox_off", Scenario::SandboxOff),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

@@ -583,6 +583,27 @@ pub struct HomeView {
     /// that can't be deleted, as the cloud home, which stays with the
     /// account's desktop.
     pub deletion: Option<DeletionView>,
+    /// A machine home's sandbox, as its `botd` last said; `None` for the
+    /// cloud home, and for a machine home that hasn't said, as before its
+    /// session opens or from a `botd` older than the sandbox.
+    pub sandbox: Option<SandboxView>,
+}
+
+/// Whether a machine home runs the agent's programs in a sandbox, tagged by
+/// its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SandboxView {
+    /// It does, so in `auto` mode they run without asking.
+    InForce,
+    /// It can't run or doesn't hold, as `why` says, so the tools in `asks`,
+    /// which run programs, ask for approval every time, whatever the mode.
+    /// No tool is refused.
+    Off { why: String, asks: Vec<String> },
+    /// A state this version doesn't know.
+    Unknown,
 }
 
 /// Deleting a machine home with `delete_home`.

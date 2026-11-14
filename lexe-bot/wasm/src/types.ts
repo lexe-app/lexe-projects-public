@@ -330,7 +330,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -356,7 +356,13 @@ selected: boolean, state: HomeState,
  * that can't be deleted, as the cloud home, which stays with the
  * account's desktop.
  */
-deletion: DeletionView | null, };
+deletion: DeletionView | null, 
+/**
+ * A machine home's sandbox, as its `botd` last said; `None` for the
+ * cloud home, and for a machine home that hasn't said, as before its
+ * session opens or from a `botd` older than the sandbox.
+ */
+sandbox: SandboxView | null, };
 
 /**
  * A span of text, tagged by its `kind`.
@@ -509,6 +515,12 @@ waits_for_device: boolean, };
  * What the agent is doing in a chat.
  */
 export type RunView = "idle" | "queued" | "thinking" | "tool" | "waiting_approval" | "waking";
+
+/**
+ * Whether a machine home runs the agent's programs in a sandbox, tagged by
+ * its `kind`.
+ */
+export type SandboxView = { "kind": "in_force" } | { "kind": "off", why: string, asks: Array<string>, } | { "kind": "unknown" };
 
 /**
  * When a routine runs, tagged by its `kind`.
