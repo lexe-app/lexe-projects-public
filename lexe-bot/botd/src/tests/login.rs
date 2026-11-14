@@ -2,7 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use lexe_bot_core::{api::PutHomeRequest, ids::AccountNumber};
+use lexe_bot_core::{
+    api::PutHomeRequest,
+    ids::AccountNumber,
+    log::{Body, Home},
+};
 use secrecy::{ExposeSecret, SecretString};
 
 use super::*;
@@ -108,4 +112,32 @@ async fn a_failed_login_leaves_nothing() {
     assert!(!dir.exists());
     assert!(backend.log().is_empty());
     assert!(backend.homes().is_empty());
+}
+
+/// A home stops once the log retires it, as a device's logout does, and
+/// doesn't start again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retired_home_stops() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let home = world.model().home(&world.home).unwrap().clone();
+    world.device.write(
+        &world.backend,
+        Body::Home(Home {
+            retired: true,
+            ..home
+        }),
+    );
+    tokio::time::timeout(PATIENCE, running.retired())
+        .await
+        .expect("The home saw its retirement");
+    running.stop().await;
+
+    let wiring = TestWiring {
+        harness: Arc::new(ScriptedHarness::new(Vec::new())),
+        computer: world.computer.clone(),
+    };
+    let start = Running::start(world.start_config(), &wiring).await;
+    let error = start.err().expect("A retired home doesn't start");
+    assert!(error.is::<crate::run::Retired>(), "{error:#}");
 }

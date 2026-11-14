@@ -204,6 +204,8 @@ A machine that is already a home says so, and changes nothing.
 `botd logout` asks for the password again, as only a device may write a
 `home` record, and retires the home in the log; then it removes the service,
 the home's secrets and its state directory.
+A home the log shows retired, by this machine's logout or another device,
+doesn't start, and a running one stops as soon as it reads that it is.
 A home whose account or password is lost can't be retired from the machine;
 another device retires it, and `botd uninstall`, then removing the state
 directory and the keychain item by hand, forgets it here.

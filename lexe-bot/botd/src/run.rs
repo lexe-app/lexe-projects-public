@@ -9,7 +9,11 @@ use std::{
 
 use anyhow::{Context, bail};
 use futures_util::future;
-use lexe_bot_core::{api::UsageReport, ids::WriterId, log::Body};
+use lexe_bot_core::{
+    api::UsageReport,
+    ids::{HomeId, WriterId},
+    log::Body,
+};
 use lexe_hex::hex;
 use secrecy::ExposeSecret;
 use tokio::{sync::watch, task::JoinHandle};
@@ -38,6 +42,11 @@ pub struct Running {
     /// The tasks that serve them until then: the live log, the sessions.
     serving: Vec<Task>,
 }
+
+/// The log retired the home, which runs no more.
+#[derive(Debug, thiserror::Error)]
+#[error("Home {0} is retired, so it doesn't start; `botd logout` removes it")]
+pub struct Retired(HomeId);
 
 /// A task that ends when dropped.
 struct Task(JoinHandle<()>);
@@ -110,8 +119,11 @@ impl Running {
         .context("Failed to read the log")?;
         // The model drops what a home signs with a key its home record
         // doesn't name.
-        match log.read(|model| model.home(&id).map(|home| home.pk)) {
-            Some(named) if named == pk => (),
+        match log
+            .read(|model| model.home(&id).map(|home| (home.pk, home.retired)))
+        {
+            Some((_, true)) => return Err(Retired(id).into()),
+            Some((named, false)) if named == pk => (),
             Some(_) => bail!("The log names another key for home {id}"),
             None => bail!("The log has no home {id}"),
         }
@@ -214,6 +226,22 @@ impl Running {
             finishing,
             serving,
         })
+    }
+
+    /// Resolves once the log retires the home, as a device does when it
+    /// logs the home out: the home must then stop.
+    pub async fn retired(&self) {
+        let home = &self.home;
+        let id = home.id();
+        let mut applied = home.log.subscribe();
+        while !home
+            .log
+            .read(|model| model.home(&id).is_some_and(|home| home.retired))
+        {
+            if applied.changed().await.is_err() {
+                future::pending::<()>().await;
+            }
+        }
     }
 
     /// Stops cleanly: stops the turns without answering them, so that the

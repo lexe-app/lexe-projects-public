@@ -9,7 +9,7 @@ use lexe_bot_botd::{
     agent::{self, RealWiring},
     cli, logging,
     login::Login,
-    run::Running,
+    run::{Retired, Running},
     start::{self, Limits, MachineFiles, Start},
     vault::Refused,
 };
@@ -144,8 +144,20 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
         Command::Run { .. } => {
             logging::init("info");
             let start = start.context("Read before the runtime")?;
-            let running = Running::start(start, &RealWiring::default()).await?;
-            stop_signal().await?;
+            let running = Running::start(start, &RealWiring::default()).await;
+            // Exits cleanly, so that the service doesn't start it again.
+            let running = match running {
+                Err(e) if e.is::<Retired>() => {
+                    tracing::warn!("{e}");
+                    return Ok(());
+                }
+                running => running?,
+            };
+            tokio::select! {
+                stopped = stop_signal() => stopped?,
+                () = running.retired() =>
+                    tracing::warn!("The home was retired; stopping"),
+            }
             running.stop().await;
             Ok(())
         }
