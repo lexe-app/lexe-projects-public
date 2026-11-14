@@ -1694,6 +1694,7 @@ impl World {
             renews: true,
             state: PlanState::Active,
             method: PayMethod::Card,
+            card_saved: true,
             allowance: None,
             comeback: None,
         });

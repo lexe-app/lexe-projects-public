@@ -39,6 +39,9 @@
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
 //! - `GET /v1/credits` ([`CreditsQuery`]), account: → [`CreditsResponse`].
+//! - `POST /v1/plan/checkout`, account: [`PlanCheckoutRequest`] → [`Payment`].
+//! - `GET /v1/payments/{id}`, account: → [`Payment`].
+//! - `POST /v1/stripe/webhook`, signed by Stripe: an event → nothing.
 //! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].
 //! - `GET /v1/admin/accounts` ([`AccountsQuery`]), account (an admin's): →
 //!   [`AccountsResponse`].
@@ -362,6 +365,9 @@ pub struct PlanStatus {
     pub state: PlanState,
     /// How the last month was paid for.
     pub method: PayMethod,
+    /// Whether a card is saved for the plan, by a checkout or as its
+    /// subscription's, which the user then manages at Stripe.
+    pub card_saved: bool,
     /// While active, this week's allowance.
     pub allowance: Option<Allowance>,
     /// While lapsed, what coming back costs.
@@ -467,6 +473,37 @@ pub enum PaymentState {
     /// A state this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+/// `POST /v1/plan/checkout`: pays for the plan: each month from the end of
+/// those paid for through the current one, or a month from now without a
+/// plan or once its chain is broken. While the plan is active, it pays
+/// nothing now and saves the card for the plan's renewals. While a payment
+/// for the plan is pending, it answers with that one. 409
+/// `CardSubscription` while a card subscription pays for the active plan.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanCheckoutRequest {
+    /// `card` alone, for now.
+    pub method: PayMethod,
+}
+
+/// A payment, and while it is pending, where to pay it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Payment {
+    pub id: i64,
+    pub purpose: PaymentPurpose,
+    pub method: PayMethod,
+    pub state: PaymentState,
+    /// The months of the plan it buys: 0 for a card saved for renewals.
+    pub periods: u32,
+    /// What it costs, in USD cents.
+    pub cents: i64,
+    /// While pending: the page that pays it.
+    pub checkout_url: Option<String>,
+    /// While pending: when that page closes, in unix seconds.
+    pub expires_at: Option<u64>,
+    /// Once paid: the months it bought.
+    pub period: Option<Period>,
 }
 
 /// Months of a plan, from one end of its chain to a later one, in unix
@@ -1007,6 +1044,9 @@ pub enum BotErrorKind {
     QuotaExceeded = 112,
     /// Another signup for this desktop is under way: wait and try again.
     SignupPending = 113,
+    /// The plan has a card subscription, so it can't be paid for or comped
+    /// another way until that ends.
+    CardSubscription = 114,
 }
 
 /// An empty body: `{}`.
@@ -1028,7 +1068,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1054,6 +1094,7 @@ impl BotErrorKind {
         Self::InviteRequired,
         Self::QuotaExceeded,
         Self::SignupPending,
+        Self::CardSubscription,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -1564,6 +1605,7 @@ mod test {
                 renews: true,
                 state: PlanState::Active,
                 method: PayMethod::Card,
+                card_saved: true,
                 allowance: Some(Allowance {
                     micro: 5_000_000,
                     used_micro: 1_000_000,
@@ -1608,6 +1650,7 @@ mod test {
                     "renews": true,
                     "state": "active",
                     "method": "card",
+                    "card_saved": true,
                     "allowance": {
                         "micro": 5_000_000,
                         "used_micro": 1_000_000,
@@ -1637,6 +1680,37 @@ mod test {
                     },
                 ],
                 "next": "cursor",
+            }),
+        );
+        assert_round_trips(
+            &PlanCheckoutRequest {
+                method: PayMethod::Card,
+            },
+            json!({ "method": "card" }),
+        );
+        let url = "https://checkout.stripe.com/c/pay/cs_test_a1";
+        assert_round_trips(
+            &Payment {
+                id: 7,
+                purpose: PaymentPurpose::Plan,
+                method: PayMethod::Card,
+                state: PaymentState::Pending,
+                periods: 2,
+                cents: 5_000,
+                checkout_url: Some(url.to_owned()),
+                expires_at: Some(NOW + 3_600),
+                period: None,
+            },
+            json!({
+                "id": 7,
+                "purpose": "plan",
+                "method": "card",
+                "state": "pending",
+                "periods": 2,
+                "cents": 5_000,
+                "checkout_url": url,
+                "expires_at": NOW + 3_600,
+                "period": null,
             }),
         );
         let lapsed = Comeback {
