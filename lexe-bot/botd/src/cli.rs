@@ -1,20 +1,24 @@
-//! The CLI: talks to a running `botd` over its local socket.
+//! The CLI: logs this machine in and out, installs its service, and talks
+//! to a running `botd` over its local socket.
 
 use std::{
     borrow::Cow,
     cmp::Reverse,
     collections::{BTreeSet, VecDeque},
-    io::{self, Write},
+    fs::File,
+    io::{self, BufRead, Write},
     path::Path,
 };
 
 use anyhow::{Context, bail};
 use lexe_bot_core::{
-    ids::{ChatId, NodeId},
+    api::HomeConfig,
+    ids::{AccountNumber, ChatId, NodeId},
     log::{Mode, Node, Outcome, Part, Payload, RecordRef, Request},
     session::{DeltaField, Run, RunState, ToClient, ToHome},
 };
 use lexe_crypto::rng::SysRng;
+use secrecy::SecretString;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     net::{
@@ -25,6 +29,8 @@ use tokio::{
 
 use crate::{
     local::{About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli},
+    login::{self, Login},
+    start::{self, MachineFiles},
     time,
 };
 
@@ -192,13 +198,55 @@ impl From<ToHome> for FromCli {
     }
 }
 
+/// `botd login`: asks for the account's number and password, then makes
+/// this machine a home.
+pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
+    login::ensure_not_home(state_dir)?;
+    let account = helpers::ask("Account number: ")?;
+    let account = account.parse::<AccountNumber>()?;
+    let password = helpers::ask_password()?;
+    let config = login::login(state_dir, options, account, &password).await?;
+    let HomeConfig { home, account, .. } = config;
+    let name = helpers::shown(&options.name);
+    println!(
+        "This machine is now home {home}, \"{name}\", of account {account}."
+    );
+    println!("`botd install` runs it whenever you are logged in here.");
+    Ok(())
+}
+
+/// `botd logout`: retires the home with the account's password, then
+/// removes what login kept.
+pub async fn logout(state_dir: &Path) -> anyhow::Result<()> {
+    let config = helpers::config(state_dir)?;
+    let HomeConfig { home, account, .. } = config;
+    println!("Logging home {home} of account {account} out.");
+    let password = helpers::ask_password()?;
+    login::retire(state_dir, &config, &password).await?;
+    println!("Retired home {home}.");
+    let socket = state_dir.join(MachineFiles::SOCKET);
+    if UnixStream::connect(&socket).await.is_ok() {
+        println!(
+            "A botd still runs for it, which can no longer write; stop it."
+        );
+    }
+    login::forget(state_dir, &config)?;
+    println!("Removed what botd kept for it.");
+    Ok(())
+}
+
 /// `botd status`.
-pub async fn status(socket: &Path) -> anyhow::Result<()> {
-    let mut conn = Connection::open(socket).await?;
+pub async fn status(state_dir: &Path) -> anyhow::Result<()> {
+    let config = helpers::config(state_dir)?;
+    println!("home      {}", config.home);
+    println!("account   {}", config.account);
+    let socket = state_dir.join(MachineFiles::SOCKET);
+    let Ok(mut conn) = Connection::open(&socket).await else {
+        println!("botd      not answering on {}", socket.display());
+        return Ok(());
+    };
     conn.send(ToHome::Watch { chat: None }).await?;
     let About {
-        home,
-        account,
         seq,
         halted,
         log,
@@ -206,9 +254,8 @@ pub async fn status(socket: &Path) -> anyhow::Result<()> {
         commands_ask,
         unauthentic,
         unauthentic_last,
+        ..
     } = &conn.about;
-    println!("home      {home}");
-    println!("account   {account}");
     println!("log       read to {seq}");
     let mode = match mode {
         Mode::Auto => "auto: calls run without asking",
@@ -515,6 +562,42 @@ impl View {
 
 mod helpers {
     use super::*;
+
+    /// Asks the terminal for a line, after `prompt`.
+    pub(super) fn ask(prompt: &str) -> anyhow::Result<String> {
+        let mut tty = tty()?;
+        write!(tty, "{prompt}")?;
+        let mut line = String::new();
+        io::BufReader::new(tty).read_line(&mut line)?;
+        Ok(line.trim().to_owned())
+    }
+
+    /// Asks the terminal for the account's password, without echoing it.
+    pub(super) fn ask_password() -> anyhow::Result<SecretString> {
+        // For a clear error where there is no terminal; rpassword's is vague.
+        tty()?;
+        let password = rpassword::prompt_password("Password: ")?;
+        Ok(SecretString::new(password))
+    }
+
+    /// The terminal, which `login` and `logout` take secrets from, never
+    /// arguments or the environment.
+    fn tty() -> anyhow::Result<File> {
+        File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .context("botd asks for the password on a terminal, and has none")
+    }
+
+    /// The config of the home at `state_dir`, which must be one.
+    pub(super) fn config(state_dir: &Path) -> anyhow::Result<HomeConfig> {
+        if !state_dir.join(MachineFiles::CONFIG).exists() {
+            let dir = state_dir.display();
+            bail!("No home at {dir}: `botd login` makes this machine one");
+        }
+        start::read_machine_config(state_dir)
+    }
 
     /// `text` as the terminal may show it: newlines and tabs as they are,
     /// and every other control character as its escape, so that no text

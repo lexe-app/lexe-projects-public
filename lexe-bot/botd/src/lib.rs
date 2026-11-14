@@ -24,6 +24,7 @@ mod lanes;
 pub mod local;
 mod log;
 pub mod logging;
+pub mod login;
 mod pairing;
 mod plan;
 mod relay;
@@ -37,6 +38,7 @@ pub mod test_utils;
 #[cfg(test)]
 mod tests;
 mod time;
+mod vault;
 
 /// Installs ring as rustls' crypto provider, for TLS to the backend.
 pub fn install_crypto() {

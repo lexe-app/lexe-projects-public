@@ -130,9 +130,13 @@ It starts in one of two ways:
   The tool server has no authentication, so it listens on loopback unless
   told otherwise.
 - On the user's machine (a machine home), from its state directory,
-  `~/.lexe-bot/` or `--state-dir`: `secret` and `home-key` (each hex, mode
-  600), `config.json`, `paired.json` (the paired devices), `replica`, and
-  `botd.sock`, the local socket, which only the machine's user may open.
+  `~/.lexe-bot/` or `--state-dir`, which `botd login` makes (below):
+  `config.json`, `paired.json` (the paired devices), `replica`, `botd.sock`,
+  the local socket, which only the machine's user may open, and the home's
+  secrets, the agent secret and the home key.
+  On macOS those are in the login keychain, else in `secret` and `home-key`
+  in the state directory (each hex, mode 600), as they are on macOS too
+  wherever those files are.
   The agent works in `$HOME`, and its commands run as that user too, so
   they could read what `botd` keeps there.
   Nothing `botd` was given in confidence is in their environment, and its
@@ -175,9 +179,57 @@ A connection to the local socket must say something within 10 s.
 The local socket speaks the session's messages as JSON lines, plus `submit`
 (a request the home writes as its own, of itself only), `pair`, `chats`,
 `path` and `logs`, which only the CLI sends.
-The CLI: `botd status`, `pair`, `chats`, `chat [id]` (a chat in the terminal,
-with `/stop`, `/approve` and `/deny`), `send [--chat id] <text>` and `logs`.
+The CLI: `botd login`, `logout`, `status`, `pair`, `chats`, `chat [id]` (a
+chat in the terminal, with `/stop`, `/approve` and `/deny`), `send [--chat
+id] <text>` and `logs`.
 `RUST_LOG` sets the daemon's log levels.
+
+### On a machine
+
+`botd login` makes the machine a home of the account, as a device of the
+account would.
+It asks for the account's number and password on the terminal, never in an
+argument or the environment, opens the account's seed as a client does, and
+derives from it the account key and the agent secret.
+It makes the home's id and key, keeps the agent secret and the home key,
+writes `config.json`, tells the backend of the home, and writes the log's
+`home` record for it, named after the host unless `--name` says otherwise,
+signed with the account key.
+It forgets the seed and the account key before it returns, so a running
+home never holds them.
+`--backend` and `--provider` name lexe.bot's backend and the model provider,
+staging's and Tinfoil's unless given.
+A machine that is already a home says so, and changes nothing.
+
+`botd logout` asks for the password again, as only a device may write a
+`home` record, and retires the home in the log; then it removes the home's
+secrets and its state directory.
+A home whose account or password is lost can't be retired from the machine;
+another device retires it, and removing the state directory and the
+keychain item by hand forgets it here.
+The backend keeps its record of a retired home.
+
+Where the secrets rest, and what that keeps out:
+
+- macOS: the login keychain, as a generic password whose service is
+  `lexe.bot` and whose account is the home's id.
+  Its access list trusts the `botd` binary that made it, by its code
+  signature: any other program of the user that asks for it, `security
+  find-generic-password` included, gets it only if the user allows it in a
+  dialog that asks for their login password.
+  So a program can't read it silently, but one can ask, and a user who
+  allows it gives it away.
+  Until releases are signed, a `botd` built anew, or replaced, is another
+  program too, and asks the same way when it starts.
+  The data protection keychain, which takes no dialog, needs an entitlement
+  that only a signed app can have.
+- Linux: files only the user can read.
+  The Secret Service answers any program of the user over its session bus,
+  without asking, so it would add nothing.
+- Anywhere, the files and the keychain item both yield to root, and to a
+  program that can read `botd`'s memory.
+
+Windows has nothing of `botd`'s yet.
 
 To try it without the backend, run the fake one that the tests use, which
 writes a machine home's state directory for it.

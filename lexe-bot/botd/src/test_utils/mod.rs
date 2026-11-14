@@ -19,7 +19,7 @@ use lexe_bot_agent::{
 use lexe_bot_core::{
     api::{self, HomeConfig, SealedRecord},
     ids::{AccountNumber, HomeId, ModelId, WriterId},
-    keys::{AgentSecret, BotSeed, HomeKey},
+    keys::{AgentSecret, BotSeed, HomeKey, KdfParams, StretchedPassword},
     log::{
         Body, Home, HomeKind, Prompt, Record, RecordRef, Request, Usage,
         model::Model,
@@ -31,20 +31,19 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use secrecy::{ExposeSecret, Secret};
 
-use self::backend::FakeBackend;
+use self::backend::{FakeBackend, Password};
 use crate::{
     agent::{Agent, Wiring},
     start::{MachineFiles, Place},
     tap::Tap,
 };
 
-/// The account of a test: its keys, all from fixed seeds.
+/// The account of a test: its keys, all from a fixed seed.
 pub struct Account {
     pub number: AccountNumber,
     /// The config's, which no provider listens at unless a test sets it.
     pub provider_url: String,
     seed: BotSeed,
-    agent: [u8; 32],
 }
 
 impl Account {
@@ -53,7 +52,23 @@ impl Account {
             number: AccountNumber::new(1_234_567_890).expect("10 digits"),
             provider_url: "http://127.0.0.1:1/v1".to_owned(),
             seed: BotSeed::new(Secret::new([1; 32])),
-            agent: [2; 32],
+        }
+    }
+
+    /// What the backend keeps of the account's password, `password`, as
+    /// signup leaves it.
+    pub fn password(&self, password: &str) -> Password {
+        let mut rng = SysRng::new();
+        let kdf = KdfParams::from_rng(&mut rng);
+        let stretched =
+            StretchedPassword::new(password, &kdf).expect("Fresh costs");
+        Password {
+            account: self.number,
+            kdf,
+            auth_hash: stretched.derive_auth_secret().sha256(),
+            sealed_seed: stretched
+                .derive_unlock_key()
+                .seal_seed(&mut rng, &self.seed),
         }
     }
 
@@ -62,7 +77,7 @@ impl Account {
     }
 
     pub fn agent_secret(&self) -> AgentSecret {
-        AgentSecret::new(Secret::new(self.agent))
+        self.seed.derive_agent_secret()
     }
 
     pub fn log_key(&self) -> LogKey {

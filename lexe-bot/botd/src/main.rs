@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use lexe_bot_botd::{
     agent::{self, RealWiring},
     cli, logging,
+    login::Login,
     run::Running,
     start::{self, Limits, MachineFiles, Start},
 };
@@ -48,6 +49,23 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:3300")]
         listen: SocketAddr,
     },
+    /// Makes this machine a home of your account: asks for the account's
+    /// number and password, and keeps what the home needs here.
+    Login {
+        /// lexe.bot's backend.
+        #[arg(long, default_value = "https://staging.lexe.bot")]
+        backend: String,
+        /// The model provider's OpenAI-style endpoint, which sees every
+        /// turn's plaintext.
+        #[arg(long, default_value = "https://inference.tinfoil.sh/v1")]
+        provider: String,
+        /// What your devices call this machine; its host name unless given.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Retires this machine's home, with your account's password, and
+    /// removes what `login` kept.
+    Logout,
     /// The home, its computer and its running chats.
     Status,
     /// Shows a code to pair a device with this machine's home.
@@ -97,13 +115,11 @@ fn main() -> anyhow::Result<()> {
 
 /// Runs `args`'s command; `botd run` from `start`.
 async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
-    let socket = || -> anyhow::Result<PathBuf> {
-        let state_dir = match &args.state_dir {
-            Some(dir) => dir.clone(),
-            None => start::default_state_dir()?,
-        };
-        Ok(state_dir.join(MachineFiles::SOCKET))
+    let state_dir = || match &args.state_dir {
+        Some(dir) => Ok(dir.clone()),
+        None => start::default_state_dir(),
     };
+    let socket = || state_dir().map(|dir| dir.join(MachineFiles::SOCKET));
     match args.command {
         Command::Run { .. } => {
             logging::init("info");
@@ -117,7 +133,21 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
             logging::init("info");
             agent::serve_computer(listen).await
         }
-        Command::Status => cli::status(&socket()?).await,
+        Command::Login {
+            backend,
+            provider,
+            name,
+        } => {
+            let login = Login {
+                backend_url: backend,
+                provider_url: provider,
+                name: name.unwrap_or_else(Login::host_name),
+                keychain: true,
+            };
+            cli::login(&state_dir()?, &login).await
+        }
+        Command::Logout => cli::logout(&state_dir()?).await,
+        Command::Status => cli::status(&state_dir()?).await,
         Command::Pair => cli::pair(&socket()?).await,
         Command::Chats => cli::chats(&socket()?).await,
         Command::Chat { chat } => cli::chat(&socket()?, chat).await,

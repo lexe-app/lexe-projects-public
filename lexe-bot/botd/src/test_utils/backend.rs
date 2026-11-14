@@ -1,6 +1,7 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
 //! a home uses: auth, the log, `home/start`, the alarm, usage and the
-//! relay's two ends. It checks signatures and tokens but not scopes, and
+//! relay's two ends; and those `botd login` uses: the password's two steps
+//! and `PUT /v1/homes`. It checks signatures and tokens but not scopes, and
 //! keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
@@ -19,7 +20,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{
-        Query, State,
+        Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header},
@@ -30,11 +31,13 @@ use lexe_bot_core::{
     api::{
         AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
         BotErrorKind, Empty, ErrorResponse, HomeQuery, HomeStartRequest,
-        HomeStartResponse, LiveStart, LogEntry, Provider, ReadQuery,
-        ReadResponse, RelayEvent, RelayMessage, SealedRecord, SignedPayload,
-        SignedRequest, TokenMessage, UsageReport,
+        HomeStartResponse, HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse, Provider,
+        PutHomeRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
+        SealedRecord, SignedPayload, SignedRequest, TokenMessage, UsageReport,
     },
-    ids::{HomeId, ModelId},
+    ids::{AccountNumber, HomeId, ModelId},
+    keys::{KdfParams, SealedSeed},
 };
 use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_hex::hex;
@@ -90,6 +93,20 @@ struct Fake {
     refuse_busy: AtomicUsize,
     /// What `home/start` gives.
     provider: Mutex<Provider>,
+    /// The account's password, once a test sets it.
+    password: Mutex<Option<Password>>,
+    /// How many `PUT /v1/homes` to refuse, as for a quota.
+    refuse_homes: AtomicUsize,
+}
+
+/// What the backend keeps of an account's password.
+#[derive(Clone)]
+pub struct Password {
+    pub account: AccountNumber,
+    pub kdf: KdfParams,
+    /// The auth secret's SHA-256.
+    pub auth_hash: [u8; 32],
+    pub sealed_seed: SealedSeed,
 }
 
 #[derive(Default)]
@@ -99,6 +116,8 @@ struct Inner {
     appended: usize,
     tokens: BTreeMap<String, ()>,
     alarms: BTreeMap<HomeId, Option<u64>>,
+    /// The homes devices told of, as they last put them.
+    put_homes: BTreeMap<HomeId, PutHomeRequest>,
     usage: Vec<UsageReport>,
     /// The homes that said they were busy, a report at a time.
     busy: Vec<HomeId>,
@@ -146,9 +165,14 @@ impl FakeBackend {
             refuse_alarms: AtomicUsize::new(0),
             refuse_busy: AtomicUsize::new(0),
             provider: Mutex::new(provider),
+            password: Mutex::new(None),
+            refuse_homes: AtomicUsize::new(0),
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
+            .route("/v1/login/start", post(login_start))
+            .route("/v1/login/finish", post(login_finish))
+            .route("/v1/homes/{home}", put(put_home))
             .route("/v1/log/append", post(append))
             .route("/v1/log/read", get(read))
             .route("/v1/log/live", get(live))
@@ -165,6 +189,21 @@ impl FakeBackend {
             axum::serve(listener, router).await.expect("Serves");
         });
         Self { url, state, server }
+    }
+
+    /// Lets the account log in with the password that `password` keeps.
+    pub fn set_password(&self, password: Password) {
+        *self.state.password.lock().unwrap() = Some(password);
+    }
+
+    /// Refuses the next `times` homes put.
+    pub fn refuse_homes(&self, times: usize) {
+        self.state.refuse_homes.store(times, Ordering::SeqCst);
+    }
+
+    /// The homes devices told of, as they last put them.
+    pub fn homes(&self) -> BTreeMap<HomeId, PutHomeRequest> {
+        self.state.inner.lock().unwrap().put_homes.clone()
     }
 
     /// Gives `provider` from `home/start`, as for a real model.
@@ -563,6 +602,64 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     // Stalled: holds the socket open, and reads nothing from it.
     std::future::pending::<()>().await;
     drop(socket);
+}
+
+async fn login_start(
+    State(fake): State<Arc<Fake>>,
+    Json(request): Json<LoginStartRequest>,
+) -> Response {
+    let password = fake.password.lock().unwrap().clone();
+    let kdf = match password {
+        Some(password) if password.account == request.account => password.kdf,
+        _ => KdfParams::from_rng(&mut SysRng::new()),
+    };
+    Json(LoginStartResponse { kdf }).into_response()
+}
+
+async fn login_finish(
+    State(fake): State<Arc<Fake>>,
+    Json(request): Json<LoginFinishRequest>,
+) -> Response {
+    let password = fake.password.lock().unwrap().clone();
+    match password {
+        Some(password)
+            if password.account == request.account
+                && password.auth_hash == request.auth_secret.sha256() =>
+        {
+            let response = LoginFinishResponse {
+                sealed_seed: password.sealed_seed,
+                sealed_wallet_seed: None,
+            };
+            Json(response).into_response()
+        }
+        _ => error(StatusCode::UNAUTHORIZED, BotErrorKind::BadLogin),
+    }
+}
+
+async fn put_home(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Path(home): Path<HomeId>,
+    Json(request): Json<PutHomeRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    if take(&fake.refuse_homes) {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            BotErrorKind::QuotaExceeded,
+        );
+    }
+    let status = HomeStatus {
+        home,
+        kind: request.kind,
+        name: request.name.clone(),
+        connected: false,
+        desktop: None,
+    };
+    fake.inner.lock().unwrap().put_homes.insert(home, request);
+    Json(status).into_response()
 }
 
 async fn home_start(

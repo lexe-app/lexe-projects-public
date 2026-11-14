@@ -49,6 +49,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 reqwest = { version = "0.12", default-features = false }
 ring = "0.17"
+rpassword = "7"
 # Native SQLite, built from source, for the app's replica. The app builds the
 # client in the root workspace, where sqlx links SQLite too. Only one crate
 # may link it, so keep libsqlite3-sys at the version sqlx takes there.
@@ -60,6 +61,8 @@ rustls = { version = "0.23", default-features = false, features = [
     "std",
 ] }
 secrecy = "0.8"
+# The macOS keychain, without the TLS it also offers.
+security-framework = { version = "3", default-features = false }
 serde = { version = "1" }
 serde_json = "1"
 serde_with = { version = "3", default-features = false, features = ["macros"] }

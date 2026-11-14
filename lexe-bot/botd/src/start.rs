@@ -6,23 +6,26 @@
 //!   the config in `$CREDENTIALS_DIRECTORY`, and the address of the tenant's
 //!   container, where the tool server runs, in `LEXE_CLOUD_TENANT_ADDR`. Its
 //!   key derives from `A`.
-//! - The user's own machine (a *machine home*): the state directory, which
-//!   holds its own key, and keeps the paired devices' keys, the log's replica
-//!   and the local socket. Its key is random, so that nothing holding only `A`,
-//!   as a cloud host does, can write as it.
+//! - The user's own machine (a *machine home*): the state directory that `botd
+//!   login` made, which holds the config and keeps the paired devices' keys,
+//!   the log's replica and the local socket, and the vault, which holds `A` and
+//!   its own key. Its key is random, so that nothing holding only `A`, as a
+//!   cloud host does, can write as it.
 
 use std::{
-    env, fs,
+    env, fs, io,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     str::FromStr,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use lexe_bot_core::{
     api::HomeConfig,
     keys::{AgentSecret, HomeKey},
 };
+
+use crate::vault::{self, Kept, Vault};
 
 /// The tool server's port in the tenant's container, unless
 /// `LEXE_BOT_TOOL_SERVER_PORT` names another, as a dev stack does, whose
@@ -94,7 +97,7 @@ impl Start {
         tool_port: u16,
     ) -> anyhow::Result<Self> {
         let secret =
-            helpers::read_hex::<AgentSecret>(&credentials.join("secret"))?;
+            vault::read_hex::<AgentSecret>(&credentials.join("secret"))?;
         let config = helpers::read_config(&credentials.join("config"))?;
         let home_key = secret.derive_home_key(&config.home);
         let ip = IpAddr::from_str(tenant_addr.trim())
@@ -110,19 +113,12 @@ impl Start {
         })
     }
 
-    /// A machine home's start, from its state directory: `secret` and
-    /// `home-key`, which only its user may read, and `config.json`.
+    /// A machine home's start, from its state directory's `config.json`
+    /// and its vault.
     pub fn machine(state_dir: &Path) -> anyhow::Result<Self> {
-        let private = |name| {
-            let path = state_dir.join(name);
-            helpers::check_private(&path).map(|()| path)
-        };
-        let secret =
-            helpers::read_hex::<AgentSecret>(&private(MachineFiles::SECRET)?)?;
-        let home_key =
-            helpers::read_hex::<HomeKey>(&private(MachineFiles::HOME_KEY)?)?;
-        let config =
-            helpers::read_config(&state_dir.join(MachineFiles::CONFIG))?;
+        let config = read_machine_config(state_dir)?;
+        let Kept { secret, home_key } =
+            Vault::of(state_dir, config.home).load()?;
         let place = Place::Machine {
             state_dir: state_dir.to_owned(),
         };
@@ -166,6 +162,31 @@ pub unsafe fn forget_env() {
     unsafe { env::remove_var("CREDENTIALS_DIRECTORY") };
 }
 
+/// The config in machine home `state_dir`, which `botd login` wrote.
+pub fn read_machine_config(state_dir: &Path) -> anyhow::Result<HomeConfig> {
+    helpers::read_config(&state_dir.join(MachineFiles::CONFIG))
+}
+
+/// Creates the state directory `dir`, which only its owner may enter.
+pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).with_context(|| {
+        let dir = dir.display();
+        format!("Failed to create {dir}")
+    })?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// Removes the file at `path`, if there is one.
+pub fn remove_file(path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e)
+            .with_context(|| format!("Failed to remove {}", path.display())),
+        _ => Ok(()),
+    }
+}
+
 /// `~/.lexe-bot`, the state directory unless another is given.
 pub fn default_state_dir() -> anyhow::Result<PathBuf> {
     let home = env::var_os("HOME").context("HOME is not set")?;
@@ -185,38 +206,12 @@ mod helpers {
         })
     }
 
-    /// The secret in hex at `path`.
-    pub(super) fn read_hex<T: FromStr>(path: &Path) -> anyhow::Result<T> {
-        let shown = path.display();
-        let hex = fs::read_to_string(path)
-            .with_context(|| format!("Failed to read {shown}"))?;
-        T::from_str(hex.trim())
-            .map_err(|_| anyhow::anyhow!("{shown} is not a hex secret"))
-    }
-
     pub(super) fn read_config(path: &Path) -> anyhow::Result<HomeConfig> {
         let shown = path.display();
         let json = fs::read(path)
             .with_context(|| format!("Failed to read {shown}"))?;
         serde_json::from_slice(&json)
             .with_context(|| format!("Malformed config {shown}"))
-    }
-
-    /// Refuses a file that anyone but its owner may read or write.
-    pub(super) fn check_private(path: &Path) -> anyhow::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let shown = path.display();
-            let meta = fs::metadata(path)
-                .with_context(|| format!("Failed to read {shown}"))?;
-            let mode = meta.permissions().mode();
-            ensure!(
-                mode & 0o077 == 0,
-                "{shown} is readable by others (mode {mode:o}); chmod 600 it",
-            );
-        }
-        Ok(())
     }
 }
 

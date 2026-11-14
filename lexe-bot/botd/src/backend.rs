@@ -1,5 +1,7 @@
-//! A client of lexe.bot's backend, signed in with the agent key: the log,
-//! the routes a home calls, and the relay's home end.
+//! A client of lexe.bot's backend, signed in with a key: a home's agent key
+//! for the log, the routes a home calls, and the relay's home end; or the
+//! account key for what `botd login` and `logout` do as a device, after the
+//! password's two steps, which take no key.
 //!
 //! What the backend sends is capped before it is decoded or kept: a
 //! response's body, and each message of a WebSocket. A backend that sends
@@ -12,10 +14,12 @@ use lexe_bot_core::{
     api::{
         AlarmRequest, AppendRequest, AppendResponse, AuthRequest, AuthResponse,
         ErrorCode, ErrorResponse, HomeStartRequest, HomeStartResponse,
-        LiveStart, ReadQuery, ReadResponse, SealedRecord, SignedPayload,
-        SignedRequest, TokenMessage, UsageReport,
+        HomeStatus, LiveStart, LoginFinishRequest, LoginFinishResponse,
+        LoginStartRequest, LoginStartResponse, PutHomeRequest, ReadQuery,
+        ReadResponse, SealedRecord, SignedPayload, SignedRequest, TokenMessage,
+        UsageReport,
     },
-    ids::HomeId,
+    ids::{AccountNumber, HomeId},
     seal::MAX_RECORD_LEN,
 };
 use lexe_crypto::ed25519;
@@ -120,16 +124,41 @@ impl Backend {
     const MAX_BODY: usize = 64 * 1024;
 
     pub fn new(url: &str, key_pair: ed25519::KeyPair) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Self::TIMEOUT)
-            .build()
-            .expect("A client with a timeout builds");
         Self {
-            http,
+            http: Self::http(),
             url: url.trim_end_matches('/').to_owned(),
             key_pair,
             token: Mutex::new(None),
         }
+    }
+
+    /// The password's first step, which takes no key: how to stretch it.
+    pub async fn login_start(
+        url: &str,
+        account: AccountNumber,
+    ) -> Result<LoginStartResponse, BackendError> {
+        let body = LoginStartRequest { account };
+        Self::post_public(url, "/v1/login/start", &body).await
+    }
+
+    /// The password's second step, which takes no key: the account's sealed
+    /// seeds, for the right auth secret.
+    pub async fn login_finish(
+        url: &str,
+        body: &LoginFinishRequest,
+    ) -> Result<LoginFinishResponse, BackendError> {
+        Self::post_public(url, "/v1/login/finish", body).await
+    }
+
+    /// Tells the backend of home `home`, or renames it. Takes the account
+    /// key.
+    pub async fn put_home(
+        &self,
+        home: HomeId,
+        body: &PutHomeRequest,
+    ) -> Result<HomeStatus, BackendError> {
+        let path = format!("/v1/homes/{home}");
+        self.call(Method::PUT, &path, body, Self::MAX_BODY).await
     }
 
     pub async fn append(
@@ -250,6 +279,26 @@ impl Backend {
             _ => request.json(body),
         };
         Self::parse(request.send().await?, max).await
+    }
+
+    /// Posts `body` to the route at `path` of the backend at `url`, which
+    /// takes no token.
+    async fn post_public<B: Serialize, R: DeserializeOwned>(
+        url: &str,
+        path: &str,
+        body: &B,
+    ) -> Result<R, BackendError> {
+        let base = url.trim_end_matches('/');
+        let url = format!("{base}{path}");
+        let response = Self::http().post(url).json(body).send().await?;
+        Self::parse(response, Self::MAX_BODY).await
+    }
+
+    fn http() -> reqwest::Client {
+        reqwest::Client::builder()
+            .timeout(Self::TIMEOUT)
+            .build()
+            .expect("A client with a timeout builds")
     }
 
     /// A bearer token with at least a minute left.

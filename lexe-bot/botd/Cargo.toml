@@ -37,10 +37,12 @@ axum = { workspace = true, features = ["ws"], optional = true }
 clap = { workspace = true }
 futures-util = { workspace = true, features = ["sink", "std"] }
 jiff = { workspace = true }
+libc = { workspace = true }
 reqwest = { workspace = true, features = [
     "json",
     "rustls-tls-webpki-roots-no-provider",
 ] }
+rpassword = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -63,6 +65,9 @@ tokio-tungstenite = { workspace = true, features = [
 ] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["ws"] }

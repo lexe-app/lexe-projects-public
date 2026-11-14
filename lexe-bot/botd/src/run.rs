@@ -2,9 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     future::Future,
-    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -27,7 +25,7 @@ use crate::{
     pairing::Pairing,
     relay, schedule,
     secrets::Secrets,
-    start::{MachineFiles, Place, Start},
+    start::{self, MachineFiles, Place, Start},
     tap::Tap,
 };
 
@@ -86,7 +84,7 @@ impl Running {
 
         let (replica, pairing) = match &place {
             Place::Machine { state_dir } => {
-                helpers::create_private_dir(state_dir)?;
+                start::create_state_dir(state_dir)?;
                 let replica =
                     Replica::open(&state_dir.join(MachineFiles::REPLICA))
                         .context("Failed to open the replica")?;
@@ -322,19 +320,5 @@ mod helpers {
                 return;
             }
         }
-    }
-
-    /// Creates `dir`, which only its owner may enter.
-    pub(super) fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
-        fs::create_dir_all(dir).with_context(|| {
-            let dir = dir.display();
-            format!("Failed to create {dir}")
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
     }
 }
