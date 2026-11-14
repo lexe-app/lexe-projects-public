@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use lexe_bot_agent::{computer::Computer, harness::Turn};
@@ -19,6 +20,7 @@ use crate::{
     agent::Agent,
     backend::Backend,
     hub::{ClientId, Hub},
+    in_use::InUse,
     lanes::LaneKey,
     log::{AppendError, HomeLog},
     pairing::Pairing,
@@ -50,6 +52,8 @@ pub struct Home {
     pub stopped_turns: Mutex<BTreeSet<RecordRef>>,
     /// Each lane at work, to stop its chat's run.
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
+    /// Whether the home is in use, which a cloud home reports.
+    pub in_use: InUse,
     /// Set once the home starts to stop.
     pub shutdown: watch::Sender<bool>,
 }
@@ -142,8 +146,30 @@ impl Home {
         tokio::spawn(async move { tap.prefill(chat, request).await });
     }
 
+    /// Tells the backend that a cloud home is busy at `now`, so that its
+    /// desktop doesn't sleep idle, if a report is due
+    /// ([`InUse::report_due`]). A failure, as a 429, waits for the next.
+    pub async fn report_busy(&self, now: Instant) {
+        let cloud = matches!(self.place, Place::Cloud { .. });
+        if !cloud || !self.in_use.report_due(now) {
+            return;
+        }
+        if let Err(error) = self.backend.report_busy(self.id()).await {
+            tracing::debug!("Failed to report the home busy: {error}");
+        }
+    }
+
     /// Takes a message from admitted client `client`.
     pub fn take(self: &Arc<Self>, client: ClientId, message: ToHome) {
+        // What a person does at a client, not what the client does by
+        // itself, as a `watch` when it reconnects.
+        let acted = matches!(
+            message,
+            ToHome::Focus { .. } | ToHome::Typing { .. } | ToHome::Stop { .. }
+        );
+        if acted {
+            self.in_use.person_acted(Instant::now());
+        }
         match message {
             ToHome::Watch { chat } => self.hub.watch(client, chat),
             ToHome::Typing { chat } => self.prefill(chat),

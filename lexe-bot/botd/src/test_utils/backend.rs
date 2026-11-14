@@ -98,6 +98,8 @@ struct Inner {
     tokens: BTreeMap<String, ()>,
     alarms: BTreeMap<HomeId, Option<u64>>,
     usage: Vec<UsageReport>,
+    /// The homes that said they were busy, a report at a time.
+    busy: Vec<HomeId>,
     /// Each home's end of the relay.
     homes: BTreeMap<HomeId, mpsc::UnboundedSender<RelayMessage>>,
     /// Each client's end of the relay: its home, and its socket.
@@ -150,6 +152,7 @@ impl FakeBackend {
             .route("/v1/home/start", post(home_start))
             .route("/v1/home/alarm", put(alarm))
             .route("/v1/home/usage", post(usage))
+            .route("/v1/home/busy", put(busy))
             .route("/v1/relay/home", get(relay_home))
             .route("/v1/relay/client", get(relay_client))
             .with_state(state.clone());
@@ -300,6 +303,11 @@ impl FakeBackend {
     /// The usage reports so far.
     pub fn usage(&self) -> Vec<UsageReport> {
         self.state.inner.lock().unwrap().usage.clone()
+    }
+
+    /// The homes that said they were busy so far, a report at a time.
+    pub fn busy(&self) -> Vec<HomeId> {
+        self.state.inner.lock().unwrap().busy.clone()
     }
 
     /// Whether `home` holds the relay's home end.
@@ -584,6 +592,18 @@ async fn alarm(
     }
     let mut inner = fake.inner.lock().unwrap();
     inner.alarms.insert(request.home, request.at);
+    Json(Empty {}).into_response()
+}
+
+async fn busy(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(HomeStartRequest { home }): Json<HomeStartRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    fake.inner.lock().unwrap().busy.push(home);
     Json(Empty {}).into_response()
 }
 

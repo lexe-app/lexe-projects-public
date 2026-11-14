@@ -6,7 +6,7 @@ use std::{
     future::Future,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail};
@@ -21,6 +21,7 @@ use crate::{
     backend::Backend,
     home::Home,
     hub::Hub,
+    in_use::InUse,
     lanes, local,
     log::{HomeLog, Replica},
     pairing::Pairing,
@@ -60,6 +61,9 @@ impl Running {
     /// off, short of the 5 seconds hostd waits before it kills.
     const STOP_GRACE: Duration = Duration::from_secs(4);
     const USAGE_INTERVAL: Duration = Duration::from_secs(60);
+    /// How often it checks whether a busy report is due, so that one goes
+    /// out within this of the home's coming into use.
+    const BUSY_CHECK: Duration = Duration::from_secs(10);
     const COMPUTER_POLL: Duration = Duration::from_secs(1);
 
     /// Signs in, reads the log, and starts answering it.
@@ -167,6 +171,7 @@ impl Running {
             secrets,
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
+            in_use: InUse::default(),
             shutdown: watch::channel(false).0,
         });
 
@@ -189,6 +194,8 @@ impl Running {
         serving.push(Task::spawn(relay::run(home.clone())));
         serving.push(Task::spawn(helpers::watch_computer(home.clone())));
         serving.push(Task::spawn(helpers::watch_log(home.clone())));
+        serving.push(Task::spawn(helpers::watch_requests(home.clone())));
+        serving.push(Task::spawn(helpers::report_busy(home.clone())));
         if let Place::Machine { state_dir } = &home.place {
             let path = state_dir.join(MachineFiles::SOCKET);
             let listener = local::bind(&path)
@@ -255,6 +262,39 @@ mod helpers {
                 }
             }
             if stopping {
+                return;
+            }
+        }
+    }
+
+    /// Reports that the home is busy whenever a report is due.
+    pub(super) async fn report_busy(home: Arc<Home>) {
+        let mut interval = tokio::time::interval(Running::BUSY_CHECK);
+        loop {
+            interval.tick().await;
+            home.report_busy(Instant::now()).await;
+        }
+    }
+
+    /// Notes a person's act as each request a device wrote at the home
+    /// arrives.
+    pub(super) async fn watch_requests(home: Arc<Home>) {
+        let mut applied = home.log.subscribe();
+        let own = WriterId::from(home.id());
+        let mut seen = home.log.read(|model| model.seq());
+        loop {
+            let newest = home.log.read(|model| {
+                model
+                    .pending(&home.id())
+                    .filter(|pending| pending.re.writer != own)
+                    .map(|pending| pending.seq)
+                    .max()
+            });
+            if let Some(seq) = newest.filter(|seq| *seq > seen) {
+                home.in_use.person_acted(Instant::now());
+                seen = seq;
+            }
+            if applied.changed().await.is_err() {
                 return;
             }
         }

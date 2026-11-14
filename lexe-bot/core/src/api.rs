@@ -34,6 +34,7 @@
 //! - `POST /v1/home/start`, agent: [`HomeStartRequest`] →
 //!   [`HomeStartResponse`].
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
+//! - `PUT /v1/home/busy`, agent: a [`HomeStartRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
 //! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].

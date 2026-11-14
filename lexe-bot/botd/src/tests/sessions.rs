@@ -1,7 +1,7 @@
 //! Clients: through the relay, mid-stream and pairing, and on the local
 //! socket.
 
-use std::fs;
+use std::{fs, time::Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
@@ -228,6 +228,23 @@ async fn a_client_connects_mid_stream() {
             ToClient::Run(run) if run.state == RunState::Idle => Some(()),
             _ => None,
         })
+        .await;
+    running.stop().await;
+}
+
+/// A person's focus on a client puts the home in use.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_focus_puts_the_home_in_use() {
+    let world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let home = running.home.clone();
+    let mut client = RelayClient::connect(&world, device_key()).await;
+    assert_eq!(client.event().await, ClientEvent::Open);
+    assert!(!home.in_use.at(Instant::now()));
+
+    client.send(ToHome::Focus { chat: None }).await;
+    world
+        .until("in use", |_| home.in_use.at(Instant::now()).then_some(()))
         .await;
     running.stop().await;
 }

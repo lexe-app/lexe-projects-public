@@ -209,6 +209,8 @@ impl ChatLane {
             steers,
         } = plan;
         let (home, chat) = (self.home.clone(), self.chat);
+        // In use until it ends, or waits at its gate.
+        let _running = home.in_use.turn();
         // Stops sent before the turn began stop nothing.
         while self.stops.try_recv().is_ok() {}
         if !prepare.is_empty() {

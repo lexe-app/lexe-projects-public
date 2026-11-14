@@ -4,6 +4,7 @@
 mod approvals;
 mod chats;
 mod forged;
+mod in_use;
 mod real_model;
 mod refusals;
 mod restart;

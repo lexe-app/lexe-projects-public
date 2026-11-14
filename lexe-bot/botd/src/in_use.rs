@@ -1,0 +1,126 @@
+//! Whether a home is in use, which a cloud home reports to the backend as
+//! soon as it is and each minute after, so that lexe.cloud doesn't put its
+//! desktop to sleep idle under a working agent or a person.
+
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+/// Whether the home is in use: a turn runs, or a person acted within
+/// [`Self::PERSON_WINDOW`]. A turn waiting at a gate for its approval
+/// doesn't run, and nobody may be there to give it.
+#[derive(Default)]
+pub struct InUse {
+    /// How many turns run now.
+    turns: AtomicUsize,
+    /// When a person last acted: a session's focus, typing or stop, or a
+    /// request a device wrote.
+    person_at: Mutex<Option<Instant>>,
+    /// When it last reported being in use, since it last wasn't.
+    reported_at: Mutex<Option<Instant>>,
+}
+
+/// A running turn, until dropped.
+pub struct RunningTurn<'a>(&'a InUse);
+
+impl InUse {
+    /// How long after a person's latest act the home stays in use.
+    pub const PERSON_WINDOW: Duration = Duration::from_secs(10 * 60);
+    /// How often it reports while it stays in use.
+    pub const REPORT_EVERY: Duration = Duration::from_secs(60);
+
+    /// Notes that a person acted at `at`.
+    pub fn person_acted(&self, at: Instant) {
+        let mut person_at = self.person_at.lock().unwrap();
+        *person_at = Some(person_at.map_or(at, |before| before.max(at)));
+    }
+
+    /// Notes a turn that runs until the guard drops.
+    pub fn turn(&self) -> RunningTurn<'_> {
+        self.turns.fetch_add(1, Ordering::Relaxed);
+        RunningTurn(self)
+    }
+
+    /// Whether a report is due at `now`, which it then notes as made: the
+    /// home is in use, and hasn't reported it since it last wasn't, or for
+    /// [`Self::REPORT_EVERY`].
+    pub fn report_due(&self, now: Instant) -> bool {
+        let mut reported_at = self.reported_at.lock().unwrap();
+        if !self.at(now) {
+            *reported_at = None;
+            return false;
+        }
+        let recent = reported_at.is_some_and(|at| {
+            now.saturating_duration_since(at) < Self::REPORT_EVERY
+        });
+        if !recent {
+            *reported_at = Some(now);
+        }
+        !recent
+    }
+
+    /// Whether the home is in use at `now`.
+    pub fn at(&self, now: Instant) -> bool {
+        let person_at = *self.person_at.lock().unwrap();
+        self.turns.load(Ordering::Relaxed) > 0
+            || person_at.is_some_and(|at| {
+                now.saturating_duration_since(at) < Self::PERSON_WINDOW
+            })
+    }
+}
+
+impl Drop for RunningTurn<'_> {
+    fn drop(&mut self) {
+        self.0.turns.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn in_use_while_a_turn_runs_and_after_a_person_acts() {
+        let in_use = InUse::default();
+        let t = Instant::now();
+        assert!(!in_use.at(t));
+
+        let turn = in_use.turn();
+        let other = in_use.turn();
+        assert!(in_use.at(t + Duration::from_secs(86_400)));
+        drop(turn);
+        assert!(in_use.at(t));
+        drop(other);
+        assert!(!in_use.at(t));
+
+        // A late note doesn't move the latest act back.
+        let window = InUse::PERSON_WINDOW;
+        in_use.person_acted(t + Duration::from_secs(60));
+        in_use.person_acted(t);
+        assert!(in_use.at(t + window));
+        assert!(!in_use.at(t + Duration::from_secs(60) + window));
+    }
+
+    #[test]
+    fn reports_when_in_use_begins_then_each_minute() {
+        let in_use = InUse::default();
+        let t = Instant::now();
+        let secs = |n| t + Duration::from_secs(n);
+        assert!(!in_use.report_due(t));
+
+        let turn = in_use.turn();
+        assert!(in_use.report_due(secs(1)));
+        assert!(!in_use.report_due(secs(60)));
+        assert!(in_use.report_due(secs(61)));
+
+        // In use again, it reports at once.
+        drop(turn);
+        assert!(!in_use.report_due(secs(62)));
+        let _turn = in_use.turn();
+        assert!(in_use.report_due(secs(63)));
+    }
+}

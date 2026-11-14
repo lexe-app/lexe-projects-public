@@ -194,6 +194,15 @@ impl Backend {
         Ok(())
     }
 
+    /// Says the home is busy, so that its desktop doesn't sleep idle.
+    pub async fn report_busy(&self, home: HomeId) -> Result<(), BackendError> {
+        let body = HomeStartRequest { home };
+        let _: serde_json::Value = self
+            .call(Method::PUT, "/v1/home/busy", &body, Self::MAX_BODY)
+            .await?;
+        Ok(())
+    }
+
     /// The relay's home end, each of whose messages is at most
     /// [`Self::MAX_RELAY_MESSAGE`] bytes.
     pub async fn relay(&self, home: HomeId) -> Result<WebSocket, BackendError> {

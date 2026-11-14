@@ -71,6 +71,14 @@ a tool call cut off then gets a result that says it was interrupted.
 While a turn that can go on by itself is open, a cloud home that stops
 leaves its alarm at once, so that it is woken again to finish; one that
 waits at its gate for the user's approval leaves none.
+lexe.cloud doesn't see a home's use, so a cloud home says it is in use,
+`home/busy`, within 10 seconds of coming into use and each minute after,
+and the backend keeps its desktop from sleeping idle meanwhile: while a
+turn runs, but not while one waits at its gate, and for 10 minutes after a
+person acts, a session's `focus`, `typing` or `stop`, or a request a
+device writes.
+Watching a chat isn't acting, so an open tab nobody touches keeps no home
+in use; the composer gaining focus again, as when its window does, is.
 A routine runs as a request the home writes with `run` naming the
 occurrence, so the log has each routine's last run, and a home that was
 down runs once what came due meanwhile: the latest occurrence it missed.

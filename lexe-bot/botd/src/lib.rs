@@ -19,6 +19,7 @@ pub mod cli;
 mod cron;
 mod home;
 mod hub;
+mod in_use;
 mod lanes;
 pub mod local;
 mod log;
