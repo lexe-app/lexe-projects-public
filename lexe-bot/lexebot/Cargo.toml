@@ -75,3 +75,4 @@ axum = { workspace = true, features = ["ws"] }
 lexe-bot-agent = { path = "../agent", features = ["test-utils"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

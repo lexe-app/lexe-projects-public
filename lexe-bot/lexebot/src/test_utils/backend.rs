@@ -96,6 +96,11 @@ struct Fake {
     refuse_busy: AtomicUsize,
     /// What `home/start` gives.
     provider: Mutex<Provider>,
+    /// Whether `home/start` answers 409 `NoCredit`, as for an account with
+    /// no credit left.
+    no_credit: AtomicBool,
+    /// How many starts it refused so.
+    refused_starts: watch::Sender<usize>,
     /// The account's password, once a test sets it.
     password: Mutex<Option<Password>>,
     /// How many homes devices may put, if any number may not.
@@ -180,6 +185,8 @@ impl FakeBackend {
             refuse_alarms: AtomicUsize::new(0),
             refuse_busy: AtomicUsize::new(0),
             provider: Mutex::new(provider),
+            no_credit: AtomicBool::new(false),
+            refused_starts: watch::channel(0).0,
             password: Mutex::new(None),
             home_quota: Mutex::new(None),
             reject_appends: AtomicUsize::new(0),
@@ -252,6 +259,19 @@ impl FakeBackend {
     /// Gives `provider` from `home/start`, as for a real model.
     pub fn set_provider(&self, provider: Provider) {
         *self.state.provider.lock().unwrap() = provider;
+    }
+
+    /// Answers each `home/start` with 409 `NoCredit` while `no_credit`, as
+    /// for an account with no credit left.
+    pub fn set_no_credit(&self, no_credit: bool) {
+        self.state.no_credit.store(no_credit, Ordering::SeqCst);
+    }
+
+    /// Waits until `home/start` has refused `starts` starts for want of
+    /// credit.
+    pub async fn wait_refused_starts(&self, starts: usize) {
+        let mut refused = self.state.refused_starts.subscribe();
+        let _ = refused.wait_for(|refused| *refused >= starts).await;
     }
 
     /// The log's records, as sealed.
@@ -792,6 +812,10 @@ async fn home_start(
 ) -> Response {
     if !fake.authorized(&headers) {
         return unauthorized();
+    }
+    if fake.no_credit.load(Ordering::SeqCst) {
+        fake.refused_starts.send_modify(|refused| *refused += 1);
+        return error(StatusCode::CONFLICT, BotErrorKind::NoCredit);
     }
     let alarm = fake
         .inner

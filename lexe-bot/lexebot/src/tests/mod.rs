@@ -3,6 +3,7 @@
 
 mod approvals;
 mod chats;
+mod credit;
 mod forged;
 mod in_use;
 mod login;
@@ -114,11 +115,16 @@ impl World {
     }
 
     async fn start_with(&self, harness: Arc<dyn Agent>) -> Running {
-        let wiring = TestWiring {
+        let wiring = self.wiring(harness);
+        Running::start(self.start_config(), &wiring).await.unwrap()
+    }
+
+    /// Gives the home `harness`, and the world's computer.
+    fn wiring(&self, harness: Arc<dyn Agent>) -> TestWiring {
+        TestWiring {
             harness,
             computer: self.computer.clone(),
-        };
-        Running::start(self.start_config(), &wiring).await.unwrap()
+        }
     }
 
     fn model(&self) -> Model {

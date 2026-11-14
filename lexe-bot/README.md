@@ -297,6 +297,13 @@ secrets and its state directory.
 A login left unfinished is logged out the same way.
 A home the log shows retired, by this machine's logout or another device,
 doesn't start, and a running one stops as soon as it reads that it is.
+A home whose account has no credit left doesn't exit for it: `lexebot run`
+tries its start again after 5 s, then twice as long each time up to a
+minute, so that it starts within a minute of the user paying.
+Meanwhile `lexebot status` says that it waits for credit, and the CLI's
+other commands fail saying so.
+A start that the backend fails otherwise exits, for the service to start it
+again.
 A home whose account or password is lost can't be retired from the machine;
 another device retires it, and `lexebot uninstall`, then removing the state
 directory and the keychain item by hand, forgets it here.
@@ -372,7 +379,7 @@ A systemd user unit starts with the user's first session and stops with the
 last, unless `loginctl enable-linger` keeps the user's manager running.
 `lexebot uninstall` stops and removes it, and leaves the home logged in.
 `lexebot status` says whether the service is installed and running, then what
-the running home says.
+the running home says, or that it waits for credit.
 Windows has no service yet, nor anything else of `lexebot`'s.
 A machine that runs `lexebot` under its earlier name, `botd`, keeps its home:
 the state directory is the same, and nothing in it moves.

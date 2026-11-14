@@ -495,32 +495,39 @@ impl Backend {
     }
 }
 
-/// Waits between tries of something that keeps failing, twice as long each
-/// time up to [`Self::MAX`]. After [`Self::MAX`] without a wait, it starts
-/// short again.
+/// Waits between tries of something that keeps failing, from its first wait,
+/// twice as long each time up to its longest. After its longest without a
+/// wait, it starts short again.
 pub struct Backoff {
+    first: Duration,
+    max: Duration,
     next: Duration,
     /// When the last wait ended.
     last: Instant,
 }
 
 impl Backoff {
-    const FIRST: Duration = Duration::from_millis(250);
-    const MAX: Duration = Duration::from_secs(30);
-
+    /// From a quarter of a second up to 30 seconds.
     pub fn new() -> Self {
+        Self::between(Duration::from_millis(250), Duration::from_secs(30))
+    }
+
+    /// From `first` up to `max`.
+    pub fn between(first: Duration, max: Duration) -> Self {
         Self {
-            next: Self::FIRST,
+            first,
+            max,
+            next: first,
             last: Instant::now(),
         }
     }
 
     pub async fn wait(&mut self) {
-        if self.last.elapsed() > Self::MAX {
-            self.next = Self::FIRST;
+        if self.last.elapsed() > self.max {
+            self.next = self.first;
         }
         tokio::time::sleep(self.next).await;
-        self.next = (self.next * 2).min(Self::MAX);
+        self.next = (self.next * 2).min(self.max);
         self.last = Instant::now();
     }
 }

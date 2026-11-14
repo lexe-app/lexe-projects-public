@@ -10,7 +10,7 @@ use lexebot::{
     agent::{self, RealWiring},
     cli, logging,
     login::Login,
-    run::{Retired, Running},
+    run::Running,
     start::{self, AnotherRuns, Limits, LongSocket, MachineFiles, Start},
     vault::{Changed, Refused, VaultKind},
 };
@@ -165,22 +165,7 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
                 sandbox: !no_sandbox,
                 ..RealWiring::default()
             };
-            let running = Running::start(start, &wiring).await;
-            // Exits cleanly, so that the service doesn't start it again.
-            let running = match running {
-                Err(e) if e.is::<Retired>() => {
-                    tracing::warn!("{e}");
-                    return Ok(());
-                }
-                running => running?,
-            };
-            tokio::select! {
-                stopped = stop_signal() => stopped?,
-                () = running.retired() =>
-                    tracing::warn!("The home was retired; stopping"),
-            }
-            running.stop().await;
-            Ok(())
+            Running::run(start, &wiring, stop_signal()).await
         }
         Command::Computer { listen } => {
             logging::init("info");

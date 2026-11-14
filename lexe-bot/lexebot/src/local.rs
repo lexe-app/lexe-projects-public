@@ -5,6 +5,7 @@
 //! and their paths, and the daemon's log.
 
 use std::{
+    convert::Infallible,
     fs, future, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -22,7 +23,7 @@ use lexe_bot_core::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
     sync::{broadcast, mpsc},
     task::JoinSet,
@@ -75,6 +76,9 @@ pub enum ToCli {
 pub enum LocalReply {
     /// Sent first.
     About(About),
+    /// Sent alone, in place of [`About`], while the home waits to start as
+    /// its account has no credit left.
+    NoCredit,
     /// A submitted request is in the log as `re`.
     Submitted {
         re: RecordRef,
@@ -139,17 +143,35 @@ pub struct ChatSummary {
     pub updated: Option<u64>,
 }
 
-/// The socket at `path`, which only its owner may open, replacing any
-/// left by an earlier run.
-pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    let _ = fs::remove_file(path);
-    let listener = UnixListener::bind(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+/// A machine home's socket, bound at its path, which is removed when this is
+/// dropped.
+pub struct Socket {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl Socket {
+    /// Binds the socket at `path`, which only its owner may open, replacing
+    /// any left by an earlier run.
+    pub fn bind(path: &Path) -> io::Result<Self> {
+        let _ = fs::remove_file(path);
+        let socket = Self {
+            listener: UnixListener::bind(path)?,
+            path: path.to_owned(),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(socket)
     }
-    Ok(listener)
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Stops the `lexebot` that runs the home at `state_dir`, if one does, calling
@@ -191,13 +213,12 @@ pub async fn stop_daemon(
     }
 }
 
-/// Serves the socket at `path` for as long as the home runs.
-pub async fn serve(home: Arc<Home>, listener: UnixListener, path: PathBuf) {
-    let _bound = Bound(path);
+/// Serves `socket` for as long as the home runs.
+pub async fn serve(home: Arc<Home>, socket: Socket) {
     let mut conns = JoinSet::new();
     loop {
         tokio::select! {
-            accepted = listener.accept() => match accepted {
+            accepted = socket.listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     conns.spawn(Conn::serve(home.clone(), stream));
                 }
@@ -209,12 +230,20 @@ pub async fn serve(home: Arc<Home>, listener: UnixListener, path: PathBuf) {
     }
 }
 
-/// The socket at its path, removed when [`serve`] ends or is cut off.
-struct Bound(PathBuf);
-
-impl Drop for Bound {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+/// Answers each connection to `socket` with [`LocalReply::NoCredit`] alone,
+/// as a home does while it waits to start.
+pub async fn serve_no_credit(socket: &Socket) -> Infallible {
+    let mut conns = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = socket.listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    conns.spawn(helpers::no_credit(stream));
+                }
+                Err(error) => tracing::warn!("Local socket: {error}"),
+            },
+            Some(_) = conns.join_next() => (),
+        }
     }
 }
 
@@ -408,6 +437,19 @@ impl ChatSummary {
 
 mod helpers {
     use super::*;
+
+    /// Says on `stream` that the home waits for credit, then holds it open
+    /// until the CLI hangs up or the deadline passes. Meanwhile
+    /// [`stop_daemon`] can read this daemon's pid from the connection, which
+    /// it can't once this end has closed.
+    pub(super) async fn no_credit(mut stream: UnixStream) {
+        let reply = ToCli::Local(LocalReply::NoCredit);
+        if Conn::write(&mut stream, &reply).await.is_ok() {
+            let mut byte = [0; 1];
+            let hung_up = stream.read(&mut byte);
+            let _ = tokio::time::timeout(Conn::FIRST_LINE, hung_up).await;
+        }
+    }
 
     /// Whether `request` is of home `home`: it names the home, or it is
     /// about one of the home's chats, made or asked for.

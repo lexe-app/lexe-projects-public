@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
     future::Future,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -10,7 +11,7 @@ use std::{
 use anyhow::{Context, bail};
 use futures_util::future;
 use lexe_bot_core::{
-    api::UsageReport,
+    api::{BotErrorKind, HomeStartResponse, UsageReport},
     ids::{HomeId, WriterId},
     log::Body,
 };
@@ -20,7 +21,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     agent::{Site, Wiring},
-    backend::{Backend, BackendError, StartFunding, Unreachable},
+    backend::{Backend, BackendError, Backoff, StartFunding, Unreachable},
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -76,8 +77,54 @@ impl Running {
     /// out within this of the home's coming into use.
     const BUSY_CHECK: Duration = Duration::from_secs(10);
     const COMPUTER_POLL: Duration = Duration::from_secs(1);
+    /// How long a home whose account has no credit left first waits to try
+    /// its start again.
+    const CREDIT_RETRY: Duration = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_secs(5)
+    };
+    /// The longest it waits, so that it starts within a minute of its user
+    /// paying.
+    const CREDIT_RETRY_MAX: Duration = if cfg!(test) {
+        Duration::from_millis(40)
+    } else {
+        Duration::from_secs(60)
+    };
 
-    /// Signs in, reads the log, and starts answering it.
+    /// Runs the home until `stop` resolves, as on a signal, or the log
+    /// retires it, then stops cleanly. A stop while it starts, as while it
+    /// waits for credit, ends the start.
+    pub async fn run(
+        start: Start,
+        wiring: &dyn Wiring,
+        stop: impl Future<Output = anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
+        tokio::pin!(stop);
+        let running = tokio::select! {
+            running = Self::start(start, wiring) => running,
+            stopped = &mut stop => return stopped,
+        };
+        // Ends cleanly, so that the service doesn't start it again.
+        let running = match running {
+            Err(e) if e.is::<Retired>() => {
+                tracing::warn!("{e}");
+                return Ok(());
+            }
+            running => running?,
+        };
+        tokio::select! {
+            stopped = stop => stopped?,
+            () = running.retired() =>
+                tracing::warn!("The home was retired; stopping"),
+        }
+        running.stop().await;
+        Ok(())
+    }
+
+    /// Signs in, reads the log, and starts answering it once the backend
+    /// starts the home, which it waits for while the account has no credit
+    /// left.
     pub async fn start(
         start: Start,
         wiring: &dyn Wiring,
@@ -133,11 +180,30 @@ impl Running {
             Some(_) => bail!("The log names another key for home {id}"),
             None => bail!("The log has no home {id}"),
         }
-        let started = backend
-            .home_start(id)
-            .await
-            .map_err(|e| helpers::failed_start(&backend, e))
-            .context("Failed to start with the backend")?;
+        // A machine home's socket, bound before the start, so that it says
+        // so while the home waits for credit.
+        let socket = match &place {
+            Place::Machine { state_dir } => {
+                let path = state_dir.join(MachineFiles::SOCKET);
+                let socket = local::Socket::bind(&path)
+                    .context("Failed to open the local socket")?;
+                Some(socket)
+            }
+            Place::Cloud { .. } => None,
+        };
+        let waiting = async {
+            match &socket {
+                Some(socket) => local::serve_no_credit(socket).await,
+                None => future::pending().await,
+            }
+        };
+        let backoff =
+            Backoff::between(Self::CREDIT_RETRY, Self::CREDIT_RETRY_MAX);
+        let started =
+            helpers::start_funded(|| backend.home_start(id), backoff, waiting)
+                .await
+                .map_err(|e| helpers::failed_start(&backend, e))
+                .context("Failed to start with the backend")?;
         let seq = log.read(|model| model.seq());
         tracing::info!("Home {id} read the log to {seq}");
 
@@ -229,15 +295,8 @@ impl Running {
         serving.push(Task::spawn(helpers::watch_log(home.clone())));
         serving.push(Task::spawn(helpers::watch_requests(home.clone())));
         serving.push(Task::spawn(helpers::report_busy(home.clone())));
-        if let Place::Machine { state_dir } = &home.place {
-            let path = state_dir.join(MachineFiles::SOCKET);
-            let listener = local::bind(&path)
-                .context("Failed to open the local socket")?;
-            serving.push(Task::spawn(local::serve(
-                home.clone(),
-                listener,
-                path,
-            )));
+        if let Some(socket) = socket {
+            serving.push(Task::spawn(local::serve(home.clone(), socket)));
         }
         let finishing = vec![
             Task::spawn(lanes::dispatch(home.clone())),
@@ -297,6 +356,49 @@ impl Running {
 
 mod helpers {
     use super::*;
+
+    /// Starts the home with `start`, a call of `home/start`. While the
+    /// account has no credit left, it tries again after each of `backoff`'s
+    /// waits, meanwhile running `waiting`, and logs one line as the wait
+    /// begins and one as it ends. Any other failure ends it at once.
+    pub(super) async fn start_funded<S, F>(
+        mut start: S,
+        mut backoff: Backoff,
+        waiting: impl Future<Output = Infallible>,
+    ) -> Result<HomeStartResponse, BackendError>
+    where
+        S: FnMut() -> F,
+        F: Future<Output = Result<HomeStartResponse, BackendError>>,
+    {
+        let no_credit = |started: &Result<_, BackendError>| {
+            started
+                .as_ref()
+                .is_err_and(|e| e.kind() == Some(BotErrorKind::NoCredit))
+        };
+        let started = start().await;
+        if !no_credit(&started) {
+            return started;
+        }
+
+        tracing::warn!("The account has no credit left; waiting for it");
+        let tries = async {
+            loop {
+                backoff.wait().await;
+                let started = start().await;
+                if !no_credit(&started) {
+                    return started;
+                }
+            }
+        };
+        let started = tokio::select! {
+            started = tries => started,
+            never = waiting => match never {},
+        };
+        if started.is_ok() {
+            tracing::info!("The account has credit again; starting");
+        }
+        started
+    }
 
     /// Says at warn, with the backend's URL, that `error` keeps the home
     /// from starting, which the service manager tries again.
@@ -387,6 +489,127 @@ mod helpers {
             if unavailable.changed().await.is_err() {
                 return;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::io;
+
+    use lexe_bot_core::{api::Provider, ids::ModelId};
+    use reqwest::StatusCode;
+    use tokio::time;
+
+    use super::*;
+
+    /// The log's lines, collected.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Lines {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn api_error(status: StatusCode, kind: BotErrorKind) -> BackendError {
+        BackendError::Api {
+            status,
+            code: Some(kind.code()),
+            msg: format!("{kind:?}"),
+        }
+    }
+
+    /// From 5 seconds up to a minute, as a real home waits.
+    fn backoff() -> Backoff {
+        Backoff::between(Duration::from_secs(5), Duration::from_secs(60))
+    }
+
+    fn started() -> HomeStartResponse {
+        let model = ModelId::from("glm-5.3");
+        HomeStartResponse {
+            provider: Provider {
+                key: "key".to_owned(),
+                models: vec![model.clone()],
+                default_model: model,
+            },
+            alarm: None,
+        }
+    }
+
+    /// While the account has no credit left, the start is tried again after
+    /// 5 seconds, then twice as long each time up to a minute, said once as
+    /// the wait begins and once as it ends. The clock is tokio's, paused.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_waits_for_credit() {
+        let lines = Lines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer({
+                let lines = lines.clone();
+                move || lines.clone()
+            })
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+
+        let begun = time::Instant::now();
+        let tries = Mutex::new(Vec::new());
+        let start = || {
+            let mut tries = tries.lock().unwrap();
+            tries.push(begun.elapsed().as_secs());
+            let refused = tries.len() <= 6;
+            async move {
+                if refused {
+                    let kind = BotErrorKind::NoCredit;
+                    return Err(api_error(StatusCode::CONFLICT, kind));
+                }
+                Ok(started())
+            }
+        };
+        helpers::start_funded(start, backoff(), future::pending())
+            .await
+            .unwrap();
+
+        // Waits of 5, 10, 20, 40, 60 and 60 seconds.
+        let tries = tries.into_inner().unwrap();
+        assert_eq!(tries, [0, 5, 15, 35, 75, 135, 195]);
+        let lines = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        let lines = lines.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert!(lines[0].ends_with("waiting for it"), "{}", lines[0]);
+        assert!(lines[1].ends_with("starting"), "{}", lines[1]);
+    }
+
+    /// Any other failure of the start ends it at once, for the service to
+    /// try again, or not at all.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_lack_of_credit_waits() {
+        let failures = [
+            api_error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server),
+            api_error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
+            api_error(StatusCode::UNAUTHORIZED, BotErrorKind::Unauthorized),
+            BackendError::Silent,
+        ];
+        for failure in failures {
+            let shown = failure.to_string();
+            let mut failure = Some(failure);
+            let begun = time::Instant::now();
+            let start = || {
+                let failure = failure.take().expect("Tried once");
+                async move { Err(failure) }
+            };
+            let error =
+                helpers::start_funded(start, backoff(), future::pending())
+                    .await
+                    .unwrap_err();
+            assert_eq!(error.to_string(), shown);
+            assert_eq!(begun.elapsed(), Duration::ZERO);
         }
     }
 }
