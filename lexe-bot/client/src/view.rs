@@ -265,10 +265,26 @@ pub struct RoutineView {
     /// Since when its run has waited for the user to answer an approval, in
     /// unix milliseconds.
     pub waiting_since: Option<u64>,
+    /// For a routine that runs once, what becomes of it if its time passed
+    /// and it never ran.
+    pub missed: Option<MissedView>,
     /// The user wants unattended wakes, and its home's alarm found
     /// lexe.cloud keeping no copy of the cloud home's key, or the cloud home
     /// never opened, so the routine waits for a device to connect.
     pub waits_for_device: bool,
+}
+
+/// What becomes of a routine that runs once, whose time `at`, in unix
+/// milliseconds, passed and that never ran, tagged by its `kind`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MissedView {
+    /// It runs once the user wants unattended wakes again.
+    RunsWhenOn { at: u64 },
+    /// It is off, so it won't run.
+    WontRun { at: u64 },
 }
 
 /// When a routine runs, tagged by its `kind`.

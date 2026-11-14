@@ -166,6 +166,10 @@ pub enum Scenario {
     /// stopped at its first action for an approval nobody gave, and the
     /// cloud home asleep since.
     RoutineWaits,
+    /// Signed in, with unattended wakes off, and two routines on the cloud
+    /// home that ran never, though each was to run once, an hour or two ago:
+    /// one on and one off.
+    RoutineMissed,
 }
 
 impl FromStr for Scenario {
@@ -217,6 +221,7 @@ impl Client {
             }
             Scenario::PlanCancelled => plan.renews = false,
             Scenario::RoutineWaits => world.routine_waits(now),
+            Scenario::RoutineMissed => world.routine_missed(now),
             Scenario::PlanComped => {
                 plan.renews = false;
                 plan.method = PayMethod::Comp;
@@ -688,7 +693,8 @@ impl Ctx {
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
             | Scenario::CheckoutExpires
-            | Scenario::RoutineWaits => {
+            | Scenario::RoutineWaits
+            | Scenario::RoutineMissed => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -748,7 +754,8 @@ impl Ctx {
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
             | Scenario::CheckoutExpires
-            | Scenario::RoutineWaits => (),
+            | Scenario::RoutineWaits
+            | Scenario::RoutineMissed => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -2073,6 +2080,41 @@ impl World {
         T::from_array(id)
     }
 
+    /// Unattended wakes off, and two routines on the cloud home, one on and
+    /// one off, that were to run once, an hour and two before `now`.
+    fn routine_missed(&mut self, now: u64) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let hour = 60 * 60 * 1000;
+        let saved = now - 24 * hour;
+        let settings = Settings {
+            model: None,
+            mode: Mode::Ask,
+            unattended: false,
+            wallet_budget: None,
+        };
+        self.write(self.device, saved, Body::Settings(settings));
+        let routines = [("Water the plants", 1, true), ("Call Mom", 2, false)];
+        for (prompt, hours, enabled) in routines {
+            let routine = Routine {
+                id: self.next_id(),
+                home: cloud,
+                schedule: Schedule::At {
+                    at: now - hours * hour,
+                },
+                prompt: prompt.to_owned(),
+                chat: None,
+                enabled,
+                deleted: false,
+            };
+            self.write(
+                cloud.into(),
+                saved,
+                Body::Routine { routine, re: None },
+            );
+        }
+    }
+
     /// A routine on the cloud home whose run, an hour before `now`, stopped
     /// at its first action for an approval nobody gave.
     fn routine_waits(&mut self, now: u64) {
@@ -2906,10 +2948,10 @@ mod test {
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
             ChatView, CreditEntryView, CreditHistoryView, CreditKind,
             CreditsView, DeletionState, DepositView, DrawnFrom, ErrorView,
-            HomeView, ModelView, NotKeptReason, PayMethod, PaymentState,
-            PaymentView, PlanAction, PlanState, PortalView, RoutineView,
-            RunView, SandboxView, ScheduleView, SessionView, SettingsView,
-            ToolStatus, TurnOutcome, WhyOut,
+            HomeView, MissedView, ModelView, NotKeptReason, PayMethod,
+            PaymentState, PaymentView, PlanAction, PlanState, PortalView,
+            RoutineView, RunView, SandboxView, ScheduleView, SessionView,
+            SettingsView, ToolStatus, TurnOutcome, WhyOut,
         },
     };
 
@@ -3494,6 +3536,7 @@ mod test {
             ("checkout_fails", Scenario::CheckoutFails),
             ("checkout_expires", Scenario::CheckoutExpires),
             ("routine_waits", Scenario::RoutineWaits),
+            ("routine_missed", Scenario::RoutineMissed),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -4064,6 +4107,29 @@ mod test {
         assert_eq!(since(&ui.mirror), None);
         ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
         ui.until("done", |m| run(m) == Some(RunView::Idle)).await;
+    }
+
+    /// A routine that was to run once and never did says what becomes of
+    /// it: while unattended wakes are off, it runs once they are on, unless
+    /// it is off.
+    #[tokio::test(start_paused = true)]
+    async fn says_what_becomes_of_a_missed_routine() {
+        let client = client(Scenario::RoutineMissed);
+        let mut ui = Ui::new(&client);
+        ui.until("the routines", |m| m.routines.len() == 2).await;
+        let missed = |prompt: &str| {
+            let routines = &ui.mirror.routines;
+            let routine = routines.iter().find(|r| r.prompt == prompt);
+            let routine = routine.unwrap();
+            let ScheduleView::At { at } = routine.schedule else {
+                panic!("Runs once");
+            };
+            (at, routine.missed)
+        };
+        let (at, on) = missed("Water the plants");
+        assert_eq!(on, Some(MissedView::RunsWhenOn { at }));
+        let (at, off) = missed("Call Mom");
+        assert_eq!(off, Some(MissedView::WontRun { at }));
     }
 
     /// Focus wakes the cloud home, which streams a new chat's reply with a

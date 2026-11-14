@@ -414,7 +414,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -518,6 +518,12 @@ head: Array<Array<Inline>>,
  * Each row's cells, which may be fewer or more than the columns.
  */
 rows: Array<Array<Array<Inline>>>, } | { "kind": "rule" };
+
+/**
+ * What becomes of a routine that runs once, whose time `at`, in unix
+ * milliseconds, passed and that never ran, tagged by its `kind`.
+ */
+export type MissedView = { "kind": "runs_when_on", at: number, } | { "kind": "wont_run", at: number, };
 
 /**
  * A model a user may choose, for a chat or as the default.
@@ -681,6 +687,11 @@ last_run: number | null,
  * unix milliseconds.
  */
 waiting_since: number | null, 
+/**
+ * For a routine that runs once, what becomes of it if its time passed
+ * and it never ran.
+ */
+missed: MissedView | null, 
 /**
  * The user wants unattended wakes, and its home's alarm found
  * lexe.cloud keeping no copy of the cloud home's key, or the cloud home

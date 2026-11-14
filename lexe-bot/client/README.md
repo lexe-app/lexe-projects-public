@@ -207,6 +207,7 @@ takes by name, through the same reducers and views as the real client:
 | `checkout_fails` | signed in, with no plan, where each checkout or top-up fails 3 s after its page opens |
 | `checkout_expires` | signed in, with no plan, where each checkout's or top-up's page closes unpaid 3 s after it opens |
 | `routine_waits` | signed in, with a routine whose run on the cloud home stopped an hour ago at its first action, for an approval nobody gave, and the cloud home asleep since |
+| `routine_missed` | signed in, with unattended wakes off, and two routines on the cloud home that never ran, though each was to run once, an hour or two ago: one on and one off |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,
@@ -324,7 +325,7 @@ the plan fails, saying to manage it, with `can.plan` `manage`.
 | `credit_history` | null until `open_credits`; then `credits` as of the first page or the account since, whichever is newer, the entries read so far, newest first (kind `payment`, `top_up`, `adjustment`, `compute`, `models` or `other`; `at` in unix seconds, for a day's sum its latest charge; `day` for a day's sum; `micro`, the whole of what was added or used, and `amount`, the same in words with its sign, but null for a `payment` for the plan; `paid`, what a payment or top-up paid, in dollars; a plan payment's `period`, `from` and `to`; for a day's sum, `from`: `allowance`, `credits`, or `both` with the part the credit paid, in words without a sign; an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), whether homes may work unattended, and where the cloud home's key is kept for that (below); null until unlocked |
-| `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run, `waiting_since` while its run waits for the user to answer an approval, and `waits_for_device` while its home's alarm finds no copy of the cloud home's key, or the cloud home never opened |
+| `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run, `waiting_since` while its run waits for the user to answer an approval, for a routine that runs once and never ran though its time passed, `missed`: `runs_when_on` while unattended wakes are off, as no home runs a routine then, or `wont_run` while it is off, each with its time `at`; and `waits_for_device` while its home's alarm finds no copy of the cloud home's key, or the cloud home never opened |
 | `composer` | an event: text to put in a chat's composer, after a rewind |
 | `password_changed` | an event: how a `change_password` ended, with an error or null |
 | `error` | an event: something that failed, for a moment's notice |

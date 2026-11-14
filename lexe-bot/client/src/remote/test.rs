@@ -101,9 +101,9 @@ use crate::{
     view::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
         CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
-        HomeState, NotKeptReason, PairingState, PaymentState, PlanAction,
-        PortalView, RunView, SessionStep, SessionTask, SessionView, SyncState,
-        TurnOutcome, WakeStep, WhyOut,
+        HomeState, MissedView, NotKeptReason, PairingState, PaymentState,
+        PlanAction, PortalView, RunView, SessionStep, SessionTask, SessionView,
+        SyncState, TurnOutcome, WakeStep, WhyOut,
     },
 };
 
@@ -1137,14 +1137,14 @@ impl Writer {
     }
 
     /// Runs a routine of `home`'s, due at unix milliseconds
-    /// 1_800_000_000_000, in a new chat as the home does, until the run stops
+    /// 1_700_000_000_000, in a new chat as the home does, until the run stops
     /// a minute later at a gated call; returns the chat and the call.
     fn routine_waits(
         &self,
         servers: &mut Servers,
         home: HomeId,
     ) -> (ChatId, NodeId) {
-        let at = 1_800_000_000_000;
+        let at = 1_700_000_000_000;
         let routine = Routine {
             id: RoutineId::from_array([1; 16]),
             home,
@@ -2261,7 +2261,7 @@ async fn shows_a_chat_waiting_for_you() {
         .until("waiting", |w| run(w) == Some(RunView::WaitingApproval))
         .await;
     watch
-        .until("since its call", |w| since(w) == Some(1_800_000_060_000))
+        .until("since its call", |w| since(w) == Some(1_700_000_060_000))
         .await;
 
     client.dispatch(Intent::Approve {
@@ -2273,6 +2273,48 @@ async fn shows_a_chat_waiting_for_you() {
         .until("answering", |w| run(w) == Some(RunView::Queued))
         .await;
     watch.until("answered", |w| since(w).is_none()).await;
+}
+
+/// A routine that was to run once and never did says what becomes of it:
+/// while unattended wakes are off, it runs once they are on, unless it is
+/// off. One that ran, or whose time is ahead, says nothing.
+#[tokio::test]
+async fn says_what_becomes_of_a_missed_routine() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    // One that ran, though its run waits for an approval.
+    writer.routine_waits(&mut platform.servers(), home);
+    let once = |id, at, enabled| Routine {
+        id: RoutineId::from_array([id; 16]),
+        home,
+        schedule: Schedule::At { at },
+        prompt: format!("Routine {id}"),
+        chat: None,
+        enabled,
+        deleted: false,
+    };
+    let (past, ahead) = (1_000_000_000_000, 4_000_000_000_000);
+    let routines = [
+        once(2, past, true),
+        once(3, past, false),
+        once(4, ahead, true),
+    ];
+    for routine in routines {
+        let body = Body::Routine { routine, re: None };
+        writer.write(&mut platform.servers(), home.into(), body);
+    }
+    // In the order of their ids.
+    let missed =
+        |w: &Watch| w.routines.iter().map(|r| r.missed).collect::<Vec<_>>();
+    let runs_when_on = Some(MissedView::RunsWhenOn { at: past });
+    let wont_run = Some(MissedView::WontRun { at: past });
+    let off = vec![None, runs_when_on, wont_run, None];
+    watch.until("missed", |w| missed(w) == off).await;
+
+    client.dispatch(unattended(true));
+    let on = vec![None, None, wont_run, None];
+    watch.until("unattended", |w| missed(w) == on).await;
 }
 
 /// The answer a turn waits for wakes the asleep cloud home, which takes it

@@ -204,7 +204,7 @@ impl Client {
             sign_up_unfinished: false,
             held: Vec::new(),
         };
-        state.emit();
+        state.emit(platform.now_ms());
         let inner = Arc::new_cyclic(|me| Inner {
             platform,
             state: Mutex::new(state),
@@ -258,17 +258,17 @@ impl Inner {
     pub fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
         let mut state = self.lock();
         let result = change(&mut state);
+        let now = self.platform.now_ms();
         // What the user did while the client started runs once it has.
         let effects = match state.session {
             Session::Starting => Vec::new(),
             _ => {
-                let now = self.platform.now_ms();
                 let held = std::mem::take(&mut state.held).into_iter();
                 held.flat_map(|intent| state.dispatch(intent, now))
                     .collect()
             }
         };
-        state.emit();
+        state.emit(now);
         drop(state);
         if let Some(me) = self.me.upgrade() {
             for effect in effects {
@@ -351,9 +351,10 @@ impl State {
         self.once.push(Update::Error { error });
     }
 
-    /// Sends what changed since the views were last sent.
-    fn emit(&mut self) {
-        let views = self.render();
+    /// Sends what changed since the views were last sent, as they stand at
+    /// `now` in unix milliseconds.
+    fn emit(&mut self, now: u64) {
+        let views = self.render(now);
         let mut updates = self.sent.diff(views);
         updates.append(&mut self.once);
         if let Some(account) = self.session.account_mut() {
@@ -370,7 +371,7 @@ impl State {
         });
     }
 
-    fn render(&mut self) -> Views {
+    fn render(&mut self, now: u64) -> Views {
         let session = match &self.session {
             Session::Starting => SessionView::Starting,
             Session::OpenElsewhere { error } => SessionView::OpenElsewhere {
@@ -428,7 +429,7 @@ impl State {
             credit_history: state.credit_history_view(),
             models: state.models.clone(),
             settings: Some(state.settings_view()),
-            routines: state.routine_views(),
+            routines: state.routine_views(now),
         }
     }
 }
