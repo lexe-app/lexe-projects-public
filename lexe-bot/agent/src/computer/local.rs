@@ -26,6 +26,11 @@ use crate::computer::{
 
 /// This machine. Commands run with `botd`'s environment, under the agent's
 /// home directory, against which relative paths resolve.
+///
+/// Each command leads a session of its own, without a terminal. What it
+/// leaves running in the background keeps running once it exits. On its
+/// timeout, or once its stream is dropped, its process group is killed,
+/// and with it all it started but what left the group, as a daemon does.
 pub struct LocalComputer {
     home: PathBuf,
 }
@@ -71,9 +76,17 @@ impl Computer for LocalComputer {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // Its own process group, so that killing it kills what it started.
+        // A session of its own: a process group, which killing it kills, and
+        // no terminal, through which it could type into the one `botd` runs
+        // in.
         #[cfg(unix)]
-        command.process_group(0);
+        // SAFETY: `setsid` is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
         let mut child = command.spawn().map_err(|e| match e.kind() {
             io::ErrorKind::NotFound if !cwd.is_dir() =>
                 ComputerError::NotFound(cwd),
@@ -527,5 +540,19 @@ pub(super) mod test {
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
         // SAFETY: Only sends a signal.
         unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    /// A command leads a session of its own, so it has no terminal.
+    #[tokio::test]
+    async fn a_command_leads_its_own_session() {
+        let home = tempfile::tempdir().unwrap();
+        let computer = LocalComputer::new(home.path().to_owned());
+        let mut events = computer.exec(sh("echo $$; sleep 30")).await.unwrap();
+        let Some(ExecEvent::Stdout(pid)) = events.next().await else {
+            panic!("No pid");
+        };
+        let pid = String::from_utf8(pid).unwrap().trim().parse().unwrap();
+        // SAFETY: Only reads a process's session.
+        assert_eq!(unsafe { libc::getsid(pid) }, pid);
     }
 }
