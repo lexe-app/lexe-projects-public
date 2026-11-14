@@ -431,6 +431,9 @@ pub struct UserCounts {
 pub struct UserRow {
     pub user_pk: UserPk,
     pub email: Option<String>,
+    /// On staging, the address that signed in to the staging gate to sign
+    /// the account up, if any.
+    pub gate_email: Option<String>,
     pub admin: bool,
     /// Its name, if the account is a sponsor.
     pub sponsor_name: Option<String>,
