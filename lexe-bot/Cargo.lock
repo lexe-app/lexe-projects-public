@@ -1911,6 +1911,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
+ "rustix",
  "rustls",
  "secrecy",
  "serde",

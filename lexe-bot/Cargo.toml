@@ -53,6 +53,7 @@ ring = "0.17"
 # client in the root workspace, where sqlx links SQLite too. Only one crate
 # may link it, so keep libsqlite3-sys at the version sqlx takes there.
 rusqlite = { version = "0.32", features = ["bundled"] }
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 # With ring as its provider rather than aws-lc-rs, which is C.
 rustls = { version = "0.23", default-features = false, features = [
     "ring",

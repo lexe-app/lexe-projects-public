@@ -5,7 +5,7 @@
 //! read.
 
 use std::{
-    fs::{OpenOptions, Permissions, TryLockError},
+    fs::{File, OpenOptions, Permissions},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -348,10 +348,10 @@ impl Platform for NativePlatform {
         Box::pin(async move {
             let file = OpenOptions::new().write(true).open(&path);
             let file = file.map_err(storage)?;
-            match file.try_lock() {
-                Ok(()) => Ok(Some(Lease::new(file))),
-                Err(TryLockError::WouldBlock) => Ok(None),
-                Err(TryLockError::Error(e)) => Err(storage(e)),
+            match helpers::try_lock(&file) {
+                Ok(true) => Ok(Some(Lease::new(file))),
+                Ok(false) => Ok(None),
+                Err(e) => Err(storage(e)),
             }
         })
     }
@@ -524,6 +524,31 @@ mod helpers {
     use std::io;
 
     use super::*;
+
+    /// Takes `file`'s exclusive lock, held until it closes, unless another
+    /// open file holds it: whether it did, at once. On unix, it is `flock`,
+    /// as std's `File::try_lock` is on Linux and Apple's platforms, where
+    /// std doesn't offer it on Android.
+    pub(super) fn try_lock(file: &File) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use rustix::{
+                fs::{FlockOperation, flock},
+                io::Errno,
+            };
+            match flock(file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => Ok(true),
+                Err(Errno::WOULDBLOCK) => Ok(false),
+                Err(e) => Err(e.into()),
+            }
+        }
+        #[cfg(not(unix))]
+        match file.try_lock() {
+            Ok(()) => Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
 
     /// Creates the file at `path`, if it isn't there, readable by its owner
     /// alone.
