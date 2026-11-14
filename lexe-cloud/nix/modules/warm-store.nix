@@ -15,6 +15,14 @@
 # of what a start reads: small files and directories, read two at a time,
 # so that a start beside them, whose own reads are small, is not starved.
 #
+# Beside the first pass, one reader reads what the browser's first start
+# reads, hundreds of MB that on a new host it would otherwise wait half a
+# minute for, so that it opens within seconds even when clicked as soon as
+# the desktop is drawn. A desktop starting beside it pays for those MB: on
+# an OS disk that gave 45 MB/s it was drawn about 10 seconds later, on
+# faster ones a few seconds at most. Read first or after the first pass,
+# they cost it as much or more.
+#
 # What a start reads was measured, and is named here by kind, in the
 # closure of what a start runs: the tenant's system, the host's tenant
 # services and what hostd runs to start a tenant. The closure is cut at
@@ -45,6 +53,7 @@ let
       "vim"
     ]
   ) tenant.environment.systemPackages;
+  browser = lib.findFirst (p: lib.getName p == "brave") (throw "no browser") packages.right;
 
   # What a start runs. The services' commands are strings, so a file of
   # them carries their store paths into the closure.
@@ -67,7 +76,10 @@ let
   # the desktop reads as it starts, and the kernel's module indexes.
   # `directories`: those a start looks in: each store path's top and what
   # is in it, libraries' module directories, configuration, and of `share`
-  # the icon themes, fonts and services.
+  # the icon themes, fonts and services. `browser`: what the browser's first
+  # start reads: its program, data files and en-US translations, and every
+  # font, which its own fontconfig, unable to use NixOS's font caches, reads
+  # in full at its first start in a home.
   #
   # The first pass keeps its own, narrower roots on purpose. A first pass
   # over the whole closure's programs slows a start beside it by seconds,
@@ -126,7 +138,14 @@ let
             -o -regex '/nix/store/[^/]+/(etc|lib/systemd|share/(applications|dbus-1|fontconfig|fonts|gvfs|icons|pixmaps|polkit-1|systemd|thumbnailers|xfce4))(/.*)?' \
           \) > "$out/directories"
 
+        dir=${browser}/opt/brave.com/brave
+        find $dir -maxdepth 1 -type f \( -name brave -o -name chrome_crashpad_handler \
+            -o -name '*.pak' -o -name '*.dat' -o -name '*.bin' \) > "$out/browser"
+        echo $dir/locales/en-US.pak >> "$out/browser"
+        find ${toString tenant.fonts.packages} -path '*/share/fonts/*' -type f >> "$out/browser"
+
         mb() { tr '\n' '\0' < "$1" | du -cmL --apparent-size --files0-from=- | tail -1 | cut -f 1; }
+        echo "$(wc -l < "$out/browser") files, $(mb "$out/browser") MB" > "$out/browser-summary"
         echo "$(wc -l < "$out/first") store files, $(mb "$out/first") MB" > "$out/first-summary"
         echo "$(wc -l < "$out/then") more, $(mb "$out/then") MB, and $(wc -l < "$out/directories") directories" > "$out/then-summary"
       '';
@@ -146,8 +165,14 @@ in
     script = ''
       until (exec 3<>/dev/tcp/127.0.0.1/7443) 2>/dev/null; do sleep 1; done
       start=$SECONDS
+      # The browser's files, by one reader beside the first pass.
+      (
+        while read -r f; do dd if="$f" of=/dev/null bs=1M status=none; done < ${reads}/browser
+        echo "lexe-cloud: warmed the browser, $(< ${reads}/browser-summary), in $((SECONDS - start)) s"
+      ) &
       xargs -d '\n' -n 64 -P 8 cat < ${reads}/first > /dev/null
       first=$((SECONDS - start))
+      wait
       xargs -d '\n' -n 64 -P 2 cat < ${reads}/then > /dev/null
       xargs -d '\n' -n 64 -P 2 ls -f < ${reads}/directories > /dev/null
       echo "lexe-cloud: warmed $(< ${reads}/first-summary), in $first s, then $(< ${reads}/then-summary), in $((SECONDS - start)) s in all"
