@@ -2034,11 +2034,12 @@ async fn deposits_once_the_first_wakes_disk_opens() {
     assert_eq!(platform.servers().deposits, 1);
 }
 
-/// A routine waits for a device while its home's alarm finds lexe.cloud
-/// keeping no copy of the cloud home's key.
+/// A routine waits for a device while the user wants unattended wakes and
+/// its home's alarm finds lexe.cloud keeping no copy of the cloud home's key.
 #[tokio::test]
 async fn a_routine_waits_for_a_device() {
     let (client, platform, mut watch) = signed_up().await;
+    client.dispatch(unattended(true));
     let home = *platform.servers().homes.keys().next().unwrap();
     let routine = Routine {
         id: RoutineId::from_array([1; 16]),
@@ -2061,6 +2062,14 @@ async fn a_routine_waits_for_a_device() {
         outcome: Some(AlarmOutcome::NoDeposit),
     });
     watch.until("waits", |w| waits(w) == Some(true)).await;
+
+    // With the wish off, no device has it run. The homes' reads go on, so
+    // `until` alone would never fail.
+    client.dispatch(unattended(false));
+    let no_wait = watch.until("no wait", |w| waits(w) == Some(false));
+    timeout(Duration::from_secs(5), no_wait)
+        .await
+        .expect("It waits");
 }
 
 /// A key host on a new VM, as after lexe.cloud rolls its hosts, leaves the

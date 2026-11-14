@@ -1097,7 +1097,9 @@ impl AccountState {
             enabled: routine.enabled,
             pending,
             last_run: self.model.last_run(&routine.id),
+            // With the wish off, no device has it run.
             waits_for_device: routine.enabled
+                && self.unattended()
                 && self.alarms.get(&routine.home).is_some_and(|outcome| {
                     matches!(
                         outcome,
