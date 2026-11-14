@@ -46,6 +46,9 @@
 //!   [`AdjustRequest`] → nothing (204).
 //! - `POST /v1/admin/invites`, account (an admin's): [`InviteRequest`] →
 //!   [`InviteResponse`].
+//! - `GET /v1/admin/invites`, account (an admin's): → [`InvitesResponse`].
+//! - `POST /v1/admin/invites/{id}/revoke`, account (an admin's): → nothing
+//!   (204).
 //! - `GET /v1/admin/feeds`, account (an admin's): → [`FeedsResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
@@ -637,6 +640,36 @@ impl InviteRequest {
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InviteResponse {
     pub code: String,
+}
+
+/// `GET /v1/admin/invites`: every invite, newest first.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InvitesResponse {
+    pub invites: Vec<InviteRow>,
+}
+
+/// An invite, as an admin sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InviteRow {
+    /// The SHA-256 of its code, in hex, by which it is revoked.
+    pub id: String,
+    pub owner: Option<String>,
+    /// Unix seconds.
+    pub created_at: u64,
+    /// Unix seconds, if revoked.
+    pub revoked_at: Option<u64>,
+    /// When a signup last used it, in unix seconds.
+    pub used_at: Option<u64>,
+    /// The accounts its signups made, oldest first.
+    pub accounts: Vec<InvitedAccount>,
+}
+
+/// An account an invite's signup made.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InvitedAccount {
+    pub account: AccountNumber,
+    /// When it signed up, in unix seconds.
+    pub created_at: u64,
 }
 
 // --- Relay --- //
@@ -1379,6 +1412,35 @@ mod test {
         };
         assert_round_trips(&invite, json!({ "code": "secret" }));
         assert!(!format!("{invite:?}").contains("secret"));
+        let invited = InvitedAccount {
+            account: account(),
+            created_at: NOW,
+        };
+        assert_round_trips(
+            &InvitesResponse {
+                invites: vec![InviteRow {
+                    id: "ab".repeat(32),
+                    owner: Some("dev@lexe.app".to_owned()),
+                    created_at: NOW - 60,
+                    revoked_at: None,
+                    used_at: Some(NOW),
+                    accounts: vec![invited],
+                }],
+            },
+            json!({
+                "invites": [{
+                    "id": "ab".repeat(32),
+                    "owner": "dev@lexe.app",
+                    "created_at": NOW - 60,
+                    "revoked_at": null,
+                    "used_at": NOW,
+                    "accounts": [{
+                        "account": 1_234_567_890,
+                        "created_at": NOW,
+                    }],
+                }],
+            }),
+        );
         assert_round_trips(
             &AdjustRequest {
                 micro: -2_500,
