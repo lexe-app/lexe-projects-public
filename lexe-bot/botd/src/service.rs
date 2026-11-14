@@ -3,8 +3,10 @@
 //! agent on macOS, a systemd user unit on Linux; none elsewhere yet.
 
 use std::{
-    env, fmt, fs,
-    path::{Path, PathBuf},
+    env,
+    ffi::OsStr,
+    fmt, fs, io,
+    path::{self, Path, PathBuf},
     process::{Command, Output},
     thread,
     time::Duration,
@@ -154,6 +156,27 @@ impl Service {
         Ok(installed)
     }
 
+    /// The program its installed file runs, if it is installed and runs one
+    /// as `botd install` writes it.
+    pub fn program(&self) -> anyhow::Result<Option<PathBuf>> {
+        let file = self.file()?;
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) =>
+                return Err(e).with_context(|| {
+                    format!("Failed to read {}", file.display())
+                }),
+        };
+        let argv = match self.manager {
+            Manager::Launchd => helpers::plist_argv(&text),
+            Manager::Systemd => helpers::systemd_argv(&text),
+        };
+        Ok(argv
+            .and_then(|argv| argv.into_iter().next())
+            .map(PathBuf::from))
+    }
+
     /// What its manager says of it.
     pub fn state(&self) -> anyhow::Result<ServiceState> {
         let installed = self.file()?.exists();
@@ -202,11 +225,17 @@ impl Service {
 }
 
 impl Unit {
-    /// `botd run` of this binary, for the home at `state_dir`.
+    /// `botd run` of this binary, for the home at `state_dir`. The binary
+    /// is named as the user invoked it, made absolute with its links kept,
+    /// so that the service follows a package manager's link to whatever
+    /// version it points to after an upgrade.
     pub fn this(state_dir: &Path) -> anyhow::Result<Self> {
-        let program = env::current_exe()
-            .and_then(|exe| exe.canonicalize())
-            .context("Failed to find botd's binary")?;
+        let exe = env::current_exe().context("Failed to find botd's binary")?;
+        let path = env::var_os("PATH");
+        let invoked = env::args_os().next().and_then(|arg0| {
+            helpers::invoked(Path::new(&arg0), path.as_deref(), &exe)
+        });
+        let program = invoked.unwrap_or(exe);
         let state_dir = state_dir.canonicalize().with_context(|| {
             format!("No state directory {}", state_dir.display())
         })?;
@@ -346,6 +375,79 @@ RestartSec=5
 WantedBy=default.target
 "
         )
+    }
+
+    /// The program the user invoked as `arg0`, absolute and with its links
+    /// kept: `arg0` itself if it has a `/`, else the first in `path` of that
+    /// name. `None` unless it is the binary `exe` that runs.
+    pub(super) fn invoked(
+        arg0: &Path,
+        path: Option<&OsStr>,
+        exe: &Path,
+    ) -> Option<PathBuf> {
+        let found = match arg0.components().count() > 1 {
+            true => path::absolute(arg0).ok(),
+            false => env::split_paths(path?)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(arg0))
+                .find(|candidate| candidate.is_file()),
+        }?;
+        let id = |path: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+        };
+        (id(&found).is_some() && id(&found) == id(exe)).then_some(found)
+    }
+
+    /// The program's arguments in launchd agent `plist`, as [`plist`] writes
+    /// them.
+    pub(super) fn plist_argv(plist: &str) -> Option<Vec<String>> {
+        let (_, rest) = plist.split_once("<key>ProgramArguments</key>")?;
+        let (array, _) = rest.split_once("</array>")?;
+        let argv = array
+            .split("<string>")
+            .skip(1)
+            .map(|item| {
+                item.split_once("</string>").map(|(s, _)| xml_unescape(s))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(argv)
+    }
+
+    /// The words of systemd `unit`'s `ExecStart`, as [`systemd_unit`] quotes
+    /// them.
+    pub(super) fn systemd_argv(unit: &str) -> Option<Vec<String>> {
+        let exec = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("ExecStart="))?;
+        let mut argv = Vec::new();
+        let mut chars = exec.chars();
+        loop {
+            match chars.next() {
+                None => return Some(argv),
+                Some(' ') => continue,
+                Some('"') => (),
+                Some(_) => return None,
+            }
+            let mut word = String::new();
+            loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => word.push(chars.next()?),
+                    c @ ('%' | '$') if chars.next()? == c => word.push(c),
+                    '%' | '$' => return None,
+                    c => word.push(c),
+                }
+            }
+            argv.push(word);
+        }
+    }
+
+    fn xml_unescape(s: &str) -> String {
+        s.replace("&quot;", "\"")
+            .replace("&gt;", ">")
+            .replace("&lt;", "<")
+            .replace("&amp;", "&")
     }
 
     fn xml_escape(s: &str) -> String {
@@ -518,6 +620,44 @@ WantedBy=default.target
         assert!(text.contains(r#" "/a \"b\"\\c/$$d%%e" "#), "{text}");
     }
 
+    /// The installed files read back as the arguments they were written
+    /// with.
+    #[test]
+    fn installed_argv() {
+        let mut unit = unit();
+        unit.state_dir = "/a \"b\" <&> \\c/$d%e".to_owned();
+        let argv = unit.argv().map(str::to_owned).to_vec();
+        assert_eq!(plist_argv(&plist("x", &unit)).unwrap(), argv);
+        assert_eq!(systemd_argv(&systemd_unit(&unit)).unwrap(), argv);
+        assert_eq!(plist_argv("<plist/>"), None);
+        assert_eq!(systemd_argv("ExecStart=/bin/sh -c x"), None);
+    }
+
+    /// The program is found as invoked, its links kept, and only if it is
+    /// the binary that runs.
+    #[test]
+    fn invoked_program() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let (store, bin) = (dir.join("store"), dir.join("bin"));
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let exe = store.join("botd");
+        fs::write(&exe, "").unwrap();
+        symlink(&exe, bin.join("botd")).unwrap();
+        fs::write(bin.join("other"), "").unwrap();
+
+        let path = env::join_paths(["relative".as_ref(), bin.as_path()]).ok();
+        let path = path.as_deref();
+        let found = invoked(Path::new("botd"), path, &exe);
+        assert_eq!(found, Some(bin.join("botd")));
+        let by_path = invoked(&bin.join("botd"), None, &exe);
+        assert_eq!(by_path, Some(bin.join("botd")));
+        assert_eq!(invoked(Path::new("other"), path, &exe), None);
+        assert_eq!(invoked(Path::new("missing"), path, &exe), None);
+    }
+
     /// A name is one label, and a value one line.
     #[test]
     fn odd_names_and_values_are_refused() {
@@ -527,8 +667,17 @@ WantedBy=default.target
         }
         let long = "a".repeat(Service::MAX_NAME + 1);
         let refused = [
-            "", ".", "..", "../Preferences/x", "a/b", "-x", ".x", "a b",
-            "a@b", "a\nb", &long,
+            "",
+            ".",
+            "..",
+            "../Preferences/x",
+            "a/b",
+            "-x",
+            ".x",
+            "a b",
+            "a@b",
+            "a\nb",
+            &long,
         ];
         for name in refused {
             assert!(named(name).is_err(), "{name:?}");

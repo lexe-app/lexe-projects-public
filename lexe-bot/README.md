@@ -234,9 +234,11 @@ directory whenever the user is logged in, and starts it again whenever it
 exits: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
 goes to `botd.log` in the state directory, and a systemd user unit in
 `~/.config/systemd/user` on Linux, whose output goes to the journal.
-The service runs the binary that installed it, with the installer's `PATH`,
-so the agent's commands find the user's tools; install `botd` somewhere it
-stays, and install again after moving it.
+The service runs `botd` by the path it was invoked as, made absolute with
+its links kept, so that it follows a package manager's link through an
+upgrade, and with the installer's `PATH`, so that the agent's commands find
+the user's tools; `botd status` says when that path is gone, and install
+again after moving `botd`.
 `--service` names it, `bot.lexe.botd` on macOS and `lexe-botd` on Linux
 unless given, so that two homes can have two.
 A systemd user unit starts with the user's first session and stops with the

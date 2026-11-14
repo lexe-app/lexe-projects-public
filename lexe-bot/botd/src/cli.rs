@@ -271,6 +271,12 @@ pub async fn status(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
         Ok(state) => println!("service   {name}: {state}"),
         Err(e) => println!("service   {name}: {e:#}"),
     }
+    if let Ok(Some(program)) = service.program()
+        && !program.exists()
+    {
+        let program = program.display();
+        println!("          runs {program}, which is gone: `botd install`");
+    }
     let socket = state_dir.join(MachineFiles::SOCKET);
     let Ok(mut conn) = Connection::open(&socket).await else {
         println!("botd      not answering on {}", socket.display());
