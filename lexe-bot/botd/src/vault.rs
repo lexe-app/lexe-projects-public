@@ -119,24 +119,33 @@ mod files {
 
     const NAMES: [&str; 2] = [MachineFiles::SECRET, MachineFiles::HOME_KEY];
 
-    /// Writes each secret in hex to a new file that only its owner may read.
+    /// Writes each secret in hex to a new file that only its owner may read,
+    /// or, failing that, none.
     pub(super) fn store(dir: &Path, kept: &Kept) -> anyhow::Result<()> {
         let secrets =
             [kept.secret.expose_secret(), kept.home_key.expose_secret()];
+        let mut made = Vec::new();
         for (name, secret) in NAMES.into_iter().zip(secrets) {
             let path = dir.join(name);
             let hex = SecretString::new(hex::encode(secret));
-            fs::OpenOptions::new()
+            let written = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .open(&path)
                 .and_then(|mut file| {
+                    made.push(path.clone());
                     file.write_all(hex.expose_secret().as_bytes())
                 })
-                .with_context(|| {
-                    format!("Failed to write {}", path.display())
-                })?;
+                .with_context(|| format!("Failed to write {}", path.display()));
+            if let Err(e) = written {
+                let removed =
+                    made.iter().try_for_each(|path| start::remove_file(path));
+                return Err(match removed {
+                    Ok(()) => e,
+                    Err(removing) => e.context(format!("Then {removing:#}")),
+                });
+            }
         }
         Ok(())
     }
@@ -278,5 +287,12 @@ mod test {
         assert!(files.load().is_err());
         assert!(!secret.exists());
         files.remove().unwrap();
+
+        // A failed write leaves none.
+        let home_key = dir.path().join(MachineFiles::HOME_KEY);
+        fs::create_dir(&home_key).unwrap();
+        assert!(files.store(&kept()).is_err());
+        assert!(!secret.exists());
+        assert!(home_key.is_dir());
     }
 }

@@ -152,6 +152,9 @@ impl MachineFiles {
     pub const LOG: &str = "botd.log";
     /// The name of the service `botd install` installed for the home.
     pub const SERVICE: &str = "service";
+    /// A login that may have told the backend of its home, and hasn't
+    /// finished.
+    pub const LOGIN: &str = "login.json";
 }
 
 /// Removes from the process's environment what `botd` was given in

@@ -29,7 +29,7 @@ use tokio::{
 
 use crate::{
     local::{About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli},
-    login::{self, Locked, Login},
+    login::{self, Found, Locked, Login, Unfinished},
     memory,
     service::{Service, Unit},
     start::{self, MachineFiles},
@@ -201,28 +201,53 @@ impl From<ToHome> for FromCli {
 }
 
 /// `botd login`: asks for the account's number and password, then makes
-/// this machine a home.
+/// this machine a home; or finishes the login that began to.
 pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
     // The account key lives in this process until it exits.
     memory::guard()?;
     start::create_state_dir(state_dir)?;
-    let state_dir = Locked::take(state_dir)?;
-    login::ensure_not_home(&state_dir)?;
-    let Login {
-        backend_url,
-        provider_url,
-        name,
-        ..
-    } = options;
-    login::ensure_private(backend_url)?;
-    login::ensure_private(provider_url)?;
-    let name = helpers::shown(name);
-    println!("Logging this machine in to {backend_url} as \"{name}\",");
-    println!("whose model provider is {provider_url}.");
-    let account = helpers::ask("Account number: ")?;
-    let account = account.parse::<AccountNumber>()?;
-    let password = helpers::ask_password()?;
-    let config = login::login(&state_dir, options, account, &password).await?;
+    let locked = Locked::take(state_dir)?;
+    let (config, name) = match login::find(&locked)? {
+        Found::Home(config) =>
+            return Err(login::already_home(&locked, &config)),
+        Found::Unfinished(unfinished) => {
+            let Unfinished { config, name } = &unfinished;
+            let HomeConfig {
+                backend_url,
+                home,
+                account,
+                ..
+            } = config;
+            login::ensure_private(backend_url)?;
+            let name = helpers::shown(name);
+            println!("A login of this machine to {backend_url}, as home");
+            println!(
+                "{home}, \"{name}\", of account {account}, is unfinished."
+            );
+            let password = helpers::ask_password()?;
+            let config = login::finish(&locked, &unfinished, &password).await?;
+            (config, name.into_owned())
+        }
+        Found::Nothing => {
+            let Login {
+                backend_url,
+                provider_url,
+                name,
+                ..
+            } = options;
+            login::ensure_private(backend_url)?;
+            login::ensure_private(provider_url)?;
+            let name = helpers::shown(name);
+            println!("Logging this machine in to {backend_url} as \"{name}\",");
+            println!("whose model provider is {provider_url}.");
+            let account = helpers::ask("Account number: ")?;
+            let account = account.parse::<AccountNumber>()?;
+            let password = helpers::ask_password()?;
+            let config =
+                login::login(&locked, options, account, &password).await?;
+            (config, name.into_owned())
+        }
+    };
     let HomeConfig { home, account, .. } = config;
     println!(
         "This machine is now home {home}, \"{name}\", of account {account}."

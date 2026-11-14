@@ -9,6 +9,11 @@
 //! running home never holds the account key. Logout retires the home in the
 //! log, then removes what login kept.
 //!
+//! A login that fails once the backend may have heard of its home removes
+//! nothing, unless the backend surely refused it, as the log may name the
+//! home with the only key it has: `login.json` records it, and the next
+//! `botd login` finishes it.
+//!
 //! The account key's type doesn't zero its memory when dropped, so the key
 //! lives on in the process, which its caller keeps from dumping core, until
 //! it exits.
@@ -35,7 +40,9 @@ use lexe_bot_core::{
     seal::LogKey,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
-use secrecy::{ExposeSecret, SecretString};
+use reqwest::StatusCode;
+use secrecy::{ExposeSecret, Secret, SecretString};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     backend::{Backend, BackendError},
@@ -131,16 +138,78 @@ pub fn ensure_private(url: &str) -> anyhow::Result<()> {
     }
 }
 
+/// A login that may have told the backend of its home, and hasn't
+/// finished, as `login.json` records it. `config.json` is written last, so
+/// that no `botd run` starts a home the log doesn't name yet.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Unfinished {
+    pub config: HomeConfig,
+    /// The home's name in its `home` record.
+    pub name: String,
+}
+
+/// What a state directory holds.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Found {
+    Nothing,
+    Unfinished(Unfinished),
+    Home(HomeConfig),
+}
+
+/// What the state directory `locked` holds. Refuses one that holds a
+/// home's secrets, but neither a home nor a login of one.
+pub fn find(locked: &Locked) -> anyhow::Result<Found> {
+    let state_dir = locked.dir();
+    if state_dir.join(MachineFiles::CONFIG).exists() {
+        return Ok(Found::Home(start::read_machine_config(state_dir)?));
+    }
+    let marker = state_dir.join(MachineFiles::LOGIN);
+    if marker.exists() {
+        let json = fs::read(&marker)
+            .with_context(|| format!("Failed to read {}", marker.display()))?;
+        let unfinished = serde_json::from_slice(&json)
+            .with_context(|| format!("Malformed login {}", marker.display()))?;
+        return Ok(Found::Unfinished(unfinished));
+    }
+    let dir = state_dir.display();
+    ensure!(
+        !state_dir.join(MachineFiles::SECRET).exists(),
+        "{dir} holds a home's secret; remove it first"
+    );
+    Ok(Found::Nothing)
+}
+
+/// Refuses to make the machine whose state directory `locked` holds a home
+/// again, as it is `config`'s.
+pub fn already_home(locked: &Locked, config: &HomeConfig) -> anyhow::Error {
+    let HomeConfig { home, account, .. } = config;
+    let dir = locked.dir().display();
+    anyhow!(
+        "This machine is already home {home} of account {account}, at {dir}; \
+         `botd logout` first"
+    )
+}
+
 /// Makes this machine, whose state directory `locked` holds, a home of
 /// account `account`, with its `password`. Refuses a machine that is already
-/// a home.
+/// a home, or in the middle of a login.
+///
+/// Once the backend may have heard of the home, a failure removes nothing
+/// unless the backend surely refused it: [`finish`] then finishes the login.
 pub async fn login(
     locked: &Locked,
     login: &Login,
     account: AccountNumber,
     password: &SecretString,
 ) -> anyhow::Result<HomeConfig> {
-    ensure_not_home(locked)?;
+    match find(locked)? {
+        Found::Nothing => (),
+        Found::Home(config) => return Err(already_home(locked, &config)),
+        Found::Unfinished(Unfinished { config, .. }) => bail!(
+            "A login of home {} is unfinished; `botd login` finishes it",
+            config.home,
+        ),
+    }
     ensure_private(&login.backend_url)?;
     ensure_private(&login.provider_url)?;
     let state_dir = locked.dir();
@@ -152,57 +221,71 @@ pub async fn login(
     };
     let (account_key, secret) = match unlocked.await {
         Ok(unlocked) => unlocked,
-        Err(e) => {
-            // Nothing is in it yet.
-            let _ = fs::remove_dir(state_dir);
-            return Err(e);
-        }
+        Err(e) => return Err(helpers::undo(locked, None, e)),
     };
 
     let mut rng = SysRng::new();
     let home = HomeId::from_rng(&mut rng);
-    let home_key = HomeKey::from_rng(&mut rng);
-    let config = HomeConfig {
-        backend_url: login.backend_url.clone(),
-        provider_url: login.provider_url.clone(),
-        home,
-        account,
-        account_pk: *account_key.public_key(),
-    };
-    let record = Home {
-        home,
-        home_kind: HomeKind::Machine,
+    let unfinished = Unfinished {
+        config: HomeConfig {
+            backend_url: login.backend_url.clone(),
+            provider_url: login.provider_url.clone(),
+            home,
+            account,
+            account_pk: *account_key.public_key(),
+        },
         name: login.name.clone(),
-        pk: *home_key.public_key(),
-        retired: false,
     };
-    let log_key = secret.derive_log_key();
+    let kept = Kept {
+        secret,
+        home_key: HomeKey::from_rng(&mut rng),
+    };
 
-    // The key is kept before the log names the home, so the log never names
-    // a home whose key is lost.
+    // The key is kept before anything names the home, so nothing names a
+    // home whose key is lost.
     let vault = match login.keychain {
         true => Vault::platform(state_dir, home),
         false => Vault::Files {
             dir: state_dir.to_owned(),
         },
     };
-    vault.store(&Kept { secret, home_key })?;
-    let added = async {
-        let path = state_dir.join(MachineFiles::CONFIG);
-        let json = serde_json::to_vec_pretty(&config)?;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut file| file.write_all(&json))
-            .with_context(|| format!("Failed to write {}", path.display()))?;
-        helpers::add(&config, account_key, &log_key, record).await
-    };
-    if let Err(e) = added.await {
-        let _ = forget(locked, &config);
-        return Err(e);
+    if let Err(e) = vault.store(&kept) {
+        return Err(helpers::undo(locked, None, e));
     }
-    Ok(config)
+    let json = serde_json::to_vec_pretty(&unfinished)?;
+    let marker = state_dir.join(MachineFiles::LOGIN);
+    if let Err(e) = helpers::write_new(&marker, &json) {
+        return Err(helpers::undo(locked, Some(&vault), e));
+    }
+    helpers::add(locked, &unfinished, account_key, &kept, false).await
+}
+
+/// Finishes `unfinished`, the login in the state directory `locked` holds,
+/// with the account's `password`: tells the backend of the home again, and
+/// writes its `home` record unless the log has it already.
+pub async fn finish(
+    locked: &Locked,
+    unfinished: &Unfinished,
+    password: &SecretString,
+) -> anyhow::Result<HomeConfig> {
+    let config = &unfinished.config;
+    let url = &config.backend_url;
+    ensure_private(url)?;
+    ensure_private(&config.provider_url)?;
+    let seed = helpers::unlock(url, config.account, password).await?;
+    let account_key = helpers::account_key(url, config.account, &seed).await?;
+    ensure!(
+        account_key.public_key() == &config.account_pk,
+        "That password opens another account than this login's",
+    );
+    let kept = Vault::of(locked.dir(), config.home).load()?;
+    let secret = seed.derive_agent_secret();
+    ensure!(
+        kept.secret.expose_secret() == secret.expose_secret(),
+        "This machine keeps another account's secrets for this login",
+    );
+    drop(seed);
+    helpers::add(locked, unfinished, account_key, &kept, true).await
 }
 
 /// Retires home `config.home`, whose state directory is `state_dir`, in
@@ -270,6 +353,7 @@ pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
         MachineFiles::LOG,
         MachineFiles::SERVICE,
         MachineFiles::CONFIG,
+        MachineFiles::LOGIN,
     ];
     for name in made {
         start::remove_file(&state_dir.join(name))?;
@@ -278,27 +362,6 @@ pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
         let dir = state_dir.display();
         format!("Left {dir}, which holds what botd didn't make")
     })
-}
-
-/// Refuses a state directory that is already a home's, or holds a
-/// home's secrets.
-pub fn ensure_not_home(state_dir: &Locked) -> anyhow::Result<()> {
-    let state_dir = state_dir.dir();
-    let dir = state_dir.display();
-    if state_dir.join(MachineFiles::CONFIG).exists() {
-        let HomeConfig { home, account, .. } =
-            start::read_machine_config(state_dir)?;
-        bail!(
-            "This machine is already home {home} of account {account}, \
-             at {dir}; `botd logout` first"
-        );
-    }
-    let secret = state_dir.join(MachineFiles::SECRET);
-    ensure!(
-        !secret.exists(),
-        "{dir} holds a home's secret; remove it first"
-    );
-    Ok(())
 }
 
 mod helpers {
@@ -363,27 +426,176 @@ mod helpers {
         Ok(seed.derive_account_key_pair())
     }
 
-    /// Tells the backend of the home `record` names, then writes `record`
-    /// to the log, so that the log names only homes the backend routes to.
+    /// Tells the backend of `unfinished`'s home, then writes its `home`
+    /// record, unless `check` finds the log has it already, so that the log
+    /// names only homes the backend routes to; then `config.json`, which
+    /// ends the login. A failure the backend surely refused undoes the
+    /// login; any other leaves it for [`finish`].
     pub(super) async fn add(
-        config: &HomeConfig,
+        locked: &Locked,
+        unfinished: &Unfinished,
         account_key: ed25519::KeyPair,
-        log_key: &LogKey,
-        record: Home,
-    ) -> anyhow::Result<()> {
-        let home = record.home;
+        kept: &Kept,
+        check: bool,
+    ) -> anyhow::Result<HomeConfig> {
+        let Unfinished { config, name } = unfinished;
+        let home = config.home;
+        let record = Home {
+            home,
+            home_kind: HomeKind::Machine,
+            name: name.clone(),
+            pk: *kept.home_key.public_key(),
+            retired: false,
+        };
+        let log_key = kept.secret.derive_log_key();
+        let sealed =
+            seal_as_device(&account_key, &log_key, Body::Home(record.clone()))?;
+        let backend = Backend::new(&config.backend_url, account_key);
         let put = PutHomeRequest {
             kind: HomeKind::Machine,
-            name: record.name.clone(),
+            name: name.clone(),
         };
-        let body = Body::Home(record);
-        let sealed = seal_as_device(&account_key, log_key, body)?;
-        let backend = Backend::new(&config.backend_url, account_key);
+
+        let added = async {
+            backend.put_home(home, &put).await?;
+            let named = match check {
+                true => named(config, kept).await.map_err(Failed::Other)?,
+                false => None,
+            };
+            match named {
+                Some(named) if named.pk == record.pk => Ok(()),
+                Some(_) => Err(Failed::Other(anyhow!(
+                    "The log names home {home} with another key"
+                ))),
+                None => {
+                    backend.append(vec![sealed]).await?;
+                    Ok(())
+                }
+            }
+        };
+        match added.await {
+            Ok(()) => (),
+            Err(Failed::Refused(e)) => {
+                let e = anyhow!(e).context("The backend refused the home");
+                let deleted = backend.delete_home(home).await;
+                let e = match deleted {
+                    Ok(()) => e,
+                    Err(deleted) => e.context(format!(
+                        "The backend may still list home {home}: {deleted}"
+                    )),
+                };
+                let vault = Vault::of(locked.dir(), home);
+                return Err(undo(locked, Some(&vault), e));
+            }
+            Err(Failed::Other(e)) => return Err(unfinished_error(e)),
+        }
+
+        let state_dir = locked.dir();
+        let json = serde_json::to_vec_pretty(config)?;
+        write_new(&state_dir.join(MachineFiles::CONFIG), &json)
+            .map_err(unfinished_error)?;
+        start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
+        Ok(config.clone())
+    }
+
+    /// Why adding a home failed: the backend surely refused it, or anything
+    /// else, after which the backend may have it.
+    pub(super) enum Failed {
+        Refused(BackendError),
+        Other(anyhow::Error),
+    }
+
+    impl From<BackendError> for Failed {
+        fn from(e: BackendError) -> Self {
+            match &e {
+                // It answered, and didn't act; a timeout may have.
+                BackendError::Api { status, .. }
+                    if status.is_client_error()
+                        && *status != StatusCode::REQUEST_TIMEOUT =>
+                    Self::Refused(e),
+                _ => Self::Other(anyhow!(e)),
+            }
+        }
+    }
+
+    fn unfinished_error(e: anyhow::Error) -> anyhow::Error {
+        e.context(
+            "The login is unfinished, and the backend may have its home; \
+             `botd login` again finishes it",
+        )
+    }
+
+    /// The `home` record of `config`'s home in the log, read with what
+    /// `kept` holds, if the log has one.
+    pub(super) async fn named(
+        config: &HomeConfig,
+        kept: &Kept,
+    ) -> anyhow::Result<Option<Home>> {
+        let id = config.home;
+        let secret = &kept.secret;
+        let agent =
+            Backend::new(&config.backend_url, secret.derive_agent_key_pair());
+        let home_key =
+            HomeKey::new(Secret::new(*kept.home_key.expose_secret()));
+        let log = HomeLog::open(
+            WriterId::from(id),
+            home_key,
+            secret.derive_log_key(),
+            config.account_pk,
+            Arc::new(agent),
+            None,
+            Limits::default(),
+        )
+        .await
+        .context("Failed to read the log")?;
+        Ok(log.read(|model| model.home(&id).cloned()))
+    }
+
+    /// Removes what a login that failed before the backend heard of its
+    /// home wrote to the state directory `locked` holds: what `vault` keeps,
+    /// if anything, the login's record, and the directory itself, which is
+    /// then empty. Returns `e`, with what it failed to remove.
+    pub(super) fn undo(
+        locked: &Locked,
+        vault: Option<&Vault>,
+        e: anyhow::Error,
+    ) -> anyhow::Error {
+        let state_dir = locked.dir();
+        let removed = vault
+            .map_or(Ok(()), Vault::remove)
+            .and_then(|()| {
+                start::remove_file(&state_dir.join(MachineFiles::LOGIN))
+            })
+            .and_then(|()| {
+                fs::remove_dir(state_dir).with_context(|| {
+                    format!("Failed to remove {}", state_dir.display())
+                })
+            });
+        match removed {
+            Ok(()) => e,
+            Err(removing) => e.context(format!("Then {removing:#}")),
+        }
+    }
+
+    pub(super) async fn append(
+        backend: &Backend,
+        sealed: SealedRecord,
+    ) -> anyhow::Result<()> {
         backend
-            .put_home(home, &put)
+            .append(vec![sealed])
             .await
-            .context("The backend refused the home")?;
-        append(&backend, sealed).await
+            .context("Failed to write to the log")?;
+        Ok(())
+    }
+
+    /// Writes `data` to a new file at `path`, which mustn't exist.
+    pub(super) fn write_new(path: &Path, data: &[u8]) -> anyhow::Result<()> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(data))
+            .with_context(|| format!("Failed to write {}", path.display()))
     }
 
     /// `body` as the first record of a new device, signed with the account
@@ -403,17 +615,6 @@ mod helpers {
         };
         let sealed = log_key.seal_record(&mut rng, account_key, &record)?;
         Ok(SealedRecord(sealed))
-    }
-
-    pub(super) async fn append(
-        backend: &Backend,
-        sealed: SealedRecord,
-    ) -> anyhow::Result<()> {
-        backend
-            .append(vec![sealed])
-            .await
-            .context("Failed to write to the log")?;
-        Ok(())
     }
 }
 

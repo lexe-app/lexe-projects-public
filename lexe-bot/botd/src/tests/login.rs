@@ -1,6 +1,6 @@
 //! `botd login` and `logout` against the fake backend.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use lexe_bot_core::{
     api::PutHomeRequest,
@@ -11,7 +11,8 @@ use secrecy::{ExposeSecret, SecretString};
 
 use super::*;
 use crate::{
-    login::{self, Locked, Login},
+    backend::Backend,
+    login::{self, Found, Locked, Login},
     start,
 };
 
@@ -90,6 +91,110 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     assert!(!dir.exists());
 }
 
+/// A login whose append's answer is lost, or that fails at the backend
+/// without being refused, keeps what it made, and finishes later without
+/// writing its home's record twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_login_finishes() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let password = SecretString::new(PASSWORD.to_owned());
+    let options = options(&backend);
+
+    for (lost, records) in [(true, 1), (false, 2)] {
+        let dir = temp.path().join(format!("state-{lost}"));
+        match lost {
+            // Taken, and answered as failed.
+            true => backend.lose_responses(1),
+            // Failed, as a server does.
+            false => backend.refuse_appends(1),
+        }
+        let locked = lock(&dir);
+        let error = login::login(&locked, &options, account.number, &password)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("unfinished"), "{error:#}");
+        let Found::Unfinished(unfinished) = login::find(&locked).unwrap()
+        else {
+            panic!("No unfinished login");
+        };
+        let home = unfinished.config.home;
+        assert!(backend.homes().contains_key(&home));
+        // No home starts until the login finishes.
+        assert!(Start::machine(&dir).is_err());
+
+        let config = login::finish(&locked, &unfinished, &password)
+            .await
+            .unwrap();
+        assert_eq!(config, unfinished.config);
+        assert_eq!(login::find(&locked).unwrap(), Found::Home(config));
+        assert_eq!(backend.log().len(), records);
+        let model = test_utils::model(&backend, &account);
+        let named = model.home(&home).unwrap();
+        let start = Start::machine(&dir).unwrap();
+        assert_eq!(named.pk, *start.home_key.public_key());
+    }
+}
+
+/// A login whose home's record the backend refuses, or whose secrets
+/// can't be kept, removes what it made, here and at the backend.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_login_is_undone() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    let options = options(&backend);
+
+    backend.reject_appends(1);
+    let locked = lock(&dir);
+    let error = login::login(&locked, &options, account.number, &password)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("refused the home"),
+        "{error:#}"
+    );
+    assert!(!dir.exists());
+    assert!(backend.homes().is_empty());
+    assert!(backend.log().is_empty());
+
+    // The vault's second file fails to write.
+    let locked = lock(&dir);
+    fs::create_dir(dir.join(start::MachineFiles::HOME_KEY)).unwrap();
+    login::login(&locked, &options, account.number, &password)
+        .await
+        .unwrap_err();
+    let left = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    assert_eq!(left.collect::<Vec<_>>(), [start::MachineFiles::HOME_KEY]);
+    assert!(backend.homes().is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+
+    // Deleting a home the backend lacks is done.
+    let client = Backend::new(&backend.url, account.account_key());
+    let home = HomeId::from_rng(&mut SysRng::new());
+    client.delete_home(home).await.unwrap();
+
+    // So is deleting one from a backend without the route, which keeps it.
+    backend.lack_deletes();
+    backend.reject_appends(1);
+    let locked = lock(&dir);
+    let error = login::login(&locked, &options, account.number, &password)
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:#}").contains("may still"), "{error:#}");
+    assert!(!dir.exists());
+    assert_eq!(backend.homes().len(), 1);
+}
+
 /// The state directory `dir`, made and locked as `botd login` does.
 fn lock(dir: &Path) -> Locked {
     start::create_state_dir(dir).unwrap();
@@ -131,7 +236,7 @@ async fn a_failed_login_leaves_nothing() {
     drop(locked);
     assert!(!dir.exists());
 
-    backend.refuse_homes(1);
+    backend.set_home_quota(0);
     let locked = lock(&dir);
     login::login(&locked, &options, account.number, &password)
         .await

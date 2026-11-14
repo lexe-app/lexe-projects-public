@@ -192,10 +192,17 @@ It asks for the account's number and password on the terminal, never in an
 argument or the environment, opens the account's seed as a client does, and
 derives from it the account key and the agent secret.
 It checks that the backend unlocked the account asked for, then makes the
-home's id and key, keeps the agent secret and the home key,
-writes `config.json`, tells the backend of the home, and writes the log's
+home's id and key, keeps the agent secret and the home key, records the
+login in `login.json`, tells the backend of the home, writes the log's
 `home` record for it, named after the host unless `--name` says otherwise,
-signed with the account key.
+signed with the account key, and writes `config.json` last, so that no
+`botd run` starts a home the log doesn't name.
+A login that fails once the backend may have heard of the home removes
+nothing, as the log may name the home with the only key it has; the next
+`botd login` asks for the password again and finishes it, writing the
+`home` record only if the log lacks it.
+One the backend surely refused removes what it made, and asks the backend
+to forget the home.
 It keeps neither the seed nor the account key, so a running home never
 holds them; they live only in that short process, which can't dump core
 (nor, on Linux, be attached to by the user's other processes), until it

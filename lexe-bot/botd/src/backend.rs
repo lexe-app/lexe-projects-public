@@ -150,6 +150,31 @@ impl Backend {
         Self::post_public(url, "/v1/login/finish", body).await
     }
 
+    /// Forgets home `home`, which then no longer counts against the
+    /// account's quota; done if the backend has no such home, or no such
+    /// route yet. Takes the account key.
+    pub async fn delete_home(&self, home: HomeId) -> Result<(), BackendError> {
+        let path = format!("/v1/homes/{home}");
+        let none: &[(&str, &str)] = &[];
+        let deleted = self
+            .call::<_, serde::de::IgnoredAny>(
+                Method::DELETE,
+                &path,
+                &none,
+                Self::MAX_BODY,
+            )
+            .await;
+        match deleted {
+            // A success, whatever its body says, if anything.
+            Ok(_) | Err(BackendError::Malformed(_)) => Ok(()),
+            Err(BackendError::Api { status, .. })
+                if status == StatusCode::NOT_FOUND
+                    || status == StatusCode::METHOD_NOT_ALLOWED =>
+                Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The account its key signs in to. Takes the account key.
     pub async fn account(&self) -> Result<Account, BackendError> {
         let none: &[(&str, &str)] = &[];
@@ -282,7 +307,7 @@ impl Backend {
         let url = format!("{base}{path}");
         let request = self.http.request(method.clone(), url).bearer_auth(token);
         let request = match method {
-            Method::GET => request.query(body),
+            Method::GET | Method::DELETE => request.query(body),
             _ => request.json(body),
         };
         Self::parse(request.send().await?, max).await

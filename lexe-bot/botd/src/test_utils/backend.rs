@@ -95,8 +95,14 @@ struct Fake {
     provider: Mutex<Provider>,
     /// The account's password, once a test sets it.
     password: Mutex<Option<Password>>,
-    /// How many `PUT /v1/homes` to refuse, as for a quota.
-    refuse_homes: AtomicUsize,
+    /// How many homes devices may put, if any number may not.
+    home_quota: Mutex<Option<usize>>,
+    /// How many appends to refuse as a bad request, as a backend does one
+    /// it won't ever take.
+    reject_appends: AtomicUsize,
+    /// Whether `DELETE /v1/homes/{home}` answers 405, as on a backend
+    /// without the route.
+    lack_deletes: AtomicBool,
     /// Whether the password's two steps answer for any account number with
     /// the password's account, as a backend with that bug would.
     mix_up_accounts: AtomicBool,
@@ -169,7 +175,9 @@ impl FakeBackend {
             refuse_busy: AtomicUsize::new(0),
             provider: Mutex::new(provider),
             password: Mutex::new(None),
-            refuse_homes: AtomicUsize::new(0),
+            home_quota: Mutex::new(None),
+            reject_appends: AtomicUsize::new(0),
+            lack_deletes: AtomicBool::new(false),
             mix_up_accounts: AtomicBool::new(false),
         });
         let router = Router::new()
@@ -177,7 +185,7 @@ impl FakeBackend {
             .route("/v1/login/start", post(login_start))
             .route("/v1/login/finish", post(login_finish))
             .route("/v1/account", get(account))
-            .route("/v1/homes/{home}", put(put_home))
+            .route("/v1/homes/{home}", put(put_home).delete(delete_home))
             .route("/v1/log/append", post(append))
             .route("/v1/log/read", get(read))
             .route("/v1/log/live", get(live))
@@ -207,9 +215,21 @@ impl FakeBackend {
         self.state.mix_up_accounts.store(true, Ordering::SeqCst);
     }
 
-    /// Refuses the next `times` homes put.
-    pub fn refuse_homes(&self, times: usize) {
-        self.state.refuse_homes.store(times, Ordering::SeqCst);
+    /// Lets devices put at most `quota` homes, as the backend's quota for
+    /// an account does; a deleted one doesn't count.
+    pub fn set_home_quota(&self, quota: usize) {
+        *self.state.home_quota.lock().unwrap() = Some(quota);
+    }
+
+    /// Refuses the next `appends` as bad requests.
+    pub fn reject_appends(&self, appends: usize) {
+        self.state.reject_appends.store(appends, Ordering::SeqCst);
+    }
+
+    /// Answers each `DELETE /v1/homes/{home}` with 405, as a backend
+    /// without the route does.
+    pub fn lack_deletes(&self) {
+        self.state.lack_deletes.store(true, Ordering::SeqCst);
     }
 
     /// The homes devices told of, as they last put them.
@@ -489,6 +509,9 @@ async fn append(
     if take(&fake.refuse_appends) {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
+    if take(&fake.reject_appends) {
+        return error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
+    }
     let mut gate = fake.gate.subscribe();
     let epoch = gate.borrow().epoch;
     let mut holding = None;
@@ -684,12 +707,6 @@ async fn put_home(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
-    if take(&fake.refuse_homes) {
-        return error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            BotErrorKind::QuotaExceeded,
-        );
-    }
     let status = HomeStatus {
         home,
         kind: request.kind,
@@ -697,8 +714,36 @@ async fn put_home(
         connected: false,
         desktop: None,
     };
-    fake.inner.lock().unwrap().put_homes.insert(home, request);
+    let quota = *fake.home_quota.lock().unwrap();
+    let mut inner = fake.inner.lock().unwrap();
+    let homes = &mut inner.put_homes;
+    if !homes.contains_key(&home)
+        && quota.is_some_and(|quota| homes.len() >= quota)
+    {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            BotErrorKind::QuotaExceeded,
+        );
+    }
+    homes.insert(home, request);
     Json(status).into_response()
+}
+
+async fn delete_home(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Path(home): Path<HomeId>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    if fake.lack_deletes.load(Ordering::SeqCst) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    match fake.inner.lock().unwrap().put_homes.remove(&home) {
+        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        None => error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
+    }
 }
 
 async fn home_start(
