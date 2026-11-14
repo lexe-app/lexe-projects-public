@@ -42,7 +42,7 @@ use lexe_cloud_core::{
         SignedPayload as CloudPayload, SignedRequest as CloudSignedRequest,
         Tier,
     },
-    hostd_api::{HostdErrorKind, ProvisionRequest},
+    hostd_api::{HostdErrorKind, ProvisionRequest, TenantState, TenantStatus},
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     keys::UserPk,
     log::{
@@ -135,6 +135,9 @@ struct Servers {
     /// Refuses to provision a host, with 503 and this error: a host's own,
     /// which lexe.cloud's relay passes on, or any other.
     refuse_provision: Option<ErrorResponse>,
+    /// The provisioned tenant, as its host has it: waiting for its disk
+    /// until [`Servers::attach_blank_disk`].
+    tenant: Option<TenantState>,
     /// Panics on a sign-up, as a runtime without IO makes a request do.
     panic_on_signup: bool,
 }
@@ -225,6 +228,8 @@ impl Servers {
                 self.provision_key(&body),
             (Method::Post, path) if path.ends_with("/provision") =>
                 self.provision(&body),
+            (Method::Get, path) if path.ends_with("/tenant") =>
+                self.tenant_status(),
             _ => Err(refused(404, BotErrorKind::NotFound, path)),
         };
         let (status, body) = match answer {
@@ -543,7 +548,38 @@ impl Servers {
         let key = self.host.as_mut().unwrap().key.take().unwrap();
         let request = key.open(&sealed).expect("Sealed to the key");
         self.provisioned.push(request);
+        self.tenant = Some(TenantState::WaitingForDisk);
         Ok(json!({}))
+    }
+
+    /// Attaches a blank disk to the tenant, as a host does a while after its
+    /// claim, and goes on as hostd does: a request that expects a disk with
+    /// data fails the tenant.
+    fn attach_blank_disk(&mut self) {
+        let expects = self.provisioned.last().unwrap().expect_existing;
+        self.tenant = Some(match expects {
+            true => TenantState::Failed {
+                message: "Data disk is blank, and the request expects one \
+                          with data"
+                    .to_owned(),
+            },
+            false => TenantState::Running,
+        });
+    }
+
+    fn tenant_status(&mut self) -> Answer {
+        let (Some(host), Some(state)) = (&self.host, &self.tenant) else {
+            return Err(refused(409, BotErrorKind::NotFound, "Not awake"));
+        };
+        Ok(json!(TenantStatus {
+            tenant_id: host.tenant,
+            instance_id: host.instance,
+            data_disk_id: host.data_disk,
+            slot: "slot-0".to_owned(),
+            service: None,
+            state: state.clone(),
+            since: 0,
+        }))
     }
 }
 
@@ -2836,9 +2872,128 @@ async fn verifies_the_host_against_the_pinned_log() {
     assert!(platform.servers().provisioned.is_empty());
 }
 
-/// A disk is formatted only for a home this device never saw provisioned,
-/// on a host that found a blank one; where this device provisioned the
-/// home before, a blank disk is refused as the home's missing.
+/// Waits until the fake host was provisioned `n` times.
+async fn provisioned(platform: &TestPlatform, n: usize) {
+    for _ in 0..500 {
+        if platform.servers().provisioned.len() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("Not provisioned {n} times");
+}
+
+/// Whether this device marked the fake host's data disk as seen open.
+async fn knows_disk(platform: &TestPlatform) -> bool {
+    let disk = DataDiskId::from_array([3; 16]);
+    let key = format!("cloud-disk:{disk}");
+    platform.native.load(key).await.unwrap().is_some()
+}
+
+/// A new account's first wake, provisioned before its disk is there, lets
+/// the blank disk that then attaches be formatted, and the device knows the
+/// disk only once its tenant runs.
+#[tokio::test]
+async fn formats_a_new_homes_disk_once_it_attaches() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    assert!(!platform.servers().provisioned[0].expect_existing);
+
+    // Waiting for its disk, past a few of the follower's reads.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!knows_disk(&platform).await);
+
+    platform.servers().attach_blank_disk();
+    for _ in 0..500 {
+        if knows_disk(&platform).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(platform.servers().tenant, Some(TenantState::Running));
+    assert!(knows_disk(&platform).await);
+}
+
+/// A tenant that fails after its claim shows why, with its host's words,
+/// over its session's end and past the time it had to start, until a new
+/// wake.
+#[tokio::test]
+async fn shows_a_tenant_that_failed() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+
+    client.dispatch(wake());
+    provisioned(&platform, 1).await;
+    platform.servers().tenant = Some(TenantState::Failed {
+        message: "Its container stopped".to_owned(),
+    });
+    let failed = |w: &Watch| match state(w) {
+        Some(HomeState::Failed { error }) =>
+            error.message.ends_with("Its container stopped"),
+        _ => false,
+    };
+    watch.until("failed", failed).await;
+    // Past the time it had to start, and a few of the homes' polls.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let other = watch.until("other", |w| !failed(w));
+    let other = tokio::time::timeout(Duration::from_millis(100), other);
+    assert!(other.await.is_err());
+
+    client.dispatch(wake());
+    watch
+        .until("waking", |w| {
+            matches!(state(w), Some(HomeState::Waking { .. }))
+        })
+        .await;
+}
+
+/// A home that has written, whose disk this device never saw open, is
+/// provisioned onto a blank disk all the same: what a home writes says
+/// nothing of its disk.
+#[tokio::test]
+async fn formats_a_disk_no_device_saw_open() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let writer = Writer::of(&client);
+    let body = Body::Chat {
+        chat: lexe_bot_core::ids::ChatId::from_rng(&mut SysRng::new()),
+        home,
+        title: "Written".to_owned(),
+        model: None,
+        re: None,
+    };
+    writer.write(&mut platform.servers(), home.into(), body);
+    watch.until("the chat", |w| w.chats.len() == 1).await;
+
+    platform.servers().disk = Some(DataDiskState::Blank);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    assert!(!platform.servers().provisioned[0].expect_existing);
+}
+
+/// Where this device saw the home's disk open, a blank disk in its place is
+/// refused as the home's missing.
 #[tokio::test]
 async fn refuses_a_blank_disk_it_knew() {
     let (client, platform) = client();
@@ -2848,29 +3003,19 @@ async fn refuses_a_blank_disk_it_knew() {
     watch.until("the cloud home", shows(home)).await;
     let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
 
-    // No disk yet: the host waits for one, and formats none it isn't sure of.
     platform.servers().disk = Some(DataDiskState::Absent);
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
+    provisioned(&platform, 1).await;
+    platform.servers().attach_blank_disk();
     for _ in 0..500 {
-        if !platform.servers().provisioned.is_empty() {
+        if knows_disk(&platform).await {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(platform.servers().provisioned[0].expect_existing);
-    // The wake is over once its home's session is tried.
-    let starting = Some(HomeState::Waking {
-        step: WakeStep::Starting,
-    });
-    watch.until("started", |w| state(w) == starting).await;
-    for _ in 0..500 {
-        if platform.servers().relayed.contains_key(&home) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    assert!(knows_disk(&platform).await);
 
     platform.servers().disk = Some(DataDiskState::Blank);
     client.dispatch(Intent::Wake {

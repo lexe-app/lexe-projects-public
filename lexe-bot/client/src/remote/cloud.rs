@@ -8,13 +8,16 @@
 //! The relay is untrusted: what it relays is verified here, and the host
 //! secret goes sealed to a key the attested host signed.
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::{
+    sync::Arc,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use dcap_qvl::QuoteCollateralV3;
 use der::Decode;
 use lexe_bot_core::{
     api::{Empty, HomeConfig, HomeStatus},
-    ids::{HomeId, WriterId},
+    ids::HomeId,
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::ReleasePolicy;
@@ -26,7 +29,9 @@ use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{
         HostdErrorKind, ProvisionRequest, ProvisionWait, TenantService,
+        TenantState, TenantStatus,
     },
+    ids::{DataDiskId, InstanceId, TenantId},
     keys::UserPk,
     log::{Floor, LogPolicy},
     measure::Sha256Digest,
@@ -73,6 +78,16 @@ impl Ctx {
     /// How long a desktop may take to reach a host, which may have to boot.
     const PLACEMENT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
     const PLACEMENT_POLL: Duration = Duration::from_secs(2);
+    /// How often a provisioned tenant is read until its disk is open, and
+    /// for how long at most.
+    const FOLLOW_POLL: Duration = match cfg!(test) {
+        true => Duration::from_millis(20),
+        false => Duration::from_secs(3),
+    };
+    const FOLLOW_BOUND: Duration = match cfg!(test) {
+        true => Duration::from_secs(3),
+        false => Duration::from_secs(5 * 60),
+    };
 
     /// Wakes cloud home `home`, and provisions its host, reporting each
     /// step in the home's state.
@@ -80,6 +95,7 @@ impl Ctx {
         if !self.is_cloud(home) || !self.lock().waking.insert(home) {
             return;
         }
+        self.lock().failed_starts.remove(&home);
         let woken = self.wake_cloud(home).await;
         self.lock().waking.remove(&home);
         match woken {
@@ -107,7 +123,7 @@ impl Ctx {
                     ),
                     e => e.view(),
                 };
-                self.connection(home, HomeState::Failed { error });
+                self.fail_start(home, error);
             }
         }
     }
@@ -272,15 +288,10 @@ impl Ctx {
             .post::<_, ProvisionKeyResponse>(&path, &key_request, Some(&token))
             .await?;
 
-        // A blank disk where one was provisioned before, by this device or
-        // by one whose home has written since, is not a new home but a
-        // missing one.
-        let disk = format!("cloud-disk:{}", desktop.data_disk_id);
-        let wrote = self.read_account(|account| {
-            account.state.model.next_n(&WriterId::from(home)) > 0
-        })?;
-        let knows_disk =
-            wrote || self.platform.load(disk.clone()).await?.is_some();
+        // A blank disk where this device saw one opened before is not a new
+        // home but a missing one.
+        let disk = Self::disk_key(desktop.data_disk_id);
+        let knows_disk = self.platform.load(disk).await?.is_some();
         if knows_disk && key.data_disk == DataDiskState::Blank {
             let error = "The cloud home's disk is missing: its host found \
                          only a blank one";
@@ -305,11 +316,10 @@ impl Ctx {
                 key_request.data_disk_id,
                 &keys.root,
             );
-            // A disk is formatted only for a home this device never saw
-            // provisioned, on a host that found it blank, so that a device
-            // behind the log can never have one formatted.
-            request.expect_existing =
-                knows_disk || key.data_disk != DataDiskState::Blank;
+            // A disk is formatted only for a home whose disk this device
+            // never saw open, if the host finds it blank or not yet there;
+            // sealing adds the host's finding one with data.
+            request.expect_existing = knows_disk;
             request.service = Some(service);
             request.wait = ProvisionWait::Claimed;
             key.seal(
@@ -326,8 +336,93 @@ impl Ctx {
         self.cloud
             .post::<_, serde_json::Value>(&path, &sealed, Some(&token))
             .await?;
-        self.platform.store(disk, Some(vec![1])).await?;
+        let (tenant, disk) = (placement.tenant_id, desktop.data_disk_id);
+        self.follow_tenant(home, instance, tenant, disk);
         Ok(())
+    }
+
+    /// Follows `home`'s tenant, provisioned to wait only for its claim,
+    /// until its disk is open, when this device knows the disk; or until it
+    /// fails, which the home shows. Ends, knowing nothing more, when the
+    /// home sleeps, another follower takes over, the session ends, or past
+    /// [`Self::FOLLOW_BOUND`].
+    fn follow_tenant(
+        &self,
+        home: HomeId,
+        instance: InstanceId,
+        tenant: TenantId,
+        disk: DataDiskId,
+    ) {
+        let token = Arc::new(());
+        self.lock().following.insert(home, token.clone());
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            let polls =
+                Self::FOLLOW_BOUND.as_millis() / Self::FOLLOW_POLL.as_millis();
+            for _ in 0..polls {
+                ctx.platform.sleep(Self::FOLLOW_POLL).await;
+                let ours = ctx.lock().following.get(&home).cloned();
+                if !ours.is_some_and(|ours| Arc::ptr_eq(&ours, &token)) {
+                    return;
+                }
+                let state = match ctx.tenant(instance).await {
+                    Ok(status) if status.tenant_id == tenant => status.state,
+                    // Slept, or another's since.
+                    Ok(_) | Err(TaskError::Api(ApiError::Refused { .. })) =>
+                        break,
+                    Err(_) => continue,
+                };
+                match state {
+                    TenantState::WaitingForDisk | TenantState::Starting =>
+                        continue,
+                    TenantState::Running => {
+                        let stored = ctx
+                            .platform
+                            .store(Self::disk_key(disk), Some(vec![1]));
+                        if let Err(e) = stored.await {
+                            ctx.error(e.into());
+                        }
+                    }
+                    TenantState::Failed { message } => {
+                        let message = format!(
+                            "The cloud home failed to start. Its host said: \
+                             {message}"
+                        );
+                        let error = ErrorView::new(ErrorKind::Other, message);
+                        ctx.fail_start(home, error);
+                    }
+                }
+                break;
+            }
+            let mut shared = ctx.lock();
+            let ours = shared.following.get(&home);
+            if ours.is_some_and(|ours| Arc::ptr_eq(ours, &token)) {
+                shared.following.remove(&home);
+            }
+        }));
+    }
+
+    /// The tenant of desktop `instance` on its host, through the relay.
+    async fn tenant(
+        &self,
+        instance: InstanceId,
+    ) -> Result<TenantStatus, TaskError> {
+        let token = self.cloud_token().await?;
+        let path = format!("/relay/{instance}/tenant");
+        let status = self.cloud.get::<TenantStatus>(&path, Some(&token));
+        Ok(status.await?)
+    }
+
+    /// Where this device marks that it saw `disk` open.
+    fn disk_key(disk: DataDiskId) -> String {
+        format!("cloud-disk:{disk}")
+    }
+
+    /// Shows that `home`'s start failed, and why, until a wake or its
+    /// session opens: nothing else that it shows replaces that.
+    pub(super) fn fail_start(&self, home: HomeId, error: ErrorView) {
+        self.lock().failed_starts.insert(home);
+        self.connection(home, HomeState::Failed { error });
     }
 
     /// Makes sure that lexe.cloud holds what lets it wake the cloud home

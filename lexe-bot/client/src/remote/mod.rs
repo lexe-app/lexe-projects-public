@@ -100,6 +100,12 @@ struct Shared {
     /// The cloud homes this client woke, by when, in unix milliseconds,
     /// their `botd` should be up.
     starting: BTreeMap<HomeId, u64>,
+    /// The cloud homes whose start failed, which show why until a wake or
+    /// their session opens.
+    failed_starts: BTreeSet<HomeId>,
+    /// Each cloud home's tenant follower, by the token it holds while it is
+    /// the home's one.
+    following: BTreeMap<HomeId, Arc<()>>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the outbox's keeper that the outbox changed.
@@ -639,6 +645,8 @@ impl Ctx {
             shared.sessions.clear();
             shared.waking.clear();
             shared.starting.clear();
+            shared.failed_starts.clear();
+            shared.following.clear();
             shared.outbox = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };

@@ -246,16 +246,16 @@ impl Ctx {
     /// Shows `state` for `home`, which has no session open, unless it shows
     /// why its start failed: only a wake, or its session, says more.
     fn show_idle(&self, home: HomeId, state: HomeState) {
-        self.update_account(|account| {
-            let connections = &mut account.state.connections;
-            let failed = matches!(
-                connections.get(&home),
-                Some(HomeState::Failed { .. })
-            );
-            if !failed || matches!(state, HomeState::Waking { .. }) {
-                connections.insert(home, state);
+        let waking = matches!(state, HomeState::Waking { .. });
+        {
+            let mut shared = self.lock();
+            if waking {
+                shared.failed_starts.remove(&home);
+            } else if shared.failed_starts.contains(&home) {
+                return;
             }
-        });
+        }
+        self.connection(home, state);
     }
 
     /// Hands `command` to `home`'s session; `false` if there is none.
@@ -279,9 +279,10 @@ impl Ctx {
         // While the home starts, how soon the session is tried again.
         let mut start_retry = None::<Duration>;
         while self.check_epoch(epoch).is_ok() {
-            // A home starting shows that, or what a wake since shows, until
-            // its session opens.
-            if start_retry.is_none() && !self.is_starting(home) {
+            // A home starting shows that, or what a wake since shows, and
+            // one whose start failed shows why, until its session opens.
+            let failed = self.lock().failed_starts.contains(&home);
+            if start_retry.is_none() && !self.is_starting(home) && !failed {
                 self.connection(home, HomeState::Connecting);
             }
             let ended = self.session(home, &mut commands).await;
@@ -299,25 +300,28 @@ impl Ctx {
                 }
                 Ok(Ended::NotConnected) => {
                     // One this client started, whose session never opened
-                    // in the time it had, failed to start.
+                    // in the time it had, failed to start, unless it shows
+                    // a reason already.
                     let started = self.lock().starting.remove(&home);
-                    let state = match (started, self.is_cloud(home)) {
-                        (Some(_), _) => HomeState::Failed {
-                            error: ErrorView::new(
-                                ErrorKind::Other,
-                                "The home started but did not connect",
-                            ),
-                        },
-                        (None, true) => HomeState::Asleep,
-                        (None, false) => HomeState::Offline,
+                    if started.is_some()
+                        && !self.lock().failed_starts.contains(&home)
+                    {
+                        let error = "The home started but did not connect";
+                        let error = ErrorView::new(ErrorKind::Other, error);
+                        return self.fail_start(home, error);
+                    }
+                    let state = match self.is_cloud(home) {
+                        true => HomeState::Asleep,
+                        false => HomeState::Offline,
                     };
                     return self.leave_session(home, state);
                 }
                 Ok(Ended::Closed { useful: true }) =>
                     backoff = Duration::from_secs(1),
                 Ok(Ended::Closed { useful: false }) => (),
-                Err(e) =>
+                Err(e) if !self.lock().failed_starts.contains(&home) =>
                     self.connection(home, HomeState::Failed { error: e.view() }),
+                Err(_) => (),
             }
             start_retry = None;
             self.platform.sleep(backoff).await;
@@ -366,7 +370,9 @@ impl Ctx {
                 Input::Socket(SocketMessage::Binary(message)) => {
                     // Its `botd` answered, so the home started.
                     if !useful {
-                        self.lock().starting.remove(&home);
+                        let mut shared = self.lock();
+                        shared.starting.remove(&home);
+                        shared.failed_starts.remove(&home);
                     }
                     useful = true;
                     let event = session.recv(&message).map_err(|e| {
