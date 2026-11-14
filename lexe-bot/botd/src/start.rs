@@ -236,6 +236,33 @@ pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Writes `data` to the file at `path`, replacing it, whole or not at all
+/// even across a crash: to [`tmp_path`] beside it, synced, then renamed
+/// over it. Only its owner may read it.
+pub fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+    let tmp = helpers::write_tmp(path, data)?;
+    fs::rename(&tmp, path)?;
+    helpers::sync_parent(path)
+}
+
+/// As [`write_whole`], but fails if a file is at `path`, as the temporary
+/// file is linked in place, then removed.
+pub fn create_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+    let tmp = helpers::write_tmp(path, data)?;
+    let linked = fs::hard_link(&tmp, path);
+    fs::remove_file(&tmp)?;
+    linked?;
+    helpers::sync_parent(path)
+}
+
+/// Where [`write_whole`] writes `path`'s data first, which a crash may
+/// leave.
+pub fn tmp_path(path: &Path) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    PathBuf::from(tmp)
+}
+
 /// Removes the file at `path`, if there is one.
 pub fn remove_file(path: &Path) -> anyhow::Result<()> {
     match fs::remove_file(path) {
@@ -262,6 +289,32 @@ mod helpers {
                 .parse()
                 .context("LEXE_BOT_TOOL_SERVER_PORT is not a port")
         })
+    }
+
+    /// Writes `data` to a new [`tmp_path`] of `path`, which only its owner
+    /// may read, and syncs it.
+    pub(super) fn write_tmp(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let tmp = tmp_path(path);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        Ok(tmp)
+    }
+
+    /// Syncs the directory that holds `path`, so that a file just put there
+    /// stays.
+    pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::File::open(parent)?.sync_all()
     }
 
     pub(super) fn read_config(path: &Path) -> anyhow::Result<HomeConfig> {

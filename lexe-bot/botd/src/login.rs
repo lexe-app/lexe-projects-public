@@ -20,8 +20,7 @@
 
 use std::{
     ffi::CStr,
-    fs,
-    io::Write,
+    fs, io,
     net::IpAddr,
     path::{Path, PathBuf},
     str::FromStr,
@@ -143,6 +142,9 @@ pub struct Unfinished {
     pub config: HomeConfig,
     /// The home's name in its `home` record.
     pub name: String,
+    /// Whether the vault keeps the home's secrets, after which the backend
+    /// may hear of the home.
+    pub kept: bool,
 }
 
 /// What a state directory holds.
@@ -153,20 +155,31 @@ pub enum Found {
     Home(HomeConfig),
 }
 
-/// What the state directory `locked` holds. Refuses one that holds a
-/// home's secrets, but neither a home nor a login of one.
+/// What the state directory `locked` holds, once it has cleared what a
+/// login cut short by a crash left: a `config.json` that doesn't parse
+/// beside the login's record, which the login then finishes, or a login
+/// that hadn't kept its home's secrets, which nothing names, undone.
+/// Refuses one that holds a home's secrets, but neither a home nor a login
+/// of one.
 pub fn find(locked: &Locked) -> anyhow::Result<Found> {
     let state_dir = locked.dir();
-    if state_dir.join(MachineFiles::CONFIG).exists() {
-        return Ok(Found::Home(start::read_machine_config(state_dir)?));
+    let config = state_dir.join(MachineFiles::CONFIG);
+    if config.exists() {
+        match start::read_machine_config(state_dir) {
+            Ok(config) => return Ok(Found::Home(config)),
+            Err(_) if matches!(helpers::marker(state_dir), Ok(Some(_))) =>
+                start::remove_file(&config)?,
+            Err(e) => return Err(e),
+        }
     }
-    let marker = state_dir.join(MachineFiles::LOGIN);
-    if marker.exists() {
-        let json = fs::read(&marker)
-            .with_context(|| format!("Failed to read {}", marker.display()))?;
-        let unfinished = serde_json::from_slice(&json)
-            .with_context(|| format!("Malformed login {}", marker.display()))?;
-        return Ok(Found::Unfinished(unfinished));
+    match helpers::marker(state_dir)? {
+        Some(unfinished) if unfinished.kept =>
+            return Ok(Found::Unfinished(unfinished)),
+        Some(Unfinished { config, .. }) => {
+            Vault::of(state_dir, config.home).remove()?;
+            start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
+        }
+        None => (),
     }
     let dir = state_dir.display();
     ensure!(
@@ -223,7 +236,7 @@ pub async fn login(
 
     let mut rng = SysRng::new();
     let home = HomeId::from_rng(&mut rng);
-    let unfinished = Unfinished {
+    let mut unfinished = Unfinished {
         config: HomeConfig {
             backend_url: login.backend_url.clone(),
             provider_url: login.provider_url.clone(),
@@ -232,21 +245,25 @@ pub async fn login(
             account_pk: *account_key.public_key(),
         },
         name: login.name.clone(),
+        kept: false,
     };
     let kept = Kept {
         secret,
         home_key: HomeKey::from_rng(&mut rng),
     };
 
-    // The key is kept before anything names the home, so nothing names a
-    // home whose key is lost.
+    // The login is recorded before the key is kept, so that a crash leaves
+    // no key that nothing records, and the key before anything names the
+    // home, so that nothing names a home whose key is lost.
+    if let Err(e) = helpers::record(state_dir, &unfinished) {
+        return Err(helpers::undo(locked, None, e));
+    }
     let vault = Vault::of(state_dir, home);
     if let Err(e) = vault.store(&kept, &unfinished.config) {
         return Err(helpers::undo(locked, None, e));
     }
-    let json = serde_json::to_vec_pretty(&unfinished)?;
-    let marker = state_dir.join(MachineFiles::LOGIN);
-    if let Err(e) = helpers::write_new(&marker, &json) {
+    unfinished.kept = true;
+    if let Err(e) = helpers::record(state_dir, &unfinished) {
         return Err(helpers::undo(locked, Some(&vault), e));
     }
     helpers::add(locked, &unfinished, account_key, &kept, false).await
@@ -416,7 +433,9 @@ mod helpers {
             MachineFiles::RUN_LOCK,
         ];
         for name in made {
-            start::remove_file(&state_dir.join(name))?;
+            let path = state_dir.join(name);
+            start::remove_file(&path)?;
+            start::remove_file(&start::tmp_path(&path))?;
         }
         fs::remove_dir(state_dir).with_context(|| {
             let dir = state_dir.display();
@@ -526,7 +545,7 @@ mod helpers {
         kept: &Kept,
         resumed: bool,
     ) -> anyhow::Result<HomeConfig> {
-        let Unfinished { config, name } = unfinished;
+        let Unfinished { config, name, .. } = unfinished;
         let home = config.home;
         let record = Home {
             home,
@@ -581,7 +600,9 @@ mod helpers {
 
         let state_dir = locked.dir();
         let json = serde_json::to_vec_pretty(config)?;
-        write_new(&state_dir.join(MachineFiles::CONFIG), &json)
+        let path = state_dir.join(MachineFiles::CONFIG);
+        start::create_whole(&path, &json)
+            .with_context(|| format!("Failed to write {}", path.display()))
             .map_err(unfinished_error)?;
         start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
         Ok(config.clone())
@@ -649,11 +670,11 @@ mod helpers {
         e: anyhow::Error,
     ) -> anyhow::Error {
         let state_dir = locked.dir();
+        let marker = state_dir.join(MachineFiles::LOGIN);
         let removed = vault
             .map_or(Ok(()), Vault::remove)
-            .and_then(|()| {
-                start::remove_file(&state_dir.join(MachineFiles::LOGIN))
-            })
+            .and_then(|()| start::remove_file(&marker))
+            .and_then(|()| start::remove_file(&start::tmp_path(&marker)))
             .and_then(|()| {
                 fs::remove_dir(state_dir).with_context(|| {
                     format!("Failed to remove {}", state_dir.display())
@@ -676,14 +697,34 @@ mod helpers {
         Ok(())
     }
 
-    /// Writes `data` to a new file at `path`, which mustn't exist.
-    pub(super) fn write_new(path: &Path, data: &[u8]) -> anyhow::Result<()> {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .and_then(|mut file| file.write_all(data))
-            .with_context(|| format!("Failed to write {}", path.display()))
+    /// Records `unfinished` in the state directory `state_dir`.
+    pub(super) fn record(
+        state_dir: &Path,
+        unfinished: &Unfinished,
+    ) -> anyhow::Result<()> {
+        let json = serde_json::to_vec_pretty(unfinished)?;
+        let marker = state_dir.join(MachineFiles::LOGIN);
+        start::write_whole(&marker, &json)
+            .with_context(|| format!("Failed to write {}", marker.display()))
+    }
+
+    /// The login the state directory `state_dir` records, if any.
+    pub(super) fn marker(
+        state_dir: &Path,
+    ) -> anyhow::Result<Option<Unfinished>> {
+        let marker = state_dir.join(MachineFiles::LOGIN);
+        let shown = marker.display();
+        let json = match fs::read(&marker) {
+            Ok(json) => json,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) =>
+                return Err(
+                    anyhow!(e).context(format!("Failed to read {shown}"))
+                ),
+        };
+        let unfinished = serde_json::from_slice(&json)
+            .with_context(|| format!("Malformed login {shown}"))?;
+        Ok(Some(unfinished))
     }
 
     /// `body` as the first record of a new device, signed with the account

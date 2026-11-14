@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     backend::Backend,
     local,
-    login::{self, Found, Leaving, Locked, Login},
+    login::{self, Found, Leaving, Locked, Login, Unfinished},
     start::{self, AnotherRuns, RunLock},
 };
 
@@ -278,6 +278,52 @@ async fn an_unfinished_login_finishes() {
         let start = Start::machine(&dir).unwrap();
         assert_eq!(named.pk, *start.home_key.public_key());
     }
+}
+
+/// A login cut short by a crash recovers: a `config.json` that doesn't
+/// parse beside the login's record is the login's, which then finishes,
+/// and one that hadn't kept its home's secrets yet is undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_cut_short_recovers() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    let locked = lock(&dir);
+    backend.lose_responses(1);
+    login::login(&locked, &options(&backend), account.number, &password)
+        .await
+        .unwrap_err();
+    let Found::Unfinished(unfinished) = login::find(&locked).unwrap() else {
+        panic!("No unfinished login");
+    };
+
+    let config = dir.join(start::MachineFiles::CONFIG);
+    fs::write(&config, r#"{"backend_u"#).unwrap();
+    let found = login::find(&locked).unwrap();
+    assert_eq!(found, Found::Unfinished(unfinished.clone()));
+    let finished = login::finish(&locked, &unfinished, &password)
+        .await
+        .unwrap();
+    assert_eq!(login::find(&locked).unwrap(), Found::Home(finished));
+
+    // Its record written, and half its secrets.
+    let dir = temp.path().join("cut");
+    let locked = lock(&dir);
+    let unkept = Unfinished {
+        kept: false,
+        ..unfinished
+    };
+    let marker = dir.join(start::MachineFiles::LOGIN);
+    fs::write(&marker, serde_json::to_vec(&unkept).unwrap()).unwrap();
+    let secret = dir.join(start::MachineFiles::SECRET);
+    fs::write(&secret, "00").unwrap();
+    assert_eq!(login::find(&locked).unwrap(), Found::Nothing);
+    assert!(!secret.exists());
+    assert!(!marker.exists());
 }
 
 /// A login whose home's record the backend refuses, or whose secrets

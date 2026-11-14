@@ -9,6 +9,8 @@ use std::{
 use lexe_bot_core::session::PairingCode;
 use lexe_crypto::{ed25519, rng::SysRng};
 
+use crate::start;
+
 /// The paired devices and the open code.
 pub struct Pairing {
     path: PathBuf,
@@ -58,26 +60,7 @@ impl Pairing {
         }
         self.keys.push(device);
         let json = serde_json::to_vec_pretty(&self.keys).expect("Serializes");
-        let tmp = self.path.with_extension("tmp");
-        helpers::write_private(&tmp, &json)?;
-        fs::rename(&tmp, &self.path)
-    }
-}
-
-mod helpers {
-    use super::*;
-
-    /// Writes `data` to a file at `path` that only its owner may read.
-    pub(super) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
-        use std::io::Write;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(path)?.write_all(data)
+        start::write_whole(&self.path, &json)
     }
 }
 

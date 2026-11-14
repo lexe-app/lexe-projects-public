@@ -215,7 +215,7 @@ pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
         Found::Home(config) =>
             return Err(login::already_home(&locked, &config)),
         Found::Unfinished(unfinished) => {
-            let Unfinished { config, name } = &unfinished;
+            let Unfinished { config, name, .. } = &unfinished;
             let HomeConfig {
                 backend_url,
                 home,

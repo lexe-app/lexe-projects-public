@@ -192,11 +192,16 @@ It asks for the account's number and password on the terminal, never in an
 argument or the environment, opens the account's seed as a client does, and
 derives from it the account key and the agent secret.
 It checks that the backend unlocked the account asked for, then makes the
-home's id and key, keeps the agent secret and the home key, records the
-login in `login.json`, tells the backend of the home, writes the log's
-`home` record for it, named after the host unless `--name` says otherwise,
-signed with the account key, and writes `config.json` last, so that no
-`botd run` starts a home the log doesn't name.
+home's id and key, records the login in `login.json`, keeps the agent
+secret and the home key, records that it kept them, tells the backend of
+the home, writes the log's `home` record for it, named after the host
+unless `--name` says otherwise, signed with the account key, and writes
+`config.json` last, so that no `botd run` starts a home the log doesn't
+name.
+It writes `login.json` and `config.json` whole or not at all, even across
+a crash; a login a crash cut short before it kept the secrets is undone at
+the next `botd login`, and a `config.json` that doesn't parse beside
+`login.json` is that login's, which then finishes.
 A login that fails once the backend may have heard of the home removes
 nothing, as the log may name the home with the only key it has; the next
 `botd login` asks for the password again and finishes it: it reads the log
