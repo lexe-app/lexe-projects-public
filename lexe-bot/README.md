@@ -205,8 +205,8 @@ A machine that is already a home says so, and changes nothing.
 `home` record, and retires the home in the log; then it removes the service,
 the home's secrets and its state directory.
 A home whose account or password is lost can't be retired from the machine;
-another device retires it, and removing the state directory and the
-keychain item by hand forgets it here.
+another device retires it, and `botd uninstall`, then removing the state
+directory and the keychain item by hand, forgets it here.
 The backend keeps its record of a retired home.
 
 Where the secrets rest, and what that keeps out:
@@ -243,7 +243,11 @@ upgrade, and with the installer's `PATH`, so that the agent's commands find
 the user's tools; `botd status` says when that path is gone, and install
 again after moving `botd`.
 `--service` names it, `bot.lexe.botd` on macOS and `lexe-botd` on Linux
-unless given, so that two homes can have two.
+unless given, so that two homes can have two; the state directory records
+the name, which `uninstall`, `logout` and `status` then use, and a new
+install replaces the home's earlier service.
+A name is one label of letters, digits, `.`, `-` and `_`, and `botd` leaves
+alone a service of its name that runs anything but this home.
 A systemd user unit starts with the user's first session and stops with the
 last, unless `loginctl enable-linger` keeps the user's manager running.
 `botd uninstall` stops and removes it, and leaves the home logged in.

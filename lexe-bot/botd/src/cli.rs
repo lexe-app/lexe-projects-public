@@ -217,8 +217,12 @@ pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
 }
 
 /// `botd logout`: retires the home with the account's password, removes
-/// its service, then what login kept.
-pub async fn logout(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
+/// its service, `name` or the one `install` recorded, then what login kept.
+pub async fn logout(
+    state_dir: &Path,
+    service: Option<String>,
+) -> anyhow::Result<()> {
+    let service = Service::of(state_dir, service)?;
     let config = helpers::config(state_dir)?;
     let HomeConfig { home, account, .. } = config;
     println!("Logging home {home} of account {account} out.");
@@ -226,7 +230,7 @@ pub async fn logout(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
     login::retire(state_dir, &config, &password).await?;
     println!("Retired home {home}.");
     let name = &service.name;
-    if service.uninstall()? {
+    if service.uninstall(state_dir)? {
         println!("Removed the service {name}.");
     }
     let socket = state_dir.join(MachineFiles::SOCKET);
@@ -240,30 +244,48 @@ pub async fn logout(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `botd install`.
-pub fn install(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
+/// `botd install`: installs service `name`, or the platform's default, in
+/// place of the home's earlier one, which it records.
+pub fn install(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
     helpers::config(state_dir)?;
+    let service = Service::new(name)?;
+    // One service runs a home.
+    let earlier = Service::of(state_dir, None)?;
+    if earlier.name != service.name && earlier.uninstall(state_dir)? {
+        println!("Removed the home's earlier service, {}.", earlier.name);
+    }
     service.install(&Unit::this(state_dir)?)?;
+    service.record(state_dir)?;
     let name = &service.name;
     println!("Installed {name}: botd runs whenever you are logged in here,");
     println!("and starts again if it fails.");
     Ok(())
 }
 
-/// `botd uninstall`.
-pub fn uninstall(service: &Service) -> anyhow::Result<()> {
+/// `botd uninstall`: uninstalls service `name`, or the one `install`
+/// recorded.
+pub fn uninstall(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
+    let service = Service::of(state_dir, name)?;
     let name = &service.name;
-    match service.uninstall()? {
+    match service.uninstall(state_dir)? {
         true =>
             println!("Removed {name}. `botd logout` logs this machine out."),
         false => println!("No service {name} is installed."),
     }
+    if Service::of(state_dir, None)?.name == *name {
+        start::remove_file(&state_dir.join(MachineFiles::SERVICE))?;
+    }
     Ok(())
 }
 
-/// `botd status`.
-pub async fn status(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
+/// `botd status`, with the home's service named `service` or as `install`
+/// recorded it.
+pub async fn status(
+    state_dir: &Path,
+    service: Option<String>,
+) -> anyhow::Result<()> {
     let config = helpers::config(state_dir)?;
+    let service = Service::of(state_dir, service)?;
     println!("home      {}", config.home);
     println!("account   {}", config.account);
     let name = &service.name;

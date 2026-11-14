@@ -150,6 +150,8 @@ impl MachineFiles {
     pub const SOCKET: &str = "botd.sock";
     /// The daemon's output, where its launchd agent puts it.
     pub const LOG: &str = "botd.log";
+    /// The name of the service `botd install` installed for the home.
+    pub const SERVICE: &str = "service";
 }
 
 /// Removes from the process's environment what `botd` was given in

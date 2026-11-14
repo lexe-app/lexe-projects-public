@@ -185,6 +185,7 @@ pub fn forget(state_dir: &Path, config: &HomeConfig) -> anyhow::Result<()> {
         MachineFiles::REPLICA,
         MachineFiles::SOCKET,
         MachineFiles::LOG,
+        MachineFiles::SERVICE,
         MachineFiles::CONFIG,
     ];
     for name in made {

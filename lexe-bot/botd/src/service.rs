@@ -95,8 +95,25 @@ impl Service {
         Ok(Self { name, manager })
     }
 
-    /// Installs the service that runs `unit`, replacing any of its name,
-    /// and starts it.
+    /// The service of the home at `state_dir`: named `name`, else as
+    /// [`Self::record`] recorded it, else by the platform's default name.
+    pub fn of(state_dir: &Path, name: Option<String>) -> anyhow::Result<Self> {
+        let recorded = || {
+            let path = state_dir.join(MachineFiles::SERVICE);
+            Some(fs::read_to_string(path).ok()?.trim().to_owned())
+        };
+        Self::new(name.or_else(recorded))
+    }
+
+    /// Records it as the service of the home at `state_dir`.
+    pub fn record(&self, state_dir: &Path) -> anyhow::Result<()> {
+        let path = state_dir.join(MachineFiles::SERVICE);
+        fs::write(&path, format!("{}\n", self.name))
+            .with_context(|| format!("Failed to write {}", path.display()))
+    }
+
+    /// Installs the service that runs `unit`, replacing any of its name
+    /// that runs the same home, and starts it.
     pub fn install(&self, unit: &Unit) -> anyhow::Result<()> {
         let file = self.file()?;
         let text = match self.manager {
@@ -104,10 +121,11 @@ impl Service {
             Manager::Systemd => helpers::systemd_unit(unit),
         };
         // A loaded service keeps its old definition until it is unloaded.
-        self.uninstall()?;
+        let state_dir = Path::new(&unit.state_dir);
+        self.uninstall(state_dir)?;
         let installed = self.load(&file, &text);
         if installed.is_err() {
-            let _ = self.uninstall();
+            let _ = self.uninstall(state_dir);
         }
         installed
     }
@@ -132,33 +150,48 @@ impl Service {
         Ok(())
     }
 
-    /// Stops the service and removes it, returning whether it was there.
-    pub fn uninstall(&self) -> anyhow::Result<bool> {
+    /// Stops the service of the home at `state_dir` and removes it,
+    /// returning whether it was there. Refuses a service of its name that
+    /// runs anything else, such as another home, which it leaves alone.
+    pub fn uninstall(&self, state_dir: &Path) -> anyhow::Result<bool> {
         let file = self.file()?;
-        let installed = match self.manager {
-            Manager::Launchd =>
-                helpers::bootout(&self.target()) || file.exists(),
-            Manager::Systemd => {
-                let unit = self.systemd_unit();
-                let installed = file.exists();
-                if installed {
-                    helpers::systemctl(&["disable", "--now", &unit])?;
-                }
-                installed
-            }
+        let Some(argv) = self.installed()? else {
+            return Ok(false);
         };
+        let name = &self.name;
+        ensure!(
+            helpers::runs(&argv, state_dir),
+            "{name} runs something other than this home's botd, so botd \
+             leaves it; name this home's with --service",
+        );
+        let unit = self.systemd_unit();
+        match self.manager {
+            Manager::Launchd => {
+                helpers::bootout(&self.target());
+            }
+            Manager::Systemd => {
+                helpers::systemctl(&["disable", "--now", &unit])?;
+            }
+        }
         start::remove_file(&file)?;
-        if self.manager == Manager::Systemd && installed {
+        if self.manager == Manager::Systemd {
             helpers::systemctl(&["daemon-reload"])?;
-            let unit = self.systemd_unit();
             let _ = helpers::systemctl(&["reset-failed", &unit]);
         }
-        Ok(installed)
+        Ok(true)
     }
 
-    /// The program its installed file runs, if it is installed and runs one
-    /// as `botd install` writes it.
+    /// The program its installed file runs, if it is installed.
     pub fn program(&self) -> anyhow::Result<Option<PathBuf>> {
+        let argv = self.installed()?;
+        Ok(argv
+            .and_then(|argv| argv.into_iter().next())
+            .map(PathBuf::from))
+    }
+
+    /// The arguments its installed file runs, as `botd install` writes
+    /// them, if it is installed: none if it has none that `botd` wrote.
+    fn installed(&self) -> anyhow::Result<Option<Vec<String>>> {
         let file = self.file()?;
         let text = match fs::read_to_string(&file) {
             Ok(text) => text,
@@ -172,9 +205,7 @@ impl Service {
             Manager::Launchd => helpers::plist_argv(&text),
             Manager::Systemd => helpers::systemd_argv(&text),
         };
-        Ok(argv
-            .and_then(|argv| argv.into_iter().next())
-            .map(PathBuf::from))
+        Ok(Some(argv.unwrap_or_default()))
     }
 
     /// What its manager says of it.
@@ -385,6 +416,20 @@ RestartSec={RESTART_SECS}
 WantedBy=default.target
 "
         )
+    }
+
+    /// Whether `argv` is `botd run` for the home at `state_dir`, as
+    /// [`Unit::argv`] has it.
+    pub(super) fn runs(argv: &[String], state_dir: &Path) -> bool {
+        let state_dir = state_dir.canonicalize().ok();
+        let state_dir = state_dir.as_deref().and_then(Path::to_str);
+        match argv {
+            [_, flag, dir, run] =>
+                flag == "--state-dir"
+                    && Some(dir.as_str()) == state_dir
+                    && run == "run",
+            _ => false,
+        }
     }
 
     /// The program the user invoked as `arg0`, absolute and with its links
@@ -643,6 +688,34 @@ WantedBy=default.target
         assert_eq!(systemd_argv(&systemd_unit(&unit)).unwrap(), argv);
         assert_eq!(plist_argv("<plist/>"), None);
         assert_eq!(systemd_argv("ExecStart=/bin/sh -c x"), None);
+    }
+
+    /// A home's service is the one named, else the one recorded, else the
+    /// default; uninstalling takes only one that runs the home.
+    #[test]
+    fn a_homes_service() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let default = Service::new(None).unwrap().name;
+        assert_eq!(Service::of(dir, None).unwrap().name, default);
+        Service::new(Some("work".to_owned()))
+            .unwrap()
+            .record(dir)
+            .unwrap();
+        assert_eq!(Service::of(dir, None).unwrap().name, "work");
+        let named = Service::of(dir, Some("other".to_owned())).unwrap();
+        assert_eq!(named.name, "other");
+        fs::write(dir.join(MachineFiles::SERVICE), "../x\n").unwrap();
+        assert!(Service::of(dir, None).is_err());
+
+        let real = dir.canonicalize().unwrap();
+        let real = real.to_str().unwrap();
+        let argv = |dir: &str| {
+            ["/bin/botd", "--state-dir", dir, "run"].map(str::to_owned)
+        };
+        assert!(runs(&argv(real), dir));
+        assert!(!runs(&argv("/elsewhere"), dir));
+        assert!(!runs(&["/bin/sh".to_owned()], dir));
     }
 
     /// The program is found as invoked, its links kept, and only if it is
