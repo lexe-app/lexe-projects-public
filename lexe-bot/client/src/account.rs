@@ -1442,7 +1442,7 @@ impl From<&BotAccount> for Credits {
             balance_micro: account.balance_micro,
             spendable_micro: account.spendable_micro,
             plan: account.plan.clone(),
-            offer: account.offer,
+            offer: account.offer.clone(),
             card_subscription: false,
         }
     }
@@ -1454,7 +1454,7 @@ impl From<&CreditsResponse> for Credits {
             balance_micro: page.balance_micro,
             spendable_micro: page.spendable_micro,
             plan: page.plan.clone(),
-            offer: page.offer,
+            offer: page.offer.clone(),
             card_subscription: false,
         }
     }
@@ -1559,7 +1559,9 @@ mod helpers {
                 api::PayMethod::Card => PayMethod::Card,
                 api::PayMethod::Comp => PayMethod::Comp,
                 api::PayMethod::Dev => PayMethod::Dev,
-                api::PayMethod::Unknown => PayMethod::Other,
+                api::PayMethod::Invoice
+                | api::PayMethod::Wallet
+                | api::PayMethod::Unknown => PayMethod::Other,
             },
             allowance: plan.allowance.as_ref().map(allowance_view),
             comeback,

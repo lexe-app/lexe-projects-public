@@ -313,6 +313,8 @@ pub struct Account {
     pub plan: Option<PlanStatus>,
     pub offer: Offer,
     pub homes: Vec<HomeStatus>,
+    /// Its connected wallet, if any.
+    pub wallet: Option<WalletStatus>,
 }
 
 // --- Credits --- //
@@ -348,6 +350,8 @@ pub struct CreditsResponse {
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanStatus>,
     pub offer: Offer,
+    /// Its connected wallet, if any.
+    pub wallet: Option<WalletStatus>,
     /// Newest first.
     pub entries: Vec<CreditEntry>,
     /// The next page's `before`, or `None` if this page is the last.
@@ -364,6 +368,10 @@ pub struct PlanStatus {
     /// Whether a payment for the next month is due then. If not, it lapses
     /// then.
     pub renews: bool,
+    /// What pays for the next month while it renews: `card`, by its
+    /// subscription, once made, or `wallet`, the connected wallet's, which
+    /// lexe.bot charges at `paid_until`.
+    pub renews_by: Option<PayMethod>,
     pub state: PlanState,
     /// How the last month was paid for.
     pub method: PayMethod,
@@ -405,7 +413,7 @@ pub struct Comeback {
 }
 
 /// What lexe.bot offers: its plan, and top-ups of credit.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Offer {
     /// A month of the plan, in USD cents.
     pub plan_cents: i64,
@@ -417,6 +425,10 @@ pub struct Offer {
     pub topup_default_cents: i64,
     /// The most a top-up may be, in USD cents.
     pub topup_max_cents: i64,
+    /// How the plan may be paid for: `card`, `wallet`.
+    pub plan_methods: Vec<PayMethod>,
+    /// How a top-up may be paid: `card`, `wallet`, `invoice`.
+    pub topup_methods: Vec<PayMethod>,
 }
 
 /// Where an account's plan stands.
@@ -447,6 +459,10 @@ pub enum PayMethod {
     Comp,
     /// In dev, which fakes money: a plan that never ends.
     Dev,
+    /// A Lightning invoice the user pays from any wallet: top-ups only.
+    Invoice,
+    /// From the account's connected wallet, over Lightning.
+    Wallet,
     /// A method this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -482,12 +498,16 @@ pub enum PaymentState {
 /// `POST /v1/plan/checkout`: pays for the plan: each month from the end of
 /// those paid for through the current one, or a month from now without a
 /// plan or once its chain is broken. While the plan is active, it pays
-/// nothing now and saves the card for the plan's renewals. While a payment
-/// for the plan is pending, it answers with that one. 409
-/// `CardSubscription` while a card subscription pays for the active plan.
+/// nothing now and makes `method` renew the plan: a card is saved for its
+/// subscription; the wallet is charged at `paid_until`, or at once while a
+/// renewal is due. While a payment for the plan is pending, it answers with
+/// that one, but for a card's while the wallet is asked, which then
+/// expires. 409 `CardSubscription` while a card subscription pays for the
+/// active plan and a card is asked; 409 `PaymentPending` while the wallet's
+/// payment is pending and a card is asked.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanCheckoutRequest {
-    /// `card` alone, for now.
+    /// `card` or `wallet`.
     pub method: PayMethod,
 }
 
@@ -500,12 +520,14 @@ pub struct PortalResponse {
 
 /// `POST /v1/topups`: buys credit, which never expires, and is spent once
 /// the week's allowance is. 400 unless the plan is active, and `cents` is
-/// within [`Offer`]'s bounds.
+/// within [`Offer`]'s bounds. An `invoice` of the same amount with 2
+/// minutes left is returned again; 409 `PaymentPending` with 3 unpaid, or
+/// while the wallet's last payment is pending.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TopUpRequest {
     /// USD cents.
     pub cents: i64,
-    /// `card` alone, for now.
+    /// `card`, `wallet` or `invoice`.
     pub method: PayMethod,
 }
 
@@ -521,12 +543,20 @@ pub struct Payment {
     pub periods: u32,
     /// What it costs, in USD cents.
     pub cents: i64,
-    /// While pending: the page that pays it.
+    /// A Lightning payment's cost in sats, at the BTC/USD rate when its
+    /// invoice was made.
+    pub sats: Option<u64>,
+    /// While pending, for a card: the page that pays it.
     pub checkout_url: Option<String>,
-    /// While pending: when that page closes, in unix seconds.
+    /// While pending, over Lightning: the BOLT 11 invoice that pays it.
+    pub invoice: Option<String>,
+    /// While pending: when that page closes or that invoice expires, in
+    /// unix seconds.
     pub expires_at: Option<u64>,
     /// Once paid: the months it bought.
     pub period: Option<Period>,
+    /// Once failed: why, as the wallet or our node said.
+    pub failure: Option<String>,
 }
 
 /// Months of a plan, from one end of its chain to a later one, in unix
@@ -577,6 +607,124 @@ pub enum CreditKind {
     /// A kind this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+// --- Wallet --- //
+
+/// The account's connected wallet, which pays for the plan and top-ups over
+/// Lightning. An account has one at most: connecting another replaces it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WalletStatus {
+    pub kind: WalletKind,
+    pub name: String,
+    /// In unix seconds.
+    pub connected_at: u64,
+    /// When its connection expires, in unix seconds, if it does.
+    pub expires_at: Option<u64>,
+    /// Why it can't pay: its connection was revoked, so it must be connected
+    /// again; or why the plan's renewal it failed is retried.
+    pub problem: Option<String>,
+    /// While the plan's renewal it failed is retried: when, in unix seconds.
+    pub next_attempt_at: Option<u64>,
+}
+
+/// How a wallet is connected.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WalletKind {
+    /// LexeConnect, to a Lexe wallet.
+    Lexe,
+    /// Nostr Wallet Connect.
+    Nwc,
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `POST /v1/wallet/lexe/start` and `POST /v1/wallet/nwc/start`: a flow
+/// that connects a wallet once its user approves there, within 10 minutes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectStarted {
+    pub flow_id: String,
+    /// What the user opens in their wallet, or shows it as a QR code: a
+    /// LexeConnect link, a `nostr+walletauth` URI, or an NWC wallet's
+    /// confirmation page.
+    pub link: String,
+}
+
+/// `POST /v1/wallet/nwc/start`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NwcStartRequest {
+    pub wallet: NwcWallet,
+}
+
+/// The NWC wallet the user picked. Alby Hub and Coinos approve on their
+/// confirmation page; the rest by a `nostr+walletauth` URI.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NwcWallet {
+    /// Alby Hub.
+    Alby,
+    AlbyGo,
+    Coinos,
+    /// Any other wallet.
+    Other,
+    Primal,
+    Zeus,
+}
+
+/// `POST /v1/wallet/nwc/flows/{flow_id}/complete`: the approval an NWC
+/// wallet's confirmation page reported. Answers with the flow's
+/// [`ConnectFlow`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NwcCompleteRequest {
+    pub relay_url: String,
+    /// NWC-08's `state`, if the wallet echoed it.
+    pub state: Option<String>,
+    pub wallet_pubkey: String,
+}
+
+/// `POST /v1/wallet/nwc`: connects the wallet whose connection string the
+/// user pasted. Answers with its [`WalletStatus`].
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NwcPasteRequest {
+    /// `nostr+walletconnect://...`. Secret.
+    pub uri: String,
+    /// Where the string came from, which names the wallet.
+    pub wallet: Option<NwcWallet>,
+}
+
+/// `GET /v1/wallet/flows/{flow_id}`: where a flow that connects a wallet
+/// stands.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectFlow {
+    pub state: ConnectState,
+    /// Why the wallet was refused, once rejected.
+    pub detail: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectState {
+    Pending,
+    /// The wallet is connected.
+    Granted,
+    Rejected,
+    /// The user didn't approve in time.
+    Expired,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `POST /v1/wallet/fake`: in dev, which fakes money, connects a made-up
+/// wallet. Answers with its [`WalletStatus`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FakeWalletRequest {
+    /// Its name, whose start says how it pays: `empty...` refuses, as an
+    /// empty wallet does, `revoked...` as a revoked connection does, and any
+    /// other pays.
+    pub name: String,
 }
 
 // --- Log --- //
@@ -1073,6 +1221,8 @@ pub enum BotErrorKind {
     /// The plan has a card subscription, so it can't be paid for or comped
     /// another way until that ends.
     CardSubscription = 114,
+    /// Another payment is pending: wait until it is paid, fails or expires.
+    PaymentPending = 115,
 }
 
 /// An empty body: `{}`.
@@ -1094,7 +1244,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 27] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1121,6 +1271,7 @@ impl BotErrorKind {
         Self::QuotaExceeded,
         Self::SignupPending,
         Self::CardSubscription,
+        Self::PaymentPending,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -1149,6 +1300,15 @@ impl fmt::Debug for AuthResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthResponse")
             .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the connection string, which spends from the wallet.
+impl fmt::Debug for NwcPasteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NwcPasteRequest")
+            .field("wallet", &self.wallet)
             .finish_non_exhaustive()
     }
 }
@@ -1243,6 +1403,12 @@ mod test {
             topup_min_cents: 1_000,
             topup_default_cents: 2_500,
             topup_max_cents: 100_000,
+            plan_methods: vec![PayMethod::Card, PayMethod::Wallet],
+            topup_methods: vec![
+                PayMethod::Card,
+                PayMethod::Wallet,
+                PayMethod::Invoice,
+            ],
         }
     }
 
@@ -1253,6 +1419,8 @@ mod test {
             "topup_min_cents": 1_000,
             "topup_default_cents": 2_500,
             "topup_max_cents": 100_000,
+            "plan_methods": ["card", "wallet"],
+            "topup_methods": ["card", "wallet", "invoice"],
         })
     }
 
@@ -1453,6 +1621,7 @@ mod test {
                 plan: None,
                 offer: offer(),
                 homes: vec![home.clone()],
+                wallet: None,
             },
             json!({
                 "account": 1_234_567_890,
@@ -1462,6 +1631,7 @@ mod test {
                 "plan": null,
                 "offer": offer_json(),
                 "homes": [home_json.clone()],
+                "wallet": null,
             }),
         );
         assert_round_trips(
@@ -1629,9 +1799,10 @@ mod test {
                 name: "lexe.bot".to_owned(),
                 paid_until: NOW,
                 renews: true,
+                renews_by: Some(PayMethod::Wallet),
                 state: PlanState::Active,
-                method: PayMethod::Card,
-                card_saved: true,
+                method: PayMethod::Wallet,
+                card_saved: false,
                 allowance: Some(Allowance {
                     micro: 5_000_000,
                     used_micro: 1_000_000,
@@ -1640,6 +1811,14 @@ mod test {
                 comeback: None,
             }),
             offer: offer(),
+            wallet: Some(WalletStatus {
+                kind: WalletKind::Lexe,
+                name: "Lexe".to_owned(),
+                connected_at: NOW - 86_400,
+                expires_at: None,
+                problem: Some("Wallet is empty".to_owned()),
+                next_attempt_at: Some(NOW + 3_600),
+            }),
             entries: vec![
                 CreditEntry {
                     kind: CreditKind::Models,
@@ -1674,9 +1853,10 @@ mod test {
                     "name": "lexe.bot",
                     "paid_until": NOW,
                     "renews": true,
+                    "renews_by": "wallet",
                     "state": "active",
-                    "method": "card",
-                    "card_saved": true,
+                    "method": "wallet",
+                    "card_saved": false,
                     "allowance": {
                         "micro": 5_000_000,
                         "used_micro": 1_000_000,
@@ -1685,6 +1865,14 @@ mod test {
                     "comeback": null,
                 },
                 "offer": offer_json(),
+                "wallet": {
+                    "kind": "lexe",
+                    "name": "Lexe",
+                    "connected_at": NOW - 86_400,
+                    "expires_at": null,
+                    "problem": "Wallet is empty",
+                    "next_attempt_at": NOW + 3_600,
+                },
                 "entries": [
                     {
                         "kind": "models",
@@ -1723,9 +1911,12 @@ mod test {
                 state: PaymentState::Pending,
                 periods: 2,
                 cents: 5_000,
+                sats: None,
                 checkout_url: Some(url.to_owned()),
+                invoice: None,
                 expires_at: Some(NOW + 3_600),
                 period: None,
+                failure: None,
             },
             json!({
                 "id": 7,
@@ -1734,9 +1925,42 @@ mod test {
                 "state": "pending",
                 "periods": 2,
                 "cents": 5_000,
+                "sats": null,
                 "checkout_url": url,
+                "invoice": null,
                 "expires_at": NOW + 3_600,
                 "period": null,
+                "failure": null,
+            }),
+        );
+        assert_round_trips(
+            &Payment {
+                id: 8,
+                purpose: PaymentPurpose::TopUp,
+                method: PayMethod::Invoice,
+                state: PaymentState::Failed,
+                periods: 0,
+                cents: 2_500,
+                sats: Some(25_000),
+                checkout_url: None,
+                invoice: None,
+                expires_at: None,
+                period: None,
+                failure: Some("Wallet is empty".to_owned()),
+            },
+            json!({
+                "id": 8,
+                "purpose": "top_up",
+                "method": "invoice",
+                "state": "failed",
+                "periods": 0,
+                "cents": 2_500,
+                "sats": 25_000,
+                "checkout_url": null,
+                "invoice": null,
+                "expires_at": null,
+                "period": null,
+                "failure": "Wallet is empty",
             }),
         );
         assert_round_trips(
@@ -1778,6 +2002,59 @@ mod test {
         assert_eq!(state.unwrap(), PlanState::Unknown);
         let method = serde_json::from_value::<PayMethod>(json!("cash"));
         assert_eq!(method.unwrap(), PayMethod::Unknown);
+    }
+
+    #[test]
+    fn wallet_json_snapshots() {
+        assert_round_trips(
+            &ConnectStarted {
+                flow_id: "f1".to_owned(),
+                link: "https://lexe.app/connect?r=1".to_owned(),
+            },
+            json!({ "flow_id": "f1", "link": "https://lexe.app/connect?r=1" }),
+        );
+        assert_round_trips(
+            &NwcStartRequest {
+                wallet: NwcWallet::AlbyGo,
+            },
+            json!({ "wallet": "alby_go" }),
+        );
+        assert_round_trips(
+            &NwcCompleteRequest {
+                relay_url: "wss://relay.coinos.io".to_owned(),
+                state: None,
+                wallet_pubkey: "ab".repeat(32),
+            },
+            json!({
+                "relay_url": "wss://relay.coinos.io",
+                "state": null,
+                "wallet_pubkey": "ab".repeat(32),
+            }),
+        );
+        let uri = "nostr+walletconnect://ab?relay=wss://r&secret=cd";
+        let paste = NwcPasteRequest {
+            uri: uri.to_owned(),
+            wallet: Some(NwcWallet::Coinos),
+        };
+        assert_round_trips(&paste, json!({ "uri": uri, "wallet": "coinos" }));
+        assert!(!format!("{paste:?}").contains("secret"));
+        assert_round_trips(
+            &ConnectFlow {
+                state: ConnectState::Rejected,
+                detail: Some("Wallet is empty".to_owned()),
+            },
+            json!({ "state": "rejected", "detail": "Wallet is empty" }),
+        );
+        assert_round_trips(
+            &FakeWalletRequest {
+                name: "empty-1".to_owned(),
+            },
+            json!({ "name": "empty-1" }),
+        );
+        let kind = serde_json::from_value::<WalletKind>(json!("ark"));
+        assert_eq!(kind.unwrap(), WalletKind::Unknown);
+        let state = serde_json::from_value::<ConnectState>(json!("paused"));
+        assert_eq!(state.unwrap(), ConnectState::Unknown);
     }
 
     #[test]

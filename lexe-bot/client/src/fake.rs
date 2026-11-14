@@ -84,6 +84,8 @@ const OFFER: Offer = Offer {
     topup_min_cents: 1_000,
     topup_default_cents: 2_500,
     topup_max_cents: 100_000,
+    plan_methods: Vec::new(),
+    topup_methods: Vec::new(),
 };
 
 /// The password that the fake treats as wrong.
@@ -208,6 +210,7 @@ impl Client {
                 *plan = PlanStatus {
                     paid_until,
                     renews: false,
+                    renews_by: None,
                     state: PlanState::Lapsed,
                     allowance: None,
                     comeback: Some(Comeback {
@@ -219,11 +222,15 @@ impl Client {
                     ..plan.clone()
                 };
             }
-            Scenario::PlanCancelled => plan.renews = false,
+            Scenario::PlanCancelled => {
+                plan.renews = false;
+                plan.renews_by = None;
+            }
             Scenario::RoutineWaits => world.routine_waits(now),
             Scenario::RoutineMissed => world.routine_missed(now),
             Scenario::PlanComped => {
                 plan.renews = false;
+                plan.renews_by = None;
                 plan.method = PayMethod::Comp;
                 plan.card_saved = false;
             }
@@ -1069,6 +1076,7 @@ impl Ctx {
                 spendable_micro: world.spendable_micro(),
                 plan: world.plan.clone(),
                 offer: OFFER,
+                wallet: None,
                 entries: world.history[start..end].to_vec(),
                 next: (end < len)
                     .then(|| format!("{}{end}", Self::PAGE_PREFIX)),
@@ -1936,6 +1944,7 @@ impl World {
                 name: Self::PLAN_NAME.to_owned(),
                 paid_until: Self::DEV_PAID_THROUGH,
                 renews: false,
+                renews_by: None,
                 state: PlanState::Active,
                 method: PayMethod::Dev,
                 card_saved: false,
@@ -1962,6 +1971,7 @@ impl World {
         let plan = world.plan.as_mut().expect("Every account's");
         plan.paid_until = now / 1000 + 20 * 24 * 60 * 60;
         plan.renews = true;
+        plan.renews_by = Some(PayMethod::Card);
         plan.method = PayMethod::Card;
         plan.card_saved = true;
         let allowance = plan.allowance.as_mut().expect("Active");
@@ -2278,9 +2288,12 @@ impl World {
             state: PaymentState::Pending,
             periods,
             cents: top_up.unwrap_or(i64::from(periods) * OFFER.plan_cents),
+            sats: None,
             checkout_url: Some(format!("https://checkout.invalid/pay/{id}")),
+            invoice: None,
             expires_at: Some(closes_at),
             period: None,
+            failure: None,
         })
     }
 
@@ -2334,6 +2347,7 @@ impl World {
             name: Self::PLAN_NAME.to_owned(),
             paid_until: to,
             renews: true,
+            renews_by: Some(PayMethod::Card),
             state: PlanState::Active,
             method: match settled.periods {
                 0 => active.map_or(PayMethod::Card, |plan| plan.method),

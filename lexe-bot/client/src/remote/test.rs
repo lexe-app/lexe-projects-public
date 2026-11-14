@@ -430,6 +430,7 @@ impl Servers {
             plan: self.plan.clone(),
             offer: OFFER,
             homes: homes.collect(),
+            wallet: None,
         }))
     }
 
@@ -546,6 +547,7 @@ impl Servers {
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
             offer: OFFER,
+            wallet: None,
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
         }))
@@ -581,9 +583,12 @@ impl Servers {
             state: WireState::Pending,
             periods: u32::from(purpose == PaymentPurpose::Plan),
             cents,
+            sats: None,
             checkout_url: Some(format!("https://checkout.invalid/pay/{id}")),
+            invoice: None,
             expires_at: Some(now + self.page_secs.unwrap_or(60 * 60)),
             period: None,
+            failure: None,
         };
         self.payments.push(payment.clone());
         Ok(json!(payment))
@@ -1664,6 +1669,8 @@ const OFFER: Offer = Offer {
     topup_min_cents: 1_000,
     topup_default_cents: 2_500,
     topup_max_cents: 100_000,
+    plan_methods: Vec::new(),
+    topup_methods: Vec::new(),
 };
 
 /// Signs up, and says the recovery code is saved; returns it.
@@ -2124,6 +2131,7 @@ fn active_plan(card_saved: bool) -> PlanStatus {
         name: "lexe.bot".to_owned(),
         paid_until: 1_802_592_000,
         renews: card_saved,
+        renews_by: card_saved.then_some(PayMethod::Card),
         state: PlanState::Active,
         method: match card_saved {
             true => PayMethod::Card,
@@ -2996,6 +3004,7 @@ async fn wakes_again_once_the_plan_is_paid() {
         name: "lexe.bot".to_owned(),
         paid_until: 1_700_000_000,
         renews: false,
+        renews_by: None,
         state: PlanState::Lapsed,
         method: PayMethod::Card,
         card_saved: false,

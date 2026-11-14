@@ -747,8 +747,11 @@ async fn account(
             topup_min_cents: 1_000,
             topup_default_cents: 2_500,
             topup_max_cents: 100_000,
+            plan_methods: Vec::new(),
+            topup_methods: Vec::new(),
         },
         homes: Vec::new(),
+        wallet: None,
     })
     .into_response()
 }

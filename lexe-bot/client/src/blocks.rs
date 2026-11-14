@@ -812,12 +812,15 @@ mod test {
                 topup_min_cents: 1_000,
                 topup_default_cents: 2_500,
                 topup_max_cents: 100_000,
+                plan_methods: Vec::new(),
+                topup_methods: Vec::new(),
             };
             Ok(CreditsResponse {
                 balance_micro,
                 spendable_micro: balance_micro,
                 plan: None,
                 offer,
+                wallet: None,
                 entries: vec![entry],
                 next: next.map(str::to_owned),
             })
