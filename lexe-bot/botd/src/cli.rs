@@ -246,7 +246,7 @@ pub fn install(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
     service.install(&Unit::this(state_dir)?)?;
     let name = &service.name;
     println!("Installed {name}: botd runs whenever you are logged in here,");
-    println!("and starts again if it stops.");
+    println!("and starts again if it fails.");
     Ok(())
 }
 

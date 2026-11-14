@@ -92,6 +92,16 @@ impl Vault {
     }
 }
 
+/// The keychain refused a home's secrets, as when the user denied `botd`
+/// or the item is gone; asking again at once would only ask the user
+/// again.
+#[derive(Debug, thiserror::Error)]
+#[error("The keychain didn't give botd home {home}'s secrets: {why}")]
+pub struct Refused {
+    home: HomeId,
+    why: String,
+}
+
 /// The secret in hex at `path`.
 pub fn read_hex<T: FromStr>(path: &Path) -> anyhow::Result<T> {
     let shown = path.display();
@@ -188,10 +198,9 @@ mod keychain {
 
     pub(super) fn load(home: &HomeId) -> anyhow::Result<Kept> {
         let json =
-            passwords::generic_password(item(home)).with_context(|| {
-                format!(
-                    "Failed to read home {home}'s secrets from the keychain"
-                )
+            passwords::generic_password(item(home)).map_err(|e| Refused {
+                home: *home,
+                why: e.to_string(),
             })?;
         let json = SecretVec::new(json);
         serde_json::from_slice(json.expose_secret()).with_context(|| {

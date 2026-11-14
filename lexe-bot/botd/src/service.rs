@@ -1,5 +1,5 @@
 //! `botd install` and `uninstall`: the user service that starts `botd run`
-//! when the user logs in and starts it again whenever it dies. A launchd
+//! when the user logs in and starts it again whenever it fails. A launchd
 //! agent on macOS, a systemd user unit on Linux; none elsewhere yet.
 
 use std::{
@@ -312,9 +312,14 @@ mod helpers {
         }
     }
 
+    /// How long a service manager waits before it starts `botd` again.
+    const RESTART_SECS: u32 = 30;
+
     /// The launchd agent that runs `unit`, labelled `label`: started at
-    /// login, and again whenever it exits, with its output in the state
-    /// directory's log.
+    /// login, and again whenever it fails, with its output in the state
+    /// directory's log. `botd` exits cleanly when starting again would not
+    /// help, as when the keychain refuses it, which would ask the user
+    /// again.
     pub(super) fn plist(label: &str, unit: &Unit) -> String {
         let string = |s: &str| format!("<string>{}</string>", xml_escape(s));
         let args = unit
@@ -344,7 +349,12 @@ mod helpers {
 \t<key>RunAtLoad</key>
 \t<true/>
 \t<key>KeepAlive</key>
-\t<true/>
+\t<dict>
+\t\t<key>SuccessfulExit</key>
+\t\t<false/>
+\t</dict>
+\t<key>ThrottleInterval</key>
+\t<integer>{RESTART_SECS}</integer>
 \t<key>StandardOutPath</key>
 \t{log}
 \t<key>StandardErrorPath</key>
@@ -356,7 +366,7 @@ mod helpers {
     }
 
     /// The systemd user unit that runs `unit`: started with the user's
-    /// manager, and again whenever it exits. Its output goes to the
+    /// manager, and again whenever it fails. Its output goes to the
     /// journal.
     pub(super) fn systemd_unit(unit: &Unit) -> String {
         let exec = unit.argv().map(|arg| systemd_quote(arg, true)).join(" ");
@@ -368,8 +378,8 @@ Description=lexe.bot's agent, botd
 [Service]
 ExecStart={exec}
 Environment={path}
-Restart=always
-RestartSec=5
+Restart=on-failure
+RestartSec={RESTART_SECS}
 
 [Install]
 WantedBy=default.target
@@ -589,7 +599,9 @@ mod test {
              \t\t<string>run</string>\n\t</array>",
             "<string>/usr/bin:/home/u/100%/$bin:/a&amp;b</string>",
             "<key>RunAtLoad</key>\n\t<true/>",
-            "<key>KeepAlive</key>\n\t<true/>",
+            "<key>KeepAlive</key>\n\t<dict>\n\
+             \t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>",
+            "<key>ThrottleInterval</key>\n\t<integer>30</integer>",
             "<key>StandardErrorPath</key>\n\
              \t<string>/home/u/.lexe-bot/botd.log</string>",
         ];
@@ -607,8 +619,8 @@ Description=lexe.bot's agent, botd
 [Service]
 ExecStart=\"/opt/lexe bot/botd\" \"--state-dir\" \"/home/u/.lexe-bot\" \"run\"
 Environment=\"PATH=/usr/bin:/home/u/100%%/$bin\"
-Restart=always
-RestartSec=5
+Restart=on-failure
+RestartSec=30
 
 [Install]
 WantedBy=default.target

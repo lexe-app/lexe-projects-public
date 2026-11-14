@@ -221,6 +221,9 @@ Where the secrets rest, and what that keeps out:
   allows it gives it away.
   Until releases are signed, a `botd` built anew, or replaced, is another
   program too, and asks the same way when it starts.
+  A `botd run` the keychain refuses says why in its log and exits cleanly,
+  so its service doesn't start it again, and ask again, until the next login
+  or `botd install`.
   The data protection keychain, which takes no dialog, needs an entitlement
   that only a signed app can have.
 - Linux: files only the user can read.
@@ -230,8 +233,8 @@ Where the secrets rest, and what that keeps out:
   program that can read `botd`'s memory.
 
 `botd install` installs a user service that runs `botd run` for the state
-directory whenever the user is logged in, and starts it again whenever it
-exits: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
+directory whenever the user is logged in, and starts it again 30 s after it
+fails: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
 goes to `botd.log` in the state directory, and a systemd user unit in
 `~/.config/systemd/user` on Linux, whose output goes to the journal.
 The service runs `botd` by the path it was invoked as, made absolute with
