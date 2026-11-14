@@ -133,7 +133,8 @@ impl OpenAi {
 
     /// What a response of `status` with `body` refuses. vLLM, which serves
     /// the models on Tinfoil, says when a request is longer than the
-    /// model's context.
+    /// model's context. A key at its cap is refused with 402, as by
+    /// lexerouter's fake Tinfoil; Tinfoil's own status is unmeasured.
     fn refusal(status: u16, body: &str) -> ProviderError {
         // Its body may name where it redirects to.
         if (300..400).contains(&status) {
@@ -143,6 +144,9 @@ impl OpenAi {
         let message = Self::error_message(body);
         if status == 400 && message.contains("maximum context length") {
             return ProviderError::TooLong(message);
+        }
+        if status == 402 {
+            return ProviderError::AtCap(message);
         }
         ProviderError::Status { status, message }
     }
@@ -748,6 +752,17 @@ mod test {
         }
         let other = OpenAi::refusal(400, r#"{"error":{"message":"No"}}"#);
         assert!(matches!(other, ProviderError::Status { status: 400, .. }));
+    }
+
+    /// A key at its cap, as lexerouter's fake Tinfoil refuses it.
+    #[test]
+    fn a_key_at_its_cap_is_refused_as_such() {
+        let body = r#"{"error":{"message":"Key is over its limit"}}"#;
+        let refusal = OpenAi::refusal(402, body);
+        assert_eq!(
+            refusal,
+            ProviderError::AtCap("Key is over its limit".into())
+        );
     }
 
     /// Calls with no id, or with the id of a call before them, get ids of

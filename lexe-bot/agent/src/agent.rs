@@ -803,6 +803,9 @@ mod helpers {
     }
 
     pub(super) fn provider(e: ProviderError) -> HarnessError {
-        HarnessError::Provider(e.to_string())
+        match e {
+            ProviderError::NoCredit => HarnessError::NoCredit,
+            e => HarnessError::Provider(e.to_string()),
+        }
     }
 }

@@ -1630,3 +1630,38 @@ async fn a_real_turn_on_tinfoil() {
     }
     assert_eq!(end.unwrap(), TurnEnd::Done);
 }
+
+/// A provider that refuses every request with its error.
+struct Refuses(ProviderError);
+
+#[async_trait]
+impl Provider for Refuses {
+    async fn stream(
+        &self,
+        _: Request,
+    ) -> Result<ResponseStream, ProviderError> {
+        Err(self.0.clone())
+    }
+}
+
+/// A key at its cap fails the turn, saying so; and one whose account has no
+/// credit left fails it as such, for a client to tell.
+#[tokio::test]
+async fn a_refused_key_fails_the_turn() {
+    let computer = computer();
+    let at_cap = ProviderError::AtCap("Key is over its limit".to_owned());
+    for refusal in [at_cap, ProviderError::NoCredit] {
+        let provider = Arc::new(Refuses(refusal.clone()));
+        let harness =
+            AgentHarness::new(provider, tools::builtin(), models(None));
+        let turn = turn(&harness, asked("Hi"), Mode::Ask);
+        let sink = RecordingSink::default();
+        let (end, _, _) = run(&harness, turn, &computer, sink, nothing).await;
+        match (refusal, end) {
+            (ProviderError::NoCredit, Err(HarnessError::NoCredit)) => (),
+            (ProviderError::AtCap(_), Err(HarnessError::Provider(e))) =>
+                assert!(e.contains("refused the key at its cap"), "{e}"),
+            (_, end) => panic!("Not refused as such: {end:?}"),
+        }
+    }
+}

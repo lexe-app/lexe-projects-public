@@ -172,7 +172,10 @@ impl Tap {
             ProviderError::Transport(_) => true,
             ProviderError::Status { status, .. } =>
                 *status == 429 || *status >= 500,
-            ProviderError::TooLong(_) | ProviderError::Response(_) => false,
+            ProviderError::TooLong(_)
+            | ProviderError::AtCap(_)
+            | ProviderError::NoCredit
+            | ProviderError::Response(_) => false,
         }
     }
 }
