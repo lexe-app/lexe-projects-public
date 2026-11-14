@@ -48,6 +48,21 @@ async fn a_cloud_home_is_busy_while_in_use() {
     running.stop().await;
 }
 
+/// A device's request waiting as the home starts, as the one whose wake
+/// started it, puts it in use for a while after its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_waiting_at_start_puts_the_home_in_use() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "hi");
+    let (running, _) = world.start(vec![vec![say("Hello")]]).await;
+    let home = running.home.clone();
+    world.answered(new).await;
+    let later = Instant::now() + Duration::from_secs(60);
+    assert!(home.in_use.at(later));
+    running.stop().await;
+}
+
 /// A busy report the backend refuses is made again at the next check; one
 /// it takes isn't, for a minute.
 #[tokio::test(flavor = "multi_thread")]

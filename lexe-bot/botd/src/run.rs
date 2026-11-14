@@ -280,11 +280,11 @@ mod helpers {
     }
 
     /// Notes a person's act as each request a device wrote at the home
-    /// arrives.
+    /// arrives, and at start if one waits, as the one whose wake started it.
     pub(super) async fn watch_requests(home: Arc<Home>) {
         let mut applied = home.log.subscribe();
         let own = WriterId::from(home.id());
-        let mut seen = home.log.read(|model| model.seq());
+        let mut seen = 0;
         loop {
             let newest = home.log.read(|model| {
                 model
