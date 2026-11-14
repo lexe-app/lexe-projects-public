@@ -169,6 +169,7 @@ impl AgentHarness {
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
             cache_key: None,
+            cache_secret: None,
             params: Map::new(),
         };
         let stream = self.provider.stream(request).await;
@@ -790,6 +791,7 @@ mod helpers {
             tools: prompt.tools.clone(),
             max_tokens: Some(max_tokens),
             cache_key,
+            cache_secret: None,
             params: Map::new(),
         }
     }

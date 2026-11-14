@@ -306,6 +306,7 @@ mod test {
             tools: Vec::new(),
             max_tokens: None,
             cache_key: None,
+            cache_secret: None,
             params: Map::new(),
         }
     }

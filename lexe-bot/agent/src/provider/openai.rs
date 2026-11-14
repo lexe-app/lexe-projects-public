@@ -28,8 +28,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::provider::{
-    Event, Message, Provider, ProviderError, Request, Response, ResponseStream,
-    Stop, ToolCall,
+    CacheSecret, Event, Message, Provider, ProviderError, Request, Response,
+    ResponseStream, Stop, ToolCall,
 };
 
 /// A chat completions endpoint.
@@ -83,6 +83,9 @@ impl OpenAi {
         }
         if let Some(cache_key) = &request.cache_key {
             body.insert("prompt_cache_key".to_owned(), json!(cache_key));
+        }
+        if let Some(CacheSecret(secret)) = &request.cache_secret {
+            body.insert("user_cache_secret".to_owned(), json!(secret));
         }
         body.extend(request.params.clone());
         Value::Object(body)
@@ -817,6 +820,7 @@ mod test {
             tools: vec![json!({ "type": "function" })],
             max_tokens: Some(1),
             cache_key: Some("chat".to_owned()),
+            cache_secret: Some(CacheSecret("ab".repeat(32))),
             params: Map::from_iter([("temperature".to_owned(), json!(0))]),
         };
         assert_eq!(
@@ -850,6 +854,7 @@ mod test {
                 "tools": [{ "type": "function" }],
                 "max_tokens": 1,
                 "prompt_cache_key": "chat",
+                "user_cache_secret": "ab".repeat(32),
                 "temperature": 0,
             })
         );

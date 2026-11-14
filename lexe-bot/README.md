@@ -147,8 +147,13 @@ Every model request goes through `botd`'s tap, which picks a model the
 provider serves, retries what may pass, and counts the tokens for
 `home/usage`.
 It keys the provider's prompt cache per chat, with a hash of the cache
-secret and the chat's root node id, so that the provider sees no secret and
-no other account shares the cache.
+secret and the chat's root node id, so that the provider sees no secret.
+Each request also names the account's cache namespace, Tinfoil's
+`user_cache_secret`: the cache secret's hash under a label of its own, the
+same for every home of the account.
+Keys of different accounts may share an organization at the provider, so
+that namespace is what keeps one account's cache from another's; a host's
+proxy passes it through.
 A model `botd` knows answers in up to 16k tokens, and its chats compact at
 96k; any other, 4k and 24k.
 

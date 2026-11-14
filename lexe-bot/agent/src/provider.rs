@@ -2,9 +2,9 @@
 //! conversation so far, which streams the model's response back.
 //!
 //! `botd` wraps a [`Provider`] to choose the model, set the cache key and
-//! count tokens, so the harness holds one as a trait object.
+//! secret and count tokens, so the harness holds one as a trait object.
 
-use std::{future, pin::Pin};
+use std::{fmt, future, pin::Pin};
 
 use async_trait::async_trait;
 use futures_core::Stream;
@@ -36,9 +36,23 @@ pub struct Request {
     pub max_tokens: Option<u32>,
     /// Groups requests that share a prefix in the provider's cache.
     pub cache_key: Option<String>,
+    /// The provider's cache namespace, within the key's.
+    pub cache_secret: Option<CacheSecret>,
     /// Set in the request's body over everything else, for what only some
     /// endpoints take, such as reasoning settings.
     pub params: Map<String, Value>,
+}
+
+/// What the provider derives a prompt cache's namespace from, with the
+/// key's identity: only requests that carry the same one share a cache.
+/// Tinfoil's `user_cache_secret`. Opaque, and not for logs.
+#[derive(Clone, Eq, PartialEq)]
+pub struct CacheSecret(pub String);
+
+impl fmt::Debug for CacheSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CacheSecret(..)")
+    }
 }
 
 /// A message of the conversation, as the model reads it.

@@ -14,7 +14,7 @@ use std::{
 use async_trait::async_trait;
 use futures_util::stream;
 use lexe_bot_agent::provider::{
-    Event, Provider, ProviderError, Request, ResponseStream,
+    self, Event, Provider, ProviderError, Request, ResponseStream,
 };
 use lexe_bot_core::{
     api,
@@ -126,6 +126,17 @@ impl Tap {
         }
     }
 
+    /// The provider's cache namespace for the account, Tinfoil's
+    /// `user_cache_secret`: the cache secret's hash under a label of its
+    /// own, which only the account's homes, cloud and machine, derive. It is
+    /// the only wall between accounts whose keys share an organization at
+    /// the provider. The proxy on a host passes it through.
+    fn cache_namespace(&self) -> provider::CacheSecret {
+        const DOMAIN: &[u8] = b"lexe.bot/user-cache-secret/v1";
+        let digest = sha256::digest_many(&[DOMAIN, self.cache.expose_secret()]);
+        provider::CacheSecret(hex::encode(digest.as_slice()))
+    }
+
     /// The provider's cache key for the chat whose path starts at `root`,
     /// which the harness gives as the request's key. Hashing the root with
     /// the cache secret keeps the secret from the provider and the cache
@@ -177,6 +188,7 @@ impl Provider for Tap {
         let mut request = Request {
             model: model.clone(),
             cache_key: Some(cache_key),
+            cache_secret: Some(self.cache_namespace()),
             ..request
         };
         self.secrets.scrub_request(&mut request);
@@ -272,6 +284,7 @@ mod test {
             tools: Vec::new(),
             max_tokens: None,
             cache_key: root.map(|root| root.to_string()),
+            cache_secret: None,
             params: Default::default(),
         }
     }
@@ -315,6 +328,18 @@ mod test {
         assert_ne!(keys[0], keys[2]);
         assert_ne!(keys[0], a.to_string());
 
+        // Each named the account's cache namespace, which is neither its
+        // cache secret nor any chat's key.
+        let namespace = tap.cache_namespace();
+        assert!(
+            sent.iter()
+                .all(|r| r.cache_secret == Some(namespace.clone()))
+        );
+        assert_eq!(namespace.0.len(), 64);
+        let cache = secret.derive_cache_secret();
+        assert_ne!(namespace.0, hex::encode(cache.expose_secret()));
+        assert!(!keys.contains(&namespace.0[..32].to_owned()));
+
         // None carried the secret.
         let scrubbed = [Message::User {
             text: "A is [secret]".to_owned(),
@@ -327,5 +352,26 @@ mod test {
         assert!(tap.take_usage().is_empty());
         tap.restore_usage(usage.clone());
         assert_eq!(tap.take_usage(), usage);
+    }
+
+    /// The namespace is the account's: its cloud and machine homes, which
+    /// each build their tap from the account's `A`, agree, and other
+    /// accounts differ.
+    #[test]
+    fn an_accounts_homes_share_its_cache_namespace() {
+        let provider = api::Provider {
+            key: "key".to_owned(),
+            models: vec![ModelId::from("glm-5-3")],
+            default_model: ModelId::from("glm-5-3"),
+        };
+        let namespace = |agent: [u8; 32]| {
+            let cache =
+                AgentSecret::new(Secret::new(agent)).derive_cache_secret();
+            let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
+            let inner = Arc::new(Flaky::default());
+            Tap::new(inner, cache, &provider, secrets).cache_namespace()
+        };
+        assert_eq!(namespace([1; 32]), namespace([1; 32]));
+        assert_ne!(namespace([1; 32]), namespace([2; 32]));
     }
 }

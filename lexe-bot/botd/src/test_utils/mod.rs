@@ -319,6 +319,7 @@ impl Agent for ScriptedHarness {
             tools: Vec::new(),
             max_tokens: None,
             cache_key: turn.path.first().map(|node| node.id.to_string()),
+            cache_secret: None,
             params: Default::default(),
         })
     }
