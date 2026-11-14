@@ -123,10 +123,20 @@ pub async fn login(
 ) -> anyhow::Result<HomeConfig> {
     ensure_not_home(locked)?;
     let state_dir = locked.dir();
-    let seed = helpers::unlock(&login.backend_url, account, password).await?;
-    let account_key = seed.derive_account_key_pair();
-    let secret = seed.derive_agent_secret();
-    drop(seed);
+    let url = &login.backend_url;
+    let unlocked = async {
+        let seed = helpers::unlock(url, account, password).await?;
+        let account_key = helpers::account_key(url, account, &seed).await?;
+        anyhow::Ok((account_key, seed.derive_agent_secret()))
+    };
+    let (account_key, secret) = match unlocked.await {
+        Ok(unlocked) => unlocked,
+        Err(e) => {
+            // Nothing is in it yet.
+            let _ = fs::remove_dir(state_dir);
+            return Err(e);
+        }
+    };
 
     let mut rng = SysRng::new();
     let home = HomeId::from_rng(&mut rng);
@@ -185,9 +195,9 @@ pub async fn retire(
     let state_dir = state_dir.dir();
     let id = config.home;
     let Kept { secret, home_key } = Vault::of(state_dir, id).load()?;
-    let seed =
-        helpers::unlock(&config.backend_url, config.account, password).await?;
-    let account_key = seed.derive_account_key_pair();
+    let url = &config.backend_url;
+    let seed = helpers::unlock(url, config.account, password).await?;
+    let account_key = helpers::account_key(url, config.account, &seed).await?;
     drop(seed);
     ensure!(
         account_key.public_key() == &config.account_pk,
@@ -305,6 +315,30 @@ mod helpers {
             .derive_unlock_key()
             .open_seed(&sealed)
             .context("The account's seed doesn't open with that password")
+    }
+
+    /// `seed`'s account key, once the backend at `url` says it is account
+    /// `account`'s, as the user asked for. This catches a backend that, by
+    /// a bug, handed out another account's seed; one that lies on purpose
+    /// can answer this as it likes too, and gains nothing by it that the
+    /// password didn't give it.
+    pub(super) async fn account_key(
+        url: &str,
+        account: AccountNumber,
+        seed: &BotSeed,
+    ) -> anyhow::Result<ed25519::KeyPair> {
+        let backend = Backend::new(url, seed.derive_account_key_pair());
+        let signed_in = backend
+            .account()
+            .await
+            .context("Failed to read the account")?
+            .account;
+        ensure!(
+            signed_in == account,
+            "The backend unlocked account {signed_in}, not {account}; \
+             nothing was changed",
+        );
+        Ok(seed.derive_account_key_pair())
     }
 
     /// Tells the backend of the home `record` names, then writes `record`

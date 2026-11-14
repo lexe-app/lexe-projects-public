@@ -191,7 +191,8 @@ account would.
 It asks for the account's number and password on the terminal, never in an
 argument or the environment, opens the account's seed as a client does, and
 derives from it the account key and the agent secret.
-It makes the home's id and key, keeps the agent secret and the home key,
+It checks that the backend unlocked the account asked for, then makes the
+home's id and key, keeps the agent secret and the home key,
 writes `config.json`, tells the backend of the home, and writes the log's
 `home` record for it, named after the host unless `--name` says otherwise,
 signed with the account key.

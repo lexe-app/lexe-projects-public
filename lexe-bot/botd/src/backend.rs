@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use futures_util::SinkExt;
 use lexe_bot_core::{
     api::{
-        AlarmRequest, AppendRequest, AppendResponse, AuthRequest, AuthResponse,
-        ErrorCode, ErrorResponse, HomeStartRequest, HomeStartResponse,
-        HomeStatus, LiveStart, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, PutHomeRequest, ReadQuery,
-        ReadResponse, SealedRecord, SignedPayload, SignedRequest, TokenMessage,
-        UsageReport,
+        Account, AlarmRequest, AppendRequest, AppendResponse, AuthRequest,
+        AuthResponse, ErrorCode, ErrorResponse, HomeStartRequest,
+        HomeStartResponse, HomeStatus, LiveStart, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+        PutHomeRequest, ReadQuery, ReadResponse, SealedRecord, SignedPayload,
+        SignedRequest, TokenMessage, UsageReport,
     },
     ids::{AccountNumber, HomeId},
     seal::MAX_RECORD_LEN,
@@ -148,6 +148,13 @@ impl Backend {
         body: &LoginFinishRequest,
     ) -> Result<LoginFinishResponse, BackendError> {
         Self::post_public(url, "/v1/login/finish", body).await
+    }
+
+    /// The account its key signs in to. Takes the account key.
+    pub async fn account(&self) -> Result<Account, BackendError> {
+        let none: &[(&str, &str)] = &[];
+        self.call(Method::GET, "/v1/account", &none, Self::MAX_BODY)
+            .await
     }
 
     /// Tells the backend of home `home`, or renames it. Takes the account

@@ -13,7 +13,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -29,7 +29,7 @@ use axum::{
 };
 use lexe_bot_core::{
     api::{
-        AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
+        Account, AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
         BotErrorKind, Empty, ErrorResponse, HomeQuery, HomeStartRequest,
         HomeStartResponse, HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, Provider,
@@ -97,6 +97,9 @@ struct Fake {
     password: Mutex<Option<Password>>,
     /// How many `PUT /v1/homes` to refuse, as for a quota.
     refuse_homes: AtomicUsize,
+    /// Whether the password's two steps answer for any account number with
+    /// the password's account, as a backend with that bug would.
+    mix_up_accounts: AtomicBool,
 }
 
 /// What the backend keeps of an account's password.
@@ -167,11 +170,13 @@ impl FakeBackend {
             provider: Mutex::new(provider),
             password: Mutex::new(None),
             refuse_homes: AtomicUsize::new(0),
+            mix_up_accounts: AtomicBool::new(false),
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
             .route("/v1/login/start", post(login_start))
             .route("/v1/login/finish", post(login_finish))
+            .route("/v1/account", get(account))
             .route("/v1/homes/{home}", put(put_home))
             .route("/v1/log/append", post(append))
             .route("/v1/log/read", get(read))
@@ -194,6 +199,12 @@ impl FakeBackend {
     /// Lets the account log in with the password that `password` keeps.
     pub fn set_password(&self, password: Password) {
         *self.state.password.lock().unwrap() = Some(password);
+    }
+
+    /// Answers the password's two steps for any account number with the
+    /// password's account.
+    pub fn mix_up_accounts(&self) {
+        self.state.mix_up_accounts.store(true, Ordering::SeqCst);
     }
 
     /// Refuses the next `times` homes put.
@@ -411,6 +422,12 @@ impl Fake {
     }
 
     /// Whether `headers` carry a token the fake minted.
+    /// Whether the password's two steps take `account` as `password`'s.
+    fn is_account(&self, password: &Password, account: AccountNumber) -> bool {
+        password.account == account
+            || self.mix_up_accounts.load(Ordering::SeqCst)
+    }
+
     fn authorized(&self, headers: &HeaderMap) -> bool {
         let token = headers
             .get(header::AUTHORIZATION)
@@ -610,7 +627,8 @@ async fn login_start(
 ) -> Response {
     let password = fake.password.lock().unwrap().clone();
     let kdf = match password {
-        Some(password) if password.account == request.account => password.kdf,
+        Some(password) if fake.is_account(&password, request.account) =>
+            password.kdf,
         _ => KdfParams::from_rng(&mut SysRng::new()),
     };
     Json(LoginStartResponse { kdf }).into_response()
@@ -623,7 +641,7 @@ async fn login_finish(
     let password = fake.password.lock().unwrap().clone();
     match password {
         Some(password)
-            if password.account == request.account
+            if fake.is_account(&password, request.account)
                 && password.auth_hash == request.auth_secret.sha256() =>
         {
             let response = LoginFinishResponse {
@@ -634,6 +652,27 @@ async fn login_finish(
         }
         _ => error(StatusCode::UNAUTHORIZED, BotErrorKind::BadLogin),
     }
+}
+
+/// The account whose password was set, whatever key asks.
+async fn account(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    let password = fake.password.lock().unwrap().clone();
+    let Some(password) = password else {
+        return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
+    };
+    Json(Account {
+        account: password.account,
+        email: None,
+        balance_cents: 0,
+        homes: Vec::new(),
+    })
+    .into_response()
 }
 
 async fn put_home(

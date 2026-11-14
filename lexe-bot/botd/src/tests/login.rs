@@ -96,8 +96,9 @@ fn lock(dir: &Path) -> Locked {
     Locked::take(dir).unwrap()
 }
 
-/// A wrong password, an account that doesn't exist and a backend that
-/// refuses the home all leave nothing, here or at the backend.
+/// A wrong password, an account that doesn't exist, a backend that unlocks
+/// another account than the one asked for and one that refuses the home
+/// all leave nothing, here or at the backend.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_login_leaves_nothing() {
     crate::install_crypto();
@@ -117,7 +118,19 @@ async fn a_failed_login_leaves_nothing() {
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "Wrong account number or password");
+        assert!(!dir.exists());
     }
+    // A backend that hands out another account's seed.
+    backend.mix_up_accounts();
+    let locked = lock(&dir);
+    let error = login::login(&locked, &options, nobody, &password)
+        .await
+        .unwrap_err();
+    let not = format!("not {nobody}");
+    assert!(error.to_string().contains(&not), "{error}");
+    drop(locked);
+    assert!(!dir.exists());
+
     backend.refuse_homes(1);
     let locked = lock(&dir);
     login::login(&locked, &options, account.number, &password)
