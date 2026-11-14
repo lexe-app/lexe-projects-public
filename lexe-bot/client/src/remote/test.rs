@@ -2317,6 +2317,32 @@ async fn says_what_becomes_of_a_missed_routine() {
     watch.until("unattended", |w| missed(w) == on).await;
 }
 
+/// Turning unattended wakes on wakes the cloud home if a routine of its is
+/// on, as no home leaves an alarm while they are off.
+#[tokio::test]
+async fn unattended_wakes_wake_a_routines_home() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let routine = Routine {
+        id: RoutineId::from_array([1; 16]),
+        home,
+        schedule: Schedule::At {
+            at: 4_000_000_000_000,
+        },
+        prompt: "Water the plants".to_owned(),
+        chat: None,
+        enabled: true,
+        deleted: false,
+    };
+    let body = Body::Routine { routine, re: None };
+    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
+    watch.until("the routine", |w| w.routines.len() == 1).await;
+    assert_eq!(platform.servers().wakes, 0);
+
+    client.dispatch(unattended(true));
+    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+}
+
 /// The answer a turn waits for wakes the asleep cloud home, which takes it
 /// from the log once up.
 #[tokio::test]

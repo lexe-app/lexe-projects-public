@@ -994,8 +994,8 @@ impl AccountState {
         written.or(self.model.settings())
     }
 
-    /// Whether focus, or an answer, may wake a cloud home: not while a wake
-    /// refused for want of credit stands.
+    /// Whether focus, an answer or routines may wake a cloud home: not while
+    /// a wake refused for want of credit stands.
     pub fn wakes_on_focus(&self) -> bool {
         self.refused_wake.is_none()
     }
@@ -1253,6 +1253,12 @@ impl AccountState {
         history.entries.extend(entries);
         history.next = page.next;
         credits.map_or_else(Vec::new, |credits| self.read_credit(credits))
+    }
+
+    /// The homes with a routine that is on.
+    pub fn routine_homes(&self) -> BTreeSet<HomeId> {
+        let routines = self.model.routines().filter(|r| r.enabled);
+        routines.map(|routine| routine.home).collect()
     }
 
     /// Every routine not deleted, as last asked for or written, at `now` in

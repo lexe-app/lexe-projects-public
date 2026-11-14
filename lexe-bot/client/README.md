@@ -207,7 +207,7 @@ takes by name, through the same reducers and views as the real client:
 | `checkout_fails` | signed in, with no plan, where each checkout or top-up fails 3 s after its page opens |
 | `checkout_expires` | signed in, with no plan, where each checkout's or top-up's page closes unpaid 3 s after it opens |
 | `routine_waits` | signed in, with a routine whose run on the cloud home stopped an hour ago at its first action, for an approval nobody gave, and the cloud home asleep since |
-| `routine_missed` | signed in, with unattended wakes off, and two routines on the cloud home that never ran, though each was to run once, an hour or two ago: one on and one off |
+| `routine_missed` | signed in, with unattended wakes off, and two routines on the cloud home that never ran, though each was to run once, an hour or two ago: one on and one off. Turning unattended wakes on wakes the cloud home, which runs the one on. The fake's cloud home runs no other routine but one that runs once and whose time passed |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,
@@ -242,7 +242,7 @@ as on a dev server.
 | `wake` | home | `homes`: the cloud home's wake steps |
 | `pair` | home, code | `homes`: the machine home's pairing |
 | `delete_home` | machine home, its name as typed | `homes`: its `deletion` asked, working, then the home gone, or failed |
-| `set_settings` | model or null, mode, unattended | `settings` |
+| `set_settings` | model or null, mode, unattended | `settings`; turning `unattended` on wakes, as `focus` does, each cloud home with a routine on, which leaves no alarm while it is off |
 | `save_routine` | id or null for a new one, home, schedule, prompt, chat or null, enabled | `routines`: pending, then written by its home |
 | `delete_routine` | id | `routines` |
 | `open_credits` | | `credit_history`: loading, then its first page |

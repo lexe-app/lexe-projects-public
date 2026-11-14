@@ -73,9 +73,9 @@ pub(crate) enum Effect {
         message: ToHome,
     },
     Wake(HomeId),
-    /// Wakes `home` for a turn the user may soon start, or answers, if it is
-    /// a cloud home that isn't up: unlike the user's own wake, not while a
-    /// wake refused for want of credit stands.
+    /// Wakes `home` for a turn the user may soon start, or answers, or for
+    /// its routines, if it is a cloud home that isn't up: unlike the user's
+    /// own wake, not while a wake refused for want of credit stands.
     Ready(HomeId),
     Pair {
         home: HomeId,
@@ -741,6 +741,13 @@ impl Account {
                     state.write(now, Body::Settings(settings), &self.keys)?;
                 let mut effects = vec![Effect::Append(vec![record])];
                 effects.extend(changed.then_some(Effect::CheckDeposit));
+                // No home leaves an alarm while unattended wakes are off, so
+                // once they are on, each with a routine on wakes to run what
+                // it missed and leave its alarm.
+                if changed && unattended {
+                    let homes = state.routine_homes().into_iter();
+                    effects.extend(homes.map(Effect::Ready));
+                }
                 return Ok(effects);
             }
             Intent::SaveRoutine {

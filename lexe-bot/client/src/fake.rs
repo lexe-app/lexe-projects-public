@@ -856,6 +856,7 @@ impl Ctx {
     /// none while asleep, as the client alone wakes it.
     fn poke(&self) {
         let mut world = self.lock();
+        self.run_missed(&mut world);
         let mut work = Vec::new();
         let homes = world.homes.values_mut();
         for home in homes.filter(|h| h.kind != HomeKind::Cloud || h.awake) {
@@ -888,6 +889,47 @@ impl Ctx {
                 }
                 ctx.poke();
             }));
+        }
+    }
+
+    /// Runs, as each awake cloud home does while the user wants unattended
+    /// wakes, its routines that run once and whose time passed without a
+    /// run. The fake runs no other routine.
+    fn run_missed(&self, world: &mut World) {
+        let now = self.platform.now_ms();
+        let mut runs = Vec::new();
+        for home in world.homes.values() {
+            let model = &home.model;
+            let unattended = model.settings().is_some_and(|s| s.unattended);
+            if home.kind != HomeKind::Cloud || !home.awake || !unattended {
+                continue;
+            }
+            for routine in model.routines().filter(|r| r.enabled) {
+                let Schedule::At { at } = routine.schedule else {
+                    continue;
+                };
+                let last_run = model.last_run(&routine.id);
+                if at <= now && last_run.is_none_or(|last_run| last_run < at) {
+                    runs.push((
+                        home.id,
+                        routine.id,
+                        routine.prompt.clone(),
+                        at,
+                    ));
+                }
+            }
+        }
+        for (home, routine, text, at) in runs {
+            let request = Request::NewChat {
+                chat: world.next_id(),
+                home,
+                text,
+                attachments: Vec::new(),
+                model: None,
+            };
+            let run = Some(RoutineRun { routine, at });
+            let body = Body::Request { request, run };
+            self.write_locked(world, home.into(), body);
         }
     }
 
@@ -4130,6 +4172,39 @@ mod test {
         assert_eq!(on, Some(MissedView::RunsWhenOn { at }));
         let (at, off) = missed("Call Mom");
         assert_eq!(off, Some(MissedView::WontRun { at }));
+    }
+
+    /// Turning unattended wakes on wakes the cloud home, which runs the
+    /// routine it missed while they were off, but not the one that is off.
+    #[tokio::test(start_paused = true)]
+    async fn runs_a_missed_routine_once_on() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::RoutineMissed);
+        let mut ui = Ui::new(&client);
+        ui.until("the routines", |m| m.routines.len() == 2).await;
+        let cloud = |m: &Mirror| {
+            let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+            cloud.unwrap().state.clone()
+        };
+        assert_eq!(cloud(&ui.mirror), HomeState::Asleep);
+
+        client.dispatch(Intent::SetSettings {
+            model: None,
+            mode: ApprovalMode::Ask,
+            unattended: true,
+        });
+        ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
+        let routine = |m: &Mirror, prompt: &str| {
+            let routine = m.routines.iter().find(|r| r.prompt == prompt);
+            routine.unwrap().clone()
+        };
+        let ran = |m: &Mirror| routine(m, "Water the plants").last_run;
+        ui.until("the run", |m| ran(m).is_some()).await;
+        assert_eq!(routine(&ui.mirror, "Water the plants").missed, None);
+        let off = routine(&ui.mirror, "Call Mom");
+        assert_eq!(off.last_run, None);
+        assert!(matches!(off.missed, Some(MissedView::WontRun { .. })));
     }
 
     /// Focus wakes the cloud home, which streams a new chat's reply with a
