@@ -11,7 +11,7 @@ use lexebot::{
     cli, logging,
     login::Login,
     run::{Retired, Running},
-    start::{self, AnotherRuns, Limits, MachineFiles, Start},
+    start::{self, AnotherRuns, Limits, LongSocket, MachineFiles, Start},
     vault::{Changed, Refused, VaultKind},
 };
 use tokio::signal::{self, unix::SignalKind};
@@ -125,7 +125,8 @@ fn main() -> anyhow::Result<()> {
                 Err(e)
                     if e.is::<Refused>()
                         || e.is::<Changed>()
-                        || e.is::<AnotherRuns>() =>
+                        || e.is::<AnotherRuns>()
+                        || e.is::<LongSocket>() =>
                 {
                     eprintln!("lexebot stops until it is started again: {e:#}");
                     return Ok(());

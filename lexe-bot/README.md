@@ -183,6 +183,9 @@ It starts in one of two ways:
   On macOS those are in the login keychain, else in `secret` and `home-key`
   in the state directory (each hex, mode 600), as they are on macOS too
   wherever those files are.
+  A socket's path binds only up to 103 bytes on macOS, or 107 on Linux, so
+  `login`, `install` and `run` refuse a state directory whose `lexebot.sock`
+  path is longer.
   The agent works in `$HOME`, and its commands run as that user too, in a
   sandbox that keeps them from what `lexebot` keeps (below).
   Nothing `lexebot` was given in confidence is in their environment, and its

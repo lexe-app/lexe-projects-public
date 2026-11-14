@@ -13,9 +13,9 @@
 //!   as a cloud host does, can write as it.
 
 use std::{
-    env, fs, io,
+    cmp, env, fs, io, mem,
     net::{IpAddr, SocketAddr},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     str::FromStr,
 };
 
@@ -69,6 +69,26 @@ pub struct RunLock {
 #[derive(Debug, thiserror::Error)]
 #[error("Another lexebot runs the home at {0}")]
 pub struct AnotherRuns(String);
+
+/// A machine home's socket path, too long to bind.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "The socket path {path} is {len} bytes, over this system's limit of \
+     {max}; choose a shorter `--state-dir`",
+    max = Self::MAX
+)]
+pub struct LongSocket {
+    path: String,
+    len: usize,
+}
+
+impl LongSocket {
+    /// `sockaddr_un`'s `sun_path` holds a socket's path and a NUL, so this
+    /// is the longest path a socket binds at.
+    pub const MAX: usize = mem::size_of::<libc::sockaddr_un>()
+        - mem::offset_of!(libc::sockaddr_un, sun_path)
+        - 1;
+}
 
 /// What a machine home reads before it halts.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -139,12 +159,14 @@ impl Start {
     }
 
     /// A machine home's start, from its state directory's `config.json`
-    /// and its vault, of kind `vault_kind`. Fails with [`AnotherRuns`] if a
-    /// daemon runs it, before it reads the vault.
+    /// and its vault, of kind `vault_kind`. Fails first with [`LongSocket`]
+    /// if its socket can't bind, then with [`AnotherRuns`] if a daemon runs
+    /// it, before it reads the vault.
     pub fn machine(
         state_dir: &Path,
         vault_kind: VaultKind,
     ) -> anyhow::Result<Self> {
+        ensure_socket_fits(state_dir)?;
         let config = read_machine_config(state_dir)?;
         let lock = RunLock::try_take(state_dir)?
             .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
@@ -229,6 +251,20 @@ pub unsafe fn forget_env() {
 /// The config in machine home `state_dir`, which `lexebot login` wrote.
 pub fn read_machine_config(state_dir: &Path) -> anyhow::Result<HomeConfig> {
     helpers::read_config(&state_dir.join(MachineFiles::CONFIG))
+}
+
+/// Refuses the state directory `state_dir` if its socket's path is too long
+/// to bind, either as given or with links resolved, as a service gets it.
+pub fn ensure_socket_fits(state_dir: &Path) -> Result<(), LongSocket> {
+    let given = state_dir.join(MachineFiles::SOCKET);
+    let resolved = helpers::resolved(state_dir).join(MachineFiles::SOCKET);
+    let path = cmp::max_by_key(given, resolved, |path| path.as_os_str().len());
+    let len = path.as_os_str().len();
+    if len <= LongSocket::MAX {
+        return Ok(());
+    }
+    let path = path.display().to_string();
+    Err(LongSocket { path, len })
 }
 
 /// Creates the state directory `dir`, which only its owner may enter.
@@ -330,6 +366,21 @@ mod helpers {
         serde_json::from_slice(&json)
             .with_context(|| format!("Malformed config {shown}"))
     }
+
+    /// `path` made absolute, with its longest existing ancestor's links
+    /// resolved, as [`Path::canonicalize`] makes it once it exists.
+    pub(super) fn resolved(path: &Path) -> PathBuf {
+        let Ok(path) = path::absolute(path) else {
+            return path.to_owned();
+        };
+        let real = path.ancestors().find_map(|ancestor| {
+            let rest = path.strip_prefix(ancestor).ok()?;
+            let real = ancestor.canonicalize().ok()?;
+            // Unlike `join`, adds no separator for an empty `rest`.
+            Some(real.components().chain(rest.components()).collect())
+        });
+        real.unwrap_or(path)
+    }
 }
 
 #[cfg(test)]
@@ -421,6 +472,60 @@ mod test {
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o644);
         assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
+    }
+
+    /// A socket binds at a path of up to [`LongSocket::MAX`] bytes, which a
+    /// state directory's must fit as given and through any links.
+    #[test]
+    fn a_socket_path_fits_up_to_the_limit() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        // A state directory whose socket's path is `len` bytes: the base, a
+        // separator, its name, a separator and the socket's name.
+        let state_dir = |len: usize| {
+            let base_len = base.as_os_str().len();
+            let name_len = len - base_len - MachineFiles::SOCKET.len() - 2;
+            let dir = base.join("d".repeat(name_len));
+            fs::create_dir(&dir).unwrap();
+            dir
+        };
+
+        let longest = state_dir(LongSocket::MAX);
+        ensure_socket_fits(&longest).unwrap();
+        UnixListener::bind(longest.join(MachineFiles::SOCKET)).unwrap();
+
+        let over = state_dir(LongSocket::MAX + 1);
+        let error = ensure_socket_fits(&over).unwrap_err();
+        assert_eq!(error.len, LongSocket::MAX + 1);
+        UnixListener::bind(over.join(MachineFiles::SOCKET)).unwrap_err();
+
+        // A directory yet to be made, through a short link, as a service
+        // would bind it once `install` resolves the link.
+        let link = base.join("l");
+        symlink(&over, &link).unwrap();
+        let resolved = helpers::resolved(&link);
+        assert_eq!(resolved.as_os_str(), over.as_os_str());
+        let error = ensure_socket_fits(&link.join("state")).unwrap_err();
+        let over = over.display().to_string();
+        assert!(error.path.starts_with(&over), "{error}");
+    }
+
+    /// `lexebot run` refuses a home whose socket's path is too long to bind,
+    /// before it takes the home's lock.
+    #[test]
+    fn run_refuses_a_socket_path_too_long() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("d".repeat(LongSocket::MAX));
+        fs::create_dir(&dir).unwrap();
+        let config_json = serde_json::to_string(&config()).unwrap();
+        write(&dir, MachineFiles::CONFIG, &config_json, 0o644);
+        write(&dir, MachineFiles::SECRET, &"cd".repeat(32), 0o600);
+        write(&dir, MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
+
+        let error = Start::machine(&dir, VaultKind::Files).err().unwrap();
+        assert!(error.is::<LongSocket>(), "{error:#}");
+        assert!(!dir.join(MachineFiles::RUN_LOCK).exists());
     }
 
     /// `lexebot run`'s start keeps the process out of core dumps before it

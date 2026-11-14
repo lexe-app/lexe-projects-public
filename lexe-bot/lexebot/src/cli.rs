@@ -211,6 +211,7 @@ pub async fn login(
     options: &Login,
     vault_kind: VaultKind,
 ) -> anyhow::Result<()> {
+    start::ensure_socket_fits(state_dir)?;
     // The account key lives in this process until it exits.
     memory::guard()?;
     start::create_state_dir(state_dir)?;
@@ -322,6 +323,7 @@ pub async fn logout(
 /// `lexebot install`: installs service `name`, or the platform's default, in
 /// place of the home's earlier one, which it records.
 pub fn install(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
+    start::ensure_socket_fits(state_dir)?;
     helpers::config(state_dir)?;
     let service = Service::new(name)?;
     // One service runs a home.
@@ -808,6 +810,39 @@ mod test {
             "\\u{1b}[2J\\u{1b}]52;c;aGk=\\u{7}"
         );
         assert_eq!(shown("a\rb\u{9b}c"), "a\\rb\\u{9b}c");
+    }
+
+    /// `lexebot login` refuses a state directory whose socket's path is too
+    /// long to bind, before it makes the directory.
+    #[tokio::test]
+    async fn login_refuses_a_socket_path_too_long() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("d".repeat(start::LongSocket::MAX));
+        // A backend that login refuses before it asks for the account, should
+        // it get that far.
+        let options = Login {
+            backend_url: "http://lexe.bot".to_owned(),
+            provider_url: "https://inference.example/v1".to_owned(),
+            name: "Test machine".to_owned(),
+        };
+
+        let error = login(&dir, &options, VaultKind::Files).await.unwrap_err();
+        assert!(error.is::<start::LongSocket>(), "{error:#}");
+        assert!(!dir.exists());
+    }
+
+    /// `lexebot install` refuses a state directory whose socket's path is too
+    /// long to bind.
+    #[test]
+    fn install_refuses_a_socket_path_too_long() {
+        let temp = tempfile::tempdir().unwrap();
+        // No home, so that install would fail before it installs a service,
+        // should it get that far.
+        let dir = temp.path().join("d".repeat(start::LongSocket::MAX));
+
+        let name = Some("bot.lexe.test".to_owned());
+        let error = install(&dir, name).unwrap_err();
+        assert!(error.is::<start::LongSocket>(), "{error:#}");
     }
 
     /// A reply waited for keeps what came before it, such as an answer.
