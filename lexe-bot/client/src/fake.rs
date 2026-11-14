@@ -344,7 +344,7 @@ impl Ctx {
         let invited = invite.is_some_and(|invite| !invite.trim().is_empty());
         if self.scenario == Scenario::InviteRequired && !invited {
             let message = "Sign-up needs an invite code that has not been \
-                           used.";
+                           used";
             return self.signed_out(ErrorView::new(ErrorKind::Invite, message));
         }
 
