@@ -466,6 +466,45 @@ pub struct HomeStatus {
     /// The cloud home's desktop, as lexe.cloud reports it; `None` for a
     /// machine home.
     pub desktop: Option<DesktopState>,
+    /// The cloud home's alarm, if it has one, and what came of it.
+    #[serde(default)]
+    pub alarm: Option<AlarmStatus>,
+}
+
+/// A cloud home's alarm: when it wakes the home with nobody present.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AlarmStatus {
+    /// In unix seconds.
+    pub at: u64,
+    /// What came of its wake; `None` until it is due.
+    pub outcome: Option<AlarmOutcome>,
+}
+
+/// What came of an alarm's wake, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AlarmOutcome {
+    /// lexe.cloud woke the home.
+    Woken,
+    /// The wake failed for now, as while a host boots, and is tried again
+    /// at `at`, in unix seconds.
+    Retrying { at: u64 },
+    /// lexe.cloud's key service holds no copy of the cloud home's key: the
+    /// home's routines wait for a device to leave one.
+    NoDeposit,
+    /// The cloud home was never opened: its routines wait for a device to
+    /// open it.
+    NotOpened,
+    /// lexe.cloud released the cloud home's key as often as an hour allows;
+    /// the wake is tried again at `at`, in unix seconds.
+    ReleaseLimit { at: u64 },
+    /// The account has no credit.
+    NoCredit,
+    /// The wake failed, saying why.
+    Failed { message: String },
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `POST /v1/home/start`: a starting `botd` asks for what it needs.
@@ -1139,6 +1178,10 @@ mod test {
             name: "Cloud".to_owned(),
             connected: true,
             desktop: Some(DesktopState::Awake),
+            alarm: Some(AlarmStatus {
+                at: NOW,
+                outcome: Some(AlarmOutcome::Retrying { at: NOW + 60 }),
+            }),
         };
         let home_json = json!({
             "home": "01".repeat(16),
@@ -1146,7 +1189,16 @@ mod test {
             "name": "Cloud",
             "connected": true,
             "desktop": "awake",
+            "alarm": {
+                "at": NOW,
+                "outcome": { "kind": "retrying", "at": NOW + 60 },
+            },
         });
+        // A server that shows no alarms sends none.
+        let mut without = home_json.clone();
+        without.as_object_mut().unwrap().remove("alarm");
+        let without = serde_json::from_value::<HomeStatus>(without).unwrap();
+        assert_eq!(without.alarm, None);
         assert_round_trips(
             &Account {
                 account: account(),

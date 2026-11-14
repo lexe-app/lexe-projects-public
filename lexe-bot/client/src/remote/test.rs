@@ -375,6 +375,7 @@ impl Servers {
             name: put.name.clone(),
             connected: self.botds.contains_key(home),
             desktop: None,
+            alarm: None,
         });
         Ok(json!(BotAccount {
             account,
@@ -410,6 +411,7 @@ impl Servers {
             name: request.name.clone(),
             connected: false,
             desktop: None,
+            alarm: None,
         };
         self.homes.insert(home, request);
         Ok(json!(status))
@@ -537,6 +539,7 @@ impl Servers {
             name: put.name.clone(),
             connected: false,
             desktop: None,
+            alarm: None,
         }))
     }
 

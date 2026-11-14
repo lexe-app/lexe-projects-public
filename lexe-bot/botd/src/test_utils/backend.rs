@@ -724,6 +724,7 @@ async fn put_home(
         name: request.name.clone(),
         connected: false,
         desktop: None,
+        alarm: None,
     };
     let quota = *fake.home_quota.lock().unwrap();
     let mut inner = fake.inner.lock().unwrap();
