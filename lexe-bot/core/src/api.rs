@@ -40,6 +40,8 @@
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
 //! - `GET /v1/credits` ([`CreditsQuery`]), account: → [`CreditsResponse`].
 //! - `POST /v1/plan/checkout`, account: [`PlanCheckoutRequest`] → [`Payment`].
+//! - `POST /v1/plan/portal`, account: → [`PortalResponse`].
+//! - `POST /v1/topups`, account: [`TopUpRequest`] → [`Payment`].
 //! - `GET /v1/payments/{id}`, account: → [`Payment`].
 //! - `POST /v1/stripe/webhook`, signed by Stripe: an event → nothing.
 //! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].
@@ -456,6 +458,8 @@ pub enum PayMethod {
 pub enum PaymentPurpose {
     /// Months of the plan.
     Plan,
+    /// Credit.
+    TopUp,
     /// A purpose this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -487,6 +491,24 @@ pub struct PlanCheckoutRequest {
     pub method: PayMethod,
 }
 
+/// `POST /v1/plan/portal`: where the account's user manages its card and
+/// subscription, at Stripe. 400 before its first checkout.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PortalResponse {
+    pub url: String,
+}
+
+/// `POST /v1/topups`: buys credit, which never expires, and is spent once
+/// the week's allowance is. 400 unless the plan is active, and `cents` is
+/// within [`Offer`]'s bounds.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TopUpRequest {
+    /// USD cents.
+    pub cents: i64,
+    /// `card` alone, for now.
+    pub method: PayMethod,
+}
+
 /// A payment, and while it is pending, where to pay it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Payment {
@@ -494,7 +516,8 @@ pub struct Payment {
     pub purpose: PaymentPurpose,
     pub method: PayMethod,
     pub state: PaymentState,
-    /// The months of the plan it buys: 0 for a card saved for renewals.
+    /// The months of the plan it buys: 0 for a card saved for renewals, or
+    /// a top-up.
     pub periods: u32,
     /// What it costs, in USD cents.
     pub cents: i64,
@@ -541,6 +564,8 @@ pub struct CreditEntry {
 pub enum CreditKind {
     /// A payment for the plan.
     Payment,
+    /// Credit bought.
+    TopUp,
     /// Credit or a debit by Lexe's hand.
     Adjustment,
     /// A day's use of the cloud home's computer: its time awake, its disk
@@ -1712,6 +1737,24 @@ mod test {
                 "expires_at": NOW + 3_600,
                 "period": null,
             }),
+        );
+        assert_round_trips(
+            &TopUpRequest {
+                cents: 2_500,
+                method: PayMethod::Card,
+            },
+            json!({ "cents": 2_500, "method": "card" }),
+        );
+        assert_round_trips(
+            &PortalResponse {
+                url: "https://billing.stripe.com/p/session/test".to_owned(),
+            },
+            json!({ "url": "https://billing.stripe.com/p/session/test" }),
+        );
+        assert_eq!(
+            serde_json::to_value((PaymentPurpose::TopUp, CreditKind::TopUp))
+                .unwrap(),
+            json!(["top_up", "top_up"])
         );
         let lapsed = Comeback {
             periods: 2,

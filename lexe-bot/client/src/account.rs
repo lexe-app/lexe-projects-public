@@ -1211,7 +1211,8 @@ mod helpers {
             CreditEntryKind::Adjustment => CreditKind::Adjustment,
             CreditEntryKind::Compute => CreditKind::Compute,
             CreditEntryKind::Models => CreditKind::Models,
-            CreditEntryKind::Unknown => CreditKind::Other,
+            CreditEntryKind::TopUp | CreditEntryKind::Unknown =>
+                CreditKind::Other,
         };
         CreditEntryView {
             kind,
