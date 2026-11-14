@@ -60,7 +60,7 @@ impl Ctx {
         true => Duration::from_millis(100),
         false => Duration::from_secs(60 * 60),
     };
-    const LAST_CHECK: &str = "unattended-check";
+    pub(super) const LAST_CHECK: &str = "unattended-check";
 
     /// Checks the cloud home's deposit in a task of its own, unless a check
     /// runs already.

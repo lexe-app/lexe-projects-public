@@ -80,6 +80,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{runtime::Handle, time::timeout};
 
+use super::Ctx;
 use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
@@ -1993,6 +1994,44 @@ async fn keeps_the_cloud_homes_key() {
         .until("off", |w| deposit(w) == Some(DepositView::Off))
         .await;
     assert!(platform.servers().key_host.held.is_none());
+}
+
+/// With unattended wakes on before the first wake, the device leaves the
+/// cloud home's key once its follower sees the disk open, without waiting
+/// for another connect or the daily check, which this device had just made.
+#[tokio::test]
+async fn deposits_once_the_first_wakes_disk_opens() {
+    let (client, platform) = client();
+    let day_away = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 24 * 60 * 60;
+    let last = json!({ "at": day_away, "failed": null }).to_string();
+    let key = Ctx::LAST_CHECK.to_owned();
+    platform.store(key, Some(last.into_bytes())).await.unwrap();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+
+    let never_opened = Some(DepositView::NotKept {
+        reason: NotKeptReason::NeverOpened,
+    });
+    client.dispatch(unattended(true));
+    watch
+        .until("never opened", |w| deposit(w) == never_opened)
+        .await;
+
+    // The first wake: its disk attaches, and the tenant runs.
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    platform.servers().attach_blank_disk();
+    watch.until("kept", kept).await;
+    assert_eq!(platform.servers().deposits, 1);
 }
 
 /// A routine waits for a device while its home's alarm finds lexe.cloud

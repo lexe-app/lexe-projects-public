@@ -405,8 +405,11 @@ impl Ctx {
                         let stored = ctx
                             .platform
                             .store(Self::disk_key(disk), Some(vec![1]));
-                        if let Err(e) = stored.await {
-                            ctx.error(e.into());
+                        match stored.await {
+                            // A check that ran before the disk opened found
+                            // it never opened; the deposit may be left now.
+                            Ok(()) => ctx.keep_deposit(),
+                            Err(e) => ctx.error(e.into()),
                         }
                     }
                     TenantState::Failed { message } => {
