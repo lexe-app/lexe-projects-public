@@ -370,17 +370,20 @@ pub struct PlanStatus {
     /// When the months paid for end, in unix seconds.
     pub paid_until: u64,
     /// Whether a payment for the next month is due then. If not, it lapses
-    /// then.
+    /// then. A card saved while active renews it, but not a subscription set
+    /// to cancel.
     pub renews: bool,
-    /// What pays for the next month while it renews: `card`, by its
-    /// subscription, once made, or `wallet`, the connected wallet's, which
-    /// lexe.bot charges at `paid_until`.
+    /// What pays for the next month while it renews: `card`, by the
+    /// subscription lexe.bot makes as the last month paid for starts, or
+    /// `wallet`, the connected wallet's, which lexe.bot charges at
+    /// `paid_until`.
     pub renews_by: Option<PayMethod>,
     pub state: PlanState,
     /// How the last month was paid for.
     pub method: PayMethod,
     /// Whether a card is saved for the plan, by a checkout or as its
-    /// subscription's, which the user then manages at Stripe.
+    /// subscription's, which the user then manages at Stripe. It renews the
+    /// plan, as `renews` says, until its subscription is set to cancel.
     pub card_saved: bool,
     /// While active, this week's allowance.
     pub allowance: Option<Allowance>,
