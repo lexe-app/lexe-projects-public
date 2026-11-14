@@ -354,6 +354,8 @@ pub async fn status(
     state_dir: &Path,
     service: Option<String>,
 ) -> anyhow::Result<()> {
+    // It reads the home's secrets from the vault.
+    memory::guard()?;
     let config = helpers::config(state_dir)?;
     let service = Service::of(state_dir, service)?;
     println!("home      {}", config.home);

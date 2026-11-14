@@ -279,6 +279,8 @@ Where the secrets rest, and what that keeps out:
   config: whoever can change `config.json` can read the files beside it.
 - Anywhere, the files and the keychain item both yield to root, and to a
   program that can read `botd`'s memory.
+  `botd run` and `botd status`, which read them, can't dump core either,
+  and on Linux the user's other processes can't attach to them.
 
 On macOS, `botd`'s binary has a `__RESTRICT,__restrict` section, so dyld
 loads no library that `DYLD_INSERT_LIBRARIES` or the like names into it;

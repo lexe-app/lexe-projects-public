@@ -25,7 +25,10 @@ use lexe_bot_core::{
     keys::{AgentSecret, HomeKey},
 };
 
-use crate::vault::{self, Kept, Vault};
+use crate::{
+    memory,
+    vault::{self, Kept, Vault},
+};
 
 /// The tool server's port in the tenant's container, unless
 /// `LEXE_BOT_TOOL_SERVER_PORT` names another, as a dev stack does, whose
@@ -89,7 +92,10 @@ impl Default for Limits {
 impl Start {
     /// As a tenant service if hostd set `$CREDENTIALS_DIRECTORY`, otherwise
     /// from the machine's state directory: `state_dir`, or the default.
+    /// First keeps the process's memory, which then holds the secrets for
+    /// as long as it runs, out of core dumps.
     pub fn from_env(state_dir: Option<PathBuf>) -> anyhow::Result<Self> {
+        memory::guard()?;
         if let Some(credentials) = env::var_os("CREDENTIALS_DIRECTORY") {
             let tenant_addr = env::var("LEXE_CLOUD_TENANT_ADDR")
                 .context("A tenant service needs LEXE_CLOUD_TENANT_ADDR")?;
@@ -356,5 +362,32 @@ mod test {
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o644);
         assert!(Start::machine(dir.path()).is_err());
+    }
+
+    /// `botd run`'s start keeps the process out of core dumps before it
+    /// reads a secret, and on Linux out of reach of the user's other
+    /// processes. Only this test turns that on, which can't be undone.
+    #[test]
+    fn run_starts_without_core_dumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_json = serde_json::to_string(&config()).unwrap();
+        write(dir.path(), MachineFiles::CONFIG, &config_json, 0o644);
+        write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
+        write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
+
+        Start::from_env(Some(dir.path().to_owned())).unwrap();
+        let mut limit = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 1,
+        };
+        // SAFETY: Only reads a limit of this process into `limit`.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) },
+            0
+        );
+        assert_eq!((limit.rlim_cur, limit.rlim_max), (0, 0));
+        #[cfg(target_os = "linux")]
+        // SAFETY: Only reads a flag of this process.
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 0);
     }
 }
