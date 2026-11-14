@@ -24,12 +24,15 @@ let
     commandLineArgs = "--disable-dev-shm-usage --no-first-run";
   };
   # The desktop's launcher runs `brave` from PATH rather than a store path,
-  # so that it outlives the release that put it in the home.
+  # so that it outlives the release that put it in the home. Xfce shows a
+  # busy pointer from its double-click until a Brave window appears.
   braveLauncher = pkgs.makeDesktopItem {
     name = "brave";
     desktopName = "Brave";
     exec = "brave %U";
     icon = "brave-browser";
+    startupNotify = true;
+    startupWMClass = "brave-browser";
     categories = [
       "Network"
       "WebBrowser"
@@ -113,11 +116,15 @@ in
       . ${config.system.build.setEnvironment}
       export DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/${toString uid}
 
-      # A launcher on the desktop, put there once. Homes from 0.0.1 also
-      # have its Chrome launcher, which no longer runs.
+      # A launcher on the desktop, put there once. Copies from before 0.0.12
+      # get the keys for its busy pointer. Homes from 0.0.1 also have its
+      # Chrome launcher, which no longer runs.
       rm -f ~/Desktop/chrome.desktop
       if [ ! -e ~/Desktop/brave.desktop ]; then
         install -D -m 755 ${braveLauncher}/share/applications/brave.desktop \
+          ~/Desktop/brave.desktop
+      elif ! grep -q '^StartupNotify=' ~/Desktop/brave.desktop; then
+        sed -i 's/^\[Desktop Entry\]$/&\nStartupNotify=true\nStartupWMClass=brave-browser/' \
           ~/Desktop/brave.desktop
       fi
 
