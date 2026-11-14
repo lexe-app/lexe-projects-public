@@ -86,7 +86,7 @@ use crate::{
     view::{
         Block, BlockContent, ChatSummary, ComputerView, ErrorKind, HomeState,
         PairingState, SessionStep, SessionTask, SessionView, SyncState,
-        WakeStep,
+        TurnOutcome, WakeStep,
     },
 };
 
@@ -120,7 +120,8 @@ struct Servers {
     hold_appends: bool,
     /// The machine homes deleted, in order.
     deleted_homes: Vec<HomeId>,
-    /// The account's credit, in USD micro-dollars, and its history.
+    /// The account's credit, in USD micro-dollars, and its history. A wake
+    /// or a turn is refused at or below zero.
     balance_micro: i64,
     credit_history: Vec<CreditEntry>,
     /// Holds reads of the log until cleared.
@@ -497,6 +498,9 @@ impl Servers {
 
     fn wake(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
         bot_account(bearer)?;
+        if self.balance_micro <= 0 {
+            return Err(refused(409, BotErrorKind::NoCredit, "No credit"));
+        }
         let home = path
             .trim_start_matches("/v1/homes/")
             .trim_end_matches("/wake")
@@ -895,7 +899,8 @@ impl Writer {
     }
 
     /// Answers `home`'s pending requests as the home would: a new chat or
-    /// a send gets the user's message and a reply.
+    /// a send gets the user's message and a reply, or ends for want of
+    /// credit while the account has none.
     fn answer(&self, servers: &mut Servers, home: HomeId) {
         let model = self.read(servers);
         let pending = model.pending(&home).cloned().collect::<Vec<_>>();
@@ -928,7 +933,11 @@ impl Writer {
                 model: ModelId::from("glm-5.3"),
                 usage: None,
             };
-            for payload in [user, reply] {
+            let (payloads, outcome) = match servers.balance_micro {
+                ..=0 => (vec![user], Outcome::NoCredit),
+                _ => (vec![user, reply], Outcome::Done),
+            };
+            for payload in payloads {
                 let parent = self.read(servers).chat(&chat).unwrap().head;
                 let node = Node {
                     id: NodeId::from_rng(&mut SysRng::new()),
@@ -941,11 +950,7 @@ impl Writer {
                 };
                 self.write(servers, home.into(), Body::Node(node));
             }
-            let ack = Body::Ack {
-                re,
-                outcome: Outcome::Done,
-            };
-            self.write(servers, home.into(), ack);
+            self.write(servers, home.into(), Body::Ack { re, outcome });
         }
     }
 }
@@ -1294,9 +1299,13 @@ fn client() -> (Client, Arc<TestPlatform>) {
 
 /// [`client`], of `config`.
 fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
+    let servers = Servers {
+        balance_micro: 5_000_000,
+        ..Servers::default()
+    };
     let platform = Arc::new(TestPlatform {
         native: NativePlatform::new(Handle::current()),
-        servers: Arc::new(Mutex::new(Servers::default())),
+        servers: Arc::new(Mutex::new(servers)),
         full: AtomicBool::new(false),
         leases: Arc::default(),
         clearing: Clearing::default(),
@@ -1638,6 +1647,64 @@ async fn shows_the_accounts_credit() {
         })
         .await;
     assert_eq!(watch.errors, []);
+}
+
+/// Out of credit, waking the cloud home is refused for it, and a turn
+/// ends for want of it; the balance follows each.
+#[tokio::test]
+async fn runs_out_of_credit() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().balance_micro = -1;
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let balance = |micro| {
+        move |w: &Watch| {
+            let credits = w.credits.as_ref();
+            credits.is_some_and(|c| c.balance_micro == micro && c.out_of_credit)
+        }
+    };
+    watch.until("no credit", balance(-1)).await;
+    watch.until("the cloud home", shows(home)).await;
+
+    platform.servers().balance_micro = -2;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let refused = |w: &Watch| {
+        w.homes.first().is_some_and(|h| {
+            matches!(
+                &h.state,
+                HomeState::Failed { error } if error.kind == ErrorKind::NoCredit
+            )
+        })
+    };
+    watch.until("refused", refused).await;
+    watch.until("the balance read", balance(-2)).await;
+
+    platform.servers().balance_micro = -3;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    log_holds(&platform, number, 2).await;
+    writer.answer(&mut platform.servers(), home);
+    watch
+        .until("out of credit", |w| {
+            w.blocks.iter().any(|b| {
+                matches!(
+                    &b.content,
+                    BlockContent::TurnEnd {
+                        outcome: TurnOutcome::NoCredit { .. }
+                    }
+                )
+            })
+        })
+        .await;
+    watch.until("the balance read again", balance(-3)).await;
 }
 
 /// The credit history reads a page at a time, sending back the opaque

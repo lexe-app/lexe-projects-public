@@ -171,6 +171,7 @@ takes by name, through the same reducers and views as the real client:
 | `sync_refused` | signed in, with `sync` `refused`: what the user writes stays pending |
 | `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails |
 | `delete_fails` | signed in, where deleting a machine home ends `failed` |
+| `no_credit` | signed in, with the balance below zero: each turn ends `no_credit`, and waking the cloud home fails with an error of kind `no_credit` |
 
 ## Intents
 
@@ -216,6 +217,8 @@ An intent that names an unknown chat, node, home or routine gives an `error`
 update.
 Where the server asks for an invite, `sign_up` without a good one ends
 `signed_out` with an error of kind `invite`.
+A wake refused for want of credit leaves the cloud home `failed` with an
+error of kind `no_credit`, which adding credit mends, not trying again.
 A sign-up whose answer was lost may have gone through: `signed_out`'s
 `sign_up_unfinished` says so, and the next `sign_up` with the same password
 finishes it, whatever else it says, while another password fails.
@@ -255,7 +258,7 @@ attachment lists are empty unless another client sent some.
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is |
-| `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, or null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live` or the history opens. A failed read shows no error, and keeps the last balance |
+| `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, and `out_of_credit` at or below zero; or null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last balance |
 | `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), and whether homes may work unattended; null until unlocked |
@@ -266,7 +269,8 @@ attachment lists are empty unless another client sent some.
 
 A block is a `user` message, a `pending_send`, an `assistant` reply, the
 `reasoning` before it, a `tool_call` with its status and output, an `approval`,
-a `summary`, an `effect`, or a `turn_end` that stopped or failed.
+a `summary`, an `effect`, or a `turn_end` that stopped, failed, or ran out
+of credit (`no_credit`).
 An answered approval's `at` is when it was answered, and its `by` names the
 device that answered, if that was this one.
 

@@ -369,6 +369,7 @@ impl Ctx {
         let mut opened = opened.into_iter();
         let mut verdicts = Vec::with_capacity(entries.len());
         let mut refused = None;
+        let mut credit_spent = false;
         self.in_slices(|| {
             let more = self.update_account(|account| {
                 let more = self.slice(&mut opened, |(seq, signed, hash)| {
@@ -381,6 +382,7 @@ impl Ctx {
                         Err(error) => refused = Some(error),
                     }
                 });
+                credit_spent |= std::mem::take(&mut account.state.credit_spent);
                 if !more && seq >= latest && refused.is_none() {
                     account.state.sync = SyncState::Live;
                 }
@@ -389,6 +391,9 @@ impl Ctx {
             more == Some(true)
         })
         .await;
+        if credit_spent {
+            self.refresh_credit();
+        }
 
         let kept = entries.into_iter().zip(verdicts).map(|(entry, verdict)| {
             let data = match verdict {

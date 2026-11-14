@@ -123,6 +123,9 @@ impl Ctx {
                     ),
                     e => e.view(),
                 };
+                if error.kind == ErrorKind::NoCredit {
+                    self.refresh_credit();
+                }
                 self.fail_start(home, error);
             }
         }

@@ -175,6 +175,7 @@ impl ApiError {
             (_, Some(BotErrorKind::BadLogin)) => ErrorKind::BadLogin,
             (_, Some(BotErrorKind::RateLimited)) => ErrorKind::RateLimited,
             (_, Some(BotErrorKind::InviteRequired)) => ErrorKind::Invite,
+            (_, Some(BotErrorKind::NoCredit)) => ErrorKind::NoCredit,
             _ => ErrorKind::Other,
         };
         ErrorView::new(kind, self.to_string())

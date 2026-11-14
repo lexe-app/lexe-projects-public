@@ -98,6 +98,9 @@ pub enum Scenario {
     CloudStartFailed,
     /// Signed in, where the server fails to delete a machine home.
     DeleteFails,
+    /// Signed in, with the balance below zero: each turn ends out of
+    /// credit, and waking the cloud home is refused.
+    NoCredit,
 }
 
 impl FromStr for Scenario {
@@ -114,7 +117,10 @@ impl Client {
     /// A client of the fake account on `platform`, starting as `scenario`
     /// says. See the [module docs](self).
     pub fn fake(platform: Arc<dyn Platform>, scenario: Scenario) -> Self {
-        let world = World::seed(platform.now_ms());
+        let mut world = World::seed(platform.now_ms());
+        if scenario == Scenario::NoCredit {
+            world.balance_micro = -420_000;
+        }
         let backend = FakeBackend {
             world: Arc::new(Mutex::new(world)),
             scenario,
@@ -494,7 +500,8 @@ impl Ctx {
             | Scenario::SyncOffline
             | Scenario::SyncRefused
             | Scenario::CloudStartFailed
-            | Scenario::DeleteFails => {
+            | Scenario::DeleteFails
+            | Scenario::NoCredit => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -540,7 +547,8 @@ impl Ctx {
             | Scenario::SignedIn
             | Scenario::InviteRequired
             | Scenario::SignUpUnfinished
-            | Scenario::DeleteFails => (),
+            | Scenario::DeleteFails
+            | Scenario::NoCredit => (),
         }
         account
     }
@@ -691,6 +699,15 @@ impl Ctx {
                 return;
             }
             fake.waking = true;
+        }
+        // As the real client shows it: the wake is refused at once.
+        if self.scenario == Scenario::NoCredit {
+            let step = WakeStep::Placing;
+            self.connection(home, HomeState::Waking { step });
+            self.platform.sleep(Self::LATENCY).await;
+            self.lock().home(home).waking = false;
+            let error = ErrorView::no_credit();
+            return self.connection(home, HomeState::Failed { error });
         }
         // As the real client shows it: starting until `botd` is up and its
         // session opens.
@@ -1033,7 +1050,9 @@ impl Ctx {
 
         let mut world = self.lock();
         world.home(home).stopping.remove(&chat);
-        world.balance_micro -= World::TURN_MICRO;
+        if outcome != Outcome::NoCredit {
+            world.balance_micro -= World::TURN_MICRO;
+        }
         let credits = world.credits();
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| account.state.credits = credits);
@@ -1048,6 +1067,9 @@ impl Ctx {
         chat: ChatId,
         text: &str,
     ) -> Option<Outcome> {
+        if self.scenario == Scenario::NoCredit {
+            return Some(Outcome::NoCredit);
+        }
         let replied = if text.contains("fail") {
             self.fail(home, chat).await
         } else if text.contains("quick") {
@@ -2606,6 +2628,7 @@ mod test {
             ("sync_refused", Scenario::SyncRefused),
             ("cloud_start_failed", Scenario::CloudStartFailed),
             ("delete_fails", Scenario::DeleteFails),
+            ("no_credit", Scenario::NoCredit),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -2789,6 +2812,52 @@ mod test {
         })
         .await;
         ui.until("failed again", failed).await;
+    }
+
+    /// Out of credit, the account says so, waking the cloud home is refused
+    /// for it, and a turn ends for want of it, at no charge.
+    #[tokio::test(start_paused = true)]
+    async fn runs_out_of_credit() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::NoCredit);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+        let credits = ui.mirror.credits.clone().unwrap();
+        assert!(credits.out_of_credit && credits.balance_micro < 0);
+        let home = |m: &Mirror, kind| {
+            m.homes.iter().find(|h| h.kind == kind).cloned().unwrap()
+        };
+
+        let cloud = home(&ui.mirror, HomeKind::Cloud).id;
+        client.dispatch(Intent::Wake { home: cloud });
+        ui.until("refused", |m| {
+            matches!(
+                home(m, HomeKind::Cloud).state,
+                HomeState::Failed { error } if error.kind == ErrorKind::NoCredit
+            )
+        })
+        .await;
+
+        let laptop = home(&ui.mirror, HomeKind::Machine).id;
+        client.dispatch(Intent::SelectHome { home: laptop });
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+        });
+        ui.until("out of credit", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::TurnEnd {
+                        outcome: TurnOutcome::NoCredit { .. }
+                    }
+                )
+            })
+        })
+        .await;
+        assert_eq!(ui.mirror.credits, Some(credits));
     }
 
     /// A new chat wakes the cloud home, which streams a reply with a tool

@@ -82,6 +82,8 @@ pub(crate) struct AccountState {
     pub credits: Option<CreditsView>,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
+    /// A turn ended for want of credit, so the balance is to be read again.
+    pub credit_spent: bool,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -221,6 +223,7 @@ impl AccountState {
             selected: None,
             credits: None,
             credit_history: None,
+            credit_spent: false,
             deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
@@ -379,9 +382,11 @@ impl AccountState {
             Outcome::Failed { message } => TurnOutcome::Failed {
                 message: message.clone(),
             },
-            Outcome::NoCredit => TurnOutcome::Failed {
-                message: "Out of credits".to_owned(),
-            },
+            Outcome::NoCredit => {
+                self.credit_spent = true;
+                let message = ErrorView::no_credit().message;
+                TurnOutcome::NoCredit { message }
+            }
             Outcome::Done | Outcome::Unknown => return,
         };
         let chat = request.chat();
@@ -393,11 +398,14 @@ impl AccountState {
                 .or_default()
                 .push(TurnEnd { re, head, outcome }),
             _ if re.writer == self.device => {
-                let message = match outcome {
-                    TurnOutcome::Failed { message } => message,
-                    TurnOutcome::Stopped => "Stopped".to_owned(),
+                let error = match outcome {
+                    TurnOutcome::Failed { message } =>
+                        ErrorView::new(ErrorKind::Other, message),
+                    TurnOutcome::NoCredit { .. } => ErrorView::no_credit(),
+                    TurnOutcome::Stopped =>
+                        ErrorView::new(ErrorKind::Other, "Stopped"),
                 };
-                self.errors.push(ErrorView::new(ErrorKind::Other, message));
+                self.errors.push(error);
             }
             _ => (),
         }

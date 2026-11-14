@@ -265,7 +265,12 @@ balance_micro: number,
 /**
  * The same, in words.
  */
-balance: string, };
+balance: string, 
+/**
+ * The balance is at or below zero, so turns end and wakes are refused
+ * until credit is added.
+ */
+out_of_credit: boolean, };
 
 /**
  * How far deleting a home is, tagged by its `kind`.
@@ -294,7 +299,7 @@ export type Environment = "dev" | "staging" | "prod";
 /**
  * What an `ErrorView` is about, so a UI can put it by the right field.
  */
-export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "rate_limited" | "invite" | "network" | "other";
+export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "rate_limited" | "invite" | "no_credit" | "network" | "other";
 
 /**
  * Something that failed, for the user.
@@ -309,7 +314,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -570,7 +575,7 @@ export type ToolStatus = "writing" | "waiting" | "denied" | "running" | "done" |
 /**
  * How a turn ended early, tagged by its `kind`.
  */
-export type TurnOutcome = { "kind": "stopped" } | { "kind": "failed", message: string, };
+export type TurnOutcome = { "kind": "stopped" } | { "kind": "failed", message: string, } | { "kind": "no_credit", message: string, };
 
 /**
  * A change to a view model, tagged by its `kind`.

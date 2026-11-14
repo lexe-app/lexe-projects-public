@@ -232,6 +232,11 @@ impl ErrorView {
             message: message.into(),
         }
     }
+
+    /// The account is out of credit, so its homes neither start nor answer.
+    pub(crate) fn no_credit() -> Self {
+        Self::new(ErrorKind::NoCredit, "Out of credit. Add credit to go on.")
+    }
 }
 
 /// What an `ErrorView` is about, so a UI can put it by the right field.
@@ -251,6 +256,9 @@ pub enum ErrorKind {
     RateLimited,
     /// Signing up needs an invite, and this one is wrong or used.
     Invite,
+    /// The account is out of credit, so adding some helps and trying again
+    /// doesn't.
+    NoCredit,
     /// The server or the network failed.
     Network,
     /// Anything else.
@@ -473,6 +481,8 @@ pub enum TurnOutcome {
     Stopped,
     /// It failed, or its home refused the request.
     Failed { message: String },
+    /// It ended for want of credit.
+    NoCredit { message: String },
 }
 
 // --- Homes --- //
@@ -607,6 +617,9 @@ pub struct CreditsView {
     pub balance_micro: i64,
     /// The same, in words.
     pub balance: String,
+    /// The balance is at or below zero, so turns end and wakes are refused
+    /// until credit is added.
+    pub out_of_credit: bool,
 }
 
 impl CreditsView {
@@ -614,6 +627,7 @@ impl CreditsView {
         Self {
             balance_micro,
             balance: crate::money::words(balance_micro),
+            out_of_credit: balance_micro <= 0,
         }
     }
 }
