@@ -364,8 +364,7 @@ impl Ctx {
             .await;
         let invited = invite.is_some_and(|invite| !invite.trim().is_empty());
         if self.scenario == Scenario::InviteRequired && !invited {
-            let message = "Sign-up needs an invite code that has not been \
-                           used";
+            let message = "Sign-up needs a valid invite code";
             return self.signed_out(ErrorView::new(ErrorKind::Invite, message));
         }
 
