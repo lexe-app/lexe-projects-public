@@ -86,7 +86,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
 
     let leaving = Leaving::read(&locked).await.unwrap();
     assert_eq!(leaving.named.as_ref().unwrap(), &named);
-    let retiring = leaving.check(&password, unasked).await.unwrap();
+    let retiring = leaving.check(&password).await.unwrap();
     assert!(retiring.retire().await.unwrap());
     retiring.delete().await.unwrap();
     let model = test_utils::model(&backend, &account);
@@ -105,8 +105,8 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
 }
 
 /// Logout retires only a machine home that the log names with this
-/// machine's key, whatever `config.json` says; and one whose secrets it
-/// can't read only once the user types its name.
+/// machine's key, whatever `config.json` says. Without the key, it retires
+/// nothing, and removes what this machine keeps.
 #[tokio::test(flavor = "multi_thread")]
 async fn logout_retires_only_this_machine() {
     crate::install_crypto();
@@ -137,29 +137,24 @@ async fn logout_retires_only_this_machine() {
         };
         fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
         let leaving = Leaving::read(&locked).await.unwrap();
-        let error = leaving.check(&password, unasked).await.err().unwrap();
+        let error = leaving.check(&password).await.err().unwrap();
         assert!(error.to_string().contains(why), "{error}");
     }
     assert_eq!(backend.log().len(), records);
     fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
 
-    // Its secrets gone, it asks for the name.
+    // Its secrets gone.
     for name in [start::MachineFiles::SECRET, start::MachineFiles::HOME_KEY] {
         fs::remove_file(dir.join(name)).unwrap();
     }
     let leaving = Leaving::read(&locked).await.unwrap();
     assert!(leaving.kept.is_err());
-    let typed = |typed: &'static str| {
-        move |name: &str| {
-            assert_eq!(name, "Test machine");
-            Ok(typed.to_owned())
-        }
-    };
-    assert!(leaving.check(&password, typed("Other")).await.is_err());
-    let retiring = leaving.check(&password, typed("Test machine")).await;
-    assert!(retiring.unwrap().retire().await.unwrap());
-    let model = test_utils::model(&backend, &account);
-    assert!(model.home(&config.home).unwrap().retired);
+    let error = leaving.check(&password).await.err().unwrap();
+    assert!(error.to_string().contains("can't read"), "{error}");
+    leaving.abandon(&locked).unwrap();
+    assert!(!dir.exists());
+    assert_eq!(backend.log().len(), records);
+    assert!(backend.homes().contains_key(&config.home));
 }
 
 /// Logout finishes no unfinished login: it retires what the log may name,
@@ -181,7 +176,7 @@ async fn logout_undoes_an_unfinished_login() {
 
     let leaving = Leaving::read(&locked).await.unwrap();
     let home = leaving.config.home;
-    let retiring = leaving.check(&password, unasked).await.unwrap();
+    let retiring = leaving.check(&password).await.unwrap();
     assert!(retiring.retire().await.unwrap());
     retiring.delete().await.unwrap();
     login::forget(&locked, &leaving.config).unwrap();
@@ -228,11 +223,6 @@ async fn logout_stops_the_daemon() {
     let error = local::stop_daemon(dir, patience, |_| ()).await.err();
     let error = error.unwrap().to_string();
     assert!(error.contains("still runs"), "{error}");
-}
-
-/// A confirmation a test doesn't expect to be asked for.
-fn unasked(name: &str) -> anyhow::Result<String> {
-    panic!("Asked to confirm {name}")
 }
 
 /// A login whose append's answer is lost, or that fails at the backend

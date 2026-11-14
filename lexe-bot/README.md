@@ -222,8 +222,13 @@ then asks for the password again, as only a device may write a `home`
 record.
 It retires the home only if the log names it as a machine home with this
 machine's home key, so that a `config.json` changed outside `botd` can't
-have it retire another home; if this machine can't read its secrets, the
-user types the home's name instead.
+have it retire another home.
+If this machine can't read the home's secrets, nothing shows that the home
+is this machine's, so logout asks for no password and retires nothing: it
+removes the service, stops the `botd` that runs the home, removes what
+`botd` keeps here, the keychain item too if it can, and exits non-zero,
+saying that the home still shows in the account, for a device signed in
+to it to retire.
 One `botd run` runs a home: it holds `run.lock` in the state directory for
 as long as it runs, and a second one exits at once, cleanly, so that a
 service doesn't start it again, and leaves the first's socket alone.

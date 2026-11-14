@@ -316,20 +316,20 @@ impl Leaving {
 
     /// Unlocks the account with `password`, and checks that the log names
     /// the home as a machine home with this machine's key, so that no
-    /// `config.json` changed outside `botd` retires another home. If this
-    /// machine can't read its secrets, `confirm` must answer the name the
-    /// log gives the home instead.
+    /// `config.json` changed outside `botd` retires another home. Refuses
+    /// if this machine can't read the home's secrets, as nothing then shows
+    /// that the home is this machine's: see [`Self::abandon`].
     pub async fn check(
         &self,
         password: &SecretString,
-        confirm: impl FnOnce(&str) -> anyhow::Result<String>,
     ) -> anyhow::Result<Retiring> {
         let config = &self.config;
         let id = config.home;
+        let kept = self.kept.as_ref().map_err(|e| {
+            anyhow!("botd can't read home {id}'s secrets: {e:#}")
+        })?;
         let (account_key, secret) = helpers::unlocked(config, password).await?;
-        if let Ok(kept) = &self.kept {
-            helpers::ensure_same(kept, &secret)?;
-        }
+        helpers::ensure_same(kept, &secret)?;
         let record = helpers::named(config, &secret).await?;
         if let Some(home) = &record {
             ensure!(
@@ -337,17 +337,10 @@ impl Leaving {
                 "Home {id} is a {:?} home, which this machine is not",
                 home.home_kind,
             );
-            match &self.kept {
-                Ok(kept) => ensure!(
-                    home.pk == *kept.home_key.public_key(),
-                    "The log names home {id} with another key than this \
-                     machine's",
-                ),
-                Err(_) => ensure!(
-                    confirm(&home.name)?.trim() == home.name,
-                    "That isn't the home's name; nothing was changed",
-                ),
-            }
+            ensure!(
+                home.pk == *kept.home_key.public_key(),
+                "The log names home {id} with another key than this machine's",
+            );
         }
         let retired = record
             .filter(|home| !home.retired)
@@ -365,6 +358,17 @@ impl Leaving {
             backend: Backend::new(&config.backend_url, account_key),
             retired,
         })
+    }
+
+    /// Removes what this machine keeps for a home whose secrets it can't
+    /// read, from the state directory `locked` holds, and its vault if it
+    /// can. Without its home key, nothing shows that the home is this
+    /// machine's, as `config.json` may name another, so it retires nothing:
+    /// the home still shows in the account.
+    pub fn abandon(&self, locked: &Locked) -> anyhow::Result<()> {
+        let vault = Vault::of(locked.dir(), self.config.home).remove();
+        helpers::remove_made(locked)?;
+        vault
     }
 }
 
@@ -389,29 +393,36 @@ impl Retiring {
 /// Removes what login kept for home `config.home` at `state_dir`, and what
 /// the home made there, and the directory itself if nothing else is in it.
 pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
-    let state_dir = state_dir.dir();
-    Vault::of(state_dir, config.home).remove()?;
-    let made = [
-        MachineFiles::PAIRED,
-        MachineFiles::REPLICA,
-        MachineFiles::SOCKET,
-        MachineFiles::LOG,
-        MachineFiles::SERVICE,
-        MachineFiles::CONFIG,
-        MachineFiles::LOGIN,
-        MachineFiles::RUN_LOCK,
-    ];
-    for name in made {
-        start::remove_file(&state_dir.join(name))?;
-    }
-    fs::remove_dir(state_dir).with_context(|| {
-        let dir = state_dir.display();
-        format!("Left {dir}, which holds what botd didn't make")
-    })
+    Vault::of(state_dir.dir(), config.home).remove()?;
+    helpers::remove_made(state_dir)
 }
 
 mod helpers {
     use super::*;
+
+    /// Removes what login and the home made in the state directory `locked`
+    /// holds, but the vault, and the directory itself if nothing else is
+    /// in it.
+    pub(super) fn remove_made(locked: &Locked) -> anyhow::Result<()> {
+        let state_dir = locked.dir();
+        let made = [
+            MachineFiles::PAIRED,
+            MachineFiles::REPLICA,
+            MachineFiles::SOCKET,
+            MachineFiles::LOG,
+            MachineFiles::SERVICE,
+            MachineFiles::CONFIG,
+            MachineFiles::LOGIN,
+            MachineFiles::RUN_LOCK,
+        ];
+        for name in made {
+            start::remove_file(&state_dir.join(name))?;
+        }
+        fs::remove_dir(state_dir).with_context(|| {
+            let dir = state_dir.display();
+            format!("Left {dir}, which holds what botd didn't make")
+        })
+    }
 
     /// The password's two steps, as a client takes them: the account's
     /// seed, which `password` opens.

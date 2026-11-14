@@ -35,7 +35,7 @@ use crate::{
     login::{self, Found, Leaving, Locked, Login, Unfinished},
     memory,
     service::{Service, Unit},
-    start::{self, MachineFiles},
+    start::{self, MachineFiles, RunLock},
     time,
     vault::{Changed, Vault},
 };
@@ -267,9 +267,6 @@ pub async fn logout(
     state_dir: &Path,
     service: Option<String>,
 ) -> anyhow::Result<()> {
-    /// How long a `botd` has to stop once asked to.
-    const STOP_PATIENCE: Duration = Duration::from_secs(30);
-
     // The account key lives in this process until it exits.
     memory::guard()?;
     let locked = Locked::take(state_dir)?;
@@ -281,33 +278,29 @@ pub async fn logout(
         backend_url,
         ..
     } = &leaving.config;
-    let name = match (&leaving.named, &leaving.kept) {
-        (Some(named), _) => format!("\"{}\"", helpers::shown(&named.name)),
-        (None, Ok(_)) => "which the log doesn't name".to_owned(),
-        (None, Err(e)) => format!("whose secrets botd can't read: {e:#}"),
+    if let Err(e) = &leaving.kept {
+        println!("botd can't read home {home}'s secrets: {e:#}");
+        println!("So nothing shows that the home is this machine's, and");
+        println!("logout retires nothing; it removes what botd keeps here.");
+        let _stopped = helpers::stop_home(&service, state_dir).await?;
+        match leaving.abandon(&locked) {
+            Ok(()) => println!("Removed what botd kept for it."),
+            Err(e) => println!("{e:#}"),
+        }
+        bail!(
+            "Home {home} still shows in account {account}; retire it from a \
+             device signed in to the account"
+        );
+    }
+    let name = match &leaving.named {
+        Some(named) => format!("\"{}\"", helpers::shown(&named.name)),
+        None => "which the log doesn't name".to_owned(),
     };
     println!("Logging home {home} of account {account}, {name},");
     println!("out of {backend_url}.");
     let password = helpers::ask_password()?;
-    let confirm = |name: &str| {
-        let name = helpers::shown(name);
-        println!("To log the home out anyway, type its name, \"{name}\".");
-        helpers::ask("Name: ")
-    };
-    let retiring = leaving.check(&password, confirm).await?;
-
-    // Nothing runs as the home once it is gone.
-    let name = &service.name;
-    if service.uninstall(state_dir)? {
-        println!("Removed the service {name}.");
-    }
-    // Held until the home is gone, so that no daemon starts meanwhile.
-    let _stopped = local::stop_daemon(state_dir, STOP_PATIENCE, |pid| {
-        println!("Stopping botd (pid {pid}).");
-        // SAFETY: Only sends a signal.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-    })
-    .await?;
+    let retiring = leaving.check(&password).await?;
+    let _stopped = helpers::stop_home(&service, state_dir).await?;
 
     match retiring.retire().await? {
         true => println!("Retired home {home}."),
@@ -703,6 +696,28 @@ impl View {
 
 mod helpers {
     use super::*;
+
+    /// Removes the home's `service` and stops the `botd` that runs it, if
+    /// any, so that nothing runs as the home once it is gone. Returns the
+    /// lock that proves it, to hold until then.
+    pub(super) async fn stop_home(
+        service: &Service,
+        state_dir: &Path,
+    ) -> anyhow::Result<RunLock> {
+        /// How long a `botd` has to stop once asked to.
+        const STOP_PATIENCE: Duration = Duration::from_secs(30);
+
+        let name = &service.name;
+        if service.uninstall(state_dir)? {
+            println!("Removed the service {name}.");
+        }
+        local::stop_daemon(state_dir, STOP_PATIENCE, |pid| {
+            println!("Stopping botd (pid {pid}).");
+            // SAFETY: Only sends a signal.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        })
+        .await
+    }
 
     /// Asks the terminal for a line, after `prompt`.
     pub(super) fn ask(prompt: &str) -> anyhow::Result<String> {
