@@ -13,9 +13,15 @@
 //! lives on in the process, which its caller keeps from dumping core, until
 //! it exits.
 
-use std::{ffi::CStr, fs, path::Path, sync::Arc};
+use std::{
+    ffi::CStr,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
 use lexe_bot_core::{
     api::{
         BotErrorKind, HomeConfig, LoginFinishRequest, PutHomeRequest,
@@ -71,16 +77,52 @@ impl Login {
     }
 }
 
-/// Makes this machine, whose state directory is `state_dir`, a home of
+/// A state directory, locked while `botd login` or `logout` works in it,
+/// so that two at once can't make two homes there, or retire one while the
+/// other makes it. Unlocked when dropped.
+pub struct Locked {
+    dir: PathBuf,
+    /// The directory, open, which holds the lock.
+    _open: fs::File,
+}
+
+impl Locked {
+    /// Locks the state directory `dir`, which must exist. Refuses if another
+    /// holds it.
+    pub fn take(dir: &Path) -> anyhow::Result<Self> {
+        let shown = dir.display();
+        let open = fs::File::open(dir)
+            .with_context(|| format!("No home at {shown}"))?;
+        open.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => anyhow!(
+                "Another `botd login` or `logout` works in {shown}; let it \
+                 finish"
+            ),
+            fs::TryLockError::Error(e) =>
+                anyhow!(e).context(format!("Failed to lock {shown}")),
+        })?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            _open: open,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// Makes this machine, whose state directory `locked` holds, a home of
 /// account `account`, with its `password`. Refuses a machine that is already
 /// a home.
 pub async fn login(
-    state_dir: &Path,
+    locked: &Locked,
     login: &Login,
     account: AccountNumber,
     password: &SecretString,
 ) -> anyhow::Result<HomeConfig> {
-    ensure_not_home(state_dir)?;
+    ensure_not_home(locked)?;
+    let state_dir = locked.dir();
     let seed = helpers::unlock(&login.backend_url, account, password).await?;
     let account_key = seed.derive_account_key_pair();
     let secret = seed.derive_agent_secret();
@@ -107,7 +149,6 @@ pub async fn login(
 
     // The key is kept before the log names the home, so the log never names
     // a home whose key is lost.
-    start::create_state_dir(state_dir)?;
     let vault = match login.keychain {
         true => Vault::platform(state_dir, home),
         false => Vault::Files {
@@ -118,12 +159,16 @@ pub async fn login(
     let added = async {
         let path = state_dir.join(MachineFiles::CONFIG);
         let json = serde_json::to_vec_pretty(&config)?;
-        fs::write(&path, json)
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(&json))
             .with_context(|| format!("Failed to write {}", path.display()))?;
         helpers::add(&config, account_key, &log_key, record).await
     };
     if let Err(e) = added.await {
-        let _ = forget(state_dir, &config);
+        let _ = forget(locked, &config);
         return Err(e);
     }
     Ok(config)
@@ -133,10 +178,11 @@ pub async fn login(
 /// the log, with the account's `password`. What login kept stays until
 /// [`forget`].
 pub async fn retire(
-    state_dir: &Path,
+    state_dir: &Locked,
     config: &HomeConfig,
     password: &SecretString,
 ) -> anyhow::Result<()> {
+    let state_dir = state_dir.dir();
     let id = config.home;
     let Kept { secret, home_key } = Vault::of(state_dir, id).load()?;
     let seed =
@@ -182,7 +228,8 @@ pub async fn retire(
 
 /// Removes what login kept for home `config.home` at `state_dir`, and what
 /// the home made there, and the directory itself if nothing else is in it.
-pub fn forget(state_dir: &Path, config: &HomeConfig) -> anyhow::Result<()> {
+pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
+    let state_dir = state_dir.dir();
     Vault::of(state_dir, config.home).remove()?;
     let made = [
         MachineFiles::PAIRED,
@@ -203,7 +250,8 @@ pub fn forget(state_dir: &Path, config: &HomeConfig) -> anyhow::Result<()> {
 
 /// Refuses a state directory that is already a home's, or holds a
 /// home's secrets.
-pub fn ensure_not_home(state_dir: &Path) -> anyhow::Result<()> {
+pub fn ensure_not_home(state_dir: &Locked) -> anyhow::Result<()> {
+    let state_dir = state_dir.dir();
     let dir = state_dir.display();
     if state_dir.join(MachineFiles::CONFIG).exists() {
         let HomeConfig { home, account, .. } =

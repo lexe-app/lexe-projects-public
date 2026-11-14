@@ -202,6 +202,8 @@ exits.
 `--backend` and `--provider` name lexe.bot's backend and the model provider,
 staging's and Tinfoil's unless given.
 A machine that is already a home says so, and changes nothing.
+Login and logout lock the state directory while they work in it, so a
+second one there at the same time is refused.
 
 `botd logout` asks for the password again, as only a device may write a
 `home` record, and retires the home in the log; then it removes the service,

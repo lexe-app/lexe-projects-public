@@ -1,6 +1,6 @@
 //! `botd login` and `logout` against the fake backend.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use lexe_bot_core::{
     api::PutHomeRequest,
@@ -10,7 +10,10 @@ use lexe_bot_core::{
 use secrecy::{ExposeSecret, SecretString};
 
 use super::*;
-use crate::login::{self, Login};
+use crate::{
+    login::{self, Locked, Login},
+    start,
+};
 
 const PASSWORD: &str = "correct horse battery staple";
 
@@ -37,8 +40,9 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     let dir = temp.path().join("state");
     let password = SecretString::new(PASSWORD.to_owned());
     let options = options(&backend);
+    let locked = lock(&dir);
 
-    let config = login::login(&dir, &options, account.number, &password)
+    let config = login::login(&locked, &options, account.number, &password)
         .await
         .unwrap();
     assert_eq!(config.account_pk, *account.account_key().public_key());
@@ -59,8 +63,10 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     };
     assert_eq!(backend.homes(), BTreeMap::from([(home, put)]));
 
-    // A second login changes nothing.
-    let error = login::login(&dir, &options, account.number, &password)
+    // Another login waits for this one's lock, then changes nothing.
+    let error = Locked::take(&dir).err().unwrap();
+    assert!(error.to_string().contains("Another"), "{error}");
+    let error = login::login(&locked, &options, account.number, &password)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("already home"), "{error}");
@@ -75,13 +81,19 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     let running = Running::start(start, &wiring).await.unwrap();
     running.stop().await;
 
-    login::retire(&dir, &config, &password).await.unwrap();
+    login::retire(&locked, &config, &password).await.unwrap();
     let model = test_utils::model(&backend, &account);
     let retired = model.home(&home).unwrap();
     assert!(retired.retired);
     assert_eq!(retired.name, "Test machine");
-    login::forget(&dir, &config).unwrap();
+    login::forget(&locked, &config).unwrap();
     assert!(!dir.exists());
+}
+
+/// The state directory `dir`, made and locked as `botd login` does.
+fn lock(dir: &Path) -> Locked {
+    start::create_state_dir(dir).unwrap();
+    Locked::take(dir).unwrap()
 }
 
 /// A wrong password, an account that doesn't exist and a backend that
@@ -100,13 +112,15 @@ async fn a_failed_login_leaves_nothing() {
     let nobody = AccountNumber::new(9_876_543_210).unwrap();
 
     for (number, password) in [(account.number, &wrong), (nobody, &password)] {
-        let error = login::login(&dir, &options, number, password)
+        let locked = lock(&dir);
+        let error = login::login(&locked, &options, number, password)
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "Wrong account number or password");
     }
     backend.refuse_homes(1);
-    login::login(&dir, &options, account.number, &password)
+    let locked = lock(&dir);
+    login::login(&locked, &options, account.number, &password)
         .await
         .unwrap_err();
     assert!(!dir.exists());

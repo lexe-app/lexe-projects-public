@@ -29,7 +29,7 @@ use tokio::{
 
 use crate::{
     local::{About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli},
-    login::{self, Login},
+    login::{self, Locked, Login},
     memory,
     service::{Service, Unit},
     start::{self, MachineFiles},
@@ -205,11 +205,13 @@ impl From<ToHome> for FromCli {
 pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
     // The account key lives in this process until it exits.
     memory::guard()?;
-    login::ensure_not_home(state_dir)?;
+    start::create_state_dir(state_dir)?;
+    let state_dir = Locked::take(state_dir)?;
+    login::ensure_not_home(&state_dir)?;
     let account = helpers::ask("Account number: ")?;
     let account = account.parse::<AccountNumber>()?;
     let password = helpers::ask_password()?;
-    let config = login::login(state_dir, options, account, &password).await?;
+    let config = login::login(&state_dir, options, account, &password).await?;
     let HomeConfig { home, account, .. } = config;
     let name = helpers::shown(&options.name);
     println!(
@@ -228,10 +230,11 @@ pub async fn logout(
     memory::guard()?;
     let service = Service::of(state_dir, service)?;
     let config = helpers::config(state_dir)?;
+    let locked = Locked::take(state_dir)?;
     let HomeConfig { home, account, .. } = config;
     println!("Logging home {home} of account {account} out.");
     let password = helpers::ask_password()?;
-    login::retire(state_dir, &config, &password).await?;
+    login::retire(&locked, &config, &password).await?;
     println!("Retired home {home}.");
     let name = &service.name;
     if service.uninstall(state_dir)? {
@@ -243,7 +246,7 @@ pub async fn logout(
             "A botd still runs for it, which can no longer write; stop it."
         );
     }
-    login::forget(state_dir, &config)?;
+    login::forget(&locked, &config)?;
     println!("Removed what botd kept for it.");
     Ok(())
 }
