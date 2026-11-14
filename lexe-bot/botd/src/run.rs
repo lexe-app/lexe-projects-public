@@ -261,7 +261,13 @@ impl Running {
                 "Turns didn't stop in time; they go on at the next start"
             );
         }
-        drop(self.serving);
+
+        // An aborted task is dropped later, on the runtime, so wait until
+        // it is: the socket is removed by a drop.
+        for task in &mut self.serving {
+            task.0.abort();
+            let _ = (&mut task.0).await;
+        }
     }
 }
 

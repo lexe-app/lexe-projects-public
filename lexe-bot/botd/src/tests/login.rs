@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use lexe_bot_core::{
-    api::PutHomeRequest,
+    api::{HomeConfig, PutHomeRequest},
     ids::AccountNumber,
     log::{Body, Home},
 };
@@ -12,7 +12,8 @@ use secrecy::{ExposeSecret, SecretString};
 use super::*;
 use crate::{
     backend::Backend,
-    login::{self, Found, Locked, Login},
+    local,
+    login::{self, Found, Leaving, Locked, Login},
     start,
 };
 
@@ -29,8 +30,9 @@ fn options(backend: &FakeBackend) -> Login {
 
 /// Login makes this machine a home, as a device of the account: the log
 /// names it with the key it made and keeps, the backend routes to it, and it
-/// runs. Another login says so and changes nothing. Logout retires it, and
-/// leaves nothing behind.
+/// runs. Another login says so and changes nothing. Logout retires it, has
+/// the backend forget it, so that it no longer counts against the quota,
+/// and leaves nothing behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn login_makes_a_home_and_logout_unmakes_it() {
     crate::install_crypto();
@@ -41,6 +43,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     let dir = temp.path().join("state");
     let password = SecretString::new(PASSWORD.to_owned());
     let options = options(&backend);
+    backend.set_home_quota(1);
     let locked = lock(&dir);
 
     let config = login::login(&locked, &options, account.number, &password)
@@ -82,13 +85,153 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     let running = Running::start(start, &wiring).await.unwrap();
     running.stop().await;
 
-    login::retire(&locked, &config, &password).await.unwrap();
+    let leaving = Leaving::read(&locked).await.unwrap();
+    assert_eq!(leaving.named.as_ref().unwrap(), &named);
+    let retiring = leaving.check(&password, unasked).await.unwrap();
+    assert!(retiring.retire().await.unwrap());
+    retiring.delete().await.unwrap();
     let model = test_utils::model(&backend, &account);
     let retired = model.home(&home).unwrap();
     assert!(retired.retired);
     assert_eq!(retired.name, "Test machine");
+    assert!(backend.homes().is_empty());
     login::forget(&locked, &config).unwrap();
     assert!(!dir.exists());
+
+    // Within the quota again.
+    let locked = lock(&dir);
+    login::login(&locked, &options, account.number, &password)
+        .await
+        .unwrap();
+}
+
+/// Logout retires only a machine home that the log names with this
+/// machine's key, whatever `config.json` says; and one whose secrets it
+/// can't read only once the user types its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_retires_only_this_machine() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    let locked = lock(&dir);
+    let config =
+        login::login(&locked, &options(&backend), account.number, &password)
+            .await
+            .unwrap();
+
+    // `config.json` changed to name another machine home, or the cloud home.
+    let mut device = Device::new(&account);
+    let cloud = HomeId::from_rng(&mut SysRng::new());
+    let other = HomeId::from_rng(&mut SysRng::new());
+    device.add_home(&backend, cloud, HomeKind::Cloud, "Cloud");
+    device.add_home(&backend, other, HomeKind::Machine, "Other");
+    let records = backend.log().len();
+    let path = dir.join(start::MachineFiles::CONFIG);
+    for (home, why) in [(other, "another key"), (cloud, "Cloud home")] {
+        let changed = HomeConfig {
+            home,
+            ..config.clone()
+        };
+        fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let leaving = Leaving::read(&locked).await.unwrap();
+        let error = leaving.check(&password, unasked).await.err().unwrap();
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    assert_eq!(backend.log().len(), records);
+    fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+
+    // Its secrets gone, it asks for the name.
+    for name in [start::MachineFiles::SECRET, start::MachineFiles::HOME_KEY] {
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    let leaving = Leaving::read(&locked).await.unwrap();
+    assert!(leaving.kept.is_err());
+    let typed = |typed: &'static str| {
+        move |name: &str| {
+            assert_eq!(name, "Test machine");
+            Ok(typed.to_owned())
+        }
+    };
+    assert!(leaving.check(&password, typed("Other")).await.is_err());
+    let retiring = leaving.check(&password, typed("Test machine")).await;
+    assert!(retiring.unwrap().retire().await.unwrap());
+    let model = test_utils::model(&backend, &account);
+    assert!(model.home(&config.home).unwrap().retired);
+}
+
+/// Logout finishes no unfinished login: it retires what the log may name,
+/// and removes the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_undoes_an_unfinished_login() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    let locked = lock(&dir);
+    backend.lose_responses(1);
+    login::login(&locked, &options(&backend), account.number, &password)
+        .await
+        .unwrap_err();
+
+    let leaving = Leaving::read(&locked).await.unwrap();
+    let home = leaving.config.home;
+    let retiring = leaving.check(&password, unasked).await.unwrap();
+    assert!(retiring.retire().await.unwrap());
+    retiring.delete().await.unwrap();
+    login::forget(&locked, &leaving.config).unwrap();
+    assert!(!dir.exists());
+    assert!(backend.homes().is_empty());
+    let model = test_utils::model(&backend, &account);
+    assert!(model.home(&home).unwrap().retired);
+}
+
+/// Logout stops each `botd` that answers on the home's socket, and fails
+/// if one won't stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_stops_the_daemons() {
+    let world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let socket = world.dir.path().join(start::MachineFiles::SOCKET);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Mutex::new(Some(stop));
+    let stopping = tokio::spawn(async move {
+        stopped.await.unwrap();
+        running.stop().await;
+    });
+    local::stop_all(&socket, PATIENCE, |pid| {
+        assert_eq!(pid, std::process::id());
+        stop.lock().unwrap().take().unwrap().send(()).unwrap();
+    })
+    .await
+    .unwrap();
+    stopping.await.unwrap();
+    assert!(!socket.exists());
+
+    // A `botd` that stops leaves the socket of one that started since.
+    let (first, _) = world.start(Vec::new()).await;
+    let (second, _) = world.start(Vec::new()).await;
+    first.stop().await;
+    assert!(tokio::net::UnixStream::connect(&socket).await.is_ok());
+    second.stop().await;
+    assert!(!socket.exists());
+
+    // One that won't.
+    let _listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let patience = Duration::from_millis(300);
+    let error = local::stop_all(&socket, patience, |_| ()).await.err();
+    assert!(error.unwrap().to_string().contains("doesn't stop"));
+}
+
+/// A confirmation a test doesn't expect to be asked for.
+fn unasked(name: &str) -> anyhow::Result<String> {
+    panic!("Asked to confirm {name}")
 }
 
 /// A login whose append's answer is lost, or that fails at the backend

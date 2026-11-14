@@ -215,15 +215,25 @@ A machine that is already a home says so, and changes nothing.
 Login and logout lock the state directory while they work in it, so a
 second one there at the same time is refused.
 
-`botd logout` asks for the password again, as only a device may write a
-`home` record, and retires the home in the log; then it removes the service,
-the home's secrets and its state directory.
+`botd logout` shows the home's name, as the log has it, and its backend,
+then asks for the password again, as only a device may write a `home`
+record.
+It retires the home only if the log names it as a machine home with this
+machine's home key, so that a `config.json` changed outside `botd` can't
+have it retire another home; if this machine can't read its secrets, the
+user types the home's name instead.
+It removes the service, stops every `botd` that answers on the home's
+socket, and fails, changing nothing more, if one won't stop within 30 s;
+then it retires the home in the log, has the backend forget it, so that it
+no longer counts against the account's quota, and removes the home's
+secrets and its state directory.
+A login left unfinished is logged out the same way.
 A home the log shows retired, by this machine's logout or another device,
 doesn't start, and a running one stops as soon as it reads that it is.
 A home whose account or password is lost can't be retired from the machine;
 another device retires it, and `botd uninstall`, then removing the state
 directory and the keychain item by hand, forgets it here.
-The backend keeps its record of a retired home.
+A backend without that route yet keeps its record of a retired home.
 
 Where the secrets rest, and what that keeps out:
 

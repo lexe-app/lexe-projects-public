@@ -8,6 +8,7 @@ use std::{
     fs::File,
     io::{self, BufRead, Write},
     path::Path,
+    time::Duration,
 };
 
 use anyhow::{Context, bail};
@@ -28,8 +29,10 @@ use tokio::{
 };
 
 use crate::{
-    local::{About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli},
-    login::{self, Found, Locked, Login, Unfinished},
+    local::{
+        self, About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli,
+    },
+    login::{self, Found, Leaving, Locked, Login, Unfinished},
     memory,
     service::{Service, Unit},
     start::{self, MachineFiles},
@@ -256,38 +259,63 @@ pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `botd logout`: retires the home with the account's password, removes
-/// its service, `name` or the one `install` recorded, then what login kept.
+/// `botd logout`: retires the home with the account's password, once its
+/// service, `name` or the one `install` recorded, and every `botd` it runs
+/// have stopped; then removes what login kept.
 pub async fn logout(
     state_dir: &Path,
     service: Option<String>,
 ) -> anyhow::Result<()> {
+    /// How long a `botd` has to stop once asked to.
+    const STOP_PATIENCE: Duration = Duration::from_secs(30);
+
+    // The account key lives in this process until it exits.
     memory::guard()?;
-    let service = Service::of(state_dir, service)?;
-    let config = helpers::config(state_dir)?;
     let locked = Locked::take(state_dir)?;
+    let service = Service::of(state_dir, service)?;
+    let leaving = Leaving::read(&locked).await?;
     let HomeConfig {
         home,
         account,
-        ref backend_url,
+        backend_url,
         ..
-    } = config;
-    login::ensure_private(backend_url)?;
-    println!("Logging home {home} of account {account} out of {backend_url}.");
+    } = &leaving.config;
+    let name = match (&leaving.named, &leaving.kept) {
+        (Some(named), _) => format!("\"{}\"", helpers::shown(&named.name)),
+        (None, Ok(_)) => "which the log doesn't name".to_owned(),
+        (None, Err(e)) => format!("whose secrets botd can't read: {e:#}"),
+    };
+    println!("Logging home {home} of account {account}, {name},");
+    println!("out of {backend_url}.");
     let password = helpers::ask_password()?;
-    login::retire(&locked, &config, &password).await?;
-    println!("Retired home {home}.");
+    let confirm = |name: &str| {
+        let name = helpers::shown(name);
+        println!("To log the home out anyway, type its name, \"{name}\".");
+        helpers::ask("Name: ")
+    };
+    let retiring = leaving.check(&password, confirm).await?;
+
+    // Nothing runs as the home once it is gone.
     let name = &service.name;
     if service.uninstall(state_dir)? {
         println!("Removed the service {name}.");
     }
     let socket = state_dir.join(MachineFiles::SOCKET);
-    if UnixStream::connect(&socket).await.is_ok() {
-        println!(
-            "A botd still runs for it, which can no longer write; stop it."
-        );
+    local::stop_all(&socket, STOP_PATIENCE, |pid| {
+        println!("Stopping botd (pid {pid}).");
+        // SAFETY: Only sends a signal.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    })
+    .await?;
+
+    match retiring.retire().await? {
+        true => println!("Retired home {home}."),
+        false => println!("The log doesn't name home {home} as a live home."),
     }
-    login::forget(&locked, &config)?;
+    if let Err(e) = retiring.delete().await {
+        println!("The backend still lists home {home}: {e}");
+    }
+    login::forget(&locked, &leaving.config)?;
     println!("Removed what botd kept for it.");
     Ok(())
 }

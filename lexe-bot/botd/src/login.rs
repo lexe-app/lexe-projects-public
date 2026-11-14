@@ -35,13 +35,13 @@ use lexe_bot_core::{
         SealedRecord,
     },
     ids::{AccountNumber, HomeId, WriterId},
-    keys::{BotSeed, HomeKey, StretchedPassword},
+    keys::{AgentSecret, BotSeed, HomeKey, StretchedPassword},
     log::{Body, Home, HomeKind, Record},
     seal::LogKey,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
 use reqwest::StatusCode;
-use secrecy::{ExposeSecret, Secret, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -269,76 +269,125 @@ pub async fn finish(
     password: &SecretString,
 ) -> anyhow::Result<HomeConfig> {
     let config = &unfinished.config;
-    let url = &config.backend_url;
-    ensure_private(url)?;
     ensure_private(&config.provider_url)?;
-    let seed = helpers::unlock(url, config.account, password).await?;
-    let account_key = helpers::account_key(url, config.account, &seed).await?;
-    ensure!(
-        account_key.public_key() == &config.account_pk,
-        "That password opens another account than this login's",
-    );
+    let (account_key, secret) = helpers::unlocked(config, password).await?;
     let kept = Vault::of(locked.dir(), config.home).load()?;
-    let secret = seed.derive_agent_secret();
-    ensure!(
-        kept.secret.expose_secret() == secret.expose_secret(),
-        "This machine keeps another account's secrets for this login",
-    );
-    drop(seed);
+    helpers::ensure_same(&kept, &secret)?;
     helpers::add(locked, unfinished, account_key, &kept, true).await
 }
 
-/// Retires home `config.home`, whose state directory is `state_dir`, in
-/// the log, with the account's `password`. What login kept stays until
-/// [`forget`].
-pub async fn retire(
-    state_dir: &Locked,
-    config: &HomeConfig,
-    password: &SecretString,
-) -> anyhow::Result<()> {
-    let state_dir = state_dir.dir();
-    ensure_private(&config.backend_url)?;
-    let id = config.home;
-    let Kept { secret, home_key } = Vault::of(state_dir, id).load()?;
-    let url = &config.backend_url;
-    let seed = helpers::unlock(url, config.account, password).await?;
-    let account_key = helpers::account_key(url, config.account, &seed).await?;
-    drop(seed);
-    ensure!(
-        account_key.public_key() == &config.account_pk,
-        "That password opens another account than this home's",
-    );
+/// The home a logout leaves: what logout shows of it before it asks for
+/// the password.
+pub struct Leaving {
+    pub config: HomeConfig,
+    /// What this machine keeps for it, or why it can't read it.
+    pub kept: anyhow::Result<Kept>,
+    /// Its `home` record, if the log names it, as read with `kept`.
+    pub named: Option<Home>,
+}
 
-    // The home as the log has it, to retire it under the name it has now.
-    let agent =
-        Backend::new(&config.backend_url, secret.derive_agent_key_pair());
-    let log = HomeLog::open(
-        WriterId::from(id),
-        home_key,
-        secret.derive_log_key(),
-        config.account_pk,
-        Arc::new(agent),
-        None,
-        Limits::default(),
-    )
-    .await
-    .context("Failed to read the log")?;
-    let home = log.read(|model| model.home(&id).cloned());
-    // Nothing to retire: the log never named it, or retired it already.
-    let Some(home) = home.filter(|home| !home.retired) else {
-        return Ok(());
-    };
-    let retired = Body::Home(Home {
-        retired: true,
-        ..home
-    });
-    let sealed = helpers::seal_as_device(
-        &account_key,
-        &secret.derive_log_key(),
-        retired,
-    )?;
-    let backend = Backend::new(&config.backend_url, account_key);
-    helpers::append(&backend, sealed).await
+/// A home cleared to retire, with what that takes.
+pub struct Retiring {
+    home: HomeId,
+    /// Signed in with the account key.
+    backend: Backend,
+    /// The record that retires it, under the name it has now, unless the
+    /// log doesn't name it, or retired it already.
+    retired: Option<SealedRecord>,
+}
+
+impl Leaving {
+    /// The home of the state directory `locked` holds, or of the login
+    /// begun there, as this machine keeps it and the log names it.
+    pub async fn read(locked: &Locked) -> anyhow::Result<Self> {
+        let config = match find(locked)? {
+            Found::Home(config) => config,
+            Found::Unfinished(Unfinished { config, .. }) => config,
+            Found::Nothing => bail!("No home at {}", locked.dir().display()),
+        };
+        ensure_private(&config.backend_url)?;
+        let kept = Vault::of(locked.dir(), config.home).load();
+        let named = match &kept {
+            Ok(kept) => helpers::named(&config, &kept.secret).await.ok(),
+            Err(_) => None,
+        };
+        Ok(Self {
+            config,
+            kept,
+            named: named.flatten(),
+        })
+    }
+
+    /// Unlocks the account with `password`, and checks that the log names
+    /// the home as a machine home with this machine's key, so that no
+    /// `config.json` changed outside `botd` retires another home. If this
+    /// machine can't read its secrets, `confirm` must answer the name the
+    /// log gives the home instead.
+    pub async fn check(
+        &self,
+        password: &SecretString,
+        confirm: impl FnOnce(&str) -> anyhow::Result<String>,
+    ) -> anyhow::Result<Retiring> {
+        let config = &self.config;
+        let id = config.home;
+        let (account_key, secret) = helpers::unlocked(config, password).await?;
+        if let Ok(kept) = &self.kept {
+            helpers::ensure_same(kept, &secret)?;
+        }
+        let record = helpers::named(config, &secret).await?;
+        if let Some(home) = &record {
+            ensure!(
+                home.home_kind == HomeKind::Machine,
+                "Home {id} is a {:?} home, which this machine is not",
+                home.home_kind,
+            );
+            match &self.kept {
+                Ok(kept) => ensure!(
+                    home.pk == *kept.home_key.public_key(),
+                    "The log names home {id} with another key than this \
+                     machine's",
+                ),
+                Err(_) => ensure!(
+                    confirm(&home.name)?.trim() == home.name,
+                    "That isn't the home's name; nothing was changed",
+                ),
+            }
+        }
+        let retired = record
+            .filter(|home| !home.retired)
+            .map(|home| {
+                let retired = Body::Home(Home {
+                    retired: true,
+                    ..home
+                });
+                let log_key = secret.derive_log_key();
+                helpers::seal_as_device(&account_key, &log_key, retired)
+            })
+            .transpose()?;
+        Ok(Retiring {
+            home: id,
+            backend: Backend::new(&config.backend_url, account_key),
+            retired,
+        })
+    }
+}
+
+impl Retiring {
+    /// Retires the home in the log, as a device, if the log names it and it
+    /// isn't retired yet; returns whether it did.
+    pub async fn retire(&self) -> anyhow::Result<bool> {
+        let Some(sealed) = &self.retired else {
+            return Ok(false);
+        };
+        helpers::append(&self.backend, sealed.clone()).await?;
+        Ok(true)
+    }
+
+    /// Has the backend forget the home, which then no longer counts against
+    /// the account's quota.
+    pub async fn delete(&self) -> Result<(), BackendError> {
+        self.backend.delete_home(self.home).await
+    }
 }
 
 /// Removes what login kept for home `config.home` at `state_dir`, and what
@@ -402,6 +451,36 @@ mod helpers {
             .context("The account's seed doesn't open with that password")
     }
 
+    /// The account key and the agent secret of `config`'s account, opened
+    /// with its `password`.
+    pub(super) async fn unlocked(
+        config: &HomeConfig,
+        password: &SecretString,
+    ) -> anyhow::Result<(ed25519::KeyPair, AgentSecret)> {
+        let url = &config.backend_url;
+        ensure_private(url)?;
+        let seed = unlock(url, config.account, password).await?;
+        let account_key = account_key(url, config.account, &seed).await?;
+        ensure!(
+            account_key.public_key() == &config.account_pk,
+            "That password opens another account than home {}'s",
+            config.home,
+        );
+        Ok((account_key, seed.derive_agent_secret()))
+    }
+
+    /// Refuses what this machine keeps if it isn't for `secret`'s account.
+    pub(super) fn ensure_same(
+        kept: &Kept,
+        secret: &AgentSecret,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            kept.secret.expose_secret() == secret.expose_secret(),
+            "This machine keeps another account's secrets for the home",
+        );
+        Ok(())
+    }
+
     /// `seed`'s account key, once the backend at `url` says it is account
     /// `account`'s, as the user asked for. This catches a backend that, by
     /// a bug, handed out another account's seed; one that lies on purpose
@@ -459,7 +538,8 @@ mod helpers {
         let added = async {
             backend.put_home(home, &put).await?;
             let named = match check {
-                true => named(config, kept).await.map_err(Failed::Other)?,
+                true =>
+                    named(config, &kept.secret).await.map_err(Failed::Other)?,
                 false => None,
             };
             match named {
@@ -525,21 +605,20 @@ mod helpers {
         )
     }
 
-    /// The `home` record of `config`'s home in the log, read with what
-    /// `kept` holds, if the log has one.
+    /// The `home` record of `config`'s home in the log, read with its
+    /// account's `secret`, if the log has one.
     pub(super) async fn named(
         config: &HomeConfig,
-        kept: &Kept,
+        secret: &AgentSecret,
     ) -> anyhow::Result<Option<Home>> {
         let id = config.home;
-        let secret = &kept.secret;
         let agent =
             Backend::new(&config.backend_url, secret.derive_agent_key_pair());
-        let home_key =
-            HomeKey::new(Secret::new(*kept.home_key.expose_secret()));
+        // It only reads, so it signs nothing.
+        let unused = HomeKey::from_rng(&mut SysRng::new());
         let log = HomeLog::open(
             WriterId::from(id),
-            home_key,
+            unused,
             secret.derive_log_key(),
             config.account_pk,
             Arc::new(agent),
