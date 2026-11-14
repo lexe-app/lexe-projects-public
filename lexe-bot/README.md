@@ -213,6 +213,9 @@ exits.
 staging's and Tinfoil's unless given; each takes https, or plain http only
 on this machine, and login and logout show them before they ask for the
 password.
+`botd` follows no redirect from either, which would send a request's body,
+the auth secret or a prompt, on to wherever it names: a redirect is an
+error.
 A machine that is already a home says so, and changes nothing.
 Login and logout lock the state directory while they work in it, so a
 second one there at the same time is refused.

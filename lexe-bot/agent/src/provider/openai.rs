@@ -49,10 +49,13 @@ impl OpenAi {
 
     /// The endpoint under `base_url`, such as
     /// `https://inference.tinfoil.sh/v1`, with `key` as its bearer token.
+    /// It follows no redirect, which would send the request's prompt and
+    /// key on to wherever the endpoint names, in the clear if it says so.
     pub fn new(base_url: &str, key: Option<SecretString>) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Self::CONNECT_TIMEOUT)
             .read_timeout(Self::READ_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("The client's TLS backend is built in");
         let base_url = base_url.trim_end_matches('/');
@@ -132,6 +135,11 @@ impl OpenAi {
     /// the models on Tinfoil, says when a request is longer than the
     /// model's context.
     fn refusal(status: u16, body: &str) -> ProviderError {
+        // Its body may name where it redirects to.
+        if (300..400).contains(&status) {
+            let message = "A redirect, which isn't followed".to_owned();
+            return ProviderError::Status { status, message };
+        }
         let message = Self::error_message(body);
         if status == 400 && message.contains("maximum context length") {
             return ProviderError::TooLong(message);
@@ -871,5 +879,58 @@ mod test {
             OpenAi::error_message(&long).chars().count(),
             OpenAi::MAX_ERROR_LEN + 1
         );
+    }
+
+    /// A redirect is an error naming its status, and the request goes
+    /// nowhere else.
+    #[tokio::test]
+    async fn redirects_arent_followed() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        /// Answers one request on `listener` with `head`.
+        async fn answer(listener: TcpListener, head: String) {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await;
+            let response = format!(
+                "{head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+        let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = elsewhere.local_addr().unwrap();
+        let redirecting = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", redirecting.local_addr().unwrap());
+        let head = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: \
+             http://{target}/v1/chat/completions?secret=1"
+        );
+        tokio::spawn(answer(redirecting, head));
+        let elsewhere = tokio::spawn(answer(
+            elsewhere,
+            "HTTP/1.1 500 Internal Server Error".to_owned(),
+        ));
+
+        let request = Request {
+            model: ModelId::from("glm-5-3"),
+            messages: vec![Message::User {
+                text: "Hi".to_owned(),
+            }],
+            tools: Vec::new(),
+            max_tokens: None,
+            cache_key: None,
+            cache_secret: None,
+            params: Map::new(),
+        };
+        let key = Some(SecretString::new("sk-test".to_owned()));
+        let refused = OpenAi::new(&url, key).stream(request).await.err();
+        let Some(ProviderError::Status { status, message }) = refused else {
+            panic!("Not refused");
+        };
+        assert_eq!(status, 307);
+        assert!(!message.contains("secret"), "{message}");
+        assert!(!elsewhere.is_finished());
+        elsewhere.abort();
     }
 }

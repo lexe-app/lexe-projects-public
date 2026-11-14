@@ -65,6 +65,11 @@ pub enum BackendError {
     TooLong { max: usize },
     #[error("The backend sent malformed JSON: {0}")]
     Malformed(#[from] serde_json::Error),
+    /// It answered with a redirect, which `botd` doesn't follow, as the
+    /// request's body would go wherever it names, in the clear if it says
+    /// so.
+    #[error("The backend answered {0}, a redirect, which botd doesn't follow")]
+    Redirected(StatusCode),
     /// The backend's log doesn't read as a log.
     #[error("{0}")]
     Broken(String),
@@ -86,6 +91,7 @@ impl BackendError {
             | Self::Silent
             | Self::TooLong { .. }
             | Self::Malformed(_)
+            | Self::Redirected(_)
             | Self::Broken(_) => true,
             Self::Api { status, .. } =>
                 status.is_server_error()
@@ -329,6 +335,7 @@ impl Backend {
     fn http() -> reqwest::Client {
         reqwest::Client::builder()
             .timeout(Self::TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("A client with a timeout builds")
     }
@@ -370,6 +377,10 @@ impl Backend {
         if status.is_success() {
             let body = Self::body(response, max).await?;
             return Ok(serde_json::from_slice(&body)?);
+        }
+        // Its body may name where it redirects to.
+        if status.is_redirection() {
+            return Err(BackendError::Redirected(status));
         }
         // An error too long to take still has its status.
         let body = Self::body(response, Self::MAX_BODY).await;
@@ -461,5 +472,54 @@ impl Backoff {
         tokio::time::sleep(self.next).await;
         self.next = (self.next * 2).min(Self::MAX);
         self.last = Instant::now();
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::ids::AccountNumber;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    /// A redirect is an error naming its status, and the request, the auth
+    /// secret's in login, goes nowhere else.
+    #[tokio::test]
+    async fn redirects_arent_followed() {
+        /// Answers one request on `listener` with `head`.
+        async fn answer(listener: TcpListener, head: String) {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await;
+            let response = format!(
+                "{head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+        crate::install_crypto();
+        let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = elsewhere.local_addr().unwrap();
+        let redirecting = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", redirecting.local_addr().unwrap());
+        let head = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: \
+             http://{target}/v1/login/start?secret=1"
+        );
+        tokio::spawn(answer(redirecting, head));
+        let elsewhere = tokio::spawn(answer(
+            elsewhere,
+            "HTTP/1.1 500 Internal Server Error".to_owned(),
+        ));
+
+        let account = AccountNumber::new(1_234_567_890).unwrap();
+        let refused = Backend::login_start(&url, account).await.err();
+        let Some(BackendError::Redirected(status)) = refused else {
+            panic!("Not refused: {refused:?}");
+        };
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        assert!(!elsewhere.is_finished());
+        elsewhere.abort();
     }
 }
