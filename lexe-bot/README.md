@@ -179,9 +179,9 @@ A connection to the local socket must say something within 10 s.
 The local socket speaks the session's messages as JSON lines, plus `submit`
 (a request the home writes as its own, of itself only), `pair`, `chats`,
 `path` and `logs`, which only the CLI sends.
-The CLI: `botd login`, `logout`, `status`, `pair`, `chats`, `chat [id]` (a
-chat in the terminal, with `/stop`, `/approve` and `/deny`), `send [--chat
-id] <text>` and `logs`.
+The CLI: `botd login`, `logout`, `install`, `uninstall`, `status`, `pair`,
+`chats`, `chat [id]` (a chat in the terminal, with `/stop`, `/approve` and
+`/deny`), `send [--chat id] <text>` and `logs`.
 `RUST_LOG` sets the daemon's log levels.
 
 ### On a machine
@@ -202,8 +202,8 @@ staging's and Tinfoil's unless given.
 A machine that is already a home says so, and changes nothing.
 
 `botd logout` asks for the password again, as only a device may write a
-`home` record, and retires the home in the log; then it removes the home's
-secrets and its state directory.
+`home` record, and retires the home in the log; then it removes the service,
+the home's secrets and its state directory.
 A home whose account or password is lost can't be retired from the machine;
 another device retires it, and removing the state directory and the
 keychain item by hand forgets it here.
@@ -229,7 +229,22 @@ Where the secrets rest, and what that keeps out:
 - Anywhere, the files and the keychain item both yield to root, and to a
   program that can read `botd`'s memory.
 
-Windows has nothing of `botd`'s yet.
+`botd install` installs a user service that runs `botd run` for the state
+directory whenever the user is logged in, and starts it again whenever it
+exits: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
+goes to `botd.log` in the state directory, and a systemd user unit in
+`~/.config/systemd/user` on Linux, whose output goes to the journal.
+The service runs the binary that installed it, with the installer's `PATH`,
+so the agent's commands find the user's tools; install `botd` somewhere it
+stays, and install again after moving it.
+`--service` names it, `bot.lexe.botd` on macOS and `lexe-botd` on Linux
+unless given, so that two homes can have two.
+A systemd user unit starts with the user's first session and stops with the
+last, unless `loginctl enable-linger` keeps the user's manager running.
+`botd uninstall` stops and removes it, and leaves the home logged in.
+`botd status` says whether the service is installed and running, then what
+the running home says.
+Windows has no service yet, nor anything else of `botd`'s.
 
 To try it without the backend, run the fake one that the tests use, which
 writes a machine home's state directory for it.

@@ -1,0 +1,530 @@
+//! `botd install` and `uninstall`: the user service that starts `botd run`
+//! when the user logs in and starts it again whenever it dies. A launchd
+//! agent on macOS, a systemd user unit on Linux; none elsewhere yet.
+
+use std::{
+    env, fmt, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    thread,
+    time::Duration,
+};
+
+use anyhow::{Context, bail};
+
+use crate::start::{self, MachineFiles};
+
+/// A machine home's user service, by its name.
+pub struct Service {
+    /// launchd's label, or the systemd unit's name without `.service`.
+    pub name: String,
+    manager: Manager,
+}
+
+/// What runs user services.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Manager {
+    Launchd,
+    Systemd,
+}
+
+/// What the service runs: `botd run` for the home at `state_dir`.
+pub struct Unit {
+    /// `botd`'s binary.
+    program: String,
+    state_dir: String,
+    /// The installer's `PATH`, which the agent's commands see. Service
+    /// managers otherwise give only the system's directories.
+    path: String,
+}
+
+/// What the service manager says of a service.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ServiceState {
+    NotInstalled,
+    /// Installed, with no process now, as while it waits to start again.
+    Stopped,
+    Running {
+        pid: u32,
+    },
+}
+
+impl Manager {
+    /// This platform's, if `botd` has one for it.
+    fn platform() -> Option<Self> {
+        match env::consts::OS {
+            "macos" => Some(Self::Launchd),
+            "linux" => Some(Self::Systemd),
+            _ => None,
+        }
+    }
+
+    /// What a service is named unless the user names it.
+    fn default_name(self) -> &'static str {
+        match self {
+            Self::Launchd => "bot.lexe.botd",
+            Self::Systemd => "lexe-botd",
+        }
+    }
+}
+
+impl Service {
+    /// The service named `name`, or the platform's default name.
+    pub fn new(name: Option<String>) -> anyhow::Result<Self> {
+        let manager = Manager::platform()
+            .context("botd has no service for this platform yet")?;
+        let name = name.unwrap_or_else(|| manager.default_name().to_owned());
+        Ok(Self { name, manager })
+    }
+
+    /// Installs the service that runs `unit`, replacing any of its name,
+    /// and starts it.
+    pub fn install(&self, unit: &Unit) -> anyhow::Result<()> {
+        let file = self.file()?;
+        let text = match self.manager {
+            Manager::Launchd => helpers::plist(&self.name, unit),
+            Manager::Systemd => helpers::systemd_unit(unit),
+        };
+        // A loaded service keeps its old definition until it is unloaded.
+        self.uninstall()?;
+        let installed = self.load(&file, &text);
+        if installed.is_err() {
+            let _ = self.uninstall();
+        }
+        installed
+    }
+
+    /// Writes the service's definition, `text`, to `file`, and starts it.
+    fn load(&self, file: &Path, text: &str) -> anyhow::Result<()> {
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir).with_context(|| {
+                format!("Failed to create {}", dir.display())
+            })?;
+        }
+        fs::write(file, text)
+            .with_context(|| format!("Failed to write {}", file.display()))?;
+        match self.manager {
+            Manager::Launchd => helpers::bootstrap(file)?,
+            Manager::Systemd => {
+                let unit = self.systemd_unit();
+                helpers::systemctl(&["daemon-reload"])?;
+                helpers::systemctl(&["enable", "--now", &unit])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops the service and removes it, returning whether it was there.
+    pub fn uninstall(&self) -> anyhow::Result<bool> {
+        let file = self.file()?;
+        let installed = match self.manager {
+            Manager::Launchd =>
+                helpers::bootout(&self.target()) || file.exists(),
+            Manager::Systemd => {
+                let unit = self.systemd_unit();
+                let installed = file.exists();
+                if installed {
+                    helpers::systemctl(&["disable", "--now", &unit])?;
+                }
+                installed
+            }
+        };
+        start::remove_file(&file)?;
+        if self.manager == Manager::Systemd && installed {
+            helpers::systemctl(&["daemon-reload"])?;
+            let unit = self.systemd_unit();
+            let _ = helpers::systemctl(&["reset-failed", &unit]);
+        }
+        Ok(installed)
+    }
+
+    /// What its manager says of it.
+    pub fn state(&self) -> anyhow::Result<ServiceState> {
+        let installed = self.file()?.exists();
+        match self.manager {
+            Manager::Launchd => {
+                let print = helpers::launchctl(&["print", &self.target()]);
+                Ok(match (print, installed) {
+                    (Ok(out), _) => helpers::launchd_state(&out),
+                    (Err(_), true) => ServiceState::Stopped,
+                    (Err(_), false) => ServiceState::NotInstalled,
+                })
+            }
+            Manager::Systemd if !installed => Ok(ServiceState::NotInstalled),
+            Manager::Systemd => {
+                let unit = self.systemd_unit();
+                let args =
+                    ["show", &unit, "-p", "ActiveState", "-p", "MainPID"];
+                Ok(helpers::systemd_state(&helpers::systemctl(&args)?))
+            }
+        }
+    }
+
+    /// Where its manager reads it: `~/Library/LaunchAgents/<name>.plist`,
+    /// or `<name>.service` in `$XDG_CONFIG_HOME/systemd/user`.
+    fn file(&self) -> anyhow::Result<PathBuf> {
+        let home = env::var_os("HOME").context("HOME is not set")?;
+        let config = env::var_os("XDG_CONFIG_HOME");
+        let file = helpers::file(
+            self.manager,
+            &self.name,
+            Path::new(&home),
+            config.as_deref().map(Path::new),
+        );
+        Ok(file)
+    }
+
+    /// launchd's name for it, in the user's GUI session.
+    fn target(&self) -> String {
+        let domain = helpers::gui_domain();
+        format!("{domain}/{}", self.name)
+    }
+
+    fn systemd_unit(&self) -> String {
+        format!("{}.service", self.name)
+    }
+}
+
+impl Unit {
+    /// `botd run` of this binary, for the home at `state_dir`.
+    pub fn this(state_dir: &Path) -> anyhow::Result<Self> {
+        let program = env::current_exe()
+            .and_then(|exe| exe.canonicalize())
+            .context("Failed to find botd's binary")?;
+        let state_dir = state_dir.canonicalize().with_context(|| {
+            format!("No state directory {}", state_dir.display())
+        })?;
+        let utf8 = |path: PathBuf| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|path| anyhow::anyhow!("{path:?} isn't UTF-8"))
+        };
+        Ok(Self {
+            program: utf8(program)?,
+            state_dir: utf8(state_dir)?,
+            path: env::var("PATH").unwrap_or_default(),
+        })
+    }
+
+    /// `program` and the arguments it runs with.
+    fn argv(&self) -> [&str; 4] {
+        [&self.program, "--state-dir", &self.state_dir, "run"]
+    }
+}
+
+impl fmt::Display for ServiceState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInstalled => write!(f, "not installed"),
+            Self::Stopped => write!(f, "installed, not running"),
+            Self::Running { pid } => write!(f, "running, pid {pid}"),
+        }
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// How many tenths of a second launchd has to let go of a service it
+    /// booted out.
+    const BOOTOUT_POLLS: u32 = 100;
+
+    pub(super) fn file(
+        manager: Manager,
+        name: &str,
+        home: &Path,
+        xdg_config: Option<&Path>,
+    ) -> PathBuf {
+        match manager {
+            Manager::Launchd => home
+                .join("Library/LaunchAgents")
+                .join(format!("{name}.plist")),
+            Manager::Systemd => xdg_config
+                .filter(|dir| dir.is_absolute())
+                .map_or_else(|| home.join(".config"), Path::to_owned)
+                .join("systemd/user")
+                .join(format!("{name}.service")),
+        }
+    }
+
+    /// The launchd agent that runs `unit`, labelled `label`: started at
+    /// login, and again whenever it exits, with its output in the state
+    /// directory's log.
+    pub(super) fn plist(label: &str, unit: &Unit) -> String {
+        let string = |s: &str| format!("<string>{}</string>", xml_escape(s));
+        let args = unit
+            .argv()
+            .map(|arg| format!("\t\t{}\n", string(arg)))
+            .concat();
+        let log = Path::new(&unit.state_dir).join(MachineFiles::LOG);
+        let log = string(&log.display().to_string());
+        let label = string(label);
+        let path = string(&unit.path);
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+\t<key>Label</key>
+\t{label}
+\t<key>ProgramArguments</key>
+\t<array>
+{args}\t</array>
+\t<key>EnvironmentVariables</key>
+\t<dict>
+\t\t<key>PATH</key>
+\t\t{path}
+\t</dict>
+\t<key>RunAtLoad</key>
+\t<true/>
+\t<key>KeepAlive</key>
+\t<true/>
+\t<key>StandardOutPath</key>
+\t{log}
+\t<key>StandardErrorPath</key>
+\t{log}
+</dict>
+</plist>
+"
+        )
+    }
+
+    /// The systemd user unit that runs `unit`: started with the user's
+    /// manager, and again whenever it exits. Its output goes to the
+    /// journal.
+    pub(super) fn systemd_unit(unit: &Unit) -> String {
+        let exec = unit.argv().map(|arg| systemd_quote(arg, true)).join(" ");
+        let path = systemd_quote(&format!("PATH={}", unit.path), false);
+        format!(
+            "[Unit]
+Description=lexe.bot's agent, botd
+
+[Service]
+ExecStart={exec}
+Environment={path}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"
+        )
+    }
+
+    fn xml_escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+
+    /// `arg` as one word of a unit file's setting, in double quotes, where
+    /// systemd takes `\` and `"` escaped, `%%` as `%`, and, if `expands`,
+    /// as `ExecStart` does, `$$` as `$`.
+    fn systemd_quote(arg: &str, expands: bool) -> String {
+        let mut quoted = String::from("\"");
+        for c in arg.chars() {
+            match c {
+                '\\' | '"' => quoted.extend(['\\', c]),
+                '%' => quoted.push_str("%%"),
+                '$' if expands => quoted.push_str("$$"),
+                c => quoted.push(c),
+            }
+        }
+        quoted.push('"');
+        quoted
+    }
+
+    /// What `launchctl print` says of a service.
+    pub(super) fn launchd_state(print: &str) -> ServiceState {
+        // The service's own fields are indented once; its parts', more.
+        let pid = print.lines().find_map(|line| {
+            let line = line.strip_prefix('\t')?;
+            line.strip_prefix("pid = ")?.trim().parse().ok()
+        });
+        match pid {
+            Some(pid) => ServiceState::Running { pid },
+            None => ServiceState::Stopped,
+        }
+    }
+
+    /// What `systemctl show -p ActiveState -p MainPID` says of a service.
+    pub(super) fn systemd_state(show: &str) -> ServiceState {
+        let field = |name: &str| {
+            show.lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+        };
+        let active = field("ActiveState") == Some("active");
+        let pid = field("MainPID").and_then(|pid| pid.parse().ok());
+        match (active, pid) {
+            (true, Some(pid)) if pid > 0 => ServiceState::Running { pid },
+            _ => ServiceState::Stopped,
+        }
+    }
+
+    /// The user's GUI session, where launchd runs their agents.
+    pub(super) fn gui_domain() -> String {
+        // SAFETY: getuid can't fail.
+        let uid = unsafe { libc::getuid() };
+        format!("gui/{uid}")
+    }
+
+    /// Loads the launchd agent at `file`.
+    pub(super) fn bootstrap(file: &Path) -> anyhow::Result<()> {
+        let file = file.to_str().context("A path that isn't UTF-8")?;
+        launchctl(&["bootstrap", &gui_domain(), file])?;
+        Ok(())
+    }
+
+    /// Unloads the launchd agent `target`, and returns whether it was loaded.
+    /// launchd lets go of an agent only after `bootout` returns, so this
+    /// waits until it has.
+    pub(super) fn bootout(target: &str) -> bool {
+        if launchctl(&["bootout", target]).is_err() {
+            return false;
+        }
+        for _ in 0..BOOTOUT_POLLS {
+            if launchctl(&["print", target]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
+    /// Runs `launchctl args`, returning its output.
+    pub(super) fn launchctl(args: &[&str]) -> anyhow::Result<String> {
+        run(Command::new("launchctl").args(args))
+    }
+
+    /// Runs `systemctl --user args`, returning its output.
+    pub(super) fn systemctl(args: &[&str]) -> anyhow::Result<String> {
+        run(Command::new("systemctl").arg("--user").args(args))
+    }
+
+    /// Runs `command`, returning its output, or what it said if it failed.
+    fn run(command: &mut Command) -> anyhow::Result<String> {
+        let program = command.get_program().to_string_lossy();
+        let args = command.get_args().map(|arg| arg.to_string_lossy());
+        let shown = format!("{program} {}", args.collect::<Vec<_>>().join(" "));
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = command
+            .output()
+            .with_context(|| format!("Failed to run {shown}"))?;
+        if !status.success() {
+            let said = String::from_utf8_lossy(&stderr);
+            let said = said.trim();
+            bail!("{shown} failed ({status}): {said}");
+        }
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::{helpers::*, *};
+
+    fn unit() -> Unit {
+        Unit {
+            program: "/opt/lexe bot/botd".to_owned(),
+            state_dir: "/home/u/.lexe-bot".to_owned(),
+            path: "/usr/bin:/home/u/100%/$bin".to_owned(),
+        }
+    }
+
+    /// The launchd agent runs `botd run` for its state directory, at login
+    /// and whenever it exits, with the installer's `PATH`.
+    #[test]
+    fn launchd_agent() {
+        let mut unit = unit();
+        unit.path.push_str(":/a&b");
+        let plist = plist("bot.lexe.botd", &unit);
+        let expected = [
+            "<key>Label</key>\n\t<string>bot.lexe.botd</string>",
+            "<array>\n\t\t<string>/opt/lexe bot/botd</string>\n\
+             \t\t<string>--state-dir</string>\n\
+             \t\t<string>/home/u/.lexe-bot</string>\n\
+             \t\t<string>run</string>\n\t</array>",
+            "<string>/usr/bin:/home/u/100%/$bin:/a&amp;b</string>",
+            "<key>RunAtLoad</key>\n\t<true/>",
+            "<key>KeepAlive</key>\n\t<true/>",
+            "<key>StandardErrorPath</key>\n\
+             \t<string>/home/u/.lexe-bot/botd.log</string>",
+        ];
+        for part in expected {
+            assert!(plist.contains(part), "{part}\n{plist}");
+        }
+    }
+
+    /// The systemd unit's text, its words quoted as systemd reads them.
+    #[test]
+    fn systemd_unit_text() {
+        let expected = "[Unit]
+Description=lexe.bot's agent, botd
+
+[Service]
+ExecStart=\"/opt/lexe bot/botd\" \"--state-dir\" \"/home/u/.lexe-bot\" \"run\"
+Environment=\"PATH=/usr/bin:/home/u/100%%/$bin\"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+";
+        assert_eq!(systemd_unit(&unit()), expected);
+        let mut odd = unit();
+        odd.state_dir = "/a \"b\"\\c/$d%e".to_owned();
+        let text = systemd_unit(&odd);
+        assert!(text.contains(r#" "/a \"b\"\\c/$$d%%e" "#), "{text}");
+    }
+
+    #[test]
+    fn unit_files() {
+        let home = Path::new("/home/u");
+        let launchd = file(Manager::Launchd, "bot.lexe.botd", home, None);
+        let expected = "/home/u/Library/LaunchAgents/bot.lexe.botd.plist";
+        assert_eq!(launchd, Path::new(expected));
+        let systemd = file(Manager::Systemd, "lexe-botd", home, None);
+        let expected = "/home/u/.config/systemd/user/lexe-botd.service";
+        assert_eq!(systemd, Path::new(expected));
+        let config = Some(Path::new("/xdg"));
+        let systemd = file(Manager::Systemd, "lexe-botd", home, config);
+        assert_eq!(systemd, Path::new("/xdg/systemd/user/lexe-botd.service"));
+        // A relative `XDG_CONFIG_HOME` is ignored, as the spec says.
+        let config = Some(Path::new("xdg"));
+        let systemd = file(Manager::Systemd, "lexe-botd", home, config);
+        let expected = "/home/u/.config/systemd/user/lexe-botd.service";
+        assert_eq!(systemd, Path::new(expected));
+    }
+
+    /// The service managers' own words for a service's state, as
+    /// `launchctl print` and `systemctl show` put them.
+    #[test]
+    fn service_states() {
+        let running = "gui/501/bot.lexe.botd = {\n\
+            \tactive count = 1\n\
+            \tstate = running\n\
+            \tprogram = /opt/botd\n\
+            \tpid = 4242\n\
+            \tendpoints = {\n\
+            \t\t\"x\" = {\n\t\t\tpid = 1\n\t\t}\n\
+            \t}\n}\n";
+        let running_state = ServiceState::Running { pid: 4242 };
+        assert_eq!(launchd_state(running), running_state);
+        let waiting = "gui/501/bot.lexe.botd = {\n\
+            \tstate = not running\n\
+            \tlast exit code = 1\n}\n";
+        assert_eq!(launchd_state(waiting), ServiceState::Stopped);
+
+        let active = "ActiveState=active\nMainPID=4242\n";
+        assert_eq!(systemd_state(active), running_state);
+        let restarting = "ActiveState=activating\nMainPID=0\n";
+        assert_eq!(systemd_state(restarting), ServiceState::Stopped);
+        let failed = "ActiveState=failed\nMainPID=0\n";
+        assert_eq!(systemd_state(failed), ServiceState::Stopped);
+    }
+}

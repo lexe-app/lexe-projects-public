@@ -30,6 +30,7 @@ use tokio::{
 use crate::{
     local::{About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli},
     login::{self, Login},
+    service::{Service, Unit},
     start::{self, MachineFiles},
     time,
 };
@@ -215,15 +216,19 @@ pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `botd logout`: retires the home with the account's password, then
-/// removes what login kept.
-pub async fn logout(state_dir: &Path) -> anyhow::Result<()> {
+/// `botd logout`: retires the home with the account's password, removes
+/// its service, then what login kept.
+pub async fn logout(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
     let config = helpers::config(state_dir)?;
     let HomeConfig { home, account, .. } = config;
     println!("Logging home {home} of account {account} out.");
     let password = helpers::ask_password()?;
     login::retire(state_dir, &config, &password).await?;
     println!("Retired home {home}.");
+    let name = &service.name;
+    if service.uninstall()? {
+        println!("Removed the service {name}.");
+    }
     let socket = state_dir.join(MachineFiles::SOCKET);
     if UnixStream::connect(&socket).await.is_ok() {
         println!(
@@ -235,11 +240,37 @@ pub async fn logout(state_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `botd install`.
+pub fn install(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
+    helpers::config(state_dir)?;
+    service.install(&Unit::this(state_dir)?)?;
+    let name = &service.name;
+    println!("Installed {name}: botd runs whenever you are logged in here,");
+    println!("and starts again if it stops.");
+    Ok(())
+}
+
+/// `botd uninstall`.
+pub fn uninstall(service: &Service) -> anyhow::Result<()> {
+    let name = &service.name;
+    match service.uninstall()? {
+        true =>
+            println!("Removed {name}. `botd logout` logs this machine out."),
+        false => println!("No service {name} is installed."),
+    }
+    Ok(())
+}
+
 /// `botd status`.
-pub async fn status(state_dir: &Path) -> anyhow::Result<()> {
+pub async fn status(state_dir: &Path, service: &Service) -> anyhow::Result<()> {
     let config = helpers::config(state_dir)?;
     println!("home      {}", config.home);
     println!("account   {}", config.account);
+    let name = &service.name;
+    match service.state() {
+        Ok(state) => println!("service   {name}: {state}"),
+        Err(e) => println!("service   {name}: {e:#}"),
+    }
     let socket = state_dir.join(MachineFiles::SOCKET);
     let Ok(mut conn) = Connection::open(&socket).await else {
         println!("botd      not answering on {}", socket.display());

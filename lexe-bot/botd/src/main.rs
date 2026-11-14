@@ -10,6 +10,7 @@ use lexe_bot_botd::{
     cli, logging,
     login::Login,
     run::Running,
+    service::Service,
     start::{self, Limits, MachineFiles, Start},
 };
 use lexe_bot_core::ids::ChatId;
@@ -21,6 +22,10 @@ struct Args {
     /// A machine home's state directory.
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
+    /// The name of a machine home's user service: launchd's label, or the
+    /// systemd unit's without `.service`.
+    #[arg(long, global = true)]
+    service: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -63,10 +68,15 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Retires this machine's home, with your account's password, and
-    /// removes what `login` kept.
+    /// Retires this machine's home, with your account's password, removes
+    /// its service, and removes what `login` kept.
     Logout,
-    /// The home, its computer and its running chats.
+    /// Installs the user service that runs `botd run` whenever you are
+    /// logged in to this machine, and starts it.
+    Install,
+    /// Stops and removes the user service. The home stays logged in.
+    Uninstall,
+    /// The home, its service, its computer and its running chats.
     Status,
     /// Shows a code to pair a device with this machine's home.
     Pair,
@@ -120,6 +130,7 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
         None => start::default_state_dir(),
     };
     let socket = || state_dir().map(|dir| dir.join(MachineFiles::SOCKET));
+    let service = || Service::new(args.service.clone());
     match args.command {
         Command::Run { .. } => {
             logging::init("info");
@@ -146,8 +157,10 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
             };
             cli::login(&state_dir()?, &login).await
         }
-        Command::Logout => cli::logout(&state_dir()?).await,
-        Command::Status => cli::status(&state_dir()?).await,
+        Command::Logout => cli::logout(&state_dir()?, &service()?).await,
+        Command::Install => cli::install(&state_dir()?, &service()?),
+        Command::Uninstall => cli::uninstall(&service()?),
+        Command::Status => cli::status(&state_dir()?, &service()?).await,
         Command::Pair => cli::pair(&socket()?).await,
         Command::Chats => cli::chats(&socket()?).await,
         Command::Chat { chat } => cli::chat(&socket()?, chat).await,

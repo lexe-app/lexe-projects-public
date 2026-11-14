@@ -148,6 +148,8 @@ impl MachineFiles {
     pub const REPLICA: &str = "replica";
     /// The local socket.
     pub const SOCKET: &str = "botd.sock";
+    /// The daemon's output, where its launchd agent puts it.
+    pub const LOG: &str = "botd.log";
 }
 
 /// Removes from the process's environment what `botd` was given in
