@@ -749,6 +749,9 @@ pub struct FeedStatus {
     pub unowned: u64,
     /// What those entries charged lexe.bot: USD micro-dollars.
     pub unowned_micro: i64,
+    /// What its entries the plan includes, lexe.cloud's disk, charged
+    /// lexe.bot: USD micro-dollars.
+    pub plan_micro: i64,
 }
 
 /// `POST /v1/admin/invites`: a new invite. Until it is revoked, one signup
@@ -1609,6 +1612,7 @@ mod test {
             after: 81,
             unowned: 2,
             unowned_micro: 1_070,
+            plan_micro: 0,
         };
         assert_round_trips(
             &FeedsResponse { feeds: vec![feed] },
@@ -1618,6 +1622,7 @@ mod test {
                     "after": 81,
                     "unowned": 2,
                     "unowned_micro": 1_070,
+                    "plan_micro": 0,
                 }],
             }),
         );
