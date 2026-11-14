@@ -24,7 +24,9 @@ use lexe_cloud_core::{
         SignedPayload, SignedRequest,
     },
     attest::{AttestationDoc, Nonce},
-    hostd_api::{ProvisionRequest, ProvisionWait, TenantService},
+    hostd_api::{
+        HostdErrorKind, ProvisionRequest, ProvisionWait, TenantService,
+    },
     keys::UserPk,
     log::{Floor, LogPolicy},
     measure::Sha256Digest,
@@ -84,14 +86,24 @@ impl Ctx {
             Ok(()) | Err(TaskError::Stopped) => (),
             Err(e) => {
                 self.lock().starting.remove(&home);
-                // lexe.cloud says only "unavailable" when no host has room.
+                // lexe.cloud's relay passes on the host's own error, whose
+                // code says when no slot is free; lexe.cloud and lexe.bot
+                // answer any other 503 alike, whether full or unreachable.
+                let no_slot = HostdErrorKind::NoFreeSlot.code();
                 let error = match &e {
+                    TaskError::Api(ApiError::Refused { code, .. })
+                        if *code == no_slot =>
+                        ErrorView::new(
+                            ErrorKind::Other,
+                            "No host has room for the cloud home now. Try \
+                             again in a few minutes.",
+                        ),
                     TaskError::Api(ApiError::Refused {
                         status: 503, ..
                     }) => ErrorView::new(
                         ErrorKind::Other,
-                        "No host has room for the cloud home now. Try \
-                             again in a few minutes.",
+                        "The cloud home cannot start now: the cloud is \
+                             full or unreachable. Try again in a few minutes.",
                     ),
                     e => e.view(),
                 };

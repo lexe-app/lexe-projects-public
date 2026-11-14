@@ -42,7 +42,7 @@ use lexe_cloud_core::{
         SignedPayload as CloudPayload, SignedRequest as CloudSignedRequest,
         Tier,
     },
-    hostd_api::ProvisionRequest,
+    hostd_api::{HostdErrorKind, ProvisionRequest},
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     keys::UserPk,
     log::{
@@ -132,8 +132,9 @@ struct Servers {
     collateral: Option<Value>,
     /// What the host finds of the desktop's disk: blank, unless set.
     disk: Option<DataDiskState>,
-    /// Refuses to provision a host, as lexe.cloud with no host slot free.
-    no_host_slot: bool,
+    /// Refuses to provision a host, with 503 and this error: a host's own,
+    /// which lexe.cloud's relay passes on, or any other.
+    refuse_provision: Option<ErrorResponse>,
     /// Panics on a sign-up, as a runtime without IO makes a request do.
     panic_on_signup: bool,
 }
@@ -520,8 +521,8 @@ impl Servers {
     }
 
     fn provision_key(&mut self, body: &[u8]) -> Answer {
-        if self.no_host_slot {
-            return Err(refused(503, BotErrorKind::AtCapacity, "unavailable"));
+        if let Some(error) = self.refuse_provision.clone() {
+            return Err((503, error));
         }
         let request = parse::<ProvisionKeyRequest>(body)?;
         let host = self.host.as_mut().unwrap();
@@ -1624,8 +1625,9 @@ async fn wakes_and_provisions_the_cloud_home() {
     );
 }
 
-/// A wake that lexe.cloud refuses for want of a host shows why, and stays
-/// so while the server lists the home asleep, until a wake.
+/// A wake that the host refuses for want of a free slot says so, and stays
+/// so while the server lists the home asleep, until a wake; one refused
+/// with any other 503 says only what is true of all of them.
 #[tokio::test]
 async fn shows_why_a_wake_failed() {
     let (client, platform) = client();
@@ -1635,15 +1637,23 @@ async fn shows_why_a_wake_failed() {
     watch.until("the cloud home", shows(home)).await;
     let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
 
-    platform.servers().no_host_slot = true;
-    client.dispatch(Intent::Wake {
-        home: home.to_string(),
-    });
-    let no_room = |w: &Watch| match state(w) {
-        Some(HomeState::Failed { error }) =>
-            error.message.starts_with("No host has room"),
-        _ => false,
+    let failed = |start: &'static str| {
+        move |w: &Watch| match state(w) {
+            Some(HomeState::Failed { error }) =>
+                error.message.starts_with(start),
+            _ => false,
+        }
     };
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+
+    platform.servers().refuse_provision = Some(ErrorResponse {
+        code: HostdErrorKind::NoFreeSlot.code(),
+        msg: "No free slot".to_owned(),
+    });
+    client.dispatch(wake());
+    let no_room = failed("No host has room");
     watch.until("no room", no_room).await;
     // Past a few of the homes' polls.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1651,6 +1661,13 @@ async fn shows_why_a_wake_failed() {
     let asleep = tokio::time::timeout(Duration::from_millis(100), asleep);
     assert!(asleep.await.is_err());
     assert!(no_room(&watch));
+
+    platform.servers().refuse_provision =
+        Some(ErrorResponse::new(BotErrorKind::AtCapacity, "unavailable"));
+    client.dispatch(wake());
+    watch
+        .until("can't start", failed("The cloud home cannot start now"))
+        .await;
 }
 
 /// A panic in a task of the client's fails the session, saying why, rather
