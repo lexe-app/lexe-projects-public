@@ -70,6 +70,10 @@ than it is, a minus sign below zero, and "under 1 credit" for less than one
 above zero; natively it is `credit::words`. The history's rows say a signed
 amount, `+5,000 credits` or `−1 credit`, as `credit::signed_words` does: an
 amount under a credit reads as 1, so a charge never reads lower than it is.
+Dollars show only where money changes hands, and in the core's words too:
+`dollarWords(cents)` says a price, `$25`, `$12.50` or `$1,000`
+(`credit::dollars`), and `topUpCreditWords(cents)` the credit a top-up of
+that many cents buys, `25,000 credits` (`credit::top_up_words`).
 
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.

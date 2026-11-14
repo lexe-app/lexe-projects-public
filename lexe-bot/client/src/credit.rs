@@ -1,8 +1,10 @@
-//! Credit in words: the one place the clients turn an amount into text, which
-//! the UIs call through their bindings.
+//! Credit and money in words: the one place the clients turn an amount into
+//! text, which the UIs call through their bindings.
 
 /// One credit, in USD micro-dollars: a tenth of a cent.
 const CREDIT_MICRO: i64 = 1_000;
+/// One cent, in USD micro-dollars.
+const CENT_MICRO: i64 = 10_000;
 
 /// `micro` USD micro-dollars held, as a balance, as a person reads them:
 /// whole credits, grouped by thousands, with a minus sign below zero. They
@@ -33,6 +35,26 @@ pub fn signed_words(micro: i64) -> String {
         false => micro.div_euclid(CREDIT_MICRO),
     };
     helpers::signed(sign, credits)
+}
+
+/// `cents` USD cents, as a price: whole dollars grouped by thousands, and
+/// cents only where there are some: `$25`, `$12.50`, `$1,000`.
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "dollar_words"))]
+pub fn dollars(cents: i64) -> String {
+    let sign = if cents < 0 { "−" } else { "" };
+    let cents = cents.unsigned_abs();
+    let dollars = helpers::grouped(cents / 100);
+    match cents % 100 {
+        0 => format!("{sign}${dollars}"),
+        rest => format!("{sign}${dollars}.{rest:02}"),
+    }
+}
+
+/// The credit a top-up of `cents` USD cents buys, in words: `25,000 credits`
+/// for $25.
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "top_up_credit_words"))]
+pub fn top_up_words(cents: i64) -> String {
+    words(cents.saturating_mul(CENT_MICRO))
 }
 
 mod helpers {
@@ -79,6 +101,36 @@ mod test {
         ];
         for (micro, expected) in cases {
             assert_eq!(words(micro), expected, "{micro}");
+        }
+    }
+
+    #[test]
+    fn says_dollars() {
+        let cases = [
+            (0, "$0"),
+            (5, "$0.05"),
+            (1_000, "$10"),
+            (1_250, "$12.50"),
+            (2_500, "$25"),
+            (100_000, "$1,000"),
+            (123_456_789, "$1,234,567.89"),
+            (-1_250, "−$12.50"),
+        ];
+        for (cents, expected) in cases {
+            assert_eq!(dollars(cents), expected, "{cents}");
+        }
+    }
+
+    #[test]
+    fn says_what_a_top_up_buys() {
+        let cases = [
+            (1_000, "10,000 credits"),
+            (1_250, "12,500 credits"),
+            (2_500, "25,000 credits"),
+            (100_000, "1,000,000 credits"),
+        ];
+        for (cents, expected) in cases {
+            assert_eq!(top_up_words(cents), expected, "{cents}");
         }
     }
 

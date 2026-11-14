@@ -164,6 +164,20 @@ pub fn credit_words(micro: f64) -> String {
     credit::words(micro as i64)
 }
 
+/// A price of `cents` USD cents in words: `$25`, `$12.50`, `$1,000`. See
+/// `lexe_bot_client::credit::dollars`.
+#[wasm_bindgen(js_name = dollarWords)]
+pub fn dollar_words(cents: f64) -> String {
+    credit::dollars(cents as i64)
+}
+
+/// The credit a top-up of `cents` USD cents buys, in words:
+/// `25,000 credits`. See `lexe_bot_client::credit::top_up_words`.
+#[wasm_bindgen(js_name = topUpCreditWords)]
+pub fn top_up_credit_words(cents: f64) -> String {
+    credit::top_up_words(cents as i64)
+}
+
 #[wasm_bindgen]
 impl Subscription {
     /// Stops the calls.
