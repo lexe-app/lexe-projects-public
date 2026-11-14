@@ -295,7 +295,8 @@ the running home says.
 Windows has no service yet, nor anything else of `botd`'s.
 
 To try it without the backend, run the fake one that the tests use, which
-writes a machine home's state directory for it.
+writes a machine home's state directory for it, or, with `--login`, takes a
+password for `botd login` instead.
 No model answers unless the environment has `TINFOIL_API_KEY`, and
 optionally `PROVIDER_URL` and `TINFOIL_MODEL`, for the fake to give out.
 The agent acts in `$HOME`, so give `botd run` a scratch one:
@@ -314,6 +315,20 @@ An ignored test runs a turn the same way, with a real model:
 ### Checks by hand
 
 What tests can't run, as it needs the login keychain or a macOS build:
+
+- The keychain keeps a home's secrets, for the `botd` that made it only.
+  `fake-backend <dir> --login <file>` serves an account whose password is
+  the first line of `file`; `botd --state-dir <dir> login --backend <its
+  URL>` then makes the item, which `security find-generic-password -s
+  lexe.bot -a <home>` finds (without `-w`, which would ask to show it).
+  `botd status` and `botd run` read it with no dialog, and so does the
+  service that `botd install` starts.
+  A `provider_url` changed in `config.json` makes `status` say `CHANGED`,
+  and `run` exit 0 at once.
+  `botd logout` stops the service and a `botd run` started by hand, and the
+  item is gone: `security find-generic-password` exits 44.
+  The keychain is found through `HOME`, so `login` and `run` need the
+  user's own.
 
 - A library in the environment doesn't load into `botd`.
   Build a harmless one whose constructor only writes `INJECTED` to standard

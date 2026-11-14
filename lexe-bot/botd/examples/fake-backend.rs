@@ -9,8 +9,17 @@
 //!
 //! No model answers unless the environment names one, as
 //! `test_utils::real_provider` says.
+//!
+//! With `--login <file>`, it writes no state directory, and takes the first
+//! line of `file` as the account's password, for `botd login` to log in
+//! with:
+//!
+//! ```sh
+//! cargo run -p lexe-bot-botd --features test-utils --example fake-backend -- /tmp/botd --login /tmp/password
+//! botd --state-dir /tmp/botd login --backend <its URL>
+//! ```
 
-use std::{env, net::SocketAddr, path::PathBuf};
+use std::{env, fs, net::SocketAddr, path::PathBuf};
 
 use lexe_bot_botd::test_utils::{self, Account, Device, backend::FakeBackend};
 use lexe_bot_core::{ids::HomeId, log::HomeKind};
@@ -18,10 +27,18 @@ use lexe_crypto::rng::SysRng;
 
 #[tokio::main]
 async fn main() {
-    let state_dir = env::args()
-        .nth(1)
+    let args = env::args().collect::<Vec<_>>();
+    let state_dir = args
+        .get(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| env::temp_dir().join("botd-fake"));
+    let password = match args.get(2..4) {
+        Some([flag, file]) if flag == "--login" => {
+            let text = fs::read_to_string(file).expect("Reads the password");
+            Some(text.lines().next().unwrap_or_default().to_owned())
+        }
+        _ => None,
+    };
     let addr = SocketAddr::from(([127, 0, 0, 1], 0));
     let backend = FakeBackend::start_on(addr).await;
     let mut account = Account::new();
@@ -31,6 +48,18 @@ async fn main() {
         account.provider_url = url;
         backend.set_provider(provider);
     }
+    let dir = state_dir.display();
+    let url = &backend.url;
+    if let Some(password) = password {
+        backend.set_password(account.password(&password));
+        let number = account.number;
+        println!(
+            "Fake backend at {url}, account {number}. In another terminal:"
+        );
+        println!("  botd --state-dir {dir} login --backend {url}");
+        tokio::signal::ctrl_c().await.unwrap();
+        return;
+    }
     let home = HomeId::from_rng(&mut SysRng::new());
     Device::new(&account).add_home(
         &backend,
@@ -38,13 +67,9 @@ async fn main() {
         HomeKind::Machine,
         "This machine",
     );
-    account.write_state_dir(&state_dir, &backend.url, home);
+    account.write_state_dir(&state_dir, url, home);
 
-    let dir = state_dir.display();
-    println!(
-        "Fake backend at {}, home {home}. In another terminal:",
-        backend.url
-    );
+    println!("Fake backend at {url}, home {home}. In another terminal:");
     println!("  botd --state-dir {dir} run");
     println!("  botd --state-dir {dir} chat");
     tokio::signal::ctrl_c().await.unwrap();
