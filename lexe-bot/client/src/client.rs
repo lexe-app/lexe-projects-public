@@ -77,6 +77,8 @@ pub(crate) enum Effect {
         home: HomeId,
         code: String,
     },
+    /// Deletes machine home `home` once the log has it retired.
+    DeleteHome(HomeId),
     /// Reads a page of the credit history for read `read`: the first, or the
     /// one after `before`.
     Credits {
@@ -660,6 +662,16 @@ impl Account {
                     before: Some(before),
                 });
                 return Ok(more.collect());
+            }
+            Intent::DeleteHome { home, name } => {
+                let (home, retire) = state.delete_home(&home, &name)?;
+                let mut effects = Vec::new();
+                if let Some(retire) = retire {
+                    let record = state.write(now, retire, &self.keys)?;
+                    effects.push(Effect::Append(vec![record]));
+                }
+                effects.push(Effect::DeleteHome(home));
+                return Ok(effects);
             }
             Intent::Wake { home } => {
                 let home = state.known_home(&home)?;

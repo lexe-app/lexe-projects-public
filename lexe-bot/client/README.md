@@ -155,6 +155,8 @@ those of the real client.
   entries, three pages and more at 50 a page: a day's `compute` and `models`
   for each of 75 days, a monthly `payment`, an `adjustment` with a note, and
   one of a kind this version doesn't know.
+- Deleting a machine home takes a moment, then the home is gone. The cloud
+  home can't be deleted.
 
 It starts as its scenario (`FakeScenario`, `fake::Scenario`) says, which it
 takes by name, through the same reducers and views as the real client:
@@ -168,6 +170,7 @@ takes by name, through the same reducers and views as the real client:
 | `sync_offline` | signed in, with `sync` `offline`: what the user writes stays pending |
 | `sync_refused` | signed in, with `sync` `refused`: what the user writes stays pending |
 | `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails |
+| `delete_fails` | signed in, where deleting a machine home ends `failed` |
 
 ## Intents
 
@@ -197,6 +200,7 @@ takes by name, through the same reducers and views as the real client:
 | `select_home` | home | `homes`: where a new chat goes |
 | `wake` | home | `homes`: the cloud home's wake steps |
 | `pair` | home, code | `homes`: the machine home's pairing |
+| `delete_home` | machine home, its name as typed | `homes`: its `deletion` asked, working, then the home gone, or failed |
 | `set_settings` | model or null, mode, unattended | `settings` |
 | `save_routine` | id or null for a new one, home, schedule, prompt, chat or null, enabled | `routines`: pending, then written by its home |
 | `delete_routine` | id | `routines` |
@@ -250,7 +254,7 @@ attachment lists are empty unless another client sent some.
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
-| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed |
+| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is |
 | `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, or null |
 | `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |

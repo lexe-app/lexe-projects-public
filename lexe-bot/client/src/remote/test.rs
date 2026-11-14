@@ -118,6 +118,8 @@ struct Servers {
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
     hold_appends: bool,
+    /// The machine homes deleted, in order.
+    deleted_homes: Vec<HomeId>,
     /// The account's credit, in USD micro-dollars, and its history.
     balance_micro: i64,
     credit_history: Vec<CreditEntry>,
@@ -219,6 +221,8 @@ impl Servers {
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
                 self.put_home(bearer, path, &body),
             (Method::Get, "/v1/homes") => self.list_homes(bearer),
+            (Method::Delete, path) if path.starts_with("/v1/homes/") =>
+                self.delete_home(bearer, path),
             (Method::Post, "/v1/log/append") => self.append(bearer, &body, now),
             (Method::Get, "/v1/log/read") =>
                 self.read_log(bearer, path.split_once('?').unwrap().1),
@@ -369,6 +373,23 @@ impl Servers {
         };
         self.homes.insert(home, request);
         Ok(json!(status))
+    }
+
+    /// Forgets a machine home, as the backend does: the cloud home stays.
+    fn delete_home(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
+        bot_account(bearer)?;
+        let home = path.trim_start_matches("/v1/homes/").parse().unwrap();
+        if self
+            .homes
+            .get(&home)
+            .is_some_and(|h| h.kind == HomeKind::Cloud)
+        {
+            let error = "Only a machine home can be deleted";
+            return Err(refused(400, BotErrorKind::Rejection, error));
+        }
+        self.homes.remove(&home);
+        self.deleted_homes.push(home);
+        Ok(json!({}))
     }
 
     fn list_homes(&mut self, bearer: Option<Bearer>) -> Answer {
@@ -1532,6 +1553,56 @@ async fn signs_out_once_the_device_is_clear() {
     client.dispatch(Intent::SignOut);
     watch.until("signed out again", signed_out(false)).await;
     assert_eq!(kept().await.unwrap(), None);
+}
+
+/// A machine home deletes from the log, then from the server, and leaves
+/// the views; one the log retired, but the server still lists, is deleted
+/// at the next read of the homes.
+#[tokio::test]
+async fn deletes_a_machine_home() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let writer = Writer::of(&client);
+    let machine = |name: &str, retired| {
+        let home = HomeId::from_rng(&mut SysRng::new());
+        let body = Body::Home(Home {
+            home,
+            home_kind: HomeKind::Machine,
+            name: name.to_owned(),
+            pk: *HomeKey::from_rng(&mut SysRng::new()).public_key(),
+            retired,
+        });
+        let mut servers = platform.servers();
+        writer.write(&mut servers, Writer::device(), body);
+        let put = PutHomeRequest {
+            kind: HomeKind::Machine,
+            name: name.to_owned(),
+        };
+        servers.homes.insert(home, put);
+        home
+    };
+    let laptop = machine("Laptop", false);
+    watch.until("the laptop", shows(laptop)).await;
+
+    client.dispatch(Intent::DeleteHome {
+        home: laptop.to_string(),
+        name: "Laptop".to_owned(),
+    });
+    watch.until("gone", |w| !shows(laptop)(w)).await;
+    let model = writer.read(&platform.servers());
+    assert!(model.home(&laptop).unwrap().retired);
+    assert_eq!(platform.servers().deleted_homes, [laptop]);
+
+    let old = machine("Old", true);
+    for _ in 0..500 {
+        if platform.servers().deleted_homes.contains(&old) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(platform.servers().deleted_homes, [laptop, old]);
+    assert!(!shows(old)(&watch));
 }
 
 /// The account's credit shows as the server says it, in micro-dollars, and

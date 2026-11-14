@@ -12,8 +12,8 @@ use lexe_bot_core::{
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
-        Body, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload, Record,
-        RecordRef, Request, Routine, Schedule, SignedRecord,
+        Body, Home, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload,
+        Record, RecordRef, Request, Routine, Schedule, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{ComputerState, DeltaField, RunState, ToClient},
@@ -29,9 +29,10 @@ use crate::{
     money,
     view::{
         ApprovalMode, ChatSummary, ChatView, ComputerView, CreditEntryView,
-        CreditHistoryView, CreditKind, CreditsView, ErrorKind, ErrorView,
-        HomeKind, HomeState, HomeView, ModelView, PlanView, RoutineView,
-        RunView, ScheduleView, SettingsView, SyncState, SyncView, TurnOutcome,
+        CreditHistoryView, CreditKind, CreditsView, DeletionState,
+        DeletionView, ErrorKind, ErrorView, HomeKind, HomeState, HomeView,
+        ModelView, PlanView, RoutineView, RunView, ScheduleView, SettingsView,
+        SyncState, SyncView, TurnOutcome,
     },
 };
 
@@ -81,6 +82,9 @@ pub(crate) struct AccountState {
     pub credits: Option<CreditsView>,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
+    /// The machine homes being deleted, until the log and the server agree
+    /// each is gone.
+    pub deletions: BTreeMap<HomeId, DeletionState>,
     /// The models a user may choose.
     pub models: Vec<ModelView>,
     /// Where the copy of the log is, as the backend reports it.
@@ -217,6 +221,7 @@ impl AccountState {
             selected: None,
             credits: None,
             credit_history: None,
+            deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
             markdown: HashMap::new(),
@@ -670,6 +675,39 @@ impl AccountState {
             .ok_or_else(|| ErrorView::new(ErrorKind::Other, "No such routine"))
     }
 
+    /// Starts deleting machine home `home`, whose name the user typed as
+    /// `name`: its id, and the `home` record that retires it, unless the log
+    /// has it retired already, as when an earlier deletion failed.
+    pub fn delete_home(
+        &mut self,
+        home: &str,
+        name: &str,
+    ) -> Result<(HomeId, Option<Body>), ErrorView> {
+        let id = helpers::parse_id::<HomeId>(home)?;
+        let refuse = |error: &str| ErrorView::new(ErrorKind::Other, error);
+        let found = self.model.home(&id);
+        let found = found
+            .filter(|found| !found.retired || self.deletions.contains_key(&id));
+        let found = found.ok_or_else(|| refuse("No such home"))?;
+        if found.home_kind != LogHomeKind::Machine {
+            return Err(refuse(
+                "The cloud home can't be deleted: it stays with the \
+                 account's desktop",
+            ));
+        }
+        if name.trim() != found.name {
+            return Err(refuse("That isn't the home's name"));
+        }
+        let retire = (!found.retired).then(|| {
+            Body::Home(Home {
+                retired: true,
+                ..found.clone()
+            })
+        });
+        self.deletions.insert(id, DeletionState::Asked);
+        Ok((id, retire))
+    }
+
     /// `home`, unless it is retired.
     pub fn known_home(&self, home: &str) -> Result<HomeId, ErrorView> {
         let id = helpers::parse_id::<HomeId>(home)?;
@@ -923,12 +961,14 @@ impl AccountState {
         routines.map(view).collect()
     }
 
-    /// Every home but the retired.
+    /// Every home but the retired, unless its deletion isn't done.
     pub fn home_views(&self) -> Vec<HomeView> {
         let selected = self.new_chat_home();
         self.model
             .homes()
-            .filter(|home| !home.retired)
+            .filter(|home| {
+                !home.retired || self.deletions.contains_key(&home.home)
+            })
             .filter_map(|home| {
                 let kind = match home.home_kind {
                     LogHomeKind::Cloud => HomeKind::Cloud,
@@ -940,12 +980,18 @@ impl AccountState {
                     None if kind == HomeKind::Cloud => HomeState::Asleep,
                     None => HomeState::Offline,
                 };
+                let deletion =
+                    (kind == HomeKind::Machine).then(|| DeletionView {
+                        warning: helpers::deletion_warning(&home.name),
+                        state: self.deletions.get(&home.home).cloned(),
+                    });
                 Some(HomeView {
                     id: home.home.to_string(),
                     kind,
                     name: home.name.clone(),
                     selected: selected == Some(home.home),
                     state,
+                    deletion,
                 })
             })
             .collect()
@@ -978,6 +1024,16 @@ mod helpers {
     use std::str::FromStr;
 
     use super::*;
+
+    /// What deleting machine home `name` does, which the user reads before
+    /// confirming.
+    pub(super) fn deletion_warning(name: &str) -> String {
+        format!(
+            "{name} leaves your account for good: its agent stops and won't \
+             start again, and its key is revoked. Its chats stay, to read, \
+             but take no new messages. Nothing on that machine is deleted."
+        )
+    }
 
     /// A line of the credit history, as a row shows it.
     pub(super) fn credit_entry(entry: &CreditEntry) -> CreditEntryView {

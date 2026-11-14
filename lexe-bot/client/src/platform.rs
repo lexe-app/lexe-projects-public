@@ -260,6 +260,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Delete,
 }
 
 /// An HTTP response, whatever its status.

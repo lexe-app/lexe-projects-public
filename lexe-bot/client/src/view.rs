@@ -488,6 +488,34 @@ pub struct HomeView {
     /// Where a new chat goes.
     pub selected: bool,
     pub state: HomeState,
+    /// What deleting it does, and how far a deletion is; `None` for a home
+    /// that can't be deleted, as the cloud home, which stays with the
+    /// account's desktop.
+    pub deletion: Option<DeletionView>,
+}
+
+/// Deleting a machine home with `delete_home`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct DeletionView {
+    /// What it does, for the user to read before confirming.
+    pub warning: String,
+    /// How far a deletion is, if one was asked for. Once done, the home
+    /// leaves `homes`.
+    pub state: Option<DeletionState>,
+}
+
+/// How far deleting a home is, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeletionState {
+    /// Retiring it in the log, which waits for the server to take it.
+    Asked,
+    /// The server forgets it.
+    Working,
+    /// The server didn't, saying why; `delete_home` tries again.
+    Failed { error: ErrorView },
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

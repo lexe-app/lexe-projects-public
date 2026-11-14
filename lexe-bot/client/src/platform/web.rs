@@ -257,6 +257,7 @@ impl Platform for WebPlatform {
                 Method::Get => "GET",
                 Method::Post => "POST",
                 Method::Put => "PUT",
+                Method::Delete => "DELETE",
             });
             let headers = Headers::new().map_err(network)?;
             for (name, value) in &request.headers {

@@ -63,8 +63,8 @@ use crate::{
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     view::{
-        ComputerView, CreditsView, ErrorKind, ErrorView, HomeState,
-        PairingState, SessionStep, SessionTask, SyncState, WakeStep,
+        ComputerView, CreditsView, DeletionState, ErrorKind, ErrorView,
+        HomeState, PairingState, SessionStep, SessionTask, SyncState, WakeStep,
     },
 };
 
@@ -96,6 +96,8 @@ pub enum Scenario {
     SyncRefused,
     /// Signed in, with the cloud home's start failed, as each wake's does.
     CloudStartFailed,
+    /// Signed in, where the server fails to delete a machine home.
+    DeleteFails,
 }
 
 impl FromStr for Scenario {
@@ -221,6 +223,8 @@ impl Backend for FakeBackend {
             Effect::Wake(home) => Box::pin(async move { ctx.wake(home).await }),
             Effect::Credits { read, before } =>
                 Box::pin(async move { ctx.credit_page(read, before).await }),
+            Effect::DeleteHome(home) =>
+                Box::pin(async move { ctx.delete_home(home).await }),
             Effect::Pair { home, code } =>
                 Box::pin(async move { ctx.pair(home, code).await }),
         };
@@ -489,7 +493,8 @@ impl Ctx {
             Scenario::SignedIn
             | Scenario::SyncOffline
             | Scenario::SyncRefused
-            | Scenario::CloudStartFailed => {
+            | Scenario::CloudStartFailed
+            | Scenario::DeleteFails => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -534,7 +539,8 @@ impl Ctx {
             Scenario::SignedOut
             | Scenario::SignedIn
             | Scenario::InviteRequired
-            | Scenario::SignUpUnfinished => (),
+            | Scenario::SignUpUnfinished
+            | Scenario::DeleteFails => (),
         }
         account
     }
@@ -608,6 +614,44 @@ impl Ctx {
             self.platform
                 .spawn(Box::pin(async move { ctx.wake(home).await }));
         }
+    }
+
+    /// Deletes machine home `home` as the server does, once the client's log
+    /// has it retired: or, in [`Scenario::DeleteFails`], fails to.
+    async fn delete_home(&self, home: HomeId) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let retired = || {
+            client.read(|state| {
+                let account = state.session.account()?;
+                let found = account.state.model.home(&home);
+                Some(found.is_some_and(|found| found.retired))
+            })
+        };
+        loop {
+            match retired() {
+                Some(true) => break,
+                Some(false) => self.platform.sleep(Self::LATENCY).await,
+                None => return,
+            }
+        }
+        let deletion = |state| {
+            client.update_account(|account| {
+                account.state.deletions.insert(home, state);
+            });
+        };
+        deletion(DeletionState::Working);
+        self.platform.sleep(Self::LATENCY).await;
+        if self.scenario == Scenario::DeleteFails {
+            let error = "lexe.bot couldn't delete it. Try again.";
+            let error = ErrorView::new(ErrorKind::Other, error);
+            return deletion(DeletionState::Failed { error });
+        }
+        client.update_account(|account| {
+            account.state.deletions.remove(&home);
+            account.state.connections.remove(&home);
+        });
     }
 
     /// Answers a read of the credit history as the server does, a while
@@ -2173,9 +2217,9 @@ mod test {
         update::Update,
         view::{
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
-            ChatView, CreditHistoryView, CreditKind, ErrorView, HomeView,
-            ModelView, RoutineView, RunView, ScheduleView, SessionView,
-            SettingsView, ToolStatus, TurnOutcome,
+            ChatView, CreditHistoryView, CreditKind, DeletionState, ErrorView,
+            HomeView, ModelView, RoutineView, RunView, ScheduleView,
+            SessionView, SettingsView, ToolStatus, TurnOutcome,
         },
     };
 
@@ -2447,6 +2491,62 @@ mod test {
         assert_eq!(ui.mirror.homes.len(), 1);
     }
 
+    /// A machine home deletes once the user types its name, after saying
+    /// what it does; the cloud home can't be deleted. Where the server
+    /// fails, the home stays, saying why, and asking again tries again.
+    #[tokio::test(start_paused = true)]
+    async fn deletes_a_machine_home() {
+        for scenario in [Scenario::SignedIn, Scenario::DeleteFails] {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            let find = |m: &Mirror, kind| {
+                m.homes.iter().find(|h| h.kind == kind).cloned()
+            };
+            let cloud = find(&ui.mirror, crate::view::HomeKind::Cloud).unwrap();
+            let laptop =
+                find(&ui.mirror, crate::view::HomeKind::Machine).unwrap();
+            assert_eq!(cloud.deletion, None);
+            let deletion = laptop.deletion.clone().unwrap();
+            assert!(deletion.warning.contains("Nothing on that machine"));
+            assert_eq!(deletion.state, None);
+
+            let delete = |home: &HomeView, name: &str| Intent::DeleteHome {
+                home: home.id.clone(),
+                name: name.to_owned(),
+            };
+            client.dispatch(delete(&cloud, "Cloud"));
+            client.dispatch(delete(&laptop, "Work laptp"));
+            let laptop_state = |m: &Mirror| {
+                let laptop = m.homes.iter().find(|h| h.id == laptop.id);
+                laptop.map(|h| h.deletion.clone().unwrap().state)
+            };
+            assert_eq!(laptop_state(&ui.mirror), Some(None));
+
+            client.dispatch(delete(&laptop, "Work laptop"));
+            let working = |m: &Mirror| {
+                matches!(laptop_state(m), Some(Some(DeletionState::Working)))
+            };
+            ui.until("working", working).await;
+            match scenario {
+                Scenario::DeleteFails => {
+                    let failed = |m: &Mirror| {
+                        matches!(
+                            laptop_state(m),
+                            Some(Some(DeletionState::Failed { .. }))
+                        )
+                    };
+                    ui.until("failed", failed).await;
+                    client.dispatch(delete(&laptop, "Work laptop"));
+                    ui.until("working again", working).await;
+                    ui.until("failed again", failed).await;
+                }
+                _ => ui.until("gone", |m| laptop_state(m).is_none()).await,
+            }
+            assert_eq!(ui.errors.len(), 2, "{:?}", ui.errors);
+        }
+    }
+
     /// The credit history reads a page at a time, newest first, with the
     /// first page's balance and the plan, each entry in words, until no page
     /// is left; reading from the top starts over.
@@ -2505,6 +2605,7 @@ mod test {
             ("sync_offline", Scenario::SyncOffline),
             ("sync_refused", Scenario::SyncRefused),
             ("cloud_start_failed", Scenario::CloudStartFailed),
+            ("delete_fails", Scenario::DeleteFails),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

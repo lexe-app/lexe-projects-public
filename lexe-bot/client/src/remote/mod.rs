@@ -241,6 +241,10 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.wake(home).await })
             }
+            Effect::DeleteHome(home) => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.delete_home(home).await })
+            }
             Effect::Credits { read, before } => {
                 let ctx = ctx.clone();
                 Box::pin(

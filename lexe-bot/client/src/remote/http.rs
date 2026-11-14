@@ -101,6 +101,15 @@ impl Http {
         self.send(Method::Put, path, Some(body), token, max).await
     }
 
+    pub async fn delete<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
+        let max = Self::MAX_RESPONSE;
+        self.send(Method::Delete, path, None, token, max).await
+    }
+
     async fn send<T: DeserializeOwned>(
         &self,
         method: Method,

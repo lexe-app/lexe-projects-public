@@ -268,6 +268,25 @@ balance_micro: number,
 balance: string, };
 
 /**
+ * How far deleting a home is, tagged by its `kind`.
+ */
+export type DeletionState = { "kind": "asked" } | { "kind": "working" } | { "kind": "failed", error: ErrorView, };
+
+/**
+ * Deleting a machine home with `delete_home`.
+ */
+export type DeletionView = { 
+/**
+ * What it does, for the user to read before confirming.
+ */
+warning: string, 
+/**
+ * How far a deletion is, if one was asked for. Once done, the home
+ * leaves `homes`.
+ */
+state: DeletionState | null, };
+
+/**
  * A deployment of lexe.bot and the lexe.cloud it uses.
  */
 export type Environment = "dev" | "staging" | "prod";
@@ -290,7 +309,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -310,7 +329,13 @@ name: string,
 /**
  * Where a new chat goes.
  */
-selected: boolean, state: HomeState, };
+selected: boolean, state: HomeState, 
+/**
+ * What deleting it does, and how far a deletion is; `None` for a home
+ * that can't be deleted, as the cloud home, which stays with the
+ * account's desktop.
+ */
+deletion: DeletionView | null, };
 
 /**
  * A span of text, tagged by its `kind`.
@@ -343,7 +368,7 @@ code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
 
 /**
  * An item of a list.

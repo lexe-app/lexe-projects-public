@@ -12,7 +12,8 @@ use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
     api::{
-        BotErrorKind, ErrorResponse, HomeStatus, HomesResponse, TokenMessage,
+        BotErrorKind, Empty, ErrorResponse, HomeStatus, HomesResponse,
+        TokenMessage,
     },
     ids::{AccountNumber, HomeId},
     log::{Body, HomeKind},
@@ -29,8 +30,8 @@ use crate::{
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
     view::{
-        ComputerView, ErrorKind, ErrorView, HomeState, PairingState, SyncState,
-        WakeStep,
+        ComputerView, DeletionState, ErrorKind, ErrorView, HomeState,
+        PairingState, SyncState, WakeStep,
     },
 };
 
@@ -103,6 +104,11 @@ impl Ctx {
         true => Duration::from_millis(250),
         false => Duration::from_secs(5),
     };
+    /// How often a deletion looks for its home retired in the log.
+    const RETIRE_POLL: Duration = match cfg!(test) {
+        true => Duration::from_millis(20),
+        false => Duration::from_millis(250),
+    };
     /// How often the homes' states are read while the account is unlocked.
     const HOMES_POLL: Duration = match cfg!(test) {
         true => Duration::from_millis(100),
@@ -136,6 +142,45 @@ impl Ctx {
         self.show_homes(homes.homes).await
     }
 
+    /// Deletes machine home `home` from the server, once the log has it
+    /// retired: then the server forgets it, its key and its place in the
+    /// quota. Before that, the log could bring it back.
+    pub(super) async fn delete_home(&self, home: HomeId) {
+        loop {
+            let retired = self.read_account(|account| {
+                let found = account.state.model.home(&home);
+                found.is_some_and(|found| found.retired)
+            });
+            match retired {
+                Ok(true) => break,
+                Ok(false) => self.platform.sleep(Self::RETIRE_POLL).await,
+                Err(_) => return,
+            }
+        }
+        let deletion = |state| {
+            self.update_account(|account| {
+                account.state.deletions.insert(home, state);
+            });
+        };
+        deletion(DeletionState::Working);
+        let deleted = async {
+            let token = self.token().await?;
+            let path = format!("/homes/{home}");
+            self.bot.delete::<Empty>(&path, Some(&token)).await?;
+            Ok::<_, TaskError>(())
+        };
+        match deleted.await {
+            Ok(()) => {
+                self.update_account(|account| {
+                    account.state.deletions.remove(&home);
+                    account.state.connections.remove(&home);
+                });
+            }
+            Err(TaskError::Stopped) => (),
+            Err(e) => deletion(DeletionState::Failed { error: e.view() }),
+        }
+    }
+
     /// Acts again on what the server last said of the homes, once the
     /// replica is up to date: a home that the log names only now, as after
     /// a sign-in, waits for no other read.
@@ -151,6 +196,28 @@ impl Ctx {
     ) -> Result<(), TaskError> {
         if let Err(e) = self.repair_home().await {
             self.error(e);
+        }
+        // A machine home the log retired, which the server still lists, as
+        // when the app closed before it was deleted, is deleted now.
+        let undeleted = self.update_account(|account| {
+            let state = &mut account.state;
+            let homes = homes.iter().filter(|h| h.kind == HomeKind::Machine);
+            let retired = homes.filter(|h| {
+                let found = state.model.home(&h.home);
+                found.is_some_and(|found| found.retired)
+                    && !state.deletions.contains_key(&h.home)
+            });
+            let retired = retired.map(|h| h.home).collect::<Vec<_>>();
+            for home in &retired {
+                state.deletions.insert(*home, DeletionState::Asked);
+            }
+            retired
+        });
+        for home in undeleted.into_iter().flatten() {
+            let ctx = self.clone();
+            self.spawn_task(Box::pin(
+                async move { ctx.delete_home(home).await },
+            ));
         }
         // Only a home the log names is reached: the server's word adds none.
         let known = self.read_account(|account| {

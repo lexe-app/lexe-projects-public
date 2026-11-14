@@ -150,6 +150,12 @@ pub enum Intent {
         home: String,
         code: String,
     },
+    /// Deletes machine home `home` for good, with its name as the user typed
+    /// it to confirm, which must be the home's. The cloud home can't be.
+    DeleteHome {
+        home: String,
+        name: String,
+    },
 
     // --- Credit --- //
     /// Reads the credit history's first page, which `credit_history` then
