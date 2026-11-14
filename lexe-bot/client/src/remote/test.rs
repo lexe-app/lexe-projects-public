@@ -327,7 +327,7 @@ impl Servers {
         Ok(json!(BotAccount {
             account: number,
             email: None,
-            balance_cents: 500,
+            balance_micro: 5_000_000,
             homes: Vec::new(),
         }))
     }

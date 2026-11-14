@@ -41,7 +41,7 @@
 //! - `GET /v1/admin/accounts` ([`AccountsQuery`]), account (an admin's): →
 //!   [`AccountsResponse`].
 //! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
-//!   lexe.cloud's `AdjustRequest` → nothing (204).
+//!   [`AdjustRequest`] → nothing (204).
 //! - `POST /v1/admin/invites`, account (an admin's): → [`InviteResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
@@ -292,8 +292,8 @@ pub struct SetPasswordRequest {
 pub struct Account {
     pub account: AccountNumber,
     pub email: Option<String>,
-    /// Prepaid credit in USD cents: the plan's credit less usage.
-    pub balance_cents: i64,
+    /// Prepaid credit in USD micro-dollars: the plan's credit less usage.
+    pub balance_micro: i64,
     pub homes: Vec<HomeStatus>,
 }
 
@@ -494,8 +494,8 @@ impl AccountsQuery {
 pub struct AccountRow {
     pub account: AccountNumber,
     pub email: Option<String>,
-    /// USD cents.
-    pub balance_cents: i64,
+    /// USD micro-dollars.
+    pub balance_micro: i64,
     /// How many homes it has, its cloud home included.
     pub homes: u32,
     /// When its desktop was held for want of credit, in unix seconds, if
@@ -503,6 +503,24 @@ pub struct AccountRow {
     pub held_at: Option<u64>,
     /// Unix seconds.
     pub created_at: u64,
+}
+
+/// `POST /v1/admin/accounts/{account}/adjust`: credits or debits the
+/// account by hand.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdjustRequest {
+    /// USD micro-dollars: positive to credit, negative to debit; not zero,
+    /// and at most [`Self::MAX_MICRO`] either way.
+    pub micro: i64,
+    /// Why, which the account sees in its ledger. Not empty, and at most
+    /// [`Self::MAX_NOTE_LEN`] characters.
+    pub note: String,
+}
+
+impl AdjustRequest {
+    /// $10,000.
+    pub const MAX_MICRO: i64 = 10_000_000_000;
+    pub const MAX_NOTE_LEN: usize = 200;
 }
 
 /// `POST /v1/admin/invites`: an invite, which one signup may use.
@@ -990,13 +1008,13 @@ mod test {
             &Account {
                 account: account(),
                 email: Some("max@example.com".to_owned()),
-                balance_cents: 500,
+                balance_micro: 5_000_000,
                 homes: vec![home.clone()],
             },
             json!({
                 "account": 1_234_567_890,
                 "email": "max@example.com",
-                "balance_cents": 500,
+                "balance_micro": 5_000_000,
                 "homes": [home_json.clone()],
             }),
         );
@@ -1161,7 +1179,7 @@ mod test {
         let row = AccountRow {
             account: account(),
             email: None,
-            balance_cents: -5,
+            balance_micro: -50_000,
             homes: 2,
             held_at: Some(NOW),
             created_at: NOW,
@@ -1175,7 +1193,7 @@ mod test {
                 "accounts": [{
                     "account": 1_234_567_890,
                     "email": null,
-                    "balance_cents": -5,
+                    "balance_micro": -50_000,
                     "homes": 2,
                     "held_at": NOW,
                     "created_at": NOW,
@@ -1188,6 +1206,13 @@ mod test {
         };
         assert_round_trips(&invite, json!({ "code": "secret" }));
         assert!(!format!("{invite:?}").contains("secret"));
+        assert_round_trips(
+            &AdjustRequest {
+                micro: -2_500,
+                note: "Refund".to_owned(),
+            },
+            json!({ "micro": -2_500, "note": "Refund" }),
+        );
     }
 
     #[test]

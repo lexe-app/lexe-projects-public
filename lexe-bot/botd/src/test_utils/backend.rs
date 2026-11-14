@@ -700,7 +700,7 @@ async fn account(
     Json(Account {
         account: password.account,
         email: None,
-        balance_cents: 0,
+        balance_micro: 0,
         homes: Vec::new(),
     })
     .into_response()
