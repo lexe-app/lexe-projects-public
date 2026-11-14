@@ -32,6 +32,8 @@
 //! - `DELETE /v1/homes/{home}`, account: → [`Empty`].
 //! - `GET /v1/homes`, account: → [`HomesResponse`].
 //! - `POST /v1/homes/{home}/wake`, account: → [`HomeStatus`].
+//! - `PUT /v1/homes/{home}/desktop`, account: [`PutDesktopRequest`] →
+//!   [`HomeStatus`].
 //! - `POST /v1/home/start`, agent: [`HomeStartRequest`] →
 //!   [`HomeStartResponse`].
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
@@ -811,6 +813,14 @@ pub struct PutHomeRequest {
     pub name: String,
 }
 
+/// `PUT /v1/homes/{home}/desktop`: makes the cloud home a desktop, if it
+/// has none, as signup does.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PutDesktopRequest {
+    /// lexe.cloud's `sponsor_grant`, as a [`CloudSignup`]'s.
+    pub grant: CloudSignedRequest,
+}
+
 /// `GET /v1/homes`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomesResponse {
@@ -844,7 +854,8 @@ pub struct DeletedDesktop {
     /// When, in unix seconds: files from before then are gone.
     pub at: u64,
     /// Whether another desktop was made since. Until one is, the home has
-    /// none, and a wake answers 409 `NoComputer`.
+    /// none, a wake answers 409 `NoComputer`, and
+    /// `PUT /v1/homes/{home}/desktop` makes one.
     pub replaced: bool,
 }
 
@@ -1243,14 +1254,16 @@ pub enum BotErrorKind {
     InviteRequired = 111,
     /// The account's log, blobs or homes would exceed its quota.
     QuotaExceeded = 112,
-    /// Another signup for this desktop is under way: wait and try again.
+    /// Another signup, or make, of this desktop is under way: wait and try
+    /// again.
     SignupPending = 113,
     /// The plan has a card subscription, so it can't be paid for or comped
     /// another way until that ends.
     CardSubscription = 114,
     /// Another payment is pending: wait until it is paid, fails or expires.
     PaymentPending = 115,
-    /// The cloud home has no desktop, as its last was deleted.
+    /// The cloud home has no desktop, as its last was deleted:
+    /// `PUT /v1/homes/{home}/desktop` makes another.
     NoComputer = 116,
 }
 
