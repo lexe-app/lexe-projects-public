@@ -360,6 +360,13 @@ impl BotSeed {
         RootSecret::new(Secret::new(self.derive(b"lexe.cloud root secret")))
     }
 
+    /// The agent secret `A` that the account's homes hold, through `R` and
+    /// its host secret `H`.
+    pub fn derive_agent_secret(&self) -> AgentSecret {
+        let host = self.derive_root_secret().derive_host_secret();
+        AgentSecret::from_host_secret(&host)
+    }
+
     pub fn recovery_code(&self) -> RecoveryCode {
         let seed = self.0.expose_secret();
         let checksum = sha256::digest(seed);
@@ -882,6 +889,8 @@ mod test {
             hex::encode(agent.expose_secret()),
             "1d40d711b24882d255726c26d0fdfb58e702ef280112adcb9bc87f3acb186f8b",
         );
+        let derived = seed.derive_agent_secret();
+        assert_eq!(derived.expose_secret(), agent.expose_secret());
         assert_eq!(
             agent.derive_agent_key_pair().public_key().to_string(),
             "eaf3db55848cd49b290e694df5e237d27cde0945fe0596f667308cb869573f45",
