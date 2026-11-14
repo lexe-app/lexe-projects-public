@@ -33,7 +33,7 @@ use std::{
 use lexe_bot_core::{
     api::{
         AlarmOutcome, CreditEntry, CreditKind as CreditEntryKind, CreditsQuery,
-        CreditsResponse, PlanStatus,
+        CreditsResponse, PayMethod, PlanState, PlanStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -1681,6 +1681,8 @@ impl World {
             name: "Monthly".to_owned(),
             paid_until: now / 1000 + 20 * 24 * 60 * 60,
             renews: true,
+            state: PlanState::Active,
+            method: PayMethod::Card,
         });
         world.account = AccountNumber::new(1_234_567_890).expect("10 digits");
         let other = world.next_id::<WriterId>();

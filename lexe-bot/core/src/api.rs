@@ -44,6 +44,8 @@
 //!   [`AccountsResponse`].
 //! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
 //!   [`AdjustRequest`] → nothing (204).
+//! - `POST /v1/admin/accounts/{account}/plan`, account (an admin's):
+//!   [`PlanRequest`] → [`PlanStatus`].
 //! - `POST /v1/admin/invites`, account (an admin's): [`InviteRequest`] →
 //!   [`InviteResponse`].
 //! - `GET /v1/admin/invites`, account (an admin's): → [`InvitesResponse`].
@@ -336,14 +338,85 @@ pub struct CreditsResponse {
     pub next: Option<String>,
 }
 
-/// An account's monthly plan.
+/// An account's monthly plan. Its months form a chain from its first
+/// payment, each ending on that day of the month, or a short month's last.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanStatus {
     pub name: String,
     /// When the months paid for end, in unix seconds.
     pub paid_until: u64,
-    /// Whether it renews then, or lapses.
+    /// Whether a payment for the next month is due then. If not, it lapses
+    /// then.
     pub renews: bool,
+    pub state: PlanState,
+    /// How the last month was paid for.
+    pub method: PayMethod,
+}
+
+/// Where an account's plan stands.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    /// Paid for, or a renewal is due and within its grace: the account may
+    /// spend.
+    Active,
+    /// Its months ended: the account may spend nothing until it pays for
+    /// each month since, up to and including the current one.
+    Lapsed,
+    /// Lapsed 45 days: the next payment starts a new chain, owing nothing
+    /// for the gap.
+    Broken,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How a plan or a payment is paid.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PayMethod {
+    /// By card, through Stripe.
+    Card,
+    /// Given by Lexe's hand.
+    Comp,
+    /// In dev, which fakes money: a plan that never ends.
+    Dev,
+    /// A method this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a payment is for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentPurpose {
+    /// Months of the plan.
+    Plan,
+    /// A purpose this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A payment's state: pending, then paid, failed or expired. An expired
+/// payment is still paid if its provider later says so.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentState {
+    Pending,
+    Paid,
+    Failed,
+    Expired,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Months of a plan, from one end of its chain to a later one, in unix
+/// seconds.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Period {
+    pub from: u64,
+    pub to: u64,
 }
 
 /// A line of an account's credit history, as its user would recognize it.
@@ -639,6 +712,22 @@ pub struct AdjustRequest {
 impl AdjustRequest {
     /// $10,000.
     pub const MAX_MICRO: i64 = 10_000_000_000;
+    pub const MAX_NOTE_LEN: usize = 200;
+}
+
+/// `POST /v1/admin/accounts/{account}/plan`: comps the account months of
+/// its plan, which extend its chain as a payment's would.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanRequest {
+    /// From 1 to [`Self::MAX_MONTHS`].
+    pub months: u32,
+    /// Why, which the account sees in its ledger. Not empty, and at most
+    /// [`Self::MAX_NOTE_LEN`] characters.
+    pub note: String,
+}
+
+impl PlanRequest {
+    pub const MAX_MONTHS: u32 = 24;
     pub const MAX_NOTE_LEN: usize = 200;
 }
 
@@ -1374,9 +1463,11 @@ mod test {
         let credits = CreditsResponse {
             balance_micro: 4_990_000,
             plan: Some(PlanStatus {
-                name: "Monthly".to_owned(),
+                name: "lexe.bot".to_owned(),
                 paid_until: NOW,
                 renews: true,
+                state: PlanState::Active,
+                method: PayMethod::Card,
             }),
             entries: vec![
                 CreditEntry {
@@ -1399,9 +1490,11 @@ mod test {
             json!({
                 "balance_micro": 4_990_000,
                 "plan": {
-                    "name": "Monthly",
+                    "name": "lexe.bot",
                     "paid_until": NOW,
                     "renews": true,
+                    "state": "active",
+                    "method": "card",
                 },
                 "entries": [
                     {
@@ -1422,6 +1515,10 @@ mod test {
         );
         let kind = serde_json::from_value::<CreditKind>(json!("refund"));
         assert_eq!(kind.unwrap(), CreditKind::Unknown);
+        let state = serde_json::from_value::<PlanState>(json!("paused"));
+        assert_eq!(state.unwrap(), PlanState::Unknown);
+        let method = serde_json::from_value::<PayMethod>(json!("cash"));
+        assert_eq!(method.unwrap(), PayMethod::Unknown);
     }
 
     #[test]
@@ -1456,6 +1553,13 @@ mod test {
                 owner: Some("dev@lexe.app".to_owned()),
             },
             json!({ "owner": "dev@lexe.app" }),
+        );
+        assert_round_trips(
+            &PlanRequest {
+                months: 3,
+                note: "Beta".to_owned(),
+            },
+            json!({ "months": 3, "note": "Beta" }),
         );
         let ownerless = serde_json::from_value::<InviteRequest>(json!({}));
         assert_eq!(ownerless.unwrap(), InviteRequest::default());
