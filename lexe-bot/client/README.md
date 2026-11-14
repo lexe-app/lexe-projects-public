@@ -177,6 +177,7 @@ takes by name, through the same reducers and views as the real client:
 | `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails |
 | `delete_fails` | signed in, where deleting a machine home ends `failed` |
 | `no_credit` | signed in, with the balance below zero: each turn ends `no_credit`, and waking the cloud home fails with an error of kind `no_credit` |
+| `credits_fail` | signed in, where the first read of each page of the credit history fails with a `network` error, and reading it again succeeds |
 
 ## Intents
 

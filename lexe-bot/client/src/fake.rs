@@ -101,6 +101,9 @@ pub enum Scenario {
     /// Signed in, with the balance below zero: each turn ends out of
     /// credit, and waking the cloud home is refused.
     NoCredit,
+    /// Signed in, where the first read of each page of the credit history
+    /// fails, as a network failure would, and reading it again succeeds.
+    CreditsFail,
 }
 
 impl FromStr for Scenario {
@@ -158,6 +161,9 @@ struct World {
     /// The credit history, newest first, and the plan.
     history: Vec<CreditEntry>,
     plan: Option<PlanStatus>,
+    /// The credit history's pages, by their offset, whose first read
+    /// failed, in [`Scenario::CreditsFail`].
+    failed_pages: BTreeSet<usize>,
 }
 
 /// A fake `botd`.
@@ -500,7 +506,8 @@ impl Ctx {
             | Scenario::SyncRefused
             | Scenario::CloudStartFailed
             | Scenario::DeleteFails
-            | Scenario::NoCredit => {
+            | Scenario::NoCredit
+            | Scenario::CreditsFail => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -522,8 +529,7 @@ impl Ctx {
         let state = &mut account.state;
         match self.scenario {
             Scenario::SyncOffline => {
-                let error = "Network error: lexe.bot can't be reached";
-                let error = ErrorView::new(ErrorKind::Network, error);
+                let error = Self::unreachable();
                 state.sync = SyncState::Offline { error };
             }
             Scenario::SyncRefused => {
@@ -547,9 +553,16 @@ impl Ctx {
             | Scenario::InviteRequired
             | Scenario::SignUpUnfinished
             | Scenario::DeleteFails
-            | Scenario::NoCredit => (),
+            | Scenario::NoCredit
+            | Scenario::CreditsFail => (),
         }
         account
+    }
+
+    /// What a network failure gives.
+    fn unreachable() -> ErrorView {
+        let message = "Network error: lexe.bot can't be reached";
+        ErrorView::new(ErrorKind::Network, message)
     }
 
     /// Why a cloud home's start failed, in [`Scenario::CloudStartFailed`].
@@ -663,9 +676,10 @@ impl Ctx {
 
     /// Answers a read of the credit history as the server does, a while
     /// later: the page after `before`, which this fake writes as an offset.
+    /// In [`Scenario::CreditsFail`], each page's first read fails.
     async fn credit_page(&self, read: u64, before: Option<String>) {
         self.platform.sleep(Self::LATENCY).await;
-        let world = self.lock();
+        let mut world = self.lock();
         let offset = before.as_deref().and_then(|before| {
             before
                 .strip_prefix(Self::PAGE_PREFIX)?
@@ -675,16 +689,22 @@ impl Ctx {
         let len = world.history.len();
         let start = offset.unwrap_or(0).min(len);
         let end = (start + CreditsQuery::DEFAULT_LIMIT as usize).min(len);
-        let page = CreditsResponse {
-            balance_micro: world.balance_micro,
-            plan: world.plan.clone(),
-            entries: world.history[start..end].to_vec(),
-            next: (end < len).then(|| format!("{}{end}", Self::PAGE_PREFIX)),
+        let fails = self.scenario == Scenario::CreditsFail
+            && world.failed_pages.insert(start);
+        let page = match fails {
+            true => Err(Self::unreachable()),
+            false => Ok(CreditsResponse {
+                balance_micro: world.balance_micro,
+                plan: world.plan.clone(),
+                entries: world.history[start..end].to_vec(),
+                next: (end < len)
+                    .then(|| format!("{}{end}", Self::PAGE_PREFIX)),
+            }),
         };
         drop(world);
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                account.state.credits_read(read, before.is_none(), Ok(page));
+                account.state.credits_read(read, before.is_none(), page);
             });
         }
     }
@@ -1502,6 +1522,7 @@ impl World {
             balance_micro: 10_000_000,
             history: Vec::new(),
             plan: None,
+            failed_pages: BTreeSet::new(),
         }
     }
 
@@ -2567,6 +2588,33 @@ mod test {
         }
     }
 
+    /// In `credits_fail`, each page's first read fails, keeping the rows
+    /// read so far, and reading it again succeeds.
+    #[tokio::test(start_paused = true)]
+    async fn fails_each_credit_page_once() {
+        let client = client(Scenario::CreditsFail);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let read = |len: usize, failed: bool| {
+            move |m: &Mirror| {
+                m.credit_history.as_ref().is_some_and(|h| {
+                    !h.loading
+                        && h.entries.len() == len
+                        && h.error.is_some() == failed
+                })
+            }
+        };
+
+        client.dispatch(Intent::OpenCredits);
+        ui.until("the first page failed", read(0, true)).await;
+        client.dispatch(Intent::RefreshCredits);
+        ui.until("the first page", read(50, false)).await;
+        client.dispatch(Intent::MoreCredits);
+        ui.until("the next page failed", read(50, true)).await;
+        client.dispatch(Intent::MoreCredits);
+        ui.until("the next page", read(100, false)).await;
+    }
+
     /// The credit history reads a page at a time, newest first, with the
     /// first page's balance and the plan, each entry in words, until no page
     /// is left; reading from the top starts over.
@@ -2631,6 +2679,7 @@ mod test {
             ("cloud_start_failed", Scenario::CloudStartFailed),
             ("delete_fails", Scenario::DeleteFails),
             ("no_credit", Scenario::NoCredit),
+            ("credits_fail", Scenario::CreditsFail),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
