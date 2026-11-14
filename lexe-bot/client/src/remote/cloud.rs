@@ -98,6 +98,7 @@ impl Ctx {
         self.bot
             .post::<_, HomeStatus>(&path, &Empty {}, Some(&token))
             .await?;
+        self.expect_start(home);
         let (desktop, placement) = self.placed().await?;
 
         step(WakeStep::Verifying);
@@ -107,6 +108,7 @@ impl Ctx {
         self.provision(home, &desktop, &placement, &attested)
             .await?;
         self.check_current()?;
+        self.expect_start(home);
 
         // `botd` starts now: its session follows once it is up.
         step(WakeStep::Starting);

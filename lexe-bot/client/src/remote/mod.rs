@@ -97,6 +97,9 @@ struct Shared {
     tasks: Vec<Task>,
     /// The cloud homes waking, each by one task.
     waking: BTreeSet<HomeId>,
+    /// The cloud homes this client woke, by when, in unix milliseconds,
+    /// their `botd` should be up.
+    starting: BTreeMap<HomeId, u64>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the outbox's keeper that the outbox changed.
@@ -609,6 +612,7 @@ impl Ctx {
             shared.cloud_token = None;
             shared.sessions.clear();
             shared.waking.clear();
+            shared.starting.clear();
             shared.outbox = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };

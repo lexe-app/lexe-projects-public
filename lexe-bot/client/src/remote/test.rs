@@ -1472,13 +1472,15 @@ async fn wakes_and_provisions_the_cloud_home() {
         })
         .await;
 
-    // Its `botd` isn't up yet, so the relay says so, and the client waits
-    // for a wake rather than call again.
+    // Its `botd` never comes up, and the relay says so: the client tries
+    // again while the home has time to start, then waits for a wake.
     watch
         .until("asleep", |w| state(w) == Some(HomeState::Asleep))
         .await;
+    let relayed = platform.servers().relayed[&home];
+    assert!(relayed > 1, "{relayed}");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(platform.servers().relayed[&home], 1);
+    assert_eq!(platform.servers().relayed[&home], relayed);
     client.dispatch(Intent::Focus { chat: None });
     for _ in 0..100 {
         if platform.servers().wakes == 2 {
@@ -1515,6 +1517,60 @@ async fn wakes_and_provisions_the_cloud_home() {
             "account_pk": keys.1,
         })
     );
+}
+
+/// A cloud home this client woke shows that it starts, never that it
+/// sleeps, while the relay says its `botd` isn't up yet, and its session
+/// opens soon after `botd` connects.
+#[tokio::test]
+async fn waits_for_a_woken_home_to_start() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+    let asleep = std::cell::Cell::new(false);
+    let saw = |w: &Watch, done: bool| {
+        asleep.set(asleep.get() || state(w) == Some(HomeState::Asleep));
+        done
+    };
+
+    // Asleep until the wake, then never again.
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let waking = |w: &Watch| matches!(state(w), Some(HomeState::Waking { .. }));
+    watch.until("waking", waking).await;
+    let starting = Some(HomeState::Waking {
+        step: WakeStep::Starting,
+    });
+    watch
+        .until("starting", |w| saw(w, state(w) == starting))
+        .await;
+
+    // The relay refuses while `botd` starts, then it connects.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let writer = Writer::of(&client);
+    platform.servers().botds.insert(
+        home,
+        FakeBotd {
+            psk: writer.agent.derive_session_psk(&home),
+            config: HomeSessionConfig {
+                home,
+                account_pk: *writer.account_key.public_key(),
+                paired: None,
+            },
+            code: None,
+            received: Arc::new(Mutex::new(Vec::new())),
+        },
+    );
+    let connected = std::time::Instant::now();
+    let online = |w: &Watch| matches!(state(w), Some(HomeState::Online { .. }));
+    watch.until("online", |w| saw(w, online(w))).await;
+    assert!(connected.elapsed() < Duration::from_secs(1));
+    assert!(!asleep.get());
+    assert!(platform.servers().relayed[&home] > 1);
 }
 
 /// Sessions with homes that are up, and pairing with a machine home.
@@ -2629,15 +2685,17 @@ async fn refuses_a_blank_disk_it_knew() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(platform.servers().provisioned[0].expect_existing);
-    // It was asleep before the wake: its end is the wake's last step, then
-    // the relay saying `botd` isn't up yet.
+    // The wake is over once its home's session is tried.
     let starting = Some(HomeState::Waking {
         step: WakeStep::Starting,
     });
     watch.until("started", |w| state(w) == starting).await;
-    watch
-        .until("asleep", |w| state(w) == Some(HomeState::Asleep))
-        .await;
+    for _ in 0..500 {
+        if platform.servers().relayed.contains_key(&home) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     platform.servers().disk = Some(DataDiskState::Blank);
     client.dispatch(Intent::Wake {

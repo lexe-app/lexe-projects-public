@@ -470,18 +470,18 @@ impl Ctx {
             }
             fake.waking = true;
         }
+        // As the real client shows it: starting until `botd` is up and its
+        // session opens.
         let steps = [
             (WakeStep::Placing, 1200),
             (WakeStep::Verifying, 700),
             (WakeStep::Provisioning, 600),
-            (WakeStep::Starting, 600),
+            (WakeStep::Starting, 2000),
         ];
         for (step, millis) in steps {
             self.connection(home, HomeState::Waking { step });
             self.platform.sleep(Duration::from_millis(millis)).await;
         }
-        self.connection(home, HomeState::Connecting);
-        self.platform.sleep(Duration::from_millis(300)).await;
         {
             let mut world = self.lock();
             let fake = world.home(home);

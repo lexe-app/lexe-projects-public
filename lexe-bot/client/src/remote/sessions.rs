@@ -84,6 +84,23 @@ enum Ended {
 impl Ctx {
     /// Where the device keeps the [`MadeHome`].
     pub(super) const MADE_HOME: &str = "made-home";
+    /// How long a cloud home that this client woke, or provisioned, has to
+    /// start: until then, the relay saying its `botd` isn't connected means
+    /// it is still starting.
+    const START_GRACE: Duration = match cfg!(test) {
+        true => Duration::from_secs(2),
+        false => Duration::from_secs(60),
+    };
+    /// How soon a session with a home that is starting is tried again: at
+    /// first, and at most.
+    const START_RETRY: Duration = match cfg!(test) {
+        true => Duration::from_millis(50),
+        false => Duration::from_secs(1),
+    };
+    const START_RETRY_MAX: Duration = match cfg!(test) {
+        true => Duration::from_millis(250),
+        false => Duration::from_secs(5),
+    };
     /// How often the homes' states are read while the account is unlocked.
     const HOMES_POLL: Duration = match cfg!(test) {
         true => Duration::from_millis(100),
@@ -205,6 +222,34 @@ impl Ctx {
         }));
     }
 
+    /// Gives cloud home `home`, which this client just woke or provisioned,
+    /// [`Self::START_GRACE`] to start.
+    pub(super) fn expect_start(&self, home: HomeId) {
+        let by = self.platform.now_ms() + Self::START_GRACE.as_millis() as u64;
+        self.lock().starting.insert(home, by);
+    }
+
+    /// Whether `home` is still starting, after this client woke it.
+    fn is_starting(&self, home: HomeId) -> bool {
+        let by = self.lock().starting.get(&home).copied();
+        by.is_some_and(|by| self.platform.now_ms() < by)
+    }
+
+    /// Shows `state` for `home`, whose session ended for good, unless a wake
+    /// under way shows its steps, or one since failed and shows why.
+    fn leave_session(&self, home: HomeId, state: HomeState) {
+        if self.lock().waking.contains(&home) {
+            return;
+        }
+        self.update_account(|account| {
+            let connections = &mut account.state.connections;
+            if !matches!(connections.get(&home), Some(HomeState::Failed { .. }))
+            {
+                connections.insert(home, state);
+            }
+        });
+    }
+
     /// Hands `command` to `home`'s session; `false` if there is none.
     pub(super) fn command(&self, home: HomeId, command: Command) -> bool {
         let shared = self.lock();
@@ -223,18 +268,33 @@ impl Ctx {
             .chain(stream::once(async { Input::Stop }));
         let mut commands = Box::pin(commands);
         let mut backoff = Duration::from_secs(1);
+        // While the home starts, how soon the session is tried again.
+        let mut start_retry = None::<Duration>;
         while self.check_epoch(epoch).is_ok() {
-            self.connection(home, HomeState::Connecting);
+            // A home starting shows that, or what a wake since shows, until
+            // its session opens.
+            if start_retry.is_none() && !self.is_starting(home) {
+                self.connection(home, HomeState::Connecting);
+            }
             let ended = self.session(home, &mut commands).await;
             self.update_account(|account| account.state.session_ended(home));
             match ended {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
+                Ok(Ended::NotConnected) if self.is_starting(home) => {
+                    let retry = start_retry
+                        .map_or(Self::START_RETRY, |retry| {
+                            (retry * 2).min(Self::START_RETRY_MAX)
+                        });
+                    start_retry = Some(retry);
+                    self.platform.sleep(retry).await;
+                    continue;
+                }
                 Ok(Ended::NotConnected) => {
                     let state = match self.is_cloud(home) {
                         true => HomeState::Asleep,
                         false => HomeState::Offline,
                     };
-                    return self.connection(home, state);
+                    return self.leave_session(home, state);
                 }
                 Ok(Ended::Closed { useful: true }) =>
                     backoff = Duration::from_secs(1),
@@ -242,6 +302,7 @@ impl Ctx {
                 Err(e) =>
                     self.connection(home, HomeState::Failed { error: e.view() }),
             }
+            start_retry = None;
             self.platform.sleep(backoff).await;
             backoff = (backoff * 2).min(Self::MAX_BACKOFF);
         }

@@ -202,6 +202,9 @@ A client that can't read what the device keeps, or a browser without Web
 Locks, which can't keep the account to one tab, shows `failed`, with the
 error, and ignores every intent; restarting it, or reloading the page, tries
 again.
+A cloud home this client woke stays `waking` at step `starting` until its
+session opens, for up to a minute after the wake or the provisioning, while
+its `botd` starts; past that, a home that isn't up shows `asleep`.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.
 
