@@ -826,11 +826,26 @@ pub struct HomeStatus {
     /// Whether its `lexebot` holds the relay's home end.
     pub connected: bool,
     /// The cloud home's desktop, as lexe.cloud reports it; `None` for a
-    /// machine home.
+    /// machine home, or a cloud home that has none.
     pub desktop: Option<DesktopState>,
     /// The cloud home's alarm, if it has one, and what came of it.
     #[serde(default)]
     pub alarm: Option<AlarmStatus>,
+    /// The cloud home's last desktop deleted, if one was: when its plan
+    /// broke, by an operator, or found gone at lexe.cloud.
+    #[serde(default)]
+    pub deleted: Option<DeletedDesktop>,
+}
+
+/// A cloud home's desktop, deleted with its files; the home and its chats
+/// stay.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DeletedDesktop {
+    /// When, in unix seconds: files from before then are gone.
+    pub at: u64,
+    /// Whether another desktop was made since. Until one is, the home has
+    /// none, and a wake answers 409 `NoComputer`.
+    pub replaced: bool,
 }
 
 /// A cloud home's alarm: when it wakes the home with nobody present.
@@ -1235,6 +1250,8 @@ pub enum BotErrorKind {
     CardSubscription = 114,
     /// Another payment is pending: wait until it is paid, fails or expires.
     PaymentPending = 115,
+    /// The cloud home has no desktop, as its last was deleted.
+    NoComputer = 116,
 }
 
 /// An empty body: `{}`.
@@ -1256,7 +1273,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1284,6 +1301,7 @@ impl BotErrorKind {
         Self::SignupPending,
         Self::CardSubscription,
         Self::PaymentPending,
+        Self::NoComputer,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -1607,6 +1625,10 @@ mod test {
                 at: NOW,
                 outcome: Some(AlarmOutcome::Retrying { at: NOW + 60 }),
             }),
+            deleted: Some(DeletedDesktop {
+                at: NOW - 60,
+                replaced: true,
+            }),
         };
         let home_json = json!({
             "home": "01".repeat(16),
@@ -1618,12 +1640,15 @@ mod test {
                 "at": NOW,
                 "outcome": { "kind": "retrying", "at": NOW + 60 },
             },
+            "deleted": { "at": NOW - 60, "replaced": true },
         });
-        // A server that shows no alarms sends none.
+        // A server that shows no alarms, or knows of no deleted desktops,
+        // sends neither.
         let mut without = home_json.clone();
         without.as_object_mut().unwrap().remove("alarm");
+        without.as_object_mut().unwrap().remove("deleted");
         let without = serde_json::from_value::<HomeStatus>(without).unwrap();
-        assert_eq!(without.alarm, None);
+        assert_eq!((without.alarm, without.deleted), (None, None));
         assert_round_trips(
             &Account {
                 account: account(),

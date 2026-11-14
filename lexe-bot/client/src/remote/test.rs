@@ -421,6 +421,7 @@ impl Servers {
             connected: self.lexebots.contains_key(home),
             desktop: None,
             alarm: self.alarm.clone(),
+            deleted: None,
         });
         Ok(json!(BotAccount {
             account,
@@ -461,6 +462,7 @@ impl Servers {
             connected: false,
             desktop: None,
             alarm: None,
+            deleted: None,
         };
         self.homes.insert(home, request);
         Ok(json!(status))
@@ -658,6 +660,7 @@ impl Servers {
             connected: false,
             desktop: None,
             alarm: None,
+            deleted: None,
         }))
     }
 
