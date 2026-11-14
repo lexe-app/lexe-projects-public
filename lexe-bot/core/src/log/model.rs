@@ -144,6 +144,8 @@ pub struct PendingRequest {
     /// The request's name, which its answer's `re` gives.
     pub re: RecordRef,
     pub seq: u64,
+    /// When its writer wrote it, as its record says.
+    pub at: u64,
     /// The home that must answer it.
     pub home: HomeId,
     pub request: Request,
@@ -432,7 +434,7 @@ impl Model {
                 None
             }
             Body::Request { request, run } => {
-                self.apply_request(seq, name, request, run)?;
+                self.apply_request(seq, name, record.at, request, run)?;
                 None
             }
             Body::Delete { chat } => {
@@ -532,6 +534,7 @@ impl Model {
         &mut self,
         seq: u64,
         name: RecordRef,
+        at: u64,
         request: Request,
         run: Option<RoutineRun>,
     ) -> Result<(), Rejection> {
@@ -575,6 +578,7 @@ impl Model {
         let pending = PendingRequest {
             re: name,
             seq,
+            at,
             home,
             request,
             user_node: self.user_nodes.get(&name).copied(),

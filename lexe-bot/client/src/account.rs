@@ -167,8 +167,9 @@ pub(crate) fn describe(body: &Body) -> String {
 pub(crate) struct Unanswered<'a> {
     pub re: RecordRef,
     pub request: &'a Request,
-    /// When it was written, if this device wrote it.
-    pub at: Option<u64>,
+    /// When its writer wrote it, as its record says, whether the log has
+    /// it yet or only this device's outbox.
+    pub at: u64,
     /// For a turn's request, the user node that names it, once written.
     pub user_node: Option<NodeId>,
 }
@@ -577,7 +578,7 @@ impl AccountState {
         let logged = logged.into_iter().map(|pending| Unanswered {
             re: pending.re,
             request: &pending.request,
-            at: None,
+            at: pending.at,
             user_node: pending.user_node,
         });
         let outbox = self.outbox.iter().map(|mine| &mine.record);
@@ -585,7 +586,7 @@ impl AccountState {
             Body::Request { request, .. } => Some(Unanswered {
                 re: record.as_ref(),
                 request,
-                at: Some(record.at),
+                at: record.at,
                 user_node: None,
             }),
             _ => None,
@@ -730,7 +731,7 @@ impl AccountState {
                 id: chat.to_string(),
                 home: home.to_string(),
                 title,
-                updated_at: asked.at.unwrap_or_default(),
+                updated_at: asked.at,
                 running: true,
                 pending: true,
             })

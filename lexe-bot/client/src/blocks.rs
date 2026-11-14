@@ -323,7 +323,7 @@ impl Renderer<'_> {
                     ..
                 } if *chat == self.chat => Some((
                     asked.re,
-                    asked.at,
+                    Some(asked.at),
                     BlockContent::PendingSend {
                         text: text.clone(),
                         attachments: attachments
@@ -795,6 +795,38 @@ mod test {
             .apply(seq + 3, signed(&send), Some(hashes[1]), true)
             .unwrap();
         assert!(state.errors.is_empty());
+    }
+
+    /// A requested chat that no home has answered shows when it was asked,
+    /// whether only the outbox has its request or the log does too.
+    #[test]
+    fn a_requested_chat_keeps_its_time() {
+        let mut log = started();
+        let request = Request::NewChat {
+            chat: ChatId::from_array([0xc3; 16]),
+            home: home(),
+            text: "Later".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let at = 1_700_000_000_000;
+        let body = Body::Request { request, run: None };
+        let record = log.state.write(at, body, &keys()).unwrap();
+        let requested = |state: &AccountState| {
+            let chats = state.chat_summaries().into_iter();
+            chats
+                .filter(|chat| chat.pending)
+                .map(|chat| chat.updated_at)
+        };
+        assert_eq!(requested(&log.state).collect::<Vec<_>>(), [at]);
+
+        let hash = sha256::digest(&log.state.outbox[0].sealed).to_array();
+        let signed = SignedRecord::sign(&account_key(), record);
+        log.state
+            .apply(log.seq + 1, Some(signed), Some(hash), true)
+            .unwrap();
+        assert!(log.state.outbox.is_empty());
+        assert_eq!(requested(&log.state).collect::<Vec<_>>(), [at]);
     }
 
     /// The replica's records of this device's are checked against the
