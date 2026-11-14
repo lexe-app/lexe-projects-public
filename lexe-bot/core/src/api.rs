@@ -497,14 +497,14 @@ pub enum PaymentState {
 
 /// `POST /v1/plan/checkout`: pays for the plan: each month from the end of
 /// those paid for through the current one, or a month from now without a
-/// plan or once its chain is broken. While the plan is active, it pays
-/// nothing now and makes `method` renew the plan: a card is saved for its
-/// subscription; the wallet is charged at `paid_until`, or at once while a
-/// renewal is due. While a payment for the plan is pending, it answers with
-/// that one, but for a card's while the wallet is asked, which then
-/// expires. 409 `CardSubscription` while a card subscription pays for the
-/// active plan and a card is asked; 409 `PaymentPending` while the wallet's
-/// payment is pending and a card is asked.
+/// plan or once its chain is broken; then `method` renews the plan. Until
+/// the months paid for end, it pays nothing now: a card is saved for its
+/// subscription, or the wallet is charged at `paid_until`. While a payment
+/// for the plan is pending, it answers with that one, but for a card's
+/// while the wallet is asked, which then expires. 409 `CardSubscription`
+/// while a card subscription renews the active plan and a card is asked;
+/// 409 `PaymentPending` while the wallet's payment is pending and a card is
+/// asked, or a top-up's charge and the wallet is asked.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanCheckoutRequest {
     /// `card` or `wallet`.
