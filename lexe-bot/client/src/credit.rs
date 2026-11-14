@@ -9,6 +9,7 @@ const CREDIT_MICRO: i64 = 1_000;
 /// credit, so a balance never reads higher than it is, nor a charge lower.
 /// An amount under a credit, but not zero, reads "under 1 credit", with its
 /// sign.
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "credit_words"))]
 pub fn words(micro: i64) -> String {
     let sign = if micro < 0 { "−" } else { "" };
     if micro != 0 && micro.unsigned_abs() < CREDIT_MICRO.unsigned_abs() {

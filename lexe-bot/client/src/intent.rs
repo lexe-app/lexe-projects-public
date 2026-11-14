@@ -12,6 +12,7 @@ use crate::view::{ApprovalMode, ScheduleView};
 /// give: hex strings. An intent that makes no sense now, such as a send
 /// while signed out, does nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Intent {

@@ -91,6 +91,8 @@ ts-rs = { version = "12", default-features = false, features = [
     "serde-compat",
 ] }
 unicode-normalization = { version = "0.1", default-features = false }
+# Exactly the version that the app's bindings are generated with.
+uniffi = { version = "=0.31.2", default-features = false }
 # Exactly the version of the `wasm-bindgen` CLI that builds the bindings
 # (`just wasm-build`), from the nixpkgs public/lexe-cloud's flake pins.
 wasm-bindgen = "=0.2.126"

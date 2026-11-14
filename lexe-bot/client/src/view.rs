@@ -13,6 +13,7 @@ use crate::markdown::MdBlock;
 
 /// The account on this device, tagged by its `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionView {
@@ -64,6 +65,7 @@ pub enum SessionView {
 
 /// What a session that is `working` works on.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionTask {
@@ -90,6 +92,7 @@ impl SessionTask {
 
 /// How far a `SessionTask` is.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStep {
@@ -107,6 +110,7 @@ pub enum SessionStep {
 
 /// The unlocked account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct AccountView {
     /// The account number, as `1234 567 890`.
@@ -121,6 +125,7 @@ pub struct AccountView {
 
 /// How this device's copy of the account's log stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct SyncView {
     pub state: SyncState,
@@ -134,6 +139,7 @@ pub struct SyncView {
 
 /// Where this device's copy of the log is, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SyncState {
@@ -151,6 +157,7 @@ pub enum SyncState {
 
 /// A model a user may choose, for a chat or as the default.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ModelView {
     /// What `send` and `set_model` take, e.g. `glm-5.3`.
@@ -163,6 +170,7 @@ pub struct ModelView {
 
 /// The account's settings, which its homes follow.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct SettingsView {
     /// The model a chat uses unless it names its own; `None` for the
@@ -175,6 +183,7 @@ pub struct SettingsView {
 
 /// Which tool calls wait for the user's approval.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
@@ -186,6 +195,7 @@ pub enum ApprovalMode {
 
 /// A prompt that a home runs on a schedule.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct RoutineView {
     pub id: String,
@@ -204,6 +214,7 @@ pub struct RoutineView {
 
 /// When a routine runs, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduleView {
@@ -218,6 +229,7 @@ pub enum ScheduleView {
 
 /// Something that failed, for the user.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ErrorView {
     pub kind: ErrorKind,
@@ -241,6 +253,7 @@ impl ErrorView {
 
 /// What an `ErrorView` is about, so a UI can put it by the right field.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
@@ -269,6 +282,7 @@ pub enum ErrorKind {
 
 /// A chat in the list of chats, newest first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ChatSummary {
     pub id: String,
@@ -285,6 +299,7 @@ pub struct ChatSummary {
 
 /// The open chat. Its blocks come in `blocks` updates.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ChatView {
     pub id: String,
@@ -299,6 +314,7 @@ pub struct ChatView {
 
 /// What the agent is doing in a chat.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RunView {
@@ -318,6 +334,7 @@ pub enum RunView {
 /// A block of the open chat. Its `key` is stable for as long as it is
 /// shown, so a UI redraws only the blocks an update names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct Block {
     pub key: String,
@@ -328,6 +345,7 @@ pub struct Block {
 
 /// What a `Block` shows, tagged by its `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BlockContent {
@@ -403,6 +421,7 @@ pub enum BlockContent {
 
 /// A file attached to a message or given back by a tool.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct AttachmentView {
     /// The sealed blob's hash.
@@ -417,6 +436,7 @@ pub struct AttachmentView {
 /// same message, as an edit or a regeneration makes. `show_branch` with
 /// `previous` or `next` shows another.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct Branches {
     /// From 0.
@@ -428,6 +448,7 @@ pub struct Branches {
 
 /// Where a tool call is.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
@@ -444,6 +465,7 @@ pub enum ToolStatus {
 
 /// A piece of a tool's output, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutputPart {
@@ -453,6 +475,7 @@ pub enum OutputPart {
 
 /// Where an approval is, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalState {
@@ -474,6 +497,7 @@ pub enum ApprovalState {
 
 /// How a turn ended early, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TurnOutcome {
@@ -489,6 +513,7 @@ pub enum TurnOutcome {
 
 /// A home: one `botd`, on the cloud desktop or the user's machine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct HomeView {
     pub id: String,
@@ -506,6 +531,7 @@ pub struct HomeView {
 
 /// Deleting a machine home with `delete_home`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct DeletionView {
     /// What it does, for the user to read before confirming.
@@ -517,6 +543,7 @@ pub struct DeletionView {
 
 /// How far deleting a home is, tagged by its `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeletionState {
@@ -529,6 +556,7 @@ pub enum DeletionState {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum HomeKind {
@@ -540,6 +568,7 @@ pub enum HomeKind {
 
 /// How a home is, tagged by its `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HomeState {
@@ -568,6 +597,7 @@ pub enum HomeState {
 
 /// How far waking the cloud desktop is.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum WakeStep {
@@ -583,6 +613,7 @@ pub enum WakeStep {
 
 /// Where pairing with a machine is, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PairingState {
@@ -596,6 +627,7 @@ pub enum PairingState {
 
 /// The computer the agent's tools act on.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ComputerView {
@@ -610,6 +642,7 @@ pub enum ComputerView {
 
 /// The account's prepaid credit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CreditsView {
     /// In USD micro-dollars, as the server says it: below zero by what was
@@ -635,6 +668,7 @@ impl CreditsView {
 /// The account's credit history, newest first, as `open_credits` reads it,
 /// a page at a time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CreditHistoryView {
     /// What the account has: as the history's first page said it, or the
@@ -654,6 +688,7 @@ pub struct CreditHistoryView {
 
 /// An account's monthly plan.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct PlanView {
     pub name: String,
@@ -665,6 +700,7 @@ pub struct PlanView {
 
 /// A line of the credit history.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CreditEntryView {
     pub kind: CreditKind,
@@ -682,6 +718,7 @@ pub struct CreditEntryView {
 
 /// What a credit entry is.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CreditKind {

@@ -104,6 +104,10 @@ let platform = NativePlatform::open(runtime, &data_dir, Some(keychain))?;
 let client = Client::new(Config::staging("Phone".to_owned()), Arc::new(platform));
 ```
 
+With the `uniffi` feature, every type that `Intent` and `Update` reach derives
+UniFFI's traits, so that the app's bindings crate can generate Dart from them;
+a type that crosses without them fails that build.
+
 ## Applying updates
 
 Each update but `blocks` holds the whole new value of the view it names, so a

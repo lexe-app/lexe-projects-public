@@ -24,6 +24,9 @@
 // both targets.
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!("lexe_bot_client");
+
 pub mod client;
 pub mod config;
 pub mod credit;
