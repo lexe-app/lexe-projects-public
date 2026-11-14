@@ -803,9 +803,15 @@ impl Account {
             | Intent::ChangePassword { .. } =>
                 unreachable!("The session's intents"),
         };
-        // The answer a turn waits for wakes its home.
+        // The answer a turn waits for wakes its home, as does a routine on
+        // while unattended wakes are, for its home to leave its alarm.
         let ready = match &request {
             Request::Approve { chat, .. } => state.chat_home(chat),
+            Request::Routine(routine)
+                if routine.enabled
+                    && !routine.deleted
+                    && state.unattended() =>
+                Some(routine.home),
             _ => None,
         };
         let record = state.write(

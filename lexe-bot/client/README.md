@@ -243,7 +243,7 @@ as on a dev server.
 | `pair` | home, code | `homes`: the machine home's pairing |
 | `delete_home` | machine home, its name as typed | `homes`: its `deletion` asked, working, then the home gone, or failed |
 | `set_settings` | model or null, mode, unattended | `settings`; turning `unattended` on wakes, as `focus` does, each cloud home with a routine on, which leaves no alarm while it is off |
-| `save_routine` | id or null for a new one, home, schedule, prompt, chat or null, enabled | `routines`: pending, then written by its home |
+| `save_routine` | id or null for a new one, home, schedule, prompt, chat or null, enabled | `routines`: pending, then written by its home; while unattended wakes are on, one that is on wakes its cloud home as `focus` does, so that it leaves its alarm |
 | `delete_routine` | id | `routines` |
 | `open_credits` | | `credit_history`: loading, then its first page |
 | `more_credits` | | `credit_history`: its next page, if `more` |

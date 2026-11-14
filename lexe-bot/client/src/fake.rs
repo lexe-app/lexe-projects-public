@@ -4483,9 +4483,8 @@ mod test {
         });
         assert_eq!(Mirror::snapshot(&client).settings, Some(auto));
 
-        // Its home writes it once up.
+        // With unattended wakes on, it wakes its home, which writes it.
         let home = ui.mirror.homes[0].id.clone();
-        client.dispatch(Intent::Wake { home: home.clone() });
         let schedule = ScheduleView::Cron {
             expr: "0 9 * * *".to_owned(),
             tz: "Europe/Berlin".to_owned(),

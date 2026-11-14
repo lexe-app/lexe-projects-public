@@ -686,8 +686,9 @@ pub enum HomeKind {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HomeState {
-    /// The cloud desktop sleeps. `wake` wakes it, as do focus and the
-    /// answer a turn waits for.
+    /// The cloud desktop sleeps. `wake` wakes it, as do focus, the answer a
+    /// turn waits for, and, while unattended wakes are on, a routine of its
+    /// that is on, as it is saved or they turn on.
     Asleep,
     /// The cloud desktop wakes.
     Waking {

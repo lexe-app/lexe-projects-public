@@ -102,8 +102,8 @@ use crate::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
         CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
         HomeState, MissedView, NotKeptReason, PairingState, PaymentState,
-        PlanAction, PortalView, RunView, SessionStep, SessionTask, SessionView,
-        SyncState, TurnOutcome, WakeStep, WhyOut,
+        PlanAction, PortalView, RunView, ScheduleView, SessionStep,
+        SessionTask, SessionView, SyncState, TurnOutcome, WakeStep, WhyOut,
     },
 };
 
@@ -2340,6 +2340,30 @@ async fn unattended_wakes_wake_a_routines_home() {
     assert_eq!(platform.servers().wakes, 0);
 
     client.dispatch(unattended(true));
+    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+}
+
+/// With unattended wakes on, saving a routine that is on wakes its cloud
+/// home, which writes it and leaves its alarm.
+#[tokio::test]
+async fn saving_a_routine_wakes_its_home() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    client.dispatch(unattended(true));
+    let on = |w: &Watch| w.settings.as_ref().is_some_and(|s| s.unattended);
+    watch.until("unattended", on).await;
+    assert_eq!(platform.servers().wakes, 0);
+
+    client.dispatch(Intent::SaveRoutine {
+        id: None,
+        home: home.to_string(),
+        schedule: ScheduleView::At {
+            at: 4_000_000_000_000,
+        },
+        prompt: "Water the plants".to_owned(),
+        chat: None,
+        enabled: true,
+    });
     servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
 }
 
