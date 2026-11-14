@@ -165,10 +165,11 @@ those of the real client.
 - It is the same each run: its homes' and chats' ids, and a new account's
   number and recovery code, so that its screens are too.
 - The account has 12,345 credits, a plan paid by card that renews, with 40%
-  of the week's allowance used, and a history of 155
+  of the week's allowance used, and a history of 156
   entries, three pages and more at 50 a page: a day's `compute` and `models`
-  for each of 75 days, a monthly `payment`, an `adjustment` with a note, and
-  one of a kind this version doesn't know.
+  for each of 75 days, paid for by the allowance, the credit or both, a
+  monthly `payment` for the plan, a `top_up`, an `adjustment` with a note,
+  and one of a kind this version doesn't know.
 - Deleting a machine home takes a moment, then the home is gone. The cloud
   home can't be deleted.
 
@@ -292,7 +293,7 @@ attachment lists are empty unless another client sent some.
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `lexebot` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks`. None while a device that started without a copy of the log first catches up with it |
 | `credits` | the credit, `balance_micro` in USD micro-dollars and `balance` in words; `out_of_credit` while the account can spend nothing, and `why_out`: `no_plan`, `lapsed`, `broken`, `used_up` (the week's allowance and the credit spent) or `unknown`; the `plan` or null: `name`, `state` (`active`, `lapsed`, `broken` or `unknown`), `paid_until`, `renews`, `method` (`card`, `comp`, `dev` or `other`), while active its `allowance` (`percent_used`, `used_up`, `resets_at`), and while lapsed its `comeback` (`months`, `price`, `paid_until`, `breaks_at`); what the user `can` do, `plan`: `start`, `come_back`, `add_card` or `manage`, and `top_up`; and the `offer`: `plan_price`, and a top-up's least, suggested and most, each in cents and in words. Times are unix seconds. Null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last credit |
-| `credit_history` | null until `open_credits`; then `credits` as of the first page or the account since, whichever is newer, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
+| `credit_history` | null until `open_credits`; then `credits` as of the first page or the account since, whichever is newer, the entries read so far, newest first (kind `payment`, `top_up`, `adjustment`, `compute`, `models` or `other`; `at` in unix seconds, for a day's sum its latest charge; `day` for a day's sum; `micro`, the whole of what was added or used, and `amount`, the same in words with its sign, but null for a `payment` for the plan; `paid`, what a payment or top-up paid, in dollars; a plan payment's `period`, `from` and `to`; for a day's sum, `from`: `allowance`, `credits`, or `both` with the part from `credits` in words; an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), whether homes may work unattended, and where the cloud home's key is kept for that (below); null until unlocked |
 | `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run, and `waits_for_device` while its home's alarm finds no copy of the cloud home's key, or the cloud home never opened |

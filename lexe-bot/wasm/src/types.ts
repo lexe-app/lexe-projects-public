@@ -246,17 +246,32 @@ max_replica_bytes: number, };
 export type CreditEntryView = { kind: CreditKind, 
 /**
  * In unix seconds: when a payment or adjustment was made, or, where
- * `day`, the start of the UTC day whose usage it sums.
+ * `day`, the time of the latest charge of the UTC day whose usage it
+ * sums, in that day.
  */
 at: number, day: boolean, 
 /**
- * In USD micro-dollars: positive for credit, negative for charges.
+ * In USD micro-dollars: positive for credit, negative for a charge,
+ * all of it, whatever paid for it.
  */
 micro: number, 
 /**
  * The same, in words with its sign: `+5,000 credits`, `−1 credit`.
+ * None for a payment for the plan, which buys no credit.
  */
-amount: string, 
+amount: string | null, 
+/**
+ * What a payment or a top-up paid, in words: `$25`.
+ */
+paid: string | null, 
+/**
+ * The months a payment for the plan bought.
+ */
+period: PeriodView | null, 
+/**
+ * What paid for a day's usage.
+ */
+from: DrawnFrom | null, 
 /**
  * An adjustment's reason.
  */
@@ -289,7 +304,7 @@ error: ErrorView | null, };
 /**
  * What a credit entry is.
  */
-export type CreditKind = "payment" | "adjustment" | "compute" | "models" | "other";
+export type CreditKind = "payment" | "top_up" | "adjustment" | "compute" | "models" | "other";
 
 /**
  * The account's credit and plan, and what the user may do about them.
@@ -347,6 +362,16 @@ state: DeletionState | null, };
  * together.
  */
 export type DepositView = { "kind": "off" } | { "kind": "kept", expires_at: number, } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
+
+/**
+ * What paid for a day's usage, tagged by its `kind`: the week's
+ * allowance, which is drawn on first, the credit, or both.
+ */
+export type DrawnFrom = { "kind": "allowance" } | { "kind": "credits" } | { "kind": "both", 
+/**
+ * The part the credit paid, in words with its sign.
+ */
+credits: string, };
 
 /**
  * A copy on a key host that can no longer be reached.
@@ -547,6 +572,11 @@ error: ErrorView | null, } | { "kind": "checking" };
  * How a plan's month was paid for.
  */
 export type PayMethod = "card" | "comp" | "dev" | "other";
+
+/**
+ * Months of the plan, in unix seconds.
+ */
+export type PeriodView = { from: number, to: number, };
 
 /**
  * What the user may do about the plan.

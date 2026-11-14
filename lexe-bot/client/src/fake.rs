@@ -34,7 +34,7 @@ use lexe_bot_core::{
     api::{
         AlarmOutcome, Allowance, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse, Offer,
-        PayMethod, PlanState, PlanStatus,
+        PayMethod, Period, PlanState, PlanStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -2025,8 +2025,9 @@ impl World {
 
     /// A credit history, newest first, as of `now` in unix seconds, long
     /// enough to read in pages: each of the last 75 days' compute and models,
-    /// a monthly payment, a welcome adjustment with its note, and an entry of
-    /// a kind this version doesn't know.
+    /// paid for by the week's allowance, the credit or both, a monthly
+    /// payment for the plan, a top-up, a welcome adjustment with its note,
+    /// and an entry of a kind this version doesn't know.
     fn history(now: u64) -> Vec<CreditEntry> {
         let day = 24 * 60 * 60;
         let today = now - now % day;
@@ -2039,19 +2040,42 @@ impl World {
             paid_cents: None,
             period: None,
         };
+        // Each week's allowance runs out on its sixth day, so that day's
+        // usage is paid for by both, and the seventh's by the credit alone.
+        let usage = |kind, at, d: u64, total_micro: i64| CreditEntry {
+            micro: match d % 7 {
+                1 => total_micro / 2,
+                0 => total_micro,
+                _ => 0,
+            },
+            ..entry(kind, at, total_micro)
+        };
         let mut history = Vec::new();
         for d in 0..75 {
-            let start = today - d * day;
+            // A day's sum is dated by its latest charge.
+            let at = (today - d * day + 20 * 60 * 60).min(now);
             let n = d as i64;
             let compute = -(250_000 + n * 37_013 % 900_000);
-            history.push(entry(CreditEntryKind::Compute, start, compute));
+            history.push(usage(CreditEntryKind::Compute, at, d, compute));
             let models = -(1 + n * 53_017 % 2_000_000);
-            history.push(entry(CreditEntryKind::Models, start, models));
+            history.push(usage(CreditEntryKind::Models, at, d, models));
             if d % 30 == 2 {
-                let at = start + 12 * 60 * 60;
-                history.push(entry(CreditEntryKind::Payment, at, 20_000_000));
+                let at = today - d * day + 12 * 60 * 60;
+                history.push(CreditEntry {
+                    paid_cents: Some(OFFER.plan_cents),
+                    period: Some(Period {
+                        from: at,
+                        to: at + 30 * day,
+                    }),
+                    ..entry(CreditEntryKind::Payment, at, 0)
+                });
             }
         }
+        let at = today - 9 * day + 15 * 60 * 60;
+        history.push(CreditEntry {
+            paid_cents: Some(OFFER.topup_default_cents),
+            ..entry(CreditEntryKind::TopUp, at, 25_000_000)
+        });
         let at = today - 40 * day + 60 * 60;
         history.push(entry(CreditEntryKind::Unknown, at, 100_000));
         history.push(CreditEntry {
@@ -2578,11 +2602,11 @@ mod test {
         update::Update,
         view::{
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
-            ChatView, CreditHistoryView, CreditKind, CreditsView,
-            DeletionState, DepositView, ErrorView, HomeView, ModelView,
-            NotKeptReason, PayMethod, PlanAction, PlanState, RoutineView,
-            RunView, SandboxView, ScheduleView, SessionView, SettingsView,
-            ToolStatus, TurnOutcome, WhyOut,
+            ChatView, CreditEntryView, CreditHistoryView, CreditKind,
+            CreditsView, DeletionState, DepositView, DrawnFrom, ErrorView,
+            HomeView, ModelView, NotKeptReason, PayMethod, PlanAction,
+            PlanState, RoutineView, RunView, SandboxView, ScheduleView,
+            SessionView, SettingsView, ToolStatus, TurnOutcome, WhyOut,
         },
     };
 
@@ -3090,7 +3114,7 @@ mod test {
         assert_eq!(credits.balance, "12,345 credits");
         assert_eq!(credits.plan.unwrap().name, "lexe.bot");
         assert!(first.more);
-        for len in [100, 150, 155] {
+        for len in [100, 150, 156] {
             client.dispatch(Intent::MoreCredits);
             ui.until("a page", loaded(len)).await;
         }
@@ -3100,13 +3124,32 @@ mod test {
         assert!(entries.windows(2).all(|pair| pair[0].at >= pair[1].at));
         let kinds = entries.iter().map(|entry| entry.kind);
         let kinds = kinds.collect::<std::collections::HashSet<_>>();
-        assert_eq!(kinds.len(), 5);
+        assert_eq!(kinds.len(), 6);
         let note = entries.iter().find(|entry| entry.note.is_some()).unwrap();
         assert_eq!(note.kind, CreditKind::Adjustment);
+
+        // A payment for the plan says what it paid and for which months; any
+        // other entry, what it added or took.
+        let of = |kind| entries.iter().filter(move |e| e.kind == kind);
+        let payment = of(CreditKind::Payment).next().unwrap();
+        assert_eq!(payment.amount, None);
+        assert_eq!(payment.paid.as_deref(), Some("$25"));
+        assert!(payment.period.is_some());
+        let top_up = of(CreditKind::TopUp).next().unwrap();
+        assert_eq!(top_up.amount.as_deref(), Some("+25,000 credits"));
+        assert_eq!(top_up.paid.as_deref(), Some("$25"));
+        let others = entries.iter().filter(|e| e.kind != CreditKind::Payment);
+        let words = |e: &CreditEntryView| crate::credit::signed_words(e.micro);
+        assert!(others.clone().all(|e| e.amount == Some(words(e))));
+        assert!(others.clone().all(|e| e.from.is_some() == e.day));
+        let froms = of(CreditKind::Compute).map(|e| e.from.clone().unwrap());
+        let froms = froms.collect::<Vec<_>>();
+        assert!(froms.contains(&DrawnFrom::Allowance));
+        assert!(froms.contains(&DrawnFrom::Credits));
         assert!(
-            entries
+            froms
                 .iter()
-                .all(|e| e.amount == crate::credit::signed_words(e.micro))
+                .any(|from| matches!(from, DrawnFrom::Both { .. }))
         );
         let days = entries.iter().filter(|entry| entry.day);
         let day = days.map(|entry| entry.at).next().unwrap();

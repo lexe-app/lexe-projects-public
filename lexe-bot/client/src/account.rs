@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CreditEntry,
-        CreditKind as CreditEntryKind, CreditsResponse, Offer, PlanStatus,
+        CreditKind as CreditEntryKind, CreditsResponse, Offer, Period,
+        PlanStatus,
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
@@ -32,10 +33,11 @@ use crate::{
         AllowanceView, ApprovalMode, CanView, ChatSummary, ChatView,
         ComebackView, ComputerView, CreditEntryView, CreditHistoryView,
         CreditKind, CreditsView, DeletionState, DeletionView, DepositView,
-        EarlierDepositView, ErrorKind, ErrorView, HomeKind, HomeState,
-        HomeView, ModelView, NotKeptReason, OfferView, PayMethod, PlanAction,
-        PlanState, PlanView, RoutineView, RunView, SandboxView, ScheduleView,
-        SettingsView, SyncState, SyncView, TurnOutcome, WhyOut,
+        DrawnFrom, EarlierDepositView, ErrorKind, ErrorView, HomeKind,
+        HomeState, HomeView, ModelView, NotKeptReason, OfferView, PayMethod,
+        PeriodView, PlanAction, PlanState, PlanView, RoutineView, RunView,
+        SandboxView, ScheduleView, SettingsView, SyncState, SyncView,
+        TurnOutcome, WhyOut,
     },
 };
 
@@ -1372,19 +1374,39 @@ mod helpers {
     pub(super) fn credit_entry(entry: &CreditEntry) -> CreditEntryView {
         let kind = match entry.kind {
             CreditEntryKind::Payment => CreditKind::Payment,
+            CreditEntryKind::TopUp => CreditKind::TopUp,
             CreditEntryKind::Adjustment => CreditKind::Adjustment,
             CreditEntryKind::Compute => CreditKind::Compute,
             CreditEntryKind::Models => CreditKind::Models,
-            CreditEntryKind::TopUp | CreditEntryKind::Unknown =>
-                CreditKind::Other,
+            CreditEntryKind::Unknown => CreditKind::Other,
         };
+        let day = matches!(kind, CreditKind::Compute | CreditKind::Models);
+        let total = entry.total_micro;
         CreditEntryView {
             kind,
             at: entry.at,
-            day: matches!(kind, CreditKind::Compute | CreditKind::Models),
-            micro: entry.micro,
-            amount: credit::signed_words(entry.micro),
+            day,
+            micro: total,
+            amount: (kind != CreditKind::Payment)
+                .then(|| credit::signed_words(total)),
+            paid: entry.paid_cents.map(credit::dollars),
+            period: entry
+                .period
+                .map(|Period { from, to }| PeriodView { from, to }),
+            from: day.then(|| drawn_from(entry)),
             note: entry.note.clone(),
+        }
+    }
+
+    /// What paid for a day's usage: `micro` of its `total_micro` from the
+    /// credit, and the rest from the week's allowance.
+    fn drawn_from(entry: &CreditEntry) -> DrawnFrom {
+        match entry.micro {
+            0 => DrawnFrom::Allowance,
+            micro if micro == entry.total_micro => DrawnFrom::Credits,
+            micro => DrawnFrom::Both {
+                credits: credit::signed_words(micro),
+            },
         }
     }
 

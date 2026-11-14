@@ -923,13 +923,22 @@ pub struct CreditHistoryView {
 pub struct CreditEntryView {
     pub kind: CreditKind,
     /// In unix seconds: when a payment or adjustment was made, or, where
-    /// `day`, the start of the UTC day whose usage it sums.
+    /// `day`, the time of the latest charge of the UTC day whose usage it
+    /// sums, in that day.
     pub at: u64,
     pub day: bool,
-    /// In USD micro-dollars: positive for credit, negative for charges.
+    /// In USD micro-dollars: positive for credit, negative for a charge,
+    /// all of it, whatever paid for it.
     pub micro: i64,
     /// The same, in words with its sign: `+5,000 credits`, `−1 credit`.
-    pub amount: String,
+    /// None for a payment for the plan, which buys no credit.
+    pub amount: Option<String>,
+    /// What a payment or a top-up paid, in words: `$25`.
+    pub paid: Option<String>,
+    /// The months a payment for the plan bought.
+    pub period: Option<PeriodView>,
+    /// What paid for a day's usage.
+    pub from: Option<DrawnFrom>,
     /// An adjustment's reason.
     pub note: Option<String>,
 }
@@ -942,6 +951,8 @@ pub struct CreditEntryView {
 pub enum CreditKind {
     /// A payment for the plan.
     Payment,
+    /// Credit bought.
+    TopUp,
     /// Credit or a debit by Lexe's hand.
     Adjustment,
     /// A day's use of the cloud home's computer.
@@ -950,4 +961,28 @@ pub enum CreditKind {
     Models,
     /// One this version doesn't know.
     Other,
+}
+
+/// Months of the plan, in unix seconds.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PeriodView {
+    pub from: u64,
+    pub to: u64,
+}
+
+/// What paid for a day's usage, tagged by its `kind`: the week's
+/// allowance, which is drawn on first, the credit, or both.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DrawnFrom {
+    Allowance,
+    Credits,
+    Both {
+        /// The part the credit paid, in words with its sign.
+        credits: String,
+    },
 }
