@@ -160,9 +160,9 @@ home: string, title: string,
  */
 updated_at: number, 
 /**
- * A turn is under way.
+ * What the agent is doing in it, as for the open chat.
  */
-running: boolean, 
+run: RunView, 
 /**
  * Asked for, and not yet started by its home.
  */
@@ -414,7 +414,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits";
 
 export type HomeKind = "cloud" | "machine";
 

@@ -206,6 +206,7 @@ takes by name, through the same reducers and views as the real client:
 | `checkout_paid` | signed in, with no plan, where each checkout or top-up is paid 3 s after its page opens |
 | `checkout_fails` | signed in, with no plan, where each checkout or top-up fails 3 s after its page opens |
 | `checkout_expires` | signed in, with no plan, where each checkout's or top-up's page closes unpaid 3 s after it opens |
+| `routine_waits` | signed in, with a routine whose run on the cloud home stopped an hour ago at its first action, for an approval nobody gave, and the cloud home asleep since |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,
@@ -315,8 +316,8 @@ the plan fails, saying to manage it, with `can.plan` `manage`.
 | `kind` | Holds |
 |---|---|
 | `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked`, `open_elsewhere`, `failed` |
-| `chats` | every chat, newest first: title, when it changed, running, pending |
-| `chat` | the open chat: title, model, what the agent is doing, pending; or null |
+| `chats` | every chat, newest first: title, when it changed, `run`, as `chat` has it, and pending |
+| `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not), pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `lexebot` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks`. None while a device that started without a copy of the log first catches up with it |
 | `credits` | the credit, `balance_micro` in USD micro-dollars and `balance` in words; `out_of_credit` while the account can spend nothing, and `why_out`: `no_plan`, `lapsed`, `broken`, `used_up` (the week's allowance and the credit spent) or `unknown`; the `plan` or null: `name`, `state` (`active`, `lapsed`, `broken` or `unknown`), `paid_until`, `renews`, `method` (`card`, `comp`, `dev` or `other`), while active its `allowance` (`percent_used`, `used_up`, `resets_at`), and while lapsed its `comeback` (`months`, `price`, `paid_until`, `breaks_at`); what the user `can` do, `plan`: `start`, `come_back`, `add_card` or `manage`, and `top_up`; and the `offer`: `plan_price`, and a top-up's least, suggested and most, each in cents and in words; the `payment` this device started, or null: its `purpose` (`plan` or `top_up`), `price` in dollars, the plan's `months`, what a top-up `buys` in credits, and its `state`: `starting`, `ready` with the page's `url` and `expires_at`, `paid` with the plan's new `paid_until` (null for a top-up, or a card saved alone), `failed` with an error, or `expired`; and the Customer Portal's page, `portal`, or null: `starting`, `ready` with its `url`, or `failed` with an error. Times are unix seconds. Null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last credit |

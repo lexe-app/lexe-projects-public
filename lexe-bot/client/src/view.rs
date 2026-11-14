@@ -364,8 +364,8 @@ pub struct ChatSummary {
     pub title: String,
     /// The last thing that happened in it.
     pub updated_at: u64,
-    /// A turn is under way.
-    pub running: bool,
+    /// What the agent is doing in it, as for the open chat.
+    pub run: RunView,
     /// Asked for, and not yet started by its home.
     pub pending: bool,
 }

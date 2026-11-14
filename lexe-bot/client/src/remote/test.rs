@@ -28,11 +28,13 @@ use lexe_bot_core::{
         SignedPayload, SignedRequest, SignupResponse, TokenMessage,
         TopUpRequest,
     },
-    ids::{AccountNumber, HomeId, ModelId, NodeId, RoutineId, WriterId},
+    ids::{
+        AccountNumber, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
+    },
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, SealedSeed, SessionPsk},
     log::{
-        Body, Home, HomeKind, Node, Outcome, Payload, Record, Request, Routine,
-        Schedule,
+        Body, Gate, Home, HomeKind, Node, Outcome, Payload, Record, RecordRef,
+        Request, Routine, RoutineRun, Schedule,
         model::{Model, PendingRequest},
     },
     seal::LogKey,
@@ -100,7 +102,7 @@ use crate::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
         CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
         HomeState, NotKeptReason, PairingState, PaymentState, PlanAction,
-        PortalView, SessionStep, SessionTask, SessionView, SyncState,
+        PortalView, RunView, SessionStep, SessionTask, SessionView, SyncState,
         TurnOutcome, WakeStep, WhyOut,
     },
 };
@@ -1102,8 +1104,14 @@ impl Writer {
         model
     }
 
-    /// Appends `body`, as `writer`: another device, or a home.
-    fn write(&self, servers: &mut Servers, writer: WriterId, body: Body) {
+    /// Appends `body`, as `writer`: another device, or a home; returns its
+    /// name.
+    fn write(
+        &self,
+        servers: &mut Servers,
+        writer: WriterId,
+        body: Body,
+    ) -> RecordRef {
         let n = self.read(servers).next_n(&writer);
         let record = Record {
             v: Record::VERSION,
@@ -1125,6 +1133,72 @@ impl Writer {
             vec![SealedRecord(sealed.unwrap())],
             now.as_secs(),
         );
+        record.as_ref()
+    }
+
+    /// Runs `routine`'s occurrence `at` in a new chat on its home, as the
+    /// home does, until the run stops at a gated call; returns the chat and
+    /// the call.
+    fn routine_waits(
+        &self,
+        servers: &mut Servers,
+        routine: Routine,
+        at: u64,
+    ) -> (ChatId, NodeId) {
+        let home = routine.home;
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        let text = routine.prompt.clone();
+        let run = Some(RoutineRun {
+            routine: routine.id,
+            at,
+        });
+        self.write(servers, home.into(), Body::Routine { routine, re: None });
+        let request = Request::NewChat {
+            chat,
+            home,
+            text: text.clone(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let re =
+            self.write(servers, home.into(), Body::Request { request, run });
+        let title = "Today's date".to_owned();
+        let body = Body::Chat {
+            chat,
+            home,
+            title,
+            model: None,
+            re: None,
+        };
+        self.write(servers, home.into(), body);
+        let user = Payload::User {
+            text,
+            attachments: Vec::new(),
+            author: re.writer,
+            from: Some(re),
+        };
+        let call = Payload::ToolCall {
+            call: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            input: r#"{"command":"date"}"#.to_owned(),
+            gate: Some(Gate::Approval),
+        };
+        let mut id = None;
+        for payload in [user, call] {
+            let parent = self.read(servers).chat(&chat).unwrap().head;
+            let node = Node {
+                id: NodeId::from_rng(&mut SysRng::new()),
+                chat,
+                parent,
+                at: at + 60_000,
+                re: None,
+                payload,
+                harness: None,
+            };
+            id = Some(node.id);
+            self.write(servers, home.into(), Body::Node(node));
+        }
+        (chat, id.expect("Written"))
     }
 
     /// Appends a record as this account's other device, signed by a key that
@@ -2159,6 +2233,48 @@ async fn deposits_once_the_first_wakes_disk_opens() {
     platform.servers().attach_blank_disk();
     watch.until("kept", kept).await;
     assert_eq!(platform.servers().deposits, 1);
+}
+
+/// A routine's run that stopped for an approval while its home sleeps shows
+/// waiting for the user, not working, until this device answers; then the
+/// answer is on its way.
+#[tokio::test]
+async fn shows_a_chat_waiting_for_you() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let routine = Routine {
+        id: RoutineId::from_array([1; 16]),
+        home,
+        schedule: Schedule::At {
+            at: 1_800_000_000_000,
+        },
+        prompt: "What's the date today?".to_owned(),
+        chat: None,
+        enabled: true,
+        deleted: false,
+    };
+    let writer = Writer::of(&client);
+    let (chat, call) = writer.routine_waits(
+        &mut platform.servers(),
+        routine,
+        1_800_000_000_000,
+    );
+    let run = |w: &Watch| {
+        let summary = w.chats.iter().find(|c| c.id == chat.to_string());
+        summary.map(|c| c.run)
+    };
+    watch
+        .until("waiting", |w| run(w) == Some(RunView::WaitingApproval))
+        .await;
+
+    client.dispatch(Intent::Approve {
+        chat: chat.to_string(),
+        call: call.to_string(),
+        allow: true,
+    });
+    watch
+        .until("answering", |w| run(w) == Some(RunView::Queued))
+        .await;
 }
 
 /// A routine waits for a device while the user wants unattended wakes and

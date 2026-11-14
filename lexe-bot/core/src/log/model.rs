@@ -949,6 +949,14 @@ impl Model {
         self.open_turn(chat).next().is_some()
     }
 
+    /// The gated tool call at the chat's head, which a turn of it waits at
+    /// until an approval node answers it.
+    pub fn awaited(&self, chat: &ChatId) -> Option<&Node> {
+        let entry = self.node(&self.chat(chat)?.head?)?;
+        matches!(entry.node.payload, Payload::ToolCall { gate: Some(_), .. })
+            .then_some(&entry.node)
+    }
+
     /// The chat's unanswered turn requests, in log order.
     pub fn open_turn(
         &self,

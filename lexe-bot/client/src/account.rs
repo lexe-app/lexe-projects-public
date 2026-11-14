@@ -718,7 +718,9 @@ impl AccountState {
             })
     }
 
-    /// What the agent is doing in `chat`.
+    /// What the agent is doing in `chat`: as its home reports it, or else
+    /// as the log has its turn, which may wait for the user at a gated call
+    /// while its home sleeps.
     fn run(&self, chat: &ChatId) -> RunView {
         let reported = match self.runs.get(chat) {
             Some(RunState::Thinking) => Some(RunView::Thinking),
@@ -732,9 +734,32 @@ impl AccountState {
         });
         match (reported, turn) {
             (Some(run), _) => run,
+            (None, true) if self.waiting_call(chat).is_some() =>
+                RunView::WaitingApproval,
             (None, true) => RunView::Queued,
             (None, false) => RunView::Idle,
         }
+    }
+
+    /// The gated tool call at `chat`'s head, which its open turn waits at
+    /// until the user answers, unless this device's answer is on its way.
+    fn waiting_call(&self, chat: &ChatId) -> Option<&Node> {
+        let call = self.model.awaited(chat)?;
+        self.answering(chat, call.id).is_none().then_some(call)
+    }
+
+    /// How a pending `approve` of `chat`'s tool call `call` answers it, if
+    /// one does.
+    pub fn answering(&self, chat: &ChatId, call: NodeId) -> Option<bool> {
+        self.unanswered().find_map(|asked| match asked.request {
+            Request::Approve {
+                chat: c,
+                call: n,
+                allow,
+                ..
+            } if c == chat && *n == call => Some(*allow),
+            _ => None,
+        })
     }
 
     /// `chat`, if it exists or is asked for.
@@ -846,7 +871,7 @@ impl AccountState {
                 home: chat.home.to_string(),
                 title: chat.title.clone(),
                 updated_at: self.updated.get(&chat.id).copied().unwrap_or(0),
-                running: self.run(&chat.id) != RunView::Idle,
+                run: self.run(&chat.id),
                 pending: false,
             })
             .collect::<Vec<_>>();
@@ -864,7 +889,7 @@ impl AccountState {
                 home: home.to_string(),
                 title,
                 updated_at: asked.at,
-                running: true,
+                run: RunView::Queued,
                 pending: true,
             })
         });

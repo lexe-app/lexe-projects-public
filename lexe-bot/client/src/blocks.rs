@@ -202,7 +202,7 @@ impl Renderer<'_> {
                 let by = self.state.device_name.clone().filter(|_| mine);
                 (ApprovalState::Answered { allow, by }, Some(answer.at))
             }
-            None => match self.answering(node.id) {
+            None => match self.state.answering(&self.chat, node.id) {
                 Some(allow) => (ApprovalState::Answering { allow }, None),
                 None => {
                     let signed = gate == Gate::SignedApproval;
@@ -220,21 +220,6 @@ impl Renderer<'_> {
                 state,
             },
         );
-    }
-
-    /// How a pending `approve` of tool call `call` answers it, if one does.
-    fn answering(&self, call: NodeId) -> Option<bool> {
-        self.state
-            .unanswered()
-            .find_map(|asked| match asked.request {
-                Request::Approve {
-                    chat,
-                    call: c,
-                    allow,
-                    ..
-                } if *chat == self.chat && *c == call => Some(*allow),
-                _ => None,
-            })
     }
 
     /// The blocks of an item the chat's home streams.

@@ -41,8 +41,8 @@ use lexe_bot_core::{
     keys::{BotSeed, HomeKey},
     log::{
         Body, Deposit, Gate, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node,
-        Outcome, Part, Payload, Record, RecordRef, Request, Settings,
-        SignedRecord, Usage,
+        Outcome, Part, Payload, Record, RecordRef, Request, Routine,
+        RoutineRun, Schedule, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     session::{
@@ -162,6 +162,10 @@ pub enum Scenario {
     /// Signed in, with no plan, where each payment's page closes unpaid a
     /// few seconds after it opens.
     CheckoutExpires,
+    /// Signed in, with a routine whose run, an hour ago on the cloud home,
+    /// stopped at its first action for an approval nobody gave, and the
+    /// cloud home asleep since.
+    RoutineWaits,
 }
 
 impl FromStr for Scenario {
@@ -212,6 +216,7 @@ impl Client {
                 };
             }
             Scenario::PlanCancelled => plan.renews = false,
+            Scenario::RoutineWaits => world.routine_waits(now),
             Scenario::PlanComped => {
                 plan.renews = false;
                 plan.method = PayMethod::Comp;
@@ -670,7 +675,8 @@ impl Ctx {
             | Scenario::PlanComped
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
-            | Scenario::CheckoutExpires => {
+            | Scenario::CheckoutExpires
+            | Scenario::RoutineWaits => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -729,7 +735,8 @@ impl Ctx {
             | Scenario::PlanComped
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
-            | Scenario::CheckoutExpires => (),
+            | Scenario::CheckoutExpires
+            | Scenario::RoutineWaits => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -845,6 +852,11 @@ impl Ctx {
                     continue;
                 }
                 home.taken.insert(pending.re);
+                // A turn that waits at a gated call goes on at its answer.
+                let awaited = chat.and_then(|chat| home.model.awaited(&chat));
+                if pending.request.is_turn() && awaited.is_some() {
+                    continue;
+                }
                 home.busy.extend(chat);
                 work.push((home.id, pending));
             }
@@ -2072,6 +2084,26 @@ impl World {
         T::from_array(id)
     }
 
+    /// A routine on the cloud home whose run, an hour before `now`, stopped
+    /// at its first action for an approval nobody gave.
+    fn routine_waits(&mut self, now: u64) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let at = now - 60 * 60 * 1000;
+        let routine = Routine {
+            id: self.next_id(),
+            home: cloud,
+            schedule: Schedule::At { at },
+            prompt: "What's the date today?".to_owned(),
+            chat: None,
+            enabled: true,
+            deleted: false,
+        };
+        let mut seed = Seeder::new(self, cloud, at);
+        seed.routine_run(routine, at, "Today's date");
+        seed.tool_call("shell", &script::shell("date"), Some(Gate::Approval));
+    }
+
     /// This device's record, at `now` in unix milliseconds, of a copy of the
     /// cloud home's key on the key host `cert_key`, which lasts `lasts`
     /// seconds more.
@@ -2477,6 +2509,31 @@ impl<'a> Seeder<'a> {
             model: None,
         };
         let re = self.request(writer, request);
+        self.open_chat(re, text, title);
+    }
+
+    /// Runs `routine`'s occurrence `at` in a new chat, as its home does.
+    fn routine_run(&mut self, routine: Routine, at: u64, title: &str) {
+        let home = self.home.into();
+        let text = routine.prompt.clone();
+        let request = Request::NewChat {
+            chat: self.chat,
+            home: self.home,
+            text: text.clone(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let run = Some(RoutineRun {
+            routine: routine.id,
+            at,
+        });
+        self.write(home, Body::Routine { routine, re: None });
+        let re = self.write(home, Body::Request { request, run });
+        self.open_chat(re, &text, title);
+    }
+
+    /// The chat that `re` asks for, titled `title`, with its user node.
+    fn open_chat(&mut self, re: RecordRef, text: &str, title: &str) {
         self.write(
             self.home.into(),
             Body::Chat {
@@ -3447,6 +3504,7 @@ mod test {
             ("checkout_paid", Scenario::CheckoutPaid),
             ("checkout_fails", Scenario::CheckoutFails),
             ("checkout_expires", Scenario::CheckoutExpires),
+            ("routine_waits", Scenario::RoutineWaits),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -3963,6 +4021,46 @@ mod test {
         assert!(Ctx::PORTAL_URL.starts_with("https://portal.invalid/"));
     }
 
+    /// A routine's run that stopped for an approval while its home sleeps
+    /// shows waiting for the user, not working, until this device answers;
+    /// then the answer is on its way.
+    #[tokio::test(start_paused = true)]
+    async fn shows_a_chat_waiting_for_you() {
+        let client = client(Scenario::RoutineWaits);
+        let mut ui = Ui::new(&client);
+        let summary = |m: &Mirror| {
+            let mut chats = m.chats.iter();
+            chats.find(|c| c.title == "Today's date").cloned()
+        };
+        let run = |m: &Mirror| summary(m).map(|chat| chat.run);
+        ui.until("the routine's chat", |m| summary(m).is_some())
+            .await;
+        assert_eq!(run(&ui.mirror), Some(RunView::WaitingApproval));
+
+        let chat = summary(&ui.mirror).unwrap().id;
+        client.dispatch(Intent::OpenChat {
+            chat: Some(chat.clone()),
+        });
+        let call = |m: &Mirror| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::Approval { call, .. } => Some(call.clone()),
+                _ => None,
+            })
+        };
+        ui.until("the approval", |m| call(m).is_some()).await;
+        let open = ui.mirror.chat.as_ref().map(|chat| chat.run);
+        assert_eq!(open, Some(RunView::WaitingApproval));
+
+        let call = call(&ui.mirror).unwrap();
+        client.dispatch(Intent::Approve {
+            chat,
+            call,
+            allow: true,
+        });
+        ui.until("answering", |m| run(m) == Some(RunView::Queued))
+            .await;
+    }
+
     /// A new chat wakes the cloud home, which streams a reply with a tool
     /// call and asks for approval; the approval runs the call.
     #[tokio::test(start_paused = true)]
@@ -4024,7 +4122,7 @@ mod test {
         assert!(!chat.pending);
         assert_eq!(chat.run, RunView::WaitingApproval);
         assert_eq!(ui.mirror.chats[0].title, "Look at my notes");
-        assert!(ui.mirror.chats[0].running);
+        assert_eq!(ui.mirror.chats[0].run, RunView::WaitingApproval);
         assert!(has(&ui.mirror, |b| matches!(
             b,
             BlockContent::ToolCall {
@@ -4296,7 +4394,7 @@ mod test {
             }) && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
         })
         .await;
-        assert!(!ui.mirror.chats[0].running);
+        assert_eq!(ui.mirror.chats[0].run, RunView::Idle);
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }
 
