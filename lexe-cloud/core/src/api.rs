@@ -610,6 +610,23 @@ pub struct HoldRequest {
     pub hold: bool,
 }
 
+/// `PUT /api/v1/sponsor/busy`: the sponsor's awake `desktops`, by their
+/// users, are busy, so none sleeps idle for the next `secs`. It wakes none,
+/// and their other sleeps go on.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct BusyRequest {
+    /// At most [`Self::MAX_DESKTOPS`].
+    pub desktops: Vec<UserPk>,
+    /// From 1 to [`Self::MAX_SECS`].
+    pub secs: u32,
+}
+
+impl BusyRequest {
+    /// As many as fit in the server's 16 KiB body limit.
+    pub const MAX_DESKTOPS: usize = 200;
+    pub const MAX_SECS: u32 = 300;
+}
+
 /// `GET /api/v1/sponsor/usage?after=<id>&limit=<n>`: what the sponsor's
 /// desktops were charged, entry by entry, after the entry `after` (default
 /// 0), oldest first, at most `limit` (default and at most
