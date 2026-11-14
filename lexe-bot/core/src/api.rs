@@ -44,6 +44,7 @@
 //! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
 //!   [`AdjustRequest`] → nothing (204).
 //! - `POST /v1/admin/invites`, account (an admin's): → [`InviteResponse`].
+//! - `GET /v1/admin/feeds`, account (an admin's): → [`FeedsResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
 //! - `GET /v1/relay/client?home=<id>`, account: a WebSocket of
@@ -593,6 +594,26 @@ impl AdjustRequest {
     /// $10,000.
     pub const MAX_MICRO: i64 = 10_000_000_000;
     pub const MAX_NOTE_LEN: usize = 200;
+}
+
+/// `GET /v1/admin/feeds`: the usage feeds that charge the accounts.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeedsResponse {
+    pub feeds: Vec<FeedStatus>,
+}
+
+/// A usage feed, and what of it was charged to no one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeedStatus {
+    /// `cloud`, lexe.cloud's, or `router`, lexerouter's.
+    pub feed: String,
+    /// Its last entry charged.
+    pub after: i64,
+    /// How many of its entries named no account here, so were charged to
+    /// no one.
+    pub unowned: u64,
+    /// What those entries charged lexe.bot: USD micro-dollars.
+    pub unowned_micro: i64,
 }
 
 /// `POST /v1/admin/invites`: an invite, which one signup may use.
@@ -1337,6 +1358,23 @@ mod test {
                 note: "Refund".to_owned(),
             },
             json!({ "micro": -2_500, "note": "Refund" }),
+        );
+        let feed = FeedStatus {
+            feed: "router".to_owned(),
+            after: 81,
+            unowned: 2,
+            unowned_micro: 1_070,
+        };
+        assert_round_trips(
+            &FeedsResponse { feeds: vec![feed] },
+            json!({
+                "feeds": [{
+                    "feed": "router",
+                    "after": 81,
+                    "unowned": 2,
+                    "unowned_micro": 1_070,
+                }],
+            }),
         );
     }
 
