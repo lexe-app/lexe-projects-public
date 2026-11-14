@@ -28,7 +28,12 @@
 //! can write as the cloud home and as nobody else.
 
 use lexe_byte_array::ByteArray;
+use lexe_cloud_core::{
+    ids::{DataDiskId, InstanceId},
+    measure::Sha256Digest,
+};
 use lexe_crypto::ed25519;
+use lexe_serde::hexstr_or_bytes;
 use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -128,12 +133,56 @@ pub enum Body {
     /// From a home: the opening prompt and tool declarations a new chat on
     /// it starts from, written whenever they change. The latest wins.
     Prompt(Prompt),
+    /// From a device: what a key host of lexe.cloud's key service signed it
+    /// holds of the cloud home's host secret, which lets lexe.cloud wake the
+    /// cloud home with nobody present. The latest for a key host wins.
+    Deposit(Deposit),
     /// A kind this version doesn't know, such as a later version's.
     /// `checkpoint`, for a home's digest of the log so far, and `purge` and
     /// `purged`, for deleting what no chat reaches, are reserved. Readers
     /// count it and otherwise skip it.
     #[serde(other)]
     Unknown,
+}
+
+/// A copy of the cloud home's host secret with lexe.cloud's key service,
+/// as the key host that holds it signed it: never the secret.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Deposit {
+    pub key_host: KeyHost,
+    /// What it holds; `None` once withdrawn, or dropped as its hostd
+    /// restarted.
+    pub held: Option<HeldDeposit>,
+}
+
+/// A key host of lexe.cloud's key service, as a device pins it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KeyHost {
+    /// Its attested certificate's key, an uncompressed P-256 point, new at
+    /// every start of its hostd, so that it names the process that holds
+    /// the deposit.
+    #[serde(with = "hexstr_or_bytes")]
+    pub cert_key: Vec<u8>,
+    /// Its VM, by the SHA-256 of its AK certificate, if its evidence names
+    /// one.
+    pub vm: Option<Sha256Digest>,
+}
+
+/// A deposit as its key host holds it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HeldDeposit {
+    /// The desktop it may be released for.
+    pub instance_id: InstanceId,
+    pub data_disk_id: DataDiskId,
+    /// The SHA-256 of the `lexe-bot` service's config as it was deposited,
+    /// the JSON that a release starts `botd` with, so that a device can
+    /// tell a deposit of another config than it provisions with. Not
+    /// secret.
+    pub config_digest: Sha256Digest,
+    /// When the key host took it, in unix seconds.
+    pub deposited_at: u64,
+    /// When the key host drops it, unreleased, in unix seconds.
+    pub expires_at: u64,
 }
 
 /// A home: one `botd`.
@@ -872,6 +921,35 @@ mod test {
                     "kind": "prompt",
                     "system": "You are helpful.",
                     "tools": [{ "type": "function" }],
+                }),
+            ),
+            (
+                Body::Deposit(Deposit {
+                    key_host: KeyHost {
+                        cert_key: vec![4; 65],
+                        vm: Some(Sha256Digest::new([5; 32])),
+                    },
+                    held: Some(HeldDeposit {
+                        instance_id: InstanceId::from_array([6; 16]),
+                        data_disk_id: DataDiskId::from_array([7; 16]),
+                        config_digest: Sha256Digest::new([8; 32]),
+                        deposited_at: 1_000,
+                        expires_at: 2_000,
+                    }),
+                }),
+                json!({
+                    "kind": "deposit",
+                    "key_host": {
+                        "cert_key": "04".repeat(65),
+                        "vm": "05".repeat(32),
+                    },
+                    "held": {
+                        "instance_id": "06".repeat(16),
+                        "data_disk_id": "07".repeat(16),
+                        "config_digest": "08".repeat(32),
+                        "deposited_at": 1_000,
+                        "expires_at": 2_000,
+                    },
                 }),
             ),
         ];

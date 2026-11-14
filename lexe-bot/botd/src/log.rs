@@ -1024,6 +1024,7 @@ mod helpers {
             Body::Ack { .. } => "ack",
             Body::Routine { .. } => "routine",
             Body::Prompt(_) => "prompt",
+            Body::Deposit(_) => "deposit",
             Body::Unknown => "unknown",
         }
     }

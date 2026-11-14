@@ -73,8 +73,8 @@ use lexe_crypto::ed25519;
 use crate::{
     ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
-        Body, Home, Node, Payload, Prompt, Record, RecordRef, Request, Routine,
-        RoutineRun, Settings, SignedRecord,
+        Body, Deposit, Home, Node, Payload, Prompt, Record, RecordRef, Request,
+        Routine, RoutineRun, Settings, SignedRecord,
     },
 };
 
@@ -87,6 +87,8 @@ pub struct Model {
     seq: u64,
     homes: BTreeMap<HomeId, Home>,
     settings: Option<Settings>,
+    /// The latest deposit record for each key host, oldest first.
+    deposits: Vec<Deposit>,
     /// Every chat created, deleted ones included.
     chats: BTreeMap<ChatId, Chat>,
     /// Every chat a `delete` named, created or not.
@@ -304,6 +306,7 @@ impl Model {
             seq: 0,
             homes: BTreeMap::new(),
             settings: None,
+            deposits: Vec::new(),
             chats: BTreeMap::new(),
             deleted: BTreeSet::new(),
             requested_chats: BTreeMap::new(),
@@ -431,6 +434,13 @@ impl Model {
             Body::Settings(settings) => {
                 self.check_device(writer)?;
                 self.settings = Some(settings);
+                None
+            }
+            Body::Deposit(deposit) => {
+                self.check_device(writer)?;
+                let cert_key = &deposit.key_host.cert_key;
+                self.deposits.retain(|d| d.key_host.cert_key != *cert_key);
+                self.deposits.push(deposit);
                 None
             }
             Body::Request { request, run } => {
@@ -895,6 +905,12 @@ impl Model {
         self.settings.as_ref()
     }
 
+    /// The latest deposit record for each key host, the latest written
+    /// last. The pin is the latest that holds one.
+    pub fn deposits(&self) -> &[Deposit] {
+        &self.deposits
+    }
+
     /// A chat, unless deleted.
     pub fn chat(&self, chat: &ChatId) -> Option<&Chat> {
         if self.deleted.contains(chat) {
@@ -1030,6 +1046,10 @@ impl Dropped {
 mod test {
     use std::time::Instant;
 
+    use lexe_cloud_core::{
+        ids::{DataDiskId, InstanceId},
+        measure::Sha256Digest,
+    };
     use lexe_crypto::{ed25519, rng::FastRng};
     use proptest::prelude::*;
     use secrecy::Secret;
@@ -1037,7 +1057,9 @@ mod test {
     use super::*;
     use crate::{
         keys::AgentSecret,
-        log::{Gate, HomeKind, Mode, Outcome, Part, Schedule},
+        log::{
+            Gate, HeldDeposit, HomeKind, KeyHost, Mode, Outcome, Part, Schedule,
+        },
     };
 
     fn device() -> WriterId {
@@ -2422,6 +2444,43 @@ mod test {
         log.ok(home(), prompt("one"));
         log.ok(home(), prompt("two"));
         assert_eq!(log.model.prompt(&home()).unwrap().system, "two");
+    }
+
+    /// Deposits: the latest for a key host wins, the latest written last,
+    /// and only a device writes one.
+    #[test]
+    fn keeps_the_latest_deposit_of_each_key_host() {
+        let mut log = Log::new();
+        let deposit = |key: u8, expires_at: Option<u64>| {
+            Body::Deposit(Deposit {
+                key_host: KeyHost {
+                    cert_key: vec![key; 65],
+                    vm: None,
+                },
+                held: expires_at.map(|expires_at| HeldDeposit {
+                    instance_id: InstanceId::from_array([1; 16]),
+                    data_disk_id: DataDiskId::from_array([2; 16]),
+                    config_digest: Sha256Digest::new([3; 32]),
+                    deposited_at: 0,
+                    expires_at,
+                }),
+            })
+        };
+        let held = |model: &Model| {
+            let deposits = model.deposits().iter();
+            let held =
+                deposits.map(|d| (d.key_host.cert_key[0], d.held.clone()));
+            held.map(|(key, held)| (key, held.map(|h| h.expires_at)))
+                .collect::<Vec<_>>()
+        };
+
+        log.ok(device(), deposit(1, Some(10)));
+        log.ok(device(), deposit(2, Some(20)));
+        log.ok(device(), deposit(1, None));
+        assert_eq!(held(&log.model), [(2, Some(20)), (1, None)]);
+        let rejection = log.rejects(home(), deposit(3, Some(30)));
+        assert_eq!(rejection, Rejection::NotDevice);
+        assert_eq!(held(&log.model), [(2, Some(20)), (1, None)]);
     }
 
     /// What a cold start costs: opening and applying 100,000 records, as a
