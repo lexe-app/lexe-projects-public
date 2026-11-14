@@ -2,7 +2,7 @@
 # modules import this file with their own `pkgs`, so they need no overlay.
 { pkgs }:
 {
-  botd = pkgs.callPackage ./botd { };
+  lexebot = pkgs.callPackage ./lexebot { };
   claude-code = pkgs.callPackage ./claude-code { };
   lexe-cloud-hostd = pkgs.callPackage ./lexe-cloud-hostd { };
   lexe-cloud-measure = pkgs.callPackage ./lexe-cloud-measure { };

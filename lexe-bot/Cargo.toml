@@ -3,7 +3,7 @@
 # public/lexe-cloud is, so that it builds from these sources and this
 # lockfile alone.
 [workspace]
-members = ["agent", "botd", "client", "core", "wasm"]
+members = ["agent", "client", "core", "lexebot", "wasm"]
 resolver = "2"
 
 [workspace.dependencies]

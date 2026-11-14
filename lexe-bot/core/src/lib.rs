@@ -1,4 +1,4 @@
-//! Types shared by every part of lexe.bot: `botd`, the clients and the
+//! Types shared by every part of lexe.bot: `lexebot`, the clients and the
 //! backend. No I/O and no async runtime, so that it builds for wasm32.
 //!
 //! - [`api`]: the backend's HTTP API models and its signed requests.

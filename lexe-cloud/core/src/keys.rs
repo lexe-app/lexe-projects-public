@@ -287,11 +287,17 @@ mod test {
         let other = host_secret(2);
         assert_ne!(ka, other.derive_data_disk_key(&a).expose_secret());
 
-        let botd = h.derive_service_secret("botd");
-        let botd = botd.expose_secret();
-        assert_eq!(botd, h.derive_service_secret("botd").expose_secret());
-        assert_ne!(botd, h.derive_service_secret("botd2").expose_secret());
-        assert_ne!(botd, other.derive_service_secret("botd").expose_secret());
+        let lexebot = h.derive_service_secret("lexebot");
+        let lexebot = lexebot.expose_secret();
+        assert_eq!(lexebot, h.derive_service_secret("lexebot").expose_secret());
+        assert_ne!(
+            lexebot,
+            h.derive_service_secret("lexebot2").expose_secret()
+        );
+        assert_ne!(
+            lexebot,
+            other.derive_service_secret("lexebot").expose_secret()
+        );
     }
 
     /// Each derives from `R` under its own label: the host secret is not
@@ -325,7 +331,7 @@ mod test {
         let parsed = serde_json::from_str::<HostSecret>(&json).unwrap();
         assert_eq!(parsed.expose_secret(), h.expose_secret());
         assert_eq!(format!("{h:?}"), "HostSecret(..)");
-        let s = h.derive_service_secret("botd");
+        let s = h.derive_service_secret("lexebot");
         assert_eq!(format!("{s:?}"), "ServiceSecret(..)");
     }
 
@@ -367,10 +373,10 @@ mod test {
              e39b2435b41a5953094adbe68006f8b7df06ef430cad6e8ecf8a23f483077d6b",
         );
 
-        let service_secret = h.derive_service_secret("botd");
+        let service_secret = h.derive_service_secret("lexebot");
         assert_eq!(
             hex::encode(service_secret.expose_secret()),
-            "074bb07556d2222ca6dff622baa638b45e2d6e061bc643faae6dea7a7b11ef08",
+            "32175a1bf888a578ace32b98543a952eae81f56a7fda0f5456d0edf928a1d80f",
         );
     }
 

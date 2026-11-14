@@ -257,7 +257,7 @@ bug shows `failed`, with the error, and ignores every intent; restarting it,
 or reloading the page, tries again.
 A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
-its `botd` starts; past that, it shows `failed`, as does a wake that failed,
+its `lexebot` starts; past that, it shows `failed`, as does a wake that failed,
 with why, until another wake or its session opens.
 Waking it follows its tenant on its host until its disk is open, then marks
 the disk as seen on this device. A blank disk where this device saw one open
@@ -274,7 +274,7 @@ attachment lists are empty unless another client sent some.
 | `chats` | every chat, newest first: title, when it changed, running, pending |
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
-| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `botd` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks` |
+| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `lexebot` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks` |
 | `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, and `out_of_credit` at or below zero; or null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last balance |
 | `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |

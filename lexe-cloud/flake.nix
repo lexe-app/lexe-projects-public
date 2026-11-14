@@ -34,7 +34,7 @@
       # tenant host and its daemon, and the test host's tenants.
       hostModules = [
         self.nixosModules.azure
-        self.nixosModules.botd
+        self.nixosModules.lexebot
         self.nixosModules.host
         self.nixosModules.hostd
         ./nix/hosts/lexe-cloud-host.nix
@@ -112,7 +112,7 @@
       nixosModules = {
         lexe-bot = ./nix/modules/lexe-bot.nix;
         azure = ./nix/modules/azure.nix;
-        botd = ./nix/modules/botd.nix;
+        lexebot = ./nix/modules/lexebot.nix;
         base-disk = ./nix/modules/base-disk.nix;
         debug-access = ./nix/modules/debug-access.nix;
         host = ./nix/modules/host.nix;
@@ -200,22 +200,22 @@
             test -e ${running}
             touch $out
           '';
-        # lexe.bot's home (`nix/modules/botd.nix`): the image's units as
+        # lexe.bot's home (`nix/modules/lexebot.nix`): the image's units as
         # built, and what listens on a host and who reaches it and a
-        # tenant's tool server, on a VM (`nix/tests/botd-network.nix`).
-        botd =
+        # tenant's tool server, on a VM (`nix/tests/lexebot-network.nix`).
+        lexebot =
           let
             units = image.nixos.config.environment.etc."systemd/system".source;
             tenant = image.nixos.config.containers.slot1.config;
             tenantUnits = tenant.environment.etc."systemd/system".source;
-            running = pkgs.testers.runNixOSTest (import ./nix/tests/botd-network.nix { inherit hostModules; });
+            running = pkgs.testers.runNixOSTest (import ./nix/tests/lexebot-network.nix { inherit hostModules; });
           in
-          pkgs.runCommand "lexe-cloud-botd-check" { } ''
+          pkgs.runCommand "lexe-cloud-lexebot-check" { } ''
             has() {
               grep -qxF "$2" "$1" || { echo "Not in $1: $2"; exit 1; }
             }
             service=${units}/lexe-cloud-service-lexe-bot@.service
-            grep -qE '^ExecStart=/nix/store/[a-z0-9]+-botd-[^/]+/bin/botd run$' "$service"
+            grep -qE '^ExecStart=/nix/store/[a-z0-9]+-lexebot-[^/]+/bin/lexebot run$' "$service"
             has "$service" IPAddressAllow=127.0.0.1/32
             has "$service" IPAddressDeny=localhost
             has "$service" IPAddressDeny=10.0.0.0/8
@@ -228,7 +228,7 @@
               has "$proxy" "$line"
             done
 
-            computer=${tenantUnits}/botd-computer.service
+            computer=${tenantUnits}/lexebot-computer.service
             has "$computer" User=agent
             has "$computer" Restart=always
             has "$computer" WorkingDirectory=/home/agent

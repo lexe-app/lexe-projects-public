@@ -1,4 +1,4 @@
-//! The checks every computer passes, run on this crate's and on `botd`'s.
+//! The checks every computer passes, run on this crate's and on `lexebot`'s.
 
 use std::{
     path::{Path, PathBuf},

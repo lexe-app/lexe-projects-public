@@ -1,0 +1,859 @@
+//! The CLI: logs this machine in and out, installs its service, and talks
+//! to a running `lexebot` over its local socket.
+
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{BTreeSet, VecDeque},
+    fs::File,
+    io::{self, BufRead, Write},
+    path::Path,
+    time::Duration,
+};
+
+use anyhow::{Context, bail};
+use lexe_bot_core::{
+    api::HomeConfig,
+    ids::{AccountNumber, ChatId, NodeId},
+    log::{Mode, Node, Outcome, Part, Payload, RecordRef, Request},
+    session::{DeltaField, Run, RunState, ToClient, ToHome},
+};
+use lexe_crypto::rng::SysRng;
+use secrecy::SecretString;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    net::{
+        UnixStream,
+        unix::{OwnedReadHalf, OwnedWriteHalf},
+    },
+};
+
+use crate::{
+    local::{
+        self, About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli,
+    },
+    login::{self, Found, Leaving, Locked, Login, Unfinished},
+    memory,
+    service::{Service, Unit},
+    start::{self, MachineFiles, RunLock},
+    time,
+    vault::{Changed, Vault, VaultKind},
+};
+
+/// A connection to `lexebot`'s local socket.
+pub struct Connection {
+    lines: Lines<BufReader<OwnedReadHalf>>,
+    write: OwnedWriteHalf,
+    /// What came while [`Self::reply`] waited for something else, in order.
+    later: VecDeque<ToCli>,
+    /// The home, as `lexebot` says first.
+    pub about: About,
+}
+
+impl Connection {
+    pub async fn open(socket: &Path) -> anyhow::Result<Self> {
+        let stream = UnixStream::connect(socket).await.with_context(|| {
+            let socket = socket.display();
+            format!("No lexebot at {socket}; is it running?")
+        })?;
+        Self::on(stream).await
+    }
+
+    /// A connection on `stream`, once `lexebot` says who it is.
+    async fn on(stream: UnixStream) -> anyhow::Result<Self> {
+        let (read, write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let first = lines.next_line().await?.context("lexebot hung up")?;
+        let ToCli::Local(LocalReply::About(about)) =
+            serde_json::from_str(&first)?
+        else {
+            bail!("lexebot didn't say who it is");
+        };
+        Ok(Self {
+            lines,
+            write,
+            later: VecDeque::new(),
+            about,
+        })
+    }
+
+    pub async fn send(
+        &mut self,
+        message: impl Into<FromCli>,
+    ) -> anyhow::Result<()> {
+        let mut line = serde_json::to_vec(&message.into())?;
+        line.push(b'\n');
+        self.write.write_all(&line).await?;
+        Ok(())
+    }
+
+    /// The next line from `lexebot`; `None` once it hangs up.
+    pub async fn recv(&mut self) -> anyhow::Result<Option<ToCli>> {
+        if let Some(message) = self.later.pop_front() {
+            return Ok(Some(message));
+        }
+        self.read().await
+    }
+
+    async fn read(&mut self) -> anyhow::Result<Option<ToCli>> {
+        let Some(line) = self.lines.next_line().await? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(&line)?))
+    }
+
+    /// Waits for a reply that `pick` takes, keeping the others for
+    /// [`Self::recv`].
+    async fn reply<T>(
+        &mut self,
+        mut pick: impl FnMut(&LocalReply) -> Option<T>,
+    ) -> anyhow::Result<T> {
+        loop {
+            let message = self.read().await?.context("lexebot hung up")?;
+            match &message {
+                ToCli::Local(LocalReply::Error { message }) =>
+                    bail!("{}", helpers::shown(message)),
+                ToCli::Local(reply) =>
+                    if let Some(picked) = pick(reply) {
+                        return Ok(picked);
+                    },
+                ToCli::Session(_) => (),
+            }
+            self.later.push_back(message);
+        }
+    }
+
+    /// Submits `request`, returning its name in the log.
+    async fn submit(&mut self, request: Request) -> anyhow::Result<RecordRef> {
+        self.send(LocalRequest::Submit { request }).await?;
+        self.reply(|reply| match reply {
+            LocalReply::Submitted { re } => Some(*re),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Approves or denies the gated call `chat` waits on.
+    async fn approve(
+        &mut self,
+        chat: ChatId,
+        allow: bool,
+    ) -> anyhow::Result<()> {
+        let nodes = self.path(chat).await?;
+        let Some(call) = nodes.last().filter(|node| {
+            matches!(node.payload, Payload::ToolCall { gate: Some(_), .. })
+        }) else {
+            println!("Nothing waits for approval.");
+            return Ok(());
+        };
+        let call = call.id;
+        let request = Request::Approve {
+            chat,
+            call,
+            allow,
+            sig: None,
+        };
+        self.submit(request).await?;
+        Ok(())
+    }
+
+    /// A request that sends `text` to `chat`, or starts a chat with it.
+    fn message(&self, chat: Option<ChatId>, text: String) -> (ChatId, Request) {
+        let attachments = Vec::new();
+        let Some(chat) = chat else {
+            let chat = ChatId::from_rng(&mut SysRng::new());
+            let home = self.about.home;
+            let model = None;
+            let request = Request::NewChat {
+                chat,
+                home,
+                text,
+                attachments,
+                model,
+            };
+            return (chat, request);
+        };
+        let request = Request::Send {
+            chat,
+            text,
+            attachments,
+        };
+        (chat, request)
+    }
+
+    async fn path(&mut self, chat: ChatId) -> anyhow::Result<Vec<Node>> {
+        self.send(LocalRequest::Path { chat }).await?;
+        self.reply(|reply| match reply {
+            LocalReply::Path { chat: of, nodes } if *of == chat =>
+                Some(nodes.clone()),
+            _ => None,
+        })
+        .await
+    }
+}
+
+impl From<LocalRequest> for FromCli {
+    fn from(request: LocalRequest) -> Self {
+        Self::Local(request)
+    }
+}
+
+impl From<ToHome> for FromCli {
+    fn from(message: ToHome) -> Self {
+        Self::Session(message)
+    }
+}
+
+/// `lexebot login`: asks for the account's number and password, then makes
+/// this machine a home; or finishes the login that began to.
+pub async fn login(
+    state_dir: &Path,
+    options: &Login,
+    vault_kind: VaultKind,
+) -> anyhow::Result<()> {
+    // The account key lives in this process until it exits.
+    memory::guard()?;
+    start::create_state_dir(state_dir)?;
+    let locked = Locked::take(state_dir, vault_kind)?;
+    let (config, name) = match login::find(&locked)? {
+        Found::Home(config) =>
+            return Err(login::already_home(&locked, &config)),
+        Found::Unfinished(unfinished) => {
+            let Unfinished { config, name, .. } = &unfinished;
+            let HomeConfig {
+                backend_url,
+                home,
+                account,
+                ..
+            } = config;
+            login::ensure_private(backend_url)?;
+            let name = helpers::shown(name);
+            println!("A login of this machine to {backend_url}, as home");
+            println!(
+                "{home}, \"{name}\", of account {account}, is unfinished."
+            );
+            let password = helpers::ask_password()?;
+            let config = login::finish(&locked, &unfinished, &password).await?;
+            (config, name.into_owned())
+        }
+        Found::Nothing => {
+            let Login {
+                backend_url,
+                provider_url,
+                name,
+                ..
+            } = options;
+            login::ensure_private(backend_url)?;
+            login::ensure_private(provider_url)?;
+            let name = helpers::shown(name);
+            println!("Logging this machine in to {backend_url} as \"{name}\",");
+            println!("whose model provider is {provider_url}.");
+            let account = helpers::ask("Account number: ")?;
+            let account = account.parse::<AccountNumber>()?;
+            let password = helpers::ask_password()?;
+            let config =
+                login::login(&locked, options, account, &password).await?;
+            (config, name.into_owned())
+        }
+    };
+    let HomeConfig { home, account, .. } = config;
+    println!(
+        "This machine is now home {home}, \"{name}\", of account {account}."
+    );
+    println!("`lexebot install` runs it whenever you are logged in here.");
+    Ok(())
+}
+
+/// `lexebot logout`: retires the home with the account's password, once its
+/// service, `name` or the one `install` recorded, and every `lexebot` it runs
+/// have stopped; then removes what login kept.
+pub async fn logout(
+    state_dir: &Path,
+    service: Option<String>,
+    vault_kind: VaultKind,
+) -> anyhow::Result<()> {
+    // The account key lives in this process until it exits.
+    memory::guard()?;
+    let locked = Locked::take(state_dir, vault_kind)?;
+    let service = Service::of(state_dir, service)?;
+    let leaving = Leaving::read(&locked).await?;
+    let HomeConfig {
+        home,
+        account,
+        backend_url,
+        ..
+    } = &leaving.config;
+    if let Err(e) = &leaving.kept {
+        println!("lexebot can't read home {home}'s secrets: {e:#}");
+        println!("So nothing shows that the home is this machine's, and");
+        println!("logout retires nothing; it removes what lexebot keeps here.");
+        let _stopped = helpers::stop_home(&service, state_dir).await?;
+        match leaving.abandon(&locked) {
+            Ok(()) => println!("Removed what lexebot kept for it."),
+            Err(e) => println!("{e:#}"),
+        }
+        bail!(
+            "Home {home} still shows in account {account}; retire it from a \
+             device signed in to the account"
+        );
+    }
+    let name = match &leaving.named {
+        Some(named) => format!("\"{}\"", helpers::shown(&named.name)),
+        None => "which the log doesn't name".to_owned(),
+    };
+    println!("Logging home {home} of account {account}, {name},");
+    println!("out of {backend_url}.");
+    let password = helpers::ask_password()?;
+    let retiring = leaving.check(&password).await?;
+    let _stopped = helpers::stop_home(&service, state_dir).await?;
+
+    match retiring.retire().await? {
+        true => println!("Retired home {home}."),
+        false => println!("The log doesn't name home {home} as a live home."),
+    }
+    if let Err(e) = retiring.delete().await {
+        println!("The backend still lists home {home}: {e}");
+    }
+    login::forget(&locked, &leaving.config)?;
+    println!("Removed what lexebot kept for it.");
+    Ok(())
+}
+
+/// `lexebot install`: installs service `name`, or the platform's default, in
+/// place of the home's earlier one, which it records.
+pub fn install(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
+    helpers::config(state_dir)?;
+    let service = Service::new(name)?;
+    // One service runs a home.
+    let earlier = Service::of(state_dir, None)?;
+    if earlier.name != service.name && earlier.uninstall(state_dir)? {
+        println!("Removed the home's earlier service, {}.", earlier.name);
+    }
+    service.install(&Unit::this(state_dir)?)?;
+    service.record(state_dir)?;
+    let name = &service.name;
+    println!("Installed {name}: lexebot runs whenever you are logged in here,");
+    println!("and starts again if it fails.");
+    Ok(())
+}
+
+/// `lexebot uninstall`: uninstalls service `name`, or the one `install`
+/// recorded.
+pub fn uninstall(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
+    let service = Service::of(state_dir, name)?;
+    let name = &service.name;
+    match service.uninstall(state_dir)? {
+        true =>
+            println!("Removed {name}. `lexebot logout` logs this machine out."),
+        false => println!("No service {name} is installed."),
+    }
+    if Service::of(state_dir, None)?.name == *name {
+        start::remove_file(&state_dir.join(MachineFiles::SERVICE))?;
+    }
+    Ok(())
+}
+
+/// `lexebot status`, with the home's service named `service` or as `install`
+/// recorded it.
+pub async fn status(
+    state_dir: &Path,
+    service: Option<String>,
+    vault_kind: VaultKind,
+) -> anyhow::Result<()> {
+    // It reads the home's secrets from the vault.
+    memory::guard()?;
+    let config = helpers::config(state_dir)?;
+    let service = Service::of(state_dir, service)?;
+    println!("home      {}", config.home);
+    println!("account   {}", config.account);
+    if let Err(e) = Vault::of(vault_kind, state_dir, config.home).load(&config)
+        && e.is::<Changed>()
+    {
+        println!("CHANGED   {e}");
+    }
+    let name = &service.name;
+    match service.state() {
+        Ok(state) => println!("service   {name}: {state}"),
+        Err(e) => println!("service   {name}: {e:#}"),
+    }
+    if let Ok(Some(program)) = service.program()
+        && !program.exists()
+    {
+        let program = program.display();
+        println!("          runs {program}, which is gone: `lexebot install`");
+    }
+    let socket = state_dir.join(MachineFiles::SOCKET);
+    let Ok(mut conn) = Connection::open(&socket).await else {
+        println!("lexebot   not answering on {}", socket.display());
+        return Ok(());
+    };
+    conn.send(ToHome::Watch { chat: None }).await?;
+    let About {
+        seq,
+        halted,
+        log,
+        mode,
+        sandbox_off,
+        unauthentic,
+        unauthentic_last,
+        ..
+    } = &conn.about;
+    println!("log       read to {seq}");
+    let mode = match mode {
+        Mode::Auto => "auto: calls run without asking",
+        _ => "ask: calls that change things ask for approval",
+    };
+    println!("mode      {mode}");
+    match sandbox_off {
+        None => println!("sandbox   in force: commands run in it"),
+        Some(why) => {
+            println!("SANDBOX   off: {}", helpers::shown(why));
+            println!("          so commands and searches always ask");
+        }
+    }
+    if let Some(why) = halted {
+        println!("HALTED    {}", helpers::shown(why));
+    }
+    if let Some(why) = log {
+        println!("LOG       {}", helpers::shown(why));
+    }
+    if *unauthentic > 0 {
+        let last = unauthentic_last.iter().map(u64::to_string);
+        let last = last.collect::<Vec<_>>().join(", ");
+        println!("DROPPED   {unauthentic} records no writer signed, or that");
+        println!("          don't open, the last at {last}");
+    }
+    loop {
+        let message = conn.recv().await?.context("lexebot hung up")?;
+        if let ToCli::Session(ToClient::Status { computer, runs, .. }) = message
+        {
+            println!("computer  {computer:?}");
+            for run in runs {
+                let Run { chat, state, error } = run;
+                let error = error.map(|e| format!(": {e}")).unwrap_or_default();
+                let error = helpers::shown(&error);
+                println!("running   {chat} {state:?}{error}");
+            }
+            return Ok(());
+        }
+    }
+}
+
+/// `lexebot pair`.
+pub async fn pair(socket: &Path) -> anyhow::Result<()> {
+    let mut conn = Connection::open(socket).await?;
+    conn.send(LocalRequest::Pair).await?;
+    let (code, expires_at) = conn
+        .reply(|reply| match reply {
+            LocalReply::PairCode { code, expires_at } =>
+                Some((code.clone(), *expires_at)),
+            _ => None,
+        })
+        .await?;
+    let minutes = expires_at.saturating_sub(time::now_secs()) / 60;
+    println!("Pairing code: {}", helpers::shown(&code));
+    println!("Type it on the new device within {minutes} minutes.");
+    Ok(())
+}
+
+/// `lexebot chats`.
+pub async fn chats(socket: &Path) -> anyhow::Result<()> {
+    let mut conn = Connection::open(socket).await?;
+    conn.send(LocalRequest::Chats).await?;
+    let mut chats = conn
+        .reply(|reply| match reply {
+            LocalReply::Chats { chats } => Some(chats.clone()),
+            _ => None,
+        })
+        .await?;
+    chats.sort_by_key(|chat| Reverse(chat.updated));
+    for chat in chats {
+        let here = if chat.home == conn.about.home {
+            ""
+        } else {
+            " (another home)"
+        };
+        let running = if chat.running { " [running]" } else { "" };
+        let ChatSummary { chat, title, .. } = chat;
+        let title = helpers::shown(&title);
+        println!("{chat}  {title}{here}{running}");
+    }
+    Ok(())
+}
+
+/// `lexebot logs`: the daemon's log, followed.
+pub async fn logs(socket: &Path) -> anyhow::Result<()> {
+    let mut conn = Connection::open(socket).await?;
+    conn.send(LocalRequest::Logs).await?;
+    while let Some(line) = conn.recv().await? {
+        match line {
+            ToCli::Local(LocalReply::Log { line }) =>
+                println!("{}", helpers::shown(&line)),
+            ToCli::Local(LocalReply::Error { message }) =>
+                bail!("{}", helpers::shown(&message)),
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+/// `lexebot send`: sends `text` to `chat`, or to a new chat, and prints the
+/// reply as it streams, until the home answers.
+pub async fn send(
+    socket: &Path,
+    chat: Option<ChatId>,
+    text: String,
+) -> anyhow::Result<()> {
+    let mut conn = Connection::open(socket).await?;
+    let (chat, request) = conn.message(chat, text);
+    conn.send(ToHome::Watch { chat: Some(chat) }).await?;
+    let re = conn.submit(request).await?;
+    let mut view = View::new(Some(chat));
+    view.mine.insert(re);
+    loop {
+        match conn.recv().await?.context("lexebot hung up")? {
+            ToCli::Local(LocalReply::Answered {
+                re: answered,
+                outcome,
+            }) if answered == re => {
+                let nodes = conn.path(chat).await?;
+                view.show_new(&nodes);
+                view.end_line();
+                return match outcome {
+                    Outcome::Failed { message } =>
+                        bail!("{}", helpers::shown(&message)),
+                    _ => Ok(()),
+                };
+            }
+            ToCli::Session(message) => view.take(&mut conn, message).await?,
+            _ => (),
+        }
+    }
+}
+
+/// `lexebot chat`: a chat in the terminal, `chat` or a new one.
+pub async fn chat(socket: &Path, chat: Option<ChatId>) -> anyhow::Result<()> {
+    let mut conn = Connection::open(socket).await?;
+    let mut chat = chat;
+    let mut view = View::new(chat);
+    conn.send(ToHome::Watch { chat }).await?;
+    if let Some(chat) = chat {
+        let nodes = conn.path(chat).await?;
+        view.show_new(&nodes);
+    }
+    println!("Type a message; /stop, /approve, /deny or /quit.");
+    let mut stdin = BufReader::new(tokio::io::stdin()).lines();
+    loop {
+        tokio::select! {
+            line = stdin.next_line() => {
+                let Some(line) = line? else { return Ok(()) };
+                let line = line.trim();
+                match (line, chat) {
+                    ("", _) => (),
+                    ("/quit", _) => return Ok(()),
+                    ("/stop", Some(chat)) =>
+                        conn.send(ToHome::Stop { chat }).await?,
+                    ("/approve" | "/deny", Some(chat)) =>
+                        conn.approve(chat, line == "/approve").await?,
+                    (text, _) => {
+                        let (to, request) = conn.message(chat, text.to_owned());
+                        if chat.is_none() {
+                            chat = Some(to);
+                            view.chat = chat;
+                            conn.send(ToHome::Watch { chat }).await?;
+                        }
+                        let re = conn.submit(request).await?;
+                        view.mine.insert(re);
+                    }
+                }
+            }
+            line = conn.recv() => match line?.context("lexebot hung up")? {
+                ToCli::Session(message) => view.take(&mut conn, message).await?,
+                ToCli::Local(LocalReply::Answered {
+                    outcome: Outcome::Failed { message }, ..
+                }) => {
+                    view.end_line();
+                    println!("! {}", helpers::shown(&message));
+                }
+                _ => (),
+            },
+        }
+    }
+}
+
+/// A chat as the terminal shows it: each node once, and the reply's text
+/// as it streams.
+struct View {
+    /// None until a new chat's first message.
+    chat: Option<ChatId>,
+    /// The requests sent from here, whose messages the terminal shows as
+    /// typed.
+    mine: BTreeSet<RecordRef>,
+    shown: BTreeSet<NodeId>,
+    /// The item whose text is being printed.
+    streaming: Option<NodeId>,
+}
+
+impl View {
+    fn new(chat: Option<ChatId>) -> Self {
+        Self {
+            chat,
+            mine: BTreeSet::new(),
+            shown: BTreeSet::new(),
+            streaming: None,
+        }
+    }
+
+    async fn take(
+        &mut self,
+        conn: &mut Connection,
+        message: ToClient,
+    ) -> anyhow::Result<()> {
+        match message {
+            ToClient::Delta {
+                chat,
+                item,
+                field: DeltaField::Text,
+                text,
+            } if Some(chat) == self.chat => {
+                if self.streaming != Some(item) {
+                    self.end_line();
+                    print!("bot: ");
+                    self.streaming = Some(item);
+                }
+                print!("{}", helpers::shown(&text));
+                let _ = io::stdout().flush();
+            }
+            ToClient::Item { chat, node } if Some(chat) == self.chat => {
+                if self.streaming == Some(node) {
+                    self.shown.insert(node);
+                }
+                let nodes = conn.path(chat).await?;
+                self.show_new(&nodes);
+            }
+            ToClient::Run(run) if Some(run.chat) == self.chat =>
+                match run.state {
+                    RunState::WaitingApproval => {
+                        self.end_line();
+                        println!("(waiting for /approve or /deny)");
+                    }
+                    RunState::Idle => self.end_line(),
+                    _ => (),
+                },
+            _ => (),
+        }
+        Ok(())
+    }
+
+    /// Prints the nodes not yet shown.
+    fn show_new(&mut self, nodes: &[Node]) {
+        for node in nodes {
+            if !self.shown.insert(node.id) {
+                continue;
+            }
+            if self.streaming == Some(node.id) {
+                continue;
+            }
+            self.end_line();
+            let shown = helpers::shown;
+            match &node.payload {
+                Payload::User { from: Some(re), .. }
+                    if self.mine.contains(re) =>
+                    (),
+                Payload::User { text, .. } => println!("you: {}", shown(text)),
+                Payload::Assistant { text, .. } =>
+                    println!("bot: {}", shown(text)),
+                Payload::ToolCall {
+                    name, input, gate, ..
+                } => {
+                    let gated = if gate.is_some() {
+                        " (needs approval)"
+                    } else {
+                        ""
+                    };
+                    println!("[{} {}]{gated}", shown(name), shown(input));
+                }
+                Payload::Approval { allow, .. } => {
+                    let verdict = if *allow { "allowed" } else { "denied" };
+                    println!("[{verdict}]");
+                }
+                Payload::ToolResult {
+                    output, is_error, ..
+                } => {
+                    let text = output
+                        .iter()
+                        .filter_map(|part| match part {
+                            Part::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("");
+                    let label = if *is_error { "error" } else { "result" };
+                    println!("[{label}] {}", shown(text.trim_end()));
+                }
+                Payload::Summary { text } =>
+                    println!("[summary] {}", shown(text)),
+                Payload::Effect { what, .. } =>
+                    println!("[effect] {}", shown(what)),
+                Payload::Unknown => (),
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        if self.streaming.take().is_some() {
+            println!();
+        }
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// Removes the home's `service` and stops the `lexebot` that runs it, if
+    /// any, so that nothing runs as the home once it is gone. Returns the
+    /// lock that proves it, to hold until then.
+    pub(super) async fn stop_home(
+        service: &Service,
+        state_dir: &Path,
+    ) -> anyhow::Result<RunLock> {
+        /// How long a `lexebot` has to stop once asked to.
+        const STOP_PATIENCE: Duration = Duration::from_secs(30);
+
+        let name = &service.name;
+        if service.uninstall(state_dir)? {
+            println!("Removed the service {name}.");
+        }
+        local::stop_daemon(state_dir, STOP_PATIENCE, |pid| {
+            println!("Stopping lexebot (pid {pid}).");
+            // SAFETY: Only sends a signal.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        })
+        .await
+    }
+
+    /// Asks the terminal for a line, after `prompt`.
+    pub(super) fn ask(prompt: &str) -> anyhow::Result<String> {
+        let mut tty = tty()?;
+        write!(tty, "{prompt}")?;
+        let mut line = String::new();
+        io::BufReader::new(tty).read_line(&mut line)?;
+        Ok(line.trim().to_owned())
+    }
+
+    /// Asks the terminal for the account's password, without echoing it.
+    pub(super) fn ask_password() -> anyhow::Result<SecretString> {
+        // For a clear error where there is no terminal; rpassword's is vague.
+        tty()?;
+        let password = rpassword::prompt_password("Password: ")?;
+        Ok(SecretString::new(password))
+    }
+
+    /// The terminal, which `login` and `logout` take secrets from, never
+    /// arguments or the environment.
+    fn tty() -> anyhow::Result<File> {
+        File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .context(
+                "lexebot asks for the password on a terminal, and has none",
+            )
+    }
+
+    /// The config of the home at `state_dir`, which must be one.
+    pub(super) fn config(state_dir: &Path) -> anyhow::Result<HomeConfig> {
+        if !state_dir.join(MachineFiles::CONFIG).exists() {
+            let dir = state_dir.display();
+            bail!("No home at {dir}: `lexebot login` makes this machine one");
+        }
+        start::read_machine_config(state_dir)
+    }
+
+    /// `text` as the terminal may show it: newlines and tabs as they are,
+    /// and every other control character as its escape, so that no text
+    /// from the model, a tool, a title or the daemon can drive the
+    /// terminal.
+    pub(super) fn shown(text: &str) -> Cow<'_, str> {
+        let drives = |c: char| c.is_control() && c != '\n' && c != '\t';
+        if !text.chars().any(drives) {
+            return Cow::Borrowed(text);
+        }
+        let mut shown = String::with_capacity(text.len());
+        for c in text.chars() {
+            match drives(c) {
+                true => shown.extend(c.escape_default()),
+                false => shown.push(c),
+            }
+        }
+        Cow::Owned(shown)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::ids::{AccountNumber, HomeId, WriterId};
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+
+    /// Control characters show as escapes, all but newline and tab.
+    #[test]
+    fn untrusted_text_drives_no_terminal() {
+        let shown = |text| helpers::shown(text).into_owned();
+        assert_eq!(shown("plain\ttext\n"), "plain\ttext\n");
+        assert!(matches!(helpers::shown("plain"), Cow::Borrowed(_)));
+        assert_eq!(
+            shown("\x1b[2J\x1b]52;c;aGk=\x07"),
+            "\\u{1b}[2J\\u{1b}]52;c;aGk=\\u{7}"
+        );
+        assert_eq!(shown("a\rb\u{9b}c"), "a\\rb\\u{9b}c");
+    }
+
+    /// A reply waited for keeps what came before it, such as an answer.
+    #[tokio::test]
+    async fn a_reply_keeps_what_came_first() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let about = About {
+            home: HomeId::from_array([1; 16]),
+            account: AccountNumber::new(1_234_567_890).unwrap(),
+            seq: 0,
+            halted: None,
+            log: None,
+            mode: Mode::Ask,
+            sandbox_off: None,
+            unauthentic: 0,
+            unauthentic_last: Vec::new(),
+        };
+        let re = RecordRef {
+            writer: WriterId::from_array([2; 16]),
+            n: 0,
+        };
+        let chat = ChatId::from_array([3; 16]);
+        let lines = [
+            LocalReply::About(about),
+            LocalReply::Answered {
+                re,
+                outcome: Outcome::Done,
+            },
+            LocalReply::Path {
+                chat,
+                nodes: Vec::new(),
+            },
+        ];
+        for line in lines {
+            let mut json = serde_json::to_vec(&ToCli::Local(line)).unwrap();
+            json.push(b'\n');
+            theirs.write_all(&json).await.unwrap();
+        }
+
+        let mut conn = Connection::on(ours).await.unwrap();
+        assert!(conn.path(chat).await.unwrap().is_empty());
+        let answered = conn.recv().await.unwrap().unwrap();
+        let ToCli::Local(LocalReply::Answered { re: answered, .. }) = answered
+        else {
+            panic!("Not the answer");
+        };
+        assert_eq!(answered, re);
+    }
+}

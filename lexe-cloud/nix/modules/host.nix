@@ -102,7 +102,7 @@ let
     options = {
       command = mkOption {
         type = types.str;
-        example = "\${pkgs.botd}/bin/botd";
+        example = "\${pkgs.lexebot}/bin/lexebot";
         description = "The service's command line, its unit's ExecStart.";
       };
       memory = mkOption {

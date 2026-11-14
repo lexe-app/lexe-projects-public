@@ -42,7 +42,7 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/tenant.nix`: the lexe.cloud system inside each tenant (desktop, Brave,
   tools). `nix/modules/lexe-bot.nix`: the lexe.bot profile, confidential inference
   (`claude-confidential`).
-- `nix/modules/botd.nix`: lexe.bot's home, `botd`: the tenant service
+- `nix/modules/lexebot.nix`: lexe.bot's home, `lexebot`: the tenant service
   `lexe-bot`, its tool server in each tenant, and the provider proxy on the
   host (see "lexe.bot's home").
 - `nix/modules/hostd.nix`: runs `lexe-cloud-hostd` as root and writes
@@ -55,17 +55,17 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   `staging-log-policy.json`, the log its key service trusts.
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
   Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`,
-  `lexe-cloud-measure`, which predicts a UKI's Azure PCRs, and `botd`, from
+  `lexe-cloud-measure`, which predicts a UKI's Azure PCRs, and `lexebot`, from
   lexe.bot's public workspace beside this one (`../lexe-bot`).
 - `nix/tests/tenant-service.nix`: two slots' instances of a tenant service
   at once, on a VM (see "Tenant services").
-  `nix/tests/botd-network.nix`: who reaches a tenant's tool server and the
+  `nix/tests/lexebot-network.nix`: who reaches a tenant's tool server and the
   provider proxy, on a VM (see "lexe.bot's home").
 
 ## Build
 
 `nix flake check 'path:./public?dir=lexe-cloud'` builds the host and checks
-formatting. `botd` is built from `../lexe-bot`, so the flake's source is
+formatting. `lexebot` is built from `../lexe-bot`, so the flake's source is
 `public/`, both workspaces. `path:` copies the directory as is: new files
 need not be committed, but a Cargo `target/` in it is copied too, so build
 with `CARGO_TARGET_DIR` elsewhere.
@@ -499,16 +499,16 @@ in a temporary directory, and the tenant's address is the fake desktop's.
 
 ## lexe.bot's home
 
-lexe.bot's agent, `botd` (`../lexe-bot/README.md`, "botd"), runs a cloud
+lexe.bot's agent, `lexebot` (`../lexe-bot/README.md`, "lexebot"), runs a cloud
 home in two parts on two sides of the container, one binary, built from
-`../lexe-bot` (`nix/modules/botd.nix`):
+`../lexe-bot` (`nix/modules/lexebot.nix`):
 
-- On the host, the tenant service `lexe-bot` is `botd run`. A client that
+- On the host, the tenant service `lexe-bot` is `lexebot run`. A client that
   provisions its tenant with that service, and the home's config, starts
   the home, which holds the agent secret, the service's secret for its name
   (see "Keys"). Outside the container, neither the agent's tools nor the
   tenant's root reach it.
-- In each tenant's container, `botd computer --listen 0.0.0.0:3300` runs as
+- In each tenant's container, `lexebot computer --listen 0.0.0.0:3300` runs as
   `agent`, the desktop's user, from boot, in `/home/agent`, restarted when
   it dies. It is the home's computer: the agent's commands and file tools
   act there, as the person at the desktop could.
@@ -526,9 +526,9 @@ The home's model calls leave through `tinfoil-proxy` on the host, at
 config. It verifies the provider's enclave and seals each request to it. A
 proxy in the container would be the agent's to rewrite. It runs as a
 dynamic user, sandboxed as tenant services are, reaches the internet and
-none of the host's neighbours, and keeps no key: `botd` sends the home's
+none of the host's neighbours, and keeps no key: `lexebot` sends the home's
 with each request. Nor does it pick a request's prompt-cache namespace: a
-request's own `user_cache_secret`, which each of `botd`'s carries, passes
+request's own `user_cache_secret`, which each of `lexebot`'s carries, passes
 through untouched (tinfoil-proxy's `user_cache_secret.go`, whose tests run
 in its package's build); one without gets the proxy's, a random one it
 keeps in memory, having no home to persist it in.
@@ -549,8 +549,8 @@ address; no other tenant service reaches a loopback address. LLMNR, which
 would listen on every address, is off. The debug image adds sshd, on port
 22022 of every address, which takes only operators' keys.
 
-`checks.x86_64-linux.botd` checks the image's units as built, and runs
-`nix/tests/botd-network.nix`: on a VM of the image's modules, with
+`checks.x86_64-linux.lexebot` checks the image's units as built, and runs
+`nix/tests/lexebot-network.nix`: on a VM of the image's modules, with
 listeners in place of hostd and the proxy and network namespaces behind
 `ve-<slot>` veths in place of containers, what listens on the host is the
 list above; a `lexe-bot` instance reaches its own tenant's port 3300, the
@@ -562,7 +562,7 @@ host's.
 
 Every tenant still has the lexe.bot profile, `nix/modules/lexe-bot.nix`, its
 own proxies and Claude Code inside the container, which `flake.nix` imports
-into each tenant; `botd` uses none of it.
+into each tenant; `lexebot` uses none of it.
 
 ## Desktop sessions
 

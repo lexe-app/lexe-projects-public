@@ -946,9 +946,9 @@ mod test {
     }
 
     /// `owner`'s deposit, for desktop `02…` and disk `03…`, with the tenant
-    /// service `botd`.
+    /// service `lexebot`.
     fn deposit(owner: u8) -> Deposit {
-        let service = TenantService::new("botd".to_owned(), "cfg".into());
+        let service = TenantService::new("lexebot".to_owned(), "cfg".into());
         Deposit {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
@@ -973,7 +973,7 @@ mod test {
 
         let state = key_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
         assert_eq!(state.instance_id, deposit(1).instance_id);
-        assert_eq!(state.service.as_deref(), Some("botd"));
+        assert_eq!(state.service.as_deref(), Some("lexebot"));
         let records = key_host.records(1);
         assert_eq!(records.deposit, Some(state));
         assert_eq!(key_host.records(2), Records::default());

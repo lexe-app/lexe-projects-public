@@ -1,0 +1,790 @@
+//! `lexebot login` and `lexebot logout`: making this machine a home of the
+//! account, and unmaking it.
+//!
+//! Both act as a device of the account: they take its password, open its
+//! seed as a client does, and sign the log's `home` record for this machine
+//! with the account key, which only a device may write. Login keeps the
+//! agent secret `A`, which `lexebot run` needs, and a home key it makes here
+//! and never sends anywhere, in its vault; it keeps nothing above `A`, so a
+//! running home never holds the account key. Logout retires the home in the
+//! log, then removes what login kept.
+//!
+//! A login that fails once the backend may have heard of its home removes
+//! nothing, unless the backend surely refused it, as the log may name the
+//! home with the only key it has: `login.json` records it, and the next
+//! `lexebot login` finishes it.
+//!
+//! The account key's type doesn't zero its memory when dropped, so the key
+//! lives on in the process, which its caller keeps from dumping core, until
+//! it exits.
+
+use std::{
+    ffi::CStr,
+    fs, io,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    str::FromStr,
+    sync::Arc,
+};
+
+use anyhow::{Context, anyhow, bail, ensure};
+use lexe_bot_core::{
+    api::{
+        BotErrorKind, HomeConfig, LoginFinishRequest, PutHomeRequest,
+        SealedRecord,
+    },
+    ids::{AccountNumber, HomeId, WriterId},
+    keys::{AgentSecret, BotSeed, HomeKey, StretchedPassword},
+    log::{Body, Home, HomeKind, Record},
+    seal::LogKey,
+};
+use lexe_crypto::{ed25519, rng::SysRng};
+use reqwest::StatusCode;
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    backend::{Backend, BackendError},
+    log::HomeLog,
+    start::{self, Limits, MachineFiles},
+    time,
+    vault::{Changed, Kept, Vault, VaultKind},
+};
+
+/// Where `lexebot login` makes a home, and how.
+pub struct Login {
+    pub backend_url: String,
+    /// The model provider's endpoint, which sees every turn's plaintext.
+    pub provider_url: String,
+    /// What the account's devices call this machine.
+    pub name: String,
+}
+
+impl Login {
+    /// This machine's host name to its first dot, as a home is named unless
+    /// the user names it.
+    pub fn host_name() -> String {
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is writable for its length.
+        let status =
+            unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+        let name = CStr::from_bytes_until_nul(&buf)
+            .ok()
+            .filter(|_| status == 0)
+            .and_then(|name| name.to_str().ok())
+            .and_then(|name| name.split('.').next())
+            .unwrap_or_default();
+        match name.is_empty() {
+            true => "This machine".to_owned(),
+            // The backend's limit.
+            false => name.chars().take(64).collect(),
+        }
+    }
+}
+
+/// A state directory, locked while `lexebot login` or `logout` works in it,
+/// so that two at once can't make two homes there, or retire one while the
+/// other makes it. Unlocked when dropped.
+pub struct Locked {
+    dir: PathBuf,
+    /// Where its home keeps its secrets.
+    vault_kind: VaultKind,
+    /// The directory, open, which holds the lock.
+    _open: fs::File,
+}
+
+impl Locked {
+    /// Locks the state directory `dir`, which must exist, whose home keeps
+    /// its secrets in a vault of kind `vault_kind`. Refuses if another holds
+    /// it.
+    pub fn take(dir: &Path, vault_kind: VaultKind) -> anyhow::Result<Self> {
+        let shown = dir.display();
+        let open = fs::File::open(dir)
+            .with_context(|| format!("No home at {shown}"))?;
+        open.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => anyhow!(
+                "Another `lexebot login` or `logout` works in {shown}; let it \
+                 finish"
+            ),
+            fs::TryLockError::Error(e) =>
+                anyhow!(e).context(format!("Failed to lock {shown}")),
+        })?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            vault_kind,
+            _open: open,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Home `home`'s vault here.
+    pub fn vault(&self, home: HomeId) -> Vault {
+        Vault::of(self.vault_kind, &self.dir, home)
+    }
+}
+
+/// Refuses a backend or provider at `url` reached in the clear, unless it
+/// is on this machine: the backend sees the auth secret, and the provider
+/// every prompt.
+pub fn ensure_private(url: &str) -> anyhow::Result<()> {
+    let parsed = reqwest::Url::parse(url)
+        .with_context(|| format!("{url} isn't a URL"))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let ip = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = host == "localhost"
+        || IpAddr::from_str(ip).is_ok_and(|ip| ip.is_loopback());
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => bail!(
+            "{url} isn't https, which lexebot takes only on this \
+             machine"
+        ),
+    }
+}
+
+/// A login that may have told the backend of its home, and hasn't
+/// finished, as `login.json` records it. `config.json` is written last, so
+/// that no `lexebot run` starts a home the log doesn't name yet.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Unfinished {
+    pub config: HomeConfig,
+    /// The home's name in its `home` record.
+    pub name: String,
+    /// Whether the vault keeps the home's secrets, after which the backend
+    /// may hear of the home.
+    pub kept: bool,
+}
+
+/// What a state directory holds.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Found {
+    Nothing,
+    Unfinished(Unfinished),
+    Home(HomeConfig),
+}
+
+/// What the state directory `locked` holds, once it has cleared what a
+/// login cut short by a crash left: a `config.json` that doesn't parse
+/// beside the login's record, which the login then finishes, or a login
+/// that hadn't kept its home's secrets, which nothing names, undone.
+/// Refuses one that holds a home's secrets, but neither a home nor a login
+/// of one.
+pub fn find(locked: &Locked) -> anyhow::Result<Found> {
+    let state_dir = locked.dir();
+    let config = state_dir.join(MachineFiles::CONFIG);
+    if config.exists() {
+        match start::read_machine_config(state_dir) {
+            Ok(config) => return Ok(Found::Home(config)),
+            Err(_) if matches!(helpers::marker(state_dir), Ok(Some(_))) =>
+                start::remove_file(&config)?,
+            Err(e) => return Err(e),
+        }
+    }
+    match helpers::marker(state_dir)? {
+        Some(unfinished) if unfinished.kept =>
+            return Ok(Found::Unfinished(unfinished)),
+        Some(Unfinished { config, .. }) => {
+            locked.vault(config.home).remove()?;
+            start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
+        }
+        None => (),
+    }
+    let dir = state_dir.display();
+    ensure!(
+        !state_dir.join(MachineFiles::SECRET).exists(),
+        "{dir} holds a home's secret; remove it first"
+    );
+    Ok(Found::Nothing)
+}
+
+/// Refuses to make the machine whose state directory `locked` holds a home
+/// again, as it is `config`'s.
+pub fn already_home(locked: &Locked, config: &HomeConfig) -> anyhow::Error {
+    let HomeConfig { home, account, .. } = config;
+    let dir = locked.dir().display();
+    anyhow!(
+        "This machine is already home {home} of account {account}, at {dir}; \
+         `lexebot logout` first"
+    )
+}
+
+/// Makes this machine, whose state directory `locked` holds, a home of
+/// account `account`, with its `password`. Refuses a machine that is already
+/// a home, or in the middle of a login.
+///
+/// Once the backend may have heard of the home, a failure removes nothing
+/// unless the backend surely refused it: [`finish`] then finishes the login.
+pub async fn login(
+    locked: &Locked,
+    login: &Login,
+    account: AccountNumber,
+    password: &SecretString,
+) -> anyhow::Result<HomeConfig> {
+    match find(locked)? {
+        Found::Nothing => (),
+        Found::Home(config) => return Err(already_home(locked, &config)),
+        Found::Unfinished(Unfinished { config, .. }) => bail!(
+            "A login of home {} is unfinished; `lexebot login` finishes it",
+            config.home,
+        ),
+    }
+    ensure_private(&login.backend_url)?;
+    ensure_private(&login.provider_url)?;
+    let state_dir = locked.dir();
+    let url = &login.backend_url;
+    let unlocked = async {
+        let seed = helpers::unlock(url, account, password).await?;
+        let account_key = helpers::account_key(url, account, &seed).await?;
+        anyhow::Ok((account_key, seed.derive_agent_secret()))
+    };
+    let (account_key, secret) = match unlocked.await {
+        Ok(unlocked) => unlocked,
+        Err(e) => return Err(helpers::undo(locked, None, e)),
+    };
+
+    let mut rng = SysRng::new();
+    let home = HomeId::from_rng(&mut rng);
+    let mut unfinished = Unfinished {
+        config: HomeConfig {
+            backend_url: login.backend_url.clone(),
+            provider_url: login.provider_url.clone(),
+            home,
+            account,
+            account_pk: *account_key.public_key(),
+        },
+        name: login.name.clone(),
+        kept: false,
+    };
+    let kept = Kept {
+        secret,
+        home_key: HomeKey::from_rng(&mut rng),
+    };
+
+    // The login is recorded before the key is kept, so that a crash leaves
+    // no key that nothing records, and the key before anything names the
+    // home, so that nothing names a home whose key is lost.
+    if let Err(e) = helpers::record(state_dir, &unfinished) {
+        return Err(helpers::undo(locked, None, e));
+    }
+    let vault = locked.vault(home);
+    if let Err(e) = vault.store(&kept, &unfinished.config) {
+        return Err(helpers::undo(locked, None, e));
+    }
+    unfinished.kept = true;
+    if let Err(e) = helpers::record(state_dir, &unfinished) {
+        return Err(helpers::undo(locked, Some(&vault), e));
+    }
+    helpers::add(locked, &unfinished, account_key, &kept, false).await
+}
+
+/// Finishes `unfinished`, the login in the state directory `locked` holds,
+/// with the account's `password`: done if the log has the home's record
+/// already, else it tells the backend of the home again and writes it.
+pub async fn finish(
+    locked: &Locked,
+    unfinished: &Unfinished,
+    password: &SecretString,
+) -> anyhow::Result<HomeConfig> {
+    let config = &unfinished.config;
+    ensure_private(&config.provider_url)?;
+    let (account_key, secret) = helpers::unlocked(config, password).await?;
+    let kept = locked.vault(config.home).load(config)?;
+    helpers::ensure_same(&kept, &secret)?;
+    helpers::add(locked, unfinished, account_key, &kept, true).await
+}
+
+/// The home a logout leaves: what logout shows of it before it asks for
+/// the password.
+pub struct Leaving {
+    pub config: HomeConfig,
+    /// What this machine keeps for it, or why it can't read it.
+    pub kept: anyhow::Result<Kept>,
+    /// Its `home` record, if the log names it, as read with `kept`.
+    pub named: Option<Home>,
+}
+
+/// A home cleared to retire, with what that takes.
+pub struct Retiring {
+    home: HomeId,
+    /// Signed in with the account key.
+    backend: Backend,
+    /// The record that retires it, under the name it has now, unless the
+    /// log doesn't name it, or retired it already.
+    retired: Option<SealedRecord>,
+}
+
+impl Leaving {
+    /// The home of the state directory `locked` holds, or of the login
+    /// begun there, as this machine keeps it and the log names it.
+    pub async fn read(locked: &Locked) -> anyhow::Result<Self> {
+        let config = match find(locked)? {
+            Found::Home(config) => config,
+            Found::Unfinished(Unfinished { config, .. }) => config,
+            Found::Nothing => bail!("No home at {}", locked.dir().display()),
+        };
+        ensure_private(&config.backend_url)?;
+        let kept = match locked.vault(config.home).load(&config) {
+            // Logs out no home whose config changed outside `lexebot`.
+            Err(e) if e.is::<Changed>() => return Err(e),
+            kept => kept,
+        };
+        let named = match &kept {
+            Ok(kept) => helpers::named(&config, &kept.secret).await.ok(),
+            Err(_) => None,
+        };
+        Ok(Self {
+            config,
+            kept,
+            named: named.flatten(),
+        })
+    }
+
+    /// Unlocks the account with `password`, and checks that the log names
+    /// the home as a machine home with this machine's key, so that no
+    /// `config.json` changed outside `lexebot` retires another home. Refuses
+    /// if this machine can't read the home's secrets, as nothing then shows
+    /// that the home is this machine's: see [`Self::abandon`].
+    pub async fn check(
+        &self,
+        password: &SecretString,
+    ) -> anyhow::Result<Retiring> {
+        let config = &self.config;
+        let id = config.home;
+        let kept = self.kept.as_ref().map_err(|e| {
+            anyhow!("lexebot can't read home {id}'s secrets: {e:#}")
+        })?;
+        let (account_key, secret) = helpers::unlocked(config, password).await?;
+        helpers::ensure_same(kept, &secret)?;
+        let record = helpers::named(config, &secret).await?;
+        if let Some(home) = &record {
+            ensure!(
+                home.home_kind == HomeKind::Machine,
+                "Home {id} is a {:?} home, which this machine is not",
+                home.home_kind,
+            );
+            ensure!(
+                home.pk == *kept.home_key.public_key(),
+                "The log names home {id} with another key than this machine's",
+            );
+        }
+        let retired = record
+            .filter(|home| !home.retired)
+            .map(|home| {
+                let retired = Body::Home(Home {
+                    retired: true,
+                    ..home
+                });
+                let log_key = secret.derive_log_key();
+                helpers::seal_as_device(&account_key, &log_key, retired)
+            })
+            .transpose()?;
+        Ok(Retiring {
+            home: id,
+            backend: Backend::new(&config.backend_url, account_key),
+            retired,
+        })
+    }
+
+    /// Removes what this machine keeps for a home whose secrets it can't
+    /// read, from the state directory `locked` holds, and its vault if it
+    /// can. Without its home key, nothing shows that the home is this
+    /// machine's, as `config.json` may name another, so it retires nothing:
+    /// the home still shows in the account.
+    pub fn abandon(&self, locked: &Locked) -> anyhow::Result<()> {
+        let vault = locked.vault(self.config.home).remove();
+        helpers::remove_made(locked)?;
+        vault
+    }
+}
+
+impl Retiring {
+    /// Retires the home in the log, as a device, if the log names it and it
+    /// isn't retired yet; returns whether it did.
+    pub async fn retire(&self) -> anyhow::Result<bool> {
+        let Some(sealed) = &self.retired else {
+            return Ok(false);
+        };
+        helpers::append(&self.backend, sealed.clone()).await?;
+        Ok(true)
+    }
+
+    /// Has the backend forget the home, which then no longer counts against
+    /// the account's quota.
+    pub async fn delete(&self) -> Result<(), BackendError> {
+        self.backend.delete_home(self.home).await
+    }
+}
+
+/// Removes what login kept for home `config.home` at `state_dir`, and what
+/// the home made there, and the directory itself if nothing else is in it.
+pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
+    state_dir.vault(config.home).remove()?;
+    helpers::remove_made(state_dir)
+}
+
+mod helpers {
+    use super::*;
+
+    /// Removes what login and the home made in the state directory `locked`
+    /// holds, but the vault, and the directory itself if nothing else is
+    /// in it.
+    pub(super) fn remove_made(locked: &Locked) -> anyhow::Result<()> {
+        let state_dir = locked.dir();
+        let made = [
+            MachineFiles::PAIRED,
+            MachineFiles::REPLICA,
+            MachineFiles::SOCKET,
+            MachineFiles::LOG,
+            MachineFiles::SERVICE,
+            MachineFiles::CONFIG,
+            MachineFiles::LOGIN,
+            MachineFiles::RUN_LOCK,
+        ];
+        for name in made {
+            let path = state_dir.join(name);
+            start::remove_file(&path)?;
+            start::remove_file(&start::tmp_path(&path))?;
+        }
+        fs::remove_dir(state_dir).with_context(|| {
+            let dir = state_dir.display();
+            format!("Left {dir}, which holds what lexebot didn't make")
+        })
+    }
+
+    /// The password's two steps, as a client takes them: the account's
+    /// seed, which `password` opens.
+    pub(super) async fn unlock(
+        url: &str,
+        account: AccountNumber,
+        password: &SecretString,
+    ) -> anyhow::Result<BotSeed> {
+        let kdf = Backend::login_start(url, account)
+            .await
+            .context("Failed to reach the backend")?
+            .kdf;
+        // Argon2 at lexe.bot's costs: about a second, and 64 MiB.
+        let password = password.clone();
+        let stretched = tokio::task::spawn_blocking(move || {
+            StretchedPassword::new(password.expose_secret(), &kdf)
+        })
+        .await?
+        .context("The backend asked for a stretch that a client refuses")?;
+        let request = LoginFinishRequest {
+            account,
+            auth_secret: stretched.derive_auth_secret(),
+        };
+        let sealed = match Backend::login_finish(url, &request).await {
+            Ok(finish) => finish.sealed_seed,
+            Err(BackendError::Api { code, .. })
+                if code == Some(BotErrorKind::BadLogin.code()) =>
+                bail!("Wrong account number or password"),
+            Err(e) => return Err(e).context("Failed to log in"),
+        };
+        stretched
+            .derive_unlock_key()
+            .open_seed(&sealed)
+            .context("The account's seed doesn't open with that password")
+    }
+
+    /// The account key and the agent secret of `config`'s account, opened
+    /// with its `password`.
+    pub(super) async fn unlocked(
+        config: &HomeConfig,
+        password: &SecretString,
+    ) -> anyhow::Result<(ed25519::KeyPair, AgentSecret)> {
+        let url = &config.backend_url;
+        ensure_private(url)?;
+        let seed = unlock(url, config.account, password).await?;
+        let account_key = account_key(url, config.account, &seed).await?;
+        ensure!(
+            account_key.public_key() == &config.account_pk,
+            "That password opens another account than home {}'s",
+            config.home,
+        );
+        Ok((account_key, seed.derive_agent_secret()))
+    }
+
+    /// Refuses what this machine keeps if it isn't for `secret`'s account.
+    pub(super) fn ensure_same(
+        kept: &Kept,
+        secret: &AgentSecret,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            kept.secret.expose_secret() == secret.expose_secret(),
+            "This machine keeps another account's secrets for the home",
+        );
+        Ok(())
+    }
+
+    /// `seed`'s account key, once the backend at `url` says it is account
+    /// `account`'s, as the user asked for. This catches a backend that, by
+    /// a bug, handed out another account's seed; one that lies on purpose
+    /// can answer this as it likes too, and gains nothing by it that the
+    /// password didn't give it.
+    pub(super) async fn account_key(
+        url: &str,
+        account: AccountNumber,
+        seed: &BotSeed,
+    ) -> anyhow::Result<ed25519::KeyPair> {
+        let backend = Backend::new(url, seed.derive_account_key_pair());
+        let signed_in = backend
+            .account()
+            .await
+            .context("Failed to read the account")?
+            .account;
+        ensure!(
+            signed_in == account,
+            "The backend unlocked account {signed_in}, not {account}; \
+             nothing was changed",
+        );
+        Ok(seed.derive_account_key_pair())
+    }
+
+    /// Tells the backend of `unfinished`'s home, then writes its `home`
+    /// record, so that the log names only homes the backend routes to; then
+    /// `config.json`, which ends the login. A login `resumed` reads the log
+    /// first, and is done if it has the record. A failure the backend surely
+    /// refused undoes the login, as nothing names the home then; any other
+    /// leaves it for [`finish`].
+    pub(super) async fn add(
+        locked: &Locked,
+        unfinished: &Unfinished,
+        account_key: ed25519::KeyPair,
+        kept: &Kept,
+        resumed: bool,
+    ) -> anyhow::Result<HomeConfig> {
+        let Unfinished { config, name, .. } = unfinished;
+        let home = config.home;
+        let record = Home {
+            home,
+            home_kind: HomeKind::Machine,
+            name: name.clone(),
+            pk: *kept.home_key.public_key(),
+            retired: false,
+        };
+        let log_key = kept.secret.derive_log_key();
+        let sealed =
+            seal_as_device(&account_key, &log_key, Body::Home(record.clone()))?;
+        let backend = Backend::new(&config.backend_url, account_key);
+        let put = PutHomeRequest {
+            kind: HomeKind::Machine,
+            name: name.clone(),
+        };
+
+        let added = async {
+            let named = match resumed {
+                true =>
+                    named(config, &kept.secret).await.map_err(Failed::Other)?,
+                false => None,
+            };
+            match named {
+                Some(named) if named.pk == record.pk => Ok(()),
+                Some(_) => Err(Failed::Other(anyhow!(
+                    "The log names home {home} with another key"
+                ))),
+                None => {
+                    backend.put_home(home, &put).await?;
+                    backend.append(vec![sealed]).await?;
+                    Ok(())
+                }
+            }
+        };
+        match added.await {
+            Ok(()) => (),
+            Err(Failed::Refused(e)) => {
+                let e = anyhow!(e).context("The backend refused the home");
+                let deleted = backend.delete_home(home).await;
+                let e = match deleted {
+                    Ok(()) => e,
+                    Err(deleted) => e.context(format!(
+                        "The backend may still list home {home}: {deleted}"
+                    )),
+                };
+                let vault = locked.vault(home);
+                return Err(undo(locked, Some(&vault), e));
+            }
+            Err(Failed::Other(e)) => return Err(unfinished_error(e)),
+        }
+
+        let state_dir = locked.dir();
+        let json = serde_json::to_vec_pretty(config)?;
+        let path = state_dir.join(MachineFiles::CONFIG);
+        start::create_whole(&path, &json)
+            .with_context(|| format!("Failed to write {}", path.display()))
+            .map_err(unfinished_error)?;
+        start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
+        Ok(config.clone())
+    }
+
+    /// Why adding a home failed: the backend surely refused it, or anything
+    /// else, after which the backend may have it.
+    pub(super) enum Failed {
+        Refused(BackendError),
+        Other(anyhow::Error),
+    }
+
+    impl From<BackendError> for Failed {
+        fn from(e: BackendError) -> Self {
+            match &e {
+                // It answered, and didn't act; a timeout may have.
+                BackendError::Api { status, .. }
+                    if status.is_client_error()
+                        && *status != StatusCode::REQUEST_TIMEOUT =>
+                    Self::Refused(e),
+                _ => Self::Other(anyhow!(e)),
+            }
+        }
+    }
+
+    fn unfinished_error(e: anyhow::Error) -> anyhow::Error {
+        e.context(
+            "The login is unfinished, and the backend may have its home; \
+             `lexebot login` again finishes it",
+        )
+    }
+
+    /// The `home` record of `config`'s home in the log, read with its
+    /// account's `secret`, if the log has one.
+    pub(super) async fn named(
+        config: &HomeConfig,
+        secret: &AgentSecret,
+    ) -> anyhow::Result<Option<Home>> {
+        let id = config.home;
+        let agent =
+            Backend::new(&config.backend_url, secret.derive_agent_key_pair());
+        // It only reads, so it signs nothing.
+        let unused = HomeKey::from_rng(&mut SysRng::new());
+        let log = HomeLog::open(
+            WriterId::from(id),
+            unused,
+            secret.derive_log_key(),
+            config.account_pk,
+            Arc::new(agent),
+            None,
+            Limits::default(),
+        )
+        .await
+        .context("Failed to read the log")?;
+        Ok(log.read(|model| model.home(&id).cloned()))
+    }
+
+    /// Removes what a login that failed before the backend heard of its
+    /// home wrote to the state directory `locked` holds: what `vault` keeps,
+    /// if anything, the login's record, and the directory itself, which is
+    /// then empty. Returns `e`, with what it failed to remove.
+    pub(super) fn undo(
+        locked: &Locked,
+        vault: Option<&Vault>,
+        e: anyhow::Error,
+    ) -> anyhow::Error {
+        let state_dir = locked.dir();
+        let marker = state_dir.join(MachineFiles::LOGIN);
+        let removed = vault
+            .map_or(Ok(()), Vault::remove)
+            .and_then(|()| start::remove_file(&marker))
+            .and_then(|()| start::remove_file(&start::tmp_path(&marker)))
+            .and_then(|()| {
+                fs::remove_dir(state_dir).with_context(|| {
+                    format!("Failed to remove {}", state_dir.display())
+                })
+            });
+        match removed {
+            Ok(()) => e,
+            Err(removing) => e.context(format!("Then {removing:#}")),
+        }
+    }
+
+    pub(super) async fn append(
+        backend: &Backend,
+        sealed: SealedRecord,
+    ) -> anyhow::Result<()> {
+        backend
+            .append(vec![sealed])
+            .await
+            .context("Failed to write to the log")?;
+        Ok(())
+    }
+
+    /// Records `unfinished` in the state directory `state_dir`.
+    pub(super) fn record(
+        state_dir: &Path,
+        unfinished: &Unfinished,
+    ) -> anyhow::Result<()> {
+        let json = serde_json::to_vec_pretty(unfinished)?;
+        let marker = state_dir.join(MachineFiles::LOGIN);
+        start::write_whole(&marker, &json)
+            .with_context(|| format!("Failed to write {}", marker.display()))
+    }
+
+    /// The login the state directory `state_dir` records, if any.
+    pub(super) fn marker(
+        state_dir: &Path,
+    ) -> anyhow::Result<Option<Unfinished>> {
+        let marker = state_dir.join(MachineFiles::LOGIN);
+        let shown = marker.display();
+        let json = match fs::read(&marker) {
+            Ok(json) => json,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) =>
+                return Err(
+                    anyhow!(e).context(format!("Failed to read {shown}"))
+                ),
+        };
+        let unfinished = serde_json::from_slice(&json)
+            .with_context(|| format!("Malformed login {shown}"))?;
+        Ok(Some(unfinished))
+    }
+
+    /// `body` as the first record of a new device, signed with the account
+    /// key, as a device writes `home` records.
+    pub(super) fn seal_as_device(
+        account_key: &ed25519::KeyPair,
+        log_key: &LogKey,
+        body: Body,
+    ) -> anyhow::Result<SealedRecord> {
+        let mut rng = SysRng::new();
+        let record = Record {
+            v: Record::VERSION,
+            writer: WriterId::from_rng(&mut rng),
+            n: 0,
+            at: time::now_ms(),
+            body,
+        };
+        let sealed = log_key.seal_record(&mut rng, account_key, &record)?;
+        Ok(SealedRecord(sealed))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Only https leaves the machine.
+    #[test]
+    fn plain_http_stays_on_this_machine() {
+        let private = [
+            "https://staging.lexe.bot",
+            "http://127.0.0.1:3300",
+            "http://127.1.2.3/v1",
+            "http://localhost:8080",
+            "http://[::1]:3300",
+        ];
+        for url in private {
+            ensure_private(url).unwrap();
+        }
+        let refused = [
+            "http://staging.lexe.bot",
+            "http://10.0.0.1:3300",
+            "http://localhost.example.com",
+            "ftp://127.0.0.1",
+            "staging.lexe.bot",
+        ];
+        for url in refused {
+            assert!(ensure_private(url).is_err(), "{url}");
+        }
+    }
+}

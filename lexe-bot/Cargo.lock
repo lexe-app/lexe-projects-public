@@ -1884,40 +1884,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lexe-bot-botd"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "clap",
- "futures-util",
- "jiff",
- "lexe-bot-agent",
- "lexe-bot-core",
- "lexe-byte-array",
- "lexe-crypto",
- "lexe-hex",
- "lexe-sha256",
- "libc",
- "proptest",
- "reqwest",
- "rpassword",
- "rustix",
- "rustls",
- "secrecy",
- "security-framework",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "lexe-bot-client"
 version = "0.0.0"
 dependencies = [
@@ -2107,6 +2073,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88d31bcae2952eda0a6b37a1c0d40dfd802968ad0764fe37df8990fda5bef48d"
 dependencies = [
  "ref-cast",
+]
+
+[[package]]
+name = "lexebot"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "clap",
+ "futures-util",
+ "jiff",
+ "lexe-bot-agent",
+ "lexe-bot-core",
+ "lexe-byte-array",
+ "lexe-crypto",
+ "lexe-hex",
+ "lexe-sha256",
+ "libc",
+ "proptest",
+ "reqwest",
+ "rpassword",
+ "rustix",
+ "rustls",
+ "secrecy",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

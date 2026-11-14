@@ -2,25 +2,25 @@
 
 lexe.bot is an AI agent with its own computer, where only its user can see
 the data.
-Its daemon, `botd`, runs on a lexe.cloud host or on the user's own machine,
-and everything the user's devices and `botd` share is sealed under keys only
+Its daemon, `lexebot`, runs on a lexe.cloud host or on the user's own machine,
+and everything the user's devices and `lexebot` share is sealed under keys only
 the user holds, and signed by whichever of them wrote it.
 This workspace is the code that runs in those places, so that anyone can read
 it and check what it does with their data.
 The private side (control plane, web client, app, docs) is in
 `../../lexe-bot/`; the build spec is `../../lexe-bot/doc/SPEC.md`.
 
-- `core/`: `lexe-bot-core`, the types shared by `botd`, the clients and the
+- `core/`: `lexe-bot-core`, the types shared by `lexebot`, the clients and the
   control plane: ids, key derivation, signed and sealed records, the chat log
   and its model, the API's models and the agent session.
   No I/O; it builds for wasm32, so the web client runs the same code.
-- `agent/`: `lexe-bot-agent`, the agent `botd` runs: the interfaces it
+- `agent/`: `lexe-bot-agent`, the agent `lexebot` runs: the interfaces it
   drives an agent through (the harness that runs a turn, and the computer
   its tools act on), and their implementations:
   - `AgentHarness`, a loop of our own over an OpenAI-style chat completions
     endpoint, which runs each turn from the chat's path in the log alone;
   - the tools it calls (`read`, `shell`, `edit`, `write`, `search`, `list`),
-    behind a `Tool` trait that `botd` implements for its own;
+    behind a `Tool` trait that `lexebot` implements for its own;
   - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
     tool server (`serve`) that runs inside a cloud home's container.
 
@@ -31,8 +31,8 @@ The private side (control plane, web client, app, docs) is in
   that revision to the new one, port what changed in the parts we took
   (`pi-coding-agent/src/tools/`, `system_prompt.rs`, `compaction.rs`), and
   update the revision.
-- `botd/`: `lexe-bot-botd`, the `botd` binary: the daemon (`botd run`), the
-  tool server (`botd computer`), and the CLI that talks to a running daemon.
+- `lexebot/`: `lexebot`, the `lexebot` binary: the daemon (`lexebot run`), the
+  tool server (`lexebot computer`), and the CLI that talks to a running daemon.
 - `client/`: `lexe-bot-client`, the clients' core.
   The web client and the app are UIs over it: they send it the user's intents,
   and render the view models in the updates it streams.
@@ -74,8 +74,8 @@ What a deposit lets whom do:
 - At the cloud home's alarm, lexe.bot's backend asks lexe.cloud to wake its
   desktop with nobody present. lexe.cloud's key host verifies the desktop's
   host, as a device would, and releases the host secret to it, sealed, and
-  `botd` starts with the config the deposit carries. `botd` runs only what
-  the signed log asks of it: the routines that are due by its own clock,
+  `lexebot` starts with the config the deposit carries. `lexebot` runs only
+  what the signed log asks of it: the routines that are due by its own clock,
   each occurrence once.
 - It costs the user credit: the desktop's compute until it idles, and the
   models its routines use. An account without credit is not woken.
@@ -86,7 +86,7 @@ What a deposit lets whom do:
   and leaves the deposit again. The copy on the old key host lasts until it
   expires, and can't be taken back; a device's settings show it until then.
 
-A malicious or broken lexe.bot backend can have lexe.cloud start `botd` up
+A malicious or broken lexe.bot backend can have lexe.cloud start `lexebot` up
 to 6 times an hour, at times it picks. That spends the user's credit, on
 compute until the desktop idles and on models for the routines that are
 due. It can't get the host secret, read the log, sign a request, or run a
@@ -97,12 +97,12 @@ client's would give it: an attested host of its choosing to release the
 secret to, 6 times an hour, until the deposit expires.
 A deposit made by lexe.bot's client also names the `lexe-bot` service. So a
 release that the control plane begins itself, with no sponsor asking, also
-starts `botd`, and spends lexe.bot credit.
+starts `lexebot`, and spends lexe.bot credit.
 The service's config is sealed, so the control plane never reads it.
 
-## botd
+## lexebot
 
-`botd run` is one home of the account.
+`lexebot run` is one home of the account.
 It reads the log, answers each request devices write there for it, once and
 in the log's order, runs the harness's turns, and keeps the routines.
 It keeps nothing the log doesn't have, except a machine home's paired devices
@@ -133,14 +133,14 @@ The log only grows.
 Every read of the backend's log, at start and at each reconnect, starts
 again at the last record the home read: a backend whose log no longer
 reaches it, or has another record there, makes the home halt.
-It runs nothing then, says so in `botd status` and its log, and keeps its
+It runs nothing then, says so in `lexebot status` and its log, and keeps its
 replica.
 Removing the replica by hand (`rm ~/.lexe-bot/replica`) starts it over from
 the backend's log.
 A cloud home keeps no replica, so it can tell only while it runs.
 A backend whose reads don't go on from that record without a gap, or whose
 live log sends what isn't a record or a keepalive, is broken: the home
-says so in `botd status`, and reconnects with backoff.
+says so in `lexebot status`, and reconnects with backoff.
 
 A home signs what it writes with its home key, which the log's `home`
 record for it names: a cloud home's derives from the agent secret, and a
@@ -149,11 +149,11 @@ secret, can't write as it.
 It refuses to start if the log names no key for it, or another.
 It acts only on what the reducer accepts: requests signed with the account
 key, and its own.
-`botd status` counts the records read that no writer signed, or that don't
+`lexebot status` counts the records read that no writer signed, or that don't
 open, which only a writer's bug or the server's tampering makes.
 The replica keeps such a record's hash alone, and a machine home that has
-read more than 10,000 of them (`botd run --max-unauthentic <n>`) halts, as
-does one whose replica the log would take past 2 GiB (`botd run
+read more than 10,000 of them (`lexebot run --max-unauthentic <n>`) halts, as
+does one whose replica the log would take past 2 GiB (`lexebot run
 --max-replica-bytes <n>`), above the backend's default quota for an
 account's log.
 What the backend sends is capped before it is decoded or kept: each body,
@@ -170,26 +170,26 @@ It starts in one of two ways:
   `backend_url`, `home`, `account`, `account_pk` and `provider_url`.
   The provider's URL is the config's, never the server's.
   `LEXE_CLOUD_TENANT_ADDR` is the tenant's container, whose tool server
-  (`botd computer --listen 0.0.0.0:3300`) is its computer.
+  (`lexebot computer --listen 0.0.0.0:3300`) is its computer.
   `LEXE_BOT_TOOL_SERVER_PORT` moves the tool server from 3300, as when the
   tenant's container is the machine that runs everything else, in a dev stack.
   The tool server has no authentication, so it listens on loopback unless
   told otherwise.
 - On the user's machine (a machine home), from its state directory,
-  `~/.lexe-bot/` or `--state-dir`, which `botd login` makes (below):
-  `config.json`, `paired.json` (the paired devices), `replica`, `botd.sock`,
+  `~/.lexe-bot/` or `--state-dir`, which `lexebot login` makes (below):
+  `config.json`, `paired.json` (the paired devices), `replica`, `lexebot.sock`,
   the local socket, which only the machine's user may open, and the home's
   secrets, the agent secret and the home key.
   On macOS those are in the login keychain, else in `secret` and `home-key`
   in the state directory (each hex, mode 600), as they are on macOS too
   wherever those files are.
   The agent works in `$HOME`, and its commands run as that user too, in a
-  sandbox that keeps them from what `botd` keeps (below).
-  Nothing `botd` was given in confidence is in their environment, and its
+  sandbox that keeps them from what `lexebot` keeps (below).
+  Nothing `lexebot` was given in confidence is in their environment, and its
   file tools and `search` refuse the places the sandbox protects.
   While the sandbox is off, every call that runs a program, `search` as
   well as `shell`, asks for approval on a machine, even in `auto` mode, as
-  `botd status` says; a cloud home's commands run in the tenant's
+  `lexebot status` says; a cloud home's commands run in the tenant's
   container, and ask as the mode says.
 
 Nothing a home holds in confidence leaves it: the agent secret, the home
@@ -201,7 +201,7 @@ naive injection would carry out, and the sandbox keeps a command from
 reading those secrets to encode them; where it is off, a command run with
 approval still can.
 
-Every model request goes through `botd`'s tap, which picks a model the
+Every model request goes through `lexebot`'s tap, which picks a model the
 provider serves, retries what may pass, and counts the tokens for
 `home/usage`.
 It keys the provider's prompt cache per chat, with a hash of the cache
@@ -212,7 +212,7 @@ same for every home of the account.
 Keys of different accounts may share an organization at the provider, so
 that namespace is what keeps one account's cache from another's; a host's
 proxy passes it through.
-A model `botd` knows answers in up to 16k tokens, and its chats compact at
+A model `lexebot` knows answers in up to 16k tokens, and its chats compact at
 96k; any other, 4k and 24k.
 
 Clients reach it through the backend's relay, in agent sessions, or on a
@@ -224,14 +224,14 @@ A connection to the local socket must say something within 10 s.
 The local socket speaks the session's messages as JSON lines, plus `submit`
 (a request the home writes as its own, of itself only), `pair`, `chats`,
 `path` and `logs`, which only the CLI sends.
-The CLI: `botd login`, `logout`, `install`, `uninstall`, `status`, `pair`,
+The CLI: `lexebot login`, `logout`, `install`, `uninstall`, `status`, `pair`,
 `chats`, `chat [id]` (a chat in the terminal, with `/stop`, `/approve` and
 `/deny`), `send [--chat id] <text>` and `logs`.
 `RUST_LOG` sets the daemon's log levels.
 
 ### On a machine
 
-`botd login` makes the machine a home of the account, as a device of the
+`lexebot login` makes the machine a home of the account, as a device of the
 account would.
 It asks for the account's number and password on the terminal, never in an
 argument or the environment, opens the account's seed as a client does, and
@@ -241,15 +241,15 @@ home's id and key, records the login in `login.json`, keeps the agent
 secret and the home key, records that it kept them, tells the backend of
 the home, writes the log's `home` record for it, named after the host
 unless `--name` says otherwise, signed with the account key, and writes
-`config.json` last, so that no `botd run` starts a home the log doesn't
+`config.json` last, so that no `lexebot run` starts a home the log doesn't
 name.
 It writes `login.json` and `config.json` whole or not at all, even across
 a crash; a login a crash cut short before it kept the secrets is undone at
-the next `botd login`, and a `config.json` that doesn't parse beside
+the next `lexebot login`, and a `config.json` that doesn't parse beside
 `login.json` is that login's, which then finishes.
 A login that fails once the backend may have heard of the home removes
 nothing, as the log may name the home with the only key it has; the next
-`botd login` asks for the password again and finishes it: it reads the log
+`lexebot login` asks for the password again and finishes it: it reads the log
 first, and is done if the log has the home's record; only if it lacks it
 does it tell the backend of the home again and write the record.
 One the backend surely refused, while nothing names its home, removes what
@@ -263,29 +263,29 @@ exits.
 staging's and Tinfoil's unless given; each takes https, or plain http only
 on this machine, and login and logout show them before they ask for the
 password.
-`botd` follows no redirect from either, which would send a request's body,
+`lexebot` follows no redirect from either, which would send a request's body,
 the auth secret or a prompt, on to wherever it names: a redirect is an
 error.
 A machine that is already a home says so, and changes nothing.
 Login and logout lock the state directory while they work in it, so a
 second one there at the same time is refused.
 
-`botd logout` shows the home's name, as the log has it, and its backend,
+`lexebot logout` shows the home's name, as the log has it, and its backend,
 then asks for the password again, as only a device may write a `home`
 record.
 It retires the home only if the log names it as a machine home with this
-machine's home key, so that a `config.json` changed outside `botd` can't
+machine's home key, so that a `config.json` changed outside `lexebot` can't
 have it retire another home.
 If this machine can't read the home's secrets, nothing shows that the home
 is this machine's, so logout asks for no password and retires nothing: it
-removes the service, stops the `botd` that runs the home, removes what
-`botd` keeps here, the keychain item too if it can, and exits non-zero,
+removes the service, stops the `lexebot` that runs the home, removes what
+`lexebot` keeps here, the keychain item too if it can, and exits non-zero,
 saying that the home still shows in the account, for a device signed in
 to it to retire.
-One `botd run` runs a home: it holds `run.lock` in the state directory for
+One `lexebot run` runs a home: it holds `run.lock` in the state directory for
 as long as it runs, and a second one exits at once, cleanly, so that a
 service doesn't start it again, and leaves the first's socket alone.
-Logout removes the service, stops the `botd` that answers on the home's
+Logout removes the service, stops the `lexebot` that answers on the home's
 socket, and proves that none is left by taking `run.lock` itself; it
 fails, changing nothing more, if it can't within 30 s.
 Then it retires the home in the log, has the backend forget it, so that it
@@ -295,7 +295,7 @@ A login left unfinished is logged out the same way.
 A home the log shows retired, by this machine's logout or another device,
 doesn't start, and a running one stops as soon as it reads that it is.
 A home whose account or password is lost can't be retired from the machine;
-another device retires it, and `botd uninstall`, then removing the state
+another device retires it, and `lexebot uninstall`, then removing the state
 directory and the keychain item by hand, forgets it here.
 A backend without that route yet keeps its record of a retired home.
 
@@ -303,25 +303,25 @@ Where the secrets rest, and what that keeps out:
 
 - macOS: the login keychain, as a generic password whose service is
   `lexe.bot` and whose account is the home's id.
-  Its access list trusts the `botd` binary that made it, by its code
+  Its access list trusts the `lexebot` binary that made it, by its code
   signature: any other program of the user that asks for it, `security
   find-generic-password` included, gets it only if the user allows it in a
   dialog that asks for their login password.
   So a program can't read it silently, but one can ask, and a user who
   allows it gives it away.
-  Until releases are signed, a `botd` built anew, or replaced, is another
+  Until releases are signed, a `lexebot` built anew, or replaced, is another
   program too, and asks the same way when it starts, in a dialog that
-  names `botd`.
-  The item's label says that `botd` never asks for it, as a signed release
-  won't; until then, allow only the dialog that a `botd` you just built or
+  names `lexebot`.
+  The item's label says that `lexebot` never asks for it, as a signed release
+  won't; until then, allow only the dialog that a `lexebot` you just built or
   installed raises as it starts, as a command could name a program of its
-  own `botd`.
-  A `botd run` the keychain refuses says why in its log and exits cleanly,
+  own `lexebot`.
+  A `lexebot run` the keychain refuses says why in its log and exits cleanly,
   so its service doesn't start it again, and ask again, until the next login
-  or `botd install`.
+  or `lexebot install`.
   The data protection keychain, which takes no dialog, needs an entitlement
   that only a signed app can have.
-  Outside the tests, the keychain is the only place `botd` on macOS reads a
+  Outside the tests, the keychain is the only place `lexebot` on macOS reads a
   home's secrets from: a program of the user could put a `secret` and a
   `home-key` of its own in the state directory, which would skip the
   keychain and the check below.
@@ -329,18 +329,18 @@ Where the secrets rest, and what that keeps out:
   directory's real path: `config.json` is a plain file any program of the
   user can change, as to name another backend or provider, or copy from
   another home's state directory on the same Mac.
-  So `botd run` and `logout` refuse a config that differs, or sits in
-  another directory, and `botd status` says it was changed.
+  So `lexebot run` and `logout` refuse a config that differs, or sits in
+  another directory, and `lexebot status` says it was changed.
 - Linux: files only the user can read.
   The Secret Service answers any program of the user over its session bus,
   without asking, so it would add nothing, and so would a hash of the
   config: whoever can change `config.json` can read the files beside it.
 - Anywhere, the files and the keychain item both yield to root, and to a
-  program that can read `botd`'s memory.
-  `botd run` and `botd status`, which read them, can't dump core either,
+  program that can read `lexebot`'s memory.
+  `lexebot run` and `lexebot status`, which read them, can't dump core either,
   and on Linux the user's other processes can't attach to them.
 
-On macOS, `botd`'s binary has a `__RESTRICT,__restrict` section, so dyld
+On macOS, `lexebot`'s binary has a `__RESTRICT,__restrict` section, so dyld
 loads no library that `DYLD_INSERT_LIBRARIES` or the like names into it;
 otherwise any program of the user could run its code inside the binary the
 keychain's item trusts, or have the service do so at its next start.
@@ -349,33 +349,47 @@ administrator allows it, or at once in Developer Mode; a release must be
 signed with hardened runtime, which keeps it out, and gives the keychain a
 stable identity to trust across versions.
 
-`botd install` installs a user service that runs `botd run` for the state
+`lexebot install` installs a user service that runs `lexebot run` for the state
 directory whenever the user is logged in, and starts it again 30 s after it
 fails: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
-goes to `botd.log` in the state directory, and a systemd user unit in
+goes to `lexebot.log` in the state directory, and a systemd user unit in
 `~/.config/systemd/user` on Linux, whose output goes to the journal.
-The service runs `botd` by the path it was invoked as, made absolute with
+The service runs `lexebot` by the path it was invoked as, made absolute with
 its links kept, so that it follows a package manager's link through an
 upgrade, and with the installer's `PATH`, so that the agent's commands find
-the user's tools; `botd status` says when that path is gone, and install
-again after moving `botd`.
-`--service` names it, `bot.lexe.botd` on macOS and `lexe-botd` on Linux
+the user's tools; `lexebot status` says when that path is gone, and install
+again after moving `lexebot`.
+`--service` names it, `bot.lexe.lexebot` on macOS and `lexebot` on Linux
 unless given, so that two homes can have two; the state directory records
 the name, which `uninstall`, `logout` and `status` then use, and a new
 install replaces the home's earlier service.
-A name is one label of letters, digits, `.`, `-` and `_`, and `botd` leaves
+A name is one label of letters, digits, `.`, `-` and `_`, and `lexebot` leaves
 alone a service of its name that runs anything but this home.
 A systemd user unit starts with the user's first session and stops with the
 last, unless `loginctl enable-linger` keeps the user's manager running.
-`botd uninstall` stops and removes it, and leaves the home logged in.
-`botd status` says whether the service is installed and running, then what
+`lexebot uninstall` stops and removes it, and leaves the home logged in.
+`lexebot status` says whether the service is installed and running, then what
 the running home says.
-Windows has no service yet, nor anything else of `botd`'s.
+Windows has no service yet, nor anything else of `lexebot`'s.
+A machine that runs `lexebot` under its earlier name, `botd`, keeps its home:
+the state directory is the same, and nothing in it moves.
+Install `lexebot` and run `lexebot install`, which replaces the home's
+service, `bot.lexe.botd` or `lexe-botd`, whose name the state directory
+records, as it replaces any earlier service of the home.
+Until then that service runs `botd`, which holds the home: `lexebot run`
+exits, and the CLI finds no daemon on `lexebot.sock`.
+On macOS the home's keychain item trusts the `botd` that made it, and its
+label still says that `botd` never asks for it: allow the dialog that the
+`lexebot` you just installed raises as it starts.
+`botd` leaves behind its binary, and in the state directory `botd.log` and,
+if it was killed, `botd.sock`, which go when the home logs out.
+To start afresh instead, `botd logout`, then `lexebot login`, makes a new
+home, which each device pairs with again.
 
 ### The sandbox
 
 On a machine, the agent's commands, and the programs `search` runs, run
-in a sandbox that walls off what `botd` keeps and the ways to start a
+in a sandbox that walls off what `lexebot` keeps and the ways to start a
 process outside the sandbox, and leaves the rest: the user's files, the
 network and their tools.
 On macOS it is Seatbelt, through `sandbox-exec`, with a profile that
@@ -384,11 +398,11 @@ On Linux it is bubblewrap (`bwrap`), which runs a command in a mount
 namespace where those places are hidden or read-only; it needs
 unprivileged user namespaces, which Ubuntu 23.10 and later restrict with
 AppArmor, and Docker's default seccomp profile refuses.
-`botd run` builds both, and the file tools' refusals, from one list of
+`lexebot run` builds both, and the file tools' refusals, from one list of
 places, then probes the sandbox: a command in it must see nothing of the
 state directory.
-If it does, or the sandbox can't run, the sandbox is off: `botd run` logs
-why, and `botd status` and the `status` the home sends its clients say so.
+If it does, or the sandbox can't run, the sandbox is off: `lexebot run` logs
+why, and `lexebot status` and the `status` the home sends its clients say so.
 `--no-sandbox`, for tests, turns it off too.
 In `auto` mode a machine's commands, and the programs `search` runs, run
 without asking only while the sandbox is in force; while it is off, each
@@ -397,10 +411,10 @@ call that runs a program asks for approval, as in `ask` mode.
 A command in the sandbox can't:
 
 - read, write, link or rename anything in the state directory, by any
-  path, nor connect to `botd.sock`, which answers approvals;
-- write `botd`'s binary, nor rename a directory above it or above the
+  path, nor connect to `lexebot.sock`, which answers approvals;
+- write `lexebot`'s binary, nor rename a directory above it or above the
   state directory;
-- read `botd`'s memory: on Linux `botd run` sets `PR_SET_DUMPABLE` to 0,
+- read `lexebot`'s memory: on Linux `lexebot run` sets `PR_SET_DUMPABLE` to 0,
   so the user's processes can neither attach to it nor read
   `/proc/<pid>/mem`, and on macOS the profile refuses other processes'
   task ports, so no debugger attaches from inside;
@@ -414,7 +428,7 @@ On macOS, nor:
 
 - start a launchd job (`launchctl submit`, `bootstrap`), nor write
   `~/Library/LaunchAgents`, which launchd reads at login, nor replace the
-  link the service runs `botd` by, if it is one;
+  link the service runs `lexebot` by, if it is one;
 - set the environment of what launchd starts later (`launchctl setenv`),
   which launchd refuses with "Not privileged to set domain environment.":
   the refusal is launchd's, not the profile's;
@@ -422,7 +436,7 @@ On macOS, nor:
 - send Apple events, which script other apps, a terminal among them:
   `osascript` runs, but its sends are refused, and the service that
   delivers every program's Apple events is out of reach.
-  That rule is Apple's to enforce, and `botd`'s test of it is what shows
+  That rule is Apple's to enforce, and `lexebot`'s test of it is what shows
   that it holds on the macOS the test runs on;
 - run a set-user-ID program, which the sandbox refuses: `sudo` fails with
   "Operation not permitted", as do `su`, `login`, `newgrp`, `crontab`,
@@ -439,7 +453,7 @@ On Linux, nor:
   a user namespace of their own, so the kernel refuses them other
   processes' `/proc` entries and ptrace.
   Where bubblewrap can't make one, the sandbox is off;
-- have `botd` run a bubblewrap of its own: `botd` runs the first `bwrap`
+- have `lexebot` run a bubblewrap of its own: `lexebot` runs the first `bwrap`
   on the `PATH` that the user can't replace, where neither the file nor a
   directory above it is the user's or writable by them, by its real path,
   and passes over one planted earlier on the `PATH`.
@@ -450,7 +464,7 @@ On Linux, nor:
   `$XDG_RUNTIME_DIR/systemd` is hidden, nor the session bus, also hidden
   (`systemd-run --user`, `systemctl --user`, D-Bus activation); so the
   Secret Service, and all else on the session bus, is gone for commands;
-- write `~/.config/systemd`, which holds the user's services, `botd`'s
+- write `~/.config/systemd`, which holds the user's services, `lexebot`'s
   unit among them, and the environment the service manager runs them with,
   where `LD_PRELOAD` would load a library into each, nor
   `~/.config/environment.d`, which adds to that environment, nor
@@ -468,8 +482,8 @@ What it does not stop:
   the network and the user's other credentials.
 - It can leave code that the user's own programs run later, outside the
   sandbox: a shell's start-up files, a repository's git hooks, `.envrc`,
-  or a `botd` earlier on the `PATH` than the real one, which would catch
-  the password at the next `botd login` or `logout`.
+  or a `lexebot` earlier on the `PATH` than the real one, which would catch
+  the password at the next `lexebot login` or `logout`.
   They are the user's files, which the agent must be able to write.
 - It can reach servers the user runs that take commands, which run them
   outside the sandbox: a tmux server on a socket elsewhere (`tmux -S`) or
@@ -477,16 +491,16 @@ What it does not stop:
   mount anything of the user's; and, where the machine runs an ssh server
   (Remote Login on macOS), ssh itself, once a command adds a key to
   `~/.ssh/authorized_keys`.
-- On Linux, `botd`'s service runs `botd` by the path it was installed
+- On Linux, `lexebot`'s service runs `lexebot` by the path it was installed
   with; if that is a link, a command can replace the link, which takes
   effect at the service's next start.
 - On Linux with X11, any client of the display can type into the user's
   other windows, a terminal among them, and the sandbox leaves the
   display open.
 - On macOS, the keychain answers a command as any program of the user: a
-  command can make macOS ask for the login password, to give it `botd`'s
+  command can make macOS ask for the login password, to give it `lexebot`'s
   item or another.
-  A released `botd` never asks for the login password that way, so deny
+  A released `lexebot` never asks for the login password that way, so deny
   it; the item's label says so.
   Shutting the keychain off would break git's, gh's and Docker's
   credential helpers.
@@ -494,7 +508,7 @@ What it does not stop:
   purpose.
 
 A command runs in a session of its own, without a terminal, so it can't
-type into the terminal `botd` runs in.
+type into the terminal `lexebot` runs in.
 What it starts in the background keeps running once it exits, in the
 sandbox.
 On its timeout, or when its turn is stopped, its process group is killed,
@@ -502,47 +516,47 @@ and with it all it started but what left the group, as a daemon does.
 That is the same on macOS and Linux, in the sandbox and out of it.
 
 To try it without the backend, run the fake one that the tests use. With
-`--login`, it takes a password for `botd login`, as the checks by hand below
+`--login`, it takes a password for `lexebot login`, as the checks by hand below
 do; without, it writes a machine home's state directory for it, with its
-secrets in files, which only Linux's `botd` reads.
+secrets in files, which only Linux's `lexebot` reads.
 No model answers unless the environment has `TINFOIL_API_KEY`, and
 optionally `PROVIDER_URL` and `TINFOIL_MODEL`, for the fake to give out.
-The agent acts in `$HOME`, so give `botd run` a scratch one (on Linux):
+The agent acts in `$HOME`, so give `lexebot run` a scratch one (on Linux):
 
 ```sh
-cargo build -p lexe-bot-botd --features test-utils --bin botd --example fake-backend
-target/debug/examples/fake-backend /tmp/botd
-mkdir -p /tmp/botd-home
-HOME=/tmp/botd-home target/debug/botd --state-dir /tmp/botd run  # another terminal
-target/debug/botd --state-dir /tmp/botd chat                     # and another
+cargo build -p lexebot --features test-utils --bin lexebot --example fake-backend
+target/debug/examples/fake-backend /tmp/lexebot
+mkdir -p /tmp/lexebot-home
+HOME=/tmp/lexebot-home target/debug/lexebot --state-dir /tmp/lexebot run  # another terminal
+target/debug/lexebot --state-dir /tmp/lexebot chat                        # and another
 ```
 
 An ignored test runs a turn the same way, with a real model:
-`cargo test -p lexe-bot-botd real_model -- --ignored`.
+`cargo test -p lexebot real_model -- --ignored`.
 
 ### Checks by hand
 
 What tests can't run, as it needs the login keychain or a macOS build:
 
-- The keychain keeps a home's secrets, for the `botd` that made it only.
+- The keychain keeps a home's secrets, for the `lexebot` that made it only.
   `fake-backend <dir> --login <file>` serves an account whose password is
-  the first line of `file`; `botd --state-dir <dir> login --backend <its
+  the first line of `file`; `lexebot --state-dir <dir> login --backend <its
   URL>` then makes the item, which `security find-generic-password -s
   lexe.bot -a <home>` finds (without `-w`, which would ask to show it).
-  `botd status` and `botd run` read it with no dialog, and so does the
-  service that `botd install` starts.
+  `lexebot status` and `lexebot run` read it with no dialog, and so does the
+  service that `lexebot install` starts.
   A `provider_url` changed in `config.json` makes `status` say `CHANGED`,
   and `run` exit 0 at once.
-  A second `botd run` beside the service's says another runs the home, and
+  A second `lexebot run` beside the service's says another runs the home, and
   exits 0.
-  `botd logout` stops the service, or a `botd run` started by hand instead,
-  and the item is gone: `security find-generic-password` exits 44.
+  `lexebot logout` stops the service, or a `lexebot run` started by hand
+  instead, and the item is gone: `security find-generic-password` exits 44.
   The keychain is found through `HOME`, so `login` and `run` need the
   user's own.
 
-- A library in the environment doesn't load into `botd`.
+- A library in the environment doesn't load into `lexebot`.
   Build a harmless one whose constructor only writes `INJECTED` to standard
-  error, and run `botd --version` with `DYLD_INSERT_LIBRARIES` naming it:
+  error, and run `lexebot --version` with `DYLD_INSERT_LIBRARIES` naming it:
   only the version shows.
   `clang -dynamiclib -o inject.dylib inject.c`, where `inject.c` is
   `#include <unistd.h>` and

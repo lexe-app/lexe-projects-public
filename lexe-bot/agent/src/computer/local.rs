@@ -1,4 +1,4 @@
-//! This machine as a computer, acted on as the user `botd` runs as.
+//! This machine as a computer, acted on as the user `lexebot` runs as.
 
 use std::{
     env,
@@ -34,7 +34,7 @@ use crate::computer::{
     ExitStatus,
 };
 
-/// This machine. Commands run with `botd`'s environment, under the agent's
+/// This machine. Commands run with `lexebot`'s environment, under the agent's
 /// home directory, against which relative paths resolve.
 ///
 /// Each command leads a session of its own, without a terminal. What it
@@ -56,7 +56,7 @@ pub struct Fence {
     /// sandbox, the command's program and arguments following them. Empty
     /// to run commands as they are.
     pub sandbox: Vec<String>,
-    /// Variables each command in the sandbox runs with, over `botd`'s own.
+    /// Variables each command in the sandbox runs with, over `lexebot`'s own.
     pub env: Vec<(String, String)>,
 }
 
@@ -144,7 +144,7 @@ impl Computer for LocalComputer {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         // A session of its own: a process group, which killing it kills, and
-        // no terminal, through which it could type into the one `botd` runs
+        // no terminal, through which it could type into the one `lexebot` runs
         // in.
         // SAFETY: `setsid` is async-signal-safe.
         unsafe {

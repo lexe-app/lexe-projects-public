@@ -1,6 +1,6 @@
 [package]
 name = "lexe-bot-core"
-description = "lexe.bot: types shared by botd, its clients and the backend"
+description = "lexe.bot: types shared by lexebot, its clients and the backend"
 edition = "2024"
 version = "0.0.0"
 publish = false

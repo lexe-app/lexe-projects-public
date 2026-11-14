@@ -1,7 +1,7 @@
 //! The model provider: an OpenAI-style chat completions endpoint, sent the
 //! conversation so far, which streams the model's response back.
 //!
-//! `botd` wraps a [`Provider`] to choose the model, set the cache key and
+//! `lexebot` wraps a [`Provider`] to choose the model, set the cache key and
 //! secret and count tokens, so the harness holds one as a trait object.
 
 use std::{fmt, future, pin::Pin};

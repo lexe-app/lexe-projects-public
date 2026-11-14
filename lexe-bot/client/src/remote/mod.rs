@@ -101,7 +101,7 @@ struct Shared {
     /// The cloud homes waking, each by one task.
     waking: BTreeSet<HomeId>,
     /// The cloud homes this client woke, by when, in unix milliseconds,
-    /// their `botd` should be up.
+    /// their `lexebot` should be up.
     starting: BTreeMap<HomeId, u64>,
     /// The cloud homes whose start failed, which show why until a wake or
     /// their session opens.

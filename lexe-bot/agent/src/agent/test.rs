@@ -375,7 +375,7 @@ async fn calls_run_one_at_a_time_once_the_computer_is_ready() {
 }
 
 /// A turn rebuilt from the nodes alone after each of its steps, as a
-/// restarted `botd` would, goes on as the turn would have: but for a call
+/// restarted `lexebot` would, goes on as the turn would have: but for a call
 /// that may have started, which is never run again.
 #[tokio::test]
 async fn a_turn_restarted_after_any_step_goes_on_from_its_nodes() {
@@ -602,7 +602,7 @@ async fn a_message_instead_of_an_approval_skips_the_call() {
 }
 
 /// A turn run again from a path that ends in the model's reply, as after
-/// `botd` restarts before answering the turn's request, is done if the
+/// `lexebot` restarts before answering the turn's request, is done if the
 /// reply made no calls, and goes on with them if it did.
 #[tokio::test]
 async fn a_turn_from_a_reply_ends_or_runs_its_calls() {

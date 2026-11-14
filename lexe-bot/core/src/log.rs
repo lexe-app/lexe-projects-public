@@ -175,7 +175,7 @@ pub struct HeldDeposit {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     /// The SHA-256 of the `lexe-bot` service's config as it was deposited,
-    /// the JSON that a release starts `botd` with, so that a device can
+    /// the JSON that a release starts `lexebot` with, so that a device can
     /// tell a deposit of another config than it provisions with. Not
     /// secret.
     pub config_digest: Sha256Digest,
@@ -185,7 +185,7 @@ pub struct HeldDeposit {
     pub expires_at: u64,
 }
 
-/// A home: one `botd`.
+/// A home: one `lexebot`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Home {
     pub home: HomeId,

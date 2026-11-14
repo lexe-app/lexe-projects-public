@@ -118,7 +118,7 @@ pub(crate) struct AccountState {
     pub deposit_check: DepositCheck,
     /// What came of each home's alarm, as the server last said.
     pub alarms: BTreeMap<HomeId, AlarmOutcome>,
-    /// Each machine home's sandbox, as its `botd` last said.
+    /// Each machine home's sandbox, as its `lexebot` last said.
     pub sandboxes: BTreeMap<HomeId, SandboxState>,
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until what this device knows of the credit changes.
@@ -1162,7 +1162,7 @@ mod helpers {
 
     use super::*;
 
-    /// The tools that run programs, which `botd` has ask for approval every
+    /// The tools that run programs, which `lexebot` has ask for approval every
     /// time while its sandbox is off (`Tool::runs_programs` in
     /// `lexe-bot-agent`).
     const ASK_WITHOUT_SANDBOX: [&str; 2] = ["shell", "search"];

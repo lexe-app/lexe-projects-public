@@ -1,4 +1,4 @@
-//! The agent: the interfaces `botd` drives it through, the [`harness`] that
+//! The agent: the interfaces `lexebot` drives it through, the [`harness`] that
 //! runs a turn of its loop and its implementation in [`agent`], the
 //! [`tools`] it calls, the [`computer`] they act on, and the model
 //! [`provider`] it calls.

@@ -959,7 +959,7 @@ mod test {
             post_json("/provision", json)
         };
 
-        let unknown = with_service(serde_json::json!({ "name": "botd" }));
+        let unknown = with_service(serde_json::json!({ "name": "lexebot" }));
         let (status, json) = send(&router, unknown).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(json["code"], HostdErrorKind::UnknownService.code());

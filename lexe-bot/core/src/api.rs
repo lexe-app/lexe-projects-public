@@ -461,7 +461,7 @@ pub struct HomeStatus {
     pub home: HomeId,
     pub kind: HomeKind,
     pub name: String,
-    /// Whether its `botd` holds the relay's home end.
+    /// Whether its `lexebot` holds the relay's home end.
     pub connected: bool,
     /// The cloud home's desktop, as lexe.cloud reports it; `None` for a
     /// machine home.
@@ -507,13 +507,13 @@ pub enum AlarmOutcome {
     Unknown,
 }
 
-/// `POST /v1/home/start`: a starting `botd` asks for what it needs.
+/// `POST /v1/home/start`: a starting `lexebot` asks for what it needs.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomeStartRequest {
     pub home: HomeId,
 }
 
-/// What a starting `botd` needs from the server.
+/// What a starting `lexebot` needs from the server.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomeStartResponse {
     pub provider: Provider,
@@ -524,7 +524,7 @@ pub struct HomeStartResponse {
 /// What a home is started with besides its agent secret, which the client
 /// writes and the server never sees: on a cloud home, the config that the
 /// client provisions with the agent secret, and on a machine home, the file
-/// that `botd login` writes.
+/// that `lexebot login` writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomeConfig {
     pub backend_url: String,
@@ -837,7 +837,7 @@ pub enum BotErrorKind {
     TooLong = 106,
     /// A blob's hash isn't its name.
     WrongHash = 107,
-    /// The machine home's `botd` isn't connected.
+    /// The machine home's `lexebot` isn't connected.
     NotConnected = 108,
     /// The account has no credit left.
     NoCredit = 109,

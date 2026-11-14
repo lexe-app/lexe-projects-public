@@ -134,7 +134,7 @@ impl AgentHarness {
         Prompt { system, tools }
     }
 
-    /// The model request that `turn`'s next step makes, which `botd` sends
+    /// The model request that `turn`'s next step makes, which `lexebot` sends
     /// with one output token to fill the provider's cache ahead of it.
     pub fn request(&self, turn: &Turn) -> Result<Request, HarnessError> {
         let items = history::items(&turn.path)?;
@@ -450,7 +450,7 @@ impl Run<'_> {
             }
             return Ok(Some(TurnEnd::Approval { call: node }));
         };
-        // `botd` checks a signature, so a signed gate's approval without one
+        // `lexebot` checks a signature, so a signed gate's approval without one
         // is no approval.
         if gate == Gate::SignedApproval
             && approval.allow

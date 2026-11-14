@@ -648,7 +648,7 @@ mod test {
             data_disk_id: DataDiskId::from_array([3; 16]),
             host_secret: root_secret(owner).derive_host_secret(),
             service: Some(
-                TenantService::new("botd".to_owned(), serde_json::json!({}))
+                TenantService::new("lexebot".to_owned(), serde_json::json!({}))
                     .unwrap(),
             ),
         }
@@ -771,7 +771,7 @@ mod test {
                 "host_secret": hex::encode(
                     root_secret(1).derive_host_secret().expose_secret()
                 ),
-                "service": { "name": "botd", "config": {} },
+                "service": { "name": "lexebot", "config": {} },
             }),
         );
 

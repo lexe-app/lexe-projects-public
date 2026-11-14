@@ -1,9 +1,9 @@
 //! A fake backend: an in-memory account with a few chats, and a scripted
-//! `botd` on each of its homes, so that a UI can be built and shown with no
+//! `lexebot` on each of its homes, so that a UI can be built and shown with no
 //! server. [`Client::fake`] makes a client of it.
 //!
 //! It drives the same state and views as the real client: its homes take
-//! requests from an in-memory log as `botd` does, write their answers as
+//! requests from an in-memory log as `lexebot` does, write their answers as
 //! records that the same reducer reads, and stream the same session messages,
 //! at about a model's pace.
 //!
@@ -214,7 +214,7 @@ struct World {
     ids: u16,
 }
 
-/// A fake `botd`.
+/// A fake `lexebot`.
 struct FakeHome {
     id: HomeId,
     kind: HomeKind,
@@ -865,7 +865,7 @@ impl Ctx {
             let error = ErrorView::no_credit();
             return self.connection(home, HomeState::Failed { error });
         }
-        // As the real client shows it: starting until `botd` is up and its
+        // As the real client shows it: starting until `lexebot` is up and its
         // session opens.
         let steps = [
             (WakeStep::Placing, 1200),
@@ -1784,7 +1784,7 @@ impl World {
 
     fn add_home(&mut self, home: HomeId, kind: HomeKind, name: &str, at: u64) {
         let mut fake = FakeHome::new(home, kind, self.account_key.public_key());
-        // The home reads the log from the start, as `botd` does.
+        // The home reads the log from the start, as `lexebot` does.
         for (i, record) in self.log.iter().enumerate() {
             let _ = fake.model.apply(i as u64 + 1, record.clone());
         }
@@ -1813,7 +1813,7 @@ impl World {
         self.log.push(signed.clone());
         let seq = self.log.len() as u64;
         for home in self.homes.values_mut() {
-            // A rejected record changes nothing; botd would log it.
+            // A rejected record changes nothing; lexebot would log it.
             let _ = home.model.apply(seq, signed.clone());
         }
         seq
@@ -2886,7 +2886,7 @@ mod test {
         ui.until("kept", kept).await;
     }
 
-    /// A machine home shows its sandbox as its `botd` says: none before it
+    /// A machine home shows its sandbox as its `lexebot` says: none before it
     /// says, in force, or off, saying why and which tools then ask every
     /// time.
     #[tokio::test(start_paused = true)]

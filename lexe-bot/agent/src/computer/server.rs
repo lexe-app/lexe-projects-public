@@ -1,8 +1,8 @@
-//! The tool server, which `botd computer` runs inside the computer, as the
+//! The tool server, which `lexebot computer` runs inside the computer, as the
 //! agent's user, for [`RemoteComputer`]s to act through.
 //!
 //! It asks for no credentials: whoever can reach its address can act as the
-//! agent, so it must listen only where `botd` alone can reach it.
+//! agent, so it must listen only where `lexebot` alone can reach it.
 //!
 //! [`RemoteComputer`]: crate::computer::remote::RemoteComputer
 

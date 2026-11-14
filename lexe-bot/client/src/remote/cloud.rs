@@ -3,7 +3,7 @@
 //! its host, verifies the host's attestation against the release log the
 //! client's [`Config`](crate::config::Config) pins, and provisions it through
 //! lexe.cloud's relay with the host secret and the `lexe-bot` service, whose
-//! config it writes. hostd starts `botd` then, without waiting for the disk.
+//! config it writes. hostd starts `lexebot` then, without waiting for the disk.
 //!
 //! The relay is untrusted: what it relays is verified here, and the host
 //! secret goes sealed to a key the attested host signed.
@@ -166,7 +166,7 @@ impl Ctx {
         self.check_current()?;
         self.expect_start(home);
 
-        // `botd` starts now: its session follows once it is up.
+        // `lexebot` starts now: its session follows once it is up.
         step(WakeStep::Starting);
         self.connect(home);
         Ok(())
@@ -302,7 +302,7 @@ impl Ctx {
     }
 
     /// Gives the attested host the cloud home's host secret, and has it run
-    /// `botd` with its config.
+    /// `lexebot` with its config.
     async fn provision(
         &self,
         home: HomeId,

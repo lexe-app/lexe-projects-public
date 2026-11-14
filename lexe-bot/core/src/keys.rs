@@ -442,7 +442,7 @@ pub struct SessionPsk(Secret<[u8; 32]>);
 pub struct CacheSecret(Secret<[u8; 32]>);
 
 impl AgentSecret {
-    /// The lexe.cloud tenant service that `botd` runs as, which the client
+    /// The lexe.cloud tenant service that `lexebot` runs as, which the client
     /// names when it provisions a host, and whose service secret is `A`.
     pub const SERVICE: &str = "lexe-bot";
 

@@ -567,7 +567,7 @@ pub enum TurnOutcome {
 
 // --- Homes --- //
 
-/// A home: one `botd`, on the cloud desktop or the user's machine.
+/// A home: one `lexebot`, on the cloud desktop or the user's machine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -583,9 +583,9 @@ pub struct HomeView {
     /// that can't be deleted, as the cloud home, which stays with the
     /// account's desktop.
     pub deletion: Option<DeletionView>,
-    /// A machine home's sandbox, as its `botd` last said; `None` for the
+    /// A machine home's sandbox, as its `lexebot` last said; `None` for the
     /// cloud home, and for a machine home that hasn't said, as before its
-    /// session opens or from a `botd` older than the sandbox.
+    /// session opens or from a `lexebot` older than the sandbox.
     pub sandbox: Option<SandboxView>,
 }
 
@@ -656,9 +656,9 @@ pub enum HomeState {
     Waking {
         step: WakeStep,
     },
-    /// The machine's `botd` isn't connected.
+    /// The machine's `lexebot` isn't connected.
     Offline,
-    /// Opening the session to its `botd`.
+    /// Opening the session to its `lexebot`.
     Connecting,
     /// This device must pair with the machine before using it: `pair` with
     /// the code the machine shows.
@@ -685,7 +685,7 @@ pub enum WakeStep {
     Verifying,
     /// Handing the host the desktop's keys.
     Provisioning,
-    /// `botd` starts.
+    /// `lexebot` starts.
     Starting,
 }
 

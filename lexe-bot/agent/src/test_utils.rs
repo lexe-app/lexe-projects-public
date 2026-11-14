@@ -863,7 +863,7 @@ mod test {
     }
 
     /// A gated call ends the turn until its approval comes; the next turn
-    /// stores the approval under the id `botd` drew, then runs the call, or
+    /// stores the approval under the id `lexebot` drew, then runs the call, or
     /// doesn't if denied.
     #[test]
     fn a_gated_call_waits_for_its_approval() {

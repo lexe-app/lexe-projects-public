@@ -1,0 +1,167 @@
+# What listens on a host, and who reaches it and a tenant's tool server, on
+# a VM of the image's modules. Each tenant's container is a network
+# namespace behind its slot's veth, as the host names them (`ve-<slot>`), so
+# the host's rules apply to it as to a container; a third namespace,
+# `outside`, is the internet. Each serves port 3300, as `lexebot computer`
+# does. The `lexe-bot` service's unit runs a probe in place of `lexebot run`,
+# and hostd's and the proxy's units a listener on their own addresses, as
+# hostd needs a vTPM and the proxy the provider: the units' confinement is
+# unchanged.
+{ hostModules }:
+{ lib, pkgs, ... }:
+let
+  # Tries to connect to each `<address> <port>` of its config, from inside
+  # its unit, and reports `<address>:<port> yes|no`.
+  probe = pkgs.writeShellScript "lexe-cloud-probe" ''
+    ${pkgs.jq}/bin/jq -r '.targets[]' "$CREDENTIALS_DIRECTORY/config" |
+      while read -r address port; do
+        if ${pkgs.coreutils}/bin/timeout 3 ${pkgs.bash}/bin/bash \
+          -c "exec 3<>/dev/tcp/$address/$port" 2>/dev/null; then
+          echo "$address:$port yes"
+        else
+          echo "$address:$port no"
+        fi
+      done
+    echo probed
+    exec sleep infinity
+  '';
+  listener =
+    address: port: "${pkgs.python3}/bin/python3 -m http.server ${toString port} --bind ${address}";
+in
+{
+  name = "lexe-cloud-lexebot-network";
+  # As `tenant-service.nix`: the checking host has no KVM.
+  requiredFeatures.kvm = false;
+  # The image's modules set its `nixpkgs.pkgs`.
+  node.pkgsReadOnly = false;
+
+  nodes.host = {
+    imports = hostModules;
+    lexe-cloud.tenantServices.lexe-bot.command = lib.mkForce "${probe}";
+    lexe-cloud.tenantServices.sample.command = "${probe}";
+    systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart = lib.mkForce (listener "0.0.0.0" 7443);
+    systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart = lib.mkForce (
+      listener "127.0.0.1" 7445
+    );
+    environment.systemPackages = [ pkgs.python3 ];
+  };
+
+  testScript = ''
+    import json
+    import re
+
+    tools = 3300
+    hostd = ("127.0.0.1", 7443)
+    proxy = ("127.0.0.1", 7445)
+    stub = ("127.0.0.53", 53)
+    tenants = {"slot1": "10.231.2", "slot2": "10.231.3"}
+
+
+    def netns(name, host_address, address, route):
+        host.succeed(
+            f"ip netns add {name}",
+            f"ip link add {host_address[1]} type veth peer name eth0 netns {name}",
+            f"ip addr add {host_address[0]}/24 dev {host_address[1]}",
+            f"ip link set {host_address[1]} up",
+            f"ip -n {name} addr add {address}/24 dev eth0",
+            f"ip -n {name} link set eth0 up",
+            f"ip -n {name} link set lo up",
+            f"ip -n {name} route add {route} via {host_address[0]}",
+        )
+        host.execute(
+            f"ip netns exec {name} python3 -m http.server {tools} --bind 0.0.0.0"
+            " >/dev/null 2>&1 &"
+        )
+        host.wait_until_succeeds(
+            f"ip netns exec {name} bash -c 'exec 3<>/dev/tcp/127.0.0.1/{tools}'"
+        )
+
+
+    def reaches(name, address, port):
+        return host.execute(
+            f"ip netns exec {name} timeout 3 bash -c 'exec 3<>/dev/tcp/{address}/{port}'"
+        )[0] == 0
+
+
+    # Writes the instance's files as hostd does, starts it, and returns
+    # what it reached.
+    def probe(service, slot, targets):
+        unit = f"lexe-cloud-service-{service}@{slot}"
+        files = f"/run/lexe-cloud/services/{slot}/{service}"
+        config = json.dumps({"targets": [f"{a} {p}" for a, p in targets]})
+        host.succeed(
+            f"install -d -m 700 {files}",
+            f"printf %s {'ab' * 32} > {files}/secret",
+            f"printf %s '{config}' > {files}/config",
+            f"echo LEXE_CLOUD_TENANT_ID={'0' * 32} > {files}/env",
+            f"chmod 600 {files}/*",
+            f"systemctl restart {unit}",
+        )
+        invocation = host.succeed(
+            f"systemctl show -p InvocationID --value {unit}"
+        ).strip()
+        journal = f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat"
+        host.wait_until_succeeds(f"{journal} | grep -qx probed")
+        lines = host.succeed(journal).splitlines()
+        return dict(line.rsplit(" ", 1) for line in lines if " " in line)
+
+
+    host.wait_for_unit("lexe-cloud-hostd.service")
+    host.wait_for_unit("lexe-bot-provider-proxy.service")
+    host.wait_for_unit("systemd-resolved.service")
+    for address, port in (hostd, proxy):
+        host.wait_until_succeeds(f"bash -c 'exec 3<>/dev/tcp/{address}/{port}'")
+    for slot, net in tenants.items():
+        netns(slot, (f"{net}.1", f"ve-{slot}"), f"{net}.2", "default")
+    netns("outside", ("192.0.2.1", "ext0"), "192.0.2.2", "10.231.0.0/16")
+
+    own, other = f"{tenants['slot1']}.2", f"{tenants['slot2']}.2"
+    gateway = (f"{tenants['slot1']}.1", 53)
+    lexe_bot = probe(
+        "lexe-bot",
+        "slot1",
+        [(own, tools), (other, tools), proxy, hostd, stub, gateway],
+    )
+    sample = probe("sample", "slot1", [(own, tools), proxy, hostd])
+
+    with subtest("what listens on the host is hostd, the proxy and DNS"):
+        # The host's network namespace; tenants' are their own. Who
+        # reaches each is below.
+        sockets = host.succeed("ss -Hltn | awk '{print $4}'").split()
+        # resolved binds its own stub to the loopback device.
+        listening = {re.sub(r"%\w+:", ":", s) for s in sockets}
+        dns = {f"10.231.{n}.1:53" for n in range(2, 6)}
+        dns |= {"127.0.0.53:53", "127.0.0.54:53"}
+        assert listening == {"0.0.0.0:7443", "127.0.0.1:7445", *dns}, listening
+
+    with subtest("a tenant's lexe-bot service reaches its own tool server"):
+        assert lexe_bot[f"{own}:{tools}"] == "yes", lexe_bot
+
+    with subtest("and not another tenant's"):
+        assert lexe_bot[f"{other}:{tools}"] == "no", lexe_bot
+
+    with subtest("nor does another tenant's container"):
+        assert not reaches("slot2", own, tools)
+
+    with subtest("nor the internet"):
+        assert not reaches("outside", own, tools)
+
+    with subtest("the lexe-bot service reaches the proxy, and hostd's API"):
+        assert lexe_bot["127.0.0.1:7445"] == "yes", lexe_bot
+        assert lexe_bot["127.0.0.1:7443"] == "yes", lexe_bot
+
+    with subtest("and no DNS listener, at the loopback or a gateway"):
+        assert lexe_bot["127.0.0.53:53"] == "no", lexe_bot
+        assert lexe_bot[f"{gateway[0]}:53"] == "no", lexe_bot
+
+    with subtest("another tenant service reaches no loopback listener"):
+        assert sample["127.0.0.1:7445"] == "no", sample
+        assert sample["127.0.0.1:7443"] == "no", sample
+        assert sample[f"{own}:{tools}"] == "yes", sample
+
+    with subtest("nor does a tenant's container, which reaches no host port"):
+        assert not reaches("slot1", gateway[0], 7445)
+        assert not reaches("slot1", gateway[0], 7443)
+        assert not reaches("slot1", "127.0.0.1", 7445)
+  '';
+}

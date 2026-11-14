@@ -455,7 +455,7 @@ mod test {
             host_secret: HostSecret::new(Secret::new([5; 32])),
             service: Some(
                 TenantService::new(
-                    "botd".to_owned(),
+                    "lexebot".to_owned(),
                     serde_json::json!({ "model": "x" }),
                 )
                 .unwrap(),
@@ -469,7 +469,7 @@ mod test {
             "expect_existing": true,
             "owner": "04".repeat(32),
             "host_secret": "05".repeat(32),
-            "service": { "name": "botd", "config": { "model": "x" } },
+            "service": { "name": "lexebot", "config": { "model": "x" } },
             "wait": "claimed",
         });
         assert_eq!(serde_json::to_value(&request).unwrap(), json);
@@ -504,7 +504,7 @@ mod test {
         parse(json!({ "name": "a".repeat(32) })).unwrap();
 
         let too_long = "a".repeat(33);
-        for name in ["", "Botd", "bot_d", "bot d", "botd/..", &too_long] {
+        for name in ["", "Lexebot", "bot_d", "bot d", "lexebot/..", &too_long] {
             let err = TenantService::new(name.to_owned(), Value::Null);
             assert_eq!(err, Err(TenantServiceError::BadName), "{name}");
             parse(json!({ "name": name })).unwrap_err();
@@ -513,14 +513,14 @@ mod test {
         // `"..."` adds two bytes to the string.
         let max = TenantService::MAX_CONFIG_LEN;
         let config = |len: usize| Value::String("x".repeat(len - 2));
-        TenantService::new("botd".to_owned(), config(max)).unwrap();
-        let err = TenantService::new("botd".to_owned(), config(max + 1));
+        TenantService::new("lexebot".to_owned(), config(max)).unwrap();
+        let err = TenantService::new("lexebot".to_owned(), config(max + 1));
         assert_eq!(err, Err(TenantServiceError::ConfigTooLarge));
-        parse(json!({ "name": "botd", "config": config(max + 1) }))
+        parse(json!({ "name": "lexebot", "config": config(max + 1) }))
             .unwrap_err();
 
         let secret = json!({ "key": "sk-secret" });
-        let service = TenantService::new("botd".to_owned(), secret).unwrap();
+        let service = TenantService::new("lexebot".to_owned(), secret).unwrap();
         assert!(!format!("{service:?}").contains("sk-secret"));
     }
 
@@ -592,7 +592,7 @@ mod test {
             data_disk_id: DataDiskId::from_array([3; 16]),
             slot: "slot1".to_owned(),
             service: Some(ServiceStatus {
-                name: "botd".to_owned(),
+                name: "lexebot".to_owned(),
                 running: true,
             }),
             state,
@@ -604,7 +604,7 @@ mod test {
                 "instance_id": "02".repeat(16),
                 "data_disk_id": "03".repeat(16),
                 "slot": "slot1",
-                "service": { "name": "botd", "running": true },
+                "service": { "name": "lexebot", "running": true },
                 "since": 1_762_473_600_000_u64,
             });
             json.as_object_mut()

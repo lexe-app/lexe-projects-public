@@ -825,7 +825,7 @@ mod test {
         let deposit = serde_json::json!({
             "instance_id": "02".repeat(16),
             "data_disk_id": "03".repeat(16),
-            "service": { "name": "botd", "config": { "a": 1 } },
+            "service": { "name": "lexebot", "config": { "a": 1 } },
         })
         .to_string();
 

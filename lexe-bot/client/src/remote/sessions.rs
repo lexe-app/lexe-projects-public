@@ -85,7 +85,7 @@ impl Ctx {
     /// Where the device keeps the [`MadeHome`].
     pub(super) const MADE_HOME: &str = "made-home";
     /// How long a cloud home that this client woke, or provisioned, has to
-    /// start: until then, the relay saying its `botd` isn't connected means
+    /// start: until then, the relay saying its `lexebot` isn't connected means
     /// it is still starting.
     const START_GRACE: Duration = match cfg!(test) {
         true => Duration::from_secs(2),
@@ -471,7 +471,7 @@ impl Ctx {
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
-                    // Its `botd` answered, so the home started.
+                    // Its `lexebot` answered, so the home started.
                     if !useful {
                         let mut shared = self.lock();
                         shared.starting.remove(&home);

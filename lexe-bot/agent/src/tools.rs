@@ -1,4 +1,4 @@
-//! The tools the model calls. `botd` adds its own to the ones here, which
+//! The tools the model calls. `lexebot` adds its own to the ones here, which
 //! act on the [`Computer`]: `read`, `shell`, `edit`, `write`, `search` and
 //! `list`. Their descriptions, schemas and output limits are Pi's, which
 //! models have been tuned against (see `THIRD-PARTY.md`).

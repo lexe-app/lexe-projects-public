@@ -1,0 +1,225 @@
+//! `lexebot`: the daemon (`lexebot run`), the tool server (`lexebot computer`),
+//! and the CLI that talks to a running daemon.
+
+use std::{net::SocketAddr, path::PathBuf};
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use lexe_bot_core::ids::ChatId;
+use lexebot::{
+    agent::{self, RealWiring},
+    cli, logging,
+    login::Login,
+    run::{Retired, Running},
+    start::{self, AnotherRuns, Limits, MachineFiles, Start},
+    vault::{Changed, Refused, VaultKind},
+};
+use tokio::signal::{self, unix::SignalKind};
+
+/// Where every home this binary makes or runs keeps its secrets: the
+/// platform's place, the login keychain on macOS. No argument or variable
+/// changes it; only a test, calling the library itself, keeps them in files.
+const VAULT_KIND: VaultKind = VaultKind::Platform;
+
+#[derive(Parser)]
+#[command(version, about = "lexe.bot's agent daemon, and its CLI")]
+struct Args {
+    /// A machine home's state directory.
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
+    /// The name of a machine home's user service: launchd's label, or the
+    /// systemd unit's without `.service`. The one `lexebot install` recorded
+    /// unless given.
+    #[arg(long, global = true)]
+    service: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Runs the daemon: as a lexe.cloud tenant service if hostd started it,
+    /// otherwise as this machine's home.
+    Run {
+        /// How many records that no writer signed, or that don't open, a
+        /// machine home reads before it halts.
+        #[arg(long, default_value_t = Limits::default().max_unauthentic)]
+        max_unauthentic: u64,
+        /// How large a machine home's replica of the log may grow, in bytes,
+        /// before the home halts.
+        #[arg(long, default_value_t = Limits::default().max_replica_bytes)]
+        max_replica_bytes: u64,
+        /// Runs a machine home's commands outside the sandbox, so that each
+        /// asks for approval whatever the mode. For tests.
+        #[arg(long)]
+        no_sandbox: bool,
+    },
+    /// Runs the tool server, which lets whoever reaches it act on this
+    /// machine as its user.
+    ///
+    /// It has no authentication, so it listens on loopback unless told
+    /// otherwise. A tenant's container, which only its host reaches, passes
+    /// `--listen 0.0.0.0:3300`.
+    Computer {
+        #[arg(long, default_value = "127.0.0.1:3300")]
+        listen: SocketAddr,
+    },
+    /// Makes this machine a home of your account: asks for the account's
+    /// number and password, and keeps what the home needs here.
+    Login {
+        /// lexe.bot's backend.
+        #[arg(long, default_value = "https://staging.lexe.bot")]
+        backend: String,
+        /// The model provider's OpenAI-style endpoint, which sees every
+        /// turn's plaintext.
+        #[arg(long, default_value = "https://inference.tinfoil.sh/v1")]
+        provider: String,
+        /// What your devices call this machine; its host name unless given.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Retires this machine's home, with your account's password, removes
+    /// its service, and removes what `login` kept.
+    Logout,
+    /// Installs the user service that runs `lexebot run` whenever you are
+    /// logged in to this machine, and starts it.
+    Install,
+    /// Stops and removes the user service. The home stays logged in.
+    Uninstall,
+    /// The home, its service, its computer and its running chats.
+    Status,
+    /// Shows a code to pair a device with this machine's home.
+    Pair,
+    /// Lists the chats.
+    Chats,
+    /// Chats in the terminal: with chat `chat`, or a new one.
+    Chat { chat: Option<ChatId> },
+    /// Sends a message, and prints the reply.
+    Send {
+        /// The chat; a new one if omitted.
+        #[arg(long)]
+        chat: Option<ChatId>,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
+    /// Follows the daemon's log.
+    Logs,
+}
+
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    lexebot::install_crypto();
+    // Read before any thread starts, which `start::forget_env` needs.
+    let start = match args.command {
+        Command::Run {
+            max_unauthentic,
+            max_replica_bytes,
+            ..
+        } => {
+            let start = Start::from_env(args.state_dir.clone(), VAULT_KIND);
+            let mut start = match start {
+                Ok(start) => start,
+                // Exits cleanly, so that the service doesn't start it again
+                // only to ask the user again, or fail again, or find the
+                // other daemon still running.
+                Err(e)
+                    if e.is::<Refused>()
+                        || e.is::<Changed>()
+                        || e.is::<AnotherRuns>() =>
+                {
+                    eprintln!("lexebot stops until it is started again: {e:#}");
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            start.limits = Limits {
+                max_unauthentic,
+                max_replica_bytes,
+            };
+            // SAFETY: No other thread runs yet.
+            unsafe { start::forget_env() };
+            Some(start)
+        }
+        _ => None,
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("Failed to build the Tokio runtime")?;
+    rt.block_on(run(args, start))
+}
+
+/// Runs `args`'s command; `lexebot run` from `start`.
+async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
+    let state_dir = || match &args.state_dir {
+        Some(dir) => Ok(dir.clone()),
+        None => start::default_state_dir(),
+    };
+    let socket = || state_dir().map(|dir| dir.join(MachineFiles::SOCKET));
+    match args.command {
+        Command::Run { no_sandbox, .. } => {
+            logging::init("info");
+            let start = start.context("Read before the runtime")?;
+            let wiring = RealWiring {
+                sandbox: !no_sandbox,
+                ..RealWiring::default()
+            };
+            let running = Running::start(start, &wiring).await;
+            // Exits cleanly, so that the service doesn't start it again.
+            let running = match running {
+                Err(e) if e.is::<Retired>() => {
+                    tracing::warn!("{e}");
+                    return Ok(());
+                }
+                running => running?,
+            };
+            tokio::select! {
+                stopped = stop_signal() => stopped?,
+                () = running.retired() =>
+                    tracing::warn!("The home was retired; stopping"),
+            }
+            running.stop().await;
+            Ok(())
+        }
+        Command::Computer { listen } => {
+            logging::init("info");
+            agent::serve_computer(listen).await
+        }
+        Command::Login {
+            backend,
+            provider,
+            name,
+        } => {
+            let login = Login {
+                backend_url: backend,
+                provider_url: provider,
+                name: name.unwrap_or_else(Login::host_name),
+            };
+            cli::login(&state_dir()?, &login, VAULT_KIND).await
+        }
+        Command::Logout =>
+            cli::logout(&state_dir()?, args.service, VAULT_KIND).await,
+        Command::Install => cli::install(&state_dir()?, args.service),
+        Command::Uninstall => cli::uninstall(&state_dir()?, args.service),
+        Command::Status =>
+            cli::status(&state_dir()?, args.service, VAULT_KIND).await,
+        Command::Pair => cli::pair(&socket()?).await,
+        Command::Chats => cli::chats(&socket()?).await,
+        Command::Chat { chat } => cli::chat(&socket()?, chat).await,
+        Command::Send { chat, text } =>
+            cli::send(&socket()?, chat, text.join(" ")).await,
+        Command::Logs => cli::logs(&socket()?).await,
+    }
+}
+
+/// Waits for SIGTERM, as hostd and service managers stop a daemon, or
+/// Ctrl+C.
+async fn stop_signal() -> anyhow::Result<()> {
+    let mut sigterm = signal::unix::signal(SignalKind::terminate())
+        .context("Failed to handle SIGTERM")?;
+    tokio::select! {
+        _ = sigterm.recv() => (),
+        result = signal::ctrl_c() => result?,
+    }
+    Ok(())
+}

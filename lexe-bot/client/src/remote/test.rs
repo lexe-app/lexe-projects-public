@@ -124,8 +124,8 @@ struct Servers {
     /// The desktop's polls left before its host is ready.
     placing: u32,
     provisioned: Vec<ProvisionRequest>,
-    /// The homes whose `botd` is connected, as each knows the account.
-    botds: BTreeMap<HomeId, FakeBotd>,
+    /// The homes whose `lexebot` is connected, as each knows the account.
+    lexebots: BTreeMap<HomeId, FakeLexebot>,
     logs: BTreeMap<AccountNumber, Vec<LogEntry>>,
     /// The server ends of the live sockets, by account.
     live: Vec<(AccountNumber, mpsc::Sender<SocketMessage>)>,
@@ -175,8 +175,8 @@ struct Servers {
     panic_on_signup: bool,
 }
 
-/// A `botd`'s end of its sessions.
-struct FakeBotd {
+/// A `lexebot`'s end of its sessions.
+struct FakeLexebot {
     psk: SessionPsk,
     config: HomeSessionConfig,
     /// The code it shows to pair a device.
@@ -378,7 +378,7 @@ impl Servers {
             home: *home,
             kind: put.kind,
             name: put.name.clone(),
-            connected: self.botds.contains_key(home),
+            connected: self.lexebots.contains_key(home),
             desktop: None,
             alarm: self.alarm.clone(),
         });
@@ -859,8 +859,8 @@ fn base64(bytes: &[u8]) -> String {
         .to_owned()
 }
 
-/// A fake `botd`'s session with one client, until either hangs up.
-async fn botd(
+/// A fake `lexebot`'s session with one client, until either hangs up.
+async fn lexebot(
     servers: Arc<Mutex<Servers>>,
     home: HomeId,
     mut from_client: mpsc::UnboundedReceiver<SocketMessage>,
@@ -876,7 +876,7 @@ async fn botd(
         assert!(servers.tokens.contains_key(&token));
         *servers.relayed.entry(home).or_default() += 1;
         // As the relay does: 1008, with lexe.bot's error as the reason.
-        let Some(botd) = servers.botds.get(&home) else {
+        let Some(lexebot) = servers.lexebots.get(&home) else {
             let error = ErrorResponse::new(BotErrorKind::NotConnected, "No");
             let _ = to_client.try_send(SocketMessage::Close {
                 code: 1008,
@@ -886,10 +886,10 @@ async fn botd(
         };
         let session = HomeSession::new(
             &mut SysRng::new(),
-            &botd.psk,
-            botd.config.clone(),
+            &lexebot.psk,
+            lexebot.config.clone(),
         );
-        (session, botd.received.clone())
+        (session, lexebot.received.clone())
     };
     while let Some(SocketMessage::Binary(message)) = from_client.next().await {
         let event = session.recv(&message).expect("A good session");
@@ -905,13 +905,16 @@ async fn botd(
             }
             Some(HomeEvent::PairRequested) => {
                 let mut servers = servers.lock().unwrap();
-                let botd = servers.botds.get_mut(&home).unwrap();
+                let lexebot = servers.lexebots.get_mut(&home).unwrap();
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
                     .as_secs();
-                let _ =
-                    session.pair(&mut SysRng::new(), botd.code.as_mut(), now);
+                let _ = session.pair(
+                    &mut SysRng::new(),
+                    lexebot.code.as_mut(),
+                    now,
+                );
             }
             Some(HomeEvent::Message(message)) =>
                 received.lock().unwrap().push(message),
@@ -1191,7 +1194,7 @@ impl Platform for TestPlatform {
         })
     }
 
-    /// The live log, or the relay's client end to a fake `botd`.
+    /// The live log, or the relay's client end to a fake `lexebot`.
     fn connect(
         &self,
         url: String,
@@ -1204,7 +1207,7 @@ impl Platform for TestPlatform {
         let server: BoxFuture<'static, ()> = match url.split_once("home=") {
             Some((_, home)) => {
                 let home = home.parse::<HomeId>().unwrap();
-                Box::pin(botd(servers, home, from_client, to_client))
+                Box::pin(lexebot(servers, home, from_client, to_client))
             }
             None => Box::pin(live_log(servers, from_client, to_client)),
         };
@@ -2067,7 +2070,7 @@ async fn deposits_only_with_a_key_host_its_log_proves() {
 }
 
 /// A device that provisions the cloud home with another config than the
-/// deposit's leaves it again, so that a release starts `botd` as that
+/// deposit's leaves it again, so that a release starts `lexebot` as that
 /// device would.
 #[tokio::test]
 async fn deposits_again_for_another_config() {
@@ -2411,7 +2414,7 @@ async fn wakes_and_provisions_the_cloud_home() {
         })
         .await;
 
-    // Its `botd` never comes up, and the relay says so: the client tries
+    // Its `lexebot` never comes up, and the relay says so: the client tries
     // again while the home has time to start, then shows that it failed,
     // and waits for a wake.
     let failed = |w: &Watch| match state(w) {
@@ -2542,9 +2545,9 @@ async fn acts_on_the_first_answer_about_the_homes() {
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     let writer = Writer::of(&client);
-    platform.servers().botds.insert(
+    platform.servers().lexebots.insert(
         home,
-        FakeBotd {
+        FakeLexebot {
             psk: writer.agent.derive_session_psk(&home),
             config: HomeSessionConfig {
                 home,
@@ -2628,8 +2631,8 @@ async fn acts_on_the_first_answer_about_the_homes() {
 }
 
 /// A cloud home this client woke shows that it starts, never that it
-/// sleeps, while the relay says its `botd` isn't up yet, and its session
-/// opens soon after `botd` connects.
+/// sleeps, while the relay says its `lexebot` isn't up yet, and its session
+/// opens soon after `lexebot` connects.
 #[tokio::test]
 async fn waits_for_a_woken_home_to_start() {
     let (client, platform) = client();
@@ -2657,12 +2660,12 @@ async fn waits_for_a_woken_home_to_start() {
         .until("starting", |w| saw(w, state(w) == starting))
         .await;
 
-    // The relay refuses while `botd` starts, then it connects.
+    // The relay refuses while `lexebot` starts, then it connects.
     tokio::time::sleep(Duration::from_millis(700)).await;
     let writer = Writer::of(&client);
-    platform.servers().botds.insert(
+    platform.servers().lexebots.insert(
         home,
-        FakeBotd {
+        FakeLexebot {
             psk: writer.agent.derive_session_psk(&home),
             config: HomeSessionConfig {
                 home,
@@ -2701,7 +2704,7 @@ async fn opens_sessions_and_pairs() {
     watch.until("the cloud home", shows(cloud)).await;
     watch.until("the machine", shows(machine)).await;
 
-    // Both homes' `botd`s are connected; the machine pairs.
+    // Both homes' `lexebot`s are connected; the machine pairs.
     let (agent, account_pk) = client.inner().read(|state| {
         let crate::client::Session::Ready(account) = &state.session else {
             panic!("Not ready");
@@ -2730,9 +2733,9 @@ async fn opens_sessions_and_pairs() {
         for (home, paired, code) in
             [(cloud, None, None), (machine, Some(Vec::new()), Some(code))]
         {
-            servers.botds.insert(
+            servers.lexebots.insert(
                 home,
-                FakeBotd {
+                FakeLexebot {
                     psk: agent.derive_session_psk(&home),
                     config: HomeSessionConfig {
                         home,
@@ -3392,9 +3395,9 @@ async fn reaches_only_the_homes_the_log_names() {
             name: "Stranger".to_owned(),
         };
         servers.homes.insert(stranger, put);
-        servers.botds.insert(
+        servers.lexebots.insert(
             stranger,
-            FakeBotd {
+            FakeLexebot {
                 psk: agent.derive_session_psk(&stranger),
                 config: HomeSessionConfig {
                     home: stranger,
@@ -3950,9 +3953,9 @@ async fn sends_typing_once_per_focus_or_send() {
     writer.write(&mut platform.servers(), cloud.into(), body);
     watch.until("the chat", |w| w.chats.len() == 1).await;
     let received = Arc::new(Mutex::new(Vec::new()));
-    platform.servers().botds.insert(
+    platform.servers().lexebots.insert(
         cloud,
-        FakeBotd {
+        FakeLexebot {
             psk: writer.agent.derive_session_psk(&cloud),
             config: HomeSessionConfig {
                 home: cloud,

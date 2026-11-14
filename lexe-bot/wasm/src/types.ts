@@ -340,7 +340,7 @@ export type HomeKind = "cloud" | "machine";
 export type HomeState = { "kind": "asleep" } | { "kind": "waking", step: WakeStep, } | { "kind": "offline" } | { "kind": "connecting" } | { "kind": "unpaired", pairing: PairingState, } | { "kind": "online", computer: ComputerView, } | { "kind": "failed", error: ErrorView, };
 
 /**
- * A home: one `botd`, on the cloud desktop or the user's machine.
+ * A home: one `lexebot`, on the cloud desktop or the user's machine.
  */
 export type HomeView = { id: string, kind: HomeKind, 
 /**
@@ -358,9 +358,9 @@ selected: boolean, state: HomeState,
  */
 deletion: DeletionView | null, 
 /**
- * A machine home's sandbox, as its `botd` last said; `None` for the
+ * A machine home's sandbox, as its `lexebot` last said; `None` for the
  * cloud home, and for a machine home that hasn't said, as before its
- * session opens or from a `botd` older than the sandbox.
+ * session opens or from a `lexebot` older than the sandbox.
  */
 sandbox: SandboxView | null, };
 

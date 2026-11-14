@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 #[derive(Serialize)]
 pub struct AccountNumber(u64);
 
-/// A home: one `botd`, on a lexe.cloud desktop or on the user's machine.
+/// A home: one `lexebot`, on a lexe.cloud desktop or on the user's machine.
 /// It writes to the log as the [`WriterId`] with the same bytes.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[derive(Serialize, Deserialize)]

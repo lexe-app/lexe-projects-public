@@ -1,0 +1,77 @@
+[package]
+name = "lexebot"
+description = "lexe.bot: the agent's daemon, lexebot, and its CLI"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[[bin]]
+name = "lexebot"
+path = "src/main.rs"
+
+[[example]]
+name = "fake-backend"
+required-features = ["test-utils"]
+
+[features]
+# The fake backend and the test homes, for tests and for running `lexebot`
+# against a backend of its own.
+test-utils = ["dep:axum", "lexe-bot-agent/test-utils"]
+
+[dependencies]
+
+# --- LEXE --- #
+
+lexe-bot-agent = { path = "../agent" }
+lexe-bot-core = { path = "../core" }
+lexe-byte-array = { workspace = true }
+lexe-crypto = { workspace = true }
+lexe-hex = { workspace = true }
+lexe-sha256 = { workspace = true }
+
+# --- WORKSPACE --- #
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true, features = ["ws"], optional = true }
+clap = { workspace = true }
+futures-util = { workspace = true, features = ["sink", "std"] }
+jiff = { workspace = true }
+libc = { workspace = true }
+reqwest = { workspace = true, features = [
+    "json",
+    "rustls-tls-webpki-roots-no-provider",
+] }
+rpassword = { workspace = true }
+rustix = { workspace = true }
+rustls = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = [
+    "fs",
+    "io-std",
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-tungstenite = { workspace = true, features = [
+    "connect",
+    "rustls-tls-webpki-roots",
+] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["ws"] }
+lexe-bot-agent = { path = "../agent", features = ["test-utils"] }
+proptest = { workspace = true }
+tempfile = { workspace = true }

@@ -4,7 +4,7 @@
 //! The log is the harness's only store, so a session is never resumed.
 //! Instead, a turn runs from a path through the chat's tree ([`Turn`]), and
 //! what it makes goes back into the log as nodes, in order ([`TurnSink`]).
-//! While it runs, `botd` can stop it, steer it with a new user message, or
+//! While it runs, `lexebot` can stop it, steer it with a new user message, or
 //! hand it the answer to a gated tool call ([`TurnControl`]).
 
 use std::{
@@ -36,7 +36,7 @@ pub trait Harness: Send + Sync {
     /// order it goes on the path. Between steps, takes what `ctl` holds: a
     /// stop ends the turn, and a steering message goes on the path as a
     /// user node where it is taken. A steer the turn doesn't take stays in
-    /// `ctl`, for `botd` to run after it. If a steer is taken while a
+    /// `ctl`, for `lexebot` to run after it. If a steer is taken while a
     /// response's calls run, the calls that haven't run don't: each gets
     /// its node and an error result that says the user sent a message, the
     /// message follows them, and the model is called again.
@@ -50,17 +50,17 @@ pub trait Harness: Send + Sync {
     /// runs it.
     ///
     /// At a gated call, the harness takes the call's [`Approval`] from
-    /// `ctl` and finishes it as the approval node, under the id `botd`
+    /// `ctl` and finishes it as the approval node, under the id `lexebot`
     /// drew, then runs the call, or finishes an error result if denied.
-    /// Without one, it ends the turn with [`TurnEnd::Approval`], and `botd`
+    /// Without one, it ends the turn with [`TurnEnd::Approval`], and `lexebot`
     /// runs the next turn from the same path once it has the answer. If the
-    /// user sends a message instead, `botd` runs the next turn from the same
+    /// user sends a message instead, `lexebot` runs the next turn from the same
     /// path with the message as a steer in `ctl`. The call is then not run:
     /// the harness finishes it with an error result that says the user sent
-    /// a message instead of approving it, and the message follows. `botd`
+    /// a message instead of approving it, and the message follows. `lexebot`
     /// refuses a later approval of it.
     ///
-    /// A path that ends in the model's reply, as when `botd` restarts after
+    /// A path that ends in the model's reply, as when `lexebot` restarts after
     /// storing the reply and before answering the turn's request, is read
     /// by the harness's own entry on the reply. If the reply made no tool
     /// calls, the turn is done, and `run` returns [`TurnEnd::Done`] without
@@ -105,7 +105,7 @@ pub enum TurnEnd {
     Approval { call: NodeId },
 }
 
-/// Where a turn puts what it makes. `botd` streams deltas to the clients
+/// Where a turn puts what it makes. `lexebot` streams deltas to the clients
 /// that watch the chat, and appends each finished node to the log, at the
 /// chat's head.
 #[async_trait]
@@ -120,7 +120,7 @@ pub trait TurnSink: Send {
     /// Stores item `item` as the next node on the path, and returns once
     /// it is stored. `harness` is the harness's own entry for it, as JSON
     /// text. A steering message or an approval is finished under the id
-    /// that `botd` gave it.
+    /// that `lexebot` gave it.
     async fn finish(
         &mut self,
         item: NodeId,
@@ -134,7 +134,7 @@ pub trait TurnSink: Send {
 #[error("Failed to store a node: {0}")]
 pub struct SinkError(pub String);
 
-/// What `botd` tells a running turn, through a [`TurnHandle`].
+/// What `lexebot` tells a running turn, through a [`TurnHandle`].
 #[derive(Debug)]
 pub struct TurnControl {
     rx: mpsc::UnboundedReceiver<Control>,
@@ -142,7 +142,7 @@ pub struct TurnControl {
     held: VecDeque<Control>,
 }
 
-/// `botd`'s end of a [`TurnControl`].
+/// `lexebot`'s end of a [`TurnControl`].
 #[derive(Clone, Debug)]
 pub struct TurnHandle(mpsc::UnboundedSender<Control>);
 
@@ -157,7 +157,7 @@ pub enum Control {
     Approval(Approval),
 }
 
-/// A user message for a running turn. `botd` drew the node id, so that it
+/// A user message for a running turn. `lexebot` drew the node id, so that it
 /// can tie the node to the request it answers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Steer {
@@ -169,7 +169,7 @@ pub struct Steer {
     pub from: Option<RecordRef>,
 }
 
-/// The answer to gated tool call `call`, from an `approve` request. `botd`
+/// The answer to gated tool call `call`, from an `approve` request. `lexebot`
 /// drew the approval node's id, so that it can tie the node to the request
 /// it answers.
 #[derive(Clone, Debug, PartialEq)]
