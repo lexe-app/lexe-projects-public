@@ -1900,6 +1900,7 @@ dependencies = [
  "lexe-hex",
  "lexe-sha256",
  "libc",
+ "proptest",
  "reqwest",
  "rpassword",
  "rustix",

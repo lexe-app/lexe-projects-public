@@ -21,7 +21,7 @@ pub struct Secrets(RwLock<Vec<String>>);
 /// Text that streams in pieces, scrubbed as it goes.
 #[derive(Default)]
 pub struct Streamed {
-    /// What came, scrubbed, that a secret may yet complete.
+    /// What came and isn't sent, as a secret may yet complete it.
     held: String,
 }
 
@@ -53,26 +53,16 @@ impl Secrets {
     pub fn scrub<'a>(&self, text: &'a str) -> Cow<'a, str> {
         // ASCII lowercasing keeps every byte's place.
         let lower = text.to_ascii_lowercase();
-        let values = self.0.read().unwrap();
-        let mut found = values
-            .iter()
-            .flat_map(|value| {
-                let found = lower.match_indices(value.as_str());
-                found.map(|(at, value)| at..at + value.len())
-            })
-            .collect::<Vec<Range<usize>>>();
+        let found = Self::found(&self.0.read().unwrap(), &lower);
         if found.is_empty() {
             return Cow::Borrowed(text);
         }
-        found.sort_by_key(|range| range.start);
         let mut scrubbed = String::with_capacity(text.len());
         let mut done = 0;
         for range in found {
-            if range.start >= done {
-                scrubbed.push_str(&text[done..range.start]);
-                scrubbed.push_str(Self::MARKER);
-            }
-            done = done.max(range.end);
+            scrubbed.push_str(&text[done..range.start]);
+            scrubbed.push_str(Self::MARKER);
+            done = range.end;
         }
         scrubbed.push_str(&text[done..]);
         Cow::Owned(scrubbed)
@@ -142,10 +132,49 @@ impl Secrets {
         }
     }
 
-    /// The longest secret's length.
-    fn longest(&self) -> usize {
+    /// How much of `text`, a stream so far, scrubs the same whatever comes
+    /// next: all but its longest tail that, in any case, begins a secret
+    /// without being all of it. A secret found that this tail starts
+    /// inside is held too, as what comes next may join it to another.
+    fn settled(&self, text: &str) -> usize {
+        let lower = text.to_ascii_lowercase();
         let values = self.0.read().unwrap();
-        values.iter().map(String::len).max().unwrap_or(0)
+        let begun = values
+            .iter()
+            .filter_map(|value| {
+                let first = lower.len().saturating_sub(value.len() - 1);
+                (first..lower.len()).find(|&at| {
+                    value.as_bytes().starts_with(&lower.as_bytes()[at..])
+                })
+            })
+            .min()
+            .unwrap_or(lower.len());
+        Self::found(&values, &lower)
+            .into_iter()
+            .find(|found| found.contains(&begun))
+            .map_or(begun, |found| found.start)
+    }
+
+    /// Where `values` are in `lower`, a lowercased text, in order, those
+    /// that overlap as one.
+    fn found(values: &[String], lower: &str) -> Vec<Range<usize>> {
+        let mut each = values
+            .iter()
+            .flat_map(|value| {
+                let found = lower.match_indices(value.as_str());
+                found.map(|(at, value)| at..at + value.len())
+            })
+            .collect::<Vec<_>>();
+        each.sort_by_key(|range| range.start);
+        let mut found = Vec::<Range<usize>>::new();
+        for range in each {
+            match found.last_mut() {
+                Some(last) if range.start < last.end =>
+                    last.end = last.end.max(range.end),
+                _ => found.push(range),
+            }
+        }
+        found
     }
 }
 
@@ -155,14 +184,10 @@ impl Streamed {
     /// complete, which the next piece or [`Self::finish`] sends.
     pub fn push(&mut self, secrets: &Secrets, text: &str) -> String {
         self.held.push_str(text);
-        let scrubbed = secrets.scrub(&self.held).into_owned();
-        let keep = secrets.longest().saturating_sub(1);
-        let mut cut = scrubbed.len().saturating_sub(keep);
-        while !scrubbed.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        self.held = scrubbed[cut..].to_owned();
-        scrubbed[..cut].to_owned()
+        let settled = secrets.settled(&self.held);
+        let sent = secrets.scrub(&self.held[..settled]).into_owned();
+        self.held.drain(..settled);
+        sent
     }
 
     /// What is held back, scrubbed, as the text ends.
@@ -173,6 +198,8 @@ impl Streamed {
 
 #[cfg(test)]
 mod test {
+    use proptest::{prelude::*, sample::Index};
+
     use super::*;
 
     fn secrets() -> Secrets {
@@ -219,21 +246,92 @@ mod test {
         ));
     }
 
-    /// A streamed secret goes too, even split across pieces, and the rest of
-    /// the text all goes out, some of it held back until the end.
+    /// Text that begins no secret streams as it comes.
     #[test]
-    fn streamed_secrets_are_scrubbed() {
+    fn plain_text_streams_at_once() {
         let secrets = secrets();
-        let a = "ab".repeat(32);
-        let text = format!("The secret is {a}, done.");
-        for split in [3, 20, 30, 50, 70] {
+        let mut streamed = Streamed::default();
+        for piece in ["Hello", ", world", "! All done."] {
+            assert_eq!(streamed.push(&secrets, piece), piece);
+        }
+        assert_eq!(streamed.finish(&secrets), "");
+    }
+
+    /// A tail that begins a secret is held until the text says whether it
+    /// is one, and sent at the end if the text ends first.
+    #[test]
+    fn a_secrets_start_is_held_until_the_end() {
+        let secrets = secrets();
+        let mut streamed = Streamed::default();
+        assert_eq!(streamed.push(&secrets, "key: SK-prov"), "key: ");
+        assert_eq!(streamed.push(&secrets, "ider-Key"), "");
+        assert_eq!(streamed.finish(&secrets), "SK-provider-Key");
+    }
+
+    /// Secrets that overlap: one begins another, and each repeats itself.
+    fn overlapping() -> Vec<String> {
+        let abc = "abc".repeat(6);
+        let longer = format!("{abc}xyz");
+        vec![abc, longer, "xyz".repeat(6)]
+    }
+
+    proptest! {
+        /// However a text comes in pieces, what goes out is the whole text
+        /// scrubbed, with none of a secret in it.
+        #[test]
+        fn a_stream_goes_out_as_the_whole_text_scrubbed(
+            parts in prop::collection::vec(
+                (
+                    "[abcxyzé ]{0,20}",
+                    // A secret, whole or begun, and whether in upper case.
+                    prop::option::of(
+                        (0..3usize, any::<Index>(), any::<bool>()),
+                    ),
+                ),
+                0..8,
+            ),
+            cuts in prop::collection::vec(any::<Index>(), 0..12),
+        ) {
+            let values = overlapping();
+            let secrets = Secrets::new(values.clone());
+            let mut text = String::new();
+            for (plain, secret) in parts {
+                text.push_str(&plain);
+                let Some((which, len, upper)) = secret else {
+                    continue;
+                };
+                let value = &values[which];
+                // Whole as often as not.
+                let len = match len.index(2 * value.len()) {
+                    len if len < value.len() => len + 1,
+                    _ => value.len(),
+                };
+                match upper {
+                    true => text.push_str(&value[..len].to_ascii_uppercase()),
+                    false => text.push_str(&value[..len]),
+                }
+            }
+            let mut cuts = cuts
+                .into_iter()
+                .map(|cut| cut.index(text.len() + 1))
+                .filter(|&cut| text.is_char_boundary(cut))
+                .chain([text.len()])
+                .collect::<Vec<_>>();
+            cuts.sort();
+
             let mut streamed = Streamed::default();
-            let (first, second) = text.split_at(split);
-            let mut sent = streamed.push(&secrets, first);
-            assert!(!sent.contains("abab"), "{sent}");
-            sent.push_str(&streamed.push(&secrets, second));
+            let mut sent = String::new();
+            let mut from = 0;
+            for cut in cuts {
+                sent.push_str(&streamed.push(&secrets, &text[from..cut]));
+                from = cut;
+            }
             sent.push_str(&streamed.finish(&secrets));
-            assert_eq!(sent, "The secret is [secret], done.");
+            prop_assert_eq!(&sent, &secrets.scrub(&text));
+            let lower = sent.to_ascii_lowercase();
+            for value in &values {
+                prop_assert!(!lower.contains(value.as_str()), "{}", sent);
+            }
         }
     }
 }
