@@ -302,13 +302,13 @@ pub struct Account {
 
 // --- Credits --- //
 
-/// `GET /v1/credits?before=<unix secs>&limit=<n>`: a page of the account's
+/// `GET /v1/credits?before=<next>&limit=<n>`: a page of the account's
 /// credit history, newest first.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CreditsQuery {
-    /// Entries before this time, in unix seconds, exclusive: the last page's
-    /// last `at`. The newest if `None`.
-    pub before: Option<u64>,
+    /// The last page's [`CreditsResponse::next`], which is opaque. The first
+    /// page if `None`.
+    pub before: Option<String>,
     /// At most [`Self::MAX_LIMIT`]; [`Self::DEFAULT_LIMIT`] if `None`.
     pub limit: Option<u32>,
 }
@@ -328,6 +328,8 @@ pub struct CreditsResponse {
     pub plan: Option<PlanStatus>,
     /// Newest first.
     pub entries: Vec<CreditEntry>,
+    /// The next page's `before`, or `None` if this page is the last.
+    pub next: Option<String>,
 }
 
 /// An account's monthly plan.
@@ -1291,6 +1293,7 @@ mod test {
                     note: Some("Welcome".to_owned()),
                 },
             ],
+            next: Some("cursor".to_owned()),
         };
         assert_round_trips(
             &credits,
@@ -1315,6 +1318,7 @@ mod test {
                         "note": "Welcome",
                     },
                 ],
+                "next": "cursor",
             }),
         );
         let kind = serde_json::from_value::<CreditKind>(json!("refund"));
