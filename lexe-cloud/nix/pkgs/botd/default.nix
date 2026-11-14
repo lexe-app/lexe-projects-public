@@ -1,7 +1,8 @@
 # `botd`, lexe.bot's home daemon, from lexe.bot's public Cargo workspace
 # beside this one (`../lexe-bot`), whose crates depend on this workspace's
-# `core`. One binary: the image runs it as the tenant service `lexe-bot`
-# (`botd run`) and as each tenant's tool server (`botd computer`).
+# `attest` and `core`. One binary: the image runs it as the tenant service
+# `lexe-bot` (`botd run`) and as each tenant's tool server
+# (`botd computer`).
 { lib, rustPlatform }:
 let
   public = ../../../..;
@@ -21,6 +22,7 @@ rustPlatform.buildRustPackage {
       (public + "/lexe-bot/core")
       (public + "/lexe-bot/wasm")
       (public + "/lexe-cloud/Cargo.toml")
+      (public + "/lexe-cloud/attest")
       (public + "/lexe-cloud/core")
     ];
   };
