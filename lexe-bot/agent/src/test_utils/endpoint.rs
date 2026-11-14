@@ -18,8 +18,8 @@ use tokio::{
 };
 
 /// An endpoint that answers each request with its script's next reply, and
-/// keeps each request's body. As vLLM's do, it refuses a request with a
-/// call whose arguments aren't JSON. Stops when dropped.
+/// keeps each request's body and bearer key. As vLLM's do, it refuses a
+/// request with a call whose arguments aren't JSON. Stops when dropped.
 pub struct ScriptedEndpoint {
     url: String,
     shared: Arc<Shared>,
@@ -29,6 +29,8 @@ pub struct ScriptedEndpoint {
 struct Shared {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<Value>>,
+    /// Each request's bearer key, if it had one.
+    keys: Mutex<Vec<Option<String>>>,
     /// Stalled responses whose client has gone.
     hangups: AtomicUsize,
 }
@@ -147,6 +149,7 @@ impl ScriptedEndpoint {
         let shared = Arc::new(Shared {
             replies: Mutex::new(replies.into_iter().collect()),
             requests: Mutex::new(Vec::new()),
+            keys: Mutex::new(Vec::new()),
             hangups: AtomicUsize::new(0),
         });
         let server = tokio::spawn({
@@ -174,6 +177,12 @@ impl ScriptedEndpoint {
         self.shared.requests.lock().unwrap().clone()
     }
 
+    /// The bearer keys of the requests made so far, in order: `None` for a
+    /// request without one.
+    pub fn keys(&self) -> Vec<Option<String>> {
+        self.shared.keys.lock().unwrap().clone()
+    }
+
     /// How many replies are left.
     pub fn replies_left(&self) -> usize {
         self.shared.replies.lock().unwrap().len()
@@ -195,11 +204,12 @@ impl Drop for ScriptedEndpoint {
 
 /// Reads one request from `stream`, and answers it with the next reply.
 async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
-    let Some(body) = read_request(&mut stream).await else {
+    let Some((body, key)) = read_request(&mut stream).await else {
         return;
     };
     let refusal = bad_arguments(&body);
     shared.requests.lock().unwrap().push(body);
+    shared.keys.lock().unwrap().push(key);
     let reply = match refusal {
         Some(refusal) => Reply::Status(400, refusal),
         None => shared
@@ -263,8 +273,10 @@ fn bad_arguments(body: &Value) -> Option<String> {
     None
 }
 
-/// The JSON body of the HTTP request on `stream`.
-async fn read_request(stream: &mut TcpStream) -> Option<Value> {
+/// The JSON body of the HTTP request on `stream`, and its bearer key.
+async fn read_request(
+    stream: &mut TcpStream,
+) -> Option<(Value, Option<String>)> {
     let mut data = Vec::new();
     let mut buf = [0; 4096];
     let head_end = loop {
@@ -274,21 +286,30 @@ async fn read_request(stream: &mut TcpStream) -> Option<Value> {
         let n = stream.read(&mut buf).await.ok().filter(|n| *n > 0)?;
         data.extend_from_slice(&buf[..n]);
     };
-    let head = String::from_utf8_lossy(&data[..head_end]).to_lowercase();
-    let len = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length:"))
-        .and_then(|len| len.trim().parse::<usize>().ok())?;
+    // Names match in any case; the key's case is kept.
+    let head = String::from_utf8_lossy(&data[..head_end]).into_owned();
+    let header = |name: &str| {
+        head.lines().find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    };
+    let len = header("content-length")?.parse::<usize>().ok()?;
+    let key = header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_owned);
     while data.len() < head_end + len {
         let n = stream.read(&mut buf).await.ok().filter(|n| *n > 0)?;
         data.extend_from_slice(&buf[..n]);
     }
-    serde_json::from_slice(&data[head_end..head_end + len]).ok()
+    let body = serde_json::from_slice(&data[head_end..head_end + len]).ok()?;
+    Some((body, key))
 }
 
 #[cfg(test)]
 mod test {
     use lexe_bot_core::ids::ModelId;
+    use secrecy::SecretString;
     use serde_json::Map;
 
     use super::*;
@@ -372,6 +393,20 @@ mod test {
         let error = provider.stream(request).await.err().unwrap();
         assert!(matches!(error, ProviderError::Status { status: 400, .. }));
         assert_eq!(endpoint.replies_left(), 1);
+    }
+
+    /// Each request's bearer key is kept as sent, and none for none.
+    #[tokio::test]
+    async fn keeps_each_requests_key() {
+        let replies = [Reply::text("One"), Reply::text("Two")];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let key = Some(SecretString::from("sk-MixedCase".to_owned()));
+        let keyed = OpenAi::new(endpoint.url(), key);
+        keyed.stream(request("Hi")).await.unwrap();
+        let keyless = OpenAi::new(endpoint.url(), None);
+        keyless.stream(request("Hi")).await.unwrap();
+        let keys = endpoint.keys();
+        assert_eq!(keys, [Some("sk-MixedCase".to_owned()), None]);
     }
 
     /// Dropping a stream hangs up on a response that hasn't ended.
