@@ -699,6 +699,8 @@ impl From<Alignment> for Align {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test {
+    use std::time::{Duration, Instant};
+
     use proptest::prelude::*;
 
     use super::*;
@@ -984,6 +986,37 @@ fn main() {}
         // Each piece reparses about one block, not the whole reply.
         let pieces = reply.len() / 3;
         assert!(stream.parsed_len < pieces * 100, "{}", stream.parsed_len);
+    }
+
+    /// A long reply, about 500 KB of every kind of block, parses in good
+    /// time whole, and streamed in 20-byte pieces. The bounds are loose, so
+    /// that a debug build on a machine loaded many times over passes; but a
+    /// stream that read the whole text again at each piece, about 6 GB in
+    /// all, takes minutes even on an idle one.
+    #[test]
+    fn parses_a_long_reply_in_good_time() {
+        let reply = (0..2_500)
+            .map(|i| {
+                format!(
+                    "## Part {i}\n\nSome **bold** text with `code`, a \
+                     [link](https://example.com) and *more* words.\n\n\
+                     - one\n- two, with ~~less~~\n\n\
+                     ```rust\nfn part() -> u32 {{ {i} }}\n```\n\n\
+                     | a | b |\n|---|---|\n| {i} | {i} |\n\n> Quoted.\n\n"
+                )
+            })
+            .collect::<String>();
+
+        let start = Instant::now();
+        let blocks = parse(&reply);
+        let whole = start.elapsed();
+        let start = Instant::now();
+        let streamed = stream(&reply, 20);
+        let streaming = start.elapsed();
+
+        assert_eq!(streamed.blocks(), blocks);
+        assert!(whole < Duration::from_secs(10), "{whole:?}");
+        assert!(streaming < Duration::from_secs(60), "{streaming:?}");
     }
 
     #[test]
