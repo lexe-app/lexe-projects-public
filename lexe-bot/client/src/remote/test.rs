@@ -91,9 +91,9 @@ use crate::{
     update::Update,
     view::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
-        DepositView, ErrorKind, ErrorView, HomeState, NotKeptReason,
-        PairingState, SessionStep, SessionTask, SessionView, SyncState,
-        TurnOutcome, WakeStep,
+        DeletionState, DepositView, ErrorKind, ErrorView, HomeState,
+        NotKeptReason, PairingState, SessionStep, SessionTask, SessionView,
+        SyncState, TurnOutcome, WakeStep,
     },
 };
 
@@ -1731,24 +1731,8 @@ async fn deletes_a_machine_home() {
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
     let writer = Writer::of(&client);
-    let machine = |name: &str, retired| {
-        let home = HomeId::from_rng(&mut SysRng::new());
-        let body = Body::Home(Home {
-            home,
-            home_kind: HomeKind::Machine,
-            name: name.to_owned(),
-            pk: *HomeKey::from_rng(&mut SysRng::new()).public_key(),
-            retired,
-        });
-        let mut servers = platform.servers();
-        writer.write(&mut servers, Writer::device(), body);
-        let put = PutHomeRequest {
-            kind: HomeKind::Machine,
-            name: name.to_owned(),
-        };
-        servers.homes.insert(home, put);
-        home
-    };
+    let machine =
+        |name: &str, retired| machine_home(&platform, &writer, name, retired);
     let laptop = machine("Laptop", false);
     watch.until("the laptop", shows(laptop)).await;
 
@@ -1770,6 +1754,75 @@ async fn deletes_a_machine_home() {
     }
     assert_eq!(platform.servers().deleted_homes, [laptop, old]);
     assert!(!shows(old)(&watch));
+}
+
+/// A deletion waits for the log to take the home's retirement, looking less
+/// often as it waits, and fails, saying why, once it has waited too long.
+/// Asking again then deletes the home.
+#[tokio::test]
+async fn a_deletion_stops_waiting_for_the_log() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let writer = Writer::of(&client);
+    let laptop = machine_home(&platform, &writer, "Laptop", false);
+    watch.until("the laptop", shows(laptop)).await;
+    let failed = |w: &Watch| {
+        let home = w.homes.iter().find(|h| h.id == laptop.to_string());
+        let state = home.and_then(|h| h.deletion.as_ref()?.state.clone());
+        matches!(state, Some(DeletionState::Failed { .. }))
+    };
+    let delete = || Intent::DeleteHome {
+        home: laptop.to_string(),
+        name: "Laptop".to_owned(),
+    };
+
+    platform.servers().refuse_appends = true;
+    client.dispatch(delete());
+    watch.until("failed", failed).await;
+    assert_eq!(platform.servers().deleted_homes, []);
+
+    platform.servers().refuse_appends = false;
+    for _ in 0..500 {
+        if writer
+            .read(&platform.servers())
+            .home(&laptop)
+            .unwrap()
+            .retired
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    client.dispatch(delete());
+    watch.until("gone", |w| !shows(laptop)(w)).await;
+    assert_eq!(platform.servers().deleted_homes, [laptop]);
+}
+
+/// A machine home named `name` that a device of the account wrote into the
+/// log, `retired` or not, and that the server lists.
+fn machine_home(
+    platform: &TestPlatform,
+    writer: &Writer,
+    name: &str,
+    retired: bool,
+) -> HomeId {
+    let home = HomeId::from_rng(&mut SysRng::new());
+    let body = Body::Home(Home {
+        home,
+        home_kind: HomeKind::Machine,
+        name: name.to_owned(),
+        pk: *HomeKey::from_rng(&mut SysRng::new()).public_key(),
+        retired,
+    });
+    let mut servers = platform.servers();
+    writer.write(&mut servers, Writer::device(), body);
+    let put = PutHomeRequest {
+        kind: HomeKind::Machine,
+        name: name.to_owned(),
+    };
+    servers.homes.insert(home, put);
+    home
 }
 
 // --- Unattended wakes --- //

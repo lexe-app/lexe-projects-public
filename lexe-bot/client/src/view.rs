@@ -603,7 +603,8 @@ pub struct DeletionView {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeletionState {
-    /// Retiring it in the log, which waits for the server to take it.
+    /// Retiring it in the log, which waits up to 2 minutes for the server
+    /// to take it, then fails.
     Asked,
     /// The server forgets it.
     Working,

@@ -101,10 +101,21 @@ impl Ctx {
         true => Duration::from_millis(250),
         false => Duration::from_secs(5),
     };
-    /// How often a deletion looks for its home retired in the log.
+    /// How often a deletion looks for its home retired in the log: at
+    /// first, twice as long after each look, and at most.
     const RETIRE_POLL: Duration = match cfg!(test) {
         true => Duration::from_millis(20),
         false => Duration::from_millis(250),
+    };
+    const RETIRE_POLL_MAX: Duration = match cfg!(test) {
+        true => Duration::from_millis(80),
+        false => Duration::from_secs(4),
+    };
+    /// How long a deletion waits for the log to take its home's retirement,
+    /// as a device out of reach of the server can't, before it fails.
+    const RETIRE_WAIT: Duration = match cfg!(test) {
+        true => Duration::from_millis(500),
+        false => Duration::from_secs(2 * 60),
     };
     /// How often the homes' states are read while the account is unlocked.
     const HOMES_POLL: Duration = match cfg!(test) {
@@ -134,6 +145,12 @@ impl Ctx {
     /// retired: then the server forgets it, its key and its place in the
     /// quota. Before that, the log could bring it back.
     pub(super) async fn delete_home(&self, home: HomeId) {
+        let deletion = |state| {
+            self.update_account(|account| {
+                account.state.deletions.insert(home, state);
+            });
+        };
+        let (mut poll, mut waited) = (Self::RETIRE_POLL, Duration::ZERO);
         loop {
             let retired = self.read_account(|account| {
                 let found = account.state.model.home(&home);
@@ -141,15 +158,19 @@ impl Ctx {
             });
             match retired {
                 Ok(true) => break,
-                Ok(false) => self.platform.sleep(Self::RETIRE_POLL).await,
+                Ok(false) if waited >= Self::RETIRE_WAIT => {
+                    let error = "lexe.bot hasn't taken the deletion yet. \
+                                 Check the connection and try again.";
+                    let error = ErrorView::new(ErrorKind::Network, error);
+                    return deletion(DeletionState::Failed { error });
+                }
+                Ok(false) => (),
                 Err(_) => return,
             }
+            self.platform.sleep(poll).await;
+            waited += poll;
+            poll = (poll * 2).min(Self::RETIRE_POLL_MAX);
         }
-        let deletion = |state| {
-            self.update_account(|account| {
-                account.state.deletions.insert(home, state);
-            });
-        };
         deletion(DeletionState::Working);
         let deleted = async {
             let token = self.token().await?;
