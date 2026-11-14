@@ -37,6 +37,7 @@
 //! - `PUT /v1/home/busy`, agent: a [`HomeStartRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
+//! - `GET /v1/credits` ([`CreditsQuery`]), account: → [`CreditsResponse`].
 //! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].
 //! - `GET /v1/admin/accounts` ([`AccountsQuery`]), account (an admin's): →
 //!   [`AccountsResponse`].
@@ -295,6 +296,77 @@ pub struct Account {
     /// Prepaid credit in USD micro-dollars: the plan's credit less usage.
     pub balance_micro: i64,
     pub homes: Vec<HomeStatus>,
+}
+
+// --- Credits --- //
+
+/// `GET /v1/credits?before=<unix secs>&limit=<n>`: a page of the account's
+/// credit history, newest first.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CreditsQuery {
+    /// Entries before this time, in unix seconds, exclusive: the last page's
+    /// last `at`. The newest if `None`.
+    pub before: Option<u64>,
+    /// At most [`Self::MAX_LIMIT`]; [`Self::DEFAULT_LIMIT`] if `None`.
+    pub limit: Option<u32>,
+}
+
+impl CreditsQuery {
+    pub const DEFAULT_LIMIT: u32 = 50;
+    pub const MAX_LIMIT: u32 = 200;
+}
+
+/// `GET /v1/credits`: the account's credit, its plan and its history.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CreditsResponse {
+    /// USD micro-dollars: what the account has left. Below zero by what was
+    /// used as it ran out, which its next credit covers.
+    pub balance_micro: i64,
+    /// Its monthly plan, if it has one.
+    pub plan: Option<PlanStatus>,
+    /// Newest first.
+    pub entries: Vec<CreditEntry>,
+}
+
+/// An account's monthly plan.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanStatus {
+    pub name: String,
+    /// When the months paid for end, in unix seconds.
+    pub paid_until: u64,
+    /// Whether it renews then, or lapses.
+    pub renews: bool,
+}
+
+/// A line of an account's credit history, as its user would recognize it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CreditEntry {
+    pub kind: CreditKind,
+    /// In unix seconds: when a payment or adjustment was made, or the start
+    /// of the UTC day whose usage a `compute` or `models` entry sums.
+    pub at: u64,
+    /// USD micro-dollars: positive for credit, negative for charges.
+    pub micro: i64,
+    /// An adjustment's reason.
+    pub note: Option<String>,
+}
+
+/// What a [`CreditEntry`] is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditKind {
+    /// A payment for the plan.
+    Payment,
+    /// Credit or a debit by Lexe's hand.
+    Adjustment,
+    /// A day's use of the cloud home's computer: its time awake, its disk
+    /// and the data it sent.
+    Compute,
+    /// A day's use of models.
+    Models,
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 // --- Log --- //
@@ -1172,6 +1244,59 @@ mod test {
         assert_round_trips(&token, json!({ "token": "secret" }));
         assert!(!format!("{token:?}").contains("secret"));
         assert_eq!(serde_json::to_value(Scope::Agent).unwrap(), json!("agent"));
+    }
+
+    #[test]
+    fn credits_json_snapshots() {
+        let credits = CreditsResponse {
+            balance_micro: 4_990_000,
+            plan: Some(PlanStatus {
+                name: "Monthly".to_owned(),
+                paid_until: NOW,
+                renews: true,
+            }),
+            entries: vec![
+                CreditEntry {
+                    kind: CreditKind::Models,
+                    at: 1_767_225_600,
+                    micro: -10_700,
+                    note: None,
+                },
+                CreditEntry {
+                    kind: CreditKind::Adjustment,
+                    at: NOW,
+                    micro: 5_000_000,
+                    note: Some("Welcome".to_owned()),
+                },
+            ],
+        };
+        assert_round_trips(
+            &credits,
+            json!({
+                "balance_micro": 4_990_000,
+                "plan": {
+                    "name": "Monthly",
+                    "paid_until": NOW,
+                    "renews": true,
+                },
+                "entries": [
+                    {
+                        "kind": "models",
+                        "at": 1_767_225_600,
+                        "micro": -10_700,
+                        "note": null,
+                    },
+                    {
+                        "kind": "adjustment",
+                        "at": NOW,
+                        "micro": 5_000_000,
+                        "note": "Welcome",
+                    },
+                ],
+            }),
+        );
+        let kind = serde_json::from_value::<CreditKind>(json!("refund"));
+        assert_eq!(kind.unwrap(), CreditKind::Unknown);
     }
 
     #[test]
