@@ -396,7 +396,7 @@ impl Platform for WebPlatform {
                 set_timeout(&reject, CONNECT_TIMEOUT.as_millis() as f64);
             });
             if JsFuture::from(opened).await.is_err() {
-                let _ = socket.close();
+                helpers::let_go(&socket);
                 let error = format!("{url} refused, or took too long to open");
                 return Err(PlatformError::Network(error));
             }
@@ -405,6 +405,7 @@ impl Platform for WebPlatform {
 
             // A page sees no pings, so the server's keepalive messages are
             // what it hears of a socket that is alive.
+            let open = in_tx.clone();
             wasm_bindgen_futures::spawn_local({
                 let socket = socket.clone();
                 let read_idle = read_idle.as_millis() as f64;
@@ -423,9 +424,9 @@ impl Platform for WebPlatform {
             });
 
             // Send what the client sends, and close once it's done. The
-            // callbacks live as long as this task.
+            // browser may still fire an event after `close`, so the handlers
+            // are unset before their closures go, with this task.
             wasm_bindgen_futures::spawn_local(async move {
-                let _callbacks = (on_message, on_close);
                 let mut out_rx = out_rx;
                 while let Some(message) = out_rx.next().await {
                     let sent = match message {
@@ -439,7 +440,9 @@ impl Platform for WebPlatform {
                         break;
                     }
                 }
-                let _ = socket.close();
+                open.borrow_mut().take();
+                helpers::let_go(&socket);
+                drop((on_message, on_close));
             });
 
             Ok(Socket {
@@ -703,6 +706,16 @@ fn storage(error: JsValue) -> PlatformError {
 mod helpers {
     use super::*;
 
+    /// Unsets `socket`'s handlers, then closes it: what the browser fires
+    /// after that reaches no closure, so its closures may then be dropped.
+    pub(super) fn let_go(socket: &WebSocket) {
+        socket.set_onopen(None);
+        socket.set_onerror(None);
+        socket.set_onmessage(None);
+        socket.set_onclose(None);
+        let _ = socket.close();
+    }
+
     /// What `request` gave, once it succeeds.
     pub(super) async fn done(
         request: &IdbRequest,
@@ -783,6 +796,92 @@ mod test {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     use super::*;
+
+    #[wasm_bindgen(inline_js = r#"
+        const http = globalThis.process?.getBuiltinModule?.("node:http");
+        const crypto = globalThis.process?.getBuiltinModule?.("node:crypto");
+        const errors = [];
+
+        // Under Node, a WebSocket server on localhost that, once a client
+        // connects, sends to it every few milliseconds whatever the client
+        // does, then closes it after 300 ms; and records every error that
+        // nothing caught, as a page's `pageerror` would. Null elsewhere.
+        export function chattySocket() {
+            if (!http) return Promise.resolve(null);
+            process.on("uncaughtException", (e) => errors.push(String(e)));
+            return new Promise((resolve) => {
+                const server = http.createServer();
+                server.on("upgrade", (req, socket) => {
+                    socket.on("error", () => {});
+                    socket.on("data", () => {});
+                    const accept = crypto
+                        .createHash("sha1")
+                        .update(req.headers["sec-websocket-key"]
+                            + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                        .digest("base64");
+                    const crlf = String.fromCharCode(13, 10);
+                    socket.write([
+                        "HTTP/1.1 101 Switching Protocols",
+                        "Upgrade: websocket",
+                        "Connection: Upgrade",
+                        `Sec-WebSocket-Accept: ${accept}`,
+                        "",
+                        "",
+                    ].join(crlf));
+                    const frame = (op, payload) =>
+                        Buffer.concat([
+                            Buffer.from([0x80 | op, payload.length]),
+                            payload,
+                        ]);
+                    const text = Buffer.from('{"keepalive":true}');
+                    const timer = setInterval(() => {
+                        if (!socket.destroyed) socket.write(frame(1, text));
+                    }, 5);
+                    setTimeout(() => {
+                        clearInterval(timer);
+                        if (socket.destroyed) return;
+                        socket.write(frame(8, Buffer.from([0x03, 0xe8])));
+                        socket.end();
+                    }, 300);
+                });
+                server.listen(0, "127.0.0.1", () => {
+                    server.unref();
+                    resolve(`ws://127.0.0.1:${server.address().port}`);
+                });
+            });
+        }
+
+        export function uncaughtErrors() {
+            return errors.slice();
+        }
+    "#)]
+    extern "C" {
+        #[wasm_bindgen(js_name = chattySocket)]
+        fn chatty_socket() -> Promise;
+        #[wasm_bindgen(js_name = uncaughtErrors)]
+        fn uncaught_errors() -> js_sys::Array;
+    }
+
+    /// A socket whose peer sends and then closes after the client let go of
+    /// it fires into no closure that the client dropped. Under Node, where
+    /// the test serves its own peer.
+    #[wasm_bindgen_test]
+    async fn lets_go_of_a_socket() {
+        let url = JsFuture::from(chatty_socket()).await.unwrap();
+        let Some(url) = url.as_string() else {
+            return;
+        };
+        let platform = WebPlatform::new();
+        let read_idle = Duration::from_secs(1);
+        let socket = platform.connect(url, 1024, read_idle).await.unwrap();
+        let Socket { tx, mut rx } = socket;
+        assert!(rx.next().await.is_some());
+        drop(tx);
+        drop(rx);
+
+        platform.sleep(Duration::from_millis(600)).await;
+        assert_eq!(uncaught_errors().to_vec(), Vec::<JsValue>::new());
+    }
 
     #[wasm_bindgen_test]
     async fn sleeps_and_spawns() {
