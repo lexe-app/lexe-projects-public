@@ -262,9 +262,12 @@ Where the secrets rest, and what that keeps out:
   home's secrets from: a program of the user could put a `secret` and a
   `home-key` of its own in the state directory, which would skip the
   keychain and the check below.
-  The item also holds the hash of the config login wrote: `config.json` is a
-  plain file any program of the user can change, as to name another backend
-  or provider, so `botd run`, `logout` and `status` refuse one that differs.
+  The item also holds the hash of the config login wrote, with the state
+  directory's real path: `config.json` is a plain file any program of the
+  user can change, as to name another backend or provider, or copy from
+  another home's state directory on the same Mac.
+  So `botd run` and `logout` refuse a config that differs, or sits in
+  another directory, and `botd status` says it was changed.
 - Linux: files only the user can read.
   The Secret Service answers any program of the user over its session bus,
   without asking, so it would add nothing, and so would a hash of the

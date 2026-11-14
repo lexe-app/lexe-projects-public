@@ -16,10 +16,11 @@
 //! check of `config.json`. Only the tests keep them in files there.
 //!
 //! `config.json` is a plain file, which any program of the user can change,
-//! as to name another backend or provider. The keychain's item also holds
-//! the hash of the config login wrote, and a config that differs is
-//! refused. Files would add nothing: whoever can change `config.json` can
-//! read the files beside it.
+//! as to name another backend or provider, or copy from another home's
+//! state directory on the same Mac. The keychain's item also holds the hash
+//! of the config login wrote and of its state directory's real path, and a
+//! config that differs, or sits elsewhere, is refused. Files would add
+//! nothing: whoever can change `config.json` can read the files beside it.
 
 use std::{
     fs,
@@ -42,8 +43,9 @@ use crate::start::{self, MachineFiles};
 /// Where one home's secrets rest. See the module docs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Vault {
-    /// The login keychain's item for the home.
-    Keychain { home: HomeId },
+    /// The login keychain's item for the home, whose state directory is
+    /// `dir`.
+    Keychain { home: HomeId, dir: PathBuf },
     /// Files in the state directory.
     Files { dir: PathBuf },
 }
@@ -71,7 +73,10 @@ impl Vault {
     /// The platform's place, whatever files `state_dir` holds.
     fn platform(state_dir: &Path, home: HomeId) -> Self {
         match cfg!(target_os = "macos") {
-            true => Self::Keychain { home },
+            true => Self::Keychain {
+                home,
+                dir: state_dir.to_owned(),
+            },
             false => Self::Files {
                 dir: state_dir.to_owned(),
             },
@@ -85,7 +90,8 @@ impl Vault {
         config: &HomeConfig,
     ) -> anyhow::Result<()> {
         match self {
-            Self::Keychain { home } => keychain::store(home, kept, config),
+            Self::Keychain { home, dir } =>
+                keychain::store(home, dir, kept, config),
             Self::Files { dir } => files::store(dir, kept),
         }
     }
@@ -94,7 +100,7 @@ impl Vault {
     /// if the keychain kept it for another config.
     pub fn load(&self, config: &HomeConfig) -> anyhow::Result<Kept> {
         match self {
-            Self::Keychain { home } => keychain::load(home, config),
+            Self::Keychain { home, dir } => keychain::load(home, dir, config),
             Self::Files { dir } => files::load(dir),
         }
     }
@@ -102,7 +108,7 @@ impl Vault {
     /// Removes what is kept, if anything is.
     pub fn remove(&self) -> anyhow::Result<()> {
         match self {
-            Self::Keychain { home } => keychain::remove(home),
+            Self::Keychain { home, .. } => keychain::remove(home),
             Self::Files { dir } => files::remove(dir),
         }
     }
@@ -118,11 +124,12 @@ pub struct Refused {
     why: String,
 }
 
-/// `config.json` differs from the config the keychain's item was kept for.
+/// `config.json` differs from the config the keychain's item was kept for,
+/// or sits in another state directory.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "config.json was changed outside botd: it isn't what login wrote for \
-     home {0}, so botd won't use it"
+     home {0} in this directory, so botd won't use it"
 )]
 pub struct Changed(HomeId);
 
@@ -207,9 +214,6 @@ mod files {
 
 #[cfg(target_os = "macos")]
 mod keychain {
-    use lexe_byte_array::ByteArray;
-    use lexe_hex::hex;
-    use lexe_sha256::sha256;
     use secrecy::{ExposeSecret, SecretVec};
     use security_framework::passwords::{self, PasswordOptions};
 
@@ -229,18 +233,19 @@ mod keychain {
     struct Item<K> {
         #[serde(flatten)]
         kept: K,
-        /// The config's hash.
-        config: String,
+        /// What it vouches for, as [`vouched`] hashes it.
+        vouched: String,
     }
 
     pub(super) fn store(
         home: &HomeId,
+        dir: &Path,
         kept: &Kept,
         config: &HomeConfig,
     ) -> anyhow::Result<()> {
         let held = Item {
             kept,
-            config: hash(config)?,
+            vouched: vouched(config, dir)?,
         };
         let json = SecretVec::new(serde_json::to_vec(&held)?);
         let mut item = item(home);
@@ -251,6 +256,7 @@ mod keychain {
 
     pub(super) fn load(
         home: &HomeId,
+        dir: &Path,
         config: &HomeConfig,
     ) -> anyhow::Result<Kept> {
         let json =
@@ -263,14 +269,8 @@ mod keychain {
             .with_context(|| {
             format!("The keychain's item for home {home} is malformed")
         })?;
-        ensure!(held.config == hash(config)?, Changed(*home));
+        ensure!(held.vouched == vouched(config, dir)?, Changed(*home));
         Ok(held.kept)
-    }
-
-    /// `config`'s SHA-256, hex, as JSON.
-    fn hash(config: &HomeConfig) -> anyhow::Result<String> {
-        let json = serde_json::to_vec(config)?;
-        Ok(hex::encode(&sha256::digest(&json).to_array()))
     }
 
     pub(super) fn remove(home: &HomeId) -> anyhow::Result<()> {
@@ -285,6 +285,25 @@ mod keychain {
     }
 }
 
+/// What the keychain's item of a home vouches for, hashed: `config`, in the
+/// state directory `dir`, by its real path.
+#[cfg(any(target_os = "macos", test))]
+fn vouched(config: &HomeConfig, dir: &Path) -> anyhow::Result<String> {
+    use lexe_byte_array::ByteArray;
+    use lexe_hex::hex;
+    use lexe_sha256::sha256;
+
+    #[derive(Serialize)]
+    struct Vouched<'a> {
+        config: &'a HomeConfig,
+        state_dir: &'a Path,
+    }
+    let state_dir = &fs::canonicalize(dir)
+        .with_context(|| format!("Failed to resolve {}", dir.display()))?;
+    let json = serde_json::to_vec(&Vouched { config, state_dir })?;
+    Ok(hex::encode(&sha256::digest(&json).to_array()))
+}
+
 /// No keychain: [`Vault::platform`] picks files here.
 #[cfg(not(target_os = "macos"))]
 mod keychain {
@@ -294,13 +313,18 @@ mod keychain {
 
     pub(super) fn store(
         _: &HomeId,
+        _: &Path,
         _: &Kept,
         _: &HomeConfig,
     ) -> anyhow::Result<()> {
         bail!("This platform has no keychain")
     }
 
-    pub(super) fn load(_: &HomeId, _: &HomeConfig) -> anyhow::Result<Kept> {
+    pub(super) fn load(
+        _: &HomeId,
+        _: &Path,
+        _: &HomeConfig,
+    ) -> anyhow::Result<Kept> {
         bail!("This platform has no keychain")
     }
 
@@ -370,11 +394,37 @@ mod test {
             fs::write(dir.path().join(name), "00").unwrap();
         }
         let expected = match cfg!(target_os = "macos") {
-            true => Vault::Keychain { home },
+            true => Vault::Keychain {
+                home,
+                dir: dir.path().to_owned(),
+            },
             false => Vault::Files {
                 dir: dir.path().to_owned(),
             },
         };
         assert_eq!(Vault::platform(dir.path(), home), expected);
+    }
+
+    /// The keychain's item vouches for a config only in the state directory
+    /// login wrote it to, however that is named, so that one copied from
+    /// another home's directory is refused.
+    #[test]
+    fn an_item_vouches_for_its_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| temp.path().join(name));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let config = HomeConfig {
+            backend_url: "https://lexe.bot".to_owned(),
+            provider_url: "https://inference.example/v1".to_owned(),
+            home: HomeId::from_rng(&mut SysRng::new()),
+            account: AccountNumber::new(1_234_567_890).unwrap(),
+            account_pk: ed25519::PublicKey::new([2; 32]),
+        };
+        let vouched = |dir: &Path| vouched(&config, dir).unwrap();
+        assert_eq!(vouched(&a), vouched(&link));
+        assert_ne!(vouched(&a), vouched(&b));
     }
 }
