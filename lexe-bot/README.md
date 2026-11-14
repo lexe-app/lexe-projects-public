@@ -262,6 +262,15 @@ Where the secrets rest, and what that keeps out:
 - Anywhere, the files and the keychain item both yield to root, and to a
   program that can read `botd`'s memory.
 
+On macOS, `botd`'s binary has a `__RESTRICT,__restrict` section, so dyld
+loads no library that `DYLD_INSERT_LIBRARIES` or the like names into it;
+otherwise any program of the user could run its code inside the binary the
+keychain's item trusts, or have the service do so at its next start.
+A debugger can still attach to a build without hardened runtime, once an
+administrator allows it, or at once in Developer Mode; a release must be
+signed with hardened runtime, which keeps it out, and gives the keychain a
+stable identity to trust across versions.
+
 `botd install` installs a user service that runs `botd run` for the state
 directory whenever the user is logged in, and starts it again 30 s after it
 fails: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
@@ -301,3 +310,15 @@ target/debug/botd --state-dir /tmp/botd chat                     # and another
 
 An ignored test runs a turn the same way, with a real model:
 `cargo test -p lexe-bot-botd real_model -- --ignored`.
+
+### Checks by hand
+
+What tests can't run, as it needs the login keychain or a macOS build:
+
+- A library in the environment doesn't load into `botd`.
+  Build a harmless one whose constructor only writes `INJECTED` to standard
+  error, and run `botd --version` with `DYLD_INSERT_LIBRARIES` naming it:
+  only the version shows.
+  `clang -dynamiclib -o inject.dylib inject.c`, where `inject.c` is
+  `#include <unistd.h>` and
+  `__attribute__((constructor)) static void f(void) { write(2, "INJECTED\n", 9); }`.
