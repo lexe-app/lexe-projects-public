@@ -530,9 +530,14 @@ impl Ctx {
     }
 
     /// Signs out once the device forgets the account, and its own identity,
-    /// which was the account's: until then, no view says signed out. One
-    /// that fails says why, and signing out again tries again.
+    /// which was the account's: meanwhile the session is working on it, so
+    /// nothing is sent. One that fails says why, and signing out again tries
+    /// again.
     async fn sign_out(&self) {
+        self.set_session(Session::Working {
+            task: SessionTask::SignOut,
+            step: SessionStep::Clearing,
+        });
         self.end_session().await;
         let cleared = async {
             self.platform.clear().await?;

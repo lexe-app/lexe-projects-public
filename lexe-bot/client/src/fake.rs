@@ -306,9 +306,12 @@ impl Ctx {
                     };
                 }
             }),
-            Intent::SignOut => self.update(|session| {
-                *session = Session::SignedOut { error: None }
-            }),
+            Intent::SignOut => {
+                self.step(SessionTask::SignOut, SessionStep::Clearing).await;
+                self.update(|session| {
+                    *session = Session::SignedOut { error: None }
+                });
+            }
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
             _ => (),
@@ -445,7 +448,9 @@ impl Ctx {
         let millis = match step {
             SessionStep::Stretching => 1500,
             SessionStep::Contacting => 500,
-            SessionStep::Unlocking | SessionStep::Syncing => 400,
+            SessionStep::Unlocking
+            | SessionStep::Syncing
+            | SessionStep::Clearing => 400,
         };
         self.platform.sleep(Duration::from_millis(millis)).await;
     }
@@ -2376,7 +2381,8 @@ mod test {
         assert!("SignedIn".parse::<Scenario>().is_err());
     }
 
-    /// Signed out, until it signs up: alike in both plain scenarios.
+    /// Signed out, or signed in until a sign-out, which works on it as the
+    /// real client's does.
     #[tokio::test(start_paused = true)]
     async fn starts_signed_out_or_in() {
         let client = client(Scenario::SignedOut);
@@ -2396,6 +2402,24 @@ mod test {
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
         assert_eq!(sync_state(&ui.mirror), Some(SyncState::Live));
+
+        // Signing out works on it, then is done.
+        client.dispatch(Intent::SignOut);
+        ui.until("signing out", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::Working {
+                    task: SessionTask::SignOut,
+                    step: SessionStep::Clearing,
+                    ..
+                })
+            )
+        })
+        .await;
+        ui.until("signed out", |m| {
+            matches!(m.session, Some(SessionView::SignedOut { .. }))
+        })
+        .await;
     }
 
     /// Where an invite is required, a sign-up without one fails as the

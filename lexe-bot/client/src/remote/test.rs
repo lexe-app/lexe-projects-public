@@ -84,7 +84,8 @@ use crate::{
     update::Update,
     view::{
         Block, BlockContent, ChatSummary, ComputerView, ErrorKind, HomeState,
-        PairingState, SessionStep, SessionView, SyncState, WakeStep,
+        PairingState, SessionStep, SessionTask, SessionView, SyncState,
+        WakeStep,
     },
 };
 
@@ -1357,8 +1358,9 @@ async fn signs_up_locks_and_signs_in() {
 }
 
 /// Signing out shows signed out only once the device holds nothing of the
-/// account. A clear that fails says so and leaves the account, which a
-/// restart opens, and signing out again clears it.
+/// account, and works on it meanwhile, taking no send. A clear that fails says
+/// so and leaves the account, which a restart opens, and signing out again
+/// clears it.
 #[tokio::test]
 async fn signs_out_once_the_device_is_clear() {
     let (client, platform) = client();
@@ -1374,9 +1376,28 @@ async fn signs_out_once_the_device_is_clear() {
     };
 
     // While the clear takes its time, the device still holds the account,
-    // and no view says otherwise.
+    // the session is working on signing out, and a send goes nowhere.
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    log_holds(&platform, number, 1).await;
     let held = platform.clearing.gate.clone().lock_owned().await;
     client.dispatch(Intent::SignOut);
+    watch
+        .until("signing out", |w| {
+            matches!(
+                w.session,
+                Some(SessionView::Working {
+                    task: SessionTask::SignOut,
+                    step: SessionStep::Clearing,
+                    ..
+                })
+            )
+        })
+        .await;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Too late".to_owned(),
+        model: None,
+    });
     let early = watch.until("signed out early", signed_out(false));
     let early = tokio::time::timeout(Duration::from_millis(300), early);
     assert!(early.await.is_err());
@@ -1384,6 +1405,8 @@ async fn signs_out_once_the_device_is_clear() {
     drop(held);
     watch.until("signed out", signed_out(false)).await;
     assert_eq!(kept().await.unwrap(), None);
+    assert!(watch.chats.is_empty());
+    assert_eq!(platform.servers().logs[&number].len(), 1);
 
     // A clear that fails leaves it all.
     sign_up(&client, &mut watch).await;

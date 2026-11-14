@@ -388,12 +388,12 @@ export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", exp
 /**
  * How far a `SessionTask` is.
  */
-export type SessionStep = "contacting" | "stretching" | "unlocking" | "syncing";
+export type SessionStep = "contacting" | "stretching" | "unlocking" | "syncing" | "clearing";
 
 /**
  * What a session that is `working` works on.
  */
-export type SessionTask = "sign_up" | "sign_in" | "recover" | "unlock";
+export type SessionTask = "sign_up" | "sign_in" | "recover" | "unlock" | "sign_out";
 
 /**
  * The account on this device, tagged by its `kind`.

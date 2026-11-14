@@ -71,6 +71,7 @@ pub enum SessionTask {
     SignIn,
     Recover,
     Unlock,
+    SignOut,
 }
 
 impl SessionTask {
@@ -82,6 +83,7 @@ impl SessionTask {
             Self::SignIn => &[Contacting, Stretching, Unlocking, Syncing],
             Self::Recover => &[Contacting, Stretching, Syncing],
             Self::Unlock => &[Stretching, Unlocking, Syncing],
+            Self::SignOut => &[Clearing],
         }
     }
 }
@@ -99,6 +101,8 @@ pub enum SessionStep {
     Unlocking,
     /// Reading the account's chats.
     Syncing,
+    /// Deleting what this device holds of the account.
+    Clearing,
 }
 
 /// The unlocked account.

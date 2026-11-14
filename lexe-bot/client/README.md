@@ -172,7 +172,7 @@ takes by name, through the same reducers and views as the real client:
 | `recover` | account, code, password | as for `sign_in` |
 | `recovery_code_saved` | | `session`: `ready` |
 | `unlock` | password | `session`: `ready`, or `locked` with an error |
-| `lock`, `sign_out` | | `session`: `locked`, or `signed_out` |
+| `lock`, `sign_out` | | `session`: `locked`, or working on `sign_out`, then `signed_out` |
 | `change_password` | current, password | `ready`'s `changing_password`, then `password_changed` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
 | `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block |
@@ -209,6 +209,8 @@ invite or as malformed, or on `discard_sign_up`; after any other error, the
 account may yet be made from it.
 `sign_out` shows `signed_out` only once the device holds nothing of the
 account, with an error if clearing it failed; another `sign_out` tries again.
+Meanwhile the session is `working` on `sign_out`, at step `clearing`, so
+nothing can be sent.
 Every intent waits until the session has left `starting`, then runs.
 One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does
