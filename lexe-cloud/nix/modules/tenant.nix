@@ -75,6 +75,19 @@ in
     "x-scheme-handler/https"
   ] (_: "brave-browser.desktop");
 
+  # Xfce takes two clicks as a double-click only within 400 ms, where macOS
+  # and Windows allow 500 ms: a double-click that opens an icon on the
+  # user's own computer would only select it here. xfconf merges this over
+  # the xsettings Xfce ships, and a value set in the home still wins.
+  environment.etc."xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml".text = ''
+    <?xml version="1.0" encoding="UTF-8"?>
+    <channel name="xsettings" version="1.0">
+      <property name="Net" type="empty">
+        <property name="DoubleClickTime" type="int" value="500"/>
+      </property>
+    </channel>
+  '';
+
   # Xvnc on :1 and port 5901, without authentication since only hostd
   # reaches it, and an Xfce session on it. Xvnc shares the clipboard with
   # the viewer, but not the primary selection: selecting text is not
