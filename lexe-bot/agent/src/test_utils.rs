@@ -22,6 +22,7 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use serde::{Deserialize, Serialize};
 
+pub mod checks;
 pub mod endpoint;
 
 use crate::{

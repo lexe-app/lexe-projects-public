@@ -175,14 +175,12 @@ mod test {
     use super::*;
     use crate::{
         computer::{
-            ExecEvent, ExitStatus,
-            local::{
-                LocalComputer,
-                test::{check_computer, gone, sh},
-            },
-            server::serve,
+            ExecEvent, ExitStatus, local::LocalComputer, server::serve,
         },
-        test_utils::MemoryComputer,
+        test_utils::{
+            MemoryComputer,
+            checks::{check_computer, gone, sh},
+        },
     };
 
     /// A tool server for `computer` on a free loopback port.

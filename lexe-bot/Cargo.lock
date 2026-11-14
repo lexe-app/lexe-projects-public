@@ -1873,6 +1873,7 @@ dependencies = [
  "libc",
  "proptest",
  "reqwest",
+ "rustix",
  "secrecy",
  "serde",
  "serde_json",

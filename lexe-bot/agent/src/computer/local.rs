@@ -1,11 +1,17 @@
 //! This machine as a computer, acted on as the user `botd` runs as.
 
 use std::{
-    future, io,
+    env,
+    ffi::{OsStr, OsString},
+    fs::File,
+    future,
+    io::{self, Read, Seek, Write},
     ops::Range,
-    path::{Path, PathBuf},
+    os::fd::{AsFd, OwnedFd},
+    path::{Component, Path, PathBuf},
     pin::Pin,
     process::Stdio,
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -13,8 +19,12 @@ use std::{
 use async_trait::async_trait;
 use futures_core::Stream;
 use lexe_bot_core::session::ComputerState;
+use rustix::{
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags},
+    io::Errno,
+};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     sync::mpsc,
 };
@@ -31,13 +41,52 @@ use crate::computer::{
 /// leaves running in the background keeps running once it exits. On its
 /// timeout, or once its stream is dropped, its process group is killed,
 /// and with it all it started but what left the group, as a daemon does.
+/// A sandbox changes none of this.
 pub struct LocalComputer {
     home: PathBuf,
+    fence: Arc<Fence>,
+}
+
+/// What keeps a local computer's calls out of places.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Fence {
+    /// The places file calls refuse, by the real path of what each opens.
+    pub protected: Vec<Protected>,
+    /// The program, with its arguments, that runs each command in a
+    /// sandbox, the command's program and arguments following them. Empty
+    /// to run commands as they are.
+    pub sandbox: Vec<String>,
+    /// Variables each command in the sandbox runs with, over `botd`'s own.
+    pub env: Vec<(String, String)>,
+}
+
+/// A place the agent's file calls can't reach, or can only read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Protected {
+    /// Its real path, as a file opened there reports it.
+    pub path: PathBuf,
+    pub access: Access,
+}
+
+/// What file calls may do in a protected place.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Access {
+    /// Neither read, listed nor written.
+    None,
+    /// Read and list, but not write.
+    Read,
 }
 
 impl LocalComputer {
     pub fn new(home: PathBuf) -> Self {
-        Self { home }
+        Self::fenced(home, Fence::default())
+    }
+
+    pub fn fenced(home: PathBuf, fence: Fence) -> Self {
+        Self {
+            home,
+            fence: Arc::new(fence),
+        }
     }
 
     /// `path`, resolved against the home directory.
@@ -64,7 +113,25 @@ impl Computer for LocalComputer {
             .cwd
             .as_deref()
             .map_or(self.home.clone(), |cwd| self.path(cwd));
-        let mut command = Command::new(program);
+        let failed = |e: io::Error| match e.kind() {
+            io::ErrorKind::NotFound if !cwd.is_dir() =>
+                ComputerError::NotFound(cwd.clone()),
+            _ => ComputerError::Other(format!("Can't run {program}: {e}")),
+        };
+        let mut command = match self.fence.sandbox.split_first() {
+            None => Command::new(program),
+            Some((sandbox, sandbox_args)) => {
+                // Found here, as the sandbox would report a program it can't
+                // find as its own failure.
+                let found =
+                    helpers::find(program, &cmd.env, &cwd).map_err(failed)?;
+                let mut command = Command::new(sandbox);
+                command.args(sandbox_args).arg(found).envs(
+                    self.fence.env.iter().map(|(key, value)| (key, value)),
+                );
+                command
+            }
+        };
         command
             .args(args)
             .current_dir(&cwd)
@@ -79,7 +146,6 @@ impl Computer for LocalComputer {
         // A session of its own: a process group, which killing it kills, and
         // no terminal, through which it could type into the one `botd` runs
         // in.
-        #[cfg(unix)]
         // SAFETY: `setsid` is async-signal-safe.
         unsafe {
             command.pre_exec(|| match libc::setsid() {
@@ -87,11 +153,7 @@ impl Computer for LocalComputer {
                 _ => Ok(()),
             });
         }
-        let mut child = command.spawn().map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound if !cwd.is_dir() =>
-                ComputerError::NotFound(cwd),
-            _ => ComputerError::Other(format!("Can't run {program}: {e}")),
-        })?;
+        let mut child = command.spawn().map_err(failed)?;
 
         if let Some(mut stdin) = child.stdin.take() {
             let data = cmd.stdin;
@@ -110,21 +172,21 @@ impl Computer for LocalComputer {
         path: &Path,
         range: Option<Range<u64>>,
     ) -> Result<Vec<u8>, ComputerError> {
-        let path = self.path(path);
-        let error = |e| helpers::error(&path, e);
-        let mut file = tokio::fs::File::open(&path).await.map_err(error)?;
-        let mut data = Vec::new();
-        match range {
-            None => file.read_to_end(&mut data).await.map_err(error)?,
-            Some(range) => {
-                file.seek(io::SeekFrom::Start(range.start))
-                    .await
-                    .map_err(error)?;
-                let len = range.end.saturating_sub(range.start);
-                file.take(len).read_to_end(&mut data).await.map_err(error)?
-            }
-        };
-        Ok(data)
+        let fence = self.fence.clone();
+        helpers::blocking(self.path(path), move |path| {
+            let mut file = fence.open(path)?;
+            let mut data = Vec::new();
+            match range {
+                None => file.read_to_end(&mut data)?,
+                Some(range) => {
+                    file.seek(io::SeekFrom::Start(range.start))?;
+                    let len = range.end.saturating_sub(range.start);
+                    file.take(len).read_to_end(&mut data)?
+                }
+            };
+            Ok(data)
+        })
+        .await
     }
 
     async fn write(
@@ -132,50 +194,149 @@ impl Computer for LocalComputer {
         path: &Path,
         data: &[u8],
     ) -> Result<(), ComputerError> {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| helpers::error(parent, e))?;
-        }
-        tokio::fs::write(&path, data)
-            .await
-            .map_err(|e| helpers::error(&path, e))
+        let (fence, data) = (self.fence.clone(), data.to_vec());
+        helpers::blocking(self.path(path), move |path| {
+            fence.create(path)?.write_all(&data)
+        })
+        .await
     }
 
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
-        let path = self.path(path);
-        let error = |e| helpers::error(&path, e);
-        let mut dir = tokio::fs::read_dir(&path).await.map_err(error)?;
+        let fence = self.fence.clone();
+        helpers::blocking(self.path(path), move |path| fence.list(path)).await
+    }
+}
+
+/// File calls, each refused by what it opens: a link swapped in after a
+/// check can't lead one elsewhere, as nothing is checked by name.
+impl Fence {
+    /// The file or directory at `path`, opened to read.
+    fn open(&self, path: &Path) -> io::Result<File> {
+        let file = File::open(path)?;
+        self.check(&file, None, false)?;
+        Ok(file)
+    }
+
+    /// The file at `path`, opened to write and emptied: created, with the
+    /// directories it needs, if missing.
+    fn create(&self, path: &Path) -> io::Result<File> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        else {
+            return Err(io::ErrorKind::IsADirectory.into());
+        };
+        let dir = self.dir(parent)?;
+        // A file that is there is opened, and checked, before it is emptied.
+        // One that isn't is created in the checked directory, never through
+        // a link. Another process may create it in between, so twice.
+        for _ in 0..2 {
+            let flags = OFlags::WRONLY | OFlags::CLOEXEC;
+            match rustix::fs::openat(&dir, name, flags, Mode::empty()) {
+                Ok(fd) => {
+                    self.check(&fd, None, true)?;
+                    let file = File::from(fd);
+                    file.set_len(0)?;
+                    return Ok(file);
+                }
+                Err(Errno::NOENT) => (),
+                Err(e) => return Err(e.into()),
+            }
+            self.check(&dir, Some(name), true)?;
+            let flags =
+                flags | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW;
+            match rustix::fs::openat(&dir, name, flags, helpers::MODE_FILE) {
+                Ok(fd) => return Ok(File::from(fd)),
+                Err(Errno::EXIST) => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(io::Error::other("A link to a file that doesn't exist"))
+    }
+
+    /// The directory at `path`, opened, with each directory it lacks
+    /// created.
+    fn dir(&self, path: &Path) -> io::Result<OwnedFd> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mut dir = rustix::fs::openat(CWD, ".", flags, Mode::empty())?;
+        for component in path.components() {
+            let name = match component {
+                Component::RootDir => OsStr::new("/"),
+                Component::ParentDir => OsStr::new(".."),
+                Component::Normal(name) => name,
+                Component::CurDir | Component::Prefix(_) => continue,
+            };
+            dir = match rustix::fs::openat(&dir, name, flags, Mode::empty()) {
+                Err(Errno::NOENT) => {
+                    self.check(&dir, Some(name), true)?;
+                    match rustix::fs::mkdirat(&dir, name, helpers::MODE_DIR) {
+                        Ok(()) | Err(Errno::EXIST) => (),
+                        Err(e) => return Err(e.into()),
+                    }
+                    rustix::fs::openat(&dir, name, flags, Mode::empty())?
+                }
+                opened => opened?,
+            };
+        }
+        Ok(dir)
+    }
+
+    /// What the directory at `path` holds.
+    fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let dir = rustix::fs::openat(CWD, path, flags, Mode::empty())?;
+        self.check(&dir, None, false)?;
         let mut entries = Vec::new();
-        while let Some(entry) = dir.next_entry().await.map_err(error)? {
-            // Neither follows a symlink.
-            let (Ok(kind), Ok(metadata)) =
-                (entry.file_type().await, entry.metadata().await)
-            else {
+        for entry in Dir::read_from(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if [&b"."[..], b".."].contains(&name.to_bytes()) {
+                continue;
+            }
+            let flags = AtFlags::SYMLINK_NOFOLLOW;
+            let Ok(stat) = rustix::fs::statat(&dir, name, flags) else {
                 // Gone since it was listed.
                 continue;
             };
-            let kind = if kind.is_file() {
-                EntryKind::File
-            } else if kind.is_dir() {
-                EntryKind::Dir
-            } else if kind.is_symlink() {
-                EntryKind::Symlink
-            } else {
-                EntryKind::Other
+            let kind = match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile => EntryKind::File,
+                FileType::Directory => EntryKind::Dir,
+                FileType::Symlink => EntryKind::Symlink,
+                _ => EntryKind::Other,
             };
             entries.push(DirEntry {
-                name: entry.file_name().to_string_lossy().into_owned(),
+                name: String::from_utf8_lossy(name.to_bytes()).into_owned(),
                 kind,
-                size: if kind == EntryKind::File {
-                    metadata.len()
-                } else {
-                    0
+                size: match kind {
+                    EntryKind::File => u64::try_from(stat.st_size).unwrap_or(0),
+                    _ => 0,
                 },
             });
         }
         Ok(entries)
+    }
+
+    /// Refuses what `opened` is, or its entry `name`, if a protected place
+    /// keeps it from being read, or written if `write`.
+    fn check(
+        &self,
+        opened: impl AsFd,
+        name: Option<&OsStr>,
+        write: bool,
+    ) -> io::Result<()> {
+        if self.protected.is_empty() {
+            return Ok(());
+        }
+        let mut real = helpers::real_path(opened)?;
+        if let Some(name) = name {
+            real.push(name);
+        }
+        let refused = self.protected.iter().any(|place| {
+            real.starts_with(&place.path)
+                && (write || place.access == Access::None)
+        });
+        match refused {
+            true => Err(io::ErrorKind::PermissionDenied.into()),
+            false => Ok(()),
+        }
     }
 }
 
@@ -218,6 +379,9 @@ mod helpers {
     /// The longest output is collected once a command has exited, as a
     /// background process may write to it for ever.
     const EXIT_GRACE: Duration = Duration::from_secs(1);
+    /// A created file's and directory's modes, before the umask.
+    pub(super) const MODE_FILE: Mode = Mode::from_raw_mode(0o666);
+    pub(super) const MODE_DIR: Mode = Mode::from_raw_mode(0o777);
 
     pub(super) fn error(path: &Path, e: io::Error) -> ComputerError {
         match e.kind() {
@@ -229,6 +393,64 @@ mod helpers {
                 ComputerError::Other(format!("{path}: {e}"))
             }
         }
+    }
+
+    /// Runs `call` on `path` on a thread that may block.
+    pub(super) async fn blocking<T: Send + 'static>(
+        path: PathBuf,
+        call: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> Result<T, ComputerError> {
+        let call = move || call(&path).map_err(|e| error(&path, e));
+        tokio::task::spawn_blocking(call).await.map_err(|e| {
+            ComputerError::Other(format!("A file call failed: {e}"))
+        })?
+    }
+
+    /// The real path of what `fd` opened, as the system reports it.
+    #[cfg(target_os = "macos")]
+    pub(super) fn real_path(fd: impl AsFd) -> io::Result<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let path = rustix::fs::getpath(fd)?;
+        Ok(PathBuf::from(OsString::from_vec(path.into_bytes())))
+    }
+
+    /// The real path of what `fd` opened, as the system reports it.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn real_path(fd: impl AsFd) -> io::Result<PathBuf> {
+        use std::os::fd::AsRawFd;
+        let fd = fd.as_fd().as_raw_fd();
+        std::fs::read_link(format!("/proc/self/fd/{fd}"))
+    }
+
+    /// The file `execvp` would run for `program`, given the environment
+    /// `env` sets and the working directory `cwd`: the path itself if it has
+    /// a slash, otherwise the first of its name on the `PATH`.
+    pub(super) fn find(
+        program: &str,
+        env: &[(String, String)],
+        cwd: &Path,
+    ) -> io::Result<PathBuf> {
+        let runnable = |file: &Path| {
+            file.is_file()
+                && rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok()
+        };
+        if program.contains('/') {
+            let file = cwd.join(program);
+            return match runnable(&file) {
+                true => Ok(file),
+                false => Err(io::ErrorKind::NotFound.into()),
+            };
+        }
+        let path = env
+            .iter()
+            .rfind(|(name, _)| name == "PATH")
+            .map(|(_, path)| OsString::from(path))
+            .or_else(|| env::var_os("PATH"))
+            .unwrap_or_default();
+        env::split_paths(&path)
+            .map(|dir| cwd.join(dir).join(program))
+            .find(|file| runnable(file))
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
     /// Sends `child`'s output to `tx` until it exits, then its exit. Kills its
@@ -324,16 +546,12 @@ mod helpers {
 
     /// Kills the process group `pgid`, if any.
     pub(super) fn kill_group(pgid: Option<u32>) {
-        #[cfg(unix)]
         if let Some(pgid) =
             pgid.and_then(|pgid| libc::pid_t::try_from(pgid).ok())
         {
             // SAFETY: Only sends a signal.
             unsafe { libc::killpg(pgid, libc::SIGKILL) };
         }
-        // Elsewhere, `kill_on_drop` kills the command alone.
-        #[cfg(not(unix))]
-        let _ = pgid;
     }
 
     /// Sends `event`, if any; `false` if the receiver is gone.
@@ -349,126 +567,19 @@ mod helpers {
 }
 
 #[cfg(test)]
-pub(super) mod test {
+mod test {
+    use std::{
+        fs,
+        os::unix::fs::symlink,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+    };
+
     use super::*;
+    use crate::test_utils::checks::{self, argv, sh};
 
-    fn argv(args: &[&str]) -> Vec<String> {
-        args.iter().map(|arg| (*arg).to_owned()).collect()
-    }
-
-    pub(in crate::computer) fn sh(script: &str) -> Exec {
-        Exec {
-            argv: argv(&["sh", "-c", script]),
-            ..Exec::default()
-        }
-    }
-
-    /// Whether process `pid` has gone, waiting a while for it to.
-    pub(in crate::computer) async fn gone(pid: i32) -> bool {
-        for _ in 0..500 {
-            // SAFETY: Signal 0 only checks that the process exists.
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        false
-    }
-
-    /// Runs the checks every computer passes on `computer`, whose home is
-    /// `home`, where it can run `sh`.
-    pub(in crate::computer) async fn check_computer(
-        computer: &dyn Computer,
-        home: &Path,
-    ) {
-        // Output, in order, and the exit code.
-        let exec = sh("echo out; echo err >&2; exit 3");
-        let (stdout, stderr, status) =
-            computer.exec(exec).await.unwrap().output().await;
-        assert_eq!((&stdout[..], &stderr[..]), (&b"out\n"[..], &b"err\n"[..]));
-        assert_eq!(status, ExitStatus::Code(3));
-
-        // Standard input, the working directory, and the environment.
-        std::fs::create_dir(home.join("sub")).unwrap();
-        let exec = Exec {
-            argv: argv(&["sh", "-c", "pwd; echo $GREETING; cat"]),
-            cwd: Some(PathBuf::from("sub")),
-            env: vec![("GREETING".to_owned(), "hello".to_owned())],
-            stdin: b"piped".to_vec(),
-            timeout: None,
-        };
-        let (stdout, _, status) =
-            computer.exec(exec).await.unwrap().output().await;
-        let stdout = String::from_utf8(stdout).unwrap();
-        let sub = home.join("sub").canonicalize().unwrap();
-        let sub = sub.display();
-        assert_eq!(stdout, format!("{sub}\nhello\npiped"));
-        assert_eq!(status, ExitStatus::Code(0));
-
-        // A timeout kills it.
-        let exec = Exec {
-            timeout: Some(Duration::from_millis(100)),
-            ..sh("echo started; sleep 30")
-        };
-        let (stdout, _, status) =
-            computer.exec(exec).await.unwrap().output().await;
-        assert_eq!(
-            (&stdout[..], status),
-            (&b"started\n"[..], ExitStatus::Killed)
-        );
-
-        // A program that doesn't exist.
-        let exec = Exec {
-            argv: argv(&["no-such-program-here"]),
-            ..Exec::default()
-        };
-        assert!(computer.exec(exec).await.is_err());
-
-        // Dropping the stream kills the command, and what it started.
-        let exec = sh("sleep 30 & echo $!; wait");
-        let mut events = computer.exec(exec).await.unwrap();
-        let Some(ExecEvent::Stdout(pid)) = events.next().await else {
-            panic!("No pid");
-        };
-        let pid = String::from_utf8(pid).unwrap().trim().parse().unwrap();
-        drop(events);
-        assert!(gone(pid).await, "{pid} still runs");
-
-        // Files: written with their parents, read whole or in part, listed.
-        computer
-            .write(Path::new("docs/a.txt"), b"hello")
-            .await
-            .unwrap();
-        let read = computer.read(Path::new("docs/a.txt"), None).await;
-        assert_eq!(read.unwrap(), b"hello");
-        let absolute = home.join("docs/a.txt");
-        let read = computer.read(&absolute, Some(1..3)).await;
-        assert_eq!(read.unwrap(), b"el");
-        let read = computer.read(&absolute, Some(4..99)).await;
-        assert_eq!(read.unwrap(), b"o");
-        let missing = computer.read(Path::new("docs/b.txt"), None).await;
-        assert_eq!(
-            missing,
-            Err(ComputerError::NotFound(home.join("docs/b.txt")))
-        );
-
-        let mut entries = computer.list(Path::new("")).await.unwrap();
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        let names = entries
-            .iter()
-            .map(|entry| (entry.name.as_str(), entry.kind))
-            .collect::<Vec<_>>();
-        assert_eq!(names, [("docs", EntryKind::Dir), ("sub", EntryKind::Dir)]);
-        let entries = computer.list(Path::new("docs")).await.unwrap();
-        assert_eq!(
-            entries,
-            [DirEntry {
-                name: "a.txt".to_owned(),
-                kind: EntryKind::File,
-                size: 5,
-            }]
-        );
-        assert!(computer.list(Path::new("nowhere")).await.is_err());
+    fn denied<T>(result: Result<T, ComputerError>) -> bool {
+        matches!(result, Err(ComputerError::PermissionDenied(_)))
     }
 
     #[tokio::test]
@@ -476,70 +587,27 @@ pub(super) mod test {
         let home = tempfile::tempdir().unwrap();
         let computer = LocalComputer::new(home.path().to_owned());
         assert_eq!(computer.state(), ComputerState::Ready);
-        check_computer(&computer, home.path()).await;
+        checks::check_computer(&computer, home.path()).await;
+        checks::check_descendants(&computer).await;
     }
 
-    /// A command that leaves a process in the background writing to its
-    /// output ends soon after it exits. What it started dies with it if it
-    /// times out then.
+    /// A sandbox runs each command, and the computer works as it does
+    /// without one.
     #[tokio::test]
-    async fn a_background_writer_doesnt_hold_the_command() {
+    async fn a_sandbox_runs_each_command() {
         let home = tempfile::tempdir().unwrap();
-        let computer = LocalComputer::new(home.path().to_owned());
-        // The pid goes to standard error, apart from what the writer prints.
-        let writer = "(while true; do echo x; sleep 0.01; done) & echo $! >&2";
-        let start = std::time::Instant::now();
-        let mut events = computer.exec(sh(writer)).await.unwrap();
-        let pid = stderr_pid(&mut events).await;
-        let (_, _, status) = events.output().await;
-        assert_eq!(status, ExitStatus::Code(0));
-        assert!(start.elapsed() < Duration::from_secs(3));
-        // SAFETY: Only sends a signal.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-
-        let exec = Exec {
-            timeout: Some(Duration::from_millis(300)),
-            ..sh(writer)
+        // A sandbox that only marks what it runs.
+        let fence = Fence {
+            protected: Vec::new(),
+            sandbox: argv(&["/usr/bin/env", "SANDBOXED=yes"]),
+            env: vec![("FENCED".to_owned(), "too".to_owned())],
         };
-        let mut events = computer.exec(exec).await.unwrap();
-        let pid = stderr_pid(&mut events).await;
-        let (_, _, status) = events.output().await;
-        assert_eq!(status, ExitStatus::Killed);
-        assert!(gone(pid).await, "{pid} still runs");
-    }
-
-    /// The pid a command prints to standard error.
-    async fn stderr_pid(events: &mut ExecStream) -> i32 {
-        loop {
-            match events.next().await {
-                Some(ExecEvent::Stderr(pid)) =>
-                    return String::from_utf8(pid)
-                        .unwrap()
-                        .trim()
-                        .parse()
-                        .unwrap(),
-                Some(ExecEvent::Stdout(_)) => (),
-                other => panic!("No pid: {other:?}"),
-            }
-        }
-    }
-
-    /// A command that leaves a process in the background, holding its
-    /// output, still ends.
-    #[tokio::test]
-    async fn a_background_process_doesnt_hold_the_command() {
-        let home = tempfile::tempdir().unwrap();
-        let computer = LocalComputer::new(home.path().to_owned());
-        let exec = sh("sleep 30 & echo $!");
-        let (stdout, _, status) =
-            computer.exec(exec).await.unwrap().output().await;
-        assert_eq!(status, ExitStatus::Code(0));
-        let pid = String::from_utf8(stdout).unwrap().trim().parse().unwrap();
-        // It keeps running, as it was started to.
-        // SAFETY: Signal 0 only checks that the process exists.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
-        // SAFETY: Only sends a signal.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let computer = LocalComputer::fenced(home.path().to_owned(), fence);
+        let exec = sh("echo $SANDBOXED $FENCED");
+        let (stdout, _, _) = computer.exec(exec).await.unwrap().output().await;
+        assert_eq!(stdout, b"yes too\n");
+        checks::check_computer(&computer, home.path()).await;
+        checks::check_descendants(&computer).await;
     }
 
     /// A command leads a session of its own, so it has no terminal.
@@ -548,11 +616,140 @@ pub(super) mod test {
         let home = tempfile::tempdir().unwrap();
         let computer = LocalComputer::new(home.path().to_owned());
         let mut events = computer.exec(sh("echo $$; sleep 30")).await.unwrap();
-        let Some(ExecEvent::Stdout(pid)) = events.next().await else {
-            panic!("No pid");
-        };
-        let pid = String::from_utf8(pid).unwrap().trim().parse().unwrap();
+        let pid = checks::pid(&mut events, false).await;
         // SAFETY: Only reads a process's session.
         assert_eq!(unsafe { libc::getsid(pid) }, pid);
+    }
+
+    /// File calls refuse a protected place, and writing to a place that may
+    /// only be read, however the path gets there. Elsewhere they go
+    /// through.
+    #[tokio::test]
+    async fn protected_places_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (hidden, read_only) = (home.join("hidden"), home.join("ro"));
+        fs::create_dir_all(hidden.join("sub")).unwrap();
+        fs::create_dir(&read_only).unwrap();
+        fs::write(hidden.join("key"), "the key").unwrap();
+        fs::write(read_only.join("plist"), "kept").unwrap();
+        symlink(&hidden, home.join("to-hidden")).unwrap();
+        symlink(hidden.join("key"), home.join("to-key")).unwrap();
+        symlink(&read_only, home.join("to-ro")).unwrap();
+        symlink(read_only.join("plist"), home.join("to-plist")).unwrap();
+        symlink(read_only.join("new"), home.join("to-nothing")).unwrap();
+        let fence = Fence {
+            protected: vec![
+                Protected {
+                    path: hidden.clone(),
+                    access: Access::None,
+                },
+                Protected {
+                    path: read_only.clone(),
+                    access: Access::Read,
+                },
+            ],
+            ..Fence::default()
+        };
+        let computer = LocalComputer::fenced(home.clone(), fence);
+
+        let key = hidden.join("key");
+        let files =
+            ["hidden/key", "to-key", "to-hidden/key", "hidden/sub/../key"];
+        for file in files.iter().map(Path::new).chain([key.as_path()]) {
+            assert!(denied(computer.read(file, None).await), "{file:?}");
+            assert!(denied(computer.write(file, b"x").await), "{file:?}");
+        }
+        for new in ["hidden/new", "to-hidden/new", "hidden/made/new"] {
+            let new = Path::new(new);
+            assert!(denied(computer.write(new, b"x").await), "{new:?}");
+        }
+        for dir in ["hidden", "to-hidden", "hidden/sub", "hidden/sub/.."] {
+            let dir = Path::new(dir);
+            assert!(denied(computer.list(dir).await), "{dir:?}");
+        }
+
+        for file in ["ro/plist", "to-plist", "to-ro/plist"] {
+            let file = Path::new(file);
+            let read = computer.read(file, None).await;
+            assert_eq!(read.unwrap(), b"kept", "{file:?}");
+            assert!(denied(computer.write(file, b"x").await), "{file:?}");
+        }
+        for new in ["ro/new", "to-ro/new", "ro/made/new"] {
+            let new = Path::new(new);
+            assert!(denied(computer.write(new, b"x").await), "{new:?}");
+        }
+        // A link to nothing there isn't followed to create it.
+        let path = Path::new("to-nothing");
+        assert!(computer.write(path, b"x").await.is_err());
+        for dir in ["ro", "to-ro"] {
+            let listed = computer.list(Path::new(dir)).await.unwrap();
+            assert_eq!(listed.len(), 1, "{dir}");
+        }
+
+        assert_eq!(fs::read_to_string(&key).unwrap(), "the key");
+        assert_eq!(fs::read(read_only.join("plist")).unwrap(), b"kept");
+        let made = ["hidden/new", "hidden/made", "ro/new", "ro/made"];
+        for made in made.map(|made| home.join(made)) {
+            assert!(!made.exists(), "{made:?}");
+        }
+
+        computer.write(Path::new("a/b.txt"), b"hi").await.unwrap();
+        let read = computer.read(Path::new("a/b.txt"), None).await;
+        assert_eq!(read.unwrap(), b"hi");
+        assert!(computer.list(Path::new("")).await.is_ok());
+    }
+
+    /// A link to a protected file, swapped in and out for a plain file as
+    /// calls are made on it, never leads one in.
+    #[tokio::test]
+    async fn a_link_swapped_in_leads_nowhere() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let hidden = home.join("hidden");
+        fs::create_dir(&hidden).unwrap();
+        let key = hidden.join("key");
+        fs::write(&key, "the key").unwrap();
+        let fence = Fence {
+            protected: vec![Protected {
+                path: hidden.clone(),
+                access: Access::None,
+            }],
+            ..Fence::default()
+        };
+        let computer = LocalComputer::fenced(home.clone(), fence);
+
+        // Renames `swapped` to a plain file, then to a link to the key.
+        let stop = Arc::new(AtomicBool::new(false));
+        let swapper = thread::spawn({
+            let (stop, home, key) = (stop.clone(), home.clone(), key.clone());
+            move || {
+                let (next, swapped) = (home.join("next"), home.join("swapped"));
+                while !stop.load(Ordering::Relaxed) {
+                    fs::write(&next, "plain").unwrap();
+                    fs::rename(&next, &swapped).unwrap();
+                    symlink(&key, &next).unwrap();
+                    fs::rename(&next, &swapped).unwrap();
+                }
+            }
+        });
+
+        let (mut read, mut refused) = (0, 0);
+        let swapped = Path::new("swapped");
+        for _ in 0..500 {
+            match computer.read(swapped, None).await {
+                Ok(data) => {
+                    assert_ne!(data, b"the key");
+                    read += 1;
+                }
+                Err(ComputerError::PermissionDenied(_)) => refused += 1,
+                Err(_) => (),
+            }
+            let _ = computer.write(swapped, b"written").await;
+        }
+        stop.store(true, Ordering::Relaxed);
+        swapper.join().unwrap();
+        assert_eq!(fs::read_to_string(&key).unwrap(), "the key");
+        assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
     }
 }

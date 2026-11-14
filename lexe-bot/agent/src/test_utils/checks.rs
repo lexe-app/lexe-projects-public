@@ -1,0 +1,176 @@
+//! The checks every computer passes, run on this crate's and on `botd`'s.
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use crate::computer::{
+    Computer, ComputerError, DirEntry, EntryKind, Exec, ExecEvent, ExecStream,
+    ExitStatus,
+};
+
+/// `args`, owned.
+pub fn argv(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+/// `script`, run by `sh`.
+pub fn sh(script: &str) -> Exec {
+    Exec {
+        argv: argv(&["sh", "-c", script]),
+        ..Exec::default()
+    }
+}
+
+/// Whether process `pid` has gone, waiting a while for it to.
+pub async fn gone(pid: i32) -> bool {
+    for _ in 0..500 {
+        // SAFETY: Signal 0 only checks that the process exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// The pid a command prints first, to standard output or, if `stderr`, to
+/// standard error.
+pub async fn pid(events: &mut ExecStream, stderr: bool) -> i32 {
+    loop {
+        match (events.next().await, stderr) {
+            (Some(ExecEvent::Stdout(pid)), false)
+            | (Some(ExecEvent::Stderr(pid)), true) => {
+                return String::from_utf8(pid).unwrap().trim().parse().unwrap();
+            }
+            (Some(ExecEvent::Stdout(_) | ExecEvent::Stderr(_)), _) => (),
+            (other, _) => panic!("No pid: {other:?}"),
+        }
+    }
+}
+
+/// Runs the checks every computer passes on `computer`, whose home is
+/// `home`, where it can run `sh`.
+pub async fn check_computer(computer: &dyn Computer, home: &Path) {
+    // Output, in order, and the exit code.
+    let exec = sh("echo out; echo err >&2; exit 3");
+    let (stdout, stderr, status) =
+        computer.exec(exec).await.unwrap().output().await;
+    assert_eq!((&stdout[..], &stderr[..]), (&b"out\n"[..], &b"err\n"[..]));
+    assert_eq!(status, ExitStatus::Code(3));
+
+    // Standard input, the working directory, and the environment.
+    std::fs::create_dir(home.join("sub")).unwrap();
+    let exec = Exec {
+        argv: argv(&["sh", "-c", "pwd; echo $GREETING; cat"]),
+        cwd: Some(PathBuf::from("sub")),
+        env: vec![("GREETING".to_owned(), "hello".to_owned())],
+        stdin: b"piped".to_vec(),
+        timeout: None,
+    };
+    let (stdout, _, status) = computer.exec(exec).await.unwrap().output().await;
+    let stdout = String::from_utf8(stdout).unwrap();
+    let sub = home.join("sub").canonicalize().unwrap();
+    let sub = sub.display();
+    assert_eq!(stdout, format!("{sub}\nhello\npiped"));
+    assert_eq!(status, ExitStatus::Code(0));
+
+    // A timeout kills it.
+    let exec = Exec {
+        timeout: Some(Duration::from_millis(100)),
+        ..sh("echo started; sleep 30")
+    };
+    let (stdout, _, status) = computer.exec(exec).await.unwrap().output().await;
+    assert_eq!(
+        (&stdout[..], status),
+        (&b"started\n"[..], ExitStatus::Killed)
+    );
+
+    // A program that doesn't exist.
+    let exec = Exec {
+        argv: argv(&["no-such-program-here"]),
+        ..Exec::default()
+    };
+    assert!(computer.exec(exec).await.is_err());
+
+    // Files: written with their parents, read whole or in part, listed.
+    computer
+        .write(Path::new("docs/a.txt"), b"hello")
+        .await
+        .unwrap();
+    let read = computer.read(Path::new("docs/a.txt"), None).await;
+    assert_eq!(read.unwrap(), b"hello");
+    let absolute = home.join("docs/a.txt");
+    let read = computer.read(&absolute, Some(1..3)).await;
+    assert_eq!(read.unwrap(), b"el");
+    let read = computer.read(&absolute, Some(4..99)).await;
+    assert_eq!(read.unwrap(), b"o");
+    let missing = computer.read(Path::new("docs/b.txt"), None).await;
+    assert_eq!(
+        missing,
+        Err(ComputerError::NotFound(home.join("docs/b.txt")))
+    );
+
+    let mut entries = computer.list(Path::new("")).await.unwrap();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let names = entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(names, [("docs", EntryKind::Dir), ("sub", EntryKind::Dir)]);
+    let entries = computer.list(Path::new("docs")).await.unwrap();
+    assert_eq!(
+        entries,
+        [DirEntry {
+            name: "a.txt".to_owned(),
+            kind: EntryKind::File,
+            size: 5,
+        }]
+    );
+    assert!(computer.list(Path::new("nowhere")).await.is_err());
+}
+
+/// Checks what happens to what a command starts: it keeps running once the
+/// command exits, without holding the command's end, and it is killed with
+/// the command on its timeout and once its stream is dropped.
+pub async fn check_descendants(computer: &dyn Computer) {
+    // At its exit.
+    let exec = sh("sleep 30 & echo $!");
+    let (stdout, _, status) = computer.exec(exec).await.unwrap().output().await;
+    assert_eq!(status, ExitStatus::Code(0));
+    let pid = String::from_utf8(stdout).unwrap().trim().parse().unwrap();
+    // SAFETY: Signal 0 only checks that the process exists.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "{pid} was killed");
+    // SAFETY: Only sends a signal.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+
+    // At its exit, with what it started writing to its output, which then
+    // goes unread. The pid goes to standard error, apart from the writing.
+    let writer = "(while true; do echo x; sleep 0.01; done) & echo $! >&2";
+    let start = Instant::now();
+    let mut events = computer.exec(sh(writer)).await.unwrap();
+    let pid = self::pid(&mut events, true).await;
+    let (_, _, status) = events.output().await;
+    assert_eq!(status, ExitStatus::Code(0));
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // SAFETY: Only sends a signal.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+
+    // On its timeout, which comes as what it started still writes.
+    let exec = Exec {
+        timeout: Some(Duration::from_millis(300)),
+        ..sh(writer)
+    };
+    let mut events = computer.exec(exec).await.unwrap();
+    let pid = self::pid(&mut events, true).await;
+    let (_, _, status) = events.output().await;
+    assert_eq!(status, ExitStatus::Killed);
+    assert!(gone(pid).await, "{pid} still runs");
+
+    // Once its stream is dropped.
+    let mut events = computer.exec(sh("sleep 30 & echo $!; wait")).await;
+    let pid = self::pid(events.as_mut().unwrap(), false).await;
+    drop(events);
+    assert!(gone(pid).await, "{pid} still runs");
+}
