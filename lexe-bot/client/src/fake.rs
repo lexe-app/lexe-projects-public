@@ -38,13 +38,18 @@ use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
     log::{
-        Body, Gate, Home, HomeKind, Mode, Node, Outcome, Part, Payload, Record,
-        RecordRef, Request, Settings, SignedRecord, Usage,
+        Body, Deposit, Gate, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node,
+        Outcome, Part, Payload, Record, RecordRef, Request, Settings,
+        SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     session::{ComputerState, DeltaField, Run, RunState, ToClient, ToHome},
 };
 use lexe_byte_array::ByteArray;
+use lexe_cloud_core::{
+    ids::{DataDiskId, InstanceId},
+    measure::Sha256Digest,
+};
 use lexe_crypto::{
     ed25519,
     rng::{RngExt, SysRng},
@@ -72,6 +77,12 @@ use crate::{
 pub const WRONG_PASSWORD: &str = "wrong password";
 /// The code that pairs this device with the fake's machine home.
 pub const PAIRING_CODE: &str = "1234 5678";
+
+/// The pretend key host of lexe.cloud's key service that the fake offers,
+/// by its certificate key.
+const KEY_HOST: [u8; 65] = [4; 65];
+/// One that can no longer be reached.
+const EARLIER_KEY_HOST: [u8; 65] = [5; 65];
 
 /// What a fake client starts as, by its name, such as `sync_offline`, so
 /// that a UI can show screens that the fake's flows don't reach.
@@ -104,6 +115,14 @@ pub enum Scenario {
     /// Signed in, where the first read of each page of the credit history
     /// fails, as a network failure would, and reading it again succeeds.
     CreditsFail,
+    /// Signed in, with the cloud home's key kept for unattended wakes.
+    DepositKept,
+    /// Signed in, with the cloud home's key kept, and an earlier copy on a
+    /// key host that can no longer be reached.
+    DepositEarlier,
+    /// Signed in, where this device's last try to keep the cloud home's key
+    /// failed, and each try fails.
+    DepositFailed,
 }
 
 impl FromStr for Scenario {
@@ -120,9 +139,17 @@ impl Client {
     /// A client of the fake account on `platform`, starting as `scenario`
     /// says. See the [module docs](self).
     pub fn fake(platform: Arc<dyn Platform>, scenario: Scenario) -> Self {
-        let mut world = World::seed(platform.now_ms());
-        if scenario == Scenario::NoCredit {
-            world.balance_micro = -420_000;
+        let now = platform.now_ms();
+        let mut world = World::seed(now);
+        let day = 24 * 60 * 60;
+        match scenario {
+            Scenario::NoCredit => world.balance_micro = -420_000,
+            Scenario::DepositKept => world.deposit(now, KEY_HOST, 20 * day),
+            Scenario::DepositEarlier => {
+                world.deposit(now, EARLIER_KEY_HOST, 9 * day);
+                world.deposit(now, KEY_HOST, 29 * day);
+            }
+            _ => (),
         }
         let backend = FakeBackend {
             world: Arc::new(Mutex::new(world)),
@@ -237,6 +264,8 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.credit_page(read, before).await }),
             Effect::DeleteHome(home) =>
                 Box::pin(async move { ctx.delete_home(home).await }),
+            Effect::CheckDeposit =>
+                Box::pin(async move { ctx.check_deposit().await }),
             Effect::Pair { home, code } =>
                 Box::pin(async move { ctx.pair(home, code).await }),
         };
@@ -507,7 +536,10 @@ impl Ctx {
             | Scenario::CloudStartFailed
             | Scenario::DeleteFails
             | Scenario::NoCredit
-            | Scenario::CreditsFail => {
+            | Scenario::CreditsFail
+            | Scenario::DepositKept
+            | Scenario::DepositEarlier
+            | Scenario::DepositFailed => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -554,9 +586,62 @@ impl Ctx {
             | Scenario::SignUpUnfinished
             | Scenario::DeleteFails
             | Scenario::NoCredit
-            | Scenario::CreditsFail => (),
+            | Scenario::CreditsFail
+            | Scenario::DepositKept
+            | Scenario::DepositEarlier => (),
+            Scenario::DepositFailed =>
+                state.deposit_check.failed = Some(Self::deposit_failed()),
         }
+        // The key host this device last reached, and the time the deposits'
+        // expiry is judged by.
+        state.deposit_check.offered = Some(KEY_HOST.to_vec());
+        state.deposit_check.now = self.platform.now_ms() / 1000;
         account
+    }
+
+    /// Why keeping the cloud home's key failed, in
+    /// [`Scenario::DepositFailed`].
+    fn deposit_failed() -> ErrorView {
+        let message = "Network error: lexe.cloud's key service can't be \
+                       reached";
+        ErrorView::new(ErrorKind::Network, message)
+    }
+
+    /// Leaves the cloud home's key with the pretend key host, or takes it
+    /// back, as the user wants, a while later; or, in
+    /// [`Scenario::DepositFailed`], fails to.
+    async fn check_deposit(&self) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        client.update_account(|account| {
+            account.state.deposit_check.working = true;
+        });
+        self.platform.sleep(Self::LATENCY).await;
+        let now = self.platform.now_ms();
+        let failed = self.scenario == Scenario::DepositFailed;
+        let mut written = None;
+        client.update_account(|account| {
+            let state = &mut account.state;
+            let check = &mut state.deposit_check;
+            check.working = false;
+            check.now = now / 1000;
+            check.failed = failed.then(Self::deposit_failed);
+            if failed {
+                return;
+            }
+            let held = state.unattended().then(|| World::held(now / 1000));
+            let body = Body::Deposit(Deposit {
+                key_host: World::key_host(KEY_HOST),
+                held,
+            });
+            written = state.write(now, body, &account.keys).ok();
+        });
+        if let Some(record) = written {
+            self.lock().uploads.push(record);
+            self.platform.sleep(Self::LATENCY).await;
+            self.upload();
+        }
     }
 
     /// What a network failure gives.
@@ -1684,6 +1769,41 @@ impl World {
     }
 
     /// Writes `body` as `writer`, at `at`; returns its name.
+    /// This device's record, at `now` in unix milliseconds, of a copy of the
+    /// cloud home's key on the key host `cert_key`, which lasts `lasts`
+    /// seconds more.
+    fn deposit(&mut self, now: u64, cert_key: [u8; 65], lasts: u64) {
+        let at = now / 1000;
+        let held = HeldDeposit {
+            expires_at: at + lasts,
+            ..Self::held(at)
+        };
+        let body = Body::Deposit(Deposit {
+            key_host: Self::key_host(cert_key),
+            held: Some(held),
+        });
+        self.write(self.device, now, body);
+    }
+
+    /// A copy of the cloud home's key that the pretend key host took at
+    /// `at`, in unix seconds.
+    fn held(at: u64) -> HeldDeposit {
+        HeldDeposit {
+            instance_id: InstanceId::from_array([1; 16]),
+            data_disk_id: DataDiskId::from_array([2; 16]),
+            config_digest: Sha256Digest::new([3; 32]),
+            deposited_at: at,
+            expires_at: at + 30 * 24 * 60 * 60,
+        }
+    }
+
+    fn key_host(cert_key: [u8; 65]) -> KeyHost {
+        KeyHost {
+            cert_key: cert_key.to_vec(),
+            vm: None,
+        }
+    }
+
     fn write(&mut self, writer: WriterId, at: u64, body: Body) -> RecordRef {
         let n = self.counts.get(&writer).copied().unwrap_or(0);
         let record = Record {
@@ -2259,9 +2379,10 @@ mod test {
         update::Update,
         view::{
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
-            ChatView, CreditHistoryView, CreditKind, DeletionState, ErrorView,
-            HomeView, ModelView, RoutineView, RunView, ScheduleView,
-            SessionView, SettingsView, ToolStatus, TurnOutcome,
+            ChatView, CreditHistoryView, CreditKind, DeletionState,
+            DepositView, ErrorView, HomeView, ModelView, NotKeptReason,
+            RoutineView, RunView, ScheduleView, SessionView, SettingsView,
+            ToolStatus, TurnOutcome,
         },
     };
 
@@ -2589,6 +2710,45 @@ mod test {
         }
     }
 
+    /// The deposit scenarios show where the cloud home's key is kept, and
+    /// earlier copies; turning unattended wakes off takes it back, and on
+    /// leaves it again.
+    #[tokio::test(start_paused = true)]
+    async fn keeps_the_cloud_homes_key() {
+        let open = async |scenario| {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            (client, ui)
+        };
+        let deposit = |m: &Mirror| m.settings.clone().unwrap().deposit;
+        let kept = |m: &Mirror| matches!(deposit(m), DepositView::Kept { .. });
+
+        let (_client, ui) = open(Scenario::DepositFailed).await;
+        assert!(matches!(
+            deposit(&ui.mirror),
+            DepositView::NotKept {
+                reason: NotKeptReason::Failed { .. }
+            }
+        ));
+        let (_client, ui) = open(Scenario::DepositEarlier).await;
+        assert!(kept(&ui.mirror));
+        let settings = ui.mirror.settings.clone().unwrap();
+        assert_eq!(settings.earlier_deposits.len(), 1);
+
+        let (client, mut ui) = open(Scenario::DepositKept).await;
+        assert!(kept(&ui.mirror));
+        let set = |unattended| Intent::SetSettings {
+            model: None,
+            mode: ApprovalMode::Ask,
+            unattended,
+        };
+        client.dispatch(set(false));
+        ui.until("off", |m| deposit(m) == DepositView::Off).await;
+        client.dispatch(set(true));
+        ui.until("kept", kept).await;
+    }
+
     /// In `credits_fail`, each page's first read fails, keeping the rows
     /// read so far, and reading it again succeeds.
     #[tokio::test(start_paused = true)]
@@ -2681,6 +2841,9 @@ mod test {
             ("delete_fails", Scenario::DeleteFails),
             ("no_credit", Scenario::NoCredit),
             ("credits_fail", Scenario::CreditsFail),
+            ("deposit_kept", Scenario::DepositKept),
+            ("deposit_earlier", Scenario::DepositEarlier),
+            ("deposit_failed", Scenario::DepositFailed),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -3175,6 +3338,10 @@ mod test {
             model: Some("glm-5.3".to_owned()),
             mode: ApprovalMode::Auto,
             unattended: true,
+            deposit: DepositView::NotKept {
+                reason: NotKeptReason::Waiting,
+            },
+            earlier_deposits: Vec::new(),
         };
         client.dispatch(Intent::SetSettings {
             model: auto.model.clone(),

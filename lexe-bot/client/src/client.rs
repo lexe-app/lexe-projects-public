@@ -79,6 +79,9 @@ pub(crate) enum Effect {
     },
     /// Deletes machine home `home` once the log has it retired.
     DeleteHome(HomeId),
+    /// Checks the cloud home's deposit with lexe.cloud's key service: leaves
+    /// it, or takes it back, as the user wants.
+    CheckDeposit,
     /// Reads a page of the credit history for read `read`: the first, or the
     /// one after `before`.
     Credits {
@@ -701,9 +704,12 @@ impl Account {
                     unattended,
                     wallet_budget: settings.and_then(|s| s.wallet_budget),
                 };
+                let changed = state.unattended() != unattended;
                 let record =
                     state.write(now, Body::Settings(settings), &self.keys)?;
-                return Ok(vec![Effect::Append(vec![record])]);
+                let mut effects = vec![Effect::Append(vec![record])];
+                effects.extend(changed.then_some(Effect::CheckDeposit));
+                return Ok(effects);
             }
             Intent::SaveRoutine {
                 id,

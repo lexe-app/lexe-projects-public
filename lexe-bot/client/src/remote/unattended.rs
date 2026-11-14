@@ -1,0 +1,339 @@
+//! Unattended wakes: this device leaves the cloud home's host secret with
+//! lexe.cloud's key service, sealed to a key host it verified, so that
+//! lexe.bot's backend may have lexe.cloud wake the cloud home with nobody
+//! present, as its routines need; and it takes it back once the user no
+//! longer wants that (`lexe_cloud_core::key_service`).
+//!
+//! A deposit is the key host's that holds it. The log pins that host by its
+//! certificate key, new at every start of its hostd, so that every device of
+//! the account sees where the copy is and until when; what a key host signs
+//! about the deposit counts only from that key. A copy on a key host that
+//! lexe.cloud no longer offers, as after it rolls its hosts, is an earlier
+//! copy, which nobody can withdraw and which lasts until it expires.
+//!
+//! A device checks when it connects to the cloud home, when the wish turns
+//! on or off, and at most once a day otherwise, each time in a task of its
+//! own, so that nothing waits for it. A check that fails shows only in the
+//! settings, and is tried again at the next.
+
+use std::time::Duration;
+
+use lexe_bot_core::log::{
+    Body, Deposit as DepositRecord, HeldDeposit, HomeKind, KeyHost,
+};
+use lexe_byte_array::ByteArray;
+use lexe_cloud_core::{
+    api::Desktop,
+    key_service::{
+        Deposit, DepositKeyRequest, DepositKeyResponse, DepositResponse,
+        DepositState, RecordsRequest, RecordsResponse,
+    },
+    keys::UserPk,
+    measure::Sha256Digest,
+};
+use lexe_crypto::rng::SysRng;
+use lexe_sha256::sha256;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    remote::{Ctx, TaskError, cloud::Attested},
+    view::ErrorView,
+};
+
+/// What this device keeps of its last check.
+#[derive(Default, Serialize, Deserialize)]
+struct LastCheck {
+    /// When it ended, in unix seconds.
+    at: u64,
+    failed: Option<ErrorView>,
+}
+
+impl Ctx {
+    /// How often a device checks the deposit when nothing else has it check.
+    const DEPOSIT_CHECK_EVERY: Duration = match cfg!(test) {
+        true => Duration::from_secs(1),
+        false => Duration::from_secs(24 * 60 * 60),
+    };
+    /// How often a device looks whether a check is due, and moves on the
+    /// time that the deposits' expiry is judged by.
+    const DEPOSIT_WATCH: Duration = match cfg!(test) {
+        true => Duration::from_millis(100),
+        false => Duration::from_secs(60 * 60),
+    };
+    const LAST_CHECK: &str = "unattended-check";
+
+    /// Checks the cloud home's deposit in a task of its own, unless a check
+    /// runs already.
+    pub(super) fn keep_deposit(&self) {
+        let now = self.now_secs();
+        let started = self.update_account(|account| {
+            let check = &mut account.state.deposit_check;
+            check.now = now;
+            !std::mem::replace(&mut check.working, true)
+        });
+        if started != Some(true) {
+            return;
+        }
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move { ctx.check_deposit().await }));
+    }
+
+    /// Checks the deposit once a day while the account is unlocked, and
+    /// shows what the last check found.
+    pub(super) async fn watch_deposit(&self) {
+        let last = self.load_json::<LastCheck>(Self::LAST_CHECK).await;
+        let last = last.ok().flatten().unwrap_or_default();
+        self.update_account(|account| {
+            account.state.deposit_check.failed = last.failed;
+        });
+        let mut checked_at = last.at;
+        while self.check_current().is_ok() {
+            let now = self.now_secs();
+            let every = Self::DEPOSIT_CHECK_EVERY.as_secs();
+            if now >= checked_at.saturating_add(every) {
+                self.keep_deposit();
+                checked_at = now;
+            } else {
+                self.judge_expiry(now);
+            }
+            self.platform.sleep(Self::DEPOSIT_WATCH).await;
+        }
+    }
+
+    /// Moves on the time that the deposits' expiry is judged by to `now`,
+    /// if a copy expired since.
+    fn judge_expiry(&self, now: u64) {
+        let expired = self.read_account(|account| {
+            let then = account.state.deposit_check.now;
+            let deposits = account.state.model.deposits().iter();
+            let mut held = deposits.filter_map(|deposit| deposit.held.as_ref());
+            held.any(|held| then < held.expires_at && held.expires_at <= now)
+        });
+        if expired.is_ok_and(|expired| expired) {
+            self.update_account(|account| {
+                account.state.deposit_check.now = now;
+            });
+        }
+    }
+
+    /// One check: shows what it found, and keeps when it ended and whether
+    /// it failed.
+    async fn check_deposit(&self) {
+        let failed = match self.try_check_deposit().await {
+            Ok(()) => None,
+            Err(TaskError::Stopped) => return,
+            Err(e) => Some(e.view()),
+        };
+        let at = self.now_secs();
+        let last = LastCheck {
+            at,
+            failed: failed.clone(),
+        };
+        let _ = self.keep_json(Self::LAST_CHECK, Some(&last)).await;
+        self.update_account(|account| {
+            let check = &mut account.state.deposit_check;
+            check.now = at;
+            check.working = false;
+            check.failed = failed;
+        });
+    }
+
+    /// Leaves the deposit, as `/app` and lexe.cloud's CLI do, if the user
+    /// wants unattended wakes and the key host offered now holds no copy
+    /// of ours, or one past half its life or of another config; or takes it
+    /// back if the user doesn't.
+    async fn try_check_deposit(&self) -> Result<(), TaskError> {
+        let now = self.now_secs();
+        let (wish, home, pin) = self.read_account(|account| {
+            let state = &account.state;
+            let home = state.model.homes().find(|home| {
+                home.home_kind == HomeKind::Cloud && !home.retired
+            });
+            let pin = state.model.deposits().iter().rev().find(|deposit| {
+                deposit.held.as_ref().is_some_and(|h| h.expires_at > now)
+            });
+            (state.unattended(), home.map(|h| h.home), pin.cloned())
+        })?;
+        let Some(home) = home else { return Ok(()) };
+        if !wish && pin.is_none() {
+            return Ok(());
+        }
+
+        // Only a device that saw the cloud home's disk open deposits, as
+        // only then does the disk hold what a release must find.
+        let token = self.cloud_token().await?;
+        let desktop = self.cloud.get::<Desktop>("/desktop", Some(&token));
+        let desktop = desktop.await?;
+        if wish {
+            let disk = Self::disk_key(desktop.data_disk_id);
+            let opened = self.platform.load(disk).await?.is_some();
+            self.update_account(|account| {
+                account.state.deposit_check.never_opened = !opened;
+            });
+            if !opened {
+                return Ok(());
+            }
+        }
+
+        let attested = self
+            .verify_relayed("/keys/attest", "lexe.cloud's key host")
+            .await?;
+        let here = KeyHost {
+            cert_key: attested.host_pk.clone(),
+            vm: attested.vm,
+        };
+        self.update_account(|account| {
+            account.state.deposit_check.offered = Some(here.cert_key.clone());
+        });
+        // A pin on another key host is an earlier copy now, unless that is
+        // a later hostd on the same VM, whose start dropped it.
+        let pin = match pin {
+            Some(pin) if pin.key_host.cert_key != here.cert_key => {
+                let vm = pin.key_host.vm;
+                if vm.is_some() && vm == here.vm {
+                    self.record_deposit(pin.key_host, None)?;
+                }
+                None
+            }
+            pin => pin,
+        };
+
+        // What the key host holds counts as this account's copy only from
+        // the pinned key.
+        let user_key =
+            self.with_keys(|keys| keys.root.derive_user_key_pair())?;
+        let request = RecordsRequest::sign(&user_key, attested.nonce);
+        let records = self
+            .cloud
+            .post::<_, RecordsResponse>("/keys/records", &request, Some(&token))
+            .await?
+            .check(&request, &attested.host_pk)
+            .map_err(|e| helpers::failed_check("its records", e))?;
+        let held = pin.as_ref().and(records.deposit);
+        if pin.is_some() && held.is_none() {
+            self.record_deposit(here.clone(), None)?;
+        }
+
+        if !wish {
+            if held.is_some() {
+                self.leave(&token, &attested, None).await?;
+                self.record_deposit(here, None)?;
+            }
+            return Ok(());
+        }
+        let service = self.home_service(home)?;
+        let config = serde_json::to_vec(service.config()).expect("JSON");
+        let config_digest =
+            Sha256Digest::new(sha256::digest(&config).to_array());
+        let kept = pin.and_then(|pin| pin.held).filter(|kept| {
+            kept.config_digest == config_digest
+                && kept.instance_id == desktop.instance_id
+                && kept.data_disk_id == desktop.data_disk_id
+        });
+        let due = match (kept, held) {
+            (Some(_), Some(held)) => {
+                let life = held.expires_at.saturating_sub(held.deposited_at);
+                let half = life / 2;
+                now >= held.expires_at.saturating_sub(half)
+            }
+            _ => true,
+        };
+        if !due {
+            return Ok(());
+        }
+
+        let deposit = self.with_keys(|keys| Deposit {
+            instance_id: desktop.instance_id,
+            data_disk_id: desktop.data_disk_id,
+            host_secret: keys.root.derive_host_secret(),
+            service: Some(service),
+        })?;
+        let state = self.leave(&token, &attested, Some(&deposit)).await?;
+        drop(deposit);
+        let state = state.ok_or_else(|| {
+            TaskError::other("lexe.cloud's key host holds no deposit")
+        })?;
+        let held = HeldDeposit {
+            instance_id: state.instance_id,
+            data_disk_id: state.data_disk_id,
+            config_digest,
+            deposited_at: state.deposited_at,
+            expires_at: state.expires_at,
+        };
+        self.record_deposit(here, Some(held))
+    }
+
+    /// Leaves `deposit` with the verified key host, or with `None` withdraws
+    /// the owner's there. Returns what it then holds, as it signed it.
+    async fn leave(
+        &self,
+        token: &str,
+        attested: &Attested,
+        deposit: Option<&Deposit>,
+    ) -> Result<Option<DepositState>, TaskError> {
+        let user_key =
+            self.with_keys(|keys| keys.root.derive_user_key_pair())?;
+        let request = DepositKeyRequest {
+            owner: UserPk::from(*user_key.public_key()),
+            nonce: attested.nonce,
+        };
+        let key = self
+            .cloud
+            .post::<_, DepositKeyResponse>(
+                "/keys/deposit/key",
+                &request,
+                Some(token),
+            )
+            .await?;
+        let host_pk = &attested.host_pk;
+        let sealed = key
+            .seal(
+                &mut SysRng::new(),
+                &request,
+                host_pk,
+                &attested.trusted,
+                &user_key,
+                deposit,
+            )
+            .map_err(|e| helpers::failed_check("its deposit key", e))?;
+        let answer = self
+            .cloud
+            .post::<_, DepositResponse>("/keys/deposit", &sealed, Some(token))
+            .await?;
+        key.check_answer(&request, host_pk, &answer, deposit)
+            .map_err(|e| helpers::failed_check("its answer", e))
+    }
+
+    /// Appends what the key host `key_host` holds of the deposit.
+    fn record_deposit(
+        &self,
+        key_host: KeyHost,
+        held: Option<HeldDeposit>,
+    ) -> Result<(), TaskError> {
+        let now = self.platform.now_ms();
+        let body = Body::Deposit(DepositRecord { key_host, held });
+        let written = self.update_account(|account| {
+            account.state.write(now, body, &account.keys).map(|_| ())
+        });
+        written
+            .ok_or(TaskError::Stopped)?
+            .map_err(TaskError::Other)?;
+        self.outbox_changed();
+        Ok(())
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// lexe.cloud's key host failed a check of `what`, so nothing of the
+    /// deposit was left or changed.
+    pub(super) fn failed_check(
+        what: &str,
+        e: impl std::fmt::Display,
+    ) -> TaskError {
+        TaskError::other(&format!(
+            "lexe.cloud's key host failed a check of {what}: {e}"
+        ))
+    }
+}

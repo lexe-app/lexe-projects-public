@@ -179,6 +179,58 @@ pub struct SettingsView {
     pub mode: ApprovalMode,
     /// Whether homes may work with nobody present, as routines need.
     pub unattended: bool,
+    /// The copy of the cloud home's key that lets lexe.cloud wake it with
+    /// nobody present, on the key host lexe.cloud's key service offers now.
+    pub deposit: DepositView,
+    /// Copies on key hosts that can no longer be reached, which nobody can
+    /// withdraw: each lives until it expires.
+    pub earlier_deposits: Vec<EarlierDepositView>,
+}
+
+/// The cloud home's key with lexe.cloud's key service, tagged by its `kind`.
+/// A UI words the line under the unattended switch from this and the wish
+/// together.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DepositView {
+    /// The wish is off, and no copy lives anywhere this account knows of.
+    Off,
+    /// The key host offered now holds a copy until `expires_at`, in unix
+    /// seconds: with the wish off, until a device withdraws it.
+    Kept { expires_at: u64 },
+    /// This device is depositing it or withdrawing it.
+    Working,
+    /// The key host offered now holds no copy, though the wish is on, or
+    /// is off with copies left in `earlier_deposits`.
+    NotKept { reason: NotKeptReason },
+}
+
+/// Why the key host offered now holds no copy, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NotKeptReason {
+    /// This device never saw the cloud home's disk open, which it must
+    /// before it deposits.
+    NeverOpened,
+    /// This device's last try failed.
+    Failed { error: ErrorView },
+    /// No device has deposited it yet: this one does at its next check.
+    Waiting,
+    /// The wish is off.
+    TurnedOff,
+}
+
+/// A copy on a key host that can no longer be reached.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct EarlierDepositView {
+    /// When it expires, in unix seconds.
+    pub expires_at: u64,
 }
 
 /// Which tool calls wait for the user's approval.

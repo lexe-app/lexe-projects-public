@@ -178,6 +178,9 @@ takes by name, through the same reducers and views as the real client:
 | `delete_fails` | signed in, where deleting a machine home ends `failed` |
 | `no_credit` | signed in, with the balance below zero: each turn ends `no_credit`, and waking the cloud home fails with an error of kind `no_credit` |
 | `credits_fail` | signed in, where the first read of each page of the credit history fails with a `network` error, and reading it again succeeds |
+| `deposit_kept` | signed in, with the cloud home's key kept for unattended wakes |
+| `deposit_earlier` | signed in, with the key kept and an earlier copy on a key host that can no longer be reached |
+| `deposit_failed` | signed in, where this device's last try to keep the key failed, and each try fails |
 
 ## Intents
 
@@ -267,7 +270,7 @@ attachment lists are empty unless another client sent some.
 | `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, and `out_of_credit` at or below zero; or null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last balance |
 | `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
-| `settings` | the default model, the approval mode (`ask` or `auto`), and whether homes may work unattended; null until unlocked |
+| `settings` | the default model, the approval mode (`ask` or `auto`), whether homes may work unattended, and where the cloud home's key is kept for that (below); null until unlocked |
 | `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run |
 | `composer` | an event: text to put in a chat's composer, after a rewind |
 | `password_changed` | an event: how a `change_password` ended, with an error or null |
@@ -279,6 +282,15 @@ a `summary`, an `effect`, or a `turn_end` that stopped, failed, or ran out
 of credit (`no_credit`).
 An answered approval's `at` is when it was answered, and its `by` names the
 device that answered, if that was this one.
+
+`settings`' `deposit` is the copy of the cloud home's key that lets lexe.cloud
+wake it with nobody present, on the key host lexe.cloud offers now: `kept`
+until `expires_at`, `working`, `not_kept` with a reason (`never_opened`,
+`failed` with an error, `waiting` or `turned_off`), or `off`, when no copy
+lives anywhere the account knows of. `earlier_deposits` are copies on key
+hosts that can no longer be reached, each until it expires. A UI words the
+line under the switch from these and `unattended` together, and never says
+that unattended wakes are off while a copy lives.
 
 `ready`'s `sync` is how this device's copy of the log stands: `connecting`,
 `live`, `offline` with an error while it tries again, or `refused` for good.

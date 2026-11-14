@@ -12,6 +12,7 @@ use std::{
 };
 
 use dcap_qvl::QuoteCollateralV3;
+use der::Decode;
 use futures_channel::{mpsc, oneshot};
 use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
@@ -45,6 +46,10 @@ use lexe_cloud_core::{
     },
     hostd_api::{HostdErrorKind, ProvisionRequest, TenantState, TenantStatus},
     ids::{DataDiskId, HostId, InstanceId, TenantId},
+    key_service::{
+        DepositKey, DepositKeyRequest, DepositResponse, DepositState, Records,
+        RecordsRequest, RecordsResponse, SealedDeposit, TargetPolicy,
+    },
     keys::UserPk,
     log::{
         Checkpoint, Floor, InclusionProof, KeyId, LogEntry as CloudLogEntry,
@@ -84,7 +89,8 @@ use crate::{
     },
     update::Update,
     view::{
-        Block, BlockContent, ChatSummary, ComputerView, ErrorKind, HomeState,
+        ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
+        DepositView, ErrorKind, ErrorView, HomeState, NotKeptReason,
         PairingState, SessionStep, SessionTask, SessionView, SyncState,
         TurnOutcome, WakeStep,
     },
@@ -106,6 +112,12 @@ struct Servers {
     /// Whose each home is, where an account told the server of it.
     owners: BTreeMap<HomeId, AccountNumber>,
     host: Option<FakeHost>,
+    /// lexe.cloud's key host, which the control plane offers.
+    key_host: FakeKeyHost,
+    /// How many deposits and withdrawals the key host took, and how many
+    /// times it was verified.
+    deposits: u32,
+    key_host_attests: u32,
     /// The desktop's polls left before its host is ready.
     placing: u32,
     provisioned: Vec<ProvisionRequest>,
@@ -243,6 +255,16 @@ impl Servers {
                 self.wake(bearer, path),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
             (Method::Get, "/api/v1/desktop") => self.desktop(bearer),
+            (Method::Get, "/api/v1/keys/attest") => {
+                self.key_host_attests += 1;
+                let nonce = request.url.split_once("nonce=").unwrap().1;
+                let key_host = &self.key_host;
+                Ok(self.attestation(&key_host.host, &key_host.ak, nonce))
+            }
+            (Method::Post, "/api/v1/keys/deposit/key") =>
+                self.deposit_key(&body),
+            (Method::Post, "/api/v1/keys/deposit") => self.deposit(&body, now),
+            (Method::Post, "/api/v1/keys/records") => self.records(&body),
             (Method::Get, path) if path.ends_with("/attest") =>
                 self.attest(request.url.split_once("nonce=").unwrap().1),
             (Method::Post, path) if path.ends_with("/provision/key") =>
@@ -558,13 +580,19 @@ impl Servers {
         }))
     }
 
-    /// A fake host's document for `nonce`, which only the dev policy takes.
+    /// The desktop's host's document for `nonce`.
     fn attest(&mut self, nonce: &str) -> Answer {
         let host = self.host.as_ref().unwrap();
+        Ok(self.attestation(host, "RkFLRQ==", nonce))
+    }
+
+    /// A fake host's document for `nonce`, which only the dev policy takes,
+    /// with `ak`, base64, as its AK certificate, which names its VM.
+    fn attestation(&self, host: &FakeHost, ak: &str, nonce: &str) -> Value {
         let tls_cert =
             lexe_hex::hex::encode(&sha256::digest(&host.cert_der).to_array());
         let fake = "RkFLRQ==";
-        Ok(json!({
+        json!({
             "doc": {
                 "version": 1,
                 "release": "0.0.0",
@@ -574,7 +602,7 @@ impl Servers {
                     "platform": "azure_cvm",
                     "td_quote": fake,
                     "hcl_report": fake,
-                    "ak_cert_chain": [fake],
+                    "ak_cert_chain": [ak],
                     "tpm_quote": {
                         "attest": fake,
                         "signature": fake,
@@ -586,7 +614,61 @@ impl Servers {
             "collateral": self.collateral.clone(),
             "policy": self.trust.clone().unwrap_or(json!({ "kind": "fake" })),
             "newer_release": null,
-        }))
+        })
+    }
+
+    /// The key host's `/keys/deposit/key`: a key for one deposit, signed
+    /// over its transcript.
+    fn deposit_key(&mut self, body: &[u8]) -> Answer {
+        let request = parse::<DepositKeyRequest>(body)?;
+        let key_host = &mut self.key_host;
+        let key =
+            DepositKey::new(&mut SysRng::new(), request, &key_host.policy);
+        let sig = key_host.sign(&key.transcript());
+        let response = key.response(key_host.policy.clone(), sig);
+        key_host.key = Some(key);
+        Ok(json!(response))
+    }
+
+    /// The key host's `/keys/deposit`: opens the deposit, or withdrawal,
+    /// holds it, and answers what it holds, signed.
+    fn deposit(&mut self, body: &[u8], now: u64) -> Answer {
+        let sealed = parse::<SealedDeposit>(body)?;
+        let key_host = &mut self.key_host;
+        let key = key_host.key.take().unwrap();
+        let transcript = key.transcript();
+        let deposit = key.open(&sealed).expect("Sealed to the key");
+        key_host.held = deposit.map(|deposit| {
+            let config = deposit.service.as_ref().map(|s| s.config().clone());
+            let state = DepositState {
+                instance_id: deposit.instance_id,
+                data_disk_id: deposit.data_disk_id,
+                service: deposit.service.map(|s| s.name().to_owned()),
+                deposited_at: now,
+                expires_at: now + 30 * 24 * 60 * 60,
+            };
+            (state, config)
+        });
+        let state = key_host.held.as_ref().map(|(state, _)| state);
+        let state = serde_json::to_string(&state).unwrap();
+        let message = DepositResponse::signed_message(&transcript, &state);
+        let sig = key_host.sign(&message);
+        self.deposits += 1;
+        Ok(json!(DepositResponse { state, sig }))
+    }
+
+    /// The key host's `/keys/records`: what it holds, signed.
+    fn records(&mut self, body: &[u8]) -> Answer {
+        let request = parse::<RecordsRequest>(body)?;
+        let key_host = &self.key_host;
+        let records = Records {
+            deposit: key_host.held.as_ref().map(|(state, _)| state.clone()),
+            releases: Vec::new(),
+        };
+        let records = serde_json::to_string(&records).unwrap();
+        let message = RecordsResponse::signed_message(&request, &records);
+        let sig = key_host.sign(&message);
+        Ok(json!(RecordsResponse { records, sig }))
     }
 
     fn provision_key(&mut self, body: &[u8]) -> Answer {
@@ -597,11 +679,7 @@ impl Servers {
         let host = self.host.as_mut().unwrap();
         let disk = self.disk.unwrap_or(DataDiskState::Blank);
         let key = ProvisionKey::new(&mut SysRng::new(), request, disk);
-        let sig = host
-            .signer
-            .sign(&SystemRandom::new(), &key.transcript())
-            .unwrap();
-        let sig = HostSig::new(sig.as_ref().try_into().unwrap());
+        let sig = host.sign(&key.transcript());
         let response = key.response(sig);
         host.key = Some(key);
         Ok(json!(response))
@@ -647,7 +725,63 @@ impl Servers {
     }
 }
 
+/// lexe.cloud's key host: a host whose key service holds the deposit.
+struct FakeKeyHost {
+    host: FakeHost,
+    /// Its AK certificate, base64, which names its VM.
+    ak: String,
+    /// What it releases deposits to hosts by.
+    policy: TargetPolicy,
+    /// Signs its answers with another key than its certificate's.
+    forges: bool,
+    key: Option<DepositKey>,
+    /// What it holds for the owner, and the deposit's service config.
+    held: Option<(DepositState, Option<Value>)>,
+}
+
+impl Default for FakeKeyHost {
+    fn default() -> Self {
+        Self {
+            host: FakeHost::new(),
+            ak: "S0VZMQ==".to_owned(),
+            policy: TargetPolicy::Fake,
+            forges: false,
+            key: None,
+            held: None,
+        }
+    }
+}
+
+impl FakeKeyHost {
+    /// A key host that a later hostd started, on the same VM or not, which
+    /// holds nothing.
+    fn restarted(&self, same_vm: bool) -> Self {
+        Self {
+            ak: match same_vm {
+                true => self.ak.clone(),
+                false => "S0VZMg==".to_owned(),
+            },
+            ..Self::default()
+        }
+    }
+
+    /// `message`, signed as an answer: by the certificate's key, unless it
+    /// forges.
+    fn sign(&self, message: &[u8]) -> HostSig {
+        match self.forges {
+            true => FakeHost::new().sign(message),
+            false => self.host.sign(message),
+        }
+    }
+}
+
 impl FakeHost {
+    /// `message`, signed by the certificate's key.
+    fn sign(&self, message: &[u8]) -> HostSig {
+        let sig = self.signer.sign(&SystemRandom::new(), message).unwrap();
+        HostSig::new(sig.as_ref().try_into().unwrap())
+    }
+
     fn new() -> Self {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
         let cert = CertificateParams::default().self_signed(&key).unwrap();
@@ -1196,6 +1330,7 @@ struct Watch {
     models: Vec<crate::view::ModelView>,
     credits: Option<crate::view::CreditsView>,
     credit_history: Option<crate::view::CreditHistoryView>,
+    settings: Option<crate::view::SettingsView>,
     password_changed: Option<Option<crate::view::ErrorView>>,
     errors: Vec<crate::view::ErrorView>,
 }
@@ -1211,6 +1346,7 @@ impl Watch {
             models: Vec::new(),
             credits: None,
             credit_history: None,
+            settings: None,
             password_changed: None,
             errors: Vec::new(),
         }
@@ -1245,6 +1381,7 @@ impl Watch {
                 Update::PasswordChanged { error } =>
                     self.password_changed = Some(error),
                 Update::Models { models } => self.models = models,
+                Update::Settings { settings } => self.settings = settings,
                 _ => (),
             }
         }
@@ -1354,6 +1491,17 @@ async fn sign_in_elsewhere(
     platform: &TestPlatform,
     number: AccountNumber,
 ) -> (Client, Watch) {
+    let (client, watch, _) =
+        sign_in_elsewhere_with(platform, number, config()).await;
+    (client, watch)
+}
+
+/// [`sign_in_elsewhere`], with `config`, and the other device's platform.
+async fn sign_in_elsewhere_with(
+    platform: &TestPlatform,
+    number: AccountNumber,
+    config: Config,
+) -> (Client, Watch, Arc<TestPlatform>) {
     let platform = Arc::new(TestPlatform {
         native: NativePlatform::new(Handle::current()),
         servers: platform.servers.clone(),
@@ -1361,7 +1509,7 @@ async fn sign_in_elsewhere(
         leases: Arc::default(),
         clearing: Clearing::default(),
     });
-    let client = Client::new(config(), platform);
+    let client = Client::new(config, platform.clone());
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignIn {
@@ -1369,7 +1517,7 @@ async fn sign_in_elsewhere(
         password: PASSWORD.to_owned(),
     });
     watch.until("ready", Watch::ready).await;
-    (client, watch)
+    (client, watch, platform)
 }
 
 /// Waits until the account's log holds `len` records.
@@ -1613,6 +1761,242 @@ async fn deletes_a_machine_home() {
     }
     assert_eq!(platform.servers().deleted_homes, [laptop, old]);
     assert!(!shows(old)(&watch));
+}
+
+// --- Unattended wakes --- //
+
+/// The cloud home's data disk, as the fake host has it.
+fn data_disk() -> DataDiskId {
+    DataDiskId::from_array([3; 16])
+}
+
+/// Marks that the device saw the cloud home's disk open, as it does once
+/// the tenant runs.
+async fn saw_the_disk_open(platform: &TestPlatform) {
+    let disk = format!("cloud-disk:{}", data_disk());
+    platform.store(disk, Some(vec![1])).await.unwrap();
+}
+
+/// Turns unattended wakes on or off.
+fn unattended(on: bool) -> Intent {
+    Intent::SetSettings {
+        model: None,
+        mode: ApprovalMode::Ask,
+        unattended: on,
+    }
+}
+
+fn deposit(w: &Watch) -> Option<DepositView> {
+    w.settings.as_ref().map(|settings| settings.deposit.clone())
+}
+
+fn kept(w: &Watch) -> bool {
+    matches!(deposit(w), Some(DepositView::Kept { .. }))
+}
+
+/// Waits until the servers hold `done`.
+async fn servers_hold(
+    platform: &TestPlatform,
+    what: &str,
+    done: impl Fn(&Servers) -> bool,
+) {
+    for _ in 0..1000 {
+        if done(&platform.servers()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("No {what}");
+}
+
+/// A device signed up, on a dev stack, with the cloud home shown.
+async fn signed_up() -> (Client, Arc<TestPlatform>, Watch) {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    (client, platform, watch)
+}
+
+/// With unattended wakes on, only a device that saw the cloud home's disk
+/// open leaves the cloud home's key with the key host, and pins it in the
+/// log with its config's digest. It checks again daily, never on the
+/// homes' poll, and deposits again once the copy is past half its life.
+/// Off takes it back.
+#[tokio::test]
+async fn keeps_the_cloud_homes_key() {
+    let (client, platform, mut watch) = signed_up().await;
+    let never_opened = Some(DepositView::NotKept {
+        reason: NotKeptReason::NeverOpened,
+    });
+    client.dispatch(unattended(true));
+    watch
+        .until("never opened", |w| deposit(w) == never_opened)
+        .await;
+    assert_eq!(platform.servers().deposits, 0);
+
+    saw_the_disk_open(&platform).await;
+    watch.until("kept", kept).await;
+    let (state, config) = platform.servers().key_host.held.clone().unwrap();
+    assert_eq!(state.service.as_deref(), Some("lexe-bot"));
+    assert_eq!(state.data_disk_id, data_disk());
+    let model = Writer::of(&client).read(&platform.servers());
+    let pin = model.deposits().last().unwrap();
+    let cert_key = platform.servers().key_host.host.cert_der.clone();
+    let cert = x509_cert::Certificate::from_der(&cert_key).unwrap();
+    let spki = cert.tbs_certificate().subject_public_key_info();
+    assert_eq!(pin.key_host.cert_key, spki.subject_public_key.raw_bytes());
+    let config = serde_json::to_vec(&config.unwrap()).unwrap();
+    let digest = Sha256Digest::new(sha256::digest(&config).to_array());
+    assert_eq!(pin.held.as_ref().unwrap().config_digest, digest);
+
+    // The homes' poll doesn't check it; the daily check finds it fresh.
+    let attests = platform.servers().key_host_attests;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(platform.servers().key_host_attests, attests);
+    servers_hold(&platform, "daily check", |s| s.key_host_attests > attests)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(platform.servers().deposits, 1);
+
+    // Past half its life, the next check leaves it again.
+    {
+        let mut servers = platform.servers();
+        let (state, _) = servers.key_host.held.as_mut().unwrap();
+        state.deposited_at -= 16 * 24 * 60 * 60;
+        state.expires_at -= 16 * 24 * 60 * 60;
+    }
+    servers_hold(&platform, "a new deposit", |s| s.deposits == 2).await;
+
+    client.dispatch(unattended(false));
+    watch
+        .until("off", |w| deposit(w) == Some(DepositView::Off))
+        .await;
+    assert!(platform.servers().key_host.held.is_none());
+}
+
+/// A key host on a new VM, as after lexe.cloud rolls its hosts, leaves the
+/// copy on the old one an earlier copy, and takes a new one. A later hostd
+/// on the same VM dropped the copy as it started.
+#[tokio::test]
+async fn moves_to_a_new_key_host() {
+    let (client, platform, mut watch) = signed_up().await;
+    saw_the_disk_open(&platform).await;
+    client.dispatch(unattended(true));
+    watch.until("kept", kept).await;
+
+    let earlier = |n: usize| {
+        move |w: &Watch| {
+            let settings = w.settings.as_ref();
+            kept(w) && settings.is_some_and(|s| s.earlier_deposits.len() == n)
+        }
+    };
+    {
+        let mut servers = platform.servers();
+        servers.key_host = servers.key_host.restarted(false);
+    }
+    servers_hold(&platform, "the new copy", |s| s.deposits == 2).await;
+    watch.until("an earlier copy", earlier(1)).await;
+
+    {
+        let mut servers = platform.servers();
+        servers.key_host = servers.key_host.restarted(true);
+    }
+    servers_hold(&platform, "the next copy", |s| s.deposits == 3).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    watch.until("still one earlier copy", earlier(1)).await;
+    let model = Writer::of(&client).read(&platform.servers());
+    let dropped = model.deposits().iter().filter(|d| d.held.is_none());
+    assert_eq!(dropped.count(), 1);
+}
+
+/// A key host gets nothing when its certificate's key didn't sign its
+/// answers, or when it releases by another policy than the device verified
+/// it by; the device shows why.
+#[tokio::test]
+async fn refuses_a_key_host_that_fails_a_check() {
+    let (client, platform, mut watch) = signed_up().await;
+    saw_the_disk_open(&platform).await;
+    let failed = |w: &Watch| match deposit(w) {
+        Some(DepositView::NotKept {
+            reason: NotKeptReason::Failed { error },
+        }) => Some(error.message),
+        _ => None,
+    };
+
+    platform.servers().key_host.forges = true;
+    client.dispatch(unattended(true));
+    watch.until("failed", |w| failed(w).is_some()).await;
+    let error = failed(&watch).unwrap();
+    assert!(error.contains("failed a check of its records"), "{error}");
+
+    {
+        let mut servers = platform.servers();
+        servers.key_host.forges = false;
+        servers.key_host.policy = TargetPolicy::Log(TestLog::new().policy);
+    }
+    let other_policy = |w: &Watch| {
+        failed(w).is_some_and(|error| error.contains("another policy"))
+    };
+    watch.until("another policy", other_policy).await;
+    assert_eq!(platform.servers().deposits, 0);
+}
+
+/// With a release log pinned, a key host that only fake evidence vouches
+/// for gets nothing, as provisioning refuses such a host.
+#[tokio::test]
+async fn deposits_only_with_a_key_host_its_log_proves() {
+    let config = Config {
+        environment: Environment::Staging,
+        release_log: Some(TestLog::new().policy),
+        ..config()
+    };
+    let (client, platform) = client_with(config);
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    saw_the_disk_open(&platform).await;
+    client.dispatch(unattended(true));
+    let failed = |w: &Watch| {
+        let reason = Some(DepositView::NotKept {
+            reason: NotKeptReason::Failed {
+                error: ErrorView::new(
+                    ErrorKind::Other,
+                    "The relay proved no release from the log",
+                ),
+            },
+        });
+        deposit(w) == reason
+    };
+    watch.until("refused", failed).await;
+    assert_eq!(platform.servers().deposits, 0);
+}
+
+/// A device that provisions the cloud home with another config than the
+/// deposit's leaves it again, so that a release starts `botd` as that
+/// device would.
+#[tokio::test]
+async fn deposits_again_for_another_config() {
+    let (client, platform, mut watch) = signed_up().await;
+    saw_the_disk_open(&platform).await;
+    client.dispatch(unattended(true));
+    watch.until("kept", kept).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+
+    let config = Config {
+        cloud_provider_url: "http://127.0.0.1:8081/v1".to_owned(),
+        ..config()
+    };
+    let (_other, _watch, other) =
+        sign_in_elsewhere_with(&platform, number, config).await;
+    saw_the_disk_open(&other).await;
+    servers_hold(&platform, "a deposit of the new config", |s| {
+        let config = s.key_host.held.as_ref().and_then(|(_, c)| c.as_ref());
+        let url = config.and_then(|c| c["provider_url"].as_str());
+        url == Some("http://127.0.0.1:8081/v1")
+    })
+    .await;
+    assert_eq!(platform.servers().deposits, 2);
 }
 
 /// The account's credit shows as the server says it, in micro-dollars, and

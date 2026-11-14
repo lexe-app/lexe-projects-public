@@ -32,6 +32,7 @@ use lexe_cloud_core::{
         TenantState, TenantStatus,
     },
     ids::{DataDiskId, InstanceId, TenantId},
+    key_service::TargetPolicy,
     keys::UserPk,
     log::{Floor, LogPolicy},
     measure::Sha256Digest,
@@ -65,11 +66,15 @@ struct RelayedAttestation {
 }
 
 /// A host that passed verification.
-struct Attested {
+pub(super) struct Attested {
     /// The nonce it was verified with, which provisioning names.
-    nonce: Nonce,
+    pub nonce: Nonce,
     /// Its attested certificate's key: an uncompressed SEC1 P-256 point.
-    host_pk: Vec<u8>,
+    pub host_pk: Vec<u8>,
+    /// Its VM, by its AK certificate, if its evidence names one.
+    pub vm: Option<Sha256Digest>,
+    /// What it was verified by, which a key host must release deposits by.
+    pub trusted: TargetPolicy,
 }
 
 impl Ctx {
@@ -198,7 +203,7 @@ impl Ctx {
     /// a fresh nonce, against the pinned release log; on a dev stack, which
     /// pins none, its fake evidence's binding alone. `host` names it in an
     /// error.
-    async fn verify_relayed(
+    pub(super) async fn verify_relayed(
         &self,
         path: &str,
         host: &str,
@@ -218,12 +223,14 @@ impl Ctx {
             TaskError::other(&format!("{host} failed a check: {e}"))
         };
 
-        match (&self.config.release_log, relayed.policy) {
+        let trusted = match (&self.config.release_log, relayed.policy) {
             // Only a dev stack's hosts have fake evidence, which proves
             // nothing but the binding.
-            (None, _) if self.config.environment == Environment::Dev =>
+            (None, _) if self.config.environment == Environment::Dev => {
                 lexe_cloud_attest::check_binding(doc, &nonce, &tls_cert)
-                    .map_err(untrusted)?,
+                    .map_err(untrusted)?;
+                TargetPolicy::Fake
+            }
             (None, _) =>
                 return Err(TaskError::other("No release log is pinned")),
             (
@@ -264,19 +271,25 @@ impl Ctx {
                 if let Some(floor) = verified.floor {
                     self.set_floor(pinned, &floor).await?;
                 }
+                TargetPolicy::Log(pinned.clone())
             }
             (Some(_), _) => {
                 let error = "The relay proved no release from the log";
                 return Err(TaskError::other(error));
             }
-        }
+        };
 
         let cert = Certificate::from_der(&relayed.tls_cert).map_err(|e| {
             TaskError::other(&format!("A malformed certificate: {e}"))
         })?;
         let spki = cert.tbs_certificate().subject_public_key_info();
         let host_pk = spki.subject_public_key.raw_bytes().to_vec();
-        Ok(Attested { nonce, host_pk })
+        Ok(Attested {
+            nonce,
+            host_pk,
+            vm: doc.evidence.vm(),
+            trusted,
+        })
     }
 
     /// Gives the attested host the cloud home's host secret, and has it run
@@ -312,18 +325,8 @@ impl Ctx {
             return Err(TaskError::other(error));
         }
 
-        let account = self.lock().account.clone().ok_or(TaskError::Stopped)?;
+        let service = self.home_service(home)?;
         let sealed = self.with_keys(|keys| {
-            let config = HomeConfig {
-                backend_url: self.config.backend_url.clone(),
-                provider_url: self.config.cloud_provider_url.clone(),
-                home,
-                account: account.number,
-                account_pk: *keys.account.public_key(),
-            };
-            let config = serde_json::to_value(config).expect("Serializes");
-            let service = TenantService::new(Self::SERVICE.to_owned(), config)
-                .map_err(|e| TaskError::other(&e.to_string()))?;
             let mut request = ProvisionRequest::new(
                 key_request.tenant_id,
                 key_request.instance_id,
@@ -432,7 +435,7 @@ impl Ctx {
     }
 
     /// Where this device marks that it saw `disk` open.
-    fn disk_key(disk: DataDiskId) -> String {
+    pub(super) fn disk_key(disk: DataDiskId) -> String {
         format!("cloud-disk:{disk}")
     }
 
@@ -443,18 +446,29 @@ impl Ctx {
         self.connection(home, HomeState::Failed { error });
     }
 
-    /// Makes sure that lexe.cloud holds what lets it wake the cloud home
-    /// with nobody present, as its routines need. The client calls it
-    /// whenever it connects to the cloud home.
-    // TODO(ai): Deposit it, once lexe.cloud takes deposits.
-    pub(super) fn keep_deposit(&self, home: HomeId) {
-        let _ = home;
-    }
-
     // --- Helpers --- //
 
+    /// The `lexe-bot` service that hostd runs for cloud home `home`, with
+    /// its config: what provisioning seals, and a deposit.
+    pub(super) fn home_service(
+        &self,
+        home: HomeId,
+    ) -> Result<TenantService, TaskError> {
+        let account = self.lock().account.clone().ok_or(TaskError::Stopped)?;
+        let config = self.with_keys(|keys| HomeConfig {
+            backend_url: self.config.backend_url.clone(),
+            provider_url: self.config.cloud_provider_url.clone(),
+            home,
+            account: account.number,
+            account_pk: *keys.account.public_key(),
+        })?;
+        let config = serde_json::to_value(config).expect("Serializes");
+        TenantService::new(Self::SERVICE.to_owned(), config)
+            .map_err(|e| TaskError::other(&e.to_string()))
+    }
+
     /// lexe.cloud's bearer token for the user key.
-    async fn cloud_token(&self) -> Result<String, TaskError> {
+    pub(super) async fn cloud_token(&self) -> Result<String, TaskError> {
         let now = self.now_secs();
         let cached = self
             .lock()

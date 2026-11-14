@@ -64,6 +64,7 @@ mod sessions;
 mod sync;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test;
+mod unattended;
 
 impl Client {
     /// A client of `config`'s servers, on `platform`.
@@ -245,6 +246,7 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.delete_home(home).await })
             }
+            Effect::CheckDeposit => return ctx.keep_deposit(),
             Effect::Credits { read, before } => {
                 let ctx = ctx.clone();
                 Box::pin(
@@ -583,6 +585,8 @@ impl Ctx {
         self.spawn_task(Box::pin(async move { ctx.sync(sendable).await }));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move { ctx.watch_homes().await }));
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move { ctx.watch_deposit().await }));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {
             if let Err(e) = ctx.read_models().await {

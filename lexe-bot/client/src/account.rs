@@ -13,7 +13,7 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
         Body, Home, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload,
-        Record, RecordRef, Request, Routine, Schedule, SignedRecord,
+        Record, RecordRef, Request, Routine, Schedule, Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{ComputerState, DeltaField, RunState, ToClient},
@@ -30,11 +30,30 @@ use crate::{
     view::{
         ApprovalMode, ChatSummary, ChatView, ComputerView, CreditEntryView,
         CreditHistoryView, CreditKind, CreditsView, DeletionState,
-        DeletionView, ErrorKind, ErrorView, HomeKind, HomeState, HomeView,
-        ModelView, PlanView, RoutineView, RunView, ScheduleView, SettingsView,
-        SyncState, SyncView, TurnOutcome,
+        DeletionView, DepositView, EarlierDepositView, ErrorKind, ErrorView,
+        HomeKind, HomeState, HomeView, ModelView, NotKeptReason, PlanView,
+        RoutineView, RunView, ScheduleView, SettingsView, SyncState, SyncView,
+        TurnOutcome,
     },
 };
+
+/// This device's checks of the cloud home's deposit with lexe.cloud's key
+/// service.
+#[derive(Default)]
+pub struct DepositCheck {
+    /// The time the deposits' expiry is judged by, in unix seconds, which
+    /// the device moves on as it checks.
+    pub now: u64,
+    /// A check is under way.
+    pub working: bool,
+    /// The key host lexe.cloud offered at this device's last check, by its
+    /// certificate key.
+    pub offered: Option<Vec<u8>>,
+    /// Why this device's last check failed.
+    pub failed: Option<ErrorView>,
+    /// This device never saw the cloud home's disk open.
+    pub never_opened: bool,
+}
 
 /// See the [module docs](self).
 pub(crate) struct AccountState {
@@ -84,6 +103,8 @@ pub(crate) struct AccountState {
     pub credit_history: Option<CreditHistory>,
     /// A turn ended for want of credit, so the balance is to be read again.
     pub credit_spent: bool,
+    /// This device's checks of the cloud home's deposit.
+    pub deposit_check: DepositCheck,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -224,6 +245,7 @@ impl AccountState {
             credits: None,
             credit_history: None,
             credit_spent: false,
+            deposit_check: DepositCheck::default(),
             deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
@@ -853,17 +875,29 @@ impl AccountState {
 
     /// The settings, with this device's change that the log doesn't have
     /// yet.
-    pub fn settings_view(&self) -> SettingsView {
+    pub fn settings(&self) -> Option<&Settings> {
         let mut mine = self.outbox.iter().rev().map(|mine| &mine.record.body);
         let written = mine.find_map(|body| match body {
             Body::Settings(settings) => Some(settings),
             _ => None,
         });
-        let Some(settings) = written.or(self.model.settings()) else {
+        written.or(self.model.settings())
+    }
+
+    /// Whether the user wants homes to work with nobody present.
+    pub fn unattended(&self) -> bool {
+        self.settings().is_some_and(|settings| settings.unattended)
+    }
+
+    pub fn settings_view(&self) -> SettingsView {
+        let (deposit, earlier_deposits) = self.deposit_views();
+        let Some(settings) = self.settings() else {
             return SettingsView {
                 model: None,
                 mode: ApprovalMode::Ask,
                 unattended: false,
+                deposit,
+                earlier_deposits,
             };
         };
         SettingsView {
@@ -873,7 +907,53 @@ impl AccountState {
                 Mode::Ask | Mode::Unknown => ApprovalMode::Ask,
             },
             unattended: settings.unattended,
+            deposit,
+            earlier_deposits,
         }
+    }
+
+    /// The copies of the cloud home's key that live as of
+    /// [`DepositCheck::now`]: the pin's on the key host offered now, if it
+    /// holds one, and the earlier copies, on key hosts out of reach.
+    fn deposit_views(&self) -> (DepositView, Vec<EarlierDepositView>) {
+        let check = &self.deposit_check;
+        let live = self.model.deposits().iter().filter_map(|deposit| {
+            let held = deposit.held.as_ref()?;
+            let expires_at = held.expires_at;
+            (expires_at > check.now).then_some((deposit, expires_at))
+        });
+        let mut live = live.collect::<Vec<_>>();
+
+        // The latest copy is the pin's, unless the key host offered now is
+        // another, which makes it an earlier copy too.
+        let offered = |cert_key: &Vec<u8>| {
+            check
+                .offered
+                .as_ref()
+                .is_none_or(|offered| offered == cert_key)
+        };
+        let pin =
+            live.pop_if(|(deposit, _)| offered(&deposit.key_host.cert_key));
+        let earlier = live
+            .into_iter()
+            .map(|(_, expires_at)| EarlierDepositView { expires_at });
+        let earlier = earlier.collect::<Vec<_>>();
+
+        let wish = self.unattended();
+        let not_kept = |reason| DepositView::NotKept { reason };
+        let deposit = match (pin, &check.failed) {
+            _ if check.working => DepositView::Working,
+            (Some((_, expires_at)), _) => DepositView::Kept { expires_at },
+            _ if wish && check.never_opened =>
+                not_kept(NotKeptReason::NeverOpened),
+            (None, Some(error)) if wish => not_kept(NotKeptReason::Failed {
+                error: error.clone(),
+            }),
+            _ if wish => not_kept(NotKeptReason::Waiting),
+            _ if !earlier.is_empty() => not_kept(NotKeptReason::TurnedOff),
+            _ => DepositView::Off,
+        };
+        (deposit, earlier)
     }
 
     /// The credit history, if a UI opened it.

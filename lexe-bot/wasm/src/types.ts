@@ -292,6 +292,22 @@ warning: string,
 state: DeletionState | null, };
 
 /**
+ * The cloud home's key with lexe.cloud's key service, tagged by its `kind`.
+ * A UI words the line under the unattended switch from this and the wish
+ * together.
+ */
+export type DepositView = { "kind": "off" } | { "kind": "kept", expires_at: number, } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
+
+/**
+ * A copy on a key host that can no longer be reached.
+ */
+export type EarlierDepositView = { 
+/**
+ * When it expires, in unix seconds.
+ */
+expires_at: number, };
+
+/**
  * A deployment of lexe.bot and the lexe.cloud it uses.
  */
 export type Environment = "dev" | "staging" | "prod";
@@ -314,7 +330,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -431,6 +447,11 @@ name: string,
 default: boolean, };
 
 /**
+ * Why the key host offered now holds no copy, tagged by its `kind`.
+ */
+export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", error: ErrorView, } | { "kind": "waiting" } | { "kind": "turned_off" };
+
+/**
  * A piece of a tool's output, tagged by its `kind`.
  */
 export type OutputPart = { "kind": "text", text: string, } | { "kind": "file", file: AttachmentView, };
@@ -545,7 +566,17 @@ model: string | null, mode: ApprovalMode,
 /**
  * Whether homes may work with nobody present, as routines need.
  */
-unattended: boolean, };
+unattended: boolean, 
+/**
+ * The copy of the cloud home's key that lets lexe.cloud wake it with
+ * nobody present, on the key host lexe.cloud's key service offers now.
+ */
+deposit: DepositView, 
+/**
+ * Copies on key hosts that can no longer be reached, which nobody can
+ * withdraw: each lives until it expires.
+ */
+earlier_deposits: Array<EarlierDepositView>, };
 
 /**
  * Where this device's copy of the log is, tagged by its `kind`.

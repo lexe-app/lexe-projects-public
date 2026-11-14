@@ -519,7 +519,7 @@ impl Ctx {
         match event {
             ClientEvent::Open | ClientEvent::Paired => {
                 if self.is_cloud(home) {
-                    self.keep_deposit(home);
+                    self.keep_deposit();
                 }
                 self.connection(
                     home,
