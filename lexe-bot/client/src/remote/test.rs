@@ -117,6 +117,8 @@ struct Servers {
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
     hold_appends: bool,
+    /// The account's credit, in USD micro-dollars.
+    balance_micro: i64,
     /// Holds reads of the log until cleared.
     hold_log_reads: bool,
     /// Holds reads of the homes until cleared, and counts those answered.
@@ -327,7 +329,7 @@ impl Servers {
         Ok(json!(BotAccount {
             account: number,
             email: None,
-            balance_micro: 5_000_000,
+            balance_micro: self.balance_micro,
             homes: Vec::new(),
         }))
     }
@@ -1114,6 +1116,7 @@ struct Watch {
     blocks: Vec<Block>,
     homes: Vec<crate::view::HomeView>,
     models: Vec<crate::view::ModelView>,
+    credits: Option<crate::view::CreditsView>,
     password_changed: Option<Option<crate::view::ErrorView>>,
     errors: Vec<crate::view::ErrorView>,
 }
@@ -1127,6 +1130,7 @@ impl Watch {
             blocks: Vec::new(),
             homes: Vec::new(),
             models: Vec::new(),
+            credits: None,
             password_changed: None,
             errors: Vec::new(),
         }
@@ -1140,6 +1144,7 @@ impl Watch {
             match update.expect("The client lives") {
                 Update::Session { session } => self.session = Some(session),
                 Update::Chats { chats } => self.chats = chats,
+                Update::Credits { credits } => self.credits = credits,
                 Update::Blocks { keys, blocks, .. } => {
                     let keys = keys.unwrap_or_else(|| {
                         self.blocks.iter().map(|b| b.key.clone()).collect()
@@ -1472,6 +1477,24 @@ async fn signs_out_once_the_device_is_clear() {
     client.dispatch(Intent::SignOut);
     watch.until("signed out again", signed_out(false)).await;
     assert_eq!(kept().await.unwrap(), None);
+}
+
+/// The account's credit shows as the server says it, in micro-dollars, and
+/// follows it.
+#[tokio::test]
+async fn shows_the_accounts_credit() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().balance_micro = 12_345_678;
+    sign_up(&client, &mut watch).await;
+    let balance = |micro| {
+        move |w: &Watch| {
+            w.credits.as_ref().map(|c| c.balance_micro) == Some(micro)
+        }
+    };
+    watch.until("the credit", balance(12_345_678)).await;
+    platform.servers().balance_micro = -1;
+    watch.until("no credit", balance(-1)).await;
 }
 
 /// A signup needs the invite the server asks for, and waits out another

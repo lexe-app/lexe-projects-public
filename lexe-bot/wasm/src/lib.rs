@@ -6,7 +6,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use futures_util::StreamExt;
-use lexe_bot_client::{client, intent::Intent, password};
+use lexe_bot_client::{client, intent::Intent, money, password};
 use wasm_bindgen::prelude::*;
 
 /// The types of every intent, update and view model, which a test generates
@@ -153,6 +153,14 @@ pub fn check_password(password: &str, email: Option<String>) -> JsValue {
             js_sys::JSON::parse(&json).expect("JSON parses")
         }
     }
+}
+
+/// `micro` USD micro-dollars in words, as every amount shows: `$12.34`,
+/// `−$0.02`, or `under $0.01`. See `lexe_bot_client::money::words`.
+#[wasm_bindgen(js_name = moneyWords)]
+pub fn money_words(micro: f64) -> String {
+    // Within 2^53 micro-dollars, a JS number holds them exactly.
+    money::words(micro as i64)
 }
 
 #[wasm_bindgen]

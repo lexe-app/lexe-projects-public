@@ -28,6 +28,7 @@ pub mod client;
 pub mod config;
 pub mod intent;
 pub mod markdown;
+pub mod money;
 pub mod password;
 pub mod platform;
 pub mod update;

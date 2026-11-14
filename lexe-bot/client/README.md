@@ -63,6 +63,10 @@ stays responsive meanwhile; `just wasm-bench` measures both.
 `checkPassword(password, email)` gives the verdict that signing up would give
 on a new password, an `ErrorView` or `null`, quickly enough to call on each
 keystroke; natively it is `password::check_password`.
+`moneyWords(micro)` says an amount of USD micro-dollars as every view does:
+dollars and cents, rounded toward less credit, so a balance never reads
+higher than it is nor a charge lower, a minus sign below zero, and "under
+$0.01" for less than a cent; natively it is `money::words`.
 
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
@@ -240,7 +244,7 @@ attachment lists are empty unless another client sent some.
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed |
-| `credits` | the balance in cents, or null |
+| `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, or null |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), and whether homes may work unattended; null until unlocked |
 | `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run |

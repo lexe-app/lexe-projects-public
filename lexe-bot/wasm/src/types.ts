@@ -203,9 +203,14 @@ max_replica_bytes: number, };
  */
 export type CreditsView = { 
 /**
- * In US cents; negative once usage passes the plan's credit.
+ * In USD micro-dollars, as the server says it: below zero by what was
+ * used as it ran out.
  */
-balance_cents: number, };
+balance_micro: number, 
+/**
+ * The same, in words.
+ */
+balance: string, };
 
 /**
  * A deployment of lexe.bot and the lexe.cloud it uses.

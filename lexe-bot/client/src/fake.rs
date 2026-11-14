@@ -142,7 +142,7 @@ struct World {
     account_key: ed25519::KeyPair,
     account: AccountNumber,
     email: Option<String>,
-    credits_cents: i64,
+    balance_micro: i64,
 }
 
 /// A fake `botd`.
@@ -950,7 +950,7 @@ impl Ctx {
 
         let mut world = self.lock();
         world.home(home).stopping.remove(&chat);
-        world.credits_cents -= World::TURN_CENTS;
+        world.balance_micro -= World::TURN_MICRO;
         let credits = world.credits();
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| account.state.credits = credits);
@@ -1376,8 +1376,8 @@ impl Ctx {
 }
 
 impl World {
-    /// What a turn costs, in cents.
-    const TURN_CENTS: i64 = 3;
+    /// What a turn costs, in USD micro-dollars.
+    const TURN_MICRO: i64 = 31_250;
     /// The name this device goes by.
     const DEVICE_NAME: &str = "This device";
 
@@ -1395,14 +1395,14 @@ impl World {
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::from_rng(&mut rng),
             email,
-            credits_cents: 1_000,
+            balance_micro: 10_000_000,
         }
     }
 
     /// The fake account, with two homes and three chats, as of `now`.
     fn seed(now: u64) -> Self {
         let mut world = Self::new(Some("user@example.com".to_owned()));
-        world.credits_cents = 1_234;
+        world.balance_micro = 12_345_678;
         world.account = AccountNumber::new(1_234_567_890).expect("10 digits");
         let mut rng = SysRng::new();
         let other = WriterId::from_rng(&mut rng);
@@ -1576,9 +1576,7 @@ impl World {
     }
 
     fn credits(&self) -> Option<CreditsView> {
-        Some(CreditsView {
-            balance_cents: self.credits_cents,
-        })
+        Some(CreditsView::new(self.balance_micro))
     }
 
     /// The account as a client that just read the whole log has it.
@@ -2301,10 +2299,9 @@ mod test {
             titles.collect::<Vec<_>>(),
             ["Weekly report", "Tidy Downloads", "Three days in Lisbon",]
         );
-        let credits = CreditsView {
-            balance_cents: 1_234,
-        };
-        assert_eq!(ui.mirror.credits, Some(credits));
+        let credits = ui.mirror.credits.as_ref().unwrap();
+        assert_eq!(credits.balance_micro, 12_345_678);
+        assert_eq!(credits.balance, "$12.34");
 
         client.dispatch(Intent::Lock);
         ui.until("locked", |m| {

@@ -574,6 +574,18 @@ pub enum ComputerView {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CreditsView {
-    /// In US cents; negative once usage passes the plan's credit.
-    pub balance_cents: i64,
+    /// In USD micro-dollars, as the server says it: below zero by what was
+    /// used as it ran out.
+    pub balance_micro: i64,
+    /// The same, in words.
+    pub balance: String,
+}
+
+impl CreditsView {
+    pub fn new(balance_micro: i64) -> Self {
+        Self {
+            balance_micro,
+            balance: crate::money::words(balance_micro),
+        }
+    }
 }
