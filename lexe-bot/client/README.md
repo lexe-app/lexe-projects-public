@@ -158,6 +158,8 @@ those of the real client.
   for, but runs none.
 - One tab at a time has the account, as with the real client: a second
   shows `open_elsewhere` until `use_here`.
+- It is the same each run: its homes' and chats' ids, and a new account's
+  number and recovery code, so that its screens are too.
 - The account has 12,345 credits, a monthly plan, and a history of 155
   entries, three pages and more at 50 a page: a day's `compute` and `models`
   for each of 75 days, a monthly `payment`, an `adjustment` with a note, and

@@ -53,11 +53,8 @@ use lexe_cloud_core::{
     ids::{DataDiskId, InstanceId},
     measure::Sha256Digest,
 };
-use lexe_crypto::{
-    ed25519,
-    rng::{RngExt, SysRng},
-};
-use secrecy::ExposeSecret;
+use lexe_crypto::{ed25519, rng::SysRng};
+use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 #[cfg(feature = "ts")]
@@ -213,6 +210,8 @@ struct World {
     /// The credit history's pages, by their offset, whose first read
     /// failed, in [`Scenario::CreditsFail`].
     failed_pages: BTreeSet<usize>,
+    /// How many ids [`World::next_id`] has made.
+    ids: u16,
 }
 
 /// A fake `botd`.
@@ -435,11 +434,11 @@ impl Ctx {
             return self.signed_out(ErrorView::new(ErrorKind::Invite, message));
         }
 
-        let code = BotSeed::from_rng(&mut SysRng::new()).recovery_code();
-        let code = code.expose_secret().clone();
         let mut world = self.lock();
         *world = World::new(email);
-        let cloud = HomeId::from_rng(&mut SysRng::new());
+        let code = BotSeed::new(Secret::new(world.seed)).recovery_code();
+        let code = code.expose_secret().clone();
+        let cloud = world.next_id::<HomeId>();
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
         // Holding the world, so no record reaches the client between reading
         // the log and the change.
@@ -1651,24 +1650,25 @@ impl World {
     /// The name this device goes by.
     const DEVICE_NAME: &str = "This device";
 
-    /// An account with no homes.
+    /// An account with no homes, the same each time, so that a screen of it
+    /// is too.
     fn new(email: Option<String>) -> Self {
-        let mut rng = SysRng::new();
-        let seed = rng.gen_bytes();
+        let seed = [0x5e; 32];
         Self {
             log: Vec::new(),
             counts: BTreeMap::new(),
             homes: BTreeMap::new(),
             uploads: Vec::new(),
-            device: WriterId::from_rng(&mut rng),
+            device: WriterId::from_array([0xd0; 16]),
             seed,
             account_key: Keys::from_seed_bytes(seed).account,
-            account: AccountNumber::from_rng(&mut rng),
+            account: AccountNumber::new(2_345_678_901).expect("10 digits"),
             email,
             balance_micro: 10_000_000,
             history: Vec::new(),
             plan: None,
             failed_pages: BTreeSet::new(),
+            ids: 0,
         }
     }
 
@@ -1683,11 +1683,10 @@ impl World {
             renews: true,
         });
         world.account = AccountNumber::new(1_234_567_890).expect("10 digits");
-        let mut rng = SysRng::new();
-        let other = WriterId::from_rng(&mut rng);
+        let other = world.next_id::<WriterId>();
         let device = world.device;
-        let cloud = HomeId::from_rng(&mut rng);
-        let laptop = HomeId::from_rng(&mut rng);
+        let cloud = world.next_id::<HomeId>();
+        let laptop = world.next_id::<HomeId>();
         let hour = 60 * 60 * 1000;
 
         let mut at = now - 50 * hour;
@@ -1830,6 +1829,15 @@ impl World {
     }
 
     /// Writes `body` as `writer`, at `at`; returns its name.
+    /// The next id that seeding makes: the same each run, so that the homes
+    /// and chats a screen shows keep their ids and order.
+    fn next_id<T: ByteArray<16>>(&mut self) -> T {
+        self.ids += 1;
+        let mut id = [0xfa; 16];
+        id[14..].copy_from_slice(&self.ids.to_be_bytes());
+        T::from_array(id)
+    }
+
     /// This device's record, at `now` in unix milliseconds, of a copy of the
     /// cloud home's key on the key host `cert_key`, which lasts `lasts`
     /// seconds more.
@@ -2033,14 +2041,15 @@ struct Seeder<'a> {
 
 impl<'a> Seeder<'a> {
     fn new(world: &'a mut World, home: HomeId, at: u64) -> Self {
-        let mut rng = SysRng::new();
+        let chat = world.next_id::<ChatId>();
+        let user = world.next_id::<NodeId>();
         Self {
             world,
             home,
             at,
-            chat: ChatId::from_rng(&mut rng),
+            chat,
             turn: None,
-            user: NodeId::from_rng(&mut rng),
+            user,
             call: None,
         }
     }
@@ -2717,6 +2726,51 @@ mod test {
         ui.until("ready", ready).await;
         assert!(ui.mirror.chats.is_empty());
         assert_eq!(ui.mirror.homes.len(), 1);
+    }
+
+    /// The fake is the same each run: its homes and chats, and a new
+    /// account's recovery code, number and home, so that a screen of it is
+    /// too.
+    #[tokio::test(start_paused = true)]
+    async fn is_the_same_each_run() {
+        let seeded = async || {
+            let client = client(Scenario::SignedIn);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            let homes = ui.mirror.homes.iter().map(|h| h.id.clone());
+            let chats = ui.mirror.chats.iter().map(|c| c.id.clone());
+            (homes.collect::<Vec<_>>(), chats.collect::<Vec<_>>())
+        };
+        assert_eq!(seeded().await, seeded().await);
+
+        let new = async || {
+            let client = client(Scenario::SignedOut);
+            let mut ui = Ui::new(&client);
+            client.dispatch(Intent::SignUp {
+                password: "a long and unusual passphrase".to_owned(),
+                email: None,
+                invite: None,
+            });
+            ui.until("code", |m| {
+                matches!(m.session, Some(SessionView::RecoveryCode { .. }))
+            })
+            .await;
+            let Some(SessionView::RecoveryCode { code, .. }) =
+                ui.mirror.session.clone()
+            else {
+                unreachable!("Just matched");
+            };
+            client.dispatch(Intent::RecoveryCodeSaved);
+            ui.until("ready", ready).await;
+            let Some(SessionView::Ready { account }) =
+                ui.mirror.session.clone()
+            else {
+                unreachable!("Just matched");
+            };
+            let home = ui.mirror.homes[0].id.clone();
+            (code, account.number, home)
+        };
+        assert_eq!(new().await, new().await);
     }
 
     /// A machine home deletes once the user types its name, after saying
