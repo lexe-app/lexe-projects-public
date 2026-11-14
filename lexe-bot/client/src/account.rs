@@ -941,12 +941,46 @@ impl AccountState {
     /// Whether focus may wake a cloud home: not while a wake refused for want
     /// of credit stands.
     pub fn wakes_on_focus(&self) -> bool {
-        let spendable = self.credits.as_ref().map(|c| c.spendable_micro);
+        self.refused_wake.is_none()
+    }
+
+    /// Takes the credit as a read found it. A wake refused for want of
+    /// credit stands until a read finds the account may spend more than the
+    /// first read after the refusal did. Then each home the refusal failed
+    /// shows asleep again; these homes are returned.
+    pub fn read_credit(&mut self, credits: Credits) -> Vec<HomeId> {
+        let spendable = credits.spendable_micro;
+        self.credits = Some(credits);
         match self.refused_wake {
-            None => true,
-            Some(RefusedWake::Unread) => false,
-            Some(RefusedWake::At(at)) => spendable.is_some_and(|s| s > at),
+            Some(RefusedWake::Unread) =>
+                self.refused_wake = Some(RefusedWake::At(spendable)),
+            Some(RefusedWake::At(at)) if spendable > at => {
+                self.refused_wake = None;
+                return self
+                    .connections
+                    .iter_mut()
+                    .filter(|(_, state)| {
+                        matches!(
+                            state,
+                            HomeState::Failed { error }
+                                if error.kind == ErrorKind::NoCredit
+                        )
+                    })
+                    .map(|(home, state)| {
+                        *state = HomeState::Asleep;
+                        *home
+                    })
+                    .collect();
+            }
+            _ => (),
         }
+        Vec::new()
+    }
+
+    /// The home that focus wakes: the open chat's, or where a new chat goes.
+    pub fn focused_home(&self) -> Option<HomeId> {
+        let open = self.open.as_ref().and_then(|chat| self.chat_home(chat));
+        open.or_else(|| self.new_chat_home())
     }
 
     /// What a refusal for want of credit tells the user, as the account
@@ -1133,31 +1167,36 @@ impl AccountState {
 
     /// Takes what read `read` of the credit history got, unless another read
     /// overtook it. Only the first page's balance counts: a later page's is
-    /// older than the first's, or the account's since.
+    /// older than the first's, or the account's since. Returns the homes
+    /// that its credit showed asleep again, as [`Self::read_credit`] does.
     pub fn credits_read(
         &mut self,
         read: u64,
         first: bool,
         page: Result<CreditsResponse, ErrorView>,
-    ) {
+    ) -> Vec<HomeId> {
         let Some(history) = self.credit_history.as_mut() else {
-            return;
+            return Vec::new();
         };
         if history.read != read {
-            return;
+            return Vec::new();
         }
         history.loading = false;
         let page = match page {
             Ok(page) => page,
-            Err(error) => return history.error = Some(error),
+            Err(error) => {
+                history.error = Some(error);
+                return Vec::new();
+            }
         };
-        let entries = page.entries.iter().map(helpers::credit_entry);
+        let credits = first.then(|| Credits::from(&page));
         if first {
             history.entries.clear();
-            self.credits = Some(Credits::from(&page));
         }
+        let entries = page.entries.iter().map(helpers::credit_entry);
         history.entries.extend(entries);
         history.next = page.next;
+        credits.map_or_else(Vec::new, |credits| self.read_credit(credits))
     }
 
     /// Every routine not deleted, as last asked for or written.

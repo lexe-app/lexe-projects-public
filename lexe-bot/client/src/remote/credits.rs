@@ -1,12 +1,13 @@
 //! The account's credit: its balance, which the homes' poll reads and some
 //! events read at once, and its history, which a UI reads a page at a time.
 
-use lexe_bot_core::api::{
-    Account as BotAccount, CreditsQuery, CreditsResponse,
+use lexe_bot_core::{
+    api::{Account as BotAccount, CreditsQuery, CreditsResponse},
+    ids::HomeId,
 };
 
 use crate::{
-    account::{Credits, RefusedWake},
+    account::Credits,
     remote::{Ctx, TaskError},
 };
 
@@ -18,14 +19,9 @@ impl Ctx {
         let token = self.token().await?;
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
-        self.update_account(|account| {
-            let state = &mut account.state;
-            state.credits = Some(Credits::from(&found));
-            if state.refused_wake == Some(RefusedWake::Unread) {
-                let spendable = found.spendable_micro;
-                state.refused_wake = Some(RefusedWake::At(spendable));
-            }
-        });
+        let credits = Credits::from(&found);
+        let asleep = self.update_account(|a| a.state.read_credit(credits));
+        self.refusal_ended(asleep.unwrap_or_default());
         Ok(found)
     }
 
@@ -58,9 +54,29 @@ impl Ctx {
             Ok::<_, TaskError>(page.await?)
         };
         let page = page.await.map_err(|e| e.view());
-        self.update_account(|account| {
-            account.state.credits_read(read, first, page);
+        let asleep = self.update_account(|account| {
+            account.state.credits_read(read, first, page)
         });
+        self.refusal_ended(asleep.unwrap_or_default());
+    }
+
+    /// Lets `homes`, which a wake refused for want of credit failed, start
+    /// afresh once a read found the account may spend more, and wakes the
+    /// one focus wakes.
+    fn refusal_ended(&self, homes: Vec<HomeId>) {
+        if homes.is_empty() {
+            return;
+        }
+        self.lock()
+            .failed_starts
+            .retain(|home| !homes.contains(home));
+        let focused = self.read_account(|a| a.state.focused_home());
+        let Some(home) = focused.ok().flatten().filter(|h| homes.contains(h))
+        else {
+            return;
+        };
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move { ctx.wake(home).await }));
     }
 }
 

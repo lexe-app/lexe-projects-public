@@ -372,9 +372,11 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.pay(n, top_up).await }),
             // Payments settle on their own here, so only the credit is read.
             Effect::CheckPayment => {
-                let credits = Some(ctx.lock().credits());
+                let credits = ctx.lock().credits();
                 if let Some(client) = ctx.client.upgrade() {
-                    client.update_account(|a| a.state.credits = credits);
+                    client.update_account(|account| {
+                        ctx.read_credit(&mut account.state, credits);
+                    });
                 }
                 return;
             }
@@ -925,10 +927,10 @@ impl Ctx {
         };
         let started = self.lock().start_payment(top_up, now + settles_in);
         let Some(payment) = started else {
-            let credits = Some(self.lock().credits());
+            let credits = self.lock().credits();
             return client.update_account(|account| {
                 account.state.card_subscription(n);
-                account.state.credits = credits;
+                self.read_credit(&mut account.state, credits);
             });
         };
         client.update_account(|account| {
@@ -954,7 +956,7 @@ impl Ctx {
         client.update_account(|account| {
             let state = &mut account.state;
             let paid = state.payment_read(n, settled);
-            state.credits = Some(credits);
+            self.read_credit(state, credits);
             if paid && state.credit_history.is_some() {
                 read = Some(state.read_credits());
             }
@@ -1011,8 +1013,29 @@ impl Ctx {
         drop(world);
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                account.state.credits_read(read, before.is_none(), page);
+                let state = &mut account.state;
+                let asleep = state.credits_read(read, before.is_none(), page);
+                self.refusal_ended(state, &asleep);
             });
+        }
+    }
+
+    /// Takes the credit as a read found it, into `state`, as the real client
+    /// does.
+    fn read_credit(&self, state: &mut AccountState, credits: Credits) {
+        let asleep = state.read_credit(credits);
+        self.refusal_ended(state, &asleep);
+    }
+
+    /// Wakes the home focus wakes, if it is one of `homes`, which a wake
+    /// refused for want of credit failed, now that a read found the account
+    /// may spend more.
+    fn refusal_ended(&self, state: &AccountState, homes: &[HomeId]) {
+        let focused = state.focused_home().filter(|home| homes.contains(home));
+        if let Some(home) = focused {
+            let ctx = self.clone();
+            self.platform
+                .spawn(Box::pin(async move { ctx.wake(home).await }));
         }
     }
 
@@ -1039,10 +1062,9 @@ impl Ctx {
             let error = ErrorView::no_credit(credits.why_out());
             if let Some(client) = self.client.upgrade() {
                 client.update_account(|account| {
-                    let spendable = credits.spendable_micro;
-                    account.state.refused_wake =
-                        Some(RefusedWake::At(spendable));
-                    account.state.credits = Some(credits);
+                    let state = &mut account.state;
+                    state.refused_wake = Some(RefusedWake::Unread);
+                    self.read_credit(state, credits);
                 });
             }
             return self.connection(home, HomeState::Failed { error });
@@ -1399,9 +1421,12 @@ impl Ctx {
         if outcome != Outcome::NoCredit {
             world.charge(World::TURN_MICRO);
         }
-        let credits = Some(world.credits());
+        let credits = world.credits();
+        drop(world);
         if let Some(client) = self.client.upgrade() {
-            client.update_account(|account| account.state.credits = credits);
+            client.update_account(|account| {
+                self.read_credit(&mut account.state, credits);
+            });
         }
     }
 
@@ -3837,6 +3862,49 @@ mod test {
         let credits = ui.mirror.credits.as_ref().unwrap();
         assert_eq!(credits.balance_micro - before, 25_000_000);
         ui.until("the top-up", newest(CreditKind::TopUp)).await;
+    }
+
+    /// A home refused for want of credit shows so until the plan is paid.
+    /// Then it is woken again if focus wakes it, and else shows asleep.
+    #[tokio::test(start_paused = true)]
+    async fn wakes_or_shows_asleep_once_paid() {
+        use crate::view::HomeKind;
+
+        for focused in [true, false] {
+            let client = client(Scenario::CheckoutPaid);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            let home = |m: &Mirror, kind| {
+                m.homes.iter().find(|h| h.kind == kind).cloned().unwrap()
+            };
+            let cloud = |m: &Mirror| home(m, HomeKind::Cloud).state;
+            if !focused {
+                let laptop = home(&ui.mirror, HomeKind::Machine).id;
+                client.dispatch(Intent::SelectHome { home: laptop });
+            }
+            let home = home(&ui.mirror, HomeKind::Cloud).id;
+            client.dispatch(Intent::Wake { home });
+            ui.until("refused", |m| {
+                matches!(
+                    cloud(m),
+                    HomeState::Failed { error }
+                        if error.kind == ErrorKind::NoCredit
+                )
+            })
+            .await;
+
+            client.dispatch(Intent::PlanCheckout);
+            let waking =
+                |m: &Mirror| matches!(cloud(m), HomeState::Waking { .. });
+            if focused {
+                ui.until("woken", waking).await;
+                continue;
+            }
+            ui.until("asleep", |m| cloud(m) == HomeState::Asleep).await;
+            let woke = ui.until("waking", waking);
+            let woke = tokio::time::timeout(Duration::from_secs(10), woke);
+            assert!(woke.await.is_err(), "Woke a home focus doesn't");
+        }
     }
 
     /// A checkout's page fails or closes unpaid, and the plan stays none.

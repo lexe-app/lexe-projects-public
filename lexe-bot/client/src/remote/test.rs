@@ -81,7 +81,10 @@ use ring::{
 use secrecy::ExposeSecret;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use tokio::{runtime::Handle, time::timeout};
+use tokio::{
+    runtime::Handle,
+    time::{timeout, timeout_at},
+};
 
 use super::Ctx;
 use crate::{
@@ -1469,8 +1472,10 @@ impl Watch {
 
     /// Applies updates until `done` holds.
     async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        // A minute in all, as the homes' poll never lets the updates stop.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         while !done(self) {
-            let next = timeout(Duration::from_secs(60), self.updates.next());
+            let next = timeout_at(deadline, self.updates.next());
             let update = next.await.unwrap_or_else(|_| panic!("No {what}"));
             match update.expect("The client lives") {
                 Update::Session { session } => self.session = Some(session),
@@ -2411,8 +2416,9 @@ async fn runs_out_of_credit() {
 }
 
 /// A wake refused for want of credit isn't asked again on focus until the
-/// account may spend more than the read after it found; the user's own wake
-/// asks again.
+/// account may spend more than the read after it found. Then the home that
+/// focus wakes is woken again, focus or not. The user's own wake asks again
+/// at once.
 #[tokio::test]
 async fn focus_doesnt_wake_a_home_out_of_credit() {
     let (client, platform) = client();
@@ -2448,8 +2454,6 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
     assert_eq!(platform.servers().refused_wakes, 1);
 
     platform.servers().balance_micro = 0;
-    watch.until("a higher balance", balance(0)).await;
-    client.dispatch(focus());
     servers_hold(&platform, "a wake asked again", refused(2)).await;
 
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2457,6 +2461,45 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
         home: home.to_string(),
     });
     servers_hold(&platform, "the user's wake", refused(3)).await;
+}
+
+/// A cloud home refused for want of credit, but not the one focus wakes,
+/// shows asleep again once a read finds the account may spend more, and
+/// isn't woken.
+#[tokio::test]
+async fn shows_a_refused_home_asleep_once_paid() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().balance_micro = -1;
+    sign_up(&client, &mut watch).await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(cloud)).await;
+    let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
+    watch.until("the laptop", shows(laptop)).await;
+    client.dispatch(Intent::SelectHome {
+        home: laptop.to_string(),
+    });
+    let state = |w: &Watch| {
+        let home = w.homes.iter().find(|h| h.id == cloud.to_string());
+        home.map(|h| h.state.clone())
+    };
+
+    client.dispatch(Intent::Wake {
+        home: cloud.to_string(),
+    });
+    let refused = Some(HomeState::Failed {
+        error: ErrorView::no_credit(Some(WhyOut::NoPlan)),
+    });
+    watch.until("refused", |w| state(w) == refused).await;
+
+    // Back from paying, the account is read at once.
+    platform.servers().balance_micro = 5_000_000;
+    client.dispatch(Intent::CheckPayment);
+    let asleep = Some(HomeState::Asleep);
+    watch.until("asleep", |w| state(w) == asleep).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let servers = platform.servers();
+    assert_eq!((servers.refused_wakes, servers.wakes), (1, 0));
 }
 
 /// A checkout's page opens, and once it is paid, a check reads it at once,
