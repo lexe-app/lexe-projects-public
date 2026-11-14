@@ -128,7 +128,7 @@ pub(crate) enum Session {
     OpenElsewhere {
         error: Option<ErrorView>,
     },
-    /// What the device keeps couldn't be read.
+    /// What the device keeps couldn't be read, or the client failed.
     Failed {
         error: ErrorView,
     },

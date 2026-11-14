@@ -214,13 +214,14 @@ One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does
 nothing until `use_here`, which on the web asks the one that has it to lock
 and let go. Natively, where processes can't ask, it only tries again.
-A client that can't read what the device keeps, or a browser without Web
-Locks, which can't keep the account to one tab, shows `failed`, with the
-error, and ignores every intent; restarting it, or reloading the page, tries
-again.
+A client that can't read what the device keeps, a browser without Web Locks,
+which can't keep the account to one tab, or a native client that failed on a
+bug shows `failed`, with the error, and ignores every intent; restarting it,
+or reloading the page, tries again.
 A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
-its `botd` starts; past that, a home that isn't up shows `asleep`.
+its `botd` starts; past that, it shows `failed`, as does a wake that failed,
+with why, until another wake or its session opens.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.
 

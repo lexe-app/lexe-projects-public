@@ -131,6 +131,10 @@ struct Servers {
     collateral: Option<Value>,
     /// What the host finds of the desktop's disk: blank, unless set.
     disk: Option<DataDiskState>,
+    /// Refuses to provision a host, as lexe.cloud with no host slot free.
+    no_host_slot: bool,
+    /// Panics on a sign-up, as a runtime without IO makes a request do.
+    panic_on_signup: bool,
 }
 
 /// A `botd`'s end of its sessions.
@@ -515,6 +519,9 @@ impl Servers {
     }
 
     fn provision_key(&mut self, body: &[u8]) -> Answer {
+        if self.no_host_slot {
+            return Err(refused(503, BotErrorKind::AtCapacity, "unavailable"));
+        }
         let request = parse::<ProvisionKeyRequest>(body)?;
         let host = self.host.as_mut().unwrap();
         let disk = self.disk.unwrap_or(DataDiskState::Blank);
@@ -893,6 +900,10 @@ impl Platform for TestPlatform {
         let now = self.now_ms() / 1000;
         let servers = self.servers.clone();
         Box::pin(async move {
+            let signup = request.url.ends_with("/v1/signup");
+            if signup && servers.lock().unwrap().panic_on_signup {
+                panic!("there is no reactor running");
+            }
             let append = request.url.ends_with("/log/append");
             while append && servers.lock().unwrap().hold_appends {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1540,10 +1551,14 @@ async fn wakes_and_provisions_the_cloud_home() {
         .await;
 
     // Its `botd` never comes up, and the relay says so: the client tries
-    // again while the home has time to start, then waits for a wake.
-    watch
-        .until("asleep", |w| state(w) == Some(HomeState::Asleep))
-        .await;
+    // again while the home has time to start, then shows that it failed,
+    // and waits for a wake.
+    let failed = |w: &Watch| match state(w) {
+        Some(HomeState::Failed { error }) =>
+            error.message == "The home started but did not connect",
+        _ => false,
+    };
+    watch.until("failed", failed).await;
     let relayed = platform.servers().relayed[&home];
     assert!(relayed > 1, "{relayed}");
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1584,6 +1599,57 @@ async fn wakes_and_provisions_the_cloud_home() {
             "account_pk": keys.1,
         })
     );
+}
+
+/// A wake that lexe.cloud refuses for want of a host shows why, and stays
+/// so while the server lists the home asleep, until a wake.
+#[tokio::test]
+async fn shows_why_a_wake_failed() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+
+    platform.servers().no_host_slot = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let no_room = |w: &Watch| match state(w) {
+        Some(HomeState::Failed { error }) =>
+            error.message.starts_with("No host has room"),
+        _ => false,
+    };
+    watch.until("no room", no_room).await;
+    // Past a few of the homes' polls.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asleep = watch.until("asleep", |w| state(w) == Some(HomeState::Asleep));
+    let asleep = tokio::time::timeout(Duration::from_millis(100), asleep);
+    assert!(asleep.await.is_err());
+    assert!(no_room(&watch));
+}
+
+/// A panic in a task of the client's fails the session, saying why, rather
+/// than leave it waiting for ever.
+#[tokio::test]
+async fn fails_the_session_on_a_panic() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    platform.servers().panic_on_signup = true;
+    client.dispatch(Intent::SignUp {
+        password: PASSWORD.to_owned(),
+        email: None,
+        invite: None,
+    });
+    watch
+        .until("failed", |w| match &w.session {
+            Some(SessionView::Failed { error }) =>
+                error.message.contains("there is no reactor running"),
+            _ => false,
+        })
+        .await;
 }
 
 /// A cloud home this client woke shows that it starts, never that it

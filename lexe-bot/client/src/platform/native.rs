@@ -67,7 +67,8 @@ pub trait SecretStore: Send + Sync + 'static {
 
 impl NativePlatform {
     /// A platform that keeps everything in memory, as the fake client needs.
-    /// Spawns on `runtime`, whose timer must be enabled.
+    /// Spawns on `runtime`, whose timer must be enabled, and its IO too for
+    /// any request.
     pub fn new(runtime: Handle) -> Self {
         let db = Connection::open_in_memory().expect("SQLite opens in memory");
         Self::with_db(runtime, db, None).expect("A new database is set up")
@@ -75,7 +76,7 @@ impl NativePlatform {
 
     /// A platform that keeps its database in directory `dir`, and secrets
     /// in `secrets` if given, else in the database. Spawns on `runtime`,
-    /// whose timer must be enabled.
+    /// whose IO and timer must both be enabled, as `enable_all` does.
     pub fn open(
         runtime: Handle,
         dir: &Path,

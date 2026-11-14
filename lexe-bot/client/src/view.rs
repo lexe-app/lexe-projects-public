@@ -49,8 +49,9 @@ pub enum SessionView {
     /// at a time may. `use_here` asks it to let go, and takes the account
     /// here; natively, where processes can't ask each other, it tries again.
     OpenElsewhere { error: Option<ErrorView> },
-    /// What this device keeps couldn't be read, so the client does nothing.
-    /// Restarting it, or reloading the page, tries again.
+    /// What this device keeps couldn't be read, or the client failed on a
+    /// bug, so it does nothing. Restarting it, or reloading the page, tries
+    /// again.
     Failed { error: ErrorView },
     /// Signed in, but locked until `unlock` with the password.
     Locked {

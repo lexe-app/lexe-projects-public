@@ -38,8 +38,8 @@ use x509_cert::Certificate;
 
 use crate::{
     config::Environment,
-    remote::{Ctx, TaskError, Token, fresh},
-    view::{HomeState, WakeStep},
+    remote::{Ctx, TaskError, Token, fresh, http::ApiError},
+    view::{ErrorKind, ErrorView, HomeState, WakeStep},
 };
 
 /// The relay's answer to `GET /relay/{instance}/attest`: lexe.cloud's
@@ -83,7 +83,18 @@ impl Ctx {
         match woken {
             Ok(()) | Err(TaskError::Stopped) => (),
             Err(e) => {
-                let error = e.view();
+                self.lock().starting.remove(&home);
+                // lexe.cloud says only "unavailable" when no host has room.
+                let error = match &e {
+                    TaskError::Api(ApiError::Refused {
+                        status: 503, ..
+                    }) => ErrorView::new(
+                        ErrorKind::Other,
+                        "No host has room for the cloud home now. Try \
+                             again in a few minutes.",
+                    ),
+                    e => e.view(),
+                };
                 self.connection(home, HomeState::Failed { error });
             }
         }

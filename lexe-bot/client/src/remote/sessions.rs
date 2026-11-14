@@ -158,7 +158,7 @@ impl Ctx {
                 (HomeKind::Cloud, _) => HomeState::Asleep,
                 _ => HomeState::Offline,
             };
-            self.connection(home.home, state);
+            self.show_idle(home.home, state);
         }
         Ok(())
     }
@@ -236,15 +236,23 @@ impl Ctx {
     }
 
     /// Shows `state` for `home`, whose session ended for good, unless a wake
-    /// under way shows its steps, or one since failed and shows why.
+    /// under way shows its steps.
     fn leave_session(&self, home: HomeId, state: HomeState) {
-        if self.lock().waking.contains(&home) {
-            return;
+        if !self.lock().waking.contains(&home) {
+            self.show_idle(home, state);
         }
+    }
+
+    /// Shows `state` for `home`, which has no session open, unless it shows
+    /// why its start failed: only a wake, or its session, says more.
+    fn show_idle(&self, home: HomeId, state: HomeState) {
         self.update_account(|account| {
             let connections = &mut account.state.connections;
-            if !matches!(connections.get(&home), Some(HomeState::Failed { .. }))
-            {
+            let failed = matches!(
+                connections.get(&home),
+                Some(HomeState::Failed { .. })
+            );
+            if !failed || matches!(state, HomeState::Waking { .. }) {
                 connections.insert(home, state);
             }
         });
@@ -290,9 +298,18 @@ impl Ctx {
                     continue;
                 }
                 Ok(Ended::NotConnected) => {
-                    let state = match self.is_cloud(home) {
-                        true => HomeState::Asleep,
-                        false => HomeState::Offline,
+                    // One this client started, whose session never opened
+                    // in the time it had, failed to start.
+                    let started = self.lock().starting.remove(&home);
+                    let state = match (started, self.is_cloud(home)) {
+                        (Some(_), _) => HomeState::Failed {
+                            error: ErrorView::new(
+                                ErrorKind::Other,
+                                "The home started but did not connect",
+                            ),
+                        },
+                        (None, true) => HomeState::Asleep,
+                        (None, false) => HomeState::Offline,
                     };
                     return self.leave_session(home, state);
                 }
@@ -347,6 +364,10 @@ impl Ctx {
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
+                    // Its `botd` answered, so the home started.
+                    if !useful {
+                        self.lock().starting.remove(&home);
+                    }
                     useful = true;
                     let event = session.recv(&message).map_err(|e| {
                         let message = format!("The home's session broke: {e}");

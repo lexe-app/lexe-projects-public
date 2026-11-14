@@ -181,7 +181,8 @@ impl Backend for Remote {
         let ctx = self.ctx(inner);
         let (intents, mut queued) = mpsc::unbounded();
         ctx.lock().intents = Some(intents);
-        inner.platform.spawn(Box::pin(async move {
+        let runner = ctx.clone();
+        runner.spawn_guarded(Box::pin(async move {
             if ctx.take_lease().await {
                 ctx.start().await;
             }
@@ -586,10 +587,35 @@ impl Ctx {
             .retain_mut(|task| matches!(task.done.try_recv(), Ok(None)));
         shared.tasks.push(Task { abort, done });
         drop(shared);
-        self.platform.spawn(Box::pin(async move {
+        self.spawn_guarded(Box::pin(async move {
             let _ = Abortable::new(task, registration).await;
             let _ = finished.send(());
         }));
+    }
+
+    /// Spawns `task`. Where a panic can be caught, natively, one in `task`
+    /// fails the session, saying why, rather than leave the client waiting
+    /// on it for ever.
+    fn spawn_guarded(&self, task: BoxFuture<'static, ()>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let task: BoxFuture<'static, ()> = {
+            use futures_util::FutureExt;
+            let ctx = self.clone();
+            let task = std::panic::AssertUnwindSafe(task).catch_unwind();
+            Box::pin(async move {
+                if let Err(panic) = task.await {
+                    let message = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("a bug");
+                    let message = format!("The client failed: {message}");
+                    let error = ErrorView::new(ErrorKind::Other, message);
+                    ctx.set_session(Session::Failed { error });
+                }
+            })
+        };
+        self.platform.spawn(task);
     }
 
     /// Starts an attempt to change the session, as an account intent does:
