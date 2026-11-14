@@ -53,6 +53,8 @@
 //!   [`AdjustRequest`] → nothing (204).
 //! - `POST /v1/admin/accounts/{account}/plan`, account (an admin's):
 //!   [`PlanRequest`] → [`PlanStatus`].
+//! - `POST /v1/admin/accounts/{account}/desktop/delete`, account (an admin's):
+//!   → nothing (204).
 //! - `POST /v1/admin/invites`, account (an admin's): [`InviteRequest`] →
 //!   [`InviteResponse`].
 //! - `GET /v1/admin/invites`, account (an admin's): → [`InvitesResponse`].
