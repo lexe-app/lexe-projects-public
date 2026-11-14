@@ -2236,8 +2236,8 @@ async fn deposits_once_the_first_wakes_disk_opens() {
 }
 
 /// A routine's run that stopped for an approval while its home sleeps shows
-/// waiting for the user, not working, until this device answers; then the
-/// answer is on its way.
+/// waiting for the user, in its chat and its routine, not working, until
+/// this device answers; then the answer is on its way.
 #[tokio::test]
 async fn shows_a_chat_waiting_for_you() {
     let (client, platform, mut watch) = signed_up().await;
@@ -2263,8 +2263,12 @@ async fn shows_a_chat_waiting_for_you() {
         let summary = w.chats.iter().find(|c| c.id == chat.to_string());
         summary.map(|c| c.run)
     };
+    let since = |w: &Watch| w.routines.first().and_then(|r| r.waiting_since);
     watch
         .until("waiting", |w| run(w) == Some(RunView::WaitingApproval))
+        .await;
+    watch
+        .until("since its call", |w| since(w) == Some(1_800_000_060_000))
         .await;
 
     client.dispatch(Intent::Approve {
@@ -2275,6 +2279,7 @@ async fn shows_a_chat_waiting_for_you() {
     watch
         .until("answering", |w| run(w) == Some(RunView::Queued))
         .await;
+    watch.until("answered", |w| since(w).is_none()).await;
 }
 
 /// A routine waits for a device while the user wants unattended wakes and

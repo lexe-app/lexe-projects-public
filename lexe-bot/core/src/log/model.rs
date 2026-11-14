@@ -151,6 +151,8 @@ pub struct PendingRequest {
     /// The home that must answer it.
     pub home: HomeId,
     pub request: Request,
+    /// For a routine's run, the routine and the time it runs for.
+    pub run: Option<RoutineRun>,
     /// For a turn's request, the user node that names it in `from`, once
     /// written. A `regenerate` has none.
     pub user_node: Option<NodeId>,
@@ -591,6 +593,7 @@ impl Model {
             at,
             home,
             request,
+            run,
             user_node: self.user_nodes.get(&name).copied(),
         };
         let state = RequestState {

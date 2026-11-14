@@ -4022,8 +4022,8 @@ mod test {
     }
 
     /// A routine's run that stopped for an approval while its home sleeps
-    /// shows waiting for the user, not working, until this device answers;
-    /// then the answer is on its way.
+    /// shows waiting for the user, in its chat and its routine, not working,
+    /// until this device answers; then the answer is on its way.
     #[tokio::test(start_paused = true)]
     async fn shows_a_chat_waiting_for_you() {
         let client = client(Scenario::RoutineWaits);
@@ -4036,6 +4036,10 @@ mod test {
         ui.until("the routine's chat", |m| summary(m).is_some())
             .await;
         assert_eq!(run(&ui.mirror), Some(RunView::WaitingApproval));
+        // It has waited since its call, after its run began.
+        let since = |m: &Mirror| m.routines[0].waiting_since;
+        let began = ui.mirror.routines[0].last_run.unwrap();
+        assert!(since(&ui.mirror) > Some(began));
 
         let chat = summary(&ui.mirror).unwrap().id;
         client.dispatch(Intent::OpenChat {
@@ -4059,6 +4063,7 @@ mod test {
         });
         ui.until("answering", |m| run(m) == Some(RunView::Queued))
             .await;
+        assert_eq!(since(&ui.mirror), None);
     }
 
     /// A new chat wakes the cloud home, which streams a reply with a tool

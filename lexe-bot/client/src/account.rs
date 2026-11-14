@@ -741,6 +741,17 @@ impl AccountState {
         }
     }
 
+    /// Since when `routine`'s run has waited for the user at a gated call,
+    /// in unix milliseconds.
+    fn waiting_since(&self, routine: &Routine) -> Option<u64> {
+        let mut pending = self.model.pending(&routine.home);
+        let chat = pending.find_map(|asked| {
+            asked.run.filter(|run| run.routine == routine.id)?;
+            asked.request.chat()
+        })?;
+        self.waiting_call(&chat).map(|call| call.at)
+    }
+
     /// The gated tool call at `chat`'s head, which its open turn waits at
     /// until the user answers, unless this device's answer is on its way.
     fn waiting_call(&self, chat: &ChatId) -> Option<&Node> {
@@ -1252,6 +1263,7 @@ impl AccountState {
             enabled: routine.enabled,
             pending,
             last_run: self.model.last_run(&routine.id),
+            waiting_since: self.waiting_since(routine),
             // With the wish off, no device has it run.
             waits_for_device: routine.enabled
                 && self.unattended()
