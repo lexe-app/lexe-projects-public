@@ -11,7 +11,9 @@ use std::{collections::BTreeSet, time::Duration};
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
-    api::{BotErrorKind, ErrorResponse, HomesResponse, TokenMessage},
+    api::{
+        BotErrorKind, ErrorResponse, HomeStatus, HomesResponse, TokenMessage,
+    },
     ids::{AccountNumber, HomeId},
     log::{Body, HomeKind},
     session::{
@@ -120,27 +122,42 @@ impl Ctx {
         }
     }
 
-    /// Reads the homes from the server: connects to those up, and shows the
-    /// rest.
+    /// Reads the homes from the server, and acts on what it says.
     async fn read_homes(&self) -> Result<(), TaskError> {
         let token = self.token().await?;
         let homes = self
             .bot
             .get::<HomesResponse>("/homes", Some(&token))
             .await?;
+        self.lock().listed_homes = homes.homes.clone();
+        self.show_homes(homes.homes).await
+    }
+
+    /// Acts again on what the server last said of the homes, once the
+    /// replica is up to date: a home that the log names only now, as after
+    /// a sign-in, waits for no other read.
+    pub(super) async fn relist_homes(&self) -> Result<(), TaskError> {
+        let listed = self.lock().listed_homes.clone();
+        self.show_homes(listed).await
+    }
+
+    /// Connects to the homes that `homes` says are up, and shows the rest.
+    async fn show_homes(
+        &self,
+        homes: Vec<HomeStatus>,
+    ) -> Result<(), TaskError> {
         if let Err(e) = self.repair_home().await {
             self.error(e);
         }
         // Only a home the log names is reached: the server's word adds none.
         let known = self.read_account(|account| {
             let model = &account.state.model;
-            let homes = homes.homes.iter();
+            let homes = homes.iter();
             let known = homes
                 .filter(|h| model.home(&h.home).is_some_and(|h| !h.retired));
             known.map(|h| h.home).collect::<BTreeSet<_>>()
         })?;
-        for home in homes.homes.into_iter().filter(|h| known.contains(&h.home))
-        {
+        for home in homes.into_iter().filter(|h| known.contains(&h.home)) {
             if home.connected {
                 self.connect(home.home);
                 continue;

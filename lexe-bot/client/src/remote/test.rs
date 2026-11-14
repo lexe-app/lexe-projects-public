@@ -117,6 +117,11 @@ struct Servers {
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
     hold_appends: bool,
+    /// Holds reads of the log until cleared.
+    hold_log_reads: bool,
+    /// Holds reads of the homes until cleared, and counts those answered.
+    hold_homes: bool,
+    homes_reads: u32,
     /// Appends each request's records in reverse, as a server that reorders
     /// them would.
     reverse_appends: bool,
@@ -360,6 +365,7 @@ impl Servers {
 
     fn list_homes(&mut self, bearer: Option<Bearer>) -> Answer {
         let account = bot_account(bearer)?;
+        self.homes_reads += 1;
         let owner = |home| self.owners.get(home).is_none_or(|a| *a == account);
         let homes = self.homes.iter().filter(|(home, _)| owner(home));
         let homes = homes.map(|(home, put)| HomeStatus {
@@ -942,8 +948,13 @@ impl Platform for TestPlatform {
             if signup && servers.lock().unwrap().panic_on_signup {
                 panic!("there is no reactor running");
             }
-            let append = request.url.ends_with("/log/append");
-            while append && servers.lock().unwrap().hold_appends {
+            let url = &request.url;
+            let held = |servers: &Servers| {
+                (url.ends_with("/log/append") && servers.hold_appends)
+                    || (url.contains("/log/read") && servers.hold_log_reads)
+                    || (url.ends_with("/v1/homes") && servers.hold_homes)
+            };
+            while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             let mut servers = servers.lock().unwrap();
@@ -1726,6 +1737,104 @@ async fn fails_the_session_on_a_panic() {
             _ => false,
         })
         .await;
+}
+
+/// The first answer about the homes after a sign-in on a new device, which
+/// comes before the log does, opens the session of a cloud home it lists as
+/// connected once the log has it, with no second read; likewise after an
+/// unlock, whose replica already names the home.
+#[tokio::test]
+async fn acts_on_the_first_answer_about_the_homes() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let writer = Writer::of(&client);
+    platform.servers().botds.insert(
+        home,
+        FakeBotd {
+            psk: writer.agent.derive_session_psk(&home),
+            config: HomeSessionConfig {
+                home,
+                account_pk: *writer.account_key.public_key(),
+                paired: None,
+            },
+            code: None,
+            received: Arc::new(Mutex::new(Vec::new())),
+        },
+    );
+    drop(watch);
+    drop(client);
+
+    // The homes are answered once while the log waits; then the log, but
+    // no other read of the homes.
+    let first_answer = async |platform: &TestPlatform| {
+        for _ in 0..500 {
+            if platform.servers().homes_reads > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut servers = platform.servers();
+        assert_eq!(servers.homes_reads, 1);
+        servers.hold_homes = true;
+        servers.hold_log_reads = false;
+    };
+    let online = |w: &Watch| {
+        let found = w.homes.iter().find(|h| h.id == home.to_string());
+        matches!(found.map(|h| &h.state), Some(HomeState::Online { .. }))
+    };
+    let other = Arc::new(TestPlatform {
+        native: NativePlatform::new(Handle::current()),
+        servers: platform.servers.clone(),
+        full: AtomicBool::new(false),
+        leases: Arc::default(),
+        clearing: Clearing::default(),
+    });
+    {
+        let mut servers = other.servers();
+        servers.hold_log_reads = true;
+        servers.homes_reads = 0;
+    }
+    let client = Client::new(config(), other.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.dispatch(Intent::SignIn {
+        account: number.to_string(),
+        password: PASSWORD.to_owned(),
+    });
+    first_answer(&other).await;
+    let first = tokio::time::timeout(
+        Duration::from_secs(5),
+        watch.until("online", online),
+    );
+    assert!(first.await.is_ok(), "Not online on the first answer");
+
+    // An unlock reads the replica, which names the home already.
+    other.servers().hold_homes = false;
+    client.dispatch(Intent::Lock);
+    watch
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { .. })) && !online(w)
+        })
+        .await;
+    {
+        let mut servers = other.servers();
+        servers.hold_log_reads = true;
+        servers.homes_reads = 0;
+    }
+    client.dispatch(Intent::Unlock {
+        password: PASSWORD.to_owned(),
+    });
+    first_answer(&other).await;
+    let first = tokio::time::timeout(
+        Duration::from_secs(5),
+        watch.until("online again", online),
+    );
+    assert!(first.await.is_ok(), "Not online on the first answer");
+    other.servers().hold_homes = false;
 }
 
 /// A cloud home this client woke shows that it starts, never that it

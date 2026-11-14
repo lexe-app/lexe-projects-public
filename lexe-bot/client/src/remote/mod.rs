@@ -29,7 +29,8 @@ use futures_util::{
 };
 use lexe_bot_core::{
     api::{
-        AuthRequest, AuthResponse, ModelsResponse, SignedPayload, SignedRequest,
+        AuthRequest, AuthResponse, HomeStatus, ModelsResponse, SignedPayload,
+        SignedRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
@@ -106,6 +107,8 @@ struct Shared {
     /// Each cloud home's tenant follower, by the token it holds while it is
     /// the home's one.
     following: BTreeMap<HomeId, Arc<()>>,
+    /// What the server last said of the homes.
+    listed_homes: Vec<HomeStatus>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the outbox's keeper that the outbox changed.
@@ -647,6 +650,7 @@ impl Ctx {
             shared.starting.clear();
             shared.failed_starts.clear();
             shared.following.clear();
+            shared.listed_homes.clear();
             shared.outbox = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };

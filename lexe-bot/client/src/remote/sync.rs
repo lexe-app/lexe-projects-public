@@ -301,6 +301,9 @@ impl Ctx {
         let start = serde_json::to_string(&start).expect("Serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(start));
         self.set_sync(SyncState::Live);
+        if let Err(e) = self.relist_homes().await {
+            self.error(e);
+        }
 
         let socket = helpers::batches(rx)
             .map(Input::Socket)
