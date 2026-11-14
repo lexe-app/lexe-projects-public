@@ -5,7 +5,7 @@
   networking.hostName = "lexe-cloud-host";
 
   lexe-cloud = {
-    release.version = "0.0.11";
+    release.version = "0.0.12";
 
     # The key service releases deposits only to hosts on releases in
     # staging's log, the only one so far. An image trusts one log, so prod's
