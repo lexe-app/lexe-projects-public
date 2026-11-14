@@ -91,6 +91,10 @@ impl Tool for SearchTool {
         None
     }
 
+    fn runs_programs(&self) -> bool {
+        true
+    }
+
     fn snippet(&self) -> Option<&str> {
         Some("Search file contents for patterns (respects .gitignore)")
     }

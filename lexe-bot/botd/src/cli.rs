@@ -387,7 +387,7 @@ pub async fn status(
         halted,
         log,
         mode,
-        commands_ask,
+        sandbox_off,
         unauthentic,
         unauthentic_last,
         ..
@@ -398,8 +398,12 @@ pub async fn status(
         _ => "ask: calls that change things ask for approval",
     };
     println!("mode      {mode}");
-    if *commands_ask {
-        println!("          commands ask on this machine whatever the mode");
+    match sandbox_off {
+        None => println!("sandbox   in force: commands run in it"),
+        Some(why) => {
+            println!("SANDBOX   off: {}", helpers::shown(why));
+            println!("          so commands and searches always ask");
+        }
     }
     if let Some(why) = halted {
         println!("HALTED    {}", helpers::shown(why));
@@ -808,7 +812,7 @@ mod test {
             halted: None,
             log: None,
             mode: Mode::Ask,
-            commands_ask: false,
+            sandbox_off: None,
             unauthentic: 0,
             unauthentic_last: Vec::new(),
         };

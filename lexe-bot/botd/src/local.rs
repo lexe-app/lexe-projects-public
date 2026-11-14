@@ -117,9 +117,9 @@ pub struct About {
     pub log: Option<String>,
     /// The mode the settings give, which gates the agent's calls.
     pub mode: Mode,
-    /// Whether every command asks for approval whatever the mode, as on a
-    /// machine.
-    pub commands_ask: bool,
+    /// Why the sandbox is off, if it is: every call that runs a program then
+    /// asks for approval, whatever the mode.
+    pub sandbox_off: Option<String>,
     /// How many records were read that no writer signed, or that don't
     /// open, which only a writer's bug or the server's tampering makes.
     pub unauthentic: u64,
@@ -248,7 +248,7 @@ impl Conn {
             halted: home.log.halted(),
             log: home.log.unavailable(),
             mode,
-            commands_ask: home.commands_ask(),
+            sandbox_off: home.sandbox_off.clone(),
             unauthentic: unauthentic.count,
             unauthentic_last: unauthentic.last.into(),
         });

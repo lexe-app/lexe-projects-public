@@ -52,6 +52,12 @@ pub trait Tool: Send + Sync {
         &[]
     }
 
+    /// Whether a call runs a program on the computer, which no check of
+    /// the paths it is given can see into.
+    fn runs_programs(&self) -> bool {
+        false
+    }
+
     /// Whether a stop may cancel a call once it runs. A call that can't be
     /// left halfway, such as a payment, can't be, and the stop waits for
     /// it.
@@ -233,6 +239,8 @@ mod test {
             assert_eq!(declaration["function"]["parameters"]["type"], "object");
             assert!(tool.snippet().is_some());
             let changes = ["shell", "edit", "write"].contains(&tool.name());
+            let runs = ["shell", "search"].contains(&tool.name());
+            assert_eq!(tool.runs_programs(), runs, "{}", tool.name());
             let input = json!({});
             assert_eq!(tool.gate(Mode::Auto, &input), None);
             for mode in [Mode::Ask, Mode::Unknown] {

@@ -149,19 +149,22 @@ impl Wiring for RealWiring {
 /// The built-in tools as a machine home within `walls` has them, its
 /// relative paths resolving against `home`. `search` refuses the places
 /// hidden from the agent, as it runs through `exec`, which no file call
-/// sees, and each tool that runs a command asks for approval whatever the
-/// mode.
+/// sees. While the sandbox is off, each tool that runs a program, `search`
+/// as well as `shell`, asks for approval whatever the mode, as nothing then
+/// keeps its processes from what `botd` keeps.
 pub fn machine_tools(home: &Path, walls: &Walls) -> Vec<Arc<dyn Tool>> {
     let hidden = Arc::new(Hidden::new(home, walls));
     let guarded = |tool: Arc<dyn Tool>| -> Arc<dyn Tool> {
-        match tool.name() {
+        let tool: Arc<dyn Tool> = match tool.name() {
             "search" => Arc::new(GuardedSearch {
                 search: tool,
                 hidden: hidden.clone(),
             }),
-            name if helpers::COMMANDS.contains(&name) =>
-                Arc::new(AlwaysAsk(tool)),
             _ => tool,
+        };
+        match tool.runs_programs() && walls.off().is_some() {
+            true => Arc::new(AlwaysAsk(tool)),
+            false => tool,
         }
     };
     tools::builtin().into_iter().map(guarded).collect()
@@ -275,8 +278,8 @@ impl Hidden {
     }
 }
 
-/// A tool that asks for approval whatever the mode: on a machine, one that
-/// runs a command.
+/// A tool that asks for approval whatever the mode: on a machine whose
+/// sandbox is off, one that runs a program.
 struct AlwaysAsk(Arc<dyn Tool>);
 
 #[async_trait]
@@ -295,6 +298,10 @@ impl Tool for AlwaysAsk {
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         self.0.gate(mode, input).or(Some(Gate::Approval))
+    }
+
+    fn runs_programs(&self) -> bool {
+        self.0.runs_programs()
     }
 
     fn snippet(&self) -> Option<&str> {
@@ -395,6 +402,10 @@ impl Tool for GuardedSearch {
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         self.search.gate(mode, input)
+    }
+
+    fn runs_programs(&self) -> bool {
+        self.search.runs_programs()
     }
 
     fn snippet(&self) -> Option<&str> {
@@ -531,9 +542,6 @@ impl Hidden {
 mod helpers {
     use super::*;
 
-    /// The tools that run a command, which no file guard can check.
-    pub(super) const COMMANDS: [&str; 1] = ["shell"];
-
     /// `path` as the agent's tools take it: `~` is the home, and a leading
     /// `@` goes.
     pub(super) fn tool_path(path: &str) -> PathBuf {
@@ -577,6 +585,9 @@ mod helpers {
 #[cfg(test)]
 mod test {
     use std::fs;
+
+    use lexe_bot_agent::test_utils::{MemoryComputer, RecordingSink};
+    use serde_json::json;
 
     use super::*;
     use crate::sandbox::Sandbox;
@@ -634,26 +645,80 @@ mod test {
         assert_eq!(kept, b"./notes.txt\x001:the hex\n--\n");
     }
 
-    /// On a machine, `shell` asks for approval even in `auto` mode, and
-    /// `search` is guarded; on a cloud home, they are as they come.
+    /// On a machine whose sandbox is off, `shell` asks for approval even in
+    /// `auto` mode; in the sandbox, and on a cloud home, it doesn't.
     #[test]
-    fn machine_tools_ask_for_commands() {
+    fn machine_programs_ask_outside_the_sandbox() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = |sandbox| {
+            let walls = Walls {
+                protected: Vec::new(),
+                sandbox,
+                env: Vec::new(),
+            };
+            machine_tools(temp.path(), &walls)
+        };
+        let off = machine(Sandbox::Off("Off for the test".to_owned()));
+        let in_force = machine(Sandbox::InForce(Vec::new()));
+        let gate = |tools: &[Arc<dyn Tool>], name: &str, mode| {
+            let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+            tool.gate(mode, &serde_json::json!({ "command": "ls" }))
+        };
+        assert_eq!(gate(&off, "shell", Mode::Auto), Some(Gate::Approval));
+        assert_eq!(gate(&off, "shell", Mode::Ask), Some(Gate::Approval));
+        assert_eq!(gate(&in_force, "shell", Mode::Auto), None);
+        assert_eq!(gate(&in_force, "shell", Mode::Ask), Some(Gate::Approval));
+        assert_eq!(gate(&tools::builtin(), "shell", Mode::Auto), None);
+        assert_eq!(gate(&off, "search", Mode::Auto), Some(Gate::Approval));
+        assert_eq!(gate(&in_force, "search", Mode::Auto), None);
+        assert_eq!(gate(&off, "read", Mode::Auto), None);
+        assert_eq!(off.len(), tools::builtin().len());
+    }
+
+    /// Each machine tool that runs a program, found by running it, asks for
+    /// approval in `auto` mode while the sandbox is off.
+    #[tokio::test]
+    async fn every_tool_that_runs_a_program_asks_outside_the_sandbox() {
         let temp = tempfile::tempdir().unwrap();
         let walls = Walls {
             protected: Vec::new(),
             sandbox: Sandbox::Off("Off for the test".to_owned()),
             env: Vec::new(),
         };
-        let machine = machine_tools(temp.path(), &walls);
-        let gate = |tools: &[Arc<dyn Tool>], name: &str, mode| {
-            let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
-            tool.gate(mode, &serde_json::json!({ "command": "ls" }))
-        };
-        assert_eq!(gate(&machine, "shell", Mode::Auto), Some(Gate::Approval));
-        assert_eq!(gate(&machine, "shell", Mode::Ask), Some(Gate::Approval));
-        assert_eq!(gate(&tools::builtin(), "shell", Mode::Auto), None);
-        assert_eq!(gate(&machine, "read", Mode::Auto), None);
-        assert_eq!(machine.len(), tools::builtin().len());
+        let mut running = Vec::new();
+        for tool in machine_tools(temp.path(), &walls) {
+            let input = sample(&tool.schema());
+            let computer = MemoryComputer::new(ComputerState::Ready);
+            let mut sink = RecordingSink::default();
+            let item = NodeId::from_array([1; 16]);
+            let mut cx = ToolContext::new(&computer, &mut sink, item);
+            let _ = tool.run(input.clone(), &mut cx).await;
+            if !computer.execs().is_empty() {
+                let name = tool.name();
+                let gate = tool.gate(Mode::Auto, &input);
+                assert_eq!(gate, Some(Gate::Approval), "{name}");
+                running.push(name.to_owned());
+            }
+        }
+        assert_eq!(running, ["shell", "search"]);
+    }
+
+    /// An input that `schema` takes, with each required field filled.
+    fn sample(schema: &Value) -> Value {
+        match schema["type"].as_str() {
+            Some("object") => {
+                let required = schema["required"].as_array();
+                let fields = required.into_iter().flatten().map(|name| {
+                    let name = name.as_str().unwrap();
+                    (name.to_owned(), sample(&schema["properties"][name]))
+                });
+                Value::Object(fields.collect())
+            }
+            Some("array") => json!([sample(&schema["items"])]),
+            Some("integer" | "number") => json!(1),
+            Some("boolean") => json!(false),
+            _ => json!("x"),
+        }
     }
 
     /// A search's line is cut to its start, however long, and the lines

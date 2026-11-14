@@ -181,6 +181,10 @@ impl Running {
         let harness = wiring.harness(tap.clone(), tools, &site);
         let prompt = harness.prompt();
         let computer = wiring.computer(&site);
+        let sandbox_off = match &site {
+            Site::Machine(walls) => walls.off().map(str::to_owned),
+            Site::Cloud(_) => None,
+        };
         let home = Arc::new(Home {
             psk: secret.derive_session_psk(&id),
             config,
@@ -194,6 +198,7 @@ impl Running {
             prompt,
             pairing,
             secrets,
+            sandbox_off,
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
             in_use: InUse::default(),

@@ -63,6 +63,10 @@ impl Tool for ShellTool {
         changes(mode)
     }
 
+    fn runs_programs(&self) -> bool {
+        true
+    }
+
     fn snippet(&self) -> Option<&str> {
         Some("Execute bash commands (ls, grep, find, etc.)")
     }

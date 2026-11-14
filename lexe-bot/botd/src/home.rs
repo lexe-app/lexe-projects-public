@@ -47,6 +47,9 @@ pub struct Home {
     pub pairing: Option<Mutex<Pairing>>,
     /// What the home holds in confidence.
     pub secrets: Arc<Secrets>,
+    /// Why a machine home's sandbox is off, if it is: every call that runs
+    /// a program then asks for approval, whatever the mode.
+    pub sandbox_off: Option<String>,
     /// The turns the user stopped, by their openers, whose acks the log
     /// doesn't show yet.
     pub stopped_turns: Mutex<BTreeSet<RecordRef>>,
@@ -96,13 +99,6 @@ impl Home {
             Some(Mode::Auto) => Mode::Auto,
             _ => Mode::Ask,
         }
-    }
-
-    /// Whether every command asks for approval, whatever the mode: on a
-    /// machine, as the agent's processes can reach what `botd` keeps until
-    /// they run in a sandbox.
-    pub fn commands_ask(&self) -> bool {
-        matches!(self.place, Place::Machine { .. })
     }
 
     /// Whether the home is stopping.

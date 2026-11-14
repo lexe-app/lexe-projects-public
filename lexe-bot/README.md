@@ -141,8 +141,9 @@ It starts in one of two ways:
   sandbox that keeps them from what `botd` keeps (below).
   Nothing `botd` was given in confidence is in their environment, and its
   file tools and `search` refuse the places the sandbox protects.
-  Every command still asks for approval on a machine, even in `auto` mode,
-  as `botd status` says; a cloud home's commands run in the tenant's
+  While the sandbox is off, every call that runs a program, `search` as
+  well as `shell`, asks for approval on a machine, even in `auto` mode, as
+  `botd status` says; a cloud home's commands run in the tenant's
   container, and ask as the mode says.
 
 Nothing a home holds in confidence leaves it: the agent secret, the home
@@ -335,10 +336,12 @@ AppArmor, and Docker's default seccomp profile refuses.
 `botd run` builds both, and the file tools' refusals, from one list of
 places, then probes the sandbox: a command in it must see nothing of the
 state directory.
-If it does, or the sandbox can't run, the sandbox is off, and `botd run`
-logs why.
+If it does, or the sandbox can't run, the sandbox is off: `botd run` logs
+why, and `botd status` says so.
 `--no-sandbox`, for tests, turns it off too.
-Every command still asks for approval, even in `auto` mode.
+In `auto` mode a machine's commands, and the programs `search` runs, run
+without asking only while the sandbox is in force; while it is off, each
+call that runs a program asks for approval, as in `ask` mode.
 
 A command in the sandbox can't:
 

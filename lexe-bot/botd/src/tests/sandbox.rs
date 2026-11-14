@@ -18,7 +18,10 @@ use lexe_bot_agent::{
     test_utils::{RecordingSink, checks},
     tools::{Tool, ToolContext},
 };
-use lexe_bot_core::ids::NodeId;
+use lexe_bot_core::{
+    ids::NodeId,
+    log::{Gate, Mode},
+};
 use lexe_byte_array::ByteArray;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -559,6 +562,23 @@ async fn descendants_fare_alike_in_and_out() {
             LocalComputer::fenced(home.path().to_owned(), world.walls.fence());
         checks::check_computer(&computer, home.path()).await;
         checks::check_descendants(&computer).await;
+    }
+}
+
+/// In auto mode, commands run without asking only where the sandbox is in
+/// force. In ask mode they always ask.
+#[tokio::test]
+async fn auto_mode_runs_commands_only_in_the_sandbox() {
+    for sandbox in [true, false] {
+        let world = World::new(sandbox).await;
+        let shell = world.tools.iter().find(|t| t.name() == "shell").unwrap();
+        let input = json!({ "command": "ls" });
+        let auto = match world.walls.sandbox {
+            Sandbox::InForce(_) => None,
+            Sandbox::Off(_) => Some(Gate::Approval),
+        };
+        assert_eq!(shell.gate(Mode::Auto, &input), auto, "{sandbox}");
+        assert_eq!(shell.gate(Mode::Ask, &input), Some(Gate::Approval));
     }
 }
 
