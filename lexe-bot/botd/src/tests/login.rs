@@ -237,7 +237,8 @@ fn unasked(name: &str) -> anyhow::Result<String> {
 
 /// A login whose append's answer is lost, or that fails at the backend
 /// without being refused, keeps what it made, and finishes later without
-/// writing its home's record twice.
+/// writing its home's record twice, or asking the backend for a home the
+/// log names already.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unfinished_login_finishes() {
     crate::install_crypto();
@@ -270,9 +271,15 @@ async fn an_unfinished_login_finishes() {
         // No home starts until the login finishes.
         assert!(Start::machine(&dir).is_err());
 
+        // A resume that finds the home's record in the log is done, whatever
+        // the backend would now say of the home.
+        if lost {
+            backend.refuse_puts(1);
+        }
         let config = login::finish(&locked, &unfinished, &password)
             .await
             .unwrap();
+        backend.refuse_puts(0);
         assert_eq!(config, unfinished.config);
         assert_eq!(login::find(&locked).unwrap(), Found::Home(config));
         assert_eq!(backend.log().len(), records);

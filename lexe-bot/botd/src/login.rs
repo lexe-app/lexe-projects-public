@@ -253,8 +253,8 @@ pub async fn login(
 }
 
 /// Finishes `unfinished`, the login in the state directory `locked` holds,
-/// with the account's `password`: tells the backend of the home again, and
-/// writes its `home` record unless the log has it already.
+/// with the account's `password`: done if the log has the home's record
+/// already, else it tells the backend of the home again and writes it.
 pub async fn finish(
     locked: &Locked,
     unfinished: &Unfinished,
@@ -503,16 +503,17 @@ mod helpers {
     }
 
     /// Tells the backend of `unfinished`'s home, then writes its `home`
-    /// record, unless `check` finds the log has it already, so that the log
-    /// names only homes the backend routes to; then `config.json`, which
-    /// ends the login. A failure the backend surely refused undoes the
-    /// login; any other leaves it for [`finish`].
+    /// record, so that the log names only homes the backend routes to; then
+    /// `config.json`, which ends the login. A login `resumed` reads the log
+    /// first, and is done if it has the record. A failure the backend surely
+    /// refused undoes the login, as nothing names the home then; any other
+    /// leaves it for [`finish`].
     pub(super) async fn add(
         locked: &Locked,
         unfinished: &Unfinished,
         account_key: ed25519::KeyPair,
         kept: &Kept,
-        check: bool,
+        resumed: bool,
     ) -> anyhow::Result<HomeConfig> {
         let Unfinished { config, name } = unfinished;
         let home = config.home;
@@ -533,8 +534,7 @@ mod helpers {
         };
 
         let added = async {
-            backend.put_home(home, &put).await?;
-            let named = match check {
+            let named = match resumed {
                 true =>
                     named(config, &kept.secret).await.map_err(Failed::Other)?,
                 false => None,
@@ -545,6 +545,7 @@ mod helpers {
                     "The log names home {home} with another key"
                 ))),
                 None => {
+                    backend.put_home(home, &put).await?;
                     backend.append(vec![sealed]).await?;
                     Ok(())
                 }

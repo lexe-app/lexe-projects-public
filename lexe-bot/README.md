@@ -199,10 +199,12 @@ signed with the account key, and writes `config.json` last, so that no
 `botd run` starts a home the log doesn't name.
 A login that fails once the backend may have heard of the home removes
 nothing, as the log may name the home with the only key it has; the next
-`botd login` asks for the password again and finishes it, writing the
-`home` record only if the log lacks it.
-One the backend surely refused removes what it made, and asks the backend
-to forget the home.
+`botd login` asks for the password again and finishes it: it reads the log
+first, and is done if the log has the home's record; only if it lacks it
+does it tell the backend of the home again and write the record.
+One the backend surely refused, while nothing names its home, removes what
+it made, and asks the backend to forget the home.
+If the log can't be read, the login stays unfinished.
 It keeps neither the seed nor the account key, so a running home never
 holds them; they live only in that short process, which can't dump core
 (nor, on Linux, be attached to by the user's other processes), until it

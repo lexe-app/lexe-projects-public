@@ -100,6 +100,8 @@ struct Fake {
     /// How many appends to refuse as a bad request, as a backend does one
     /// it won't ever take.
     reject_appends: AtomicUsize,
+    /// How many `PUT /v1/homes/{home}` to refuse as bad requests.
+    refuse_puts: AtomicUsize,
     /// Whether `DELETE /v1/homes/{home}` answers 405, as on a backend
     /// without the route.
     lack_deletes: AtomicBool,
@@ -177,6 +179,7 @@ impl FakeBackend {
             password: Mutex::new(None),
             home_quota: Mutex::new(None),
             reject_appends: AtomicUsize::new(0),
+            refuse_puts: AtomicUsize::new(0),
             lack_deletes: AtomicBool::new(false),
             mix_up_accounts: AtomicBool::new(false),
         });
@@ -224,6 +227,11 @@ impl FakeBackend {
     /// Refuses the next `appends` as bad requests.
     pub fn reject_appends(&self, appends: usize) {
         self.state.reject_appends.store(appends, Ordering::SeqCst);
+    }
+
+    /// Refuses the next `puts` of a home as bad requests.
+    pub fn refuse_puts(&self, puts: usize) {
+        self.state.refuse_puts.store(puts, Ordering::SeqCst);
     }
 
     /// Answers each `DELETE /v1/homes/{home}` with 405, as a backend
@@ -706,6 +714,9 @@ async fn put_home(
 ) -> Response {
     if !fake.authorized(&headers) {
         return unauthorized();
+    }
+    if take(&fake.refuse_puts) {
+        return error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
     }
     let status = HomeStatus {
         home,
