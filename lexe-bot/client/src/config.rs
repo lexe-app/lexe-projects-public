@@ -76,15 +76,12 @@ impl Config {
         let release_log = include_str!("config/staging-release-log.json");
         Self {
             environment: Environment::Staging,
-            // TODO(ai): staging lexe.bot's URL, once it is deployed.
             backend_url: "https://staging.lexe.bot".to_owned(),
             cloud_url: "https://staging.lexe.cloud".to_owned(),
             release_log: Some(
                 serde_json::from_str(release_log).expect("A log policy"),
             ),
-            // TODO(ai): the address at which the host image serves its
-            // verifying proxy, once the image carries it.
-            cloud_provider_url: "http://127.0.0.1:8080/v1".to_owned(),
+            cloud_provider_url: "http://127.0.0.1:7445/v1".to_owned(),
             device_name,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
