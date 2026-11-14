@@ -201,7 +201,9 @@ holds them; they live only in that short process, which can't dump core
 (nor, on Linux, be attached to by the user's other processes), until it
 exits.
 `--backend` and `--provider` name lexe.bot's backend and the model provider,
-staging's and Tinfoil's unless given.
+staging's and Tinfoil's unless given; each takes https, or plain http only
+on this machine, and login and logout show them before they ask for the
+password.
 A machine that is already a home says so, and changes nothing.
 Login and logout lock the state directory while they work in it, so a
 second one there at the same time is refused.

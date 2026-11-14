@@ -208,12 +208,22 @@ pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
     start::create_state_dir(state_dir)?;
     let state_dir = Locked::take(state_dir)?;
     login::ensure_not_home(&state_dir)?;
+    let Login {
+        backend_url,
+        provider_url,
+        name,
+        ..
+    } = options;
+    login::ensure_private(backend_url)?;
+    login::ensure_private(provider_url)?;
+    let name = helpers::shown(name);
+    println!("Logging this machine in to {backend_url} as \"{name}\",");
+    println!("whose model provider is {provider_url}.");
     let account = helpers::ask("Account number: ")?;
     let account = account.parse::<AccountNumber>()?;
     let password = helpers::ask_password()?;
     let config = login::login(&state_dir, options, account, &password).await?;
     let HomeConfig { home, account, .. } = config;
-    let name = helpers::shown(&options.name);
     println!(
         "This machine is now home {home}, \"{name}\", of account {account}."
     );
@@ -231,8 +241,14 @@ pub async fn logout(
     let service = Service::of(state_dir, service)?;
     let config = helpers::config(state_dir)?;
     let locked = Locked::take(state_dir)?;
-    let HomeConfig { home, account, .. } = config;
-    println!("Logging home {home} of account {account} out.");
+    let HomeConfig {
+        home,
+        account,
+        ref backend_url,
+        ..
+    } = config;
+    login::ensure_private(backend_url)?;
+    println!("Logging home {home} of account {account} out of {backend_url}.");
     let password = helpers::ask_password()?;
     login::retire(&locked, &config, &password).await?;
     println!("Retired home {home}.");

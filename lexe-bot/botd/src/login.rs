@@ -17,7 +17,9 @@ use std::{
     ffi::CStr,
     fs,
     io::Write,
+    net::IpAddr,
     path::{Path, PathBuf},
+    str::FromStr,
     sync::Arc,
 };
 
@@ -112,6 +114,23 @@ impl Locked {
     }
 }
 
+/// Refuses a backend or provider at `url` reached in the clear, unless it
+/// is on this machine: the backend sees the auth secret, and the provider
+/// every prompt.
+pub fn ensure_private(url: &str) -> anyhow::Result<()> {
+    let parsed = reqwest::Url::parse(url)
+        .with_context(|| format!("{url} isn't a URL"))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let ip = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = host == "localhost"
+        || IpAddr::from_str(ip).is_ok_and(|ip| ip.is_loopback());
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => bail!("{url} isn't https, which botd takes only on this machine"),
+    }
+}
+
 /// Makes this machine, whose state directory `locked` holds, a home of
 /// account `account`, with its `password`. Refuses a machine that is already
 /// a home.
@@ -122,6 +141,8 @@ pub async fn login(
     password: &SecretString,
 ) -> anyhow::Result<HomeConfig> {
     ensure_not_home(locked)?;
+    ensure_private(&login.backend_url)?;
+    ensure_private(&login.provider_url)?;
     let state_dir = locked.dir();
     let url = &login.backend_url;
     let unlocked = async {
@@ -193,6 +214,7 @@ pub async fn retire(
     password: &SecretString,
 ) -> anyhow::Result<()> {
     let state_dir = state_dir.dir();
+    ensure_private(&config.backend_url)?;
     let id = config.home;
     let Kept { secret, home_key } = Vault::of(state_dir, id).load()?;
     let url = &config.backend_url;
@@ -392,5 +414,35 @@ mod helpers {
             .await
             .context("Failed to write to the log")?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Only https leaves the machine.
+    #[test]
+    fn plain_http_stays_on_this_machine() {
+        let private = [
+            "https://staging.lexe.bot",
+            "http://127.0.0.1:3300",
+            "http://127.1.2.3/v1",
+            "http://localhost:8080",
+            "http://[::1]:3300",
+        ];
+        for url in private {
+            ensure_private(url).unwrap();
+        }
+        let refused = [
+            "http://staging.lexe.bot",
+            "http://10.0.0.1:3300",
+            "http://localhost.example.com",
+            "ftp://127.0.0.1",
+            "staging.lexe.bot",
+        ];
+        for url in refused {
+            assert!(ensure_private(url).is_err(), "{url}");
+        }
     }
 }
