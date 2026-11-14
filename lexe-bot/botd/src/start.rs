@@ -118,7 +118,7 @@ impl Start {
     pub fn machine(state_dir: &Path) -> anyhow::Result<Self> {
         let config = read_machine_config(state_dir)?;
         let Kept { secret, home_key } =
-            Vault::of(state_dir, config.home).load()?;
+            Vault::of(state_dir, config.home).load(&config)?;
         let place = Place::Machine {
             state_dir: state_dir.to_owned(),
         };

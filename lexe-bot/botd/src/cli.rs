@@ -37,6 +37,7 @@ use crate::{
     service::{Service, Unit},
     start::{self, MachineFiles},
     time,
+    vault::{Changed, Vault},
 };
 
 /// A connection to `botd`'s local socket.
@@ -364,6 +365,11 @@ pub async fn status(
     let service = Service::of(state_dir, service)?;
     println!("home      {}", config.home);
     println!("account   {}", config.account);
+    if let Err(e) = Vault::of(state_dir, config.home).load(&config)
+        && e.is::<Changed>()
+    {
+        println!("CHANGED   {e}");
+    }
     let name = &service.name;
     match service.state() {
         Ok(state) => println!("service   {name}: {state}"),

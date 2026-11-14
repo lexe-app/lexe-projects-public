@@ -12,6 +12,12 @@
 //!
 //! A state directory that has those files keeps its secrets there on macOS
 //! too, as the fake backend and the tests write them.
+//!
+//! `config.json` is a plain file, which any program of the user can change,
+//! as to name another backend or provider. The keychain's item also holds
+//! the hash of the config login wrote, and a config that differs is
+//! refused. Files would add nothing: whoever can change `config.json` can
+//! read the files beside it.
 
 use std::{
     fs,
@@ -23,6 +29,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use lexe_bot_core::{
+    api::HomeConfig,
     ids::HomeId,
     keys::{AgentSecret, HomeKey},
 };
@@ -69,16 +76,23 @@ impl Vault {
         }
     }
 
-    pub fn store(&self, kept: &Kept) -> anyhow::Result<()> {
+    /// Keeps `kept` for the home `config` describes.
+    pub fn store(
+        &self,
+        kept: &Kept,
+        config: &HomeConfig,
+    ) -> anyhow::Result<()> {
         match self {
-            Self::Keychain { home } => keychain::store(home, kept),
+            Self::Keychain { home } => keychain::store(home, kept, config),
             Self::Files { dir } => files::store(dir, kept),
         }
     }
 
-    pub fn load(&self) -> anyhow::Result<Kept> {
+    /// What is kept for the home `config` describes. Fails with [`Changed`]
+    /// if the keychain kept it for another config.
+    pub fn load(&self, config: &HomeConfig) -> anyhow::Result<Kept> {
         match self {
-            Self::Keychain { home } => keychain::load(home),
+            Self::Keychain { home } => keychain::load(home, config),
             Self::Files { dir } => files::load(dir),
         }
     }
@@ -101,6 +115,14 @@ pub struct Refused {
     home: HomeId,
     why: String,
 }
+
+/// `config.json` differs from the config the keychain's item was kept for.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "config.json was changed outside botd: it isn't what login wrote for \
+     home {0}, so botd won't use it"
+)]
+pub struct Changed(HomeId);
 
 /// The secret in hex at `path`.
 pub fn read_hex<T: FromStr>(path: &Path) -> anyhow::Result<T> {
@@ -183,6 +205,9 @@ mod files {
 
 #[cfg(target_os = "macos")]
 mod keychain {
+    use lexe_byte_array::ByteArray;
+    use lexe_hex::hex;
+    use lexe_sha256::sha256;
     use secrecy::{ExposeSecret, SecretVec};
     use security_framework::passwords::{self, PasswordOptions};
 
@@ -197,24 +222,53 @@ mod keychain {
         PasswordOptions::new_generic_password(SERVICE, &home.to_string())
     }
 
-    pub(super) fn store(home: &HomeId, kept: &Kept) -> anyhow::Result<()> {
-        let json = SecretVec::new(serde_json::to_vec(kept)?);
+    /// What an item holds: `K` is [`Kept`], or a reference to it.
+    #[derive(Serialize, Deserialize)]
+    struct Item<K> {
+        #[serde(flatten)]
+        kept: K,
+        /// The config's hash.
+        config: String,
+    }
+
+    pub(super) fn store(
+        home: &HomeId,
+        kept: &Kept,
+        config: &HomeConfig,
+    ) -> anyhow::Result<()> {
+        let held = Item {
+            kept,
+            config: hash(config)?,
+        };
+        let json = SecretVec::new(serde_json::to_vec(&held)?);
         let mut item = item(home);
         item.set_label(&format!("lexe.bot home {home}"));
         passwords::set_generic_password_options(json.expose_secret(), item)
             .context("Failed to keep the home's secrets in the keychain")
     }
 
-    pub(super) fn load(home: &HomeId) -> anyhow::Result<Kept> {
+    pub(super) fn load(
+        home: &HomeId,
+        config: &HomeConfig,
+    ) -> anyhow::Result<Kept> {
         let json =
             passwords::generic_password(item(home)).map_err(|e| Refused {
                 home: *home,
                 why: e.to_string(),
             })?;
         let json = SecretVec::new(json);
-        serde_json::from_slice(json.expose_secret()).with_context(|| {
+        let held = serde_json::from_slice::<Item<Kept>>(json.expose_secret())
+            .with_context(|| {
             format!("The keychain's item for home {home} is malformed")
-        })
+        })?;
+        ensure!(held.config == hash(config)?, Changed(*home));
+        Ok(held.kept)
+    }
+
+    /// `config`'s SHA-256, hex, as JSON.
+    fn hash(config: &HomeConfig) -> anyhow::Result<String> {
+        let json = serde_json::to_vec(config)?;
+        Ok(hex::encode(&sha256::digest(&json).to_array()))
     }
 
     pub(super) fn remove(home: &HomeId) -> anyhow::Result<()> {
@@ -236,11 +290,15 @@ mod keychain {
 
     use super::*;
 
-    pub(super) fn store(_: &HomeId, _: &Kept) -> anyhow::Result<()> {
+    pub(super) fn store(
+        _: &HomeId,
+        _: &Kept,
+        _: &HomeConfig,
+    ) -> anyhow::Result<()> {
         bail!("This platform has no keychain")
     }
 
-    pub(super) fn load(_: &HomeId) -> anyhow::Result<Kept> {
+    pub(super) fn load(_: &HomeId, _: &HomeConfig) -> anyhow::Result<Kept> {
         bail!("This platform has no keychain")
     }
 
@@ -251,7 +309,8 @@ mod keychain {
 
 #[cfg(test)]
 mod test {
-    use lexe_crypto::rng::SysRng;
+    use lexe_bot_core::ids::AccountNumber;
+    use lexe_crypto::{ed25519, rng::SysRng};
     use secrecy::{ExposeSecret, Secret};
 
     use super::*;
@@ -270,28 +329,35 @@ mod test {
         let files = Vault::Files {
             dir: dir.path().to_owned(),
         };
+        let config = HomeConfig {
+            backend_url: "https://lexe.bot".to_owned(),
+            provider_url: "https://inference.example/v1".to_owned(),
+            home,
+            account: AccountNumber::new(1_234_567_890).unwrap(),
+            account_pk: ed25519::PublicKey::new([2; 32]),
+        };
         let platform = Vault::platform(dir.path(), home);
         assert_eq!(Vault::of(dir.path(), home), platform);
 
-        files.store(&kept()).unwrap();
+        files.store(&kept(), &config).unwrap();
         assert_eq!(Vault::of(dir.path(), home), files);
-        let loaded = files.load().unwrap();
+        let loaded = files.load(&config).unwrap();
         assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
         assert_eq!(loaded.home_key.expose_secret(), &[4; 32]);
         let secret = dir.path().join(MachineFiles::SECRET);
         let mode = fs::metadata(&secret).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert!(files.store(&kept()).is_err());
+        assert!(files.store(&kept(), &config).is_err());
 
         files.remove().unwrap();
-        assert!(files.load().is_err());
+        assert!(files.load(&config).is_err());
         assert!(!secret.exists());
         files.remove().unwrap();
 
         // A failed write leaves none.
         let home_key = dir.path().join(MachineFiles::HOME_KEY);
         fs::create_dir(&home_key).unwrap();
-        assert!(files.store(&kept()).is_err());
+        assert!(files.store(&kept(), &config).is_err());
         assert!(!secret.exists());
         assert!(home_key.is_dir());
     }

@@ -49,7 +49,7 @@ use crate::{
     log::HomeLog,
     start::{self, Limits, MachineFiles},
     time,
-    vault::{Kept, Vault},
+    vault::{Changed, Kept, Vault},
 };
 
 /// Where `botd login` makes a home, and how.
@@ -249,7 +249,7 @@ pub async fn login(
             dir: state_dir.to_owned(),
         },
     };
-    if let Err(e) = vault.store(&kept) {
+    if let Err(e) = vault.store(&kept, &unfinished.config) {
         return Err(helpers::undo(locked, None, e));
     }
     let json = serde_json::to_vec_pretty(&unfinished)?;
@@ -271,7 +271,7 @@ pub async fn finish(
     let config = &unfinished.config;
     ensure_private(&config.provider_url)?;
     let (account_key, secret) = helpers::unlocked(config, password).await?;
-    let kept = Vault::of(locked.dir(), config.home).load()?;
+    let kept = Vault::of(locked.dir(), config.home).load(config)?;
     helpers::ensure_same(&kept, &secret)?;
     helpers::add(locked, unfinished, account_key, &kept, true).await
 }
@@ -306,7 +306,11 @@ impl Leaving {
             Found::Nothing => bail!("No home at {}", locked.dir().display()),
         };
         ensure_private(&config.backend_url)?;
-        let kept = Vault::of(locked.dir(), config.home).load();
+        let kept = match Vault::of(locked.dir(), config.home).load(&config) {
+            // Logs out no home whose config changed outside `botd`.
+            Err(e) if e.is::<Changed>() => return Err(e),
+            kept => kept,
+        };
         let named = match &kept {
             Ok(kept) => helpers::named(&config, &kept.secret).await.ok(),
             Err(_) => None,

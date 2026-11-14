@@ -252,9 +252,13 @@ Where the secrets rest, and what that keeps out:
   or `botd install`.
   The data protection keychain, which takes no dialog, needs an entitlement
   that only a signed app can have.
+  The item also holds the hash of the config login wrote: `config.json` is a
+  plain file any program of the user can change, as to name another backend
+  or provider, so `botd run`, `logout` and `status` refuse one that differs.
 - Linux: files only the user can read.
   The Secret Service answers any program of the user over its session bus,
-  without asking, so it would add nothing.
+  without asking, so it would add nothing, and so would a hash of the
+  config: whoever can change `config.json` can read the files beside it.
 - Anywhere, the files and the keychain item both yield to root, and to a
   program that can read `botd`'s memory.
 

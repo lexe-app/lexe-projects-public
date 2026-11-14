@@ -11,7 +11,7 @@ use lexe_bot_botd::{
     login::Login,
     run::{Retired, Running},
     start::{self, Limits, MachineFiles, Start},
-    vault::Refused,
+    vault::{Changed, Refused},
 };
 use lexe_bot_core::ids::ChatId;
 use tokio::signal::{self, unix::SignalKind};
@@ -109,9 +109,9 @@ fn main() -> anyhow::Result<()> {
             let mut start = match Start::from_env(args.state_dir.clone()) {
                 Ok(start) => start,
                 // Exits cleanly, so that the service doesn't start it again
-                // only to ask the user again.
-                Err(e) if e.is::<Refused>() => {
-                    eprintln!("{e:#}. botd stops until it is started again.");
+                // only to ask the user again, or fail again.
+                Err(e) if e.is::<Refused>() || e.is::<Changed>() => {
+                    eprintln!("botd stops until it is started again: {e:#}");
                     return Ok(());
                 }
                 Err(e) => return Err(e),
