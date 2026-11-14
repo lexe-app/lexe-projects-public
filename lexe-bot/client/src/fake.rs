@@ -2841,7 +2841,7 @@ mod test {
         assert!(
             entries
                 .iter()
-                .all(|e| e.amount == crate::credit::words(e.micro))
+                .all(|e| e.amount == crate::credit::signed_words(e.micro))
         );
         let days = entries.iter().filter(|entry| entry.day);
         let day = days.map(|entry| entry.at).next().unwrap();

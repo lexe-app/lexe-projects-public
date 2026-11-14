@@ -766,7 +766,7 @@ pub struct CreditEntryView {
     pub day: bool,
     /// In USD micro-dollars: positive for credit, negative for charges.
     pub micro: i64,
-    /// The same, in words.
+    /// The same, in words with its sign: `+5,000 credits`, `−1 credit`.
     pub amount: String,
     /// An adjustment's reason.
     pub note: Option<String>,

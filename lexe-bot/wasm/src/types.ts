@@ -212,7 +212,7 @@ at: number, day: boolean,
  */
 micro: number, 
 /**
- * The same, in words.
+ * The same, in words with its sign: `+5,000 credits`, `−1 credit`.
  */
 amount: string, 
 /**

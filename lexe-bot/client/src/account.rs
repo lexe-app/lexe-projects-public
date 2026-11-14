@@ -1148,7 +1148,7 @@ mod helpers {
             at: entry.at,
             day: matches!(kind, CreditKind::Compute | CreditKind::Models),
             micro: entry.micro,
-            amount: credit::words(entry.micro),
+            amount: credit::signed_words(entry.micro),
             note: entry.note.clone(),
         }
     }

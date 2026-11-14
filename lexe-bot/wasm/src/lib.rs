@@ -155,7 +155,7 @@ pub fn check_password(password: &str, email: Option<String>) -> JsValue {
     }
 }
 
-/// `micro` USD micro-dollars in words, as every amount shows:
+/// A balance of `micro` USD micro-dollars in words, as `credits` shows it:
 /// `12,340 credits`, `−2 credits`, or `under 1 credit`. See
 /// `lexe_bot_client::credit::words`.
 #[wasm_bindgen(js_name = creditWords)]

@@ -64,10 +64,12 @@ stays responsive meanwhile; `just wasm-bench` measures both.
 on a new password, an `ErrorView` or `null`, quickly enough to call on each
 keystroke; natively it is `password::check_password`.
 A credit is a tenth of a cent: 1,000 USD micro-dollars.
-`creditWords(micro)` says an amount of USD micro-dollars as every view does:
+`creditWords(micro)` says a balance of USD micro-dollars as `credits` does:
 whole credits, rounded toward less credit, so a balance never reads higher
-than it is nor a charge lower, a minus sign below zero, and "under 1 credit"
-for less than one; natively it is `credit::words`.
+than it is, a minus sign below zero, and "under 1 credit" for less than one
+above zero; natively it is `credit::words`. The history's rows say a signed
+amount, `+5,000 credits` or `−1 credit`, as `credit::signed_words` does: an
+amount under a credit reads as 1, so a charge never reads lower than it is.
 
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
