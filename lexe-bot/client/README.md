@@ -180,7 +180,7 @@ takes by name, through the same reducers and views as the real client:
 | `credits_fail` | signed in, where the first read of each page of the credit history fails with a `network` error, and reading it again succeeds |
 | `deposit_kept` | signed in, with the cloud home's key kept for unattended wakes |
 | `deposit_earlier` | signed in, with the key kept and an earlier copy on a key host that can no longer be reached |
-| `deposit_failed` | signed in, where this device's last try to keep the key failed, and each try fails |
+| `deposit_failed` | signed in, where this device's last try to keep the key failed, and each try fails, so the cloud home's routines wait for a device |
 
 ## Intents
 
@@ -271,7 +271,7 @@ attachment lists are empty unless another client sent some.
 | `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), whether homes may work unattended, and where the cloud home's key is kept for that (below); null until unlocked |
-| `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run |
+| `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run, and `waits_for_device` while its home's alarm finds no copy of the cloud home's key, or the cloud home never opened |
 | `composer` | an event: text to put in a chat's composer, after a rewind |
 | `password_changed` | an event: how a `change_password` ended, with an error or null |
 | `error` | an event: something that failed, for a moment's notice |

@@ -32,7 +32,7 @@ use std::{
 
 use lexe_bot_core::{
     api::{
-        CreditEntry, CreditKind as CreditEntryKind, CreditsQuery,
+        AlarmOutcome, CreditEntry, CreditKind as CreditEntryKind, CreditsQuery,
         CreditsResponse, PlanStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
@@ -121,7 +121,8 @@ pub enum Scenario {
     /// key host that can no longer be reached.
     DepositEarlier,
     /// Signed in, where this device's last try to keep the cloud home's key
-    /// failed, and each try fails.
+    /// failed, and each try fails, so the cloud home's routines wait for a
+    /// device.
     DepositFailed,
 }
 
@@ -589,8 +590,15 @@ impl Ctx {
             | Scenario::CreditsFail
             | Scenario::DepositKept
             | Scenario::DepositEarlier => (),
-            Scenario::DepositFailed =>
-                state.deposit_check.failed = Some(Self::deposit_failed()),
+            Scenario::DepositFailed => {
+                // So the cloud home's last alarm found no copy of its key.
+                state.deposit_check.failed = Some(Self::deposit_failed());
+                let clouds = world.homes.values();
+                let clouds = clouds.filter(|home| home.kind == HomeKind::Cloud);
+                for cloud in clouds {
+                    state.alarms.insert(cloud.id, AlarmOutcome::NoDeposit);
+                }
+            }
         }
         // The key host this device last reached, and the time the deposits'
         // expiry is judged by.
@@ -2711,8 +2719,9 @@ mod test {
     }
 
     /// The deposit scenarios show where the cloud home's key is kept, and
-    /// earlier copies; turning unattended wakes off takes it back, and on
-    /// leaves it again.
+    /// earlier copies, or that the routines of a cloud home whose key isn't
+    /// kept wait for a device; turning unattended wakes off takes it back,
+    /// and on leaves it again.
     #[tokio::test(start_paused = true)]
     async fn keeps_the_cloud_homes_key() {
         let open = async |scenario| {
@@ -2724,13 +2733,30 @@ mod test {
         let deposit = |m: &Mirror| m.settings.clone().unwrap().deposit;
         let kept = |m: &Mirror| matches!(deposit(m), DepositView::Kept { .. });
 
-        let (_client, ui) = open(Scenario::DepositFailed).await;
+        let (client, mut ui) = open(Scenario::DepositFailed).await;
         assert!(matches!(
             deposit(&ui.mirror),
             DepositView::NotKept {
                 reason: NotKeptReason::Failed { .. }
             }
         ));
+        let cloud = ui
+            .mirror
+            .homes
+            .iter()
+            .find(|home| home.kind == crate::view::HomeKind::Cloud);
+        client.dispatch(Intent::SaveRoutine {
+            id: None,
+            home: cloud.unwrap().id.clone(),
+            schedule: ScheduleView::At { at: 0 },
+            prompt: "Water the plants".to_owned(),
+            chat: None,
+            enabled: true,
+        });
+        ui.until("waits for a device", |m| {
+            m.routines.first().is_some_and(|r| r.waits_for_device)
+        })
+        .await;
         let (_client, ui) = open(Scenario::DepositEarlier).await;
         assert!(kept(&ui.mirror));
         let settings = ui.mirror.settings.clone().unwrap();

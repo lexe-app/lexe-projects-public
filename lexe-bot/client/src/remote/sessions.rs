@@ -185,6 +185,13 @@ impl Ctx {
         if let Err(e) = self.repair_home().await {
             self.error(e);
         }
+        self.update_account(|account| {
+            let alarms = homes.iter().filter_map(|status| {
+                let outcome = status.alarm.as_ref()?.outcome.clone()?;
+                Some((status.home, outcome))
+            });
+            account.state.alarms = alarms.collect();
+        });
         // A machine home the log retired, which the server still lists, as
         // when the app closed before it was deleted, is deleted now.
         let undeleted = self.update_account(|account| {

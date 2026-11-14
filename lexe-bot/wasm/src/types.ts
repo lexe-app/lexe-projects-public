@@ -497,7 +497,13 @@ pending: boolean,
 /**
  * When it last ran, in unix milliseconds.
  */
-last_run: number | null, };
+last_run: number | null, 
+/**
+ * Its home's alarm found lexe.cloud keeping no copy of the cloud
+ * home's key, or the cloud home never opened, so the routine waits for
+ * a device to connect.
+ */
+waits_for_device: boolean, };
 
 /**
  * What the agent is doing in a chat.

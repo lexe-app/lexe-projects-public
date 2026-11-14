@@ -262,6 +262,10 @@ pub struct RoutineView {
     pub pending: bool,
     /// When it last ran, in unix milliseconds.
     pub last_run: Option<u64>,
+    /// Its home's alarm found lexe.cloud keeping no copy of the cloud
+    /// home's key, or the cloud home never opened, so the routine waits for
+    /// a device to connect.
+    pub waits_for_device: bool,
 }
 
 /// When a routine runs, tagged by its `kind`.

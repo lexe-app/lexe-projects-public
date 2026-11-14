@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use lexe_bot_core::{
     api::{
-        CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, PlanStatus,
+        AlarmOutcome, CreditEntry, CreditKind as CreditEntryKind,
+        CreditsResponse, PlanStatus,
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
@@ -105,6 +106,8 @@ pub(crate) struct AccountState {
     pub credit_spent: bool,
     /// This device's checks of the cloud home's deposit.
     pub deposit_check: DepositCheck,
+    /// What came of each home's alarm, as the server last said.
+    pub alarms: BTreeMap<HomeId, AlarmOutcome>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -246,6 +249,7 @@ impl AccountState {
             credit_history: None,
             credit_spent: false,
             deposit_check: DepositCheck::default(),
+            alarms: BTreeMap::new(),
             deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
@@ -1045,6 +1049,13 @@ impl AccountState {
             enabled: routine.enabled,
             pending,
             last_run: self.model.last_run(&routine.id),
+            waits_for_device: routine.enabled
+                && self.alarms.get(&routine.home).is_some_and(|outcome| {
+                    matches!(
+                        outcome,
+                        AlarmOutcome::NoDeposit | AlarmOutcome::NotOpened
+                    )
+                }),
         };
         routines.map(view).collect()
     }

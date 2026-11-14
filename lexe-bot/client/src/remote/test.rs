@@ -17,18 +17,19 @@ use futures_channel::{mpsc, oneshot};
 use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
-        Account as BotAccount, AppendRequest, AppendResponse, AuthResponse,
-        BotErrorKind, CreditEntry, CreditKind as CreditEntryKind,
-        CreditsResponse, ErrorResponse, HomeStatus, LiveStart, LogEntry,
-        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, PutHomeRequest, ReadResponse, SealedRecord,
-        SetPasswordRequest, SignedPayload, SignedRequest, SignupResponse,
-        TokenMessage,
+        Account as BotAccount, AlarmOutcome, AlarmStatus, AppendRequest,
+        AppendResponse, AuthResponse, BotErrorKind, CreditEntry,
+        CreditKind as CreditEntryKind, CreditsResponse, ErrorResponse,
+        HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+        PutHomeRequest, ReadResponse, SealedRecord, SetPasswordRequest,
+        SignedPayload, SignedRequest, SignupResponse, TokenMessage,
     },
-    ids::{AccountNumber, HomeId, ModelId, NodeId, WriterId},
+    ids::{AccountNumber, HomeId, ModelId, NodeId, RoutineId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, SealedSeed, SessionPsk},
     log::{
-        Body, Home, HomeKind, Node, Outcome, Payload, Record, Request,
+        Body, Home, HomeKind, Node, Outcome, Payload, Record, Request, Routine,
+        Schedule,
         model::{Model, PendingRequest},
     },
     seal::LogKey,
@@ -114,6 +115,8 @@ struct Servers {
     host: Option<FakeHost>,
     /// lexe.cloud's key host, which the control plane offers.
     key_host: FakeKeyHost,
+    /// The homes' alarm, as the server shows it.
+    alarm: Option<AlarmStatus>,
     /// How many deposits and withdrawals the key host took, and how many
     /// times it was verified.
     deposits: u32,
@@ -375,7 +378,7 @@ impl Servers {
             name: put.name.clone(),
             connected: self.botds.contains_key(home),
             desktop: None,
-            alarm: None,
+            alarm: self.alarm.clone(),
         });
         Ok(json!(BotAccount {
             account,
@@ -1334,6 +1337,7 @@ struct Watch {
     credits: Option<crate::view::CreditsView>,
     credit_history: Option<crate::view::CreditHistoryView>,
     settings: Option<crate::view::SettingsView>,
+    routines: Vec<crate::view::RoutineView>,
     password_changed: Option<Option<crate::view::ErrorView>>,
     errors: Vec<crate::view::ErrorView>,
 }
@@ -1350,6 +1354,7 @@ impl Watch {
             credits: None,
             credit_history: None,
             settings: None,
+            routines: Vec::new(),
             password_changed: None,
             errors: Vec::new(),
         }
@@ -1385,6 +1390,7 @@ impl Watch {
                     self.password_changed = Some(error),
                 Update::Models { models } => self.models = models,
                 Update::Settings { settings } => self.settings = settings,
+                Update::Routines { routines } => self.routines = routines,
                 _ => (),
             }
         }
@@ -1877,6 +1883,35 @@ async fn keeps_the_cloud_homes_key() {
         .until("off", |w| deposit(w) == Some(DepositView::Off))
         .await;
     assert!(platform.servers().key_host.held.is_none());
+}
+
+/// A routine waits for a device while its home's alarm finds lexe.cloud
+/// keeping no copy of the cloud home's key.
+#[tokio::test]
+async fn a_routine_waits_for_a_device() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let routine = Routine {
+        id: RoutineId::from_array([1; 16]),
+        home,
+        schedule: Schedule::At { at: 0 },
+        prompt: "Water the plants".to_owned(),
+        chat: None,
+        enabled: true,
+        deleted: false,
+    };
+    let body = Body::Routine { routine, re: None };
+    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
+    let waits = |w: &Watch| w.routines.first().map(|r| r.waits_for_device);
+    watch
+        .until("the routine", |w| waits(w) == Some(false))
+        .await;
+
+    platform.servers().alarm = Some(AlarmStatus {
+        at: 0,
+        outcome: Some(AlarmOutcome::NoDeposit),
+    });
+    watch.until("waits", |w| waits(w) == Some(true)).await;
 }
 
 /// A key host on a new VM, as after lexe.cloud rolls its hosts, leaves the
