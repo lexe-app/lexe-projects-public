@@ -189,11 +189,24 @@ impl Ctx {
         &self,
         desktop: &Desktop,
     ) -> Result<Attested, TaskError> {
+        let instance = desktop.instance_id;
+        let path = format!("/relay/{instance}/attest");
+        self.verify_relayed(&path, "The cloud home's host").await
+    }
+
+    /// Verifies the host whose attestation lexe.cloud relays at `path`, for
+    /// a fresh nonce, against the pinned release log; on a dev stack, which
+    /// pins none, its fake evidence's binding alone. `host` names it in an
+    /// error.
+    async fn verify_relayed(
+        &self,
+        path: &str,
+        host: &str,
+    ) -> Result<Attested, TaskError> {
         let nonce = Nonce::new(SysRng::new().gen_bytes());
         let token = self.cloud_token().await?;
-        let instance = desktop.instance_id;
         let nonce_hex = lexe_hex::hex::encode(nonce.as_slice());
-        let path = format!("/relay/{instance}/attest?nonce={nonce_hex}");
+        let path = format!("{path}?nonce={nonce_hex}");
         let relayed = self
             .cloud
             .get::<RelayedAttestation>(&path, Some(&token))
@@ -202,9 +215,7 @@ impl Ctx {
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
         let doc = &relayed.doc;
         let untrusted = |e: lexe_cloud_attest::VerifyError| {
-            TaskError::other(&format!(
-                "The cloud home's host failed a check: {e}"
-            ))
+            TaskError::other(&format!("{host} failed a check: {e}"))
         };
 
         match (&self.config.release_log, relayed.policy) {
