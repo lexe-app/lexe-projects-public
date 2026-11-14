@@ -141,6 +141,9 @@ struct Servers {
     credit_history: Vec<CreditEntry>,
     /// Holds reads of the log until cleared.
     hold_log_reads: bool,
+    /// The most records a read of the log gives, if set, as a server whose
+    /// byte limit ends a page early does.
+    read_page: Option<usize>,
     /// Holds reads of the account, which carry the homes, until cleared,
     /// and counts those answered.
     hold_homes: bool,
@@ -518,7 +521,8 @@ impl Servers {
             .get(&account)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let records = log.iter().skip(param("after")).take(param("limit"));
+        let limit = param("limit").min(self.read_page.unwrap_or(usize::MAX));
+        let records = log.iter().skip(param("after")).take(limit);
         Ok(json!(ReadResponse {
             records: records.cloned().collect(),
             latest: log.len() as u64,
@@ -1803,6 +1807,38 @@ async fn a_deletion_stops_waiting_for_the_log() {
     client.dispatch(delete());
     watch.until("gone", |w| !shows(laptop)(w)).await;
     assert_eq!(platform.servers().deleted_homes, [laptop]);
+}
+
+/// A device signed in afresh never lists a home that the log retires a page
+/// after naming it.
+#[tokio::test]
+async fn lists_no_removed_home_while_catching_up() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let writer = Writer::of(&client);
+    let laptop = machine_home(&platform, &writer, "Laptop", false);
+    watch.until("the laptop", shows(laptop)).await;
+    client.dispatch(Intent::DeleteHome {
+        home: laptop.to_string(),
+        name: "Laptop".to_owned(),
+    });
+    watch.until("gone", |w| !shows(laptop)(w)).await;
+
+    // Each record a page, so that each renders.
+    {
+        let mut servers = platform.servers();
+        servers.read_page = Some(1);
+        servers.hold_log_reads = true;
+    }
+    let (_other, mut watch) =
+        sign_in_elsewhere(&platform, writer.account).await;
+    platform.servers().hold_log_reads = false;
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live", |w| live(w) || shows(laptop)(w)).await;
+    assert!(!shows(laptop)(&watch), "Listed the removed home");
+    watch.until("the cloud home", |w| !w.homes.is_empty()).await;
+    assert!(!shows(laptop)(&watch));
 }
 
 /// A machine home named `name` that a device of the account wrote into the

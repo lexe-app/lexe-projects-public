@@ -171,6 +171,7 @@ impl Ctx {
         if let Some(error) = refused {
             self.keep_json(Self::REFUSED, Some(&error)).await?;
         }
+        account.state.first_sync = after == 0;
         Ok(account)
     }
 
@@ -384,7 +385,7 @@ impl Ctx {
                 });
                 credit_spent |= std::mem::take(&mut account.state.credit_spent);
                 if !more && seq >= latest && refused.is_none() {
-                    account.state.sync = SyncState::Live;
+                    account.state.set_sync(SyncState::Live);
                 }
                 more
             });
@@ -522,7 +523,7 @@ impl Ctx {
     }
 
     fn set_sync(&self, sync: SyncState) {
-        self.update_account(|account| account.state.sync = sync);
+        self.update_account(|account| account.state.set_sync(sync));
     }
 }
 

@@ -130,6 +130,9 @@ pub(crate) struct AccountState {
     pub models: Vec<ModelView>,
     /// Where the copy of the log is, as the backend reports it.
     pub sync: SyncState,
+    /// The replica was empty at unlock, and the sync hasn't been live since,
+    /// so the model may not yet have a home's retirement.
+    pub first_sync: bool,
     /// The finished nodes' markdown, parsed once.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
     /// Errors to show once.
@@ -270,6 +273,7 @@ impl AccountState {
             deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
+            first_sync: false,
             markdown: HashMap::new(),
             errors: Vec::new(),
         }
@@ -336,6 +340,14 @@ impl AccountState {
         let _ = self.model.apply_unreadable(seq);
         self.unsigned += 1;
         self.forged_before += u64::from(dropped);
+    }
+
+    /// Sets where the copy of the log is. Going live ends the first sync.
+    pub fn set_sync(&mut self, sync: SyncState) {
+        if sync == SyncState::Live {
+            self.first_sync = false;
+        }
+        self.sync = sync;
     }
 
     /// What follows from a record the model accepted.
@@ -1096,8 +1108,12 @@ impl AccountState {
         routines.map(view).collect()
     }
 
-    /// Every home but the retired, unless its deletion isn't done.
+    /// Every home but the retired, unless its deletion isn't done; none
+    /// during the first sync.
     pub fn home_views(&self) -> Vec<HomeView> {
+        if self.first_sync {
+            return Vec::new();
+        }
         let selected = self.new_chat_home();
         self.model
             .homes()
