@@ -194,6 +194,8 @@ finishes it, whatever else it says, while another password fails.
 The device forgets it only when the server refused it for good, for a bad
 invite or as malformed, or on `discard_sign_up`; after any other error, the
 account may yet be made from it.
+`sign_out` shows `signed_out` only once the device holds nothing of the
+account, with an error if clearing it failed; another `sign_out` tries again.
 Every intent waits until the session has left `starting`, then runs.
 One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does

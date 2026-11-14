@@ -529,22 +529,20 @@ impl Ctx {
         });
     }
 
+    /// Signs out once the device forgets the account, and its own identity,
+    /// which was the account's: until then, no view says signed out. One
+    /// that fails says why, and signing out again tries again.
     async fn sign_out(&self) {
         self.end_session().await;
-        self.lock().account = None;
-        self.set_session(Session::SignedOut { error: None });
-        // The device's identity goes too: it was the account's.
         let cleared = async {
             self.platform.clear().await?;
             let device = self.new_device().await?;
             self.lock().device = Some(device);
             Ok::<_, TaskError>(())
         };
-        if let Err(e) = cleared.await {
-            self.set_session(Session::SignedOut {
-                error: Some(e.view()),
-            });
-        }
+        let error = cleared.await.err().map(|e| e.view());
+        self.lock().account = None;
+        self.set_session(Session::SignedOut { error });
     }
 
     // --- The password --- //

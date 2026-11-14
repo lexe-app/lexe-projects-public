@@ -491,22 +491,27 @@ impl Platform for NativePlatform {
         }
     }
 
+    /// The secret store first, then the database in one transaction, once
+    /// the store is clear: a clear that fails part way leaves the account's
+    /// record, never its seed without it.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
-        let secrets = self.secrets.as_ref().map(|secrets| secrets.clear());
-        // Holding the database waits for the job that holds it; any asked
-        // for before then is turned away.
-        let clears = self.clears.clone();
-        let db = self.holding_db(move |db| {
-            clears.fetch_add(1, Ordering::SeqCst);
-            db.execute_batch(
-                "DELETE FROM replica; DELETE FROM kv; DELETE FROM secrets;",
-            )
-            .map_err(storage)
-        });
+        let platform = self.clone();
         Box::pin(async move {
-            if let Some(secrets) = secrets {
-                secrets.await?;
+            if let Some(secrets) = &platform.secrets {
+                secrets.clear().await?;
             }
+            // Holding the database waits for the job that holds it; any
+            // asked for before then is turned away.
+            let clears = platform.clears.clone();
+            let db = platform.holding_db(move |db| {
+                clears.fetch_add(1, Ordering::SeqCst);
+                let tx = db.transaction().map_err(storage)?;
+                tx.execute_batch(
+                    "DELETE FROM replica; DELETE FROM kv; DELETE FROM secrets;",
+                )
+                .map_err(storage)?;
+                tx.commit().map_err(storage)
+            });
             db.await
         })
     }

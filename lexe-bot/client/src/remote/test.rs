@@ -835,6 +835,15 @@ struct TestPlatform {
     full: AtomicBool,
     /// The lease, as the tabs of one browser share it.
     leases: Arc<Mutex<Leases>>,
+    clearing: Clearing,
+}
+
+/// How [`TestPlatform`]'s clears go, as on a slow or failing disk: each
+/// waits while a test holds `gate`, and fails while `fails` is set.
+#[derive(Default)]
+struct Clearing {
+    gate: Arc<tokio::sync::Mutex<()>>,
+    fails: AtomicBool,
 }
 
 #[derive(Default)]
@@ -996,7 +1005,16 @@ impl Platform for TestPlatform {
     }
 
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
-        self.native.clear()
+        if self.clearing.fails.load(Ordering::SeqCst) {
+            let failed = PlatformError::Storage("The disk failed".to_owned());
+            return Box::pin(async { Err(failed) });
+        }
+        let gate = self.clearing.gate.clone();
+        let native = self.native.clone();
+        Box::pin(async move {
+            let _held = gate.lock().await;
+            native.clear().await
+        })
     }
 
     fn lease(
@@ -1140,6 +1158,7 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
         servers: Arc::new(Mutex::new(Servers::default())),
         full: AtomicBool::new(false),
         leases: Arc::default(),
+        clearing: Clearing::default(),
     });
     (Client::new(config, platform.clone()), platform)
 }
@@ -1189,6 +1208,7 @@ async fn sign_in_elsewhere(
         servers: platform.servers.clone(),
         full: AtomicBool::new(false),
         leases: Arc::default(),
+        clearing: Clearing::default(),
     });
     let client = Client::new(config(), platform);
     let mut watch = Watch::new(&client);
@@ -1323,6 +1343,53 @@ async fn signs_up_locks_and_signs_in() {
         .await;
     watch.until("signed in", Watch::ready).await;
     assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// Signing out shows signed out only once the device holds nothing of the
+/// account. A clear that fails says so and leaves the account, which a
+/// restart opens, and signing out again clears it.
+#[tokio::test]
+async fn signs_out_once_the_device_is_clear() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let kept = || platform.native.load("account".to_owned());
+    let signed_out = |error: bool| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::SignedOut { error: e, .. }) =>
+                e.is_some() == error,
+            _ => false,
+        }
+    };
+
+    // While the clear takes its time, the device still holds the account,
+    // and no view says otherwise.
+    let held = platform.clearing.gate.clone().lock_owned().await;
+    client.dispatch(Intent::SignOut);
+    let early = watch.until("signed out early", signed_out(false));
+    let early = tokio::time::timeout(Duration::from_millis(300), early);
+    assert!(early.await.is_err());
+    assert!(kept().await.unwrap().is_some());
+    drop(held);
+    watch.until("signed out", signed_out(false)).await;
+    assert_eq!(kept().await.unwrap(), None);
+
+    // A clear that fails leaves it all.
+    sign_up(&client, &mut watch).await;
+    platform.clearing.fails.store(true, Ordering::SeqCst);
+    client.dispatch(Intent::SignOut);
+    watch.until("failed", signed_out(true)).await;
+    assert!(kept().await.unwrap().is_some());
+    drop(watch);
+    drop(client);
+
+    platform.clearing.fails.store(false, Ordering::SeqCst);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready again", Watch::ready).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out again", signed_out(false)).await;
+    assert_eq!(kept().await.unwrap(), None);
 }
 
 /// A signup needs the invite the server asks for, and waits out another
@@ -2108,6 +2175,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         servers: platform.servers.clone(),
         full: AtomicBool::new(false),
         leases: platform.leases.clone(),
+        clearing: Clearing::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);
@@ -2387,6 +2455,7 @@ async fn one_client_at_a_time() {
         servers: platform.servers.clone(),
         full: AtomicBool::new(false),
         leases: platform.leases.clone(),
+        clearing: Clearing::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);

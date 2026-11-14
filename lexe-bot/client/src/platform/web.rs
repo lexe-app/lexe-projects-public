@@ -577,21 +577,27 @@ impl Platform for WebPlatform {
         self.set(Self::SECRETS, key, value)
     }
 
-    /// IndexedDB runs the transactions on a store in the order they were
-    /// made, so what was asked before this is cleared with the rest.
+    /// Every store in one transaction, so that a clear that fails leaves
+    /// all as it was. IndexedDB runs the transactions on a store in the
+    /// order they were made, so what was asked before this is cleared with
+    /// the rest.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
-        let clears = [Self::LOG, Self::KV, Self::SECRETS].map(|name| {
-            let mode = IdbTransactionMode::Readwrite;
-            self.with_store(name, mode, async move |store| {
-                let request = store.clear().map_err(storage)?;
-                helpers::done(&request).await.map(drop)
-            })
-        });
+        let db = self.db.clone();
         Box::pin(async move {
-            for clear in clears {
-                clear.await?;
+            let db = Self::database(db).await?;
+            let names = [Self::LOG, Self::KV, Self::SECRETS];
+            let stores = names.iter().map(|name| JsValue::from(*name));
+            let stores = stores.collect::<js_sys::Array>();
+            let mode = IdbTransactionMode::Readwrite;
+            let tx = db
+                .transaction_with_str_sequence_and_mode(&stores, mode)
+                .map_err(storage)?;
+            let committed = helpers::committed(&tx);
+            for name in names {
+                let store = tx.object_store(name).map_err(storage)?;
+                store.clear().map_err(storage)?;
             }
-            Ok(())
+            committed.await
         })
     }
 
