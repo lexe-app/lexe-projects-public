@@ -32,7 +32,8 @@ client.dispatch({ kind: "send", chat: null, text: "Look at my notes" });
 subscription.close();
 ```
 
-`Client.staging(deviceName)` makes a client of staging's servers, and
+`Client.staging(location.origin, deviceName)` makes a client of staging's
+servers, whose lexe.bot backend is the page's origin, and
 `Client.dev(backendUrl, cloudUrl, providerUrl, deviceName)` one of a dev stack.
 In a browser, the client keeps its replica and the device's identity in
 IndexedDB, and the account's seed in memory only: after a reload, the account

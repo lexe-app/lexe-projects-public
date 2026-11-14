@@ -86,6 +86,17 @@ impl Config {
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
+
+    /// [`Self::staging`], with lexe.bot's backend at `backend_url`: a web
+    /// client's is the origin that served its page, which is all that the
+    /// page's CSP lets it reach. A home this client provisions is told the
+    /// same URL, so it reaches the backend its user's page came from.
+    pub fn staging_at(backend_url: String, device_name: String) -> Self {
+        Self {
+            backend_url,
+            ..Self::staging(device_name)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -95,8 +106,19 @@ mod test {
     #[test]
     fn staging_pins_a_release_log() {
         let config = Config::staging("Phone".to_owned());
-        let log = config.release_log.unwrap();
+        let log = config.release_log.clone().unwrap();
         assert_eq!(log.log_name, "staging.lexe.cloud/releases");
         assert!(!log.allow_debug);
+
+        let origin = "https://staging.example".to_owned();
+        let at = Config::staging_at(origin.clone(), "Phone".to_owned());
+        assert_eq!(at.backend_url, origin);
+        assert_eq!(
+            Config {
+                backend_url: config.backend_url.clone(),
+                ..at
+            },
+            config
+        );
     }
 }
