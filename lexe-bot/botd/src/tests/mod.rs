@@ -41,6 +41,7 @@ use crate::{
     run::Running,
     start::{Start, TOOL_SERVER_PORT},
     test_utils::{self, Account, Device, TestWiring, backend::FakeBackend},
+    vault::VaultKind,
 };
 
 /// How long a test waits for the home before it fails.
@@ -96,7 +97,8 @@ impl World {
     /// What the home is started with, by its kind's contract.
     fn start_config(&self) -> Start {
         match self.kind {
-            HomeKind::Machine => Start::machine(self.dir.path()).unwrap(),
+            HomeKind::Machine =>
+                Start::machine(self.dir.path(), VaultKind::Files).unwrap(),
             _ => Start::cloud(self.dir.path(), "127.0.0.1", TOOL_SERVER_PORT)
                 .unwrap(),
         }

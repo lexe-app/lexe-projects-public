@@ -40,6 +40,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::start::{self, MachineFiles};
 
+/// Where a machine's homes keep their secrets, which `botd`'s caller
+/// chooses.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum VaultKind {
+    /// The platform's place: the login keychain on macOS, else files. The
+    /// `botd` binary passes this alone, whatever its arguments.
+    Platform,
+    /// Files in each home's state directory, even on macOS, for tests,
+    /// which must leave the login keychain alone.
+    Files,
+}
+
 /// Where one home's secrets rest. See the module docs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Vault {
@@ -59,14 +71,13 @@ pub struct Kept {
 
 impl Vault {
     /// Where home `home`, whose state directory is `state_dir`, keeps its
-    /// secrets: the platform's place, or files in the tests, as CI has no
-    /// keychain.
-    pub fn of(state_dir: &Path, home: HomeId) -> Self {
-        match cfg!(test) {
-            true => Self::Files {
+    /// secrets, in a vault of kind `kind`.
+    pub fn of(kind: VaultKind, state_dir: &Path, home: HomeId) -> Self {
+        match kind {
+            VaultKind::Platform => Self::platform(state_dir, home),
+            VaultKind::Files => Self::Files {
                 dir: state_dir.to_owned(),
             },
-            false => Self::platform(state_dir, home),
         }
     }
 

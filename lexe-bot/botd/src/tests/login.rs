@@ -55,7 +55,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     assert_eq!(named.home_kind, HomeKind::Machine);
     assert_eq!(named.name, "Test machine");
     assert!(!named.retired);
-    let start = Start::machine(&dir).unwrap();
+    let start = Start::machine(&dir, VaultKind::Files).unwrap();
     assert_eq!(start.config, config);
     assert_eq!(named.pk, *start.home_key.public_key());
     let a = account.agent_secret();
@@ -67,7 +67,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     assert_eq!(backend.homes(), BTreeMap::from([(home, put)]));
 
     // Another login waits for this one's lock, then changes nothing.
-    let error = Locked::take(&dir).err().unwrap();
+    let error = Locked::take(&dir, VaultKind::Files).err().unwrap();
     assert!(error.to_string().contains("Another"), "{error}");
     let error = login::login(&locked, &options, account.number, &password)
         .await
@@ -195,7 +195,7 @@ async fn logout_stops_the_daemon() {
     let dir = world.dir.path();
     let socket = dir.join(start::MachineFiles::SOCKET);
     let (running, _) = world.start(Vec::new()).await;
-    let second = Start::machine(dir).err().unwrap();
+    let second = Start::machine(dir, VaultKind::Files).err().unwrap();
     assert!(second.is::<AnotherRuns>(), "{second:#}");
     assert!(tokio::net::UnixStream::connect(&socket).await.is_ok());
 
@@ -213,7 +213,12 @@ async fn logout_stops_the_daemon() {
     .unwrap();
     stopping.await.unwrap();
     assert!(!socket.exists());
-    assert!(Start::machine(dir).err().unwrap().is::<AnotherRuns>());
+    assert!(
+        Start::machine(dir, VaultKind::Files)
+            .err()
+            .unwrap()
+            .is::<AnotherRuns>()
+    );
     drop(lock);
 
     // One that answers, and won't stop.
@@ -259,7 +264,7 @@ async fn an_unfinished_login_finishes() {
         let home = unfinished.config.home;
         assert!(backend.homes().contains_key(&home));
         // No home starts until the login finishes.
-        assert!(Start::machine(&dir).is_err());
+        assert!(Start::machine(&dir, VaultKind::Files).is_err());
 
         // A resume that finds the home's record in the log is done, whatever
         // the backend would now say of the home.
@@ -275,7 +280,7 @@ async fn an_unfinished_login_finishes() {
         assert_eq!(backend.log().len(), records);
         let model = test_utils::model(&backend, &account);
         let named = model.home(&home).unwrap();
-        let start = Start::machine(&dir).unwrap();
+        let start = Start::machine(&dir, VaultKind::Files).unwrap();
         assert_eq!(named.pk, *start.home_key.public_key());
     }
 }
@@ -385,7 +390,7 @@ async fn a_refused_login_is_undone() {
 /// The state directory `dir`, made and locked as `botd login` does.
 fn lock(dir: &Path) -> Locked {
     start::create_state_dir(dir).unwrap();
-    Locked::take(dir).unwrap()
+    Locked::take(dir, VaultKind::Files).unwrap()
 }
 
 /// A wrong password, an account that doesn't exist, a backend that unlocks

@@ -48,7 +48,7 @@ use crate::{
     log::HomeLog,
     start::{self, Limits, MachineFiles},
     time,
-    vault::{Changed, Kept, Vault},
+    vault::{Changed, Kept, Vault, VaultKind},
 };
 
 /// Where `botd login` makes a home, and how.
@@ -87,14 +87,17 @@ impl Login {
 /// other makes it. Unlocked when dropped.
 pub struct Locked {
     dir: PathBuf,
+    /// Where its home keeps its secrets.
+    vault_kind: VaultKind,
     /// The directory, open, which holds the lock.
     _open: fs::File,
 }
 
 impl Locked {
-    /// Locks the state directory `dir`, which must exist. Refuses if another
-    /// holds it.
-    pub fn take(dir: &Path) -> anyhow::Result<Self> {
+    /// Locks the state directory `dir`, which must exist, whose home keeps
+    /// its secrets in a vault of kind `vault_kind`. Refuses if another holds
+    /// it.
+    pub fn take(dir: &Path, vault_kind: VaultKind) -> anyhow::Result<Self> {
         let shown = dir.display();
         let open = fs::File::open(dir)
             .with_context(|| format!("No home at {shown}"))?;
@@ -108,12 +111,18 @@ impl Locked {
         })?;
         Ok(Self {
             dir: dir.to_owned(),
+            vault_kind,
             _open: open,
         })
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Home `home`'s vault here.
+    pub fn vault(&self, home: HomeId) -> Vault {
+        Vault::of(self.vault_kind, &self.dir, home)
     }
 }
 
@@ -176,7 +185,7 @@ pub fn find(locked: &Locked) -> anyhow::Result<Found> {
         Some(unfinished) if unfinished.kept =>
             return Ok(Found::Unfinished(unfinished)),
         Some(Unfinished { config, .. }) => {
-            Vault::of(state_dir, config.home).remove()?;
+            locked.vault(config.home).remove()?;
             start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
         }
         None => (),
@@ -258,7 +267,7 @@ pub async fn login(
     if let Err(e) = helpers::record(state_dir, &unfinished) {
         return Err(helpers::undo(locked, None, e));
     }
-    let vault = Vault::of(state_dir, home);
+    let vault = locked.vault(home);
     if let Err(e) = vault.store(&kept, &unfinished.config) {
         return Err(helpers::undo(locked, None, e));
     }
@@ -280,7 +289,7 @@ pub async fn finish(
     let config = &unfinished.config;
     ensure_private(&config.provider_url)?;
     let (account_key, secret) = helpers::unlocked(config, password).await?;
-    let kept = Vault::of(locked.dir(), config.home).load(config)?;
+    let kept = locked.vault(config.home).load(config)?;
     helpers::ensure_same(&kept, &secret)?;
     helpers::add(locked, unfinished, account_key, &kept, true).await
 }
@@ -315,7 +324,7 @@ impl Leaving {
             Found::Nothing => bail!("No home at {}", locked.dir().display()),
         };
         ensure_private(&config.backend_url)?;
-        let kept = match Vault::of(locked.dir(), config.home).load(&config) {
+        let kept = match locked.vault(config.home).load(&config) {
             // Logs out no home whose config changed outside `botd`.
             Err(e) if e.is::<Changed>() => return Err(e),
             kept => kept,
@@ -383,7 +392,7 @@ impl Leaving {
     /// machine's, as `config.json` may name another, so it retires nothing:
     /// the home still shows in the account.
     pub fn abandon(&self, locked: &Locked) -> anyhow::Result<()> {
-        let vault = Vault::of(locked.dir(), self.config.home).remove();
+        let vault = locked.vault(self.config.home).remove();
         helpers::remove_made(locked)?;
         vault
     }
@@ -410,7 +419,7 @@ impl Retiring {
 /// Removes what login kept for home `config.home` at `state_dir`, and what
 /// the home made there, and the directory itself if nothing else is in it.
 pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
-    Vault::of(state_dir.dir(), config.home).remove()?;
+    state_dir.vault(config.home).remove()?;
     helpers::remove_made(state_dir)
 }
 
@@ -592,7 +601,7 @@ mod helpers {
                         "The backend may still list home {home}: {deleted}"
                     )),
                 };
-                let vault = Vault::of(locked.dir(), home);
+                let vault = locked.vault(home);
                 return Err(undo(locked, Some(&vault), e));
             }
             Err(Failed::Other(e)) => return Err(unfinished_error(e)),

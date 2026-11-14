@@ -11,10 +11,15 @@ use lexe_bot_botd::{
     login::Login,
     run::{Retired, Running},
     start::{self, AnotherRuns, Limits, MachineFiles, Start},
-    vault::{Changed, Refused},
+    vault::{Changed, Refused, VaultKind},
 };
 use lexe_bot_core::ids::ChatId;
 use tokio::signal::{self, unix::SignalKind};
+
+/// Where every home this binary makes or runs keeps its secrets: the
+/// platform's place, the login keychain on macOS. No argument or variable
+/// changes it; only a test, calling the library itself, keeps them in files.
+const VAULT_KIND: VaultKind = VaultKind::Platform;
 
 #[derive(Parser)]
 #[command(version, about = "lexe.bot's agent daemon, and its CLI")]
@@ -111,7 +116,8 @@ fn main() -> anyhow::Result<()> {
             max_replica_bytes,
             ..
         } => {
-            let mut start = match Start::from_env(args.state_dir.clone()) {
+            let start = Start::from_env(args.state_dir.clone(), VAULT_KIND);
+            let mut start = match start {
                 Ok(start) => start,
                 // Exits cleanly, so that the service doesn't start it again
                 // only to ask the user again, or fail again, or find the
@@ -189,12 +195,14 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
                 provider_url: provider,
                 name: name.unwrap_or_else(Login::host_name),
             };
-            cli::login(&state_dir()?, &login).await
+            cli::login(&state_dir()?, &login, VAULT_KIND).await
         }
-        Command::Logout => cli::logout(&state_dir()?, args.service).await,
+        Command::Logout =>
+            cli::logout(&state_dir()?, args.service, VAULT_KIND).await,
         Command::Install => cli::install(&state_dir()?, args.service),
         Command::Uninstall => cli::uninstall(&state_dir()?, args.service),
-        Command::Status => cli::status(&state_dir()?, args.service).await,
+        Command::Status =>
+            cli::status(&state_dir()?, args.service, VAULT_KIND).await,
         Command::Pair => cli::pair(&socket()?).await,
         Command::Chats => cli::chats(&socket()?).await,
         Command::Chat { chat } => cli::chat(&socket()?, chat).await,

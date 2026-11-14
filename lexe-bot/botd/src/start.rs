@@ -27,7 +27,7 @@ use lexe_bot_core::{
 
 use crate::{
     memory,
-    vault::{self, Kept, Vault},
+    vault::{self, Kept, Vault, VaultKind},
 };
 
 /// The tool server's port in the tenant's container, unless
@@ -91,10 +91,13 @@ impl Default for Limits {
 
 impl Start {
     /// As a tenant service if hostd set `$CREDENTIALS_DIRECTORY`, otherwise
-    /// from the machine's state directory: `state_dir`, or the default.
-    /// First keeps the process's memory, which then holds the secrets for
-    /// as long as it runs, out of core dumps.
-    pub fn from_env(state_dir: Option<PathBuf>) -> anyhow::Result<Self> {
+    /// from the machine's state directory, `state_dir` or the default, and
+    /// its vault, of kind `vault_kind`. First keeps the process's memory, which
+    /// then holds the secrets for as long as it runs, out of core dumps.
+    pub fn from_env(
+        state_dir: Option<PathBuf>,
+        vault_kind: VaultKind,
+    ) -> anyhow::Result<Self> {
         memory::guard()?;
         if let Some(credentials) = env::var_os("CREDENTIALS_DIRECTORY") {
             let tenant_addr = env::var("LEXE_CLOUD_TENANT_ADDR")
@@ -107,7 +110,7 @@ impl Start {
             Some(dir) => dir,
             None => default_state_dir()?,
         };
-        Self::machine(&state_dir)
+        Self::machine(&state_dir, vault_kind)
     }
 
     /// A tenant service's start: `secret` and `config` in `credentials`, and
@@ -136,14 +139,17 @@ impl Start {
     }
 
     /// A machine home's start, from its state directory's `config.json`
-    /// and its vault. Fails with [`AnotherRuns`] if a daemon runs it,
-    /// before it reads the vault.
-    pub fn machine(state_dir: &Path) -> anyhow::Result<Self> {
+    /// and its vault, of kind `vault_kind`. Fails with [`AnotherRuns`] if a
+    /// daemon runs it, before it reads the vault.
+    pub fn machine(
+        state_dir: &Path,
+        vault_kind: VaultKind,
+    ) -> anyhow::Result<Self> {
         let config = read_machine_config(state_dir)?;
         let lock = RunLock::try_take(state_dir)?
             .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
         let Kept { secret, home_key } =
-            Vault::of(state_dir, config.home).load(&config)?;
+            Vault::of(vault_kind, state_dir, config.home).load(&config)?;
         let place = Place::Machine {
             state_dir: state_dir.to_owned(),
         };
@@ -399,9 +405,9 @@ mod test {
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
 
         // Without its key, it doesn't start.
-        assert!(Start::machine(dir.path()).is_err());
+        assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
-        let start = Start::machine(dir.path()).unwrap();
+        let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
         assert_eq!(start.config, config());
         assert_eq!(start.secret.expose_secret(), &[0xcd; 32]);
         assert_eq!(start.home_key.expose_secret(), &[0xef; 32]);
@@ -411,10 +417,10 @@ mod test {
 
         // A secret or a key others can read is refused.
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o640);
-        assert!(Start::machine(dir.path()).is_err());
+        assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o644);
-        assert!(Start::machine(dir.path()).is_err());
+        assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
     }
 
     /// `botd run`'s start keeps the process out of core dumps before it
@@ -428,7 +434,7 @@ mod test {
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
 
-        Start::from_env(Some(dir.path().to_owned())).unwrap();
+        Start::from_env(Some(dir.path().to_owned()), VaultKind::Files).unwrap();
         let mut limit = libc::rlimit {
             rlim_cur: 1,
             rlim_max: 1,

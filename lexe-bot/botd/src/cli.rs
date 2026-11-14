@@ -37,7 +37,7 @@ use crate::{
     service::{Service, Unit},
     start::{self, MachineFiles, RunLock},
     time,
-    vault::{Changed, Vault},
+    vault::{Changed, Vault, VaultKind},
 };
 
 /// A connection to `botd`'s local socket.
@@ -206,11 +206,15 @@ impl From<ToHome> for FromCli {
 
 /// `botd login`: asks for the account's number and password, then makes
 /// this machine a home; or finishes the login that began to.
-pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
+pub async fn login(
+    state_dir: &Path,
+    options: &Login,
+    vault_kind: VaultKind,
+) -> anyhow::Result<()> {
     // The account key lives in this process until it exits.
     memory::guard()?;
     start::create_state_dir(state_dir)?;
-    let locked = Locked::take(state_dir)?;
+    let locked = Locked::take(state_dir, vault_kind)?;
     let (config, name) = match login::find(&locked)? {
         Found::Home(config) =>
             return Err(login::already_home(&locked, &config)),
@@ -266,10 +270,11 @@ pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
 pub async fn logout(
     state_dir: &Path,
     service: Option<String>,
+    vault_kind: VaultKind,
 ) -> anyhow::Result<()> {
     // The account key lives in this process until it exits.
     memory::guard()?;
-    let locked = Locked::take(state_dir)?;
+    let locked = Locked::take(state_dir, vault_kind)?;
     let service = Service::of(state_dir, service)?;
     let leaving = Leaving::read(&locked).await?;
     let HomeConfig {
@@ -353,6 +358,7 @@ pub fn uninstall(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
 pub async fn status(
     state_dir: &Path,
     service: Option<String>,
+    vault_kind: VaultKind,
 ) -> anyhow::Result<()> {
     // It reads the home's secrets from the vault.
     memory::guard()?;
@@ -360,7 +366,7 @@ pub async fn status(
     let service = Service::of(state_dir, service)?;
     println!("home      {}", config.home);
     println!("account   {}", config.account);
-    if let Err(e) = Vault::of(state_dir, config.home).load(&config)
+    if let Err(e) = Vault::of(vault_kind, state_dir, config.home).load(&config)
         && e.is::<Changed>()
     {
         println!("CHANGED   {e}");
