@@ -10,8 +10,10 @@
 //!   user may read. Linux's Secret Service would add nothing: it answers any
 //!   program of the user.
 //!
-//! A state directory that has those files keeps its secrets there on macOS
-//! too, as the fake backend and the tests write them.
+//! On macOS, a home's secrets are in the keychain whatever its state
+//! directory holds, as a program of the user could write a `secret` and a
+//! `home-key` of its own there, to keep `botd` from the keychain and its
+//! check of `config.json`. Only the tests keep them in files there.
 //!
 //! `config.json` is a plain file, which any program of the user can change,
 //! as to name another backend or provider. The keychain's item also holds
@@ -54,25 +56,25 @@ pub struct Kept {
 }
 
 impl Vault {
-    /// Where `botd login` keeps the secrets of home `home`, whose state
-    /// directory is `state_dir`, on this platform.
-    pub fn platform(state_dir: &Path, home: HomeId) -> Self {
+    /// Where home `home`, whose state directory is `state_dir`, keeps its
+    /// secrets: the platform's place, or files in the tests, as CI has no
+    /// keychain.
+    pub fn of(state_dir: &Path, home: HomeId) -> Self {
+        match cfg!(test) {
+            true => Self::Files {
+                dir: state_dir.to_owned(),
+            },
+            false => Self::platform(state_dir, home),
+        }
+    }
+
+    /// The platform's place, whatever files `state_dir` holds.
+    fn platform(state_dir: &Path, home: HomeId) -> Self {
         match cfg!(target_os = "macos") {
             true => Self::Keychain { home },
             false => Self::Files {
                 dir: state_dir.to_owned(),
             },
-        }
-    }
-
-    /// Where home `home`, whose state directory is `state_dir`, keeps its
-    /// secrets: in files if they are there, else in the platform's place.
-    pub fn of(state_dir: &Path, home: HomeId) -> Self {
-        match state_dir.join(MachineFiles::SECRET).exists() {
-            true => Self::Files {
-                dir: state_dir.to_owned(),
-            },
-            false => Self::platform(state_dir, home),
         }
     }
 
@@ -336,11 +338,7 @@ mod test {
             account: AccountNumber::new(1_234_567_890).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),
         };
-        let platform = Vault::platform(dir.path(), home);
-        assert_eq!(Vault::of(dir.path(), home), platform);
-
         files.store(&kept(), &config).unwrap();
-        assert_eq!(Vault::of(dir.path(), home), files);
         let loaded = files.load(&config).unwrap();
         assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
         assert_eq!(loaded.home_key.expose_secret(), &[4; 32]);
@@ -360,5 +358,23 @@ mod test {
         assert!(files.store(&kept(), &config).is_err());
         assert!(!secret.exists());
         assert!(home_key.is_dir());
+    }
+
+    /// On macOS, the keychain keeps a home's secrets even beside files that
+    /// look like them.
+    #[test]
+    fn files_dont_choose_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HomeId::from_rng(&mut SysRng::new());
+        for name in [MachineFiles::SECRET, MachineFiles::HOME_KEY] {
+            fs::write(dir.path().join(name), "00").unwrap();
+        }
+        let expected = match cfg!(target_os = "macos") {
+            true => Vault::Keychain { home },
+            false => Vault::Files {
+                dir: dir.path().to_owned(),
+            },
+        };
+        assert_eq!(Vault::platform(dir.path(), home), expected);
     }
 }

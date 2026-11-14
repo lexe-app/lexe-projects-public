@@ -252,6 +252,10 @@ Where the secrets rest, and what that keeps out:
   or `botd install`.
   The data protection keychain, which takes no dialog, needs an entitlement
   that only a signed app can have.
+  Outside the tests, the keychain is the only place `botd` on macOS reads a
+  home's secrets from: a program of the user could put a `secret` and a
+  `home-key` of its own in the state directory, which would skip the
+  keychain and the check below.
   The item also holds the hash of the config login wrote: `config.json` is a
   plain file any program of the user can change, as to name another backend
   or provider, so `botd run`, `logout` and `status` refuse one that differs.
@@ -294,12 +298,13 @@ last, unless `loginctl enable-linger` keeps the user's manager running.
 the running home says.
 Windows has no service yet, nor anything else of `botd`'s.
 
-To try it without the backend, run the fake one that the tests use, which
-writes a machine home's state directory for it, or, with `--login`, takes a
-password for `botd login` instead.
+To try it without the backend, run the fake one that the tests use. With
+`--login`, it takes a password for `botd login`, as the checks by hand below
+do; without, it writes a machine home's state directory for it, with its
+secrets in files, which only Linux's `botd` reads.
 No model answers unless the environment has `TINFOIL_API_KEY`, and
 optionally `PROVIDER_URL` and `TINFOIL_MODEL`, for the fake to give out.
-The agent acts in `$HOME`, so give `botd run` a scratch one:
+The agent acts in `$HOME`, so give `botd run` a scratch one (on Linux):
 
 ```sh
 cargo build -p lexe-bot-botd --features test-utils --bin botd --example fake-backend

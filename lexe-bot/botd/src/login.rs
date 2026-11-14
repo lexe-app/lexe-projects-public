@@ -59,9 +59,6 @@ pub struct Login {
     pub provider_url: String,
     /// What the account's devices call this machine.
     pub name: String,
-    /// Whether to keep the secrets in the keychain, where the platform has
-    /// one, rather than in files.
-    pub keychain: bool,
 }
 
 impl Login {
@@ -243,12 +240,7 @@ pub async fn login(
 
     // The key is kept before anything names the home, so nothing names a
     // home whose key is lost.
-    let vault = match login.keychain {
-        true => Vault::platform(state_dir, home),
-        false => Vault::Files {
-            dir: state_dir.to_owned(),
-        },
-    };
+    let vault = Vault::of(state_dir, home);
     if let Err(e) = vault.store(&kept, &unfinished.config) {
         return Err(helpers::undo(locked, None, e));
     }

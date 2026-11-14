@@ -12,7 +12,8 @@
 //!
 //! With `--login <file>`, it writes no state directory, and takes the first
 //! line of `file` as the account's password, for `botd login` to log in
-//! with:
+//! with. On macOS, only this works, as `botd` there reads a home's secrets
+//! only from the keychain, where `botd login` keeps them:
 //!
 //! ```sh
 //! cargo run -p lexe-bot-botd --features test-utils --example fake-backend -- /tmp/botd --login /tmp/password
@@ -39,6 +40,13 @@ async fn main() {
         }
         _ => None,
     };
+    if cfg!(target_os = "macos") && password.is_none() {
+        eprintln!(
+            "botd on macOS reads a home's secrets only from the keychain: \
+             give --login <file>, then run `botd login`"
+        );
+        std::process::exit(2);
+    }
     let addr = SocketAddr::from(([127, 0, 0, 1], 0));
     let backend = FakeBackend::start_on(addr).await;
     let mut account = Account::new();

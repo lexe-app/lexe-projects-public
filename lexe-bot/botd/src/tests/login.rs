@@ -24,7 +24,6 @@ fn options(backend: &FakeBackend) -> Login {
         backend_url: backend.url.clone(),
         provider_url: "http://127.0.0.1:1/v1".to_owned(),
         name: "Test machine".to_owned(),
-        keychain: false,
     }
 }
 

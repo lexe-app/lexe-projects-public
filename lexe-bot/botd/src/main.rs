@@ -174,7 +174,6 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
                 backend_url: backend,
                 provider_url: provider,
                 name: name.unwrap_or_else(Login::host_name),
-                keychain: true,
             };
             cli::login(&state_dir()?, &login).await
         }
