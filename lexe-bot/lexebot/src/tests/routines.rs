@@ -173,6 +173,42 @@ async fn a_failed_alarm_update() {
     running.stop().await;
 }
 
+/// A home that stops just after it wrote a routine, before it read the
+/// record back, leaves the routine's alarm.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_written_as_the_home_stops() {
+    let world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let (running, _) = world.start(Vec::new()).await;
+    world
+        .until("no alarm", |_| {
+            (world.backend.alarm(&home) == Some(None)).then_some(())
+        })
+        .await;
+
+    // The home reads nothing more of the log on its own. Its live socket
+    // stalls, and the read it reconnects with waits for a second, which only
+    // a stop that reads the log makes.
+    world.backend.hold_reads(2);
+    world.backend.stall_live();
+
+    // It writes a routine, which the backend takes, and doesn't wait to read
+    // it back.
+    let at = time::now_ms() + 3_600_000;
+    let later = routine(home, Schedule::At { at }, "Later");
+    let body = Body::Routine {
+        routine: later.clone(),
+        re: None,
+    };
+    running.home.log.hand(vec![body]).await.unwrap();
+    world
+        .until("the routine", |model| model.routine(&later.id).map(|_| ()))
+        .await;
+
+    running.stop().await;
+    assert_eq!(world.backend.alarm(&home), Some(Some(at / 1000)));
+}
+
 /// A home woken after a routine came due runs it then, and once: the log
 /// has the run, so the home started again runs nothing more.
 #[tokio::test(flavor = "multi_thread")]

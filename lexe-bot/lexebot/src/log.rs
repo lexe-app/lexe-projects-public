@@ -700,7 +700,7 @@ impl HomeLog {
     /// must still have that record, and go on from it with no gap, to a
     /// `latest` no lower than the page's last, and each page must advance.
     /// A backend that does otherwise is broken.
-    async fn catch_up(&self) -> Result<(), BackendError> {
+    pub async fn catch_up(&self) -> Result<(), BackendError> {
         let mut limit = Self::READ_LIMIT;
         loop {
             let after = self.seq();

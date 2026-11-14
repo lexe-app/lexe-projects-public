@@ -133,15 +133,8 @@ pub async fn run(home: Arc<Home>) {
     let mut firing = JoinSet::new();
     while home.log.halted().is_none() {
         let routines = home.log.read_routines(|model, changed| {
-            helpers::routines(model, changed, home.id())
+            helpers::routines(model, changed, home.id(), &tried)
         });
-        let routines = routines
-            .into_iter()
-            .map(|(routine, after)| {
-                let tried = tried.get(&routine.id).copied().unwrap_or(0);
-                (routine, after.max(tried))
-            })
-            .collect::<Vec<_>>();
         let now = time::now_ms();
         let due = due(&routines, now);
 
@@ -177,17 +170,8 @@ pub async fn run(home: Arc<Home>) {
             Some(_) = firing.join_next() => (),
             () = home.log.halts() => (),
             () = home.stopped() => {
-                // A turn the stop left open is to go on at once, unless it
-                // waits for the user, at a gate.
                 if cloud {
-                    let id = home.id();
-                    let open = home.log.read(|model| {
-                        let mut chats = model.chats();
-                        chats.any(|chat| {
-                            chat.home == id && plan::goes_on(model, &chat.id)
-                        })
-                    });
-                    let at = if open { Some(time::now_ms()) } else { due.alarm };
+                    let at = helpers::last_alarm(&home, &tried).await;
                     alarm.leave(&home, at).await;
                 }
                 return;
@@ -540,11 +524,13 @@ mod helpers {
 
     /// The home's routines, each with after when its occurrences count,
     /// unless the settings forbid unattended work. `changed` says when each
-    /// routine last changed.
+    /// routine last changed, and `tried` which occurrence of each the
+    /// schedule last tried to run.
     pub(super) fn routines(
         model: &Model,
         changed: &BTreeMap<RoutineId, u64>,
         home: HomeId,
+        tried: &BTreeMap<RoutineId, u64>,
     ) -> Vec<(Routine, u64)> {
         let unattended = model.settings().is_none_or(|s| s.unattended);
         if !unattended {
@@ -553,8 +539,39 @@ mod helpers {
         model
             .routines()
             .filter(|routine| routine.home == home)
-            .map(|routine| (routine.clone(), after(model, changed, routine)))
+            .map(|routine| {
+                let after = after(model, changed, routine);
+                let tried = tried.get(&routine.id).copied().unwrap_or(0);
+                (routine.clone(), after.max(tried))
+            })
             .collect()
+    }
+
+    /// When a cloud home that stops must next be up, from the log as it
+    /// stands: at once if a turn the stop left open is to go on, unless it
+    /// waits for the user at a gate; otherwise at the next occurrence the
+    /// schedule hasn't tried.
+    pub(super) async fn last_alarm(
+        home: &Home,
+        tried: &BTreeMap<RoutineId, u64>,
+    ) -> Option<u64> {
+        // The home applies its own records only as it reads them back, which
+        // the stop can outrun. Reading the log here counts a routine it wrote
+        // just before.
+        if let Err(error) = home.log.catch_up().await {
+            tracing::warn!("Failed to read the log as the home stops: {error}");
+        }
+        let id = home.id();
+        let now = time::now_ms();
+        home.log.read_routines(|model, changed| {
+            let mut chats = model.chats();
+            let open = chats
+                .any(|chat| chat.home == id && plan::goes_on(model, &chat.id));
+            if open {
+                return Some(now);
+            }
+            due(&routines(model, changed, id, tried), now).alarm
+        })
     }
 
     /// After when `routine`'s occurrences count, from the model and when

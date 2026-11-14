@@ -75,6 +75,8 @@ struct Fake {
     gate: watch::Sender<AppendGate>,
     /// How many appends the gate holds.
     held: watch::Sender<usize>,
+    /// While reads are held, how many more must come before they all go on.
+    read_hold: watch::Sender<Option<usize>>,
     /// How many times the live sockets open so far were stalled.
     stalls: watch::Sender<u64>,
     /// How many appends to take but answer as failed.
@@ -167,6 +169,7 @@ impl FakeBackend {
             latest: watch::channel(0).0,
             gate: watch::channel(AppendGate::default()).0,
             held: watch::channel(0).0,
+            read_hold: watch::channel(None).0,
             stalls: watch::channel(0).0,
             lose: AtomicUsize::new(0),
             hide: AtomicUsize::new(0),
@@ -376,6 +379,13 @@ impl FakeBackend {
         let _ = held.wait_for(|held| *held > 0).await;
     }
 
+    /// Holds each read until `reads` have come, counting from now, then
+    /// answers them all and holds no more.
+    pub fn hold_reads(&self, reads: usize) {
+        let reads = Some(reads).filter(|reads| *reads > 0);
+        self.state.read_hold.send_replace(reads);
+    }
+
     /// The alarm the home last left, in unix seconds: `Some(None)` if it
     /// cleared it, and `None` if it left none.
     pub fn alarm(&self, home: &HomeId) -> Option<Option<u64>> {
@@ -567,6 +577,13 @@ async fn read(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
+    // While reads are held, one waits until enough have come.
+    fake.read_hold.send_modify(|hold| {
+        *hold = hold
+            .map(|left| left.saturating_sub(1))
+            .filter(|left| *left > 0);
+    });
+    let _ = fake.read_hold.subscribe().wait_for(Option::is_none).await;
     let late = usize::from(take(&fake.misread));
     let inner = fake.inner.lock().unwrap();
     let records = inner
