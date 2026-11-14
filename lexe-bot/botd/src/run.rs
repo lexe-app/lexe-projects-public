@@ -267,9 +267,12 @@ mod helpers {
         }
     }
 
-    /// Reports that the home is busy whenever a report is due.
+    /// Reports that the home is busy whenever a report is due, from one
+    /// check after it starts.
     pub(super) async fn report_busy(home: Arc<Home>) {
-        let mut interval = tokio::time::interval(Running::BUSY_CHECK);
+        let check = Running::BUSY_CHECK;
+        let first = tokio::time::Instant::now() + check;
+        let mut interval = tokio::time::interval_at(first, check);
         loop {
             interval.tick().await;
             home.report_busy(Instant::now()).await;

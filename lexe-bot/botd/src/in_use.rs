@@ -45,22 +45,22 @@ impl InUse {
         RunningTurn(self)
     }
 
-    /// Whether a report is due at `now`, which it then notes as made: the
-    /// home is in use, and hasn't reported it since it last wasn't, or for
-    /// [`Self::REPORT_EVERY`].
+    /// Whether a report is due at `now`: the home is in use, and hasn't
+    /// reported it since it last wasn't, or for [`Self::REPORT_EVERY`].
     pub fn report_due(&self, now: Instant) -> bool {
         let mut reported_at = self.reported_at.lock().unwrap();
         if !self.at(now) {
             *reported_at = None;
             return false;
         }
-        let recent = reported_at.is_some_and(|at| {
+        !reported_at.is_some_and(|at| {
             now.saturating_duration_since(at) < Self::REPORT_EVERY
-        });
-        if !recent {
-            *reported_at = Some(now);
-        }
-        !recent
+        })
+    }
+
+    /// Notes a report the backend took at `now`.
+    pub fn reported(&self, now: Instant) {
+        *self.reported_at.lock().unwrap() = Some(now);
     }
 
     /// Whether the home is in use at `now`.
@@ -114,8 +114,10 @@ mod test {
 
         let turn = in_use.turn();
         assert!(in_use.report_due(secs(1)));
+        in_use.reported(secs(1));
         assert!(!in_use.report_due(secs(60)));
         assert!(in_use.report_due(secs(61)));
+        in_use.reported(secs(61));
 
         // In use again, it reports at once.
         drop(turn);

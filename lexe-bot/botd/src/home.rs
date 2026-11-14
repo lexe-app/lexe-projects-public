@@ -148,14 +148,16 @@ impl Home {
 
     /// Tells the backend that a cloud home is busy at `now`, so that its
     /// desktop doesn't sleep idle, if a report is due
-    /// ([`InUse::report_due`]). A failure, as a 429, waits for the next.
+    /// ([`InUse::report_due`]). One that fails, as on a 429, is still due.
     pub async fn report_busy(&self, now: Instant) {
         let cloud = matches!(self.place, Place::Cloud { .. });
         if !cloud || !self.in_use.report_due(now) {
             return;
         }
-        if let Err(error) = self.backend.report_busy(self.id()).await {
-            tracing::debug!("Failed to report the home busy: {error}");
+        match self.backend.report_busy(self.id()).await {
+            Ok(()) => self.in_use.reported(now),
+            Err(error) =>
+                tracing::debug!("Failed to report the home busy: {error}"),
         }
     }
 

@@ -48,6 +48,30 @@ async fn a_cloud_home_is_busy_while_in_use() {
     running.stop().await;
 }
 
+/// A busy report the backend refuses is made again at the next check; one
+/// it takes isn't, for a minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_busy_report_is_made_again() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![Step::Wait]]).await;
+    let home = running.home.clone();
+    world.new_chat(chat_id(), "hi");
+    let t = Instant::now();
+    world
+        .until("a turn", |_| home.in_use.at(t).then_some(()))
+        .await;
+    let check = |secs| t + Duration::from_secs(secs);
+
+    world.backend.refuse_busy(1);
+    home.report_busy(check(0)).await;
+    assert!(world.backend.busy().is_empty());
+    home.report_busy(check(10)).await;
+    assert_eq!(world.backend.busy(), [world.home]);
+    home.report_busy(check(20)).await;
+    assert_eq!(world.backend.busy(), [world.home]);
+    running.stop().await;
+}
+
 /// A machine home is in use as a cloud home is, but never says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_home_never_says_it_is_busy() {

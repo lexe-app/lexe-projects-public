@@ -86,6 +86,8 @@ struct Fake {
     garble: AtomicUsize,
     /// How many alarms to refuse.
     refuse_alarms: AtomicUsize,
+    /// How many busy reports to refuse.
+    refuse_busy: AtomicUsize,
     /// What `home/start` gives.
     provider: Mutex<Provider>,
 }
@@ -142,6 +144,7 @@ impl FakeBackend {
             misread: AtomicUsize::new(0),
             garble: AtomicUsize::new(0),
             refuse_alarms: AtomicUsize::new(0),
+            refuse_busy: AtomicUsize::new(0),
             provider: Mutex::new(provider),
         });
         let router = Router::new()
@@ -226,6 +229,11 @@ impl FakeBackend {
     /// Refuses the next `alarms` alarms, as a failing server would.
     pub fn refuse_alarms(&self, alarms: usize) {
         self.state.refuse_alarms.store(alarms, Ordering::SeqCst);
+    }
+
+    /// Refuses the next `reports` busy reports, as a rate limit would.
+    pub fn refuse_busy(&self, reports: usize) {
+        self.state.refuse_busy.store(reports, Ordering::SeqCst);
     }
 
     /// Appends the record at `seq` again, as a server replaying it would.
@@ -602,6 +610,9 @@ async fn busy(
 ) -> Response {
     if !fake.authorized(&headers) {
         return unauthorized();
+    }
+    if take(&fake.refuse_busy) {
+        return error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited);
     }
     fake.inner.lock().unwrap().busy.push(home);
     Json(Empty {}).into_response()
