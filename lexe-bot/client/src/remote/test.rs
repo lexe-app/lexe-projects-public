@@ -756,6 +756,7 @@ async fn botd(
                 let status = ToClient::Status {
                     computer: ComputerState::Ready,
                     runs: Vec::new(),
+                    sandbox: None,
                 };
                 session.send(&status).unwrap();
             }

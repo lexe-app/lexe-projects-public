@@ -418,7 +418,7 @@ impl AccountState {
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
         match message {
-            ToClient::Status { computer, runs } => {
+            ToClient::Status { computer, runs, .. } => {
                 if let Some(HomeState::Online { computer: shown }) =
                     self.connections.get_mut(&home)
                 {

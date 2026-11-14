@@ -9,7 +9,8 @@ use lexe_bot_core::{
     ids::WriterId,
     log::{Body, HomeKind, Mode, Outcome},
     session::{
-        ClientEvent, ClientSession, PairingCode, RunState, ToClient, ToHome,
+        ClientEvent, ClientSession, PairingCode, RunState, SandboxState,
+        ToClient, ToHome,
     },
 };
 use lexe_crypto::{ed25519, rng::RngExt};
@@ -279,11 +280,17 @@ async fn pairing() {
     assert_eq!(client.event().await, ClientEvent::PairFailed);
     client.pair(&code).await;
     assert_eq!(client.event().await, ClientEvent::Paired);
-    client
-        .message(|message| {
-            matches!(message, ToClient::Status { .. }).then_some(())
+
+    // Its status says the sandbox is off, as the test's wiring has it.
+    let sandbox = client
+        .message(|message| match message {
+            ToClient::Status { sandbox, .. } => Some(sandbox.clone()),
+            _ => None,
         })
         .await;
+    let why = "A test's wiring".to_owned();
+    assert_eq!(sandbox, Some(SandboxState::Off { why }));
+
     let paired =
         fs::read_to_string(world.dir.path().join(MachineFiles::PAIRED))
             .unwrap();

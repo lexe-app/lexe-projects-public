@@ -342,7 +342,7 @@ AppArmor, and Docker's default seccomp profile refuses.
 places, then probes the sandbox: a command in it must see nothing of the
 state directory.
 If it does, or the sandbox can't run, the sandbox is off: `botd run` logs
-why, and `botd status` says so.
+why, and `botd status` and the `status` the home sends its clients say so.
 `--no-sandbox`, for tests, turns it off too.
 In `auto` mode a machine's commands, and the programs `search` runs, run
 without asking only while the sandbox is in force; while it is off, each

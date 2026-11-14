@@ -419,7 +419,8 @@ pub async fn status(
     }
     loop {
         let message = conn.recv().await?.context("botd hung up")?;
-        if let ToCli::Session(ToClient::Status { computer, runs }) = message {
+        if let ToCli::Session(ToClient::Status { computer, runs, .. }) = message
+        {
             println!("computer  {computer:?}");
             for run in runs {
                 let Run { chat, state, error } = run;

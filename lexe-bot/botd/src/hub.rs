@@ -19,7 +19,9 @@ use std::{
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{Outcome, RecordRef},
-    session::{ComputerState, DeltaField, Run, RunState, ToClient},
+    session::{
+        ComputerState, DeltaField, Run, RunState, SandboxState, ToClient,
+    },
 };
 use tokio::sync::mpsc;
 
@@ -51,6 +53,7 @@ struct HubState {
     /// Each chat's items still being made, in the order they began.
     items: BTreeMap<ChatId, Vec<OpenItem>>,
     computer: ComputerState,
+    sandbox: Option<SandboxState>,
     /// Why the log is unavailable now, which every run's error says.
     log: Option<String>,
     /// The latest answers. A client learns its request's name only once
@@ -92,12 +95,13 @@ impl Hub {
     /// How many answers it remembers.
     const RECENT_ANSWERS: usize = 256;
 
-    pub fn new(computer: ComputerState) -> Self {
+    pub fn new(computer: ComputerState, sandbox: Option<SandboxState>) -> Self {
         let state = HubState {
             clients: BTreeMap::new(),
             runs: BTreeMap::new(),
             items: BTreeMap::new(),
             computer,
+            sandbox,
             log: None,
             answered: VecDeque::new(),
         };
@@ -313,6 +317,7 @@ impl HubState {
         ToClient::Status {
             computer: self.computer,
             runs: self.runs.values().map(|run| self.shown(run)).collect(),
+            sandbox: self.sandbox.clone(),
         }
     }
 
@@ -396,7 +401,7 @@ mod test {
     /// open item's text so far, then follows along.
     #[test]
     fn a_late_watcher_catches_up() {
-        let hub = Hub::new(ComputerState::Ready);
+        let hub = Hub::new(ComputerState::Ready, Some(SandboxState::InForce));
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -426,6 +431,7 @@ mod test {
         let status = |runs| ToClient::Status {
             computer: ComputerState::Ready,
             runs,
+            sandbox: Some(SandboxState::InForce),
         };
         let expected = [
             status(vec![run(RunState::Thinking)]),
@@ -443,7 +449,7 @@ mod test {
     /// A late watcher gets the tail of a long item, marked as cut.
     #[test]
     fn a_long_item_is_cut() {
-        let hub = Hub::new(ComputerState::Ready);
+        let hub = Hub::new(ComputerState::Ready, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -470,7 +476,7 @@ mod test {
     /// other message.
     #[test]
     fn a_client_that_falls_behind() {
-        let hub = Hub::new(ComputerState::Ready);
+        let hub = Hub::new(ComputerState::Ready, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         let (tx, mut rx) = mpsc::channel(2);

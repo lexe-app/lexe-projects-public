@@ -20,6 +20,7 @@ use std::{
 };
 
 use lexe_bot_agent::computer::local::{Access, Fence, Protected};
+use lexe_bot_core::session::SandboxState;
 
 use crate::service::Service;
 
@@ -120,6 +121,16 @@ impl Walls {
         match &self.sandbox {
             Sandbox::InForce(_) => None,
             Sandbox::Off(why) => Some(why),
+        }
+    }
+
+    /// The sandbox, as clients are told of it.
+    pub fn state(&self) -> SandboxState {
+        match self.off() {
+            None => SandboxState::InForce,
+            Some(why) => SandboxState::Off {
+                why: why.to_owned(),
+            },
         }
     }
 }

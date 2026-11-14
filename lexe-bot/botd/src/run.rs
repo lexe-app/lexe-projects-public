@@ -181,9 +181,10 @@ impl Running {
         let harness = wiring.harness(tap.clone(), tools, &site);
         let prompt = harness.prompt();
         let computer = wiring.computer(&site);
-        let sandbox_off = match &site {
-            Site::Machine(walls) => walls.off().map(str::to_owned),
-            Site::Cloud(_) => None,
+        let (sandbox_off, sandbox) = match &site {
+            Site::Machine(walls) =>
+                (walls.off().map(str::to_owned), Some(walls.state())),
+            Site::Cloud(_) => (None, None),
         };
         let home = Arc::new(Home {
             psk: secret.derive_session_psk(&id),
@@ -191,7 +192,7 @@ impl Running {
             place,
             backend,
             log,
-            hub: Hub::new(computer.state()),
+            hub: Hub::new(computer.state(), sandbox),
             harness,
             computer,
             tap,

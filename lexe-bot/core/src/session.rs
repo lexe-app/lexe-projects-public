@@ -104,6 +104,10 @@ pub enum ToClient {
     Status {
         computer: ComputerState,
         runs: Vec<Run>,
+        /// A machine home's sandbox. `None` from the cloud home, and from a
+        /// machine home older than the field.
+        #[serde(default)]
+        sandbox: Option<SandboxState>,
     },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
@@ -147,6 +151,21 @@ pub enum ComputerState {
     Starting,
     Ready,
     Failed,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Whether a machine home's commands run in its sandbox, tagged by its
+/// `state`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SandboxState {
+    /// They do, so in `auto` mode they run without asking.
+    InForce,
+    /// The sandbox can't run, or doesn't hold, as `why` says, so every
+    /// command asks for approval, whatever the mode.
+    Off { why: String },
     /// A state this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1234,6 +1253,9 @@ mod test {
                 state: RunState::Thinking,
                 error: None,
             }],
+            sandbox: Some(SandboxState::Off {
+                why: "bwrap can't run".to_owned(),
+            }),
         }
     }
 
@@ -1748,6 +1770,7 @@ mod test {
                 "state": "dreaming",
                 "error": null,
             }],
+            "sandbox": { "state": "melted" },
         });
         channel.send(&later_status, &mut home.outgoing).unwrap();
         let later_delta = json!({
@@ -1769,6 +1792,7 @@ mod test {
                         state: RunState::Unknown,
                         error: None,
                     }],
+                    sandbox: Some(SandboxState::Unknown),
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -1786,6 +1810,19 @@ mod test {
             client.send(&ToHome::Unknown),
             Err(SessionError::Unexpected)
         );
+    }
+
+    /// An older home's status, without the sandbox, still parses.
+    #[test]
+    fn an_older_homes_status_parses() {
+        let older =
+            json!({ "kind": "status", "computer": "ready", "runs": [] });
+        let status = ToClient::Status {
+            computer: ComputerState::Ready,
+            runs: Vec::new(),
+            sandbox: None,
+        };
+        assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
     }
 
     /// Pins every message's JSON, which every client reads and writes.
@@ -1850,6 +1887,20 @@ mod test {
                         "state": "thinking",
                         "error": null,
                     }],
+                    "sandbox": { "state": "off", "why": "bwrap can't run" },
+                }),
+            ),
+            (
+                ToClient::Status {
+                    computer: ComputerState::Ready,
+                    runs: Vec::new(),
+                    sandbox: Some(SandboxState::InForce),
+                },
+                json!({
+                    "kind": "status",
+                    "computer": "ready",
+                    "runs": [],
+                    "sandbox": { "state": "in_force" },
                 }),
             ),
             (

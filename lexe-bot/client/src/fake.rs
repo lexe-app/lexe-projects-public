@@ -1827,6 +1827,7 @@ impl FakeHome {
         ToClient::Status {
             computer: self.computer,
             runs: runs.collect(),
+            sandbox: None,
         }
     }
 }
