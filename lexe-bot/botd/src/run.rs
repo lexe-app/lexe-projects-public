@@ -29,7 +29,7 @@ use crate::{
     pairing::Pairing,
     relay, schedule,
     secrets::Secrets,
-    start::{self, MachineFiles, Place, Start},
+    start::{self, MachineFiles, Place, RunLock, Start},
     tap::Tap,
 };
 
@@ -41,6 +41,8 @@ pub struct Running {
     finishing: Vec<Task>,
     /// The tasks that serve them until then: the live log, the sessions.
     serving: Vec<Task>,
+    /// A machine home's, held until it has stopped.
+    _lock: Option<RunLock>,
 }
 
 /// The log retired the home, which runs no more.
@@ -84,6 +86,7 @@ impl Running {
             home_key,
             place,
             limits,
+            lock,
         } = start;
         let id = config.home;
         let backend = Arc::new(Backend::new(
@@ -225,6 +228,7 @@ impl Running {
             home,
             finishing,
             serving,
+            _lock: lock,
         })
     }
 

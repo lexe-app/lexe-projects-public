@@ -19,7 +19,7 @@ use std::{
     str::FromStr,
 };
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use lexe_bot_core::{
     api::HomeConfig,
     keys::{AgentSecret, HomeKey},
@@ -50,7 +50,22 @@ pub struct Start {
     pub home_key: HomeKey,
     pub place: Place,
     pub limits: Limits,
+    /// A machine home's lock, held while it runs.
+    pub lock: Option<RunLock>,
 }
+
+/// The lock a `botd run` holds on its state directory, so that one daemon
+/// runs a home: `botd logout` finds the daemon by the socket it binds,
+/// which a second one would take over, hiding the first. Released when
+/// dropped, or when the process ends.
+pub struct RunLock {
+    _file: fs::File,
+}
+
+/// Another `botd run` holds the state directory's [`RunLock`].
+#[derive(Debug, thiserror::Error)]
+#[error("Another botd runs the home at {0}")]
+pub struct AnotherRuns(String);
 
 /// What a machine home reads before it halts.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -110,13 +125,17 @@ impl Start {
             home_key,
             place,
             limits: Limits::default(),
+            lock: None,
         })
     }
 
     /// A machine home's start, from its state directory's `config.json`
-    /// and its vault.
+    /// and its vault. Fails with [`AnotherRuns`] if a daemon runs it,
+    /// before it reads the vault.
     pub fn machine(state_dir: &Path) -> anyhow::Result<Self> {
         let config = read_machine_config(state_dir)?;
+        let lock = RunLock::try_take(state_dir)?
+            .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
         let Kept { secret, home_key } =
             Vault::of(state_dir, config.home).load(&config)?;
         let place = Place::Machine {
@@ -128,7 +147,31 @@ impl Start {
             home_key,
             place,
             limits: Limits::default(),
+            lock: Some(lock),
         })
+    }
+}
+
+impl RunLock {
+    /// Takes the lock of the state directory `state_dir`, unless another
+    /// holds it.
+    pub fn try_take(state_dir: &Path) -> anyhow::Result<Option<Self>> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = state_dir.join(MachineFiles::RUN_LOCK);
+        let shown = path.display();
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("Failed to open {shown}"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) =>
+                Err(anyhow!(e).context(format!("Failed to lock {shown}"))),
+        }
     }
 }
 
@@ -155,6 +198,8 @@ impl MachineFiles {
     /// A login that may have told the backend of its home, and hasn't
     /// finished.
     pub const LOGIN: &str = "login.json";
+    /// What [`RunLock`] locks.
+    pub const RUN_LOCK: &str = "run.lock";
 }
 
 /// Removes from the process's environment what `botd` was given in
@@ -303,6 +348,7 @@ mod test {
         assert_eq!(start.home_key.expose_secret(), &[0xef; 32]);
         let state_dir = dir.path().to_owned();
         assert_eq!(start.place, Place::Machine { state_dir });
+        drop(start);
 
         // A secret or a key others can read is refused.
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o640);

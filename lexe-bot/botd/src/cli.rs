@@ -301,8 +301,8 @@ pub async fn logout(
     if service.uninstall(state_dir)? {
         println!("Removed the service {name}.");
     }
-    let socket = state_dir.join(MachineFiles::SOCKET);
-    local::stop_all(&socket, STOP_PATIENCE, |pid| {
+    // Held until the home is gone, so that no daemon starts meanwhile.
+    let _stopped = local::stop_daemon(state_dir, STOP_PATIENCE, |pid| {
         println!("Stopping botd (pid {pid}).");
         // SAFETY: Only sends a signal.
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };

@@ -222,9 +222,13 @@ It retires the home only if the log names it as a machine home with this
 machine's home key, so that a `config.json` changed outside `botd` can't
 have it retire another home; if this machine can't read its secrets, the
 user types the home's name instead.
-It removes the service, stops every `botd` that answers on the home's
-socket, and fails, changing nothing more, if one won't stop within 30 s;
-then it retires the home in the log, has the backend forget it, so that it
+One `botd run` runs a home: it holds `run.lock` in the state directory for
+as long as it runs, and a second one exits at once, cleanly, so that a
+service doesn't start it again, and leaves the first's socket alone.
+Logout removes the service, stops the `botd` that answers on the home's
+socket, and proves that none is left by taking `run.lock` itself; it
+fails, changing nothing more, if it can't within 30 s.
+Then it retires the home in the log, has the backend forget it, so that it
 no longer counts against the account's quota, and removes the home's
 secrets and its state directory.
 A login left unfinished is logged out the same way.
@@ -330,8 +334,10 @@ What tests can't run, as it needs the login keychain or a macOS build:
   service that `botd install` starts.
   A `provider_url` changed in `config.json` makes `status` say `CHANGED`,
   and `run` exit 0 at once.
-  `botd logout` stops the service and a `botd run` started by hand, and the
-  item is gone: `security find-generic-password` exits 44.
+  A second `botd run` beside the service's says another runs the home, and
+  exits 0.
+  `botd logout` stops the service, or a `botd run` started by hand instead,
+  and the item is gone: `security find-generic-password` exits 44.
   The keychain is found through `HOME`, so `login` and `run` need the
   user's own.
 

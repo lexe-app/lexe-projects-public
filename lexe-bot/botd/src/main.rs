@@ -10,7 +10,7 @@ use lexe_bot_botd::{
     cli, logging,
     login::Login,
     run::{Retired, Running},
-    start::{self, Limits, MachineFiles, Start},
+    start::{self, AnotherRuns, Limits, MachineFiles, Start},
     vault::{Changed, Refused},
 };
 use lexe_bot_core::ids::ChatId;
@@ -109,8 +109,13 @@ fn main() -> anyhow::Result<()> {
             let mut start = match Start::from_env(args.state_dir.clone()) {
                 Ok(start) => start,
                 // Exits cleanly, so that the service doesn't start it again
-                // only to ask the user again, or fail again.
-                Err(e) if e.is::<Refused>() || e.is::<Changed>() => {
+                // only to ask the user again, or fail again, or find the
+                // other daemon still running.
+                Err(e)
+                    if e.is::<Refused>()
+                        || e.is::<Changed>()
+                        || e.is::<AnotherRuns>() =>
+                {
                     eprintln!("botd stops until it is started again: {e:#}");
                     return Ok(());
                 }

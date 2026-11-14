@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{bail, ensure};
+use anyhow::bail;
 use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId},
     log::{
@@ -31,7 +31,9 @@ use tokio::{
 use crate::{
     home::Home,
     hub::{ClientId, Hub, Outbound},
-    logging, time,
+    logging,
+    start::{MachineFiles, RunLock},
+    time,
 };
 
 /// A line from the CLI.
@@ -150,39 +152,48 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// Stops each `botd` that answers on the socket at `path`, calling `stop`
-/// with its pid, until none does. Fails if one still answers `patience`
-/// after it was stopped.
-pub async fn stop_all(
-    path: &Path,
+/// Stops the `botd` that runs the home at `state_dir`, if one does, calling
+/// `stop` with the pid that answers on its socket. Proves that none is left
+/// by taking the [`RunLock`] a daemon holds, for the caller to hold. Fails
+/// if it can't within `patience`.
+pub async fn stop_daemon(
+    state_dir: &Path,
     patience: Duration,
     stop: impl Fn(u32),
-) -> anyhow::Result<()> {
-    let shown = path.display();
-    while let Ok(stream) = UnixStream::connect(path).await {
-        let pid = stream.peer_cred().ok().and_then(|cred| cred.pid());
-        let pid = pid.and_then(|pid| u32::try_from(pid).ok());
-        drop(stream);
-        let Some(pid) = pid else {
-            bail!("A botd answers at {shown}, and won't say who it is");
-        };
+) -> anyhow::Result<RunLock> {
+    if let Some(lock) = RunLock::try_take(state_dir)? {
+        return Ok(lock);
+    }
+    let socket = state_dir.join(MachineFiles::SOCKET);
+    let pid = match UnixStream::connect(&socket).await {
+        Ok(stream) => stream.peer_cred().ok().and_then(|cred| cred.pid()),
+        Err(_) => None,
+    };
+    let pid = pid.and_then(|pid| u32::try_from(pid).ok());
+    if let Some(pid) = pid {
         stop(pid);
-        let deadline = tokio::time::Instant::now() + patience;
-        while UnixStream::connect(path).await.is_ok() {
-            ensure!(
-                tokio::time::Instant::now() < deadline,
-                "botd (pid {pid}) at {shown} doesn't stop; stop it, then try \
-                 again",
+    }
+
+    let deadline = tokio::time::Instant::now() + patience;
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(lock) = RunLock::try_take(state_dir)? {
+            return Ok(lock);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let dir = state_dir.display();
+            let pid =
+                pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default();
+            bail!(
+                "A botd{pid} still runs the home at {dir}; stop it, then try again"
             );
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    Ok(())
 }
 
 /// Serves the socket at `path` for as long as the home runs.
 pub async fn serve(home: Arc<Home>, listener: UnixListener, path: PathBuf) {
-    let _bound = Bound::new(path);
+    let _bound = Bound(path);
     let mut conns = JoinSet::new();
     loop {
         tokio::select! {
@@ -198,34 +209,12 @@ pub async fn serve(home: Arc<Home>, listener: UnixListener, path: PathBuf) {
     }
 }
 
-/// The socket as bound, removed when [`serve`] ends or is cut off. A
-/// `botd` that started since may have replaced it; that one is left, so
-/// that a logout can still find and stop it.
-struct Bound {
-    path: PathBuf,
-    id: Option<(u64, u64)>,
-}
-
-impl Bound {
-    fn new(path: PathBuf) -> Self {
-        let id = Self::file_id(&path);
-        Self { path, id }
-    }
-
-    /// The device and inode of the file at `path`, if any.
-    fn file_id(path: &Path) -> Option<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt;
-        fs::symlink_metadata(path)
-            .ok()
-            .map(|meta| (meta.dev(), meta.ino()))
-    }
-}
+/// The socket at its path, removed when [`serve`] ends or is cut off.
+struct Bound(PathBuf);
 
 impl Drop for Bound {
     fn drop(&mut self) {
-        if self.id.is_some() && Self::file_id(&self.path) == self.id {
-            let _ = fs::remove_file(&self.path);
-        }
+        let _ = fs::remove_file(&self.0);
     }
 }
 

@@ -14,7 +14,7 @@ use crate::{
     backend::Backend,
     local,
     login::{self, Found, Leaving, Locked, Login},
-    start,
+    start::{self, AnotherRuns, RunLock},
 };
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -73,7 +73,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("already home"), "{error}");
-    assert_eq!(Start::machine(&dir).unwrap().config, config);
+    assert_eq!(start::read_machine_config(&dir).unwrap(), config);
     assert_eq!(backend.log().len(), 1);
 
     // The home runs.
@@ -191,20 +191,26 @@ async fn logout_undoes_an_unfinished_login() {
     assert!(model.home(&home).unwrap().retired);
 }
 
-/// Logout stops each `botd` that answers on the home's socket, and fails
-/// if one won't stop.
+/// One `botd` runs a home: a second refuses to start, and leaves the
+/// first's socket. Logout stops the one that answers on it, and proves
+/// that none is left by taking its lock, failing if one won't stop.
 #[tokio::test(flavor = "multi_thread")]
-async fn logout_stops_the_daemons() {
+async fn logout_stops_the_daemon() {
     let world = World::new(HomeKind::Machine).await;
+    let dir = world.dir.path();
+    let socket = dir.join(start::MachineFiles::SOCKET);
     let (running, _) = world.start(Vec::new()).await;
-    let socket = world.dir.path().join(start::MachineFiles::SOCKET);
+    let second = Start::machine(dir).err().unwrap();
+    assert!(second.is::<AnotherRuns>(), "{second:#}");
+    assert!(tokio::net::UnixStream::connect(&socket).await.is_ok());
+
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let stop = std::sync::Mutex::new(Some(stop));
     let stopping = tokio::spawn(async move {
         stopped.await.unwrap();
         running.stop().await;
     });
-    local::stop_all(&socket, PATIENCE, |pid| {
+    let lock = local::stop_daemon(dir, PATIENCE, |pid| {
         assert_eq!(pid, std::process::id());
         stop.lock().unwrap().take().unwrap().send(()).unwrap();
     })
@@ -212,20 +218,16 @@ async fn logout_stops_the_daemons() {
     .unwrap();
     stopping.await.unwrap();
     assert!(!socket.exists());
+    assert!(Start::machine(dir).err().unwrap().is::<AnotherRuns>());
+    drop(lock);
 
-    // A `botd` that stops leaves the socket of one that started since.
-    let (first, _) = world.start(Vec::new()).await;
-    let (second, _) = world.start(Vec::new()).await;
-    first.stop().await;
-    assert!(tokio::net::UnixStream::connect(&socket).await.is_ok());
-    second.stop().await;
-    assert!(!socket.exists());
-
-    // One that won't.
+    // One that answers, and won't stop.
+    let _daemon = RunLock::try_take(dir).unwrap().unwrap();
     let _listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let patience = Duration::from_millis(300);
-    let error = local::stop_all(&socket, patience, |_| ()).await.err();
-    assert!(error.unwrap().to_string().contains("doesn't stop"));
+    let error = local::stop_daemon(dir, patience, |_| ()).await.err();
+    let error = error.unwrap().to_string();
+    assert!(error.contains("still runs"), "{error}");
 }
 
 /// A confirmation a test doesn't expect to be asked for.

@@ -399,6 +399,7 @@ pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
         MachineFiles::SERVICE,
         MachineFiles::CONFIG,
         MachineFiles::LOGIN,
+        MachineFiles::RUN_LOCK,
     ];
     for name in made {
         start::remove_file(&state_dir.join(name))?;
