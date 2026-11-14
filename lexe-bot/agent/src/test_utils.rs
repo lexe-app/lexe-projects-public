@@ -71,6 +71,9 @@ pub enum Step {
     GatedExec { call: String, argv: Vec<String> },
     /// Waits for the next control.
     Wait,
+    /// Fails the turn as the model provider would, refusing the key as its
+    /// account has no credit left.
+    NoCredit,
 }
 
 /// The `shell` tool's input.
@@ -316,6 +319,7 @@ impl Harness for ScriptedHarness {
                         .then_some(TurnEnd::Stopped),
                     None => Some(TurnEnd::Stopped),
                 },
+                Step::NoCredit => return Err(HarnessError::NoCredit),
             };
             if let Some(end) = end {
                 return Ok(end);

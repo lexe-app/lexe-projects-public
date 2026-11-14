@@ -20,7 +20,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     agent::Wiring,
-    backend::{Backend, BackendError, Unreachable},
+    backend::{Backend, BackendError, StartFunding, Unreachable},
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -159,13 +159,18 @@ impl Running {
             .chain(paired);
         let secrets = Arc::new(Secrets::new(secrets.collect::<Vec<_>>()));
 
-        let provider = wiring.provider(&config.provider_url, &started.provider);
+        let connect = wiring.connect(&config.provider_url);
         let cache = secret.derive_cache_secret();
+        let funding = StartFunding {
+            backend: backend.clone(),
+            home: id,
+        };
         let tap = Arc::new(Tap::new(
-            provider,
+            connect,
             cache,
             &started.provider,
             secrets.clone(),
+            Arc::new(funding),
         ));
         let tools = schedule::tools(log.clone(), id);
         let harness = wiring.harness(tap.clone(), tools, &place);

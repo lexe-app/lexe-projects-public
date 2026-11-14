@@ -367,6 +367,9 @@ impl AccountState {
             Outcome::Failed { message } => TurnOutcome::Failed {
                 message: message.clone(),
             },
+            Outcome::NoCredit => TurnOutcome::Failed {
+                message: "Out of credits".to_owned(),
+            },
             Outcome::Done | Outcome::Unknown => return,
         };
         let chat = request.chat();

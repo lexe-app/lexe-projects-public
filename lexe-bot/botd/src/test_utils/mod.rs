@@ -35,7 +35,7 @@ use self::backend::{FakeBackend, Password};
 use crate::{
     agent::{Agent, Wiring},
     start::{MachineFiles, Place},
-    tap::Tap,
+    tap::{Connect, Tap},
 };
 
 /// The account of a test: its keys, all from a fixed seed.
@@ -299,8 +299,8 @@ pub struct TestWiring {
 }
 
 impl Wiring for TestWiring {
-    fn provider(&self, _: &str, _: &api::Provider) -> Arc<dyn Provider> {
-        Arc::new(FixedProvider)
+    fn connect(&self, _: &str) -> Connect {
+        Arc::new(|_| Arc::new(FixedProvider))
     }
 
     fn harness(

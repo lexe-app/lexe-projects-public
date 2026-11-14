@@ -21,7 +21,7 @@ use lexe_bot_agent::{
         local::LocalComputer, remote::RemoteComputer, server,
     },
     harness::{Harness, SinkError, Turn, TurnSink},
-    provider::{Provider, Request, openai::OpenAi},
+    provider::{Request, openai::OpenAi},
     tools::{self, Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
@@ -35,18 +35,17 @@ use secrecy::SecretString;
 use serde_json::Value;
 use tokio::net::TcpListener;
 
-use crate::{start::Place, tap::Tap};
+use crate::{
+    start::Place,
+    tap::{Connect, Tap},
+};
 
 /// How `botd` builds the agent's parts, once it knows what `home/start`
 /// gave it. [`RealWiring`] for `botd run`; tests give their own.
 pub trait Wiring: Send + Sync {
-    /// A client of the provider at `url`, with what `home/start` gave for
-    /// it.
-    fn provider(
-        &self,
-        url: &str,
-        provider: &api::Provider,
-    ) -> Arc<dyn Provider>;
+    /// Makes clients of the provider at `url`, from what `home/start` gives
+    /// for it.
+    fn connect(&self, url: &str) -> Connect;
 
     /// The harness of a home at `place`, calling the model through `tap`,
     /// with `tools` besides its own.
@@ -88,13 +87,12 @@ impl Default for RealWiring {
 }
 
 impl Wiring for RealWiring {
-    fn provider(
-        &self,
-        url: &str,
-        provider: &api::Provider,
-    ) -> Arc<dyn Provider> {
-        let key = SecretString::new(provider.key.clone());
-        Arc::new(OpenAi::new(url, Some(key)))
+    fn connect(&self, url: &str) -> Connect {
+        let url = url.to_owned();
+        Arc::new(move |provider: &api::Provider| {
+            let key = SecretString::new(provider.key.clone());
+            Arc::new(OpenAi::new(&url, Some(key)))
+        })
     }
 
     fn harness(

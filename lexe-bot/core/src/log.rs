@@ -334,6 +334,8 @@ pub enum Outcome {
     Failed {
         message: String,
     },
+    /// A turn the model provider refused, as the account has no credit left.
+    NoCredit,
     /// An outcome this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1016,6 +1018,7 @@ mod test {
         let outcomes = [
             (Outcome::Done, json!({ "kind": "done" })),
             (Outcome::Stopped, json!({ "kind": "stopped" })),
+            (Outcome::NoCredit, json!({ "kind": "no_credit" })),
         ];
         for (outcome, json) in outcomes {
             assert_round_trips(&outcome, json);

@@ -7,13 +7,17 @@
 //! response's body, and each message of a WebSocket. A backend that sends
 //! more is broken, and the home connects again later.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
+use async_trait::async_trait;
 use futures_util::SinkExt;
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthRequest,
-        AuthResponse, ErrorCode, ErrorResponse, HomeStartRequest,
+        AuthResponse, BotErrorKind, ErrorCode, ErrorResponse, HomeStartRequest,
         HomeStartResponse, HomeStatus, LiveStart, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
         PutHomeRequest, ReadQuery, ReadResponse, SealedRecord, SignedPayload,
@@ -31,7 +35,10 @@ use tokio_tungstenite::{
     tungstenite::{self, protocol::WebSocketConfig},
 };
 
-use crate::time;
+use crate::{
+    tap::{Funding, Probe},
+    time,
+};
 
 /// A WebSocket to the backend.
 pub type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -102,6 +109,42 @@ impl BackendError {
                             | StatusCode::REQUEST_TIMEOUT
                             | StatusCode::TOO_MANY_REQUESTS
                     ),
+        }
+    }
+}
+
+impl BackendError {
+    /// The kind of error the backend answered, if it is one this version
+    /// knows.
+    pub fn kind(&self) -> Option<BotErrorKind> {
+        match self {
+            Self::Api {
+                code: Some(code), ..
+            } => BotErrorKind::from_code(*code),
+            _ => None,
+        }
+    }
+}
+
+/// What `home/start` tells of the home's account: 409 `NoCredit` once it has
+/// none left, else the home's provider, whose key the start may have
+/// replaced, as for one lexerouter lost.
+pub struct StartFunding {
+    pub backend: Arc<Backend>,
+    pub home: HomeId,
+}
+
+#[async_trait]
+impl Funding for StartFunding {
+    async fn probe(&self) -> Probe {
+        match self.backend.home_start(self.home).await {
+            Ok(started) => Probe::Funded(started.provider),
+            Err(e) if e.kind() == Some(BotErrorKind::NoCredit) =>
+                Probe::NoCredit,
+            Err(e) => {
+                tracing::warn!("Failed to ask the backend for credit: {e}");
+                Probe::Unknown
+            }
         }
     }
 }

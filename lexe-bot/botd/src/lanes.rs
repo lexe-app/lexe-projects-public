@@ -15,7 +15,8 @@ use std::{
 
 use async_trait::async_trait;
 use lexe_bot_agent::harness::{
-    Approval, SinkError, Steer, TurnControl, TurnEnd, TurnHandle, TurnSink,
+    Approval, HarnessError, SinkError, Steer, TurnControl, TurnEnd, TurnHandle,
+    TurnSink,
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
@@ -350,6 +351,7 @@ impl ChatLane {
             }
             Ok(TurnEnd::Done) => Outcome::Done,
             Ok(TurnEnd::Stopped) => Outcome::Stopped,
+            Err(HarnessError::NoCredit) => Outcome::NoCredit,
             Err(error) => {
                 tracing::warn!("A turn of chat {chat} failed: {error}");
                 let message = error.to_string();
@@ -365,6 +367,7 @@ impl ChatLane {
         self.home.answer(self.acks(&outcome)).await?;
         let error = match outcome {
             Outcome::Failed { message } => Some(message),
+            Outcome::NoCredit => Some(HarnessError::NoCredit.to_string()),
             _ => None,
         };
         self.home.hub.set_run(self.chat, RunState::Idle, error);

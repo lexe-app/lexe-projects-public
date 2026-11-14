@@ -1,8 +1,8 @@
 //! The inference tap: every model request goes through it. It picks a model
 //! the provider serves, names the provider's prompt cache for the chat,
 //! takes out what the home holds in confidence, retries what may be
-//! retried, counts the tokens each model used for `home/usage`, and sends
-//! prefills.
+//! retried, waits for a refill of a key at its cap, counts the tokens each
+//! model used for `home/usage`, and sends prefills.
 
 use std::{
     collections::BTreeMap,
@@ -29,9 +29,15 @@ use secrecy::ExposeSecret;
 
 use crate::secrets::Secrets;
 
+/// Makes a client of the provider from what `home/start` gives for it.
+pub type Connect =
+    Arc<dyn Fn(&api::Provider) -> Arc<dyn Provider> + Send + Sync>;
+
 /// Wraps the provider. See the module docs.
 pub struct Tap {
-    inner: Arc<dyn Provider>,
+    connect: Connect,
+    /// The provider's client, which a probe's new key replaces.
+    client: Mutex<Client>,
     /// Names the provider's prompt caches, for the account alone.
     cache: CacheSecret,
     models: Vec<ModelId>,
@@ -42,6 +48,32 @@ pub struct Tap {
     prefilled: Mutex<BTreeMap<ChatId, Instant>>,
     /// Taken out of every request.
     secrets: Arc<Secrets>,
+    /// Whether the account may yet lift the key's cap.
+    funding: Arc<dyn Funding>,
+}
+
+/// The provider's client, and the key it calls with.
+struct Client {
+    key: String,
+    inner: Arc<dyn Provider>,
+}
+
+/// What the backend says of the home's account, whose credit the refills of
+/// the key's cap follow, by starting the home again.
+#[async_trait]
+pub trait Funding: Send + Sync {
+    async fn probe(&self) -> Probe;
+}
+
+/// What starting the home again told.
+pub enum Probe {
+    /// The account has credit, and the backend gives the home this provider,
+    /// whose key a start may have replaced.
+    Funded(api::Provider),
+    /// The account has no credit left.
+    NoCredit,
+    /// The backend failed: the account may have credit.
+    Unknown,
 }
 
 impl Tap {
@@ -55,21 +87,49 @@ impl Tap {
     } else {
         Duration::from_millis(500)
     };
+    /// How often a request refused at the key's cap is sent again.
+    const CAP_RETRY: Duration = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_secs(10)
+    };
+    /// How long it waits for a refill. A refill follows lexerouter's usage
+    /// feed, whose entries trail usage by about 70 seconds, and the backend
+    /// reads the feed every 10, so two minutes outlast that lag.
+    const CAP_WAIT: Duration = if cfg!(test) {
+        Duration::from_millis(200)
+    } else {
+        Duration::from_secs(120)
+    };
+    /// How long the backend has to answer each probe.
+    const PROBE_TIMEOUT: Duration = if cfg!(test) {
+        Duration::from_millis(50)
+    } else {
+        Duration::from_secs(5)
+    };
 
+    /// A tap of the client `connect` makes for `provider`.
     pub fn new(
-        inner: Arc<dyn Provider>,
+        connect: Connect,
         cache: CacheSecret,
         provider: &api::Provider,
         secrets: Arc<Secrets>,
+        funding: Arc<dyn Funding>,
     ) -> Self {
+        let client = Client {
+            key: provider.key.clone(),
+            inner: connect(provider),
+        };
         Self {
-            inner,
+            connect,
+            client: Mutex::new(client),
             cache,
             models: provider.models.clone(),
             default_model: provider.default_model.clone(),
             usage: Arc::new(Mutex::new(BTreeMap::new())),
             prefilled: Mutex::new(BTreeMap::new()),
             secrets,
+            funding,
         }
     }
 
@@ -117,7 +177,9 @@ impl Tap {
             max_tokens: Some(1),
             ..request
         };
-        let response = match self.stream(request).await {
+        // A prefill doesn't wait out a cap: a refill comes, or the turn's
+        // own request waits for it.
+        let response = match self.send(request, false).await {
             Ok(stream) => stream.response().await,
             Err(error) => Err(error),
         };
@@ -165,6 +227,22 @@ impl Tap {
         total.cached_tokens += usage.cached_tokens;
     }
 
+    /// Calls the provider with `provider`'s key from now on, as a start
+    /// would, and returns whether it is new.
+    fn rekey(&self, provider: &api::Provider) -> bool {
+        let mut client = self.client.lock().unwrap();
+        if client.key == provider.key {
+            return false;
+        }
+        self.secrets.add(&provider.key);
+        *client = Client {
+            key: provider.key.clone(),
+            inner: (self.connect)(provider),
+        };
+        tracing::info!("The backend gave the home a new key");
+        true
+    }
+
     /// Whether the same request may yet succeed: the network or the
     /// provider failed, rather than the request.
     fn retryable(error: &ProviderError) -> bool {
@@ -182,9 +260,26 @@ impl Tap {
 
 #[async_trait]
 impl Provider for Tap {
+    /// Sends `request`, waiting a while for a refill if the key is at its
+    /// cap. Dropping it, as a stop does, stops the wait.
     async fn stream(
         &self,
         request: Request,
+    ) -> Result<ResponseStream, ProviderError> {
+        self.send(request, true).await
+    }
+}
+
+impl Tap {
+    /// Sends `request` until it starts streaming, or fails for good, and
+    /// counts its usage. If `wait_at_cap`, a request refused at the key's
+    /// cap probes the backend: it fails as [`ProviderError::NoCredit`] once
+    /// the account has no credit left, is sent again at once with a new
+    /// key, and else every [`Self::CAP_RETRY`], for [`Self::CAP_WAIT`].
+    async fn send(
+        &self,
+        request: Request,
+        wait_at_cap: bool,
     ) -> Result<ResponseStream, ProviderError> {
         let model = self.model(Some(&request.model));
         let cache_key = self.cache_key(request.cache_key.as_deref());
@@ -196,12 +291,34 @@ impl Provider for Tap {
         };
         self.secrets.scrub_request(&mut request);
 
-        // Sends it until it starts streaming, or fails for good.
         let mut wait = Self::RETRY_AFTER;
         let mut tries = 1;
+        let mut cap_deadline = None;
         let inner = loop {
-            match self.inner.stream(request.clone()).await {
+            let inner = self.client.lock().unwrap().inner.clone();
+            match inner.stream(request.clone()).await {
                 Ok(inner) => break inner,
+                Err(ProviderError::AtCap(message)) if wait_at_cap => {
+                    let deadline = *cap_deadline
+                        .get_or_insert_with(|| Instant::now() + Self::CAP_WAIT);
+                    let probe = self.funding.probe();
+                    match tokio::time::timeout(Self::PROBE_TIMEOUT, probe).await
+                    {
+                        Ok(Probe::NoCredit) =>
+                            return Err(ProviderError::NoCredit),
+                        Ok(Probe::Funded(provider))
+                            if self.rekey(&provider) =>
+                            continue,
+                        Ok(Probe::Funded(_) | Probe::Unknown) | Err(_) => (),
+                    }
+                    let left =
+                        deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(ProviderError::AtCap(message));
+                    }
+                    tracing::info!("At the key's cap, waiting: {message}");
+                    tokio::time::sleep(Self::CAP_RETRY.min(left)).await;
+                }
                 Err(error)
                     if tries < Self::TRIES && Self::retryable(&error) =>
                 {
@@ -274,6 +391,209 @@ mod test {
         }
     }
 
+    /// The account's credit and the home's key, as the backend tells them
+    /// after `delay`, and how often it was asked.
+    struct Funds {
+        funded: bool,
+        key: &'static str,
+        delay: Duration,
+        asked: Mutex<u32>,
+    }
+
+    impl Funds {
+        fn new(funded: bool) -> Self {
+            Self {
+                funded,
+                key: "key",
+                delay: Duration::ZERO,
+                asked: Mutex::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Funding for Funds {
+        async fn probe(&self) -> Probe {
+            *self.asked.lock().unwrap() += 1;
+            tokio::time::sleep(self.delay).await;
+            match self.funded {
+                true => Probe::Funded(provider(self.key)),
+                false => Probe::NoCredit,
+            }
+        }
+    }
+
+    /// The provider as `home/start` gives it, with `key`.
+    fn provider(key: &str) -> api::Provider {
+        api::Provider {
+            key: key.to_owned(),
+            models: vec![ModelId::from("glm-5-3")],
+            default_model: ModelId::from("glm-5-3"),
+        }
+    }
+
+    /// Connects every key to `inner`.
+    fn fixed(inner: Arc<impl Provider + 'static>) -> Connect {
+        Arc::new(move |_| inner.clone())
+    }
+
+    /// Refuses requests at the key's cap until `refused` of them were,
+    /// then answers them, counting each.
+    struct Capped {
+        refused: u32,
+        sent: Mutex<u32>,
+    }
+
+    impl Capped {
+        fn new(refused: u32) -> Self {
+            Self {
+                refused,
+                sent: Mutex::new(0),
+            }
+        }
+
+        fn sent(&self) -> u32 {
+            *self.sent.lock().unwrap()
+        }
+    }
+
+    #[async_trait]
+    impl Provider for Capped {
+        async fn stream(
+            &self,
+            request: Request,
+        ) -> Result<ResponseStream, ProviderError> {
+            let mut sent = self.sent.lock().unwrap();
+            *sent += 1;
+            if *sent <= self.refused {
+                let message = "Key is over its limit".to_owned();
+                return Err(ProviderError::AtCap(message));
+            }
+            let response = Response {
+                model: request.model,
+                text: "Hi".to_owned(),
+                reasoning: None,
+                calls: Vec::new(),
+                usage: None,
+                stop: Stop::End,
+            };
+            Ok(ResponseStream::new(stream::iter([Ok(Event::Done(
+                response,
+            ))])))
+        }
+    }
+
+    /// A tap over `connect`'s clients, whose account is `funding`'s.
+    fn capped_tap(connect: Connect, funding: Arc<Funds>) -> Tap {
+        let cache =
+            AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
+        let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
+        Tap::new(connect, cache, &provider("key"), secrets, funding)
+    }
+
+    /// A key at its cap is sent again until a refill lifts it, while its
+    /// account has credit.
+    #[tokio::test]
+    async fn a_key_at_its_cap_waits_for_a_refill() {
+        let (inner, funds) =
+            (Arc::new(Capped::new(3)), Arc::new(Funds::new(true)));
+        let tap = capped_tap(fixed(inner.clone()), funds.clone());
+        let response = tap.stream(request("glm-5-3", None)).await.unwrap();
+        assert_eq!(response.response().await.unwrap().text, "Hi");
+        assert_eq!((inner.sent(), *funds.asked.lock().unwrap()), (4, 3));
+    }
+
+    /// One whose account has no credit left fails at once, as such.
+    #[tokio::test]
+    async fn a_key_at_its_cap_without_credit_fails_at_once() {
+        let (inner, funds) =
+            (Arc::new(Capped::new(3)), Arc::new(Funds::new(false)));
+        let tap = capped_tap(fixed(inner.clone()), funds);
+        let err = tap.stream(request("glm-5-3", None)).await.err();
+        assert_eq!(err, Some(ProviderError::NoCredit));
+        assert_eq!(inner.sent(), 1);
+    }
+
+    /// One never refilled fails at its cap after [`Tap::CAP_WAIT`],
+    /// however slowly the backend answers.
+    #[tokio::test]
+    async fn a_key_at_its_cap_is_waited_on_a_while() {
+        let inner = Arc::new(Capped::new(u32::MAX));
+        let funds = Funds {
+            delay: Duration::from_secs(1),
+            ..Funds::new(true)
+        };
+        let tap = capped_tap(fixed(inner.clone()), Arc::new(funds));
+        let started = Instant::now();
+        let err = tap.stream(request("glm-5-3", None)).await.err();
+        assert!(matches!(err, Some(ProviderError::AtCap(_))), "{err:?}");
+        let waited = started.elapsed();
+        assert!(waited >= Tap::CAP_WAIT, "{waited:?}");
+        assert!(waited < Tap::CAP_WAIT * 2, "{waited:?}");
+        assert!(inner.sent() > 1);
+    }
+
+    const NEW_KEY: &str = "tk_new_0123456789abcdef";
+
+    /// A probe's new key, as the backend mints for a key lexerouter lost,
+    /// replaces the one at its cap, and is kept from what the home sends.
+    #[tokio::test]
+    async fn a_probes_new_key_replaces_the_old() {
+        let old = Arc::new(Capped::new(u32::MAX));
+        let new = Arc::new(Capped::new(0));
+        let connect: Connect = {
+            let (old, new) = (old.clone(), new.clone());
+            Arc::new(move |provider: &api::Provider| {
+                match provider.key.as_str() {
+                    NEW_KEY => new.clone(),
+                    _ => old.clone(),
+                }
+            })
+        };
+        let funds = Funds {
+            key: NEW_KEY,
+            ..Funds::new(true)
+        };
+        let cache =
+            AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
+        let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
+        let funding = Arc::new(funds);
+        let tap = Tap::new(
+            connect,
+            cache,
+            &provider("tk_old_0123456789abcdef"),
+            secrets.clone(),
+            funding,
+        );
+
+        let response = tap.stream(request("glm-5-3", None)).await.unwrap();
+        assert_eq!(response.response().await.unwrap().text, "Hi");
+        assert_eq!((old.sent(), new.sent()), (1, 1));
+        let sent = format!("key {NEW_KEY}");
+        assert_eq!(secrets.scrub(&sent), "key [secret]");
+    }
+
+    /// The wait ends when the request is dropped, as a stop or shutdown
+    /// drops it; and a prefill doesn't wait, nor ask the backend.
+    #[tokio::test]
+    async fn a_wait_at_a_cap_stops_with_its_request() {
+        let (inner, funds) =
+            (Arc::new(Capped::new(u32::MAX)), Arc::new(Funds::new(true)));
+        let tap = capped_tap(fixed(inner.clone()), funds.clone());
+        let wait = Tap::CAP_RETRY * 2;
+        let stream = tap.stream(request("glm-5-3", None));
+        assert!(tokio::time::timeout(wait, stream).await.is_err());
+        let sent = inner.sent();
+        tokio::time::sleep(Tap::CAP_RETRY * 4).await;
+        assert_eq!(inner.sent(), sent);
+
+        let asked = *funds.asked.lock().unwrap();
+        let chat = ChatId::from_array([1; 16]);
+        tap.prefill(chat, request("glm-5-3", None)).await;
+        assert_eq!(inner.sent(), sent + 1);
+        assert_eq!(*funds.asked.lock().unwrap(), asked);
+    }
+
     /// A secret of the home's, which every request names.
     const SECRET: &str =
         "abababababababababababababababababababababababababababababababab";
@@ -303,7 +623,9 @@ mod test {
         let secret = AgentSecret::new(Secret::new([1; 32]));
         let cache = secret.derive_cache_secret();
         let secrets = Arc::new(Secrets::new([SECRET.to_owned()]));
-        let tap = Tap::new(flaky.clone(), cache, &provider, secrets);
+        let funding = Arc::new(Funds::new(true));
+        let connect = fixed(flaky.clone());
+        let tap = Tap::new(connect, cache, &provider, secrets, funding);
         let a = NodeId::from_array([1; 16]);
         let b = NodeId::from_array([2; 16]);
 
@@ -371,8 +693,10 @@ mod test {
             let cache =
                 AgentSecret::new(Secret::new(agent)).derive_cache_secret();
             let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
-            let inner = Arc::new(Flaky::default());
-            Tap::new(inner, cache, &provider, secrets).cache_namespace()
+            let connect = fixed(Arc::new(Flaky::default()));
+            let funding = Arc::new(Funds::new(true));
+            Tap::new(connect, cache, &provider, secrets, funding)
+                .cache_namespace()
         };
         assert_eq!(namespace([1; 32]), namespace([1; 32]));
         assert_ne!(namespace([1; 32]), namespace([2; 32]));

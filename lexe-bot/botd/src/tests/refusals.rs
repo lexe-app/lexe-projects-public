@@ -220,3 +220,15 @@ async fn asked(world: &mut World, request: Request) -> bool {
     world.answered(re).await;
     refused(world, re)
 }
+
+/// A turn the provider refuses as the account has no credit left ends at
+/// once, acked as such, for a client to tell.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_without_credit_ends_as_such() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![Step::NoCredit]]).await;
+    let new = world.new_chat(chat_id(), "Hi");
+    world.answered(new).await;
+    assert_eq!(ack(&world, new), Some(Outcome::NoCredit));
+    running.stop().await;
+}
