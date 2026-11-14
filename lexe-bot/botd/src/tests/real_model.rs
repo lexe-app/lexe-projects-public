@@ -32,6 +32,7 @@ async fn a_real_model_reads_a_file() {
     fs::write(home.path().join("notes.txt"), "Buy oat milk.\n").unwrap();
     let wiring = RealWiring {
         home: home.path().to_owned(),
+        ..RealWiring::default()
     };
     let running = Running::start(world.start_config(), &wiring).await.unwrap();
 

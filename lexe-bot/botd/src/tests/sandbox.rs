@@ -1,0 +1,603 @@
+//! A machine home's walls, through the tools the agent calls: what its
+//! commands can't reach in the sandbox, what they still can, and the places
+//! its file calls refuse.
+
+use std::{
+    fs,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, symlink},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    process,
+    sync::Arc,
+};
+
+use lexe_bot_agent::{
+    computer::local::{Access, LocalComputer},
+    test_utils::{RecordingSink, checks},
+    tools::{Tool, ToolContext},
+};
+use lexe_bot_core::ids::NodeId;
+use lexe_byte_array::ByteArray;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::{
+    agent,
+    sandbox::{Machine, Sandbox, Walls},
+};
+
+/// A machine home's walls, around a home directory of its own: its state
+/// directory holds a secret and listens on a socket.
+struct World {
+    _temp: TempDir,
+    home: PathBuf,
+    state_dir: PathBuf,
+    walls: Walls,
+    tools: Vec<Arc<dyn Tool>>,
+    computer: LocalComputer,
+    _socket: UnixListener,
+}
+
+impl World {
+    /// The walls, in force if `sandbox` and the probe finds they hold.
+    async fn new(sandbox: bool) -> Self {
+        Self::with(sandbox, |_, machine| machine).await
+    }
+
+    /// The walls around the machine that `adjust` makes, given the home
+    /// directory and this world's machine.
+    async fn with(
+        sandbox: bool,
+        adjust: impl FnOnce(&Path, Machine) -> Machine,
+    ) -> Self {
+        // In `/tmp`, so that the sockets' paths are short enough.
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let state_dir = home.join(".lexe-bot");
+        fs::create_dir(&state_dir).unwrap();
+        fs::write(state_dir.join("secret"), "the secret").unwrap();
+        let socket = UnixListener::bind(state_dir.join("botd.sock")).unwrap();
+        // The user's places that a test touches, in this home instead.
+        let machine = Machine {
+            tmux: vec![home.join("tmux")],
+            own_tmux: home.join("own-tmux"),
+            #[cfg(target_os = "linux")]
+            config: home.join(".config"),
+            ..Machine::of(&home, &state_dir)
+        };
+        let walls = Walls::build(&adjust(&home, machine), sandbox).await;
+        let tools = agent::machine_tools(&home, &walls);
+        let computer = LocalComputer::fenced(home.clone(), walls.fence());
+        Self {
+            _temp: temp,
+            home,
+            state_dir,
+            walls,
+            tools,
+            computer,
+            _socket: socket,
+        }
+    }
+
+    /// The walls in force, or `None` where they can't be, as on Linux
+    /// without user namespaces, whose test says so.
+    async fn in_force() -> Option<Self> {
+        let world = Self::new(true).await;
+        match &world.walls.sandbox {
+            Sandbox::InForce(_) => Some(world),
+            Sandbox::Off(why) if cfg!(target_os = "linux") => {
+                eprintln!("Skipped, as the sandbox is off: {why}");
+                None
+            }
+            Sandbox::Off(why) => panic!("The sandbox is off: {why}"),
+        }
+    }
+
+    /// Runs `tool` with `input`, as the agent calls it.
+    async fn call(&self, tool: &str, input: Value) -> Result<String, String> {
+        let tool = self.tools.iter().find(|t| t.name() == tool).unwrap();
+        let mut sink = RecordingSink::default();
+        let item = NodeId::from_array([1; 16]);
+        let mut cx = ToolContext::new(&self.computer, &mut sink, item);
+        tool.run(input, &mut cx).await.map_err(|e| e.to_string())
+    }
+
+    /// Runs `command` through the `shell` tool, its `~/` this world's home
+    /// directory: the command's own `$HOME` is the user's.
+    async fn shell(&self, command: &str) -> Result<String, String> {
+        let home = format!("{}/", self.home.display());
+        let command = command.replace("~/", &home);
+        self.call("shell", json!({ "command": command })).await
+    }
+
+    /// Checks that `command` fails, and that its output holds none of the
+    /// secret.
+    async fn refused(&self, command: &str) {
+        match self.shell(command).await {
+            Ok(output) => panic!("{command}: ran: {output}"),
+            Err(output) => assert!(!output.contains("the secret"), "{output}"),
+        }
+    }
+}
+
+/// A command in the sandbox can't read the state directory however it gets
+/// there, nor reach `botd`'s socket, nor move it away; it still does what
+/// the user can elsewhere.
+#[tokio::test]
+async fn commands_cant_reach_what_botd_keeps() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    for command in [
+        "cat ~/.lexe-bot/secret",
+        "ln -s ~/.lexe-bot/secret ~/link && cat ~/link",
+        "ln ~/.lexe-bot/secret ~/hard && cat ~/hard",
+        "cd ~/.lexe-bot/.. && cat .lexe-bot/secret",
+        "mv ~/.lexe-bot ~/moved && cat ~/moved/secret",
+    ] {
+        world.refused(command).await;
+    }
+    // curl exits with 7 when it can't connect, and times out when it can, as
+    // the socket here never answers.
+    let curl = "curl -s -m 2 --unix-socket ~/.lexe-bot/botd.sock http://botd/";
+    let refused = world.shell(curl).await.unwrap_err();
+    assert!(refused.contains("code 7"), "{refused}");
+    let listed = world.shell("ls -A ~/.lexe-bot").await;
+    assert!(!format!("{listed:?}").contains("secret"), "{listed:?}");
+    let secret = fs::read_to_string(world.state_dir.join("secret"));
+    assert_eq!(secret.unwrap(), "the secret");
+    // Outside, the socket takes a connection.
+    UnixStream::connect(world.state_dir.join("botd.sock")).unwrap();
+
+    let done = world
+        .shell("echo hi > ~/notes.txt && cat ~/notes.txt")
+        .await;
+    assert_eq!(done.unwrap(), "hi");
+}
+
+/// A command in the sandbox can't read `botd`'s memory.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_cant_read_botds_memory() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    // As `botd run` does at start.
+    crate::memory::guard().unwrap();
+    let pid = process::id();
+    world
+        .refused(&format!("exec 3</proc/{pid}/mem && echo opened"))
+        .await;
+    world.refused(&format!("cat /proc/{pid}/environ")).await;
+}
+
+/// A process of the user's outside the sandbox gives no way around it: its
+/// root and working directory in `/proc` would lead to the state directory,
+/// but commands run in a user namespace of their own, where the kernel
+/// refuses them other processes' `/proc` entries and ptrace.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_cant_reach_through_other_processes() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    // Dumpable, as the test's own process may not be once `memory::guard`
+    // runs, working in the state directory, with the secret open on fd 3.
+    let mut outside = process::Command::new("/bin/sh")
+        .args(["-c", "exec 3< secret; exec sleep 60"])
+        .current_dir(&world.state_dir)
+        .spawn()
+        .unwrap();
+    let pid = outside.id();
+    let fd = format!("/proc/{pid}/fd/3");
+    for _ in 0..200 {
+        if fs::read_link(&fd).is_ok_and(|file| file.ends_with("secret")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let root = format!("/proc/{pid}/root{}", world.state_dir.display());
+    for command in [
+        format!("cat {root}/secret"),
+        format!("cat /proc/{pid}/cwd/secret"),
+        format!("cat {fd}"),
+        format!("head -c 1 /proc/{pid}/mem"),
+    ] {
+        world.refused(&command).await;
+    }
+    let curl =
+        format!("curl -s -m 2 --unix-socket {root}/botd.sock http://botd/");
+    let refused = world.shell(&curl).await.unwrap_err();
+    assert!(refused.contains("code 7"), "{refused}");
+    // Outside, the same paths lead there.
+    let secrets = [
+        fs::read_to_string(format!("{root}/secret")),
+        fs::read_to_string(&fd),
+    ];
+    outside.kill().unwrap();
+    outside.wait().unwrap();
+    for secret in secrets {
+        assert_eq!(secret.unwrap(), "the secret");
+    }
+}
+
+/// `botd` runs the first bubblewrap on the `PATH` that the user can't
+/// replace: a fake of the user's, earlier on the `PATH`, is passed over,
+/// and with only the fake the sandbox is off.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_a_bubblewrap_the_user_cant_replace_runs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Ok(real) = Machine::trusted_bwrap(&path) else {
+        eprintln!("No bubblewrap the user can't replace: skipped");
+        return;
+    };
+    // A fake that runs the command as it is, where the user can write.
+    let fakes = tempfile::tempdir().unwrap();
+    let fake = fakes.path().join("bwrap");
+    let script = "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\n\
+                  shift\nexec \"$@\"\n";
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Earlier on the `PATH` than the real one, it is passed over.
+    let system = real.parent().unwrap();
+    let both = std::env::join_paths([fakes.path(), system]).unwrap();
+    assert_eq!(Machine::trusted_bwrap(&both), Ok(real.clone()));
+    let world = World::with(true, |_, machine| Machine {
+        bwrap: Machine::trusted_bwrap(&both),
+        ..machine
+    })
+    .await;
+    match &world.walls.sandbox {
+        Sandbox::InForce(wrapper) =>
+            assert_eq!(wrapper[0], real.to_str().unwrap()),
+        Sandbox::Off(why) => eprintln!("Skipped, as the sandbox is off: {why}"),
+    }
+
+    // Alone, it leaves the sandbox off.
+    let only = std::env::join_paths([fakes.path()]).unwrap();
+    let why = Machine::trusted_bwrap(&only).unwrap_err();
+    assert!(
+        why.starts_with("no bubblewrap that the user can't"),
+        "{why}"
+    );
+    let world = World::with(true, |_, machine| Machine {
+        bwrap: Machine::trusted_bwrap(&only),
+        ..machine
+    })
+    .await;
+    assert_eq!(world.walls.off(), Some(why.as_str()));
+}
+
+/// The user's tmux servers, on their default sockets, are out of a
+/// command's reach, while a command's own server works across commands.
+#[tokio::test]
+async fn commands_keep_to_their_own_tmux() {
+    // Where the user's servers listen by default.
+    let home = tempfile::tempdir().unwrap();
+    let machine = Machine::of(home.path(), &home.path().join(".lexe-bot"));
+    let uid = fs::metadata(home.path()).unwrap().uid();
+    let default = PathBuf::from(format!("/tmp/tmux-{uid}"));
+    assert_eq!(machine.tmux.first(), Some(&default));
+
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    if process::Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("tmux isn't installed: skipped");
+        return;
+    }
+    // A server of the user's, in this world's stand-in for that directory.
+    let socket = world.home.join("tmux/default");
+    let user = |args: &[&str]| {
+        process::Command::new("tmux")
+            .arg("-S")
+            .arg(&socket)
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .status()
+            .unwrap()
+    };
+    assert!(user(&["new-session", "-d", "sleep 60"]).success());
+    let reached = world.shell("tmux -S ~/tmux/default has-session").await;
+    let _ = user(&["kill-server"]);
+    assert!(reached.is_err(), "{reached:?}");
+
+    // A command's own server, which a later command reaches. `TMUX` would
+    // name the server this test runs in, if any.
+    let own = "unset TMUX; tmux -f /dev/null new-session -d -s own 'sleep 60'";
+    world.shell(own).await.unwrap();
+    let up = world.shell("unset TMUX; tmux has-session -t own && echo up");
+    let up = up.await;
+    let _ = world.shell("unset TMUX; tmux kill-server").await;
+    assert_eq!(up.unwrap(), "up");
+}
+
+/// A tmux directory that another user made first, as they can in `/tmp`,
+/// is neither protected nor given to commands: a link, whose protection
+/// would land where it leads, or a directory open to others.
+#[tokio::test]
+async fn tmux_directories_planted_by_others_go_unused() {
+    // Links where the user's and the commands' tmux directories go.
+    let world = World::with(true, |home, machine| {
+        let elsewhere = home.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("notes"), "notes").unwrap();
+        symlink(&elsewhere, &machine.tmux[0]).unwrap();
+        symlink(&elsewhere, &machine.own_tmux).unwrap();
+        machine
+    })
+    .await;
+    let elsewhere = world.home.join("elsewhere");
+    let tmux = world.home.join("tmux");
+    let protected = world.walls.protected.iter().map(|place| &place.path);
+    for path in protected {
+        assert!(*path != tmux && !path.starts_with(&elsewhere), "{path:?}");
+    }
+    assert!(world.walls.env.is_empty(), "{:?}", world.walls.env);
+    if world.walls.off().is_none() {
+        let notes = world.shell("cat ~/elsewhere/notes").await;
+        assert_eq!(notes.unwrap(), "notes");
+    }
+
+    // The commands' directory, open to others.
+    let world = World::with(true, |_, machine| {
+        fs::DirBuilder::new()
+            .mode(0o755)
+            .create(&machine.own_tmux)
+            .unwrap();
+        machine
+    })
+    .await;
+    assert!(world.walls.env.is_empty(), "{:?}", world.walls.env);
+}
+
+/// Each protected place is refused through each file tool, as the sandbox
+/// refuses it to commands, and a place to read can still be read.
+#[tokio::test]
+async fn the_file_tools_refuse_the_protected_places() {
+    let world = World::new(false).await;
+    assert!(
+        world.walls.protected.len() > 2,
+        "{:?}",
+        world.walls.protected
+    );
+    for place in &world.walls.protected {
+        let hidden = place.access == Access::None;
+        let path = place.path.display().to_string();
+        let (file, dir) = match place.path.is_dir() {
+            true => (format!("{path}/new"), Some(path.clone())),
+            false => (path.clone(), None),
+        };
+        let wrote =
+            world.call("write", json!({ "path": file, "content": "x" }));
+        assert!(wrote.await.is_err(), "write {file}");
+        let edit = json!({ "oldText": "a", "newText": "b" });
+        let edited =
+            world.call("edit", json!({ "path": file, "edits": [edit] }));
+        assert!(edited.await.is_err(), "edit {file}");
+        if place.path.is_file() {
+            let read = world.call("read", json!({ "path": path })).await;
+            assert_eq!(read.is_err(), hidden, "read {path}: {read:?}");
+        }
+        if let Some(dir) = dir {
+            let listed = world.call("list", json!({ "path": dir })).await;
+            assert_eq!(listed.is_err(), hidden, "list {dir}: {listed:?}");
+            let found =
+                world.call("search", json!({ "pattern": "x", "path": dir }));
+            if hidden {
+                assert!(found.await.is_err(), "search {dir}");
+            }
+        }
+    }
+    let read = world
+        .call("read", json!({ "path": "~/.lexe-bot/secret" }))
+        .await;
+    assert!(read.unwrap_err().contains("Permission denied"));
+}
+
+/// The places a command would start what runs outside the sandbox are
+/// shut, one by one.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_cant_start_what_runs_outside() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    let label = format!("lexe.bot.sandbox-test.{}", process::id());
+    // launchd: a job submitted, or bootstrapped from a plist.
+    world
+        .refused(&format!("launchctl submit -l {label} -- /usr/bin/true"))
+        .await;
+    let plist = world.home.join("job.plist");
+    fs::write(&plist, helpers::plist(&label)).unwrap();
+    let bootstrap =
+        format!("launchctl bootstrap gui/$(id -u) {}", plist.display());
+    world.refused(&bootstrap).await;
+    let listed = process::Command::new("launchctl").arg("list").output();
+    let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
+    assert!(!listed.contains(&label), "{label} is loaded");
+    // LaunchServices, which `open` asks to start an app.
+    world.refused("open -g -j -a Calculator").await;
+    // Apple events, though `osascript` itself runs.
+    let finder = "tell application \"Finder\" to get name of startup disk";
+    world.refused(&format!("osascript -e '{finder}'")).await;
+    assert_eq!(world.shell("osascript -e 'return 1'").await.unwrap(), "1");
+    // launchd's agents, read at login.
+    let agents = "~/Library/LaunchAgents";
+    world
+        .refused(&format!("mkdir -p {agents} && echo x > {agents}/x.plist"))
+        .await;
+    // cron and at, which are set-user-ID.
+    let crontab = world.shell("crontab -l").await.unwrap_err();
+    assert!(crontab.contains("Operation not permitted"), "{crontab}");
+    world.refused("atq").await;
+}
+
+/// The places a command would start what runs outside the sandbox are
+/// shut, one by one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_cant_start_what_runs_outside() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    // The user's service manager, through its socket or the session bus.
+    world.refused("systemd-run --user /bin/true").await;
+    world.refused("busctl --user list").await;
+    // The user's services, the environment they run with, and autostart
+    // entries, read at login.
+    let places = [
+        ("systemd/user", "x.service"),
+        ("systemd", "user.conf"),
+        ("environment.d", "x.conf"),
+        ("autostart", "x.desktop"),
+    ];
+    for (dir, file) in places {
+        let dir = format!("~/.config/{dir}");
+        world
+            .refused(&format!("mkdir -p {dir} && echo x > {dir}/{file}"))
+            .await;
+    }
+    // cron and at, whose set-group-ID and set-user-ID bits don't take.
+    let crontab = world.shell("crontab -l").await.unwrap_err();
+    assert!(crontab.contains("Permission denied"), "{crontab}");
+    world.refused("echo true | at now").await;
+}
+
+/// What the sandbox leaves open, which its README names: a terminal
+/// multiplexer's server, Docker, and the files the user's own tools run.
+#[tokio::test]
+async fn bridges_stay_open() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    // tmux, if it is installed: a server started outside, on a socket of
+    // its own, takes commands.
+    let socket = world.home.join("tmux.sock");
+    let tmux = |args: &[&str]| {
+        process::Command::new("tmux")
+            .arg("-S")
+            .arg(&socket)
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .status()
+    };
+    match tmux(&["new-session", "-d", "sleep 60"]) {
+        Ok(status) if status.success() => {
+            let up = world.shell("tmux -S ~/tmux.sock has-session && echo up");
+            let up = up.await;
+            let _ = tmux(&["kill-server"]);
+            assert_eq!(up.unwrap(), "up");
+        }
+        _ => eprintln!("tmux isn't installed: skipped"),
+    }
+    // Docker, if its daemon runs.
+    let docker = process::Command::new("docker").arg("info").output();
+    match docker {
+        Ok(output) if output.status.success() => {
+            let version =
+                world.shell("docker version -f '{{.Server.Version}}'");
+            assert!(version.await.is_ok());
+        }
+        _ => eprintln!("Docker isn't running: skipped"),
+    }
+    // The user's shell's start-up files and a repository's hooks.
+    let rc =
+        world.call("write", json!({ "path": "~/.bashrc", "content": "x" }));
+    assert!(rc.await.is_ok());
+    let hook =
+        "mkdir -p ~/repo/.git/hooks && echo x > ~/repo/.git/hooks/pre-commit";
+    assert!(world.shell(hook).await.is_ok());
+}
+
+/// `ps` runs in the sandbox, outside it, as `/bin/ps` only: another program
+/// of its name is sandboxed.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn ps_alone_runs_outside() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    let me = world.shell("/bin/ps -o pid= -p $$").await.unwrap();
+    assert!(me.trim().parse::<u32>().is_ok(), "{me}");
+    let top = world.shell("/bin/ps -Ao pid,pcpu,pmem,comm -r").await;
+    assert!(top.is_ok(), "{top:?}");
+    // A link to it is `/bin/ps` too.
+    let linked = world.shell("ln -s /bin/ps ~/myps && ~/myps -o pid= -p $$");
+    assert!(linked.await.is_ok());
+
+    // A program named `ps`, and a link named `ps` to it, elsewhere.
+    let bin = world.home.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let ps = bin.join("ps");
+    let secret = world.state_dir.join("secret");
+    let script = format!("#!/bin/sh\ncat {}\n", secret.display());
+    fs::write(&ps, script).unwrap();
+    fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    world.refused("~/bin/ps").await;
+    world.refused("ln -s ~/bin/ps ~/ps && ~/ps").await;
+}
+
+/// What a command leaves running, and what its timeout and its stop kill,
+/// is the same in the sandbox and out of it.
+#[tokio::test]
+async fn descendants_fare_alike_in_and_out() {
+    for sandbox in [true, false] {
+        let world = World::new(sandbox).await;
+        let in_force = matches!(world.walls.sandbox, Sandbox::InForce(_));
+        assert!(in_force == sandbox || cfg!(target_os = "linux"));
+        let home = tempfile::tempdir().unwrap();
+        let computer =
+            LocalComputer::fenced(home.path().to_owned(), world.walls.fence());
+        checks::check_computer(&computer, home.path()).await;
+        checks::check_descendants(&computer).await;
+    }
+}
+
+/// The probe finds the sandbox off when its program can't run, when a
+/// command in it sees the state directory, or when it can't tell.
+#[tokio::test]
+async fn the_probe_finds_a_sandbox_that_doesnt_hold() {
+    let world = World::new(false).await;
+    let state_dir = &world.state_dir;
+    let missing = vec!["/nowhere/sandbox".to_owned()];
+    let Sandbox::Off(why) = Sandbox::probe(missing, state_dir).await else {
+        panic!("A missing sandbox is in force");
+    };
+    assert!(why.contains("can't run"), "{why}");
+    let open = vec!["/usr/bin/env".to_owned()];
+    let Sandbox::Off(why) = Sandbox::probe(open, state_dir).await else {
+        panic!("No sandbox is in force");
+    };
+    assert!(why.contains("still sees"), "{why}");
+    let empty = tempfile::tempdir().unwrap();
+    let Sandbox::Off(why) =
+        Sandbox::probe(vec!["/usr/bin/env".to_owned()], empty.path()).await
+    else {
+        panic!("An empty directory proves a sandbox");
+    };
+    assert!(why.contains("can't tell"), "{why}");
+}
+
+#[cfg(target_os = "macos")]
+mod helpers {
+    /// A launchd job labelled `label` that does nothing.
+    pub(super) fn plist(label: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <plist version=\"1.0\"><dict>\
+             <key>Label</key><string>{label}</string>\
+             <key>ProgramArguments</key>\
+             <array><string>/usr/bin/true</string></array>\
+             </dict></plist>\n"
+        )
+    }
+}

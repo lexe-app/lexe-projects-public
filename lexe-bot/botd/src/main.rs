@@ -44,6 +44,10 @@ enum Command {
         /// before the home halts.
         #[arg(long, default_value_t = Limits::default().max_replica_bytes)]
         max_replica_bytes: u64,
+        /// Runs a machine home's commands outside the sandbox, so that each
+        /// asks for approval whatever the mode. For tests.
+        #[arg(long)]
+        no_sandbox: bool,
     },
     /// Runs the tool server, which lets whoever reaches it act on this
     /// machine as its user.
@@ -105,6 +109,7 @@ fn main() -> anyhow::Result<()> {
         Command::Run {
             max_unauthentic,
             max_replica_bytes,
+            ..
         } => {
             let mut start = match Start::from_env(args.state_dir.clone()) {
                 Ok(start) => start,
@@ -146,10 +151,14 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
     };
     let socket = || state_dir().map(|dir| dir.join(MachineFiles::SOCKET));
     match args.command {
-        Command::Run { .. } => {
+        Command::Run { no_sandbox, .. } => {
             logging::init("info");
             let start = start.context("Read before the runtime")?;
-            let running = Running::start(start, &RealWiring::default()).await;
+            let wiring = RealWiring {
+                sandbox: !no_sandbox,
+                ..RealWiring::default()
+            };
+            let running = Running::start(start, &wiring).await;
             // Exits cleanly, so that the service doesn't start it again.
             let running = match running {
                 Err(e) if e.is::<Retired>() => {

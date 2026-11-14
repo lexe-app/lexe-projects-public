@@ -33,8 +33,9 @@ use secrecy::{ExposeSecret, Secret};
 
 use self::backend::{FakeBackend, Password};
 use crate::{
-    agent::{Agent, Wiring},
-    start::{MachineFiles, Place},
+    agent::{Agent, Site, Wiring},
+    sandbox::{Sandbox, Walls},
+    start::MachineFiles,
     tap::{Connect, Tap},
 };
 
@@ -298,21 +299,31 @@ pub struct TestWiring {
     pub computer: Arc<dyn Computer>,
 }
 
+#[async_trait]
 impl Wiring for TestWiring {
     fn connect(&self, _: &str) -> Connect {
         Arc::new(|_| Arc::new(FixedProvider))
+    }
+
+    /// No sandbox: the test's computer is its own.
+    async fn walls(&self, _: &Path) -> Walls {
+        Walls {
+            protected: Vec::new(),
+            sandbox: Sandbox::Off("A test's wiring".to_owned()),
+            env: Vec::new(),
+        }
     }
 
     fn harness(
         &self,
         _: Arc<Tap>,
         _: Vec<Arc<dyn Tool>>,
-        _: &Place,
+        _: &Site,
     ) -> Arc<dyn Agent> {
         self.harness.clone()
     }
 
-    fn computer(&self, _: &Place) -> Arc<dyn Computer> {
+    fn computer(&self, _: &Site) -> Arc<dyn Computer> {
         self.computer.clone()
     }
 }

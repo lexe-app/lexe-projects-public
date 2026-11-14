@@ -43,6 +43,7 @@ reqwest = { workspace = true, features = [
     "rustls-tls-webpki-roots-no-provider",
 ] }
 rpassword = { workspace = true }
+rustix = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

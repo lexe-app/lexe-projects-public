@@ -244,6 +244,13 @@ impl Service {
         Ok(file)
     }
 
+    /// The user's configuration directory, of the user whose home directory
+    /// is `home`: `$XDG_CONFIG_HOME`, else `~/.config`.
+    pub fn config_home(home: &Path) -> PathBuf {
+        let config = env::var_os("XDG_CONFIG_HOME");
+        helpers::config_home(home, config.as_deref().map(Path::new))
+    }
+
     /// launchd's name for it, in the user's GUI session.
     fn target(&self) -> String {
         let domain = helpers::gui_domain();
@@ -335,12 +342,21 @@ mod helpers {
             Manager::Launchd => home
                 .join("Library/LaunchAgents")
                 .join(format!("{name}.plist")),
-            Manager::Systemd => xdg_config
-                .filter(|dir| dir.is_absolute())
-                .map_or_else(|| home.join(".config"), Path::to_owned)
+            Manager::Systemd => config_home(home, xdg_config)
                 .join("systemd/user")
                 .join(format!("{name}.service")),
         }
+    }
+
+    /// The user's configuration directory: `xdg_config` if it is absolute,
+    /// as `$XDG_CONFIG_HOME`, else `~/.config` in `home`.
+    pub(super) fn config_home(
+        home: &Path,
+        xdg_config: Option<&Path>,
+    ) -> PathBuf {
+        xdg_config
+            .filter(|dir| dir.is_absolute())
+            .map_or_else(|| home.join(".config"), Path::to_owned)
     }
 
     /// How long a service manager waits before it starts `botd` again.
@@ -675,6 +691,36 @@ WantedBy=default.target
         odd.state_dir = "/a \"b\"\\c/$d%e".to_owned();
         let text = systemd_unit(&odd);
         assert!(text.contains(r#" "/a \"b\"\\c/$$d%%e" "#), "{text}");
+    }
+
+    /// A service gives `botd` no argument or variable but its state
+    /// directory and the `PATH`, so no secret: `ps`, which runs outside the
+    /// sandbox, shows a process's arguments, and its environment to the
+    /// user.
+    #[test]
+    fn a_service_passes_no_secret() {
+        let unit = unit();
+        let argv = ["/opt/lexe bot/botd", "--state-dir", "/home/u/.lexe-bot"];
+        let argv = argv.into_iter().chain(["run"]).map(str::to_owned);
+        let argv = argv.collect::<Vec<_>>();
+
+        let plist = plist("x", &unit);
+        assert_eq!(plist_argv(&plist).unwrap(), argv);
+        let (_, env) =
+            plist.split_once("<key>EnvironmentVariables</key>").unwrap();
+        let (env, _) = env.split_once("</dict>").unwrap();
+        assert_eq!(env.matches("<key>").collect::<Vec<_>>().len(), 1);
+        assert!(env.contains("<key>PATH</key>"), "{env}");
+
+        let systemd = systemd_unit(&unit);
+        assert_eq!(systemd_argv(&systemd).unwrap(), argv);
+        let env = systemd
+            .lines()
+            .filter(|line| line.starts_with("Environment"));
+        assert_eq!(
+            env.collect::<Vec<_>>(),
+            [r#"Environment="PATH=/usr/bin:/home/u/100%%/$bin""#]
+        );
     }
 
     /// The installed files read back as the arguments they were written

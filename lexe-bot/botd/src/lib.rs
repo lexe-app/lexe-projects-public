@@ -30,6 +30,7 @@ mod pairing;
 mod plan;
 mod relay;
 pub mod run;
+pub mod sandbox;
 mod schedule;
 mod secrets;
 pub mod service;

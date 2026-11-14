@@ -19,7 +19,7 @@ use secrecy::ExposeSecret;
 use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
-    agent::Wiring,
+    agent::{Site, Wiring},
     backend::{Backend, BackendError, StartFunding, Unreachable},
     home::Home,
     hub::Hub,
@@ -173,9 +173,14 @@ impl Running {
             Arc::new(funding),
         ));
         let tools = schedule::tools(log.clone(), id);
-        let harness = wiring.harness(tap.clone(), tools, &place);
+        let site = match &place {
+            Place::Machine { state_dir } =>
+                Site::Machine(wiring.walls(state_dir).await),
+            Place::Cloud { computer } => Site::Cloud(*computer),
+        };
+        let harness = wiring.harness(tap.clone(), tools, &site);
         let prompt = harness.prompt();
-        let computer = wiring.computer(&place);
+        let computer = wiring.computer(&site);
         let home = Arc::new(Home {
             psk: secret.derive_session_psk(&id),
             config,

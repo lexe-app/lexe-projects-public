@@ -137,24 +137,22 @@ It starts in one of two ways:
   On macOS those are in the login keychain, else in `secret` and `home-key`
   in the state directory (each hex, mode 600), as they are on macOS too
   wherever those files are.
-  The agent works in `$HOME`, and its commands run as that user too, so
-  they could read what `botd` keeps there.
+  The agent works in `$HOME`, and its commands run as that user too, in a
+  sandbox that keeps them from what `botd` keeps (below).
   Nothing `botd` was given in confidence is in their environment, and its
-  file tools and `search` refuse paths inside the state directory.
-  A command can read the directory all the same, so every command asks
-  for approval on a machine, even in `auto` mode, as `botd status` says;
-  a cloud home's commands run in the tenant's container, and ask as the
-  mode says.
+  file tools and `search` refuse the places the sandbox protects.
+  Every command still asks for approval on a machine, even in `auto` mode,
+  as `botd status` says; a cloud home's commands run in the tenant's
+  container, and ask as the mode says.
 
 Nothing a home holds in confidence leaves it: the agent secret, the home
 key and the keys derived from them, the provider's key and the paired
 devices' keys are each replaced with a marker in every node it stores or
 streams, and in every request to the model.
 That, with the guards above, stops what an ungated tool, an accident or a
-naive injection would carry out, but not a shell command, run with
-approval, that encodes what it reads.
-Keeping the agent's processes out of the state directory, with a sandbox,
-would stop that too, and is a later task.
+naive injection would carry out, and the sandbox keeps a command from
+reading those secrets to encode them; where it is off, a command run with
+approval still can.
 
 Every model request goes through `botd`'s tap, which picks a model the
 provider serves, retries what may pass, and counts the tokens for
@@ -321,6 +319,132 @@ last, unless `loginctl enable-linger` keeps the user's manager running.
 `botd status` says whether the service is installed and running, then what
 the running home says.
 Windows has no service yet, nor anything else of `botd`'s.
+
+### The sandbox
+
+On a machine, the agent's commands, and the programs `search` runs, run
+in a sandbox that walls off what `botd` keeps and the ways to start a
+process outside the sandbox, and leaves the rest: the user's files, the
+network and their tools.
+On macOS it is Seatbelt, through `sandbox-exec`, with a profile that
+allows everything but what it denies.
+On Linux it is bubblewrap (`bwrap`), which runs a command in a mount
+namespace where those places are hidden or read-only; it needs
+unprivileged user namespaces, which Ubuntu 23.10 and later restrict with
+AppArmor, and Docker's default seccomp profile refuses.
+`botd run` builds both, and the file tools' refusals, from one list of
+places, then probes the sandbox: a command in it must see nothing of the
+state directory.
+If it does, or the sandbox can't run, the sandbox is off, and `botd run`
+logs why.
+`--no-sandbox`, for tests, turns it off too.
+Every command still asks for approval, even in `auto` mode.
+
+A command in the sandbox can't:
+
+- read, write, link or rename anything in the state directory, by any
+  path, nor connect to `botd.sock`, which answers approvals;
+- write `botd`'s binary, nor rename a directory above it or above the
+  state directory;
+- read `botd`'s memory: on Linux `botd run` sets `PR_SET_DUMPABLE` to 0,
+  so the user's processes can neither attach to it nor read
+  `/proc/<pid>/mem`, and on macOS the profile refuses other processes'
+  task ports, so no debugger attaches from inside;
+- reach the user's tmux servers on their default sockets, in
+  `/tmp/tmux-<uid>` and under `$TMUX_TMPDIR`, whose shells would run what
+  it types outside the sandbox.
+  A command's own `tmux` works: commands run with a `TMUX_TMPDIR` of their
+  own, under the system's temporary directory.
+
+On macOS, nor:
+
+- start a launchd job (`launchctl submit`, `bootstrap`), nor write
+  `~/Library/LaunchAgents`, which launchd reads at login, nor replace the
+  link the service runs `botd` by, if it is one;
+- set the environment of what launchd starts later (`launchctl setenv`),
+  which launchd refuses with "Not privileged to set domain environment.":
+  the refusal is launchd's, not the profile's;
+- open an app or a document through LaunchServices (`open`);
+- send Apple events, which script other apps, a terminal among them:
+  `osascript` runs, but its sends are refused, and the service that
+  delivers every program's Apple events is out of reach.
+  That rule is Apple's to enforce, and `botd`'s test of it is what shows
+  that it holds on the macOS the test runs on;
+- run a set-user-ID program, which the sandbox refuses: `sudo` fails with
+  "Operation not permitted", as do `su`, `login`, `newgrp`, `crontab`,
+  `at`, `atq` and `traceroute`, while `ping`, `mount` and `passwd` run.
+  `/bin/ps`, by that path only, runs outside the sandbox, where it only
+  reports processes;
+- run `top`, which starts but fails with "error: while gathering a libtop
+  sample": for what it shows, use `ps -Ao pid,pcpu,pmem,comm -r`.
+
+On Linux, nor:
+
+- reach another process's files, sockets or memory through
+  `/proc/<pid>/root`, `cwd`, `fd` or `mem`, nor trace it: commands run in
+  a user namespace of their own, so the kernel refuses them other
+  processes' `/proc` entries and ptrace.
+  Where bubblewrap can't make one, the sandbox is off;
+- have `botd` run a bubblewrap of its own: `botd` runs the first `bwrap`
+  on the `PATH` that the user can't replace, where neither the file nor a
+  directory above it is the user's or writable by them, by its real path,
+  and passes over one planted earlier on the `PATH`.
+  Where bubblewrap exists only among the user's own files, as in a
+  single-user nix store, the sandbox is off, as a command could replace
+  it;
+- reach the user's service manager, whose socket in
+  `$XDG_RUNTIME_DIR/systemd` is hidden, nor the session bus, also hidden
+  (`systemd-run --user`, `systemctl --user`, D-Bus activation); so the
+  Secret Service, and all else on the session bus, is gone for commands;
+- write `~/.config/systemd`, which holds the user's services, `botd`'s
+  unit among them, and the environment the service manager runs them with,
+  where `LD_PRELOAD` would load a library into each, nor
+  `~/.config/environment.d`, which adds to that environment, nor
+  `~/.config/autostart`;
+- gain rights from a set-user-ID program, or a program's file
+  capabilities, as bubblewrap sets no-new-privileges: `sudo` fails with
+  "The "no new privileges" flag is set, which prevents sudo from running
+  as root.", `su`, `login` and `newgrp` can't change identity, `passwd`
+  can't change a password, and `mount`, `ping`, `crontab` and `at` fail.
+  Inside, files that root owns show as owned by `nobody`.
+
+What it does not stop:
+
+- A command runs as the user: it reads and changes the user's files, uses
+  the network and the user's other credentials.
+- It can leave code that the user's own programs run later, outside the
+  sandbox: a shell's start-up files, a repository's git hooks, `.envrc`,
+  or a `botd` earlier on the `PATH` than the real one, which would catch
+  the password at the next `botd login` or `logout`.
+  They are the user's files, which the agent must be able to write.
+- It can reach servers the user runs that take commands, which run them
+  outside the sandbox: a tmux server on a socket elsewhere (`tmux -S`) or
+  a screen server, for the shells in them; Docker, whose containers can
+  mount anything of the user's; and, where the machine runs an ssh server
+  (Remote Login on macOS), ssh itself, once a command adds a key to
+  `~/.ssh/authorized_keys`.
+- On Linux, `botd`'s service runs `botd` by the path it was installed
+  with; if that is a link, a command can replace the link, which takes
+  effect at the service's next start.
+- On Linux with X11, any client of the display can type into the user's
+  other windows, a terminal among them, and the sandbox leaves the
+  display open.
+- On macOS, the keychain answers a command as any program of the user: a
+  command can make macOS ask for the login password, to give it `botd`'s
+  item or another.
+  `botd` never asks for the login password that way, so deny it.
+  Shutting the keychain off would break git's, gh's and Docker's
+  credential helpers.
+- Root, the user's other accounts, and a debugger the user runs on
+  purpose.
+
+A command runs in a session of its own, without a terminal, so it can't
+type into the terminal `botd` runs in.
+What it starts in the background keeps running once it exits, in the
+sandbox.
+On its timeout, or when its turn is stopped, its process group is killed,
+and with it all it started but what left the group, as a daemon does.
+That is the same on macOS and Linux, in the sandbox and out of it.
 
 To try it without the backend, run the fake one that the tests use. With
 `--login`, it takes a password for `botd login`, as the checks by hand below

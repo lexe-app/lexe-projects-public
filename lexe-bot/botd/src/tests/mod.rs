@@ -11,6 +11,7 @@ mod refusals;
 mod restart;
 mod rollback;
 mod routines;
+mod sandbox;
 mod secrets;
 mod sessions;
 mod unreliable;

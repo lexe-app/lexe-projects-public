@@ -1902,6 +1902,7 @@ dependencies = [
  "libc",
  "reqwest",
  "rpassword",
+ "rustix",
  "rustls",
  "secrecy",
  "security-framework",
