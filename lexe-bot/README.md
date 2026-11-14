@@ -54,6 +54,52 @@ that what the web client runs builds for `wasm32-unknown-unknown`.
 `just wasm-smoke` drives the fake through a chat from Node, and
 `just wasm-bench` times reading a replica of 100,000 records in wasm.
 
+## Unattended wakes
+
+A routine on the cloud home has to run while every one of its user's devices
+sleeps.
+For that, a device leaves the cloud home's host secret with lexe.cloud's key
+service: a *deposit*, sealed to a key host that the device verified as it
+verifies any host (`client/src/remote/unattended.rs`; lexe.cloud's key
+service is described in `../lexe-cloud/README.md`, "The key service").
+A device deposits only while the user wants homes to work with nobody
+present (`settings.unattended` in the log), and only if it saw the cloud
+home's disk open.
+Which key host holds the deposit, and until when, is a `deposit` record in
+the account's signed log, so every device sees it and any of them can take
+it back.
+
+What a deposit lets whom do:
+
+- At the cloud home's alarm, lexe.bot's backend asks lexe.cloud to wake its
+  desktop with nobody present. lexe.cloud's key host verifies the desktop's
+  host, as a device would, and releases the host secret to it, sealed, and
+  `botd` starts with the config the deposit carries. `botd` runs only what
+  the signed log asks of it: the routines that are due by its own clock,
+  each occurrence once.
+- It costs the user credit: the desktop's compute until it idles, and the
+  models its routines use. An account without credit is not woken.
+- A deposit expires 30 days after it was made, and devices make it again
+  past half that. The key service releases it at most 6 times an hour.
+- When lexe.cloud updates its hosts, its key host goes, and every deposit
+  with it: routines stop until one of the account's devices connects once,
+  and leaves the deposit again. The copy on the old key host lasts until it
+  expires, and can't be taken back; a device's settings show it until then.
+
+A malicious or broken lexe.bot backend can have lexe.cloud start `botd` up
+to 6 times an hour, at times it picks. That spends the user's credit, on
+compute until the desktop idles and on models for the routines that are
+due. It can't get the host secret, read the log, sign a request, or run a
+routine off its schedule. It can use up the hourly limit, as it can already
+withhold a record, such as a routine's disable.
+A malicious lexe.cloud control plane gets from a deposit what its own web
+client's would give it: an attested host of its choosing to release the
+secret to, 6 times an hour, until the deposit expires.
+A deposit made by lexe.bot's client also names the `lexe-bot` service. So a
+release that the control plane begins itself, with no sponsor asking, also
+starts `botd`, and spends lexe.bot credit.
+The service's config is sealed, so the control plane never reads it.
+
 ## botd
 
 `botd run` is one home of the account.
