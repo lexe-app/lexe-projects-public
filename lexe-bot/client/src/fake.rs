@@ -949,10 +949,19 @@ impl Ctx {
             let settled = world.settle(payment, settled, now);
             (settled, world.credits())
         };
+        // Paid, the open history's first page is read again.
+        let mut read = None;
         client.update_account(|account| {
-            account.state.payment_read(n, settled);
-            account.state.credits = Some(credits);
+            let state = &mut account.state;
+            let paid = state.payment_read(n, settled);
+            state.credits = Some(credits);
+            if paid && state.credit_history.is_some() {
+                read = Some(state.read_credits());
+            }
         });
+        if let Some(read) = read {
+            self.credit_page(read, None).await;
+        }
     }
 
     /// Opens the Customer Portal's page, a while later.
@@ -3766,12 +3775,24 @@ mod test {
 
     /// A checkout opens a page that resolves to nothing, and once it is
     /// paid, the plan runs and its card renews it. A top-up after it buys
-    /// its credits.
+    /// its credits. Each shows at the top of the open history.
     #[tokio::test(start_paused = true)]
     async fn pays_for_the_plan_then_a_top_up() {
         let client = client(Scenario::CheckoutPaid);
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
+        client.dispatch(Intent::OpenCredits);
+        let newest = |kind| {
+            move |m: &Mirror| {
+                let history = m.credit_history.as_ref();
+                let first = history.and_then(|h| h.entries.first());
+                first.is_some_and(|entry| entry.kind == kind)
+            }
+        };
+        ui.until("the history", |m| {
+            m.credit_history.as_ref().is_some_and(|h| !h.loading)
+        })
+        .await;
 
         client.dispatch(Intent::PlanCheckout);
         ui.until("the page", |m| {
@@ -3800,6 +3821,7 @@ mod test {
         assert_eq!(credits.why_out, None);
         assert_eq!(credits.can.plan, PlanAction::Manage);
         assert!(credits.can.top_up);
+        ui.until("the payment", newest(CreditKind::Payment)).await;
 
         client.dispatch(Intent::DismissPayment);
         client.dispatch(Intent::TopUp { cents: 2_500 });
@@ -3814,6 +3836,7 @@ mod test {
         assert_eq!(paying.buys.as_deref(), Some("25,000 credits"));
         let credits = ui.mirror.credits.as_ref().unwrap();
         assert_eq!(credits.balance_micro - before, 25_000_000);
+        ui.until("the top-up", newest(CreditKind::TopUp)).await;
     }
 
     /// A checkout's page fails or closes unpaid, and the plan stays none.
