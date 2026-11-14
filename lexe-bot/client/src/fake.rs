@@ -3373,11 +3373,9 @@ mod test {
         let froms = froms.collect::<Vec<_>>();
         assert!(froms.contains(&DrawnFrom::Allowance));
         assert!(froms.contains(&DrawnFrom::Credits));
-        assert!(
-            froms
-                .iter()
-                .any(|from| matches!(from, DrawnFrom::Both { .. }))
-        );
+        assert!(froms.iter().any(|from| {
+            matches!(from, DrawnFrom::Both { credits } if !credits.contains('−'))
+        }));
         let days = entries.iter().filter(|entry| entry.day);
         let day = days.map(|entry| entry.at).next().unwrap();
         let that_day = entries.iter().filter(|entry| entry.at == day);

@@ -1063,7 +1063,7 @@ pub enum DrawnFrom {
     Allowance,
     Credits,
     Both {
-        /// The part the credit paid, in words with its sign.
+        /// The part the credit paid, in words without a sign: `144 credits`.
         credits: String,
     },
 }

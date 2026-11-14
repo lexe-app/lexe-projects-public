@@ -378,7 +378,7 @@ export type DepositView = { "kind": "off" } | { "kind": "kept", expires_at: numb
  */
 export type DrawnFrom = { "kind": "allowance" } | { "kind": "credits" } | { "kind": "both", 
 /**
- * The part the credit paid, in words with its sign.
+ * The part the credit paid, in words without a sign: `144 credits`.
  */
 credits: string, };
 

@@ -1564,7 +1564,7 @@ mod helpers {
             0 => DrawnFrom::Allowance,
             micro if micro == entry.total_micro => DrawnFrom::Credits,
             micro => DrawnFrom::Both {
-                credits: credit::signed_words(micro),
+                credits: credit::words(micro.saturating_abs()),
             },
         }
     }
@@ -1605,5 +1605,40 @@ mod helpers {
         let message = format!("Malformed id: {id}");
         id.parse()
             .map_err(|_| ErrorView::new(ErrorKind::Other, message))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// A day's charge says what paid for it, the credit's part as an
+    /// amount, without a sign.
+    #[test]
+    fn says_what_paid_for_a_day() {
+        let both = |credits: &str| {
+            let credits = credits.to_owned();
+            Some(DrawnFrom::Both { credits })
+        };
+        let cases = [
+            (0, Some(DrawnFrom::Allowance)),
+            (-250_000, Some(DrawnFrom::Credits)),
+            (-144_000, both("144 credits")),
+            (-144_999, both("144 credits")),
+            (-1_000, both("1 credit")),
+            (-500, both("under 1 credit")),
+        ];
+        for (micro, from) in cases {
+            let entry = CreditEntry {
+                kind: CreditEntryKind::Compute,
+                at: 1_794_614_400,
+                micro,
+                total_micro: -250_000,
+                note: None,
+                paid_cents: None,
+                period: None,
+            };
+            assert_eq!(helpers::credit_entry(&entry).from, from, "{micro}");
+        }
     }
 }
