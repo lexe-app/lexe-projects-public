@@ -34,9 +34,10 @@ use crate::{
     platform::{MaybeSendSync, Platform},
     update::Update,
     view::{
-        AccountView, ApprovalMode, Block, ChatSummary, ChatView, CreditsView,
-        ErrorKind, ErrorView, HomeView, ModelView, RoutineView, ScheduleView,
-        SessionStep, SessionTask, SessionView, SettingsView,
+        AccountView, ApprovalMode, Block, ChatSummary, ChatView,
+        CreditHistoryView, CreditsView, ErrorKind, ErrorView, HomeView,
+        ModelView, RoutineView, ScheduleView, SessionStep, SessionTask,
+        SessionView, SettingsView,
     },
 };
 
@@ -75,6 +76,12 @@ pub(crate) enum Effect {
     Pair {
         home: HomeId,
         code: String,
+    },
+    /// Reads a page of the credit history for read `read`: the first, or the
+    /// one after `before`.
+    Credits {
+        read: u64,
+        before: Option<String>,
     },
 }
 
@@ -158,6 +165,7 @@ struct Views {
     blocks: Vec<Block>,
     homes: Vec<HomeView>,
     credits: Option<CreditsView>,
+    credit_history: Option<CreditHistoryView>,
     models: Vec<ModelView>,
     settings: Option<SettingsView>,
     routines: Vec<RoutineView>,
@@ -398,6 +406,7 @@ impl State {
             blocks,
             homes: state.home_views(),
             credits: state.credits.clone(),
+            credit_history: state.credit_history_view(),
             models: state.models.clone(),
             settings: Some(state.settings_view()),
             routines: state.routine_views(),
@@ -640,6 +649,18 @@ impl Account {
                 state.selected = Some(state.known_home(&home)?);
                 return Ok(Vec::new());
             }
+            Intent::OpenCredits | Intent::RefreshCredits => {
+                let read = state.read_credits();
+                return Ok(vec![Effect::Credits { read, before: None }]);
+            }
+            Intent::MoreCredits => {
+                let more = state.read_more_credits().into_iter();
+                let more = more.map(|(read, before)| Effect::Credits {
+                    read,
+                    before: Some(before),
+                });
+                return Ok(more.collect());
+            }
             Intent::Wake { home } => {
                 let home = state.known_home(&home)?;
                 let kind = state.model.home(&home).map(|home| home.home_kind);
@@ -789,6 +810,11 @@ impl Views {
                 credits: next.credits.clone(),
             });
         }
+        if self.credit_history != next.credit_history {
+            updates.push(Update::CreditHistory {
+                history: next.credit_history.clone(),
+            });
+        }
         if self.models != next.models {
             updates.push(Update::Models {
                 models: next.models.clone(),
@@ -828,6 +854,9 @@ impl Views {
         });
         updates.push(Update::Credits {
             credits: self.credits.clone(),
+        });
+        updates.push(Update::CreditHistory {
+            history: self.credit_history.clone(),
         });
         updates.push(Update::Models {
             models: self.models.clone(),

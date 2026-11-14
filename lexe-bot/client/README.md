@@ -151,6 +151,10 @@ those of the real client.
   for, but runs none.
 - One tab at a time has the account, as with the real client: a second
   shows `open_elsewhere` until `use_here`.
+- The account has $12.34 of credit, a monthly plan, and a history of 155
+  entries, three pages and more at 50 a page: a day's `compute` and `models`
+  for each of 75 days, a monthly `payment`, an `adjustment` with a note, and
+  one of a kind this version doesn't know.
 
 It starts as its scenario (`FakeScenario`, `fake::Scenario`) says, which it
 takes by name, through the same reducers and views as the real client:
@@ -196,6 +200,9 @@ takes by name, through the same reducers and views as the real client:
 | `set_settings` | model or null, mode, unattended | `settings` |
 | `save_routine` | id or null for a new one, home, schedule, prompt, chat or null, enabled | `routines`: pending, then written by its home |
 | `delete_routine` | id | `routines` |
+| `open_credits` | | `credit_history`: loading, then its first page |
+| `more_credits` | | `credit_history`: its next page, if `more` |
+| `refresh_credits` | | `credit_history`: its first page again |
 
 A UI sends `focus` when the composer gains focus, and `typing` on the first
 keystroke after that and on the first after each send; the core ignores any
@@ -245,6 +252,7 @@ attachment lists are empty unless another client sent some.
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed |
 | `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, or null |
+| `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), and whether homes may work unattended; null until unlocked |
 | `routines` | every routine: its home, schedule, prompt, chat, enabled, pending, last run |

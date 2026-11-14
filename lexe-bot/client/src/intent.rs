@@ -151,6 +151,16 @@ pub enum Intent {
         code: String,
     },
 
+    // --- Credit --- //
+    /// Reads the credit history's first page, which `credit_history` then
+    /// shows.
+    OpenCredits,
+    /// Reads the credit history's next page, if it has one.
+    MoreCredits,
+    /// Reads the credit history again from the top: a day's sum can grow
+    /// after a page listed it.
+    RefreshCredits,
+
     // --- Settings and routines --- //
     SetSettings {
         model: Option<String>,

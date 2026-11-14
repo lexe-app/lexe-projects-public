@@ -7,6 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use lexe_bot_core::{
+    api::{
+        CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, PlanStatus,
+    },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
         Body, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload, Record,
@@ -23,11 +26,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     keys::Keys,
     markdown::{MarkdownStream, MdBlock},
+    money,
     view::{
-        ApprovalMode, ChatSummary, ChatView, ComputerView, CreditsView,
-        ErrorKind, ErrorView, HomeKind, HomeState, HomeView, ModelView,
-        RoutineView, RunView, ScheduleView, SettingsView, SyncState, SyncView,
-        TurnOutcome,
+        ApprovalMode, ChatSummary, ChatView, ComputerView, CreditEntryView,
+        CreditHistoryView, CreditKind, CreditsView, ErrorKind, ErrorView,
+        HomeKind, HomeState, HomeView, ModelView, PlanView, RoutineView,
+        RunView, ScheduleView, SettingsView, SyncState, SyncView, TurnOutcome,
     },
 };
 
@@ -75,6 +79,8 @@ pub(crate) struct AccountState {
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
     pub credits: Option<CreditsView>,
+    /// The credit history read so far, while a UI has it open.
+    pub credit_history: Option<CreditHistory>,
     /// The models a user may choose.
     pub models: Vec<ModelView>,
     /// Where the copy of the log is, as the backend reports it.
@@ -210,6 +216,7 @@ impl AccountState {
             open: None,
             selected: None,
             credits: None,
+            credit_history: None,
             models: Vec::new(),
             sync: SyncState::Connecting,
             markdown: HashMap::new(),
@@ -823,6 +830,67 @@ impl AccountState {
         }
     }
 
+    /// The credit history, if a UI opened it.
+    pub fn credit_history_view(&self) -> Option<CreditHistoryView> {
+        let history = self.credit_history.as_ref()?;
+        Some(CreditHistoryView {
+            credits: self.credits.clone(),
+            plan: history.plan.as_ref().map(|plan| PlanView {
+                name: plan.name.clone(),
+                paid_until: plan.paid_until,
+                renews: plan.renews,
+            }),
+            entries: history.entries.clone(),
+            more: history.next.is_some(),
+            loading: history.loading,
+            error: history.error.clone(),
+        })
+    }
+
+    /// Starts a read of the credit history from the top: its name.
+    pub fn read_credits(&mut self) -> u64 {
+        let history = self.credit_history.get_or_insert_with(Default::default);
+        history.start_read()
+    }
+
+    /// Starts a read of the credit history's next page: its name, and the
+    /// page's `before`. `None` without a next page, or while one is read.
+    pub fn read_more_credits(&mut self) -> Option<(u64, String)> {
+        let history = self.credit_history.as_mut()?;
+        let before = history.next.clone().filter(|_| !history.loading)?;
+        Some((history.start_read(), before))
+    }
+
+    /// Takes what read `read` of the credit history got, unless another read
+    /// overtook it. Only the first page's balance counts: a later page's is
+    /// older than the first's, or the account's since.
+    pub fn credits_read(
+        &mut self,
+        read: u64,
+        first: bool,
+        page: Result<CreditsResponse, ErrorView>,
+    ) {
+        let Some(history) = self.credit_history.as_mut() else {
+            return;
+        };
+        if history.read != read {
+            return;
+        }
+        history.loading = false;
+        let page = match page {
+            Ok(page) => page,
+            Err(error) => return history.error = Some(error),
+        };
+        let entries = page.entries.iter().map(helpers::credit_entry);
+        if first {
+            history.entries.clear();
+            history.plan = page.plan;
+            self.credits = Some(CreditsView::new(page.balance_micro));
+        }
+        history.entries.extend(entries);
+        history.next = page.next;
+    }
+
     /// Every routine not deleted, as last asked for or written.
     pub fn routine_views(&self) -> Vec<RoutineView> {
         let written = self.model.routines().map(|routine| (routine, false));
@@ -884,10 +952,51 @@ impl AccountState {
     }
 }
 
+/// The credit history read so far.
+#[derive(Default)]
+pub(crate) struct CreditHistory {
+    pub plan: Option<PlanStatus>,
+    pub entries: Vec<CreditEntryView>,
+    /// The next page's `before`, as the server gave it, which is opaque.
+    pub next: Option<String>,
+    pub loading: bool,
+    pub error: Option<ErrorView>,
+    /// Names the last read, so that one it overtook changes nothing.
+    pub read: u64,
+}
+
+impl CreditHistory {
+    fn start_read(&mut self) -> u64 {
+        self.read += 1;
+        self.loading = true;
+        self.error = None;
+        self.read
+    }
+}
+
 mod helpers {
     use std::str::FromStr;
 
     use super::*;
+
+    /// A line of the credit history, as a row shows it.
+    pub(super) fn credit_entry(entry: &CreditEntry) -> CreditEntryView {
+        let kind = match entry.kind {
+            CreditEntryKind::Payment => CreditKind::Payment,
+            CreditEntryKind::Adjustment => CreditKind::Adjustment,
+            CreditEntryKind::Compute => CreditKind::Compute,
+            CreditEntryKind::Models => CreditKind::Models,
+            CreditEntryKind::Unknown => CreditKind::Other,
+        };
+        CreditEntryView {
+            kind,
+            at: entry.at,
+            day: matches!(kind, CreditKind::Compute | CreditKind::Models),
+            micro: entry.micro,
+            amount: money::words(entry.micro),
+            note: entry.note.clone(),
+        }
+    }
 
     /// How long a pending chat's title is, from its first message.
     const PENDING_TITLE_LEN: usize = 40;

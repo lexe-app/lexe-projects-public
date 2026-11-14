@@ -447,6 +447,7 @@ fn output_part(part: &Part) -> Option<OutputPart> {
 #[cfg(test)]
 mod test {
     use lexe_bot_core::{
+        api::{CreditEntry, CreditKind as CreditEntryKind, CreditsResponse},
         ids::{HomeId, ModelId, WriterId},
         log::{Body, Home, HomeKind, Outcome, Record, SignedRecord},
         session::{DeltaField, Run, RunState, ToClient},
@@ -458,7 +459,7 @@ mod test {
     use super::*;
     use crate::{
         keys::Keys,
-        view::{RunView, TurnOutcome},
+        view::{ErrorKind, ErrorView, RunView, TurnOutcome},
     };
 
     fn device() -> WriterId {
@@ -795,6 +796,62 @@ mod test {
             .apply(seq + 3, signed(&send), Some(hashes[1]), true)
             .unwrap();
         assert!(state.errors.is_empty());
+    }
+
+    /// Of the credit history's reads, one runs at a time, a later one
+    /// overtakes it, and only a first page's balance counts. A failed read
+    /// says why, and keeps what was read.
+    #[test]
+    fn reads_credits_in_turn() {
+        let mut log = started();
+        let state = &mut log.state;
+        let page = |balance_micro, next: Option<&str>| {
+            let entry = CreditEntry {
+                kind: CreditEntryKind::Compute,
+                at: 0,
+                micro: -1,
+                note: None,
+            };
+            Ok(CreditsResponse {
+                balance_micro,
+                plan: None,
+                entries: vec![entry],
+                next: next.map(str::to_owned),
+            })
+        };
+        let view = |state: &AccountState| state.credit_history_view().unwrap();
+        let balance = |state: &AccountState| {
+            view(state).credits.map(|credits| credits.balance_micro)
+        };
+
+        let top = state.read_credits();
+        state.credits_read(top, true, page(100, Some("first")));
+        let (more, before) = state.read_more_credits().unwrap();
+        assert_eq!(before, "first");
+        assert!(state.read_more_credits().is_none());
+
+        // A read from the top overtakes the next page's.
+        let top = state.read_credits();
+        state.credits_read(more, false, page(7, None));
+        assert!(view(state).loading);
+        assert_eq!(view(state).entries.len(), 1);
+        state.credits_read(top, true, page(200, Some("second")));
+        assert_eq!(balance(state), Some(200));
+        assert!(view(state).more);
+
+        // A later page's balance is older than the first's.
+        let (more, _) = state.read_more_credits().unwrap();
+        state.credits_read(more, false, page(999, None));
+        assert_eq!(balance(state), Some(200));
+        assert_eq!(view(state).entries.len(), 2);
+        assert!(!view(state).more);
+
+        let top = state.read_credits();
+        let down = ErrorView::new(ErrorKind::Network, "Down");
+        state.credits_read(top, true, Err(down.clone()));
+        assert_eq!(view(state).error, Some(down));
+        assert!(!view(state).loading);
+        assert_eq!(view(state).entries.len(), 2);
     }
 
     /// A requested chat that no home has answered shows when it was asked,

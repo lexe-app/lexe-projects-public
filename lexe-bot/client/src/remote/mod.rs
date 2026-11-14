@@ -57,6 +57,7 @@ use crate::{
 
 mod accounts;
 mod cloud;
+mod credits;
 mod http;
 mod outbox;
 mod sessions;
@@ -239,6 +240,12 @@ impl Backend for Remote {
                 }
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.wake(home).await })
+            }
+            Effect::Credits { read, before } => {
+                let ctx = ctx.clone();
+                Box::pin(
+                    async move { ctx.read_credit_page(read, before).await },
+                )
             }
             Effect::Pair { home, code } => {
                 ctx.command(home, Command::Pair(code));

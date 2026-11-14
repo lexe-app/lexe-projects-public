@@ -589,3 +589,68 @@ impl CreditsView {
         }
     }
 }
+
+/// The account's credit history, newest first, as `open_credits` reads it,
+/// a page at a time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CreditHistoryView {
+    /// What the account has: as the history's first page said it, or the
+    /// account since, whichever is newer.
+    pub credits: Option<CreditsView>,
+    /// Its monthly plan, if it has one.
+    pub plan: Option<PlanView>,
+    pub entries: Vec<CreditEntryView>,
+    /// Whether older entries remain, which `more_credits` reads.
+    pub more: bool,
+    /// Whether a page is being read.
+    pub loading: bool,
+    /// Why the last read failed. `more_credits` tries an older page again,
+    /// or `refresh_credits` the first.
+    pub error: Option<ErrorView>,
+}
+
+/// An account's monthly plan.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PlanView {
+    pub name: String,
+    /// When the months paid for end, in unix seconds.
+    pub paid_until: u64,
+    /// Whether it renews then, or lapses.
+    pub renews: bool,
+}
+
+/// A line of the credit history.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CreditEntryView {
+    pub kind: CreditKind,
+    /// In unix seconds: when a payment or adjustment was made, or, where
+    /// `day`, the start of the UTC day whose usage it sums.
+    pub at: u64,
+    pub day: bool,
+    /// In USD micro-dollars: positive for credit, negative for charges.
+    pub micro: i64,
+    /// The same, in words.
+    pub amount: String,
+    /// An adjustment's reason.
+    pub note: Option<String>,
+}
+
+/// What a credit entry is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CreditKind {
+    /// A payment for the plan.
+    Payment,
+    /// Credit or a debit by Lexe's hand.
+    Adjustment,
+    /// A day's use of the cloud home's computer.
+    Compute,
+    /// A day's use of models.
+    Models,
+    /// One this version doesn't know.
+    Other,
+}

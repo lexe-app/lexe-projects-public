@@ -199,6 +199,61 @@ device_name: string,
 max_replica_bytes: number, };
 
 /**
+ * A line of the credit history.
+ */
+export type CreditEntryView = { kind: CreditKind, 
+/**
+ * In unix seconds: when a payment or adjustment was made, or, where
+ * `day`, the start of the UTC day whose usage it sums.
+ */
+at: number, day: boolean, 
+/**
+ * In USD micro-dollars: positive for credit, negative for charges.
+ */
+micro: number, 
+/**
+ * The same, in words.
+ */
+amount: string, 
+/**
+ * An adjustment's reason.
+ */
+note: string | null, };
+
+/**
+ * The account's credit history, newest first, as `open_credits` reads it,
+ * a page at a time.
+ */
+export type CreditHistoryView = { 
+/**
+ * What the account has: as the history's first page said it, or the
+ * account since, whichever is newer.
+ */
+credits: CreditsView | null, 
+/**
+ * Its monthly plan, if it has one.
+ */
+plan: PlanView | null, entries: Array<CreditEntryView>, 
+/**
+ * Whether older entries remain, which `more_credits` reads.
+ */
+more: boolean, 
+/**
+ * Whether a page is being read.
+ */
+loading: boolean, 
+/**
+ * Why the last read failed. `more_credits` tries an older page again,
+ * or `refresh_credits` the first.
+ */
+error: ErrorView | null, };
+
+/**
+ * What a credit entry is.
+ */
+export type CreditKind = "payment" | "adjustment" | "compute" | "models" | "other";
+
+/**
  * The account's prepaid credit.
  */
 export type CreditsView = { 
@@ -288,7 +343,7 @@ code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
 
 /**
  * An item of a list.
@@ -358,6 +413,19 @@ export type PairingState = { "kind": "needs_code",
  * Why the last code failed.
  */
 error: ErrorView | null, } | { "kind": "checking" };
+
+/**
+ * An account's monthly plan.
+ */
+export type PlanView = { name: string, 
+/**
+ * When the months paid for end, in unix seconds.
+ */
+paid_until: number, 
+/**
+ * Whether it renews then, or lapses.
+ */
+renews: boolean, };
 
 /**
  * A prompt that a home runs on a schedule.
@@ -495,7 +563,7 @@ keys: Array<string> | null,
 /**
  * The blocks that are new or changed, whole.
  */
-blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "settings", settings: SettingsView | null, } | { "kind": "routines", routines: Array<RoutineView>, } | { "kind": "composer", 
+blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "credit_history", history: CreditHistoryView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "settings", settings: SettingsView | null, } | { "kind": "routines", routines: Array<RoutineView>, } | { "kind": "composer", 
 /**
  * The chat whose composer it is.
  */

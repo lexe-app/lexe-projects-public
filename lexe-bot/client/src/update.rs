@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::view::{
-    Block, ChatSummary, ChatView, CreditsView, ErrorView, HomeView, ModelView,
-    RoutineView, SessionView, SettingsView,
+    Block, ChatSummary, ChatView, CreditHistoryView, CreditsView, ErrorView,
+    HomeView, ModelView, RoutineView, SessionView, SettingsView,
 };
 
 /// A change to a view model, tagged by its `kind`.
@@ -50,6 +50,10 @@ pub enum Update {
     /// None until the account is read.
     Credits {
         credits: Option<CreditsView>,
+    },
+    /// Null until `open_credits`.
+    CreditHistory {
+        history: Option<CreditHistoryView>,
     },
     /// The models a user may choose; none until they are read.
     Models {

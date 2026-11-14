@@ -17,7 +17,8 @@ use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AppendRequest, AppendResponse, AuthResponse,
-        BotErrorKind, ErrorResponse, HomeStatus, HomesResponse, LiveStart,
+        BotErrorKind, CreditEntry, CreditKind as CreditEntryKind,
+        CreditsResponse, ErrorResponse, HomeStatus, HomesResponse, LiveStart,
         LogEntry, LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
         LoginStartResponse, PutHomeRequest, ReadResponse, SealedRecord,
         SetPasswordRequest, SignedPayload, SignedRequest, SignupResponse,
@@ -117,8 +118,9 @@ struct Servers {
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
     hold_appends: bool,
-    /// The account's credit, in USD micro-dollars.
+    /// The account's credit, in USD micro-dollars, and its history.
     balance_micro: i64,
+    credit_history: Vec<CreditEntry>,
     /// Holds reads of the log until cleared.
     hold_log_reads: bool,
     /// Holds reads of the homes until cleared, and counts those answered.
@@ -208,6 +210,10 @@ impl Servers {
             (Method::Post, "/v1/login/finish") => self.login_finish(&body),
             (Method::Post, "/v1/auth") => self.auth(&body, now),
             (Method::Get, "/v1/account") => self.account(bearer),
+            (Method::Get, "/v1/credits") => self.credits_page(
+                bearer,
+                path.split_once('?').map_or("", |(_, query)| query),
+            ),
             (Method::Put, "/v1/account/password") =>
                 self.set_password(bearer, &body),
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
@@ -423,6 +429,31 @@ impl Servers {
         first_seq
     }
 
+    /// A page of the credit history, after `before`, which this server
+    /// writes with characters a URL escapes. A later page's balance is off
+    /// by one, as one older than the first's would be.
+    fn credits_page(&mut self, bearer: Option<Bearer>, query: &str) -> Answer {
+        bot_account(bearer)?;
+        let param = |name: &str| {
+            let mut params = query.split('&');
+            params.find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+        };
+        let limit = param("limit").unwrap().parse::<usize>().unwrap();
+        let start = param("before").map_or(0, |before| {
+            let before = percent_decoded(before);
+            let start = before.strip_prefix("after ").unwrap();
+            start.strip_suffix(" /?&=").unwrap().parse().unwrap()
+        });
+        let len = self.credit_history.len();
+        let end = (start + limit).min(len);
+        Ok(json!(CreditsResponse {
+            balance_micro: self.balance_micro + i64::from(start > 0),
+            plan: None,
+            entries: self.credit_history[start..end].to_vec(),
+            next: (end < len).then(|| format!("after {end} /?&=")),
+        }))
+    }
+
     fn read_log(&mut self, bearer: Option<Bearer>, query: &str) -> Answer {
         let account = bot_account(bearer)?;
         let param = |name: &str| {
@@ -610,6 +641,26 @@ impl FakeHost {
             tenant: TenantId::from_array([4; 16]),
         }
     }
+}
+
+/// `value`, its percent escapes decoded.
+fn percent_decoded(value: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = value.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        match byte {
+            b'%' => {
+                let hex = std::str::from_utf8(&after[..2]).unwrap();
+                bytes.push(u8::from_str_radix(hex, 16).unwrap());
+                rest = &after[2..];
+            }
+            byte => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap()
 }
 
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, (u16, ErrorResponse)> {
@@ -1117,6 +1168,7 @@ struct Watch {
     homes: Vec<crate::view::HomeView>,
     models: Vec<crate::view::ModelView>,
     credits: Option<crate::view::CreditsView>,
+    credit_history: Option<crate::view::CreditHistoryView>,
     password_changed: Option<Option<crate::view::ErrorView>>,
     errors: Vec<crate::view::ErrorView>,
 }
@@ -1131,6 +1183,7 @@ impl Watch {
             homes: Vec::new(),
             models: Vec::new(),
             credits: None,
+            credit_history: None,
             password_changed: None,
             errors: Vec::new(),
         }
@@ -1145,6 +1198,8 @@ impl Watch {
                 Update::Session { session } => self.session = Some(session),
                 Update::Chats { chats } => self.chats = chats,
                 Update::Credits { credits } => self.credits = credits,
+                Update::CreditHistory { history } =>
+                    self.credit_history = history,
                 Update::Blocks { keys, blocks, .. } => {
                     let keys = keys.unwrap_or_else(|| {
                         self.blocks.iter().map(|b| b.key.clone()).collect()
@@ -1495,6 +1550,44 @@ async fn shows_the_accounts_credit() {
     watch.until("the credit", balance(12_345_678)).await;
     platform.servers().balance_micro = -1;
     watch.until("no credit", balance(-1)).await;
+}
+
+/// The credit history reads a page at a time, sending back the opaque
+/// `next` as the server gave it, and keeps the first page's balance.
+#[tokio::test]
+async fn reads_the_credit_history() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    {
+        let mut servers = platform.servers();
+        servers.balance_micro = 7_000_000;
+        servers.credit_history = (0..60)
+            .map(|day| CreditEntry {
+                kind: CreditEntryKind::Models,
+                at: 1_700_000_000 - day * 86_400,
+                micro: -12_345,
+                note: None,
+            })
+            .collect();
+    }
+    let loaded = |len: usize| {
+        move |w: &Watch| {
+            let history = w.credit_history.as_ref();
+            history.is_some_and(|h| !h.loading && h.entries.len() == len)
+        }
+    };
+
+    client.dispatch(Intent::OpenCredits);
+    watch.until("the first page", loaded(50)).await;
+    let first = watch.credit_history.clone().unwrap();
+    assert!(first.more);
+    assert_eq!(first.entries[0].amount, "−$0.02");
+    client.dispatch(Intent::MoreCredits);
+    watch.until("the next page", loaded(60)).await;
+    let all = watch.credit_history.clone().unwrap();
+    assert!(!all.more);
+    assert_eq!(all.credits.unwrap().balance_micro, 7_000_000);
 }
 
 /// A signup needs the invite the server asks for, and waits out another

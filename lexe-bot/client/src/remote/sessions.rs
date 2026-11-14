@@ -12,8 +12,7 @@ use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
     api::{
-        Account as BotAccount, BotErrorKind, ErrorResponse, HomeStatus,
-        HomesResponse, TokenMessage,
+        BotErrorKind, ErrorResponse, HomeStatus, HomesResponse, TokenMessage,
     },
     ids::{AccountNumber, HomeId},
     log::{Body, HomeKind},
@@ -30,8 +29,8 @@ use crate::{
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
     view::{
-        ComputerView, CreditsView, ErrorKind, ErrorView, HomeState,
-        PairingState, SyncState, WakeStep,
+        ComputerView, ErrorKind, ErrorView, HomeState, PairingState, SyncState,
+        WakeStep,
     },
 };
 
@@ -124,17 +123,6 @@ impl Ctx {
             }
             self.platform.sleep(Self::HOMES_POLL).await;
         }
-    }
-
-    /// Reads the account's credit from the server.
-    async fn read_credit(&self) -> Result<(), TaskError> {
-        let token = self.token().await?;
-        let account = self.bot.get::<BotAccount>("/account", Some(&token));
-        let balance_micro = account.await?.balance_micro;
-        self.update_account(|account| {
-            account.state.credits = Some(CreditsView::new(balance_micro));
-        });
-        Ok(())
     }
 
     /// Reads the homes from the server, and acts on what it says.

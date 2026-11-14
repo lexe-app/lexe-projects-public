@@ -31,6 +31,10 @@ use std::{
 };
 
 use lexe_bot_core::{
+    api::{
+        CreditEntry, CreditKind as CreditEntryKind, CreditsQuery,
+        CreditsResponse, PlanStatus,
+    },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
     log::{
@@ -143,6 +147,9 @@ struct World {
     account: AccountNumber,
     email: Option<String>,
     balance_micro: i64,
+    /// The credit history, newest first, and the plan.
+    history: Vec<CreditEntry>,
+    plan: Option<PlanStatus>,
 }
 
 /// A fake `botd`.
@@ -212,6 +219,8 @@ impl Backend for FakeBackend {
                 return;
             }
             Effect::Wake(home) => Box::pin(async move { ctx.wake(home).await }),
+            Effect::Credits { read, before } =>
+                Box::pin(async move { ctx.credit_page(read, before).await }),
             Effect::Pair { home, code } =>
                 Box::pin(async move { ctx.pair(home, code).await }),
         };
@@ -236,6 +245,8 @@ impl FakeBackend {
 impl Ctx {
     /// How long the fake server takes to answer.
     const LATENCY: Duration = Duration::from_millis(250);
+    /// How the fake marks the offset of the credit history's next page.
+    const PAGE_PREFIX: &str = "fake-";
     /// How often the agent streams a piece.
     const DELTA_INTERVAL: Duration = Duration::from_millis(30);
 
@@ -596,6 +607,34 @@ impl Ctx {
             let ctx = self.clone();
             self.platform
                 .spawn(Box::pin(async move { ctx.wake(home).await }));
+        }
+    }
+
+    /// Answers a read of the credit history as the server does, a while
+    /// later: the page after `before`, which this fake writes as an offset.
+    async fn credit_page(&self, read: u64, before: Option<String>) {
+        self.platform.sleep(Self::LATENCY).await;
+        let world = self.lock();
+        let offset = before.as_deref().and_then(|before| {
+            before
+                .strip_prefix(Self::PAGE_PREFIX)?
+                .parse::<usize>()
+                .ok()
+        });
+        let len = world.history.len();
+        let start = offset.unwrap_or(0).min(len);
+        let end = (start + CreditsQuery::DEFAULT_LIMIT as usize).min(len);
+        let page = CreditsResponse {
+            balance_micro: world.balance_micro,
+            plan: world.plan.clone(),
+            entries: world.history[start..end].to_vec(),
+            next: (end < len).then(|| format!("{}{end}", Self::PAGE_PREFIX)),
+        };
+        drop(world);
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                account.state.credits_read(read, before.is_none(), Ok(page));
+            });
         }
     }
 
@@ -1396,6 +1435,8 @@ impl World {
             account: AccountNumber::from_rng(&mut rng),
             email,
             balance_micro: 10_000_000,
+            history: Vec::new(),
+            plan: None,
         }
     }
 
@@ -1403,6 +1444,12 @@ impl World {
     fn seed(now: u64) -> Self {
         let mut world = Self::new(Some("user@example.com".to_owned()));
         world.balance_micro = 12_345_678;
+        world.history = Self::history(now / 1000);
+        world.plan = Some(PlanStatus {
+            name: "Monthly".to_owned(),
+            paid_until: now / 1000 + 20 * 24 * 60 * 60,
+            renews: true,
+        });
         world.account = AccountNumber::new(1_234_567_890).expect("10 digits");
         let mut rng = SysRng::new();
         let other = WriterId::from_rng(&mut rng);
@@ -1577,6 +1624,42 @@ impl World {
 
     fn credits(&self) -> Option<CreditsView> {
         Some(CreditsView::new(self.balance_micro))
+    }
+
+    /// A credit history, newest first, as of `now` in unix seconds, long
+    /// enough to read in pages: each of the last 75 days' compute and models,
+    /// a monthly payment, a welcome adjustment with its note, and an entry of
+    /// a kind this version doesn't know.
+    fn history(now: u64) -> Vec<CreditEntry> {
+        let day = 24 * 60 * 60;
+        let today = now - now % day;
+        let entry = |kind, at, micro| CreditEntry {
+            kind,
+            at,
+            micro,
+            note: None,
+        };
+        let mut history = Vec::new();
+        for d in 0..75 {
+            let start = today - d * day;
+            let n = d as i64;
+            let compute = -(250_000 + n * 37_013 % 900_000);
+            history.push(entry(CreditEntryKind::Compute, start, compute));
+            let models = -(1 + n * 53_017 % 2_000_000);
+            history.push(entry(CreditEntryKind::Models, start, models));
+            if d % 30 == 2 {
+                let at = start + 12 * 60 * 60;
+                history.push(entry(CreditEntryKind::Payment, at, 20_000_000));
+            }
+        }
+        let at = today - 40 * day + 60 * 60;
+        history.push(entry(CreditEntryKind::Unknown, at, 100_000));
+        history.push(CreditEntry {
+            note: Some("Welcome credit".to_owned()),
+            ..entry(CreditEntryKind::Adjustment, today - 75 * day, 5_000_000)
+        });
+        history.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+        history
     }
 
     /// The account as a client that just read the whole log has it.
@@ -2085,12 +2168,14 @@ mod test {
     use super::*;
     use crate::{
         client::Updates,
+        money,
         platform::native::NativePlatform,
         update::Update,
         view::{
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
-            ChatView, ErrorView, HomeView, ModelView, RoutineView, RunView,
-            ScheduleView, SessionView, SettingsView, ToolStatus, TurnOutcome,
+            ChatView, CreditHistoryView, CreditKind, ErrorView, HomeView,
+            ModelView, RoutineView, RunView, ScheduleView, SessionView,
+            SettingsView, ToolStatus, TurnOutcome,
         },
     };
 
@@ -2103,6 +2188,7 @@ mod test {
         blocks: Vec<Block>,
         homes: Vec<HomeView>,
         credits: Option<CreditsView>,
+        credit_history: Option<CreditHistoryView>,
         models: Vec<ModelView>,
         settings: Option<SettingsView>,
         routines: Vec<RoutineView>,
@@ -2152,6 +2238,8 @@ mod test {
                 }
                 Update::Homes { homes } => self.homes = homes,
                 Update::Credits { credits } => self.credits = credits,
+                Update::CreditHistory { history } =>
+                    self.credit_history = history,
                 Update::Models { models } => self.models = models,
                 Update::Settings { settings } => self.settings = settings,
                 Update::Routines { routines } => self.routines = routines,
@@ -2357,6 +2445,52 @@ mod test {
         ui.until("ready", ready).await;
         assert!(ui.mirror.chats.is_empty());
         assert_eq!(ui.mirror.homes.len(), 1);
+    }
+
+    /// The credit history reads a page at a time, newest first, with the
+    /// first page's balance and the plan, each entry in words, until no page
+    /// is left; reading from the top starts over.
+    #[tokio::test(start_paused = true)]
+    async fn reads_the_credit_history() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let history = |m: &Mirror| m.credit_history.clone();
+        let loaded = |len: usize| {
+            move |m: &Mirror| {
+                history(m).is_some_and(|h| !h.loading && h.entries.len() == len)
+            }
+        };
+
+        client.dispatch(Intent::OpenCredits);
+        ui.until("loading", |m| history(m).is_some_and(|h| h.loading))
+            .await;
+        ui.until("the first page", loaded(50)).await;
+        let first = history(&ui.mirror).unwrap();
+        assert_eq!(first.credits.unwrap().balance, "$12.34");
+        assert_eq!(first.plan.unwrap().name, "Monthly");
+        assert!(first.more);
+        for len in [100, 150, 155] {
+            client.dispatch(Intent::MoreCredits);
+            ui.until("a page", loaded(len)).await;
+        }
+        let all = history(&ui.mirror).unwrap();
+        assert!(!all.more);
+        let entries = &all.entries;
+        assert!(entries.windows(2).all(|pair| pair[0].at >= pair[1].at));
+        let kinds = entries.iter().map(|entry| entry.kind);
+        let kinds = kinds.collect::<std::collections::HashSet<_>>();
+        assert_eq!(kinds.len(), 5);
+        let note = entries.iter().find(|entry| entry.note.is_some()).unwrap();
+        assert_eq!(note.kind, CreditKind::Adjustment);
+        assert!(entries.iter().all(|e| e.amount == money::words(e.micro)));
+        let days = entries.iter().filter(|entry| entry.day);
+        let day = days.map(|entry| entry.at).next().unwrap();
+        let that_day = entries.iter().filter(|entry| entry.at == day);
+        assert_eq!(that_day.count(), 2);
+
+        client.dispatch(Intent::RefreshCredits);
+        ui.until("the first page again", loaded(50)).await;
     }
 
     /// Each scenario parses from its name, as a page's query string or an
