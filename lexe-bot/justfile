@@ -6,6 +6,7 @@ ai-rust-ci:
     just cargo-fmt-check
     just cargo-doc
     just cargo-clippy
+    just cargo-clippy --features lexe-bot-client/uniffi
     just wasm-check
 
 cargo-check *args:
