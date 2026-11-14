@@ -44,7 +44,8 @@
 //!   [`AccountsResponse`].
 //! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
 //!   [`AdjustRequest`] → nothing (204).
-//! - `POST /v1/admin/invites`, account (an admin's): → [`InviteResponse`].
+//! - `POST /v1/admin/invites`, account (an admin's): [`InviteRequest`] →
+//!   [`InviteResponse`].
 //! - `GET /v1/admin/feeds`, account (an admin's): → [`FeedsResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
@@ -115,7 +116,7 @@ pub struct SignupRequest {
     /// Creates the cloud home and its desktop.
     pub cloud: Option<CloudSignup>,
     /// An invite an admin made, which a signup needs where the server says
-    /// so ([`BotErrorKind::InviteRequired`]). Used once.
+    /// so ([`BotErrorKind::InviteRequired`]).
     pub invite: Option<String>,
 }
 
@@ -619,7 +620,20 @@ pub struct FeedStatus {
     pub unowned_micro: i64,
 }
 
-/// `POST /v1/admin/invites`: an invite, which one signup may use.
+/// `POST /v1/admin/invites`: a new invite. Until it is revoked, one signup
+/// may use it, or any number if it has an owner.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InviteRequest {
+    /// Who answers for the invite, an email address in practice: 1 to
+    /// [`Self::MAX_OWNER_LEN`] characters, none of them a control character.
+    pub owner: Option<String>,
+}
+
+impl InviteRequest {
+    pub const MAX_OWNER_LEN: usize = 254;
+}
+
+/// The new invite's code, which is shown only here.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InviteResponse {
     pub code: String,
@@ -757,7 +771,7 @@ pub enum BotErrorKind {
     NoCredit = 109,
     /// lexe.cloud refused or failed.
     Cloud = 110,
-    /// A signup needs an invite, and had none, or one already used.
+    /// Sign-up needs a valid invite code.
     InviteRequired = 111,
     /// The account's log, blobs or homes would exceed its quota.
     QuotaExceeded = 112,
@@ -1352,6 +1366,14 @@ mod test {
                 "next_after": 1_234_567_890,
             }),
         );
+        assert_round_trips(
+            &InviteRequest {
+                owner: Some("dev@lexe.app".to_owned()),
+            },
+            json!({ "owner": "dev@lexe.app" }),
+        );
+        let ownerless = serde_json::from_value::<InviteRequest>(json!({}));
+        assert_eq!(ownerless.unwrap(), InviteRequest::default());
         let invite = InviteResponse {
             code: "secret".to_owned(),
         };
