@@ -33,7 +33,7 @@ use std::{
 use lexe_bot_core::{
     api::{
         AlarmOutcome, CreditEntry, CreditKind as CreditEntryKind, CreditsQuery,
-        CreditsResponse, PayMethod, PlanState, PlanStatus,
+        CreditsResponse, Offer, PayMethod, PlanState, PlanStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -71,6 +71,15 @@ use crate::{
         ComputerView, CreditsView, DeletionState, ErrorKind, ErrorView,
         HomeState, PairingState, SessionStep, SessionTask, SyncState, WakeStep,
     },
+};
+
+/// What the fake lexe.bot offers.
+const OFFER: Offer = Offer {
+    plan_cents: 2_500,
+    allowance_micro: 5_000_000,
+    topup_min_cents: 1_000,
+    topup_default_cents: 2_500,
+    topup_max_cents: 100_000,
 };
 
 /// The password that the fake treats as wrong.
@@ -822,7 +831,9 @@ impl Ctx {
             true => Err(Self::unreachable()),
             false => Ok(CreditsResponse {
                 balance_micro: world.balance_micro,
+                spendable_micro: world.balance_micro,
                 plan: world.plan.clone(),
+                offer: OFFER,
                 entries: world.history[start..end].to_vec(),
                 next: (end < len)
                     .then(|| format!("{}{end}", Self::PAGE_PREFIX)),
@@ -1683,6 +1694,8 @@ impl World {
             renews: true,
             state: PlanState::Active,
             method: PayMethod::Card,
+            allowance: None,
+            comeback: None,
         });
         world.account = AccountNumber::new(1_234_567_890).expect("10 digits");
         let other = world.next_id::<WriterId>();
@@ -1914,7 +1927,10 @@ impl World {
             kind,
             at,
             micro,
+            total_micro: micro,
             note: None,
+            paid_cents: None,
+            period: None,
         };
         let mut history = Vec::new();
         for d in 0..75 {

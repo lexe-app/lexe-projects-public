@@ -301,8 +301,12 @@ pub struct SetPasswordRequest {
 pub struct Account {
     pub account: AccountNumber,
     pub email: Option<String>,
-    /// Prepaid credit in USD micro-dollars: the plan's credit less usage.
+    /// As [`CreditsResponse::balance_micro`].
     pub balance_micro: i64,
+    /// As [`CreditsResponse::spendable_micro`].
+    pub spendable_micro: i64,
+    pub plan: Option<PlanStatus>,
+    pub offer: Offer,
     pub homes: Vec<HomeStatus>,
 }
 
@@ -327,11 +331,18 @@ impl CreditsQuery {
 /// `GET /v1/credits`: the account's credit, its plan and its history.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CreditsResponse {
-    /// USD micro-dollars: what the account has left. Below zero by what was
-    /// used as it ran out, which its next credit covers.
+    /// USD micro-dollars: the credit that top-ups add, and that charges
+    /// draw on once the week's allowance is spent. Below zero only by Lexe's
+    /// hand.
     pub balance_micro: i64,
+    /// USD micro-dollars: what the account may spend now. Nothing unless its
+    /// plan is active, else what is left of the week's allowance, and the
+    /// balance. Below zero by what was used as it ran out, which the next
+    /// week's allowance or a top-up covers.
+    pub spendable_micro: i64,
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanStatus>,
+    pub offer: Offer,
     /// Newest first.
     pub entries: Vec<CreditEntry>,
     /// The next page's `before`, or `None` if this page is the last.
@@ -351,6 +362,53 @@ pub struct PlanStatus {
     pub state: PlanState,
     /// How the last month was paid for.
     pub method: PayMethod,
+    /// While active, this week's allowance.
+    pub allowance: Option<Allowance>,
+    /// While lapsed, what coming back costs.
+    pub comeback: Option<Comeback>,
+}
+
+/// An active plan's weekly allowance, which charges draw on before the
+/// balance, in 7-day weeks from its chain's start.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Allowance {
+    /// USD micro-dollars: the whole week's.
+    pub micro: i64,
+    /// What charges drew on it this week. Past `micro` by what they took
+    /// once the balance was spent.
+    pub used_micro: i64,
+    /// When the next week starts, in unix seconds.
+    pub resets_at: u64,
+}
+
+/// What brings a lapsed plan back: a payment for every month from its
+/// lapse through the current one.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Comeback {
+    /// How many months.
+    pub periods: u32,
+    /// What they cost, in USD cents.
+    pub cents: i64,
+    /// When they end, in unix seconds.
+    pub paid_until: u64,
+    /// When the chain breaks, in unix seconds. From then the next payment
+    /// starts a new chain, owing nothing for the gap.
+    pub breaks_at: u64,
+}
+
+/// What lexe.bot offers: its plan, and top-ups of credit.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Offer {
+    /// A month of the plan, in USD cents.
+    pub plan_cents: i64,
+    /// The plan's weekly allowance, in USD micro-dollars.
+    pub allowance_micro: i64,
+    /// The least a top-up may be, in USD cents.
+    pub topup_min_cents: i64,
+    /// What a client suggests a top-up be, in USD cents.
+    pub topup_default_cents: i64,
+    /// The most a top-up may be, in USD cents.
+    pub topup_max_cents: i64,
 }
 
 /// Where an account's plan stands.
@@ -426,10 +484,18 @@ pub struct CreditEntry {
     /// In unix seconds: when a payment or adjustment was made, or the start
     /// of the UTC day whose usage a `compute` or `models` entry sums.
     pub at: u64,
-    /// USD micro-dollars: positive for credit, negative for charges.
+    /// USD micro-dollars: positive for credit, negative for what charges
+    /// took from the balance.
     pub micro: i64,
+    /// USD micro-dollars: a charge's whole, of which the week's allowance
+    /// paid what `micro` doesn't; `micro` for any other entry.
+    pub total_micro: i64,
     /// An adjustment's reason.
     pub note: Option<String>,
+    /// What a payment paid, in USD cents.
+    pub paid_cents: Option<i64>,
+    /// The months a payment for the plan bought.
+    pub period: Option<Period>,
 }
 
 /// What a [`CreditEntry`] is.
@@ -1103,6 +1169,26 @@ mod test {
         AccountNumber::new(1_234_567_890).unwrap()
     }
 
+    fn offer() -> Offer {
+        Offer {
+            plan_cents: 2_500,
+            allowance_micro: 5_000_000,
+            topup_min_cents: 1_000,
+            topup_default_cents: 2_500,
+            topup_max_cents: 100_000,
+        }
+    }
+
+    fn offer_json() -> serde_json::Value {
+        json!({
+            "plan_cents": 2_500,
+            "allowance_micro": 5_000_000,
+            "topup_min_cents": 1_000,
+            "topup_default_cents": 2_500,
+            "topup_max_cents": 100_000,
+        })
+    }
+
     fn assert_round_trips<T>(value: &T, json: serde_json::Value)
     where
         T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
@@ -1296,12 +1382,18 @@ mod test {
                 account: account(),
                 email: Some("max@example.com".to_owned()),
                 balance_micro: 5_000_000,
+                spendable_micro: 9_000_000,
+                plan: None,
+                offer: offer(),
                 homes: vec![home.clone()],
             },
             json!({
                 "account": 1_234_567_890,
                 "email": "max@example.com",
                 "balance_micro": 5_000_000,
+                "spendable_micro": 9_000_000,
+                "plan": null,
+                "offer": offer_json(),
                 "homes": [home_json.clone()],
             }),
         );
@@ -1465,25 +1557,42 @@ mod test {
     fn credits_json_snapshots() {
         let credits = CreditsResponse {
             balance_micro: 4_990_000,
+            spendable_micro: 8_990_000,
             plan: Some(PlanStatus {
                 name: "lexe.bot".to_owned(),
                 paid_until: NOW,
                 renews: true,
                 state: PlanState::Active,
                 method: PayMethod::Card,
+                allowance: Some(Allowance {
+                    micro: 5_000_000,
+                    used_micro: 1_000_000,
+                    resets_at: NOW - 3_600,
+                }),
+                comeback: None,
             }),
+            offer: offer(),
             entries: vec![
                 CreditEntry {
                     kind: CreditKind::Models,
                     at: 1_767_225_600,
                     micro: -10_700,
+                    total_micro: -20_700,
                     note: None,
+                    paid_cents: None,
+                    period: None,
                 },
                 CreditEntry {
-                    kind: CreditKind::Adjustment,
-                    at: NOW,
-                    micro: 5_000_000,
-                    note: Some("Welcome".to_owned()),
+                    kind: CreditKind::Payment,
+                    at: NOW - 2_592_000,
+                    micro: 0,
+                    total_micro: 0,
+                    note: None,
+                    paid_cents: Some(2_500),
+                    period: Some(Period {
+                        from: NOW - 2_592_000,
+                        to: NOW,
+                    }),
                 },
             ],
             next: Some("cursor".to_owned()),
@@ -1492,28 +1601,57 @@ mod test {
             &credits,
             json!({
                 "balance_micro": 4_990_000,
+                "spendable_micro": 8_990_000,
                 "plan": {
                     "name": "lexe.bot",
                     "paid_until": NOW,
                     "renews": true,
                     "state": "active",
                     "method": "card",
+                    "allowance": {
+                        "micro": 5_000_000,
+                        "used_micro": 1_000_000,
+                        "resets_at": NOW - 3_600,
+                    },
+                    "comeback": null,
                 },
+                "offer": offer_json(),
                 "entries": [
                     {
                         "kind": "models",
                         "at": 1_767_225_600,
                         "micro": -10_700,
+                        "total_micro": -20_700,
                         "note": null,
+                        "paid_cents": null,
+                        "period": null,
                     },
                     {
-                        "kind": "adjustment",
-                        "at": NOW,
-                        "micro": 5_000_000,
-                        "note": "Welcome",
+                        "kind": "payment",
+                        "at": NOW - 2_592_000,
+                        "micro": 0,
+                        "total_micro": 0,
+                        "note": null,
+                        "paid_cents": 2_500,
+                        "period": { "from": NOW - 2_592_000, "to": NOW },
                     },
                 ],
                 "next": "cursor",
+            }),
+        );
+        let lapsed = Comeback {
+            periods: 2,
+            cents: 5_000,
+            paid_until: NOW + 86_400,
+            breaks_at: NOW + 3_888_000,
+        };
+        assert_round_trips(
+            &lapsed,
+            json!({
+                "periods": 2,
+                "cents": 5_000,
+                "paid_until": NOW + 86_400,
+                "breaks_at": NOW + 3_888_000,
             }),
         );
         let kind = serde_json::from_value::<CreditKind>(json!("refund"));

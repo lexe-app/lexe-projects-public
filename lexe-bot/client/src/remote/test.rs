@@ -21,7 +21,7 @@ use lexe_bot_core::{
         AppendResponse, AuthResponse, BotErrorKind, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, ErrorResponse,
         HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse, Offer,
         PutHomeRequest, ReadResponse, SealedRecord, SetPasswordRequest,
         SignedPayload, SignedRequest, SignupResponse, TokenMessage,
     },
@@ -389,6 +389,9 @@ impl Servers {
             account,
             email: None,
             balance_micro: self.balance_micro,
+            spendable_micro: self.balance_micro,
+            plan: None,
+            offer: OFFER,
             homes: homes.collect(),
         }))
     }
@@ -500,9 +503,12 @@ impl Servers {
         });
         let len = self.credit_history.len();
         let end = (start + limit).min(len);
+        let balance_micro = self.balance_micro + i64::from(start > 0);
         Ok(json!(CreditsResponse {
-            balance_micro: self.balance_micro + i64::from(start > 0),
+            balance_micro,
+            spendable_micro: balance_micro,
             plan: None,
+            offer: OFFER,
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
         }))
@@ -1472,6 +1478,15 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
 
 const PASSWORD: &str = "a long and unusual passphrase";
 
+/// What the fake lexe.bot offers.
+const OFFER: Offer = Offer {
+    plan_cents: 2_500,
+    allowance_micro: 5_000_000,
+    topup_min_cents: 1_000,
+    topup_default_cents: 2_500,
+    topup_max_cents: 100_000,
+};
+
 /// Signs up, and says the recovery code is saved; returns it.
 async fn sign_up(client: &Client, watch: &mut Watch) -> String {
     watch.until("start", Watch::started).await;
@@ -2280,7 +2295,10 @@ async fn reads_the_credit_history() {
                 kind: CreditEntryKind::Models,
                 at: 1_700_000_000 - day * 86_400,
                 micro: -12_345,
+                total_micro: -12_345,
                 note: None,
+                paid_cents: None,
+                period: None,
             })
             .collect();
     }

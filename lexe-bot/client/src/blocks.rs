@@ -447,7 +447,9 @@ fn output_part(part: &Part) -> Option<OutputPart> {
 #[cfg(test)]
 mod test {
     use lexe_bot_core::{
-        api::{CreditEntry, CreditKind as CreditEntryKind, CreditsResponse},
+        api::{
+            CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
+        },
         ids::{HomeId, ModelId, WriterId},
         log::{Body, Home, HomeKind, Outcome, Record, SignedRecord},
         session::{DeltaField, Run, RunState, ToClient},
@@ -810,11 +812,23 @@ mod test {
                 kind: CreditEntryKind::Compute,
                 at: 0,
                 micro: -1,
+                total_micro: -1,
                 note: None,
+                paid_cents: None,
+                period: None,
+            };
+            let offer = Offer {
+                plan_cents: 2_500,
+                allowance_micro: 5_000_000,
+                topup_min_cents: 1_000,
+                topup_default_cents: 2_500,
+                topup_max_cents: 100_000,
             };
             Ok(CreditsResponse {
                 balance_micro,
+                spendable_micro: balance_micro,
                 plan: None,
+                offer,
                 entries: vec![entry],
                 next: next.map(str::to_owned),
             })
