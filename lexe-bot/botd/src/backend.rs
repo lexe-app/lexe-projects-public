@@ -138,6 +138,11 @@ impl Backend {
         }
     }
 
+    /// The backend's URL, without a trailing slash. It holds no token.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     /// The password's first step, which takes no key: how to stretch it.
     pub async fn login_start(
         url: &str,
@@ -475,6 +480,57 @@ impl Backoff {
     }
 }
 
+/// Says at warn why the backend can't be reached, without flooding the
+/// log: an error at once, the same one again only once a minute, and any
+/// once the backend has been reached since.
+pub struct Unreachable {
+    /// What reaches it, such as "the relay".
+    what: &'static str,
+    url: String,
+    /// The last error said, and when.
+    said: Option<(String, Instant)>,
+}
+
+impl Unreachable {
+    const EVERY: Duration = Duration::from_secs(60);
+
+    /// For `what` reaching `backend`.
+    pub fn new(what: &'static str, backend: &Backend) -> Self {
+        Self {
+            what,
+            url: backend.url().to_owned(),
+            said: None,
+        }
+    }
+
+    /// Says why reaching the backend failed, unless it said so lately.
+    pub fn failed(&mut self, error: &BackendError) {
+        if let Some(line) = self.line(&error.to_string(), Instant::now()) {
+            tracing::warn!("{line}");
+        }
+    }
+
+    /// The backend was reached: the next error is said at once.
+    pub fn reached(&mut self) {
+        self.said = None;
+    }
+
+    /// The line that says `error` at `now`, if it is to be said.
+    fn line(&mut self, error: &str, now: Instant) -> Option<String> {
+        let lately = self.said.as_ref().is_some_and(|(said, at)| {
+            said == error && now.duration_since(*at) < Self::EVERY
+        });
+        if lately {
+            return None;
+        }
+        self.said = Some((error.to_owned(), now));
+        let Self { what, url, .. } = self;
+        Some(format!(
+            "Reaching the backend at {url} for {what} failed: {error}"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod test {
     use lexe_bot_core::ids::AccountNumber;
@@ -521,5 +577,30 @@ mod test {
         assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
         assert!(!elsewhere.is_finished());
         elsewhere.abort();
+    }
+
+    /// A failure to reach the backend is said with its URL and why, at
+    /// once, then again once a minute while it stays the same; another, or
+    /// one after the backend was reached, at once.
+    #[test]
+    fn unreachable_backends_are_said_sparingly() {
+        let backend = Backend::new(
+            "https://lexe.bot/",
+            ed25519::KeyPair::from_seed(&[1; 32]),
+        );
+        let mut said = Unreachable::new("the relay", &backend);
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        assert_eq!(
+            said.line("refused", start).unwrap(),
+            "Reaching the backend at https://lexe.bot for the relay failed: \
+             refused",
+        );
+        assert_eq!(said.line("refused", after(59)), None);
+        assert!(said.line("timed out", after(59)).is_some());
+        assert_eq!(said.line("timed out", after(100)), None);
+        assert!(said.line("timed out", after(119)).is_some());
+        said.reached();
+        assert!(said.line("timed out", after(120)).is_some());
     }
 }

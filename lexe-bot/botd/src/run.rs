@@ -20,7 +20,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     agent::Wiring,
-    backend::Backend,
+    backend::{Backend, BackendError, Unreachable},
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -119,6 +119,7 @@ impl Running {
             limits,
         )
         .await
+        .map_err(|e| helpers::failed_start(&backend, e))
         .context("Failed to read the log")?;
         // The model drops what a home signs with a key its home record
         // doesn't name.
@@ -133,6 +134,7 @@ impl Running {
         let started = backend
             .home_start(id)
             .await
+            .map_err(|e| helpers::failed_start(&backend, e))
             .context("Failed to start with the backend")?;
         let seq = log.read(|model| model.seq());
         tracing::info!("Home {id} read the log to {seq}");
@@ -277,6 +279,16 @@ impl Running {
 
 mod helpers {
     use super::*;
+
+    /// Says at warn, with the backend's URL, that `error` keeps the home
+    /// from starting, which the service manager tries again.
+    pub(super) fn failed_start(
+        backend: &Backend,
+        error: BackendError,
+    ) -> BackendError {
+        Unreachable::new("the home's start", backend).failed(&error);
+        error
+    }
 
     /// Reports the tokens used, now and then and when the home stops.
     pub(super) async fn report_usage(home: Arc<Home>) {

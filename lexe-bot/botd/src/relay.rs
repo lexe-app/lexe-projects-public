@@ -27,7 +27,7 @@ use tokio::{sync::mpsc, task::JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
-    backend::{BackendError, Backoff},
+    backend::{BackendError, Backoff, Unreachable},
     home::Home,
     hub::{ClientId, Hub, Outbound},
     time,
@@ -58,10 +58,11 @@ const SESSION_QUEUE: usize = 16;
 /// as needed. A new connection drops every session of the old.
 pub async fn run(home: Arc<Home>) {
     let mut backoff = Backoff::new();
+    let mut unreachable = Unreachable::new("the relay", &home.backend);
     while !home.stopping() {
-        match serve(&home).await {
+        match serve(&home, &mut unreachable).await {
             Ok(()) => tracing::info!("The relay closed"),
-            Err(error) => tracing::warn!("The relay failed: {error}"),
+            Err(error) => unreachable.failed(&error),
         }
         tokio::select! {
             () = backoff.wait() => (),
@@ -71,12 +72,16 @@ pub async fn run(home: Arc<Home>) {
 }
 
 /// Serves one connection of the relay, until it closes.
-async fn serve(home: &Arc<Home>) -> Result<(), BackendError> {
+async fn serve(
+    home: &Arc<Home>,
+    unreachable: &mut Unreachable,
+) -> Result<(), BackendError> {
     /// How many messages the sessions may queue for the socket.
     const SOCKET_QUEUE: usize = 64;
     let (mut socket_tx, mut socket_rx) =
         home.backend.relay(home.id()).await?.split();
     tracing::info!("Relay connected");
+    unreachable.reached();
     let (out_tx, mut out_rx) = mpsc::channel(SOCKET_QUEUE);
     // Each session's queue of the client's messages.
     let mut sessions = BTreeMap::<u32, mpsc::Sender<Vec<u8>>>::new();

@@ -43,7 +43,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
-    backend::{Backend, BackendError, Backoff},
+    backend::{Backend, BackendError, Backoff, Unreachable},
     start::Limits,
     time,
 };
@@ -618,10 +618,11 @@ impl HomeLog {
     /// Follows the live log for good, reconnecting as needed.
     pub async fn follow(self: Arc<Self>) {
         let mut backoff = Backoff::new();
+        let mut unreachable = Unreachable::new("the live log", &self.backend);
         while self.halted().is_none() {
-            match self.follow_once().await {
+            match self.follow_once(&mut unreachable).await {
                 Ok(()) => tracing::info!("The live log closed; reconnecting"),
-                Err(error) => tracing::warn!("The live log failed: {error}"),
+                Err(error) => unreachable.failed(&error),
             }
             backoff.wait().await;
         }
@@ -629,9 +630,13 @@ impl HomeLog {
 
     /// Follows the live log from the last record read, after a catch-up
     /// anchored on it, until the socket closes or fails.
-    async fn follow_once(&self) -> Result<(), BackendError> {
+    async fn follow_once(
+        &self,
+        unreachable: &mut Unreachable,
+    ) -> Result<(), BackendError> {
         self.catch_up().await?;
         let mut socket = self.backend.live(self.seq()).await?;
+        unreachable.reached();
         let mut ping = tokio::time::interval(Self::PING_INTERVAL);
         let mut heard = Instant::now();
         loop {
