@@ -2234,7 +2234,6 @@ mod test {
     use super::*;
     use crate::{
         client::Updates,
-        money,
         platform::native::NativePlatform,
         update::Update,
         view::{
@@ -2455,7 +2454,7 @@ mod test {
         );
         let credits = ui.mirror.credits.as_ref().unwrap();
         assert_eq!(credits.balance_micro, 12_345_678);
-        assert_eq!(credits.balance, "$12.34");
+        assert_eq!(credits.balance, "12,345 credits");
 
         client.dispatch(Intent::Lock);
         ui.until("locked", |m| {
@@ -2589,7 +2588,7 @@ mod test {
             .await;
         ui.until("the first page", loaded(50)).await;
         let first = history(&ui.mirror).unwrap();
-        assert_eq!(first.credits.unwrap().balance, "$12.34");
+        assert_eq!(first.credits.unwrap().balance, "12,345 credits");
         assert_eq!(first.plan.unwrap().name, "Monthly");
         assert!(first.more);
         for len in [100, 150, 155] {
@@ -2605,7 +2604,11 @@ mod test {
         assert_eq!(kinds.len(), 5);
         let note = entries.iter().find(|entry| entry.note.is_some()).unwrap();
         assert_eq!(note.kind, CreditKind::Adjustment);
-        assert!(entries.iter().all(|e| e.amount == money::words(e.micro)));
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.amount == crate::credit::words(e.micro))
+        );
         let days = entries.iter().filter(|entry| entry.day);
         let day = days.map(|entry| entry.at).next().unwrap();
         let that_day = entries.iter().filter(|entry| entry.at == day);

@@ -1737,7 +1737,7 @@ async fn reads_the_credit_history() {
     watch.until("the first page", loaded(50)).await;
     let first = watch.credit_history.clone().unwrap();
     assert!(first.more);
-    assert_eq!(first.entries[0].amount, "−$0.02");
+    assert_eq!(first.entries[0].amount, "−13 credits");
     client.dispatch(Intent::MoreCredits);
     watch.until("the next page", loaded(60)).await;
     let all = watch.credit_history.clone().unwrap();

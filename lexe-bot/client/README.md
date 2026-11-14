@@ -63,10 +63,11 @@ stays responsive meanwhile; `just wasm-bench` measures both.
 `checkPassword(password, email)` gives the verdict that signing up would give
 on a new password, an `ErrorView` or `null`, quickly enough to call on each
 keystroke; natively it is `password::check_password`.
-`moneyWords(micro)` says an amount of USD micro-dollars as every view does:
-dollars and cents, rounded toward less credit, so a balance never reads
-higher than it is nor a charge lower, a minus sign below zero, and "under
-$0.01" for less than a cent; natively it is `money::words`.
+A credit is a tenth of a cent: 1,000 USD micro-dollars.
+`creditWords(micro)` says an amount of USD micro-dollars as every view does:
+whole credits, rounded toward less credit, so a balance never reads higher
+than it is nor a charge lower, a minus sign below zero, and "under 1 credit"
+for less than one; natively it is `credit::words`.
 
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
@@ -151,7 +152,7 @@ those of the real client.
   for, but runs none.
 - One tab at a time has the account, as with the real client: a second
   shows `open_elsewhere` until `use_here`.
-- The account has $12.34 of credit, a monthly plan, and a history of 155
+- The account has 12,345 credits, a monthly plan, and a history of 155
   entries, three pages and more at 50 a page: a day's `compute` and `models`
   for each of 75 days, a monthly `payment`, an `adjustment` with a note, and
   one of a kind this version doesn't know.

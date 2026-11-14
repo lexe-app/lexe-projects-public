@@ -626,7 +626,7 @@ impl CreditsView {
     pub fn new(balance_micro: i64) -> Self {
         Self {
             balance_micro,
-            balance: crate::money::words(balance_micro),
+            balance: crate::credit::words(balance_micro),
             out_of_credit: balance_micro <= 0,
         }
     }

@@ -24,9 +24,9 @@ use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    credit,
     keys::Keys,
     markdown::{MarkdownStream, MdBlock},
-    money,
     view::{
         ApprovalMode, ChatSummary, ChatView, ComputerView, CreditEntryView,
         CreditHistoryView, CreditKind, CreditsView, DeletionState,
@@ -1057,7 +1057,7 @@ mod helpers {
             at: entry.at,
             day: matches!(kind, CreditKind::Compute | CreditKind::Models),
             micro: entry.micro,
-            amount: money::words(entry.micro),
+            amount: credit::words(entry.micro),
             note: entry.note.clone(),
         }
     }
