@@ -29,6 +29,7 @@
 //!   at most [`MAX_BLOB_LEN`](crate::seal::MAX_BLOB_LEN), whose SHA-256 the
 //!   server checks is `hash`.
 //! - `PUT /v1/homes/{home}`, account: [`PutHomeRequest`] → [`HomeStatus`].
+//! - `DELETE /v1/homes/{home}`, account: → [`Empty`].
 //! - `GET /v1/homes`, account: → [`HomesResponse`].
 //! - `POST /v1/homes/{home}/wake`, account: → [`HomeStatus`].
 //! - `POST /v1/home/start`, agent: [`HomeStartRequest`] →
