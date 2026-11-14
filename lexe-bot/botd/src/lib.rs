@@ -25,6 +25,7 @@ pub mod local;
 mod log;
 pub mod logging;
 pub mod login;
+mod memory;
 mod pairing;
 mod plan;
 mod relay;

@@ -30,6 +30,7 @@ use tokio::{
 use crate::{
     local::{About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli},
     login::{self, Login},
+    memory,
     service::{Service, Unit},
     start::{self, MachineFiles},
     time,
@@ -202,6 +203,8 @@ impl From<ToHome> for FromCli {
 /// `botd login`: asks for the account's number and password, then makes
 /// this machine a home.
 pub async fn login(state_dir: &Path, options: &Login) -> anyhow::Result<()> {
+    // The account key lives in this process until it exits.
+    memory::guard()?;
     login::ensure_not_home(state_dir)?;
     let account = helpers::ask("Account number: ")?;
     let account = account.parse::<AccountNumber>()?;
@@ -222,6 +225,7 @@ pub async fn logout(
     state_dir: &Path,
     service: Option<String>,
 ) -> anyhow::Result<()> {
+    memory::guard()?;
     let service = Service::of(state_dir, service)?;
     let config = helpers::config(state_dir)?;
     let HomeConfig { home, account, .. } = config;

@@ -195,8 +195,10 @@ It makes the home's id and key, keeps the agent secret and the home key,
 writes `config.json`, tells the backend of the home, and writes the log's
 `home` record for it, named after the host unless `--name` says otherwise,
 signed with the account key.
-It forgets the seed and the account key before it returns, so a running
-home never holds them.
+It keeps neither the seed nor the account key, so a running home never
+holds them; they live only in that short process, which can't dump core
+(nor, on Linux, be attached to by the user's other processes), until it
+exits.
 `--backend` and `--provider` name lexe.bot's backend and the model provider,
 staging's and Tinfoil's unless given.
 A machine that is already a home says so, and changes nothing.

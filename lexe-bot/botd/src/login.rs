@@ -5,9 +5,13 @@
 //! seed as a client does, and sign the log's `home` record for this machine
 //! with the account key, which only a device may write. Login keeps the
 //! agent secret `A`, which `botd run` needs, and a home key it makes here and
-//! never sends anywhere, in its vault. It forgets everything above `A`
-//! before it returns, so a running home never holds the account key.
-//! Logout retires the home in the log, then removes what login kept.
+//! never sends anywhere, in its vault; it keeps nothing above `A`, so a
+//! running home never holds the account key. Logout retires the home in the
+//! log, then removes what login kept.
+//!
+//! The account key's type doesn't zero its memory when dropped, so the key
+//! lives on in the process, which its caller keeps from dumping core, until
+//! it exits.
 
 use std::{ffi::CStr, fs, path::Path, sync::Arc};
 
