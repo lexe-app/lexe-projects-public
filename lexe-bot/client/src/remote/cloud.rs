@@ -402,7 +402,11 @@ impl Ctx {
         }));
     }
 
-    /// The tenant of desktop `instance` on its host, through the relay.
+    /// The tenant of desktop `instance` on its host, through the relay. The
+    /// relay's word alone, unlike all else it relays: a lying relay can make
+    /// a home look failed, or keep this device from knowing its disk, but
+    /// what this decides is only what the device remembers and shows, never
+    /// what is sealed to a host.
     async fn tenant(
         &self,
         instance: InstanceId,
