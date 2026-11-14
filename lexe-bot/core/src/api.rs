@@ -504,7 +504,10 @@ pub enum PaymentState {
 /// while the wallet is asked, which then expires. 409 `CardSubscription`
 /// while a card subscription renews the active plan and a card is asked;
 /// 409 `PaymentPending` while the wallet's payment is pending and a card is
-/// asked, or a top-up's charge and the wallet is asked.
+/// asked, or a top-up's charge and the wallet is asked. A charge of the
+/// wallet answers within about 20 seconds, with the payment paid or failed
+/// if the wallet answered by then, else pending: read it at
+/// `GET /v1/payments/{id}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanCheckoutRequest {
     /// `card` or `wallet`.
@@ -522,7 +525,10 @@ pub struct PortalResponse {
 /// the week's allowance is. 400 unless the plan is active, and `cents` is
 /// within [`Offer`]'s bounds. An `invoice` of the same amount with 2
 /// minutes left is returned again; 409 `PaymentPending` with 3 unpaid, or
-/// while the wallet's last payment is pending.
+/// while the wallet's last payment is pending. A charge of the `wallet`
+/// answers within about 20 seconds, with the payment paid or failed if the
+/// wallet answered by then, else pending: read it at
+/// `GET /v1/payments/{id}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TopUpRequest {
     /// USD cents.
