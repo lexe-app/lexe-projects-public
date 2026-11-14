@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 
 use crate::start::{self, MachineFiles};
 
@@ -69,11 +69,27 @@ impl Manager {
 }
 
 impl Service {
-    /// The service named `name`, or the platform's default name.
+    /// The longest name a service may have.
+    const MAX_NAME: usize = 128;
+
+    /// The service named `name`, or the platform's default name. A name is
+    /// one label, so that its file stays in its manager's directory and no
+    /// manager reads it as an option: letters, digits, `.`, `-` and `_`,
+    /// from a letter or a digit.
     pub fn new(name: Option<String>) -> anyhow::Result<Self> {
         let manager = Manager::platform()
             .context("botd has no service for this platform yet")?;
         let name = name.unwrap_or_else(|| manager.default_name().to_owned());
+        let label = |c: char| c.is_ascii_alphanumeric() || ".-_".contains(c);
+        let valid = name.len() <= Self::MAX_NAME
+            && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name.chars().all(label);
+        ensure!(
+            valid,
+            "A service's name is up to {} letters, digits, `.`, `-` and `_`, \
+             from a letter or a digit",
+            Self::MAX_NAME,
+        );
         Ok(Self { name, manager })
     }
 
@@ -199,10 +215,30 @@ impl Unit {
                 .into_string()
                 .map_err(|path| anyhow::anyhow!("{path:?} isn't UTF-8"))
         };
+        Self::new(
+            utf8(program)?,
+            utf8(state_dir)?,
+            env::var("PATH").unwrap_or_default(),
+        )
+    }
+
+    /// Refuses a value with a control character, such as a newline, which
+    /// would add a line of its own to a unit file.
+    fn new(
+        program: String,
+        state_dir: String,
+        path: String,
+    ) -> anyhow::Result<Self> {
+        for value in [&program, &state_dir, &path] {
+            ensure!(
+                !value.contains(char::is_control),
+                "{value:?} has a control character, which a service can't take",
+            );
+        }
         Ok(Self {
-            program: utf8(program)?,
-            state_dir: utf8(state_dir)?,
-            path: env::var("PATH").unwrap_or_default(),
+            program,
+            state_dir,
+            path,
         })
     }
 
@@ -480,6 +516,30 @@ WantedBy=default.target
         odd.state_dir = "/a \"b\"\\c/$d%e".to_owned();
         let text = systemd_unit(&odd);
         assert!(text.contains(r#" "/a \"b\"\\c/$$d%%e" "#), "{text}");
+    }
+
+    /// A name is one label, and a value one line.
+    #[test]
+    fn odd_names_and_values_are_refused() {
+        let named = |name: &str| Service::new(Some(name.to_owned()));
+        for name in ["bot.lexe.botd", "lexe-botd", "work_2", "9.a"] {
+            named(name).unwrap();
+        }
+        let long = "a".repeat(Service::MAX_NAME + 1);
+        let refused = [
+            "", ".", "..", "../Preferences/x", "a/b", "-x", ".x", "a b",
+            "a@b", "a\nb", &long,
+        ];
+        for name in refused {
+            assert!(named(name).is_err(), "{name:?}");
+        }
+
+        let line = |s: &str| s.to_owned();
+        Unit::new(line("/a/botd"), line("/s"), line("/bin")).unwrap();
+        assert!(Unit::new(line("/a\nb"), line("/s"), line("/bin")).is_err());
+        assert!(Unit::new(line("/a"), line("/s\r"), line("/bin")).is_err());
+        let path = line("/bin\n[Service]");
+        assert!(Unit::new(line("/a"), line("/s"), path).is_err());
     }
 
     #[test]
