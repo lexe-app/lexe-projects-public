@@ -153,8 +153,10 @@ struct Servers {
     reverse_appends: bool,
     /// How many times a client reached each home through the relay.
     relayed: BTreeMap<HomeId, u32>,
-    /// How many times the cloud home was woken.
+    /// How many times the cloud home was woken, and refused for want of
+    /// credit.
     wakes: u32,
+    refused_wakes: u32,
     /// Loses the answer to the next sign-up, which goes through.
     lose_signup_answer: bool,
     /// What the relay proves of the host's release, and Intel's collateral
@@ -526,6 +528,7 @@ impl Servers {
     fn wake(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
         bot_account(bearer)?;
         if self.balance_micro <= 0 {
+            self.refused_wakes += 1;
             return Err(refused(409, BotErrorKind::NoCredit, "No credit"));
         }
         let home = path
@@ -2181,6 +2184,46 @@ async fn runs_out_of_credit() {
         })
         .await;
     watch.until("the balance read again", balance(-3)).await;
+}
+
+/// A wake refused for want of credit isn't asked again on focus while the
+/// balance stays as read after it; a balance that changes, or the user's own
+/// wake, asks again.
+#[tokio::test]
+async fn focus_doesnt_wake_a_home_out_of_credit() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().balance_micro = -1;
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let focus = || Intent::Focus { chat: None };
+    let refused = |n| move |s: &Servers| s.refused_wakes == n && s.wakes == 0;
+
+    client.dispatch(focus());
+    servers_hold(&platform, "a refused wake", refused(1)).await;
+    let balance = |micro| {
+        move |w: &Watch| {
+            w.credits.as_ref().map(|c| c.balance_micro) == Some(micro)
+        }
+    };
+    watch.until("the balance read", balance(-1)).await;
+    for _ in 0..3 {
+        client.dispatch(focus());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(platform.servers().refused_wakes, 1);
+
+    platform.servers().balance_micro = -2;
+    watch.until("a new balance", balance(-2)).await;
+    client.dispatch(focus());
+    servers_hold(&platform, "a wake asked again", refused(2)).await;
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    servers_hold(&platform, "the user's wake", refused(3)).await;
 }
 
 /// The credit history reads a page at a time, sending back the opaque

@@ -230,6 +230,8 @@ Where the server asks for an invite, `sign_up` without a good one ends
 `signed_out` with an error of kind `invite`.
 A wake refused for want of credit leaves the cloud home `failed` with an
 error of kind `no_credit`, which adding credit mends, not trying again.
+Focus then wakes it no more until a read of the balance finds it changed,
+though `wake` asks again at once.
 A sign-up whose answer was lost may have gone through: `signed_out`'s
 `sign_up_unfinished` says so, and the next `sign_up` with the same password
 finishes it, whatever else it says, while another password fails.

@@ -61,7 +61,7 @@ use serde_json::json;
 use ts_rs::TS;
 
 use crate::{
-    account::AccountState,
+    account::{AccountState, RefusedWake},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     intent::Intent,
     keys::Keys,
@@ -260,7 +260,15 @@ impl Backend for FakeBackend {
                 ctx.session_message(home, message);
                 return;
             }
-            Effect::Wake(home) => Box::pin(async move { ctx.wake(home).await }),
+            Effect::Wake(home) => {
+                // The user's own wake asks again, whatever was refused.
+                if let Some(client) = ctx.client.upgrade() {
+                    client.update_account(|account| {
+                        account.state.refused_wake = None;
+                    });
+                }
+                Box::pin(async move { ctx.wake(home).await })
+            }
             Effect::Credits { read, before } =>
                 Box::pin(async move { ctx.credit_page(read, before).await }),
             Effect::DeleteHome(home) =>
@@ -817,7 +825,17 @@ impl Ctx {
             let step = WakeStep::Placing;
             self.connection(home, HomeState::Waking { step });
             self.platform.sleep(Self::LATENCY).await;
-            self.lock().home(home).waking = false;
+            let balance = {
+                let mut world = self.lock();
+                world.home(home).waking = false;
+                world.balance_micro
+            };
+            if let Some(client) = self.client.upgrade() {
+                client.update_account(|account| {
+                    let refused = RefusedWake::At(balance);
+                    account.state.refused_wake = Some(refused);
+                });
+            }
             let error = ErrorView::no_credit();
             return self.connection(home, HomeState::Failed { error });
         }
@@ -908,11 +926,19 @@ impl Ctx {
 
     /// Takes a message from this device's session with `home`.
     fn session_message(&self, home: HomeId, message: ToHome) {
+        let mut wakes = true;
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                wakes = account.state.wakes_on_focus();
+            });
+        }
         let mut world = self.lock();
         let fake = world.home(home);
         let asleep = fake.kind == HomeKind::Cloud && !fake.awake;
         if !fake.session {
-            if asleep && matches!(message, ToHome::Focus { .. }) {
+            // Focus wakes it, but not one refused for want of credit while
+            // that stands.
+            if asleep && wakes && matches!(message, ToHome::Focus { .. }) {
                 let ctx = self.clone();
                 let wake = async move { ctx.wake(home).await };
                 self.platform.spawn(Box::pin(wake));
@@ -3071,14 +3097,28 @@ mod test {
         };
 
         let cloud = home(&ui.mirror, HomeKind::Cloud).id;
-        client.dispatch(Intent::Wake { home: cloud });
-        ui.until("refused", |m| {
+        let refused = |m: &Mirror| {
             matches!(
                 home(m, HomeKind::Cloud).state,
                 HomeState::Failed { error } if error.kind == ErrorKind::NoCredit
             )
-        })
-        .await;
+        };
+        let waking = |m: &Mirror| {
+            matches!(home(m, HomeKind::Cloud).state, HomeState::Waking { .. })
+        };
+        client.dispatch(Intent::Wake {
+            home: cloud.clone(),
+        });
+        ui.until("refused", refused).await;
+
+        // Focus doesn't ask again while the balance stands; the user does.
+        client.dispatch(Intent::Focus { chat: None });
+        let woke = ui.until("waking", waking);
+        let woke = tokio::time::timeout(Duration::from_secs(2), woke).await;
+        assert!(woke.is_err(), "Focus woke it again");
+        client.dispatch(Intent::Wake { home: cloud });
+        ui.until("waking", waking).await;
+        ui.until("refused again", refused).await;
 
         let laptop = home(&ui.mirror, HomeKind::Machine).id;
         client.dispatch(Intent::SelectHome { home: laptop });

@@ -228,6 +228,8 @@ impl Backend for Remote {
         let task: BoxFuture<'static, ()> = match effect {
             Effect::Account(_) => unreachable!("Run above"),
             Effect::Wake(home) => {
+                // The user's own wake asks again, whatever was refused.
+                ctx.update_account(|account| account.state.refused_wake = None);
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.wake(home).await })
             }
@@ -235,8 +237,14 @@ impl Backend for Remote {
                 let focus = matches!(message, ToHome::Focus { .. });
                 ctx.command(home, Command::Send(message));
                 // Focus wakes a cloud home that isn't up, so that it is by
-                // the time the user sends.
-                if !focus || ctx.is_online(home) || !ctx.is_cloud(home) {
+                // the time the user sends; but not one refused for want of
+                // credit while that stands.
+                let wakes = ctx.read_account(|a| a.state.wakes_on_focus());
+                if !focus
+                    || ctx.is_online(home)
+                    || !ctx.is_cloud(home)
+                    || !wakes.is_ok_and(|wakes| wakes)
+                {
                     return;
                 }
                 let ctx = ctx.clone();

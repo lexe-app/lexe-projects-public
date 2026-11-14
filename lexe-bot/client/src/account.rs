@@ -38,6 +38,16 @@ use crate::{
     },
 };
 
+/// A wake refused for want of credit, which stands while the balance is as
+/// the first read after it found it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum RefusedWake {
+    /// No read since the refusal.
+    Unread,
+    /// The balance that read found, in USD micro-dollars.
+    At(i64),
+}
+
 /// This device's checks of the cloud home's deposit with lexe.cloud's key
 /// service.
 #[derive(Default)]
@@ -108,6 +118,9 @@ pub(crate) struct AccountState {
     pub deposit_check: DepositCheck,
     /// What came of each home's alarm, as the server last said.
     pub alarms: BTreeMap<HomeId, AlarmOutcome>,
+    /// The last wake refused for want of credit, which focus doesn't repeat
+    /// until what this device knows of the credit changes.
+    pub refused_wake: Option<RefusedWake>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -250,6 +263,7 @@ impl AccountState {
             credit_spent: false,
             deposit_check: DepositCheck::default(),
             alarms: BTreeMap::new(),
+            refused_wake: None,
             deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
@@ -886,6 +900,17 @@ impl AccountState {
             _ => None,
         });
         written.or(self.model.settings())
+    }
+
+    /// Whether focus may wake a cloud home: not while a wake refused for want
+    /// of credit stands.
+    pub fn wakes_on_focus(&self) -> bool {
+        let balance = self.credits.as_ref().map(|c| c.balance_micro);
+        match self.refused_wake {
+            None => true,
+            Some(RefusedWake::Unread) => false,
+            Some(RefusedWake::At(at)) => balance != Some(at),
+        }
     }
 
     /// Whether the user wants homes to work with nobody present.

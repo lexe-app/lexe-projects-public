@@ -45,6 +45,7 @@ use serde::Deserialize;
 use x509_cert::Certificate;
 
 use crate::{
+    account::RefusedWake,
     config::Environment,
     remote::{Ctx, TaskError, Token, fresh, http::ApiError},
     view::{ErrorKind, ErrorView, HomeState, WakeStep},
@@ -104,7 +105,12 @@ impl Ctx {
         let woken = self.wake_cloud(home).await;
         self.lock().waking.remove(&home);
         match woken {
-            Ok(()) | Err(TaskError::Stopped) => (),
+            Ok(()) => {
+                self.update_account(|account| {
+                    account.state.refused_wake = None;
+                });
+            }
+            Err(TaskError::Stopped) => (),
             Err(e) => {
                 self.lock().starting.remove(&home);
                 // lexe.cloud's relay passes on the host's own error, whose
@@ -129,6 +135,9 @@ impl Ctx {
                     e => e.view(),
                 };
                 if error.kind == ErrorKind::NoCredit {
+                    self.update_account(|account| {
+                        account.state.refused_wake = Some(RefusedWake::Unread);
+                    });
                     self.refresh_credit();
                 }
                 self.fail_start(home, error);

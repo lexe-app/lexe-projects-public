@@ -6,6 +6,7 @@ use lexe_bot_core::api::{
 };
 
 use crate::{
+    account::RefusedWake,
     remote::{Ctx, TaskError},
     view::CreditsView,
 };
@@ -19,8 +20,11 @@ impl Ctx {
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
         self.update_account(|account| {
-            let credits = CreditsView::new(found.balance_micro);
-            account.state.credits = Some(credits);
+            let state = &mut account.state;
+            state.credits = Some(CreditsView::new(found.balance_micro));
+            if state.refused_wake == Some(RefusedWake::Unread) {
+                state.refused_wake = Some(RefusedWake::At(found.balance_micro));
+            }
         });
         Ok(found)
     }
