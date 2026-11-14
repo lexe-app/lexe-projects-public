@@ -18,8 +18,8 @@ use lexe_bot_core::{
     api::{
         Account as BotAccount, AppendRequest, AppendResponse, AuthResponse,
         BotErrorKind, CreditEntry, CreditKind as CreditEntryKind,
-        CreditsResponse, ErrorResponse, HomeStatus, HomesResponse, LiveStart,
-        LogEntry, LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        CreditsResponse, ErrorResponse, HomeStatus, LiveStart, LogEntry,
+        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
         LoginStartResponse, PutHomeRequest, ReadResponse, SealedRecord,
         SetPasswordRequest, SignedPayload, SignedRequest, SignupResponse,
         TokenMessage,
@@ -125,9 +125,13 @@ struct Servers {
     credit_history: Vec<CreditEntry>,
     /// Holds reads of the log until cleared.
     hold_log_reads: bool,
-    /// Holds reads of the homes until cleared, and counts those answered.
+    /// Holds reads of the account, which carry the homes, until cleared,
+    /// and counts those answered.
     hold_homes: bool,
     homes_reads: u32,
+    /// How many reads of the account to refuse, as a server out of service
+    /// would.
+    refuse_account_reads: u32,
     /// Appends each request's records in reverse, as a server that reorders
     /// them would.
     reverse_appends: bool,
@@ -220,7 +224,6 @@ impl Servers {
                 self.set_password(bearer, &body),
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
                 self.put_home(bearer, path, &body),
-            (Method::Get, "/v1/homes") => self.list_homes(bearer),
             (Method::Delete, path) if path.starts_with("/v1/homes/") =>
                 self.delete_home(bearer, path),
             (Method::Post, "/v1/log/append") => self.append(bearer, &body, now),
@@ -335,12 +338,26 @@ impl Servers {
     }
 
     fn account(&mut self, bearer: Option<Bearer>) -> Answer {
-        let number = bot_account(bearer)?;
+        let account = bot_account(bearer)?;
+        if self.refuse_account_reads > 0 {
+            self.refuse_account_reads -= 1;
+            return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
+        }
+        self.homes_reads += 1;
+        let owner = |home| self.owners.get(home).is_none_or(|a| *a == account);
+        let homes = self.homes.iter().filter(|(home, _)| owner(home));
+        let homes = homes.map(|(home, put)| HomeStatus {
+            home: *home,
+            kind: put.kind,
+            name: put.name.clone(),
+            connected: self.botds.contains_key(home),
+            desktop: None,
+        });
         Ok(json!(BotAccount {
-            account: number,
+            account,
             email: None,
             balance_micro: self.balance_micro,
-            homes: Vec::new(),
+            homes: homes.collect(),
         }))
     }
 
@@ -390,23 +407,6 @@ impl Servers {
         self.homes.remove(&home);
         self.deleted_homes.push(home);
         Ok(json!({}))
-    }
-
-    fn list_homes(&mut self, bearer: Option<Bearer>) -> Answer {
-        let account = bot_account(bearer)?;
-        self.homes_reads += 1;
-        let owner = |home| self.owners.get(home).is_none_or(|a| *a == account);
-        let homes = self.homes.iter().filter(|(home, _)| owner(home));
-        let homes = homes.map(|(home, put)| HomeStatus {
-            home: *home,
-            kind: put.kind,
-            name: put.name.clone(),
-            connected: self.botds.contains_key(home),
-            desktop: None,
-        });
-        Ok(json!(HomesResponse {
-            homes: homes.collect()
-        }))
     }
 
     fn append(
@@ -1026,7 +1026,7 @@ impl Platform for TestPlatform {
             let held = |servers: &Servers| {
                 (url.ends_with("/log/append") && servers.hold_appends)
                     || (url.contains("/log/read") && servers.hold_log_reads)
-                    || (url.ends_with("/v1/homes") && servers.hold_homes)
+                    || (url.ends_with("/v1/account") && servers.hold_homes)
             };
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1606,7 +1606,7 @@ async fn deletes_a_machine_home() {
 }
 
 /// The account's credit shows as the server says it, in micro-dollars, and
-/// follows it.
+/// follows it. A failed read keeps the last balance.
 #[tokio::test]
 async fn shows_the_accounts_credit() {
     let (client, platform) = client();
@@ -1621,6 +1621,23 @@ async fn shows_the_accounts_credit() {
     watch.until("the credit", balance(12_345_678)).await;
     platform.servers().balance_micro = -1;
     watch.until("no credit", balance(-1)).await;
+
+    // Reads that fail show no error, and keep the balance until the next.
+    platform.servers().refuse_account_reads = 2;
+    for _ in 0..500 {
+        if platform.servers().refuse_account_reads == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    platform.servers().balance_micro = 5_000_000;
+    watch
+        .until("the credit again", |w| {
+            assert!(balance(-1)(w) || balance(5_000_000)(w));
+            balance(5_000_000)(w)
+        })
+        .await;
+    assert_eq!(watch.errors, []);
 }
 
 /// The credit history reads a page at a time, sending back the opaque

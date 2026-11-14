@@ -11,10 +11,7 @@ use std::{collections::BTreeSet, time::Duration};
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
-    api::{
-        BotErrorKind, Empty, ErrorResponse, HomeStatus, HomesResponse,
-        TokenMessage,
-    },
+    api::{BotErrorKind, Empty, ErrorResponse, HomeStatus, TokenMessage},
     ids::{AccountNumber, HomeId},
     log::{Body, HomeKind},
     session::{
@@ -117,29 +114,20 @@ impl Ctx {
     /// The longest message a home's session sends: one Noise message.
     const MAX_RELAYED: usize = 65_535;
 
-    /// Keeps the homes' states, and a session with each that is up, while
-    /// the account is unlocked.
+    /// Keeps the homes' states and the account's credit, and a session with
+    /// each home that is up, while the account is unlocked.
     pub(super) async fn watch_homes(&self) {
         while self.check_current().is_ok() {
-            if let Err(e) = self.read_homes().await {
-                self.error(e);
-            }
-            if let Err(e) = self.read_credit().await {
-                self.error(e);
+            // A failed read shows no error, and what the last read said
+            // stands until the next.
+            if let Ok(found) = self.read_bot_account().await {
+                self.lock().listed_homes = found.homes.clone();
+                if let Err(e) = self.show_homes(found.homes).await {
+                    self.error(e);
+                }
             }
             self.platform.sleep(Self::HOMES_POLL).await;
         }
-    }
-
-    /// Reads the homes from the server, and acts on what it says.
-    async fn read_homes(&self) -> Result<(), TaskError> {
-        let token = self.token().await?;
-        let homes = self
-            .bot
-            .get::<HomesResponse>("/homes", Some(&token))
-            .await?;
-        self.lock().listed_homes = homes.homes.clone();
-        self.show_homes(homes.homes).await
     }
 
     /// Deletes machine home `home` from the server, once the log has it

@@ -255,7 +255,7 @@ attachment lists are empty unless another client sent some.
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is |
-| `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, or null |
+| `credits` | the balance, `balance_micro` in USD micro-dollars and `balance` in words, or null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live` or the history opens. A failed read shows no error, and keeps the last balance |
 | `credit_history` | null until `open_credits`; then the balance as of the first page or the account since, whichever is newer, the plan or null, the entries read so far, newest first (kind `payment`, `adjustment`, `compute`, `models` or `other`, `at` in unix seconds, `day` for a day's sum, `micro`, `amount` in words, an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), and whether homes may work unattended; null until unlocked |

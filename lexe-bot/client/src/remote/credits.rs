@@ -1,5 +1,5 @@
-//! The account's credit: its balance, which the homes' poll reads, and its
-//! history, which a UI reads a page at a time.
+//! The account's credit: its balance, which the homes' poll reads and some
+//! events read at once, and its history, which a UI reads a page at a time.
 
 use lexe_bot_core::api::{
     Account as BotAccount, CreditsQuery, CreditsResponse,
@@ -11,15 +11,27 @@ use crate::{
 };
 
 impl Ctx {
-    /// Reads the account's credit from the server.
-    pub(super) async fn read_credit(&self) -> Result<(), TaskError> {
+    /// Reads the account from the server, and shows its credit.
+    pub(super) async fn read_bot_account(
+        &self,
+    ) -> Result<BotAccount, TaskError> {
         let token = self.token().await?;
-        let account = self.bot.get::<BotAccount>("/account", Some(&token));
-        let balance_micro = account.await?.balance_micro;
+        let found = self.bot.get::<BotAccount>("/account", Some(&token));
+        let found = found.await?;
         self.update_account(|account| {
-            account.state.credits = Some(CreditsView::new(balance_micro));
+            let credits = CreditsView::new(found.balance_micro);
+            account.state.credits = Some(credits);
         });
-        Ok(())
+        Ok(found)
+    }
+
+    /// Reads the account's credit at once, beside the homes' poll. A failed
+    /// read shows no error, and keeps the last balance until the next read.
+    pub(super) fn refresh_credit(&self) {
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            let _ = ctx.read_bot_account().await;
+        }));
     }
 
     /// Reads a page of the credit history for read `read`: the first, or the
