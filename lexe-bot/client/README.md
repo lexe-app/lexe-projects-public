@@ -172,6 +172,11 @@ those of the real client.
   and one of a kind this version doesn't know.
 - Deleting a machine home takes a moment, then the home is gone. The cloud
   home can't be deleted.
+- A checkout or a top-up opens a page on `checkout.invalid`, which resolves
+  to nothing, and stays `ready` until the page closes unpaid an hour later,
+  unless a `checkout_*` scenario settles it. With the plan's card saved, a
+  checkout fails as the server's would, and `open_portal` gives
+  `https://portal.invalid/`.
 
 It starts as its scenario (`FakeScenario`, `fake::Scenario`) says, which it
 takes by name, through the same reducers and views as the real client:
@@ -198,6 +203,9 @@ takes by name, through the same reducers and views as the real client:
 | `plan_lapsed` | signed in, with the plan lapsed and two months owed |
 | `plan_cancelled` | signed in, with the plan paid by card and cancelled: it doesn't renew |
 | `plan_comped` | signed in, with the plan given by Lexe and no card saved |
+| `checkout_paid` | signed in, with no plan, where each checkout or top-up is paid 3 s after its page opens |
+| `checkout_fails` | signed in, with no plan, where each checkout or top-up fails 3 s after its page opens |
+| `checkout_expires` | signed in, with no plan, where each checkout's or top-up's page closes unpaid 3 s after it opens |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,
@@ -238,6 +246,11 @@ as on a dev server.
 | `open_credits` | | `credit_history`: loading, then its first page |
 | `more_credits` | | `credit_history`: its next page, if `more` |
 | `refresh_credits` | | `credit_history`: its first page again |
+| `plan_checkout` | | `credits.payment`: `starting`, then `ready` with Stripe's page, then `paid`, `failed` or `expired` |
+| `top_up` | cents | as for `plan_checkout`, or `failed` at once, with nothing sent, unless `can.top_up` and within the offer's range |
+| `open_portal` | | `credits.portal`: `starting`, then `ready` with Stripe's page, or `failed` |
+| `check_payment` | | the payment read at once, as when back from its page; with none `ready`, the account |
+| `dismiss_payment` | | `credits.payment` and `credits.portal` cleared, and the payment no longer read |
 
 A UI sends `focus` when the composer gains focus, and `typing` on the first
 keystroke after that and on the first after each send; the core ignores any
@@ -282,6 +295,18 @@ is refused as the home's missing; otherwise the host may format it. A tenant
 that fails shows `failed`, with its host's words.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.
+Only the server marks a payment paid, so while its page is `ready`, the
+client reads it every 10 s, and on `check_payment` at once, though no sooner
+than 3 s after the last read, as the server's limit on the payment routes
+needs: 20 a minute an account, from all its devices. Once the limit refuses a
+read, the next waits a minute, and the payment stays `ready`. Paid, the
+account is read again, and the history's first page if it is open. A payment
+the server still has pending 5 minutes after its page closed shows
+`expired`. A payment is this device's alone, until it locks, signs out or
+restarts; the server then answers the next `plan_checkout` with the payment
+still pending. `plan_checkout` and `top_up` do nothing while a payment is
+`starting` or `ready`, and a checkout refused because a card already renews
+the plan fails, saying to manage it, with `can.plan` `manage`.
 
 ## Updates
 
@@ -292,7 +317,7 @@ attachment lists are empty unless another client sent some.
 | `chat` | the open chat: title, model, what the agent is doing, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; and for a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `lexebot` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks`. None while a device that started without a copy of the log first catches up with it |
-| `credits` | the credit, `balance_micro` in USD micro-dollars and `balance` in words; `out_of_credit` while the account can spend nothing, and `why_out`: `no_plan`, `lapsed`, `broken`, `used_up` (the week's allowance and the credit spent) or `unknown`; the `plan` or null: `name`, `state` (`active`, `lapsed`, `broken` or `unknown`), `paid_until`, `renews`, `method` (`card`, `comp`, `dev` or `other`), while active its `allowance` (`percent_used`, `used_up`, `resets_at`), and while lapsed its `comeback` (`months`, `price`, `paid_until`, `breaks_at`); what the user `can` do, `plan`: `start`, `come_back`, `add_card` or `manage`, and `top_up`; and the `offer`: `plan_price`, and a top-up's least, suggested and most, each in cents and in words. Times are unix seconds. Null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last credit |
+| `credits` | the credit, `balance_micro` in USD micro-dollars and `balance` in words; `out_of_credit` while the account can spend nothing, and `why_out`: `no_plan`, `lapsed`, `broken`, `used_up` (the week's allowance and the credit spent) or `unknown`; the `plan` or null: `name`, `state` (`active`, `lapsed`, `broken` or `unknown`), `paid_until`, `renews`, `method` (`card`, `comp`, `dev` or `other`), while active its `allowance` (`percent_used`, `used_up`, `resets_at`), and while lapsed its `comeback` (`months`, `price`, `paid_until`, `breaks_at`); what the user `can` do, `plan`: `start`, `come_back`, `add_card` or `manage`, and `top_up`; and the `offer`: `plan_price`, and a top-up's least, suggested and most, each in cents and in words; the `payment` this device started, or null: its `purpose` (`plan` or `top_up`), `price` in dollars, the plan's `months`, what a top-up `buys` in credits, and its `state`: `starting`, `ready` with the page's `url` and `expires_at`, `paid` with the plan's new `paid_until` (null for a top-up, or a card saved alone), `failed` with an error, or `expired`; and the Customer Portal's page, `portal`, or null: `starting`, `ready` with its `url`, or `failed` with an error. Times are unix seconds. Null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last credit |
 | `credit_history` | null until `open_credits`; then `credits` as of the first page or the account since, whichever is newer, the entries read so far, newest first (kind `payment`, `top_up`, `adjustment`, `compute`, `models` or `other`; `at` in unix seconds, for a day's sum its latest charge; `day` for a day's sum; `micro`, the whole of what was added or used, and `amount`, the same in words with its sign, but null for a `payment` for the plan; `paid`, what a payment or top-up paid, in dollars; a plan payment's `period`, `from` and `to`; for a day's sum, `from`: `allowance`, `credits`, or `both` with the part from `credits` in words; an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), whether homes may work unattended, and where the cloud home's key is kept for that (below); null until unlocked |

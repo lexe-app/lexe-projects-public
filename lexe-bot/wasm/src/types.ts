@@ -335,7 +335,16 @@ plan: PlanView | null,
 /**
  * What the user may do now.
  */
-can: CanView, offer: OfferView, };
+can: CanView, offer: OfferView, 
+/**
+ * The payment this device started, until `dismiss_payment`.
+ */
+payment: PaymentView | null, 
+/**
+ * Stripe's page for the card and the renewal, as `open_portal` asks
+ * for it, until `dismiss_payment`.
+ */
+portal: PortalView | null, };
 
 /**
  * How far deleting a home is, tagged by its `kind`.
@@ -405,7 +414,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -470,7 +479,7 @@ code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout" } | { "kind": "top_up", cents: number, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
 
 /**
  * An item of a list.
@@ -574,6 +583,35 @@ error: ErrorView | null, } | { "kind": "checking" };
 export type PayMethod = "card" | "comp" | "dev" | "other";
 
 /**
+ * What a payment is for.
+ */
+export type PaymentPurpose = "plan" | "top_up";
+
+/**
+ * Where a payment is, tagged by its `kind`. Only the server's word marks
+ * it paid, which the client reads while its page is open.
+ */
+export type PaymentState = { "kind": "starting" } | { "kind": "ready", url: string, expires_at: number, } | { "kind": "paid", paid_until: number | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "expired" };
+
+/**
+ * A payment this device started, on Stripe's page.
+ */
+export type PaymentView = { purpose: PaymentPurpose, 
+/**
+ * What it costs, in words: `$50`. None for a card saved alone, and for
+ * the plan until the server says.
+ */
+price: string | null, 
+/**
+ * The months of the plan it buys, once the server says.
+ */
+months: number | null, 
+/**
+ * The credit a top-up buys, in words: `25,000 credits`.
+ */
+buys: string | null, state: PaymentState, };
+
+/**
  * Months of the plan, in unix seconds.
  */
 export type PeriodView = { from: number, to: number, };
@@ -612,6 +650,11 @@ allowance: AllowanceView | null,
  * While lapsed, what coming back costs.
  */
 comeback: ComebackView | null, };
+
+/**
+ * Stripe's page for the card and the renewal, tagged by its `kind`.
+ */
+export type PortalView = { "kind": "starting" } | { "kind": "ready", url: string, } | { "kind": "failed", error: ErrorView, };
 
 /**
  * A prompt that a home runs on a schedule.

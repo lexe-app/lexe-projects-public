@@ -4,7 +4,7 @@
 /// One credit, in USD micro-dollars: a tenth of a cent.
 const CREDIT_MICRO: i64 = 1_000;
 /// One cent, in USD micro-dollars.
-const CENT_MICRO: i64 = 10_000;
+pub(crate) const CENT_MICRO: i64 = 10_000;
 
 /// `micro` USD micro-dollars held, as a balance, as a person reads them:
 /// whole credits, grouped by thousands, with a minus sign below zero. They

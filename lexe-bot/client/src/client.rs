@@ -28,7 +28,7 @@ use lexe_bot_core::{
 use lexe_crypto::rng::SysRng;
 
 use crate::{
-    account::AccountState,
+    account::{AccountState, Paying},
     intent::Intent,
     keys::Keys,
     platform::{MaybeSendSync, Platform},
@@ -36,8 +36,8 @@ use crate::{
     view::{
         AccountView, ApprovalMode, Block, ChatSummary, ChatView,
         CreditHistoryView, CreditsView, ErrorKind, ErrorView, HomeView,
-        ModelView, RoutineView, ScheduleView, SessionStep, SessionTask,
-        SessionView, SettingsView,
+        ModelView, PaymentState, PortalView, RoutineView, ScheduleView,
+        SessionStep, SessionTask, SessionView, SettingsView,
     },
 };
 
@@ -88,6 +88,16 @@ pub(crate) enum Effect {
         read: u64,
         before: Option<String>,
     },
+    /// Starts payment `n`: the plan's checkout, or a `top_up` of cents, and
+    /// reads it until it settles.
+    Pay {
+        n: u64,
+        top_up: Option<i64>,
+    },
+    /// Reads the payment that is ready at once, or else the account.
+    CheckPayment,
+    /// Asks for the Customer Portal's page.
+    Portal,
 }
 
 /// Where a client's effects go.
@@ -666,6 +676,22 @@ impl Account {
                 });
                 return Ok(more.collect());
             }
+            Intent::PlanCheckout => return Ok(state.start_payment(None)),
+            Intent::TopUp { cents } =>
+                return Ok(state.start_payment(Some(cents))),
+            Intent::OpenPortal => {
+                if state.portal == Some(PortalView::Starting) {
+                    return Ok(Vec::new());
+                }
+                state.portal = Some(PortalView::Starting);
+                return Ok(vec![Effect::Portal]);
+            }
+            Intent::CheckPayment => return Ok(vec![Effect::CheckPayment]),
+            Intent::DismissPayment => {
+                state.paying = None;
+                state.portal = None;
+                return Ok(Vec::new());
+            }
             Intent::DeleteHome { home, name } => {
                 let (home, retire) = state.delete_home(&home, &name)?;
                 let mut effects = Vec::new();
@@ -774,6 +800,28 @@ impl Account {
 }
 
 impl AccountState {
+    /// Starts a payment, for the plan or a `top_up` of cents, unless one is
+    /// under way. A top-up the server would refuse fails here.
+    fn start_payment(&mut self, top_up: Option<i64>) -> Vec<Effect> {
+        if self.paying.as_ref().is_some_and(Paying::under_way) {
+            return Vec::new();
+        }
+        self.payments += 1;
+        let n = self.payments;
+        let refusal = top_up.and_then(|cents| self.top_up_refusal(cents));
+        let (state, effects) = match refusal {
+            Some(error) => (PaymentState::Failed { error }, Vec::new()),
+            None => (PaymentState::Starting, vec![Effect::Pay { n, top_up }]),
+        };
+        self.paying = Some(Paying {
+            n,
+            top_up,
+            payment: None,
+            state,
+        });
+        effects
+    }
+
     /// Opens `chat`, or none, and watches it.
     fn open_chat(&mut self, chat: Option<ChatId>) -> Vec<Effect> {
         if self.open == chat {

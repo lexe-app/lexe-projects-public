@@ -34,7 +34,8 @@ use lexe_bot_core::{
     api::{
         AlarmOutcome, Allowance, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse, Offer,
-        PayMethod, Period, PlanState, PlanStatus,
+        PayMethod, Payment, PaymentPurpose, PaymentState, Period, PlanState,
+        PlanStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -64,13 +65,15 @@ use ts_rs::TS;
 use crate::{
     account::{AccountState, Credits, RefusedWake},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
+    credit,
     intent::Intent,
     keys::Keys,
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     view::{
         ComputerView, DeletionState, ErrorKind, ErrorView, HomeState,
-        PairingState, SessionStep, SessionTask, SyncState, WakeStep,
+        PairingState, PortalView, SessionStep, SessionTask, SyncState,
+        WakeStep,
     },
 };
 
@@ -150,6 +153,15 @@ pub enum Scenario {
     PlanCancelled,
     /// Signed in, with the plan given by Lexe, and no card saved.
     PlanComped,
+    /// Signed in, with no plan, where each payment is paid a few seconds
+    /// after its page opens.
+    CheckoutPaid,
+    /// Signed in, with no plan, where each payment fails a few seconds after
+    /// its page opens.
+    CheckoutFails,
+    /// Signed in, with no plan, where each payment's page closes unpaid a
+    /// few seconds after it opens.
+    CheckoutExpires,
 }
 
 impl FromStr for Scenario {
@@ -179,7 +191,10 @@ impl Client {
                     _ => 0,
                 };
             }
-            Scenario::PlanNone => world.plan = None,
+            Scenario::PlanNone
+            | Scenario::CheckoutPaid
+            | Scenario::CheckoutFails
+            | Scenario::CheckoutExpires => world.plan = None,
             Scenario::PlanLapsed => {
                 let paid_until = now / 1000 - 40 * day;
                 *plan = PlanStatus {
@@ -262,6 +277,8 @@ struct World {
     /// The credit history's pages, by their offset, whose first read
     /// failed, in [`Scenario::CreditsFail`].
     failed_pages: BTreeSet<usize>,
+    /// How many payments the account started, which names the last.
+    payments: i64,
     /// How many ids [`World::next_id`] has made.
     ids: u16,
 }
@@ -351,6 +368,17 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.check_deposit().await }),
             Effect::Pair { home, code } =>
                 Box::pin(async move { ctx.pair(home, code).await }),
+            Effect::Pay { n, top_up } =>
+                Box::pin(async move { ctx.pay(n, top_up).await }),
+            // Payments settle on their own here, so only the credit is read.
+            Effect::CheckPayment => {
+                let credits = Some(ctx.lock().credits());
+                if let Some(client) = ctx.client.upgrade() {
+                    client.update_account(|a| a.state.credits = credits);
+                }
+                return;
+            }
+            Effect::Portal => Box::pin(async move { ctx.open_portal().await }),
         };
         inner.platform.spawn(task);
     }
@@ -377,6 +405,14 @@ impl Ctx {
     const PAGE_PREFIX: &str = "fake-";
     /// How often the agent streams a piece.
     const DELTA_INTERVAL: Duration = Duration::from_millis(30);
+    /// How long a checkout page stays open, in seconds, as the server's.
+    const PAGE_SECS: u64 = 60 * 60;
+    /// How long after its page opens a checkout settles, in seconds, where
+    /// the scenario says how.
+    const SETTLE_SECS: u64 = 3;
+    /// The Customer Portal's page, which resolves to nothing: `.invalid`
+    /// never does.
+    const PORTAL_URL: &str = "https://portal.invalid/";
 
     /// Takes the lease, asking the client that holds it to let go if
     /// `ask`, then shows the account as it starts; or shows that another
@@ -629,7 +665,10 @@ impl Ctx {
             | Scenario::PlanUsedUp
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
-            | Scenario::PlanComped => {
+            | Scenario::PlanComped
+            | Scenario::CheckoutPaid
+            | Scenario::CheckoutFails
+            | Scenario::CheckoutExpires => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -685,7 +724,10 @@ impl Ctx {
             | Scenario::PlanUsedUp
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
-            | Scenario::PlanComped => (),
+            | Scenario::PlanComped
+            | Scenario::CheckoutPaid
+            | Scenario::CheckoutFails
+            | Scenario::CheckoutExpires => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -860,6 +902,71 @@ impl Ctx {
         client.update_account(|account| {
             account.state.deletions.remove(&home);
             account.state.connections.remove(&home);
+        });
+    }
+
+    /// Starts payment `n` as the server does, a while later: the plan's
+    /// checkout, or a `top_up` of cents. Its page is paid, fails or closes a
+    /// few seconds after it opens, as the scenario says, or else closes
+    /// unpaid when it would.
+    async fn pay(&self, n: u64, top_up: Option<i64>) {
+        self.platform.sleep(Self::LATENCY).await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let now = self.platform.now_ms() / 1000;
+        let (settles_in, settled) = match self.scenario {
+            Scenario::CheckoutPaid => (Self::SETTLE_SECS, PaymentState::Paid),
+            Scenario::CheckoutFails =>
+                (Self::SETTLE_SECS, PaymentState::Failed),
+            Scenario::CheckoutExpires =>
+                (Self::SETTLE_SECS, PaymentState::Expired),
+            _ => (Self::PAGE_SECS, PaymentState::Expired),
+        };
+        let started = self.lock().start_payment(top_up, now + settles_in);
+        let Some(payment) = started else {
+            let credits = Some(self.lock().credits());
+            return client.update_account(|account| {
+                account.state.card_subscription(n);
+                account.state.credits = credits;
+            });
+        };
+        client.update_account(|account| {
+            account.state.payment_read(n, payment.clone());
+        });
+
+        self.platform.sleep(Duration::from_secs(settles_in)).await;
+        let mut shown = false;
+        client.update_account(|account| {
+            shown = account.state.ready_payment(n).is_some();
+        });
+        if !shown {
+            return;
+        }
+        let now = self.platform.now_ms() / 1000;
+        let (settled, credits) = {
+            let mut world = self.lock();
+            let settled = world.settle(payment, settled, now);
+            (settled, world.credits())
+        };
+        client.update_account(|account| {
+            account.state.payment_read(n, settled);
+            account.state.credits = Some(credits);
+        });
+    }
+
+    /// Opens the Customer Portal's page, a while later.
+    async fn open_portal(&self) {
+        self.platform.sleep(Self::LATENCY).await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        client.update_account(|account| {
+            let state = &mut account.state;
+            if state.portal == Some(PortalView::Starting) {
+                let url = Self::PORTAL_URL.to_owned();
+                state.portal = Some(PortalView::Ready { url });
+            }
         });
     }
 
@@ -1715,6 +1822,10 @@ impl World {
     const TURN_MICRO: i64 = 31_250;
     /// When a dev server's plans end, which is never: 9999-12-31, UTC.
     const DEV_PAID_THROUGH: u64 = 253_402_214_400;
+    /// The plan's name, as the server's.
+    const PLAN_NAME: &str = "lexe.bot";
+    /// A month of the plan, about.
+    const MONTH_SECS: u64 = 30 * 24 * 60 * 60;
     /// A week of the allowance.
     const WEEK_SECS: u64 = 7 * 24 * 60 * 60;
     /// The name this device goes by.
@@ -1738,7 +1849,7 @@ impl World {
             balance_micro: 10_000_000,
             history: Vec::new(),
             plan: Some(PlanStatus {
-                name: "lexe.bot".to_owned(),
+                name: Self::PLAN_NAME.to_owned(),
                 paid_until: Self::DEV_PAID_THROUGH,
                 renews: false,
                 state: PlanState::Active,
@@ -1752,6 +1863,7 @@ impl World {
                 comeback: None,
             }),
             failed_pages: BTreeSet::new(),
+            payments: 0,
             ids: 0,
         }
     }
@@ -1992,7 +2104,117 @@ impl World {
             spendable_micro: self.spendable_micro(),
             plan: self.plan.clone(),
             offer: OFFER,
+            card_subscription: false,
         }
+    }
+
+    /// A new pending card payment, as the server starts it, whose page
+    /// closes at `closes_at`, in unix seconds: a `top_up` of cents, or what
+    /// the plan owes. None while a card is saved for an active plan, whose
+    /// renewals it pays.
+    fn start_payment(
+        &mut self,
+        top_up: Option<i64>,
+        closes_at: u64,
+    ) -> Option<Payment> {
+        let (purpose, periods) = match (top_up, &self.plan) {
+            (Some(_), _) => (PaymentPurpose::TopUp, 0),
+            (None, Some(plan)) if plan.state == PlanState::Active =>
+                match plan.card_saved {
+                    true => return None,
+                    false => (PaymentPurpose::Plan, 0),
+                },
+            (None, Some(plan)) if plan.state == PlanState::Lapsed => {
+                let owed = plan.comeback.map_or(1, |comeback| comeback.periods);
+                (PaymentPurpose::Plan, owed)
+            }
+            (None, _) => (PaymentPurpose::Plan, 1),
+        };
+        self.payments += 1;
+        let id = self.payments;
+        Some(Payment {
+            id,
+            purpose,
+            method: PayMethod::Card,
+            state: PaymentState::Pending,
+            periods,
+            cents: top_up.unwrap_or(i64::from(periods) * OFFER.plan_cents),
+            checkout_url: Some(format!("https://checkout.invalid/pay/{id}")),
+            expires_at: Some(closes_at),
+            period: None,
+        })
+    }
+
+    /// Settles `payment` as `state`, at `now` in unix seconds. Paid, it buys
+    /// its months of the plan, or a card for its renewals, or its credit,
+    /// and shows in the history.
+    fn settle(
+        &mut self,
+        payment: Payment,
+        state: PaymentState,
+        now: u64,
+    ) -> Payment {
+        let mut settled = Payment {
+            state,
+            checkout_url: None,
+            expires_at: None,
+            ..payment
+        };
+        if state != PaymentState::Paid {
+            return settled;
+        }
+        let entry = |kind, micro, period| CreditEntry {
+            kind,
+            at: now,
+            micro,
+            total_micro: micro,
+            note: None,
+            paid_cents: Some(settled.cents),
+            period,
+        };
+        if settled.purpose == PaymentPurpose::TopUp {
+            let micro = settled.cents * credit::CENT_MICRO;
+            self.balance_micro += micro;
+            let entry = entry(CreditEntryKind::TopUp, micro, None);
+            self.history.insert(0, entry);
+            return settled;
+        }
+
+        // The plan's months, from where the last ended unless it broke or is
+        // new, and the card saved for its renewals.
+        let plan = self.plan.clone().filter(|plan| {
+            matches!(plan.state, PlanState::Active | PlanState::Lapsed)
+        });
+        let from = plan.as_ref().map_or(now, |plan| plan.paid_until);
+        let months = u64::from(settled.periods) * Self::MONTH_SECS;
+        let comeback = plan.as_ref().and_then(|plan| plan.comeback);
+        let to = comeback.map_or(from + months, |comeback| comeback.paid_until);
+        let active = plan.filter(|plan| plan.state == PlanState::Active);
+        let allowance = active.as_ref().and_then(|plan| plan.allowance);
+        self.plan = Some(PlanStatus {
+            name: Self::PLAN_NAME.to_owned(),
+            paid_until: to,
+            renews: true,
+            state: PlanState::Active,
+            method: match settled.periods {
+                0 => active.map_or(PayMethod::Card, |plan| plan.method),
+                _ => PayMethod::Card,
+            },
+            card_saved: true,
+            allowance: allowance.or(Some(Allowance {
+                micro: OFFER.allowance_micro,
+                used_micro: 0,
+                resets_at: now + Self::WEEK_SECS,
+            })),
+            comeback: None,
+        });
+        if settled.periods > 0 {
+            let period = Period { from, to };
+            settled.period = Some(period);
+            let entry = entry(CreditEntryKind::Payment, 0, Some(period));
+            self.history.insert(0, entry);
+        }
+        settled
     }
 
     /// What the account may spend, as the server decides it: nothing
@@ -2604,9 +2826,10 @@ mod test {
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
             ChatView, CreditEntryView, CreditHistoryView, CreditKind,
             CreditsView, DeletionState, DepositView, DrawnFrom, ErrorView,
-            HomeView, ModelView, NotKeptReason, PayMethod, PlanAction,
-            PlanState, RoutineView, RunView, SandboxView, ScheduleView,
-            SessionView, SettingsView, ToolStatus, TurnOutcome, WhyOut,
+            HomeView, ModelView, NotKeptReason, PayMethod, PaymentState,
+            PaymentView, PlanAction, PlanState, PortalView, RoutineView,
+            RunView, SandboxView, ScheduleView, SessionView, SettingsView,
+            ToolStatus, TurnOutcome, WhyOut,
         },
     };
 
@@ -2771,6 +2994,10 @@ mod test {
             } => serde_json::to_string(markdown).unwrap().contains(text),
             _ => false,
         }
+    }
+
+    fn payment(mirror: &Mirror) -> Option<&PaymentView> {
+        mirror.credits.as_ref()?.payment.as_ref()
     }
 
     fn client(scenario: Scenario) -> Client {
@@ -3139,7 +3366,7 @@ mod test {
         assert_eq!(top_up.amount.as_deref(), Some("+25,000 credits"));
         assert_eq!(top_up.paid.as_deref(), Some("$25"));
         let others = entries.iter().filter(|e| e.kind != CreditKind::Payment);
-        let words = |e: &CreditEntryView| crate::credit::signed_words(e.micro);
+        let words = |e: &CreditEntryView| credit::signed_words(e.micro);
         assert!(others.clone().all(|e| e.amount == Some(words(e))));
         assert!(others.clone().all(|e| e.from.is_some() == e.day));
         let froms = of(CreditKind::Compute).map(|e| e.from.clone().unwrap());
@@ -3185,6 +3412,9 @@ mod test {
             ("plan_lapsed", Scenario::PlanLapsed),
             ("plan_cancelled", Scenario::PlanCancelled),
             ("plan_comped", Scenario::PlanComped),
+            ("checkout_paid", Scenario::CheckoutPaid),
+            ("checkout_fails", Scenario::CheckoutFails),
+            ("checkout_expires", Scenario::CheckoutExpires),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -3534,6 +3764,114 @@ mod test {
             })
         })
         .await;
+    }
+
+    /// A checkout opens a page that resolves to nothing, and once it is
+    /// paid, the plan runs and its card renews it. A top-up after it buys
+    /// its credits.
+    #[tokio::test(start_paused = true)]
+    async fn pays_for_the_plan_then_a_top_up() {
+        let client = client(Scenario::CheckoutPaid);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+
+        client.dispatch(Intent::PlanCheckout);
+        ui.until("the page", |m| {
+            payment(m).is_some_and(|p| match &p.state {
+                PaymentState::Ready { url, .. } =>
+                    url.starts_with("https://checkout.invalid/"),
+                _ => false,
+            })
+        })
+        .await;
+        let paying = payment(&ui.mirror).unwrap();
+        assert_eq!(paying.price.as_deref(), Some("$25"));
+        assert_eq!(paying.months, Some(1));
+        ui.until("paid", |m| {
+            payment(m).is_some_and(|p| {
+                matches!(
+                    p.state,
+                    PaymentState::Paid {
+                        paid_until: Some(_)
+                    }
+                )
+            })
+        })
+        .await;
+        let credits = ui.mirror.credits.clone().unwrap();
+        assert_eq!(credits.why_out, None);
+        assert_eq!(credits.can.plan, PlanAction::Manage);
+        assert!(credits.can.top_up);
+
+        client.dispatch(Intent::DismissPayment);
+        client.dispatch(Intent::TopUp { cents: 2_500 });
+        let before = credits.balance_micro;
+        ui.until("the top-up", |m| {
+            payment(m).is_some_and(|p| {
+                matches!(p.state, PaymentState::Paid { paid_until: None })
+            })
+        })
+        .await;
+        let paying = payment(&ui.mirror).unwrap();
+        assert_eq!(paying.buys.as_deref(), Some("25,000 credits"));
+        let credits = ui.mirror.credits.as_ref().unwrap();
+        assert_eq!(credits.balance_micro - before, 25_000_000);
+    }
+
+    /// A checkout's page fails or closes unpaid, and the plan stays none.
+    #[tokio::test(start_paused = true)]
+    async fn fails_or_expires_a_checkout() {
+        let cases = [
+            (Scenario::CheckoutFails, "failed"),
+            (Scenario::CheckoutExpires, "expired"),
+        ];
+        for (scenario, what) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            client.dispatch(Intent::PlanCheckout);
+            ui.until("the page", |m| {
+                payment(m).is_some_and(|p| {
+                    matches!(p.state, PaymentState::Ready { .. })
+                })
+            })
+            .await;
+            ui.until(what, |m| {
+                payment(m).is_some_and(|p| match scenario {
+                    Scenario::CheckoutFails =>
+                        matches!(p.state, PaymentState::Failed { .. }),
+                    _ => p.state == PaymentState::Expired,
+                })
+            })
+            .await;
+            assert_eq!(ui.mirror.credits.as_ref().unwrap().plan, None);
+        }
+    }
+
+    /// With the plan's card saved, a checkout is refused in favor of the
+    /// Customer Portal, whose page resolves to nothing.
+    #[tokio::test(start_paused = true)]
+    async fn opens_the_portal() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+
+        client.dispatch(Intent::PlanCheckout);
+        let words = ErrorView::card_subscription().message;
+        ui.until("refused", |m| {
+            payment(m).is_some_and(|p| match &p.state {
+                PaymentState::Failed { error } => error.message == words,
+                _ => false,
+            })
+        })
+        .await;
+
+        client.dispatch(Intent::OpenPortal);
+        let url = Ctx::PORTAL_URL.to_owned();
+        let ready = Some(PortalView::Ready { url });
+        let portal = |m: &Mirror| m.credits.as_ref().unwrap().portal.clone();
+        ui.until("the portal", |m| portal(m) == ready).await;
+        assert!(Ctx::PORTAL_URL.starts_with("https://portal.invalid/"));
     }
 
     /// A new chat wakes the cloud home, which streams a reply with a tool

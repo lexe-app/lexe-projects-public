@@ -301,6 +301,12 @@ impl ErrorView {
         }
     }
 
+    /// A checkout refused, as a card subscription pays for the plan.
+    pub(crate) fn card_subscription() -> Self {
+        let message = "Your plan already renews by card. Manage it on Stripe.";
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// The account can spend nothing, for `why` if known, so its homes
     /// neither start nor answer.
     pub(crate) fn no_credit(why: Option<WhyOut>) -> Self {
@@ -749,6 +755,11 @@ pub struct CreditsView {
     /// What the user may do now.
     pub can: CanView,
     pub offer: OfferView,
+    /// The payment this device started, until `dismiss_payment`.
+    pub payment: Option<PaymentView>,
+    /// Stripe's page for the card and the renewal, as `open_portal` asks
+    /// for it, until `dismiss_payment`.
+    pub portal: Option<PortalView>,
 }
 
 /// Why an account can spend nothing.
@@ -895,6 +906,76 @@ pub struct OfferView {
     /// The most a top-up may be.
     pub top_up_max_cents: i64,
     pub top_up_max: String,
+}
+
+/// A payment this device started, on Stripe's page.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PaymentView {
+    pub purpose: PaymentPurpose,
+    /// What it costs, in words: `$50`. None for a card saved alone, and for
+    /// the plan until the server says.
+    pub price: Option<String>,
+    /// The months of the plan it buys, once the server says.
+    pub months: Option<u32>,
+    /// The credit a top-up buys, in words: `25,000 credits`.
+    pub buys: Option<String>,
+    pub state: PaymentState,
+}
+
+/// What a payment is for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentPurpose {
+    Plan,
+    TopUp,
+}
+
+/// Where a payment is, tagged by its `kind`. Only the server's word marks
+/// it paid, which the client reads while its page is open.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PaymentState {
+    /// Asking the server for Stripe's page.
+    Starting,
+    /// Stripe's page, which the UI opens at `url`, until it closes at
+    /// `expires_at`, in unix seconds.
+    Ready {
+        url: String,
+        expires_at: u64,
+    },
+    /// For the plan, when the months it bought end, in unix seconds; none
+    /// for a card saved alone, or a top-up.
+    Paid {
+        paid_until: Option<u64>,
+    },
+    Failed {
+        error: ErrorView,
+    },
+    /// Its page closed unpaid.
+    Expired,
+}
+
+/// Stripe's page for the card and the renewal, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PortalView {
+    /// Asking the server for it.
+    Starting,
+    /// Its `url`, good for one visit, which the UI opens.
+    Ready {
+        url: String,
+    },
+    Failed {
+        error: ErrorView,
+    },
 }
 
 /// The account's credit history, newest first, as `open_credits` reads it,

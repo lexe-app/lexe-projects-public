@@ -5,6 +5,7 @@
 //!   password.
 //! - [`cloud`]: waking and provisioning the cloud home.
 //! - [`http`]: the servers' APIs.
+//! - [`payments`]: paying on Stripe's pages, and the Customer Portal.
 //! - [`sessions`]: the agent sessions with the homes, and pairing.
 //! - [`sync`]: the replica of the log, and appending to it.
 //!
@@ -60,6 +61,7 @@ mod cloud;
 mod credits;
 mod http;
 mod outbox;
+mod payments;
 mod sessions;
 mod sync;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -117,6 +119,8 @@ struct Shared {
     outbox: Option<UnboundedSender<Keep>>,
     /// The account's intents, which one task runs in turn.
     intents: Option<UnboundedSender<Job>>,
+    /// Asks the task that reads the last payment started to read it now.
+    payment_checks: Option<UnboundedSender<()>>,
     /// This client's hold on what the device keeps, while it has it.
     lease: Option<Lease>,
 }
@@ -264,6 +268,30 @@ impl Backend for Remote {
             Effect::Pair { home, code } => {
                 ctx.command(home, Command::Pair(code));
                 return;
+            }
+            Effect::Pay { n, top_up } => {
+                let (checks, checked) = mpsc::unbounded();
+                ctx.lock().payment_checks = Some(checks);
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.pay(n, top_up, checked).await })
+            }
+            Effect::CheckPayment => {
+                let ready = ctx.read_account(|a| {
+                    let paying = a.state.paying.as_ref();
+                    paying.and_then(|p| a.state.ready_payment(p.n)).is_some()
+                });
+                let checks = ctx.lock().payment_checks.clone();
+                match (ready, checks) {
+                    (Ok(true), Some(checks)) => {
+                        let _ = checks.unbounded_send(());
+                    }
+                    _ => ctx.refresh_credit(),
+                }
+                return;
+            }
+            Effect::Portal => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.open_portal().await })
             }
             Effect::Append(_) => return ctx.outbox_changed(),
         };

@@ -168,6 +168,27 @@ pub enum Intent {
     /// after a page listed it.
     RefreshCredits,
 
+    // --- Paying --- //
+    /// Pays for the plan on Stripe's page, `credits.payment`: a first
+    /// month, every month owed, or a card for the renewals, as the plan
+    /// stands. Nothing while a payment is starting or ready.
+    PlanCheckout,
+    /// Buys `cents` USD cents of credit on Stripe's page, within the
+    /// offer's bounds, while the plan is active. Nothing while a payment is
+    /// starting or ready.
+    TopUp {
+        cents: i64,
+    },
+    /// Asks for Stripe's page for the card and the renewal,
+    /// `credits.portal`.
+    OpenPortal,
+    /// Reads the payment that is ready at once, or the account if none is,
+    /// as when the UI's window gains focus again after Stripe's page.
+    CheckPayment,
+    /// Forgets the payment and the portal's page shown, which stops their
+    /// reads.
+    DismissPayment,
+
     // --- Settings and routines --- //
     SetSettings {
         model: Option<String>,

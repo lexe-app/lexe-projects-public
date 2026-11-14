@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CreditEntry,
-        CreditKind as CreditEntryKind, CreditsResponse, Offer, Period,
+        CreditKind as CreditEntryKind, CreditsResponse, Offer, Payment, Period,
         PlanStatus,
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
@@ -35,9 +35,9 @@ use crate::{
         CreditKind, CreditsView, DeletionState, DeletionView, DepositView,
         DrawnFrom, EarlierDepositView, ErrorKind, ErrorView, HomeKind,
         HomeState, HomeView, ModelView, NotKeptReason, OfferView, PayMethod,
-        PeriodView, PlanAction, PlanState, PlanView, RoutineView, RunView,
-        SandboxView, ScheduleView, SettingsView, SyncState, SyncView,
-        TurnOutcome, WhyOut,
+        PaymentPurpose, PaymentState, PaymentView, PeriodView, PlanAction,
+        PlanState, PlanView, PortalView, RoutineView, RunView, SandboxView,
+        ScheduleView, SettingsView, SyncState, SyncView, TurnOutcome, WhyOut,
     },
 };
 
@@ -114,6 +114,12 @@ pub(crate) struct AccountState {
     pub selected: Option<HomeId>,
     /// The account's credit and plan, once read.
     pub credits: Option<Credits>,
+    /// The payment this device started, until dismissed.
+    pub paying: Option<Paying>,
+    /// How many payments this device started, which names the last.
+    pub payments: u64,
+    /// The Customer Portal's page, until dismissed.
+    pub portal: Option<PortalView>,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
     /// A turn ended for want of credit, so the credit is to be read again.
@@ -268,6 +274,9 @@ impl AccountState {
             open: None,
             selected: None,
             credits: None,
+            paying: None,
+            payments: 0,
+            portal: None,
             credit_history: None,
             credit_spent: false,
             deposit_check: DepositCheck::default(),
@@ -946,9 +955,82 @@ impl AccountState {
         ErrorView::no_credit(self.credits.as_ref().and_then(Credits::why_out))
     }
 
-    /// The account's credit and plan, once read.
+    /// The account's credit and plan, once read, with the payment and the
+    /// portal's page shown.
     pub fn credits_view(&self) -> Option<CreditsView> {
-        self.credits.as_ref().map(Credits::view)
+        let credits = self.credits.as_ref()?;
+        Some(CreditsView {
+            payment: self.paying.as_ref().map(Paying::view),
+            portal: self.portal.clone(),
+            ..credits.view()
+        })
+    }
+
+    /// Why a top-up of `cents` is refused here, as the server would refuse
+    /// it, if it is.
+    pub fn top_up_refusal(&self, cents: i64) -> Option<ErrorView> {
+        let error = |message: &str| {
+            Some(ErrorView::new(ErrorKind::Other, message.to_owned()))
+        };
+        let Some(credits) = &self.credits else {
+            return error("The account isn't read yet. Try again in a moment.");
+        };
+        if !credits.plan_active() {
+            return error("A top-up needs an active plan.");
+        }
+        let offer = &credits.offer;
+        let (min, max) = (offer.topup_min_cents, offer.topup_max_cents);
+        if !(min..=max).contains(&cents) {
+            let (min, max) = (credit::dollars(min), credit::dollars(max));
+            return error(&format!("A top-up is from {min} to {max}."));
+        }
+        None
+    }
+
+    /// Payment `n`'s id at the server and when its page closes, in unix
+    /// seconds, while it is shown and ready.
+    pub fn ready_payment(&self, n: u64) -> Option<(i64, u64)> {
+        let paying = self.paying.as_ref().filter(|paying| paying.n == n)?;
+        let expires_at = match paying.state {
+            PaymentState::Ready { expires_at, .. } => expires_at,
+            _ => return None,
+        };
+        Some((paying.payment.as_ref()?.id, expires_at))
+    }
+
+    /// Takes the server's word on payment `n`, from its start or a read,
+    /// while it is shown. Returns whether that settled it paid.
+    pub fn payment_read(&mut self, n: u64, payment: Payment) -> bool {
+        let Some(paying) = self.paying.as_mut().filter(|paying| paying.n == n)
+        else {
+            return false;
+        };
+        let state = helpers::payment_state(&payment);
+        let paid = matches!(state, PaymentState::Paid { .. })
+            && !matches!(paying.state, PaymentState::Paid { .. });
+        paying.state = state;
+        paying.payment = Some(payment);
+        paid
+    }
+
+    /// Ends payment `n` as `state`, while it is shown.
+    pub fn payment_ended(&mut self, n: u64, state: PaymentState) {
+        if let Some(paying) =
+            self.paying.as_mut().filter(|paying| paying.n == n)
+        {
+            paying.state = state;
+        }
+    }
+
+    /// Payment `n`'s checkout was refused, as a card subscription pays for
+    /// the plan: the user manages it at Stripe instead, until the credit is
+    /// next read.
+    pub fn card_subscription(&mut self, n: u64) {
+        let error = ErrorView::card_subscription();
+        self.payment_ended(n, PaymentState::Failed { error });
+        if let Some(credits) = &mut self.credits {
+            credits.card_subscription = true;
+        }
     }
 
     /// Whether the user wants homes to work with nobody present.
@@ -1188,6 +1270,51 @@ impl CreditHistory {
     }
 }
 
+/// A payment this device started.
+pub(crate) struct Paying {
+    /// Names it, so that a task working for another changes nothing.
+    pub n: u64,
+    /// A top-up's USD cents; none for the plan.
+    pub top_up: Option<i64>,
+    /// The server's word on it, once it answered.
+    pub payment: Option<Payment>,
+    pub state: PaymentState,
+}
+
+impl Paying {
+    /// Starting, or its page open.
+    pub fn under_way(&self) -> bool {
+        matches!(
+            self.state,
+            PaymentState::Starting | PaymentState::Ready { .. }
+        )
+    }
+
+    fn view(&self) -> PaymentView {
+        let payment = self.payment.as_ref();
+        let cents = payment.map(|payment| payment.cents).or(self.top_up);
+        let (purpose, months, buys) = match self.top_up {
+            None => {
+                let months = payment.map(|payment| payment.periods);
+                (
+                    PaymentPurpose::Plan,
+                    months.filter(|months| *months > 0),
+                    None,
+                )
+            }
+            Some(_) =>
+                (PaymentPurpose::TopUp, None, cents.map(credit::top_up_words)),
+        };
+        PaymentView {
+            purpose,
+            price: cents.filter(|cents| *cents > 0).map(credit::dollars),
+            months,
+            buys,
+            state: self.state.clone(),
+        }
+    }
+}
+
 /// The account's credit and plan, as the server last said them.
 #[derive(Clone, Debug)]
 pub(crate) struct Credits {
@@ -1197,6 +1324,9 @@ pub(crate) struct Credits {
     pub spendable_micro: i64,
     pub plan: Option<PlanStatus>,
     pub offer: Offer,
+    /// A checkout found a card subscription paying for the plan, which this
+    /// read didn't show.
+    pub card_subscription: bool,
 }
 
 impl From<&BotAccount> for Credits {
@@ -1206,6 +1336,7 @@ impl From<&BotAccount> for Credits {
             spendable_micro: account.spendable_micro,
             plan: account.plan.clone(),
             offer: account.offer,
+            card_subscription: false,
         }
     }
 }
@@ -1217,6 +1348,7 @@ impl From<&CreditsResponse> for Credits {
             spendable_micro: page.spendable_micro,
             plan: page.plan.clone(),
             offer: page.offer,
+            card_subscription: false,
         }
     }
 }
@@ -1255,6 +1387,8 @@ impl Credits {
                 top_up: self.plan_active(),
             },
             offer: helpers::offer_view(&self.offer),
+            payment: None,
+            portal: None,
         }
     }
 
@@ -1264,8 +1398,9 @@ impl Credits {
         let Some(plan) = &self.plan else {
             return PlanAction::Start;
         };
+        let card = plan.card_saved || self.card_subscription;
         match plan.state {
-            api::PlanState::Active if plan.card_saved => PlanAction::Manage,
+            api::PlanState::Active if card => PlanAction::Manage,
             api::PlanState::Active => PlanAction::AddCard,
             api::PlanState::Lapsed => PlanAction::ComeBack,
             api::PlanState::Broken | api::PlanState::Unknown =>
@@ -1357,6 +1492,30 @@ mod helpers {
             top_up_default: credit::dollars(offer.topup_default_cents),
             top_up_max_cents: offer.topup_max_cents,
             top_up_max: credit::dollars(offer.topup_max_cents),
+        }
+    }
+
+    /// A payment, as the server says it is.
+    pub(super) fn payment_state(payment: &Payment) -> PaymentState {
+        let error = |message: &str| PaymentState::Failed {
+            error: ErrorView::new(ErrorKind::Other, message.to_owned()),
+        };
+        match payment.state {
+            api::PaymentState::Pending =>
+                match (&payment.checkout_url, payment.expires_at) {
+                    (Some(url), Some(expires_at)) => PaymentState::Ready {
+                        url: url.clone(),
+                        expires_at,
+                    },
+                    _ => error("The server gave no page to pay on."),
+                },
+            api::PaymentState::Paid => PaymentState::Paid {
+                paid_until: payment.period.map(|period| period.to),
+            },
+            api::PaymentState::Failed => error("The payment failed."),
+            api::PaymentState::Expired => PaymentState::Expired,
+            api::PaymentState::Unknown =>
+                error("The payment is in a state this version doesn't know."),
         }
     }
 

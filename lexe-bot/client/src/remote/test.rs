@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use dcap_qvl::QuoteCollateralV3;
@@ -17,14 +17,16 @@ use futures_channel::{mpsc, oneshot};
 use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
-        Account as BotAccount, AlarmOutcome, AlarmStatus, AppendRequest,
-        AppendResponse, AuthResponse, BotErrorKind, CreditEntry,
+        Account as BotAccount, AlarmOutcome, AlarmStatus, Allowance,
+        AppendRequest, AppendResponse, AuthResponse, BotErrorKind, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, ErrorResponse,
         HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, Offer,
-        PayMethod, PlanState, PlanStatus, PutHomeRequest, ReadResponse,
-        SealedRecord, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupResponse, TokenMessage,
+        PayMethod, Payment, PaymentPurpose, PaymentState as WireState, Period,
+        PlanCheckoutRequest, PlanState, PlanStatus, PortalResponse,
+        PutHomeRequest, ReadResponse, SealedRecord, SetPasswordRequest,
+        SignedPayload, SignedRequest, SignupResponse, TokenMessage,
+        TopUpRequest,
     },
     ids::{AccountNumber, HomeId, ModelId, NodeId, RoutineId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, SealedSeed, SessionPsk},
@@ -93,9 +95,10 @@ use crate::{
     update::Update,
     view::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
-        DeletionState, DepositView, ErrorKind, ErrorView, HomeState,
-        NotKeptReason, PairingState, SessionStep, SessionTask, SessionView,
-        SyncState, TurnOutcome, WakeStep, WhyOut,
+        CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
+        HomeState, NotKeptReason, PairingState, PaymentState, PlanAction,
+        PortalView, SessionStep, SessionTask, SessionView, SyncState,
+        TurnOutcome, WakeStep, WhyOut,
     },
 };
 
@@ -144,6 +147,17 @@ struct Servers {
     /// balance. A wake or a turn is refused at or below zero.
     spendable_micro: Option<i64>,
     plan: Option<PlanStatus>,
+    /// The account's payments, the first numbered 1.
+    payments: Vec<Payment>,
+    /// How long a checkout's page stays open, in seconds, if not an hour.
+    page_secs: Option<u64>,
+    /// How many reads of a payment were answered, and how many more to
+    /// refuse for the limit.
+    payment_reads: u32,
+    limit_payment_reads: u32,
+    /// A card subscription renews the plan, which refuses a checkout,
+    /// whether or not the plan's status says a card is saved.
+    card_subscription: bool,
     /// Holds reads of the log until cleared.
     hold_log_reads: bool,
     /// The most records a read of the log gives, if set, as a server whose
@@ -246,6 +260,13 @@ impl Servers {
                 bearer,
                 path.split_once('?').map_or("", |(_, query)| query),
             ),
+            (Method::Post, "/v1/plan/checkout") =>
+                self.start_payment(bearer, PaymentPurpose::Plan, &body, now),
+            (Method::Post, "/v1/topups") =>
+                self.start_payment(bearer, PaymentPurpose::TopUp, &body, now),
+            (Method::Get, path) if path.starts_with("/v1/payments/") =>
+                self.payment(bearer, path),
+            (Method::Post, "/v1/plan/portal") => self.portal(bearer),
             (Method::Put, "/v1/account/password") =>
                 self.set_password(bearer, &body),
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
@@ -522,6 +543,66 @@ impl Servers {
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
         }))
+    }
+
+    /// Starts a card payment with its checkout page, as the server does: a
+    /// top-up of the request's cents, or the plan's month.
+    fn start_payment(
+        &mut self,
+        bearer: Option<Bearer>,
+        purpose: PaymentPurpose,
+        body: &[u8],
+        now: u64,
+    ) -> Answer {
+        bot_account(bearer)?;
+        let cents = match purpose {
+            PaymentPurpose::TopUp => parse::<TopUpRequest>(body)?.cents,
+            _ => {
+                parse::<PlanCheckoutRequest>(body)?;
+                if self.card_subscription {
+                    let error = "A card subscription renews the plan";
+                    let kind = BotErrorKind::CardSubscription;
+                    return Err(refused(409, kind, error));
+                }
+                OFFER.plan_cents
+            }
+        };
+        let id = self.payments.len() as i64 + 1;
+        let payment = Payment {
+            id,
+            purpose,
+            method: PayMethod::Card,
+            state: WireState::Pending,
+            periods: u32::from(purpose == PaymentPurpose::Plan),
+            cents,
+            checkout_url: Some(format!("https://checkout.invalid/pay/{id}")),
+            expires_at: Some(now + self.page_secs.unwrap_or(60 * 60)),
+            period: None,
+        };
+        self.payments.push(payment.clone());
+        Ok(json!(payment))
+    }
+
+    fn payment(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
+        bot_account(bearer)?;
+        if self.limit_payment_reads > 0 {
+            self.limit_payment_reads -= 1;
+            return Err(refused(429, BotErrorKind::RateLimited, "Slow down"));
+        }
+        self.payment_reads += 1;
+        let id = path.trim_start_matches("/v1/payments/");
+        let id = id.parse::<usize>().unwrap();
+        Ok(json!(self.payments[id - 1]))
+    }
+
+    /// The Customer Portal's page, for an account with a plan.
+    fn portal(&mut self, bearer: Option<Bearer>) -> Answer {
+        bot_account(bearer)?;
+        if self.plan.is_none() {
+            return Err(refused(400, BotErrorKind::Rejection, "No customer"));
+        }
+        let url = "https://portal.invalid/session".to_owned();
+        Ok(json!(PortalResponse { url }))
     }
 
     fn read_log(&mut self, bearer: Option<Bearer>, query: &str) -> Answer {
@@ -1938,6 +2019,38 @@ async fn servers_hold(
     panic!("No {what}");
 }
 
+/// The payment's state, as the UI shows it.
+fn payment(watch: &Watch) -> Option<&PaymentState> {
+    let payment = watch.credits.as_ref()?.payment.as_ref()?;
+    Some(&payment.state)
+}
+
+fn ready_to_pay(watch: &Watch) -> bool {
+    matches!(payment(watch), Some(PaymentState::Ready { .. }))
+}
+
+/// An active plan, with the week's allowance: its card saved for its
+/// renewals if `card_saved`, else given by Lexe.
+fn active_plan(card_saved: bool) -> PlanStatus {
+    PlanStatus {
+        name: "lexe.bot".to_owned(),
+        paid_until: 1_802_592_000,
+        renews: card_saved,
+        state: PlanState::Active,
+        method: match card_saved {
+            true => PayMethod::Card,
+            false => PayMethod::Comp,
+        },
+        card_saved,
+        allowance: Some(Allowance {
+            micro: OFFER.allowance_micro,
+            used_micro: 0,
+            resets_at: 1_800_604_800,
+        }),
+        comeback: None,
+    }
+}
+
 /// A device signed up, on a dev stack, with the cloud home shown.
 async fn signed_up() -> (Client, Arc<TestPlatform>, Watch) {
     let (client, platform) = client();
@@ -2344,6 +2457,255 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
         home: home.to_string(),
     });
     servers_hold(&platform, "the user's wake", refused(3)).await;
+}
+
+/// A checkout's page opens, and once it is paid, a check reads it at once,
+/// then the account and the open history are read again.
+#[tokio::test]
+async fn pays_for_the_plan() {
+    let (client, platform, mut watch) = signed_up().await;
+    client.dispatch(Intent::OpenCredits);
+    watch
+        .until("the history", |w| {
+            w.credit_history.as_ref().is_some_and(|h| !h.loading)
+        })
+        .await;
+
+    client.dispatch(Intent::PlanCheckout);
+    watch.until("the page", ready_to_pay).await;
+    let Some(PaymentState::Ready { url, .. }) = payment(&watch) else {
+        unreachable!("Ready");
+    };
+    assert_eq!(url, "https://checkout.invalid/pay/1");
+
+    // Stripe takes the payment, which buys a month.
+    let period = Period {
+        from: 1_800_000_000,
+        to: 1_802_592_000,
+    };
+    {
+        let mut servers = platform.servers();
+        let paid = &mut servers.payments[0];
+        paid.state = WireState::Paid;
+        paid.period = Some(period);
+        servers.plan = Some(active_plan(true));
+        servers.credit_history.insert(
+            0,
+            CreditEntry {
+                kind: CreditEntryKind::Payment,
+                at: period.from,
+                micro: 0,
+                total_micro: 0,
+                note: None,
+                paid_cents: Some(OFFER.plan_cents),
+                period: Some(period),
+            },
+        );
+    }
+    let checked = Instant::now();
+    client.dispatch(Intent::CheckPayment);
+    let paid = PaymentState::Paid {
+        paid_until: Some(period.to),
+    };
+    watch.until("paid", |w| payment(w) == Some(&paid)).await;
+    assert!(checked.elapsed() < Ctx::PAYMENT_POLL);
+    watch
+        .until("the plan", |w| {
+            w.credits
+                .as_ref()
+                .is_some_and(|c| c.can.plan == PlanAction::Manage)
+        })
+        .await;
+    watch
+        .until("the payment in the history", |w| {
+            let history = w.credit_history.as_ref();
+            history
+                .and_then(|h| h.entries.first())
+                .is_some_and(|entry| entry.kind == CreditKind::Payment)
+        })
+        .await;
+    assert_eq!(platform.servers().payment_reads, 1);
+}
+
+/// A payment is read on a timer, and shows how Stripe settled it: failed,
+/// or its page closed unpaid.
+#[tokio::test]
+async fn shows_a_failed_or_expired_payment() {
+    let (client, platform, mut watch) = signed_up().await;
+    let failed =
+        |w: &Watch| matches!(payment(w), Some(PaymentState::Failed { .. }));
+    let expired = |w: &Watch| payment(w) == Some(&PaymentState::Expired);
+    let cases: [(_, &dyn Fn(&Watch) -> bool); 2] =
+        [(WireState::Failed, &failed), (WireState::Expired, &expired)];
+    for (n, (settled, shown)) in cases.into_iter().enumerate() {
+        client.dispatch(Intent::PlanCheckout);
+        watch.until("the page", ready_to_pay).await;
+        platform.servers().payments[n].state = settled;
+        watch.until("settled", shown).await;
+    }
+}
+
+/// A payment still pending past its page's close shows expired, unread.
+#[tokio::test]
+async fn expires_a_payment_past_its_page() {
+    let (client, platform, mut watch) = signed_up().await;
+    platform.servers().page_secs = Some(0);
+    client.dispatch(Intent::PlanCheckout);
+    watch.until("the page", ready_to_pay).await;
+
+    tokio::time::sleep(Ctx::PAYMENT_GRACE + Duration::from_millis(100)).await;
+    client.dispatch(Intent::CheckPayment);
+    let expired = |w: &Watch| payment(w) == Some(&PaymentState::Expired);
+    watch.until("expired", expired).await;
+    assert_eq!(platform.servers().payment_reads, 0);
+}
+
+/// A checkout refused because a card subscription renews the plan says to
+/// manage it, as the plan's actions then offer.
+#[tokio::test]
+async fn sends_a_card_subscription_to_the_portal() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    {
+        let mut servers = platform.servers();
+        servers.plan = Some(active_plan(false));
+        servers.card_subscription = true;
+    }
+    sign_up(&client, &mut watch).await;
+    let can_plan = |w: &Watch| w.credits.as_ref().map(|c| c.can.plan);
+    watch
+        .until("add a card", |w| can_plan(w) == Some(PlanAction::AddCard))
+        .await;
+
+    client.dispatch(Intent::PlanCheckout);
+    let words = ErrorView::card_subscription().message;
+    watch
+        .until("refused", |w| {
+            matches!(
+                payment(w),
+                Some(PaymentState::Failed { error }) if error.message == words
+            )
+        })
+        .await;
+    assert_eq!(can_plan(&watch), Some(PlanAction::Manage));
+    assert!(platform.servers().payments.is_empty());
+}
+
+/// A read refused for the server's limit leaves the payment ready, and the
+/// next waits out the limit, whatever the checks.
+#[tokio::test]
+async fn waits_out_the_payment_limit() {
+    let (client, platform, mut watch) = signed_up().await;
+    client.dispatch(Intent::PlanCheckout);
+    watch.until("the page", ready_to_pay).await;
+    platform.servers().limit_payment_reads = 1;
+    client.dispatch(Intent::CheckPayment);
+    servers_hold(&platform, "a refused read", |s| s.limit_payment_reads == 0)
+        .await;
+
+    // Checks for longer than a poll, but not the limit, read nothing.
+    platform.servers().payments[0].state = WireState::Paid;
+    for _ in 0..8 {
+        client.dispatch(Intent::CheckPayment);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(platform.servers().payment_reads, 0);
+    assert!(ready_to_pay(&watch));
+
+    let paid = |w: &Watch| {
+        matches!(payment(w), Some(PaymentState::Paid { paid_until: None }))
+    };
+    watch.until("paid", paid).await;
+    assert_eq!(platform.servers().payment_reads, 1);
+}
+
+/// Checks sent together read the payment once.
+#[tokio::test]
+async fn reads_a_payment_once_for_many_checks() {
+    let (client, platform, mut watch) = signed_up().await;
+    client.dispatch(Intent::PlanCheckout);
+    watch.until("the page", ready_to_pay).await;
+
+    for _ in 0..10 {
+        client.dispatch(Intent::CheckPayment);
+    }
+    servers_hold(&platform, "a read", |s| s.payment_reads == 1).await;
+    tokio::time::sleep(Ctx::PAYMENT_POLL / 2).await;
+    assert_eq!(platform.servers().payment_reads, 1);
+}
+
+/// A dismissed payment is no longer read, and a check then reads the
+/// account instead, as when back from the portal.
+#[tokio::test]
+async fn stops_reading_a_dismissed_payment() {
+    let (client, platform, mut watch) = signed_up().await;
+    client.dispatch(Intent::PlanCheckout);
+    watch.until("the page", ready_to_pay).await;
+    client.dispatch(Intent::DismissPayment);
+    watch.until("dismissed", |w| payment(w).is_none()).await;
+
+    let homes_reads = platform.servers().homes_reads;
+    client.dispatch(Intent::CheckPayment);
+    servers_hold(&platform, "the account", |s| s.homes_reads > homes_reads)
+        .await;
+    tokio::time::sleep(Ctx::PAYMENT_POLL + Duration::from_millis(300)).await;
+    assert_eq!(platform.servers().payment_reads, 0);
+}
+
+/// A top-up without an active plan, or out of the offer's range, fails at
+/// once, with nothing sent.
+#[tokio::test]
+async fn refuses_a_top_up_it_cant_send() {
+    let (client, platform, mut watch) = signed_up().await;
+    let failed = |message: &'static str| {
+        move |w: &Watch| {
+            matches!(
+                payment(w),
+                Some(PaymentState::Failed { error }) if error.message == message
+            )
+        }
+    };
+    client.dispatch(Intent::TopUp { cents: 2_500 });
+    watch
+        .until("no plan", failed("A top-up needs an active plan."))
+        .await;
+
+    // Back from paying for the plan elsewhere, a check reads the account.
+    platform.servers().plan = Some(active_plan(true));
+    client.dispatch(Intent::CheckPayment);
+    watch
+        .until("the plan", |w| {
+            w.credits.as_ref().is_some_and(|c| c.can.top_up)
+        })
+        .await;
+    for cents in [999, 100_001] {
+        client.dispatch(Intent::DismissPayment);
+        client.dispatch(Intent::TopUp { cents });
+        watch
+            .until("out of range", failed("A top-up is from $10 to $1,000."))
+            .await;
+    }
+    assert!(platform.servers().payments.is_empty());
+}
+
+/// The Customer Portal's page opens for an account with a plan, and fails
+/// for one without.
+#[tokio::test]
+async fn opens_the_portal() {
+    let (client, platform, mut watch) = signed_up().await;
+    let portal = |w: &Watch| w.credits.as_ref()?.portal.clone();
+    client.dispatch(Intent::OpenPortal);
+    watch
+        .until("failed", |w| {
+            matches!(portal(w), Some(PortalView::Failed { .. }))
+        })
+        .await;
+
+    platform.servers().plan = Some(active_plan(true));
+    client.dispatch(Intent::OpenPortal);
+    let url = "https://portal.invalid/session".to_owned();
+    let ready = Some(PortalView::Ready { url });
+    watch.until("the page", |w| portal(w) == ready).await;
 }
 
 /// A wake refused while the plan has lapsed says so, isn't asked again on
