@@ -458,10 +458,14 @@ in
     # Tenants resolve through the host's resolver at their gateway, which
     # resolved binds with IP_FREEBIND before the slot's veth exists. The NixOS
     # firewall lets DNS in on the veths; the `input` chain above narrows it to
-    # each slot's own gateway.
+    # each slot's own gateway. No LLMNR, which nothing here resolves by, and
+    # which would listen on every address.
     services.resolved = {
       enable = true;
-      settings.Resolve.DNSStubListenerExtra = lib.mapAttrsToList (_: gateway) cfg.tenantSlots;
+      settings.Resolve = {
+        DNSStubListenerExtra = lib.mapAttrsToList (_: gateway) cfg.tenantSlots;
+        LLMNR = false;
+      };
     };
     networking.firewall.interfaces = lib.mapAttrs' (
       name: _:
