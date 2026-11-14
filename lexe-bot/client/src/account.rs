@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use lexe_bot_core::{
     api::{
-        AlarmOutcome, CreditEntry, CreditKind as CreditEntryKind,
-        CreditsResponse, PlanStatus,
+        self, Account as BotAccount, AlarmOutcome, Allowance, CreditEntry,
+        CreditKind as CreditEntryKind, CreditsResponse, Offer, PlanStatus,
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
@@ -29,22 +29,23 @@ use crate::{
     keys::Keys,
     markdown::{MarkdownStream, MdBlock},
     view::{
-        ApprovalMode, ChatSummary, ChatView, ComputerView, CreditEntryView,
-        CreditHistoryView, CreditKind, CreditsView, DeletionState,
-        DeletionView, DepositView, EarlierDepositView, ErrorKind, ErrorView,
-        HomeKind, HomeState, HomeView, ModelView, NotKeptReason, PlanView,
-        RoutineView, RunView, SandboxView, ScheduleView, SettingsView,
-        SyncState, SyncView, TurnOutcome,
+        AllowanceView, ApprovalMode, CanView, ChatSummary, ChatView,
+        ComebackView, ComputerView, CreditEntryView, CreditHistoryView,
+        CreditKind, CreditsView, DeletionState, DeletionView, DepositView,
+        EarlierDepositView, ErrorKind, ErrorView, HomeKind, HomeState,
+        HomeView, ModelView, NotKeptReason, OfferView, PayMethod, PlanAction,
+        PlanState, PlanView, RoutineView, RunView, SandboxView, ScheduleView,
+        SettingsView, SyncState, SyncView, TurnOutcome, WhyOut,
     },
 };
 
-/// A wake refused for want of credit, which stands while the balance is as
-/// the first read after it found it.
+/// A wake refused for want of credit, which stands until a read finds the
+/// account may spend more than the first read after it found.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum RefusedWake {
     /// No read since the refusal.
     Unread,
-    /// The balance that read found, in USD micro-dollars.
+    /// What that read found the account may spend, in USD micro-dollars.
     At(i64),
 }
 
@@ -109,10 +110,11 @@ pub(crate) struct AccountState {
     pub open: Option<ChatId>,
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
-    pub credits: Option<CreditsView>,
+    /// The account's credit and plan, once read.
+    pub credits: Option<Credits>,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
-    /// A turn ended for want of credit, so the balance is to be read again.
+    /// A turn ended for want of credit, so the credit is to be read again.
     pub credit_spent: bool,
     /// This device's checks of the cloud home's deposit.
     pub deposit_check: DepositCheck,
@@ -121,7 +123,7 @@ pub(crate) struct AccountState {
     /// Each machine home's sandbox, as its `lexebot` last said.
     pub sandboxes: BTreeMap<HomeId, SandboxState>,
     /// The last wake refused for want of credit, which focus doesn't repeat
-    /// until what this device knows of the credit changes.
+    /// until the account may spend more.
     pub refused_wake: Option<RefusedWake>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
@@ -439,7 +441,7 @@ impl AccountState {
             },
             Outcome::NoCredit => {
                 self.credit_spent = true;
-                let message = ErrorView::no_credit().message;
+                let message = self.no_credit().message;
                 TurnOutcome::NoCredit { message }
             }
             Outcome::Done | Outcome::Unknown => return,
@@ -456,7 +458,7 @@ impl AccountState {
                 let error = match outcome {
                     TurnOutcome::Failed { message } =>
                         ErrorView::new(ErrorKind::Other, message),
-                    TurnOutcome::NoCredit { .. } => ErrorView::no_credit(),
+                    TurnOutcome::NoCredit { .. } => self.no_credit(),
                     TurnOutcome::Stopped =>
                         ErrorView::new(ErrorKind::Other, "Stopped"),
                 };
@@ -928,12 +930,23 @@ impl AccountState {
     /// Whether focus may wake a cloud home: not while a wake refused for want
     /// of credit stands.
     pub fn wakes_on_focus(&self) -> bool {
-        let balance = self.credits.as_ref().map(|c| c.balance_micro);
+        let spendable = self.credits.as_ref().map(|c| c.spendable_micro);
         match self.refused_wake {
             None => true,
             Some(RefusedWake::Unread) => false,
-            Some(RefusedWake::At(at)) => balance != Some(at),
+            Some(RefusedWake::At(at)) => spendable.is_some_and(|s| s > at),
         }
+    }
+
+    /// What a refusal for want of credit tells the user, as the account
+    /// stands now. Each refusal has the credit read again, which says why.
+    pub fn no_credit(&self) -> ErrorView {
+        ErrorView::no_credit(self.credits.as_ref().and_then(Credits::why_out))
+    }
+
+    /// The account's credit and plan, once read.
+    pub fn credits_view(&self) -> Option<CreditsView> {
+        self.credits.as_ref().map(Credits::view)
     }
 
     /// Whether the user wants homes to work with nobody present.
@@ -1012,12 +1025,7 @@ impl AccountState {
     pub fn credit_history_view(&self) -> Option<CreditHistoryView> {
         let history = self.credit_history.as_ref()?;
         Some(CreditHistoryView {
-            credits: self.credits.clone(),
-            plan: history.plan.as_ref().map(|plan| PlanView {
-                name: plan.name.clone(),
-                paid_until: plan.paid_until,
-                renews: plan.renews,
-            }),
+            credits: self.credits_view(),
             entries: history.entries.clone(),
             more: history.next.is_some(),
             loading: history.loading,
@@ -1062,8 +1070,7 @@ impl AccountState {
         let entries = page.entries.iter().map(helpers::credit_entry);
         if first {
             history.entries.clear();
-            history.plan = page.plan;
-            self.credits = Some(CreditsView::new(page.balance_micro));
+            self.credits = Some(Credits::from(&page));
         }
         history.entries.extend(entries);
         history.next = page.next;
@@ -1129,6 +1136,11 @@ impl AccountState {
                     LogHomeKind::Unknown => return None,
                 };
                 let state = match self.connections.get(&home.home) {
+                    Some(HomeState::Failed { error })
+                        if error.kind == ErrorKind::NoCredit =>
+                        HomeState::Failed {
+                            error: self.no_credit(),
+                        },
                     Some(state) => state.clone(),
                     None if kind == HomeKind::Cloud => HomeState::Asleep,
                     None => HomeState::Offline,
@@ -1156,7 +1168,6 @@ impl AccountState {
 /// The credit history read so far.
 #[derive(Default)]
 pub(crate) struct CreditHistory {
-    pub plan: Option<PlanStatus>,
     pub entries: Vec<CreditEntryView>,
     /// The next page's `before`, as the server gave it, which is opaque.
     pub next: Option<String>,
@@ -1172,6 +1183,92 @@ impl CreditHistory {
         self.loading = true;
         self.error = None;
         self.read
+    }
+}
+
+/// The account's credit and plan, as the server last said them.
+#[derive(Clone, Debug)]
+pub(crate) struct Credits {
+    pub balance_micro: i64,
+    /// What the account may spend: nothing without an active plan, else
+    /// what is left of the week's allowance, and the balance.
+    pub spendable_micro: i64,
+    pub plan: Option<PlanStatus>,
+    pub offer: Offer,
+}
+
+impl From<&BotAccount> for Credits {
+    fn from(account: &BotAccount) -> Self {
+        Self {
+            balance_micro: account.balance_micro,
+            spendable_micro: account.spendable_micro,
+            plan: account.plan.clone(),
+            offer: account.offer,
+        }
+    }
+}
+
+impl From<&CreditsResponse> for Credits {
+    fn from(page: &CreditsResponse) -> Self {
+        Self {
+            balance_micro: page.balance_micro,
+            spendable_micro: page.spendable_micro,
+            plan: page.plan.clone(),
+            offer: page.offer,
+        }
+    }
+}
+
+impl Credits {
+    /// Why the account can spend nothing, if it can't.
+    pub fn why_out(&self) -> Option<WhyOut> {
+        if self.spendable_micro > 0 {
+            return None;
+        }
+        let why = match self.plan.as_ref().map(|plan| plan.state) {
+            None => WhyOut::NoPlan,
+            Some(api::PlanState::Active) => WhyOut::UsedUp,
+            Some(api::PlanState::Lapsed) => WhyOut::Lapsed,
+            Some(api::PlanState::Broken) => WhyOut::Broken,
+            Some(api::PlanState::Unknown) => WhyOut::Unknown,
+        };
+        Some(why)
+    }
+
+    fn plan_active(&self) -> bool {
+        let plan = self.plan.as_ref();
+        plan.is_some_and(|plan| plan.state == api::PlanState::Active)
+    }
+
+    fn view(&self) -> CreditsView {
+        let why_out = self.why_out();
+        CreditsView {
+            balance_micro: self.balance_micro,
+            balance: credit::words(self.balance_micro),
+            out_of_credit: why_out.is_some(),
+            why_out,
+            plan: self.plan.as_ref().map(helpers::plan_view),
+            can: CanView {
+                plan: self.plan_action(),
+                top_up: self.plan_active(),
+            },
+            offer: helpers::offer_view(&self.offer),
+        }
+    }
+
+    /// What the user may do about the plan: pay what it owes, or save a card
+    /// for its renewals, or manage the card saved.
+    fn plan_action(&self) -> PlanAction {
+        let Some(plan) = &self.plan else {
+            return PlanAction::Start;
+        };
+        match plan.state {
+            api::PlanState::Active if plan.card_saved => PlanAction::Manage,
+            api::PlanState::Active => PlanAction::AddCard,
+            api::PlanState::Lapsed => PlanAction::ComeBack,
+            api::PlanState::Broken | api::PlanState::Unknown =>
+                PlanAction::Start,
+        }
     }
 }
 
@@ -1193,6 +1290,71 @@ mod helpers {
                 asks: ASK_WITHOUT_SANDBOX.map(str::to_owned).to_vec(),
             },
             SandboxState::Unknown => SandboxView::Unknown,
+        }
+    }
+
+    /// `plan`, as its user sees it.
+    pub(super) fn plan_view(plan: &PlanStatus) -> PlanView {
+        let comeback = plan.comeback.map(|comeback| ComebackView {
+            months: comeback.periods,
+            price: credit::dollars(comeback.cents),
+            paid_until: comeback.paid_until,
+            breaks_at: comeback.breaks_at,
+        });
+        PlanView {
+            name: plan.name.clone(),
+            state: match plan.state {
+                api::PlanState::Active => PlanState::Active,
+                api::PlanState::Lapsed => PlanState::Lapsed,
+                api::PlanState::Broken => PlanState::Broken,
+                api::PlanState::Unknown => PlanState::Unknown,
+            },
+            paid_until: plan.paid_until,
+            renews: plan.renews,
+            method: match plan.method {
+                api::PayMethod::Card => PayMethod::Card,
+                api::PayMethod::Comp => PayMethod::Comp,
+                api::PayMethod::Dev => PayMethod::Dev,
+                api::PayMethod::Unknown => PayMethod::Other,
+            },
+            allowance: plan.allowance.as_ref().map(allowance_view),
+            comeback,
+        }
+    }
+
+    /// `allowance`, as the share of it used. One of none is used up.
+    pub(super) fn allowance_view(allowance: &Allowance) -> AllowanceView {
+        let Allowance {
+            micro,
+            used_micro,
+            resets_at,
+        } = *allowance;
+        let used_up = micro <= 0 || used_micro >= micro;
+        let percent_used = match used_up {
+            true => 100,
+            false => {
+                let used = i128::from(used_micro.max(0));
+                let percent = used * 100 / i128::from(micro);
+                u8::try_from(percent).expect("Under 100 until used up")
+            }
+        };
+        AllowanceView {
+            percent_used,
+            used_up,
+            resets_at,
+        }
+    }
+
+    /// `offer`, each amount in words beside its cents.
+    pub(super) fn offer_view(offer: &Offer) -> OfferView {
+        OfferView {
+            plan_price: credit::dollars(offer.plan_cents),
+            top_up_min_cents: offer.topup_min_cents,
+            top_up_min: credit::dollars(offer.topup_min_cents),
+            top_up_default_cents: offer.topup_default_cents,
+            top_up_default: credit::dollars(offer.topup_default_cents),
+            top_up_max_cents: offer.topup_max_cents,
+            top_up_max: credit::dollars(offer.topup_max_cents),
         }
     }
 

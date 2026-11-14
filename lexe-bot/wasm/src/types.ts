@@ -26,6 +26,21 @@ sync: SyncView, };
 export type Align = "none" | "left" | "center" | "right";
 
 /**
+ * An active plan's allowance this week: a quota, which charges draw on
+ * before the credit, not an amount of credit.
+ */
+export type AllowanceView = { 
+/**
+ * The share of it used, a whole number from 0 to 100, rounded down: 100
+ * only once `used_up`.
+ */
+percent_used: number, used_up: boolean, 
+/**
+ * When the next week's allowance starts, in unix seconds.
+ */
+resets_at: number, };
+
+/**
  * Which tool calls wait for the user's approval.
  */
 export type ApprovalMode = "ask" | "auto";
@@ -124,6 +139,15 @@ export type Branches = {
 index: number, count: number, previous: string | null, next: string | null, };
 
 /**
+ * What the user may do now.
+ */
+export type CanView = { plan: PlanAction, 
+/**
+ * Buy credit, which needs an active plan.
+ */
+top_up: boolean, };
+
+/**
  * A chat in the list of chats, newest first.
  */
 export type ChatSummary = { id: string, 
@@ -156,6 +180,24 @@ model: string | null, run: RunView,
  * Asked for, and not yet started by its home.
  */
 pending: boolean, };
+
+/**
+ * What brings a lapsed plan back: a payment for every month owed.
+ */
+export type ComebackView = { months: number, 
+/**
+ * What they cost, in words: `$50`.
+ */
+price: string, 
+/**
+ * When they end, in unix seconds.
+ */
+paid_until: number, 
+/**
+ * When the plan breaks, in unix seconds: from then the next payment
+ * starts afresh, owing nothing.
+ */
+breaks_at: number, };
 
 /**
  * The computer the agent's tools act on.
@@ -229,11 +271,7 @@ export type CreditHistoryView = {
  * What the account has: as the history's first page said it, or the
  * account since, whichever is newer.
  */
-credits: CreditsView | null, 
-/**
- * Its monthly plan, if it has one.
- */
-plan: PlanView | null, entries: Array<CreditEntryView>, 
+credits: CreditsView | null, entries: Array<CreditEntryView>, 
 /**
  * Whether older entries remain, which `more_credits` reads.
  */
@@ -254,12 +292,13 @@ error: ErrorView | null, };
 export type CreditKind = "payment" | "adjustment" | "compute" | "models" | "other";
 
 /**
- * The account's prepaid credit.
+ * The account's credit and plan, and what the user may do about them.
  */
 export type CreditsView = { 
 /**
- * In USD micro-dollars, as the server says it: below zero by what was
- * used as it ran out.
+ * The credit bought or given, in USD micro-dollars, as the server says
+ * it. It never expires, and is spent once the week's allowance is,
+ * while the plan is active.
  */
 balance_micro: number, 
 /**
@@ -267,10 +306,21 @@ balance_micro: number,
  */
 balance: string, 
 /**
- * The balance is at or below zero, so turns end and wakes are refused
- * until credit is added.
+ * The account can spend nothing, so turns end and wakes are refused.
  */
-out_of_credit: boolean, };
+out_of_credit: boolean, 
+/**
+ * Why, while out of credit.
+ */
+why_out: WhyOut | null, 
+/**
+ * Its monthly plan, if it has one.
+ */
+plan: PlanView | null, 
+/**
+ * What the user may do now.
+ */
+can: CanView, offer: OfferView, };
 
 /**
  * How far deleting a home is, tagged by its `kind`.
@@ -330,7 +380,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -458,6 +508,28 @@ default: boolean, };
 export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", error: ErrorView, } | { "kind": "waiting" } | { "kind": "turned_off" };
 
 /**
+ * What lexe.bot offers: its plan, and top-ups of credit. Each amount is in
+ * USD cents, and in words.
+ */
+export type OfferView = { 
+/**
+ * A month of the plan: `$25`.
+ */
+plan_price: string, 
+/**
+ * The least a top-up may be.
+ */
+top_up_min_cents: number, top_up_min: string, 
+/**
+ * What a UI suggests a top-up be.
+ */
+top_up_default_cents: number, top_up_default: string, 
+/**
+ * The most a top-up may be.
+ */
+top_up_max_cents: number, top_up_max: string, };
+
+/**
  * A piece of a tool's output, tagged by its `kind`.
  */
 export type OutputPart = { "kind": "text", text: string, } | { "kind": "file", file: AttachmentView, };
@@ -472,17 +544,44 @@ export type PairingState = { "kind": "needs_code",
 error: ErrorView | null, } | { "kind": "checking" };
 
 /**
+ * How a plan's month was paid for.
+ */
+export type PayMethod = "card" | "comp" | "dev" | "other";
+
+/**
+ * What the user may do about the plan.
+ */
+export type PlanAction = "start" | "come_back" | "add_card" | "manage";
+
+/**
+ * Where a plan stands.
+ */
+export type PlanState = "active" | "lapsed" | "broken" | "unknown";
+
+/**
  * An account's monthly plan.
  */
-export type PlanView = { name: string, 
+export type PlanView = { name: string, state: PlanState, 
 /**
  * When the months paid for end, in unix seconds.
  */
 paid_until: number, 
 /**
- * Whether it renews then, or lapses.
+ * Whether a payment is due then. If not, the plan lapses then.
  */
-renews: boolean, };
+renews: boolean, 
+/**
+ * How the last month was paid for.
+ */
+method: PayMethod, 
+/**
+ * While active, this week's allowance.
+ */
+allowance: AllowanceView | null, 
+/**
+ * While lapsed, what coming back costs.
+ */
+comeback: ComebackView | null, };
 
 /**
  * A prompt that a home runs on a schedule.
@@ -505,9 +604,9 @@ pending: boolean,
  */
 last_run: number | null, 
 /**
- * Its home's alarm found lexe.cloud keeping no copy of the cloud
- * home's key, or the cloud home never opened, so the routine waits for
- * a device to connect.
+ * The user wants unattended wakes, and its home's alarm found
+ * lexe.cloud keeping no copy of the cloud home's key, or the cloud home
+ * never opened, so the routine waits for a device to connect.
  */
 waits_for_device: boolean, };
 
@@ -652,3 +751,8 @@ chat: string, text: string, } | { "kind": "password_changed", error: ErrorView |
  * How far waking the cloud desktop is.
  */
 export type WakeStep = "placing" | "verifying" | "provisioning" | "starting";
+
+/**
+ * Why an account can spend nothing.
+ */
+export type WhyOut = "no_plan" | "lapsed" | "broken" | "used_up" | "unknown";

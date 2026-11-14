@@ -6,9 +6,8 @@ use lexe_bot_core::api::{
 };
 
 use crate::{
-    account::RefusedWake,
+    account::{Credits, RefusedWake},
     remote::{Ctx, TaskError},
-    view::CreditsView,
 };
 
 impl Ctx {
@@ -21,16 +20,17 @@ impl Ctx {
         let found = found.await?;
         self.update_account(|account| {
             let state = &mut account.state;
-            state.credits = Some(CreditsView::new(found.balance_micro));
+            state.credits = Some(Credits::from(&found));
             if state.refused_wake == Some(RefusedWake::Unread) {
-                state.refused_wake = Some(RefusedWake::At(found.balance_micro));
+                let spendable = found.spendable_micro;
+                state.refused_wake = Some(RefusedWake::At(spendable));
             }
         });
         Ok(found)
     }
 
     /// Reads the account's credit at once, beside the homes' poll. A failed
-    /// read shows no error, and keeps the last balance until the next read.
+    /// read shows no error, and keeps the last credit until the next read.
     pub(super) fn refresh_credit(&self) {
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {

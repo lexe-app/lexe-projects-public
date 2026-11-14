@@ -262,9 +262,9 @@ pub struct RoutineView {
     pub pending: bool,
     /// When it last ran, in unix milliseconds.
     pub last_run: Option<u64>,
-    /// Its home's alarm found lexe.cloud keeping no copy of the cloud
-    /// home's key, or the cloud home never opened, so the routine waits for
-    /// a device to connect.
+    /// The user wants unattended wakes, and its home's alarm found
+    /// lexe.cloud keeping no copy of the cloud home's key, or the cloud home
+    /// never opened, so the routine waits for a device to connect.
     pub waits_for_device: bool,
 }
 
@@ -301,9 +301,20 @@ impl ErrorView {
         }
     }
 
-    /// The account is out of credit, so its homes neither start nor answer.
-    pub(crate) fn no_credit() -> Self {
-        Self::new(ErrorKind::NoCredit, "Out of credit. Add credit to go on.")
+    /// The account can spend nothing, for `why` if known, so its homes
+    /// neither start nor answer.
+    pub(crate) fn no_credit(why: Option<WhyOut>) -> Self {
+        let message = match why {
+            Some(WhyOut::NoPlan | WhyOut::Broken) =>
+                "lexe.bot needs its plan to run. Start it to go on.",
+            Some(WhyOut::Lapsed) =>
+                "The plan has lapsed. Pay what it owes to go on.",
+            Some(WhyOut::UsedUp) =>
+                "This week's allowance is used up. Add credits to go on now, \
+                 or wait for it to reset.",
+            Some(WhyOut::Unknown) | None => "Out of credit.",
+        };
+        Self::new(ErrorKind::NoCredit, message)
     }
 }
 
@@ -325,7 +336,7 @@ pub enum ErrorKind {
     RateLimited,
     /// Signing up needs an invite, and this one is wrong or used.
     Invite,
-    /// The account is out of credit, so adding some helps and trying again
+    /// The account can spend nothing, so paying helps and trying again
     /// doesn't.
     NoCredit,
     /// The server or the network failed.
@@ -718,29 +729,172 @@ pub enum ComputerView {
 
 // --- Credits --- //
 
-/// The account's prepaid credit.
+/// The account's credit and plan, and what the user may do about them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CreditsView {
-    /// In USD micro-dollars, as the server says it: below zero by what was
-    /// used as it ran out.
+    /// The credit bought or given, in USD micro-dollars, as the server says
+    /// it. It never expires, and is spent once the week's allowance is,
+    /// while the plan is active.
     pub balance_micro: i64,
     /// The same, in words.
     pub balance: String,
-    /// The balance is at or below zero, so turns end and wakes are refused
-    /// until credit is added.
+    /// The account can spend nothing, so turns end and wakes are refused.
     pub out_of_credit: bool,
+    /// Why, while out of credit.
+    pub why_out: Option<WhyOut>,
+    /// Its monthly plan, if it has one.
+    pub plan: Option<PlanView>,
+    /// What the user may do now.
+    pub can: CanView,
+    pub offer: OfferView,
 }
 
-impl CreditsView {
-    pub fn new(balance_micro: i64) -> Self {
-        Self {
-            balance_micro,
-            balance: crate::credit::words(balance_micro),
-            out_of_credit: balance_micro <= 0,
-        }
-    }
+/// Why an account can spend nothing.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WhyOut {
+    /// It has no plan, which spending needs, credit or not.
+    NoPlan,
+    /// Its plan lapsed: paying every month owed brings it back.
+    Lapsed,
+    /// Its plan lapsed 45 days ago or more: the next payment starts afresh.
+    Broken,
+    /// Its plan is active, but this week's allowance and the credit are
+    /// spent.
+    UsedUp,
+    /// Its plan is in a state this version doesn't know.
+    Unknown,
+}
+
+/// An account's monthly plan.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PlanView {
+    pub name: String,
+    pub state: PlanState,
+    /// When the months paid for end, in unix seconds.
+    pub paid_until: u64,
+    /// Whether a payment is due then. If not, the plan lapses then.
+    pub renews: bool,
+    /// How the last month was paid for.
+    pub method: PayMethod,
+    /// While active, this week's allowance.
+    pub allowance: Option<AllowanceView>,
+    /// While lapsed, what coming back costs.
+    pub comeback: Option<ComebackView>,
+}
+
+/// Where a plan stands.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    /// Paid for, or a renewal is due and within its grace: the account may
+    /// spend.
+    Active,
+    /// Its months ended: the account spends nothing until it pays for each
+    /// month since.
+    Lapsed,
+    /// Lapsed 45 days: the next payment starts afresh, owing nothing.
+    Broken,
+    /// A state this version doesn't know.
+    Unknown,
+}
+
+/// How a plan's month was paid for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PayMethod {
+    /// By card, through Stripe.
+    Card,
+    /// Given by Lexe.
+    Comp,
+    /// On a dev server, which fakes money.
+    Dev,
+    /// A method this version doesn't know.
+    Other,
+}
+
+/// An active plan's allowance this week: a quota, which charges draw on
+/// before the credit, not an amount of credit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct AllowanceView {
+    /// The share of it used, a whole number from 0 to 100, rounded down: 100
+    /// only once `used_up`.
+    pub percent_used: u8,
+    pub used_up: bool,
+    /// When the next week's allowance starts, in unix seconds.
+    pub resets_at: u64,
+}
+
+/// What brings a lapsed plan back: a payment for every month owed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ComebackView {
+    pub months: u32,
+    /// What they cost, in words: `$50`.
+    pub price: String,
+    /// When they end, in unix seconds.
+    pub paid_until: u64,
+    /// When the plan breaks, in unix seconds: from then the next payment
+    /// starts afresh, owing nothing.
+    pub breaks_at: u64,
+}
+
+/// What the user may do now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CanView {
+    pub plan: PlanAction,
+    /// Buy credit, which needs an active plan.
+    pub top_up: bool,
+}
+
+/// What the user may do about the plan.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanAction {
+    /// Pay for a first month, without a plan or once it broke.
+    Start,
+    /// Pay every month owed, while lapsed.
+    ComeBack,
+    /// Save a card for the renewals, while active without one.
+    AddCard,
+    /// Change the card or the renewal at Stripe, where they are.
+    Manage,
+}
+
+/// What lexe.bot offers: its plan, and top-ups of credit. Each amount is in
+/// USD cents, and in words.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct OfferView {
+    /// A month of the plan: `$25`.
+    pub plan_price: String,
+    /// The least a top-up may be.
+    pub top_up_min_cents: i64,
+    pub top_up_min: String,
+    /// What a UI suggests a top-up be.
+    pub top_up_default_cents: i64,
+    pub top_up_default: String,
+    /// The most a top-up may be.
+    pub top_up_max_cents: i64,
+    pub top_up_max: String,
 }
 
 /// The account's credit history, newest first, as `open_credits` reads it,
@@ -752,8 +906,6 @@ pub struct CreditHistoryView {
     /// What the account has: as the history's first page said it, or the
     /// account since, whichever is newer.
     pub credits: Option<CreditsView>,
-    /// Its monthly plan, if it has one.
-    pub plan: Option<PlanView>,
     pub entries: Vec<CreditEntryView>,
     /// Whether older entries remain, which `more_credits` reads.
     pub more: bool,
@@ -762,18 +914,6 @@ pub struct CreditHistoryView {
     /// Why the last read failed. `more_credits` tries an older page again,
     /// or `refresh_credits` the first.
     pub error: Option<ErrorView>,
-}
-
-/// An account's monthly plan.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "ts", derive(TS))]
-pub struct PlanView {
-    pub name: String,
-    /// When the months paid for end, in unix seconds.
-    pub paid_until: u64,
-    /// Whether it renews then, or lapses.
-    pub renews: bool,
 }
 
 /// A line of the credit history.

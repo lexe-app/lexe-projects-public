@@ -22,8 +22,9 @@ use lexe_bot_core::{
         CreditKind as CreditEntryKind, CreditsResponse, ErrorResponse,
         HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, Offer,
-        PutHomeRequest, ReadResponse, SealedRecord, SetPasswordRequest,
-        SignedPayload, SignedRequest, SignupResponse, TokenMessage,
+        PayMethod, PlanState, PlanStatus, PutHomeRequest, ReadResponse,
+        SealedRecord, SetPasswordRequest, SignedPayload, SignedRequest,
+        SignupResponse, TokenMessage,
     },
     ids::{AccountNumber, HomeId, ModelId, NodeId, RoutineId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, SealedSeed, SessionPsk},
@@ -94,7 +95,7 @@ use crate::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
         DeletionState, DepositView, ErrorKind, ErrorView, HomeState,
         NotKeptReason, PairingState, SessionStep, SessionTask, SessionView,
-        SyncState, TurnOutcome, WakeStep,
+        SyncState, TurnOutcome, WakeStep, WhyOut,
     },
 };
 
@@ -136,10 +137,13 @@ struct Servers {
     hold_appends: bool,
     /// The machine homes deleted, in order.
     deleted_homes: Vec<HomeId>,
-    /// The account's credit, in USD micro-dollars, and its history. A wake
-    /// or a turn is refused at or below zero.
+    /// The account's credit, in USD micro-dollars, and its history.
     balance_micro: i64,
     credit_history: Vec<CreditEntry>,
+    /// What the account may spend, in USD micro-dollars, if not its
+    /// balance. A wake or a turn is refused at or below zero.
+    spendable_micro: Option<i64>,
+    plan: Option<PlanStatus>,
     /// Holds reads of the log until cleared.
     hold_log_reads: bool,
     /// The most records a read of the log gives, if set, as a server whose
@@ -292,6 +296,11 @@ impl Servers {
         HttpResponse { status, body }
     }
 
+    /// What the account may spend, in USD micro-dollars.
+    fn spendable(&self) -> i64 {
+        self.spendable_micro.unwrap_or(self.balance_micro)
+    }
+
     fn signup(&mut self, body: &[u8], now: u64) -> Answer {
         let signed = parse::<SignedRequest>(body)?;
         let Ok(SignedPayload::Signup(signup)) = signed.verify(now) else {
@@ -390,8 +399,8 @@ impl Servers {
             account,
             email: None,
             balance_micro: self.balance_micro,
-            spendable_micro: self.balance_micro,
-            plan: None,
+            spendable_micro: self.spendable(),
+            plan: self.plan.clone(),
             offer: OFFER,
             homes: homes.collect(),
         }))
@@ -507,8 +516,8 @@ impl Servers {
         let balance_micro = self.balance_micro + i64::from(start > 0);
         Ok(json!(CreditsResponse {
             balance_micro,
-            spendable_micro: balance_micro,
-            plan: None,
+            spendable_micro: self.spendable(),
+            plan: self.plan.clone(),
             offer: OFFER,
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
@@ -538,7 +547,7 @@ impl Servers {
 
     fn wake(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
         bot_account(bearer)?;
-        if self.balance_micro <= 0 {
+        if self.spendable() <= 0 {
             self.refused_wakes += 1;
             return Err(refused(409, BotErrorKind::NoCredit, "No credit"));
         }
@@ -1091,7 +1100,7 @@ impl Writer {
                 model: ModelId::from("glm-5.3"),
                 usage: None,
             };
-            let (payloads, outcome) = match servers.balance_micro {
+            let (payloads, outcome) = match servers.spendable() {
                 ..=0 => (vec![user], Outcome::NoCredit),
                 _ => (vec![user, reply], Outcome::Done),
             };
@@ -2288,9 +2297,9 @@ async fn runs_out_of_credit() {
     watch.until("the balance read again", balance(-3)).await;
 }
 
-/// A wake refused for want of credit isn't asked again on focus while the
-/// balance stays as read after it; a balance that changes, or the user's own
-/// wake, asks again.
+/// A wake refused for want of credit isn't asked again on focus until the
+/// account may spend more than the read after it found; the user's own wake
+/// asks again.
 #[tokio::test]
 async fn focus_doesnt_wake_a_home_out_of_credit() {
     let (client, platform) = client();
@@ -2301,23 +2310,32 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
     watch.until("the cloud home", shows(home)).await;
     let focus = || Intent::Focus { chat: None };
     let refused = |n| move |s: &Servers| s.refused_wakes == n && s.wakes == 0;
-
-    client.dispatch(focus());
-    servers_hold(&platform, "a refused wake", refused(1)).await;
     let balance = |micro| {
         move |w: &Watch| {
             w.credits.as_ref().map(|c| c.balance_micro) == Some(micro)
         }
     };
+    let focus_doesnt_wake = async || {
+        for _ in 0..3 {
+            client.dispatch(focus());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+
+    client.dispatch(focus());
+    servers_hold(&platform, "a refused wake", refused(1)).await;
     watch.until("the balance read", balance(-1)).await;
-    for _ in 0..3 {
-        client.dispatch(focus());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    focus_doesnt_wake().await;
     assert_eq!(platform.servers().refused_wakes, 1);
 
+    // Less to spend, as charges land after a refusal, asks nothing again.
     platform.servers().balance_micro = -2;
-    watch.until("a new balance", balance(-2)).await;
+    watch.until("a lower balance", balance(-2)).await;
+    focus_doesnt_wake().await;
+    assert_eq!(platform.servers().refused_wakes, 1);
+
+    platform.servers().balance_micro = 0;
+    watch.until("a higher balance", balance(0)).await;
     client.dispatch(focus());
     servers_hold(&platform, "a wake asked again", refused(2)).await;
 
@@ -2326,6 +2344,70 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
         home: home.to_string(),
     });
     servers_hold(&platform, "the user's wake", refused(3)).await;
+}
+
+/// A wake refused while the plan has lapsed says so, isn't asked again on
+/// focus while it stays lapsed, and is once the plan is paid.
+#[tokio::test]
+async fn wakes_again_once_the_plan_is_paid() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let plan = PlanStatus {
+        name: "lexe.bot".to_owned(),
+        paid_until: 1_700_000_000,
+        renews: false,
+        state: PlanState::Lapsed,
+        method: PayMethod::Card,
+        card_saved: false,
+        allowance: None,
+        comeback: None,
+    };
+    {
+        let mut servers = platform.servers();
+        servers.plan = Some(plan.clone());
+        servers.spendable_micro = Some(0);
+    }
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let lapsed = |w: &Watch| {
+        let credits = w.credits.as_ref();
+        credits.is_some_and(|c| c.why_out == Some(WhyOut::Lapsed))
+    };
+    watch.until("lapsed", lapsed).await;
+
+    client.dispatch(Intent::Focus { chat: None });
+    let refused = |w: &Watch| {
+        w.homes.first().is_some_and(|h| {
+            matches!(
+                &h.state,
+                HomeState::Failed { error }
+                    if *error == ErrorView::no_credit(Some(WhyOut::Lapsed))
+            )
+        })
+    };
+    watch.until("refused, saying why", refused).await;
+    for _ in 0..3 {
+        client.dispatch(Intent::Focus { chat: None });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(platform.servers().refused_wakes, 1);
+
+    {
+        let mut servers = platform.servers();
+        servers.plan = Some(PlanStatus {
+            state: PlanState::Active,
+            ..plan
+        });
+        servers.spendable_micro = Some(5_000_000);
+    }
+    watch
+        .until("paid", |w| {
+            w.credits.as_ref().is_some_and(|c| !c.out_of_credit)
+        })
+        .await;
+    client.dispatch(Intent::Focus { chat: None });
+    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
 }
 
 /// The credit history reads a page at a time, sending back the opaque

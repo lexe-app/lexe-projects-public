@@ -20,7 +20,7 @@ use crate::{
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OutputPart, ToolStatus,
+        OutputPart, ToolStatus, TurnOutcome,
     },
 };
 
@@ -347,12 +347,16 @@ impl Renderer<'_> {
         };
         let ends = ends.iter().filter(|end| end.head == head);
         for end in ends.cloned().collect::<Vec<_>>() {
+            let outcome = match end.outcome {
+                TurnOutcome::NoCredit { .. } => TurnOutcome::NoCredit {
+                    message: self.state.no_credit().message,
+                },
+                outcome => outcome,
+            };
             self.push(
                 request_key("end", end.re),
                 None,
-                BlockContent::TurnEnd {
-                    outcome: end.outcome,
-                },
+                BlockContent::TurnEnd { outcome },
             );
         }
     }

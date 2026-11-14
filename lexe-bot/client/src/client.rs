@@ -410,7 +410,7 @@ impl State {
             chat,
             blocks,
             homes: state.home_views(),
-            credits: state.credits.clone(),
+            credits: state.credits_view(),
             credit_history: state.credit_history_view(),
             models: state.models.clone(),
             settings: Some(state.settings_view()),

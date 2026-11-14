@@ -32,8 +32,9 @@ use std::{
 
 use lexe_bot_core::{
     api::{
-        AlarmOutcome, CreditEntry, CreditKind as CreditEntryKind, CreditsQuery,
-        CreditsResponse, Offer, PayMethod, PlanState, PlanStatus,
+        AlarmOutcome, Allowance, Comeback, CreditEntry,
+        CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse, Offer,
+        PayMethod, PlanState, PlanStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -61,15 +62,15 @@ use serde_json::json;
 use ts_rs::TS;
 
 use crate::{
-    account::{AccountState, RefusedWake},
+    account::{AccountState, Credits, RefusedWake},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     intent::Intent,
     keys::Keys,
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     view::{
-        ComputerView, CreditsView, DeletionState, ErrorKind, ErrorView,
-        HomeState, PairingState, SessionStep, SessionTask, SyncState, WakeStep,
+        ComputerView, DeletionState, ErrorKind, ErrorView, HomeState,
+        PairingState, SessionStep, SessionTask, SyncState, WakeStep,
     },
 };
 
@@ -118,8 +119,9 @@ pub enum Scenario {
     CloudStartFailed,
     /// Signed in, where the server fails to delete a machine home.
     DeleteFails,
-    /// Signed in, with the balance below zero: each turn ends out of
-    /// credit, and waking the cloud home is refused.
+    /// Signed in, with the week's allowance used up and the credit below
+    /// zero: each turn ends out of credit, and waking the cloud home is
+    /// refused.
     NoCredit,
     /// Signed in, where the first read of each page of the credit history
     /// fails, as a network failure would, and reading it again succeeds.
@@ -138,6 +140,16 @@ pub enum Scenario {
     /// Signed in, with "Work laptop" paired, and its sandbox off, so its
     /// programs ask for approval every time.
     SandboxOff,
+    /// Signed in, with no plan, so that nothing can be spent, credit or not.
+    PlanNone,
+    /// Signed in, with the week's allowance used up and no credit.
+    PlanUsedUp,
+    /// Signed in, with the plan lapsed, two months owed.
+    PlanLapsed,
+    /// Signed in, with the plan paid by card and cancelled: it doesn't renew.
+    PlanCancelled,
+    /// Signed in, with the plan given by Lexe, and no card saved.
+    PlanComped,
 }
 
 impl FromStr for Scenario {
@@ -157,8 +169,39 @@ impl Client {
         let now = platform.now_ms();
         let mut world = World::seed(now);
         let day = 24 * 60 * 60;
+        let plan = world.plan.as_mut().expect("Seeded");
         match scenario {
-            Scenario::NoCredit => world.balance_micro = -420_000,
+            Scenario::NoCredit | Scenario::PlanUsedUp => {
+                let allowance = plan.allowance.as_mut().expect("Active");
+                allowance.used_micro = allowance.micro;
+                world.balance_micro = match scenario {
+                    Scenario::NoCredit => -420_000,
+                    _ => 0,
+                };
+            }
+            Scenario::PlanNone => world.plan = None,
+            Scenario::PlanLapsed => {
+                let paid_until = now / 1000 - 40 * day;
+                *plan = PlanStatus {
+                    paid_until,
+                    renews: false,
+                    state: PlanState::Lapsed,
+                    allowance: None,
+                    comeback: Some(Comeback {
+                        periods: 2,
+                        cents: 2 * OFFER.plan_cents,
+                        paid_until: paid_until + 61 * day,
+                        breaks_at: paid_until + 45 * day,
+                    }),
+                    ..plan.clone()
+                };
+            }
+            Scenario::PlanCancelled => plan.renews = false,
+            Scenario::PlanComped => {
+                plan.renews = false;
+                plan.method = PayMethod::Comp;
+                plan.card_saved = false;
+            }
             Scenario::DepositKept => world.deposit(now, KEY_HOST, 20 * day),
             Scenario::DepositEarlier => {
                 world.deposit(now, EARLIER_KEY_HOST, 9 * day);
@@ -444,7 +487,7 @@ impl Ctx {
         }
 
         let mut world = self.lock();
-        *world = World::new(email);
+        *world = World::new(email, self.platform.now_ms());
         let code = BotSeed::new(Secret::new(world.seed)).recovery_code();
         let code = code.expose_secret().clone();
         let cloud = world.next_id::<HomeId>();
@@ -581,7 +624,12 @@ impl Ctx {
             | Scenario::DepositEarlier
             | Scenario::DepositFailed
             | Scenario::SandboxInForce
-            | Scenario::SandboxOff => {
+            | Scenario::SandboxOff
+            | Scenario::PlanNone
+            | Scenario::PlanUsedUp
+            | Scenario::PlanLapsed
+            | Scenario::PlanCancelled
+            | Scenario::PlanComped => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -632,7 +680,12 @@ impl Ctx {
             | Scenario::DepositKept
             | Scenario::DepositEarlier
             | Scenario::SandboxInForce
-            | Scenario::SandboxOff => (),
+            | Scenario::SandboxOff
+            | Scenario::PlanNone
+            | Scenario::PlanUsedUp
+            | Scenario::PlanLapsed
+            | Scenario::PlanCancelled
+            | Scenario::PlanComped => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -831,7 +884,7 @@ impl Ctx {
             true => Err(Self::unreachable()),
             false => Ok(CreditsResponse {
                 balance_micro: world.balance_micro,
-                spendable_micro: world.balance_micro,
+                spendable_micro: world.spendable_micro(),
                 plan: world.plan.clone(),
                 offer: OFFER,
                 entries: world.history[start..end].to_vec(),
@@ -858,22 +911,24 @@ impl Ctx {
             fake.waking = true;
         }
         // As the real client shows it: the wake is refused at once.
-        if self.scenario == Scenario::NoCredit {
+        if self.lock().spendable_micro() <= 0 {
             let step = WakeStep::Placing;
             self.connection(home, HomeState::Waking { step });
             self.platform.sleep(Self::LATENCY).await;
-            let balance = {
+            let credits = {
                 let mut world = self.lock();
                 world.home(home).waking = false;
-                world.balance_micro
+                world.credits()
             };
+            let error = ErrorView::no_credit(credits.why_out());
             if let Some(client) = self.client.upgrade() {
                 client.update_account(|account| {
-                    let refused = RefusedWake::At(balance);
-                    account.state.refused_wake = Some(refused);
+                    let spendable = credits.spendable_micro;
+                    account.state.refused_wake =
+                        Some(RefusedWake::At(spendable));
+                    account.state.credits = Some(credits);
                 });
             }
-            let error = ErrorView::no_credit();
             return self.connection(home, HomeState::Failed { error });
         }
         // As the real client shows it: starting until `lexebot` is up and its
@@ -1226,9 +1281,9 @@ impl Ctx {
         let mut world = self.lock();
         world.home(home).stopping.remove(&chat);
         if outcome != Outcome::NoCredit {
-            world.balance_micro -= World::TURN_MICRO;
+            world.charge(World::TURN_MICRO);
         }
-        let credits = world.credits();
+        let credits = Some(world.credits());
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| account.state.credits = credits);
         }
@@ -1242,7 +1297,7 @@ impl Ctx {
         chat: ChatId,
         text: &str,
     ) -> Option<Outcome> {
-        if self.scenario == Scenario::NoCredit {
+        if self.lock().spendable_micro() <= 0 {
             return Some(Outcome::NoCredit);
         }
         let replied = if text.contains("fail") {
@@ -1658,12 +1713,17 @@ impl Ctx {
 impl World {
     /// What a turn costs, in USD micro-dollars.
     const TURN_MICRO: i64 = 31_250;
+    /// When a dev server's plans end, which is never: 9999-12-31, UTC.
+    const DEV_PAID_THROUGH: u64 = 253_402_214_400;
+    /// A week of the allowance.
+    const WEEK_SECS: u64 = 7 * 24 * 60 * 60;
     /// The name this device goes by.
     const DEVICE_NAME: &str = "This device";
 
     /// An account with no homes, the same each time, so that a screen of it
-    /// is too.
-    fn new(email: Option<String>) -> Self {
+    /// is too, made at `now` in unix milliseconds. Its plan never ends, as a
+    /// dev server's.
+    fn new(email: Option<String>, now: u64) -> Self {
         let seed = [0x5e; 32];
         Self {
             log: Vec::new(),
@@ -1677,7 +1737,20 @@ impl World {
             email,
             balance_micro: 10_000_000,
             history: Vec::new(),
-            plan: None,
+            plan: Some(PlanStatus {
+                name: "lexe.bot".to_owned(),
+                paid_until: Self::DEV_PAID_THROUGH,
+                renews: false,
+                state: PlanState::Active,
+                method: PayMethod::Dev,
+                card_saved: false,
+                allowance: Some(Allowance {
+                    micro: OFFER.allowance_micro,
+                    used_micro: 0,
+                    resets_at: now / 1000 + Self::WEEK_SECS,
+                }),
+                comeback: None,
+            }),
             failed_pages: BTreeSet::new(),
             ids: 0,
         }
@@ -1685,19 +1758,18 @@ impl World {
 
     /// The fake account, with two homes and three chats, as of `now`.
     fn seed(now: u64) -> Self {
-        let mut world = Self::new(Some("user@example.com".to_owned()));
+        let mut world = Self::new(Some("user@example.com".to_owned()), now);
         world.balance_micro = 12_345_678;
         world.history = Self::history(now / 1000);
-        world.plan = Some(PlanStatus {
-            name: "Monthly".to_owned(),
-            paid_until: now / 1000 + 20 * 24 * 60 * 60,
-            renews: true,
-            state: PlanState::Active,
-            method: PayMethod::Card,
-            card_saved: true,
-            allowance: None,
-            comeback: None,
-        });
+        // Paid by card, which renews it, with 40% of the week's allowance
+        // used.
+        let plan = world.plan.as_mut().expect("Every account's");
+        plan.paid_until = now / 1000 + 20 * 24 * 60 * 60;
+        plan.renews = true;
+        plan.method = PayMethod::Card;
+        plan.card_saved = true;
+        let allowance = plan.allowance.as_mut().expect("Active");
+        allowance.used_micro = allowance.micro * 2 / 5;
         world.account = AccountNumber::new(1_234_567_890).expect("10 digits");
         let other = world.next_id::<WriterId>();
         let device = world.device;
@@ -1913,8 +1985,42 @@ impl World {
         })
     }
 
-    fn credits(&self) -> Option<CreditsView> {
-        Some(CreditsView::new(self.balance_micro))
+    /// The account's credit and plan, as the server says them.
+    fn credits(&self) -> Credits {
+        Credits {
+            balance_micro: self.balance_micro,
+            spendable_micro: self.spendable_micro(),
+            plan: self.plan.clone(),
+            offer: OFFER,
+        }
+    }
+
+    /// What the account may spend, as the server decides it: nothing
+    /// without an active plan, else what is left of the week's allowance,
+    /// and the balance.
+    fn spendable_micro(&self) -> i64 {
+        let plan = self.plan.as_ref();
+        let active = plan.filter(|plan| plan.state == PlanState::Active);
+        match active.and_then(|plan| plan.allowance) {
+            Some(allowance) =>
+                allowance.micro - allowance.used_micro + self.balance_micro,
+            None => 0,
+        }
+    }
+
+    /// Charges `micro` as the server does: from the week's allowance, then
+    /// the balance down to zero, and what neither covers onto the
+    /// allowance.
+    fn charge(&mut self, micro: i64) {
+        let plan = self.plan.as_mut();
+        let Some(allowance) = plan.and_then(|plan| plan.allowance.as_mut())
+        else {
+            return;
+        };
+        let left = (allowance.micro - allowance.used_micro).max(0);
+        let from_balance = (micro - left).clamp(0, self.balance_micro.max(0));
+        allowance.used_micro += micro - from_balance;
+        self.balance_micro -= from_balance;
     }
 
     /// A credit history, newest first, as of `now` in unix seconds, long
@@ -1971,7 +2077,7 @@ impl World {
                 state.on_message(home.id, home.status(), 0);
             }
         }
-        state.credits = self.credits();
+        state.credits = Some(self.credits());
         state.models = script::models();
         state.sync = SyncState::Live;
         Account {
@@ -2472,10 +2578,11 @@ mod test {
         update::Update,
         view::{
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
-            ChatView, CreditHistoryView, CreditKind, DeletionState,
-            DepositView, ErrorView, HomeView, ModelView, NotKeptReason,
-            RoutineView, RunView, SandboxView, ScheduleView, SessionView,
-            SettingsView, ToolStatus, TurnOutcome,
+            ChatView, CreditHistoryView, CreditKind, CreditsView,
+            DeletionState, DepositView, ErrorView, HomeView, ModelView,
+            NotKeptReason, PayMethod, PlanAction, PlanState, RoutineView,
+            RunView, SandboxView, ScheduleView, SessionView, SettingsView,
+            ToolStatus, TurnOutcome, WhyOut,
         },
     };
 
@@ -2979,8 +3086,9 @@ mod test {
             .await;
         ui.until("the first page", loaded(50)).await;
         let first = history(&ui.mirror).unwrap();
-        assert_eq!(first.credits.unwrap().balance, "12,345 credits");
-        assert_eq!(first.plan.unwrap().name, "Monthly");
+        let credits = first.credits.unwrap();
+        assert_eq!(credits.balance, "12,345 credits");
+        assert_eq!(credits.plan.unwrap().name, "lexe.bot");
         assert!(first.more);
         for len in [100, 150, 155] {
             client.dispatch(Intent::MoreCredits);
@@ -3029,6 +3137,11 @@ mod test {
             ("deposit_failed", Scenario::DepositFailed),
             ("sandbox_in_force", Scenario::SandboxInForce),
             ("sandbox_off", Scenario::SandboxOff),
+            ("plan_none", Scenario::PlanNone),
+            ("plan_used_up", Scenario::PlanUsedUp),
+            ("plan_lapsed", Scenario::PlanLapsed),
+            ("plan_cancelled", Scenario::PlanCancelled),
+            ("plan_comped", Scenario::PlanComped),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -3225,6 +3338,7 @@ mod test {
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.clone().unwrap();
         assert!(credits.out_of_credit && credits.balance_micro < 0);
+        assert_eq!(credits.why_out, Some(WhyOut::UsedUp));
         let home = |m: &Mirror, kind| {
             m.homes.iter().find(|h| h.kind == kind).cloned().unwrap()
         };
@@ -3244,7 +3358,7 @@ mod test {
         });
         ui.until("refused", refused).await;
 
-        // Focus doesn't ask again while the balance stands; the user does.
+        // Focus doesn't ask again while the credit stands; the user does.
         client.dispatch(Intent::Focus { chat: None });
         let woke = ui.until("waking", waking);
         let woke = tokio::time::timeout(Duration::from_secs(2), woke).await;
@@ -3272,6 +3386,111 @@ mod test {
         })
         .await;
         assert_eq!(ui.mirror.credits, Some(credits));
+    }
+
+    /// Each plan scenario shows its plan, why nothing can be spent if it
+    /// can't, and what the user may do; and the default renews by card, with
+    /// some of the week's allowance used.
+    #[tokio::test(start_paused = true)]
+    async fn shows_each_plan() {
+        let cases = [
+            (Scenario::SignedIn, None, PlanAction::Manage, true),
+            (
+                Scenario::PlanNone,
+                Some(WhyOut::NoPlan),
+                PlanAction::Start,
+                false,
+            ),
+            (
+                Scenario::PlanUsedUp,
+                Some(WhyOut::UsedUp),
+                PlanAction::Manage,
+                true,
+            ),
+            (
+                Scenario::PlanLapsed,
+                Some(WhyOut::Lapsed),
+                PlanAction::ComeBack,
+                false,
+            ),
+            (Scenario::PlanCancelled, None, PlanAction::Manage, true),
+            (Scenario::PlanComped, None, PlanAction::AddCard, true),
+        ];
+        for (scenario, why_out, plan_action, top_up) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            let credits = ui.mirror.credits.clone().unwrap();
+            assert_eq!(credits.why_out, why_out, "{scenario:?}");
+            assert_eq!(credits.out_of_credit, why_out.is_some());
+            assert_eq!(credits.can.plan, plan_action, "{scenario:?}");
+            assert_eq!(credits.can.top_up, top_up, "{scenario:?}");
+            assert_eq!(credits.offer.plan_price, "$25");
+            let Some(plan) = credits.plan else {
+                assert_eq!(scenario, Scenario::PlanNone);
+                continue;
+            };
+            match scenario {
+                Scenario::SignedIn => {
+                    assert!(plan.renews);
+                    assert_eq!(plan.method, PayMethod::Card);
+                    let allowance = plan.allowance.unwrap();
+                    assert_eq!(allowance.percent_used, 40);
+                    assert!(!allowance.used_up);
+                }
+                Scenario::PlanUsedUp => {
+                    assert_eq!(credits.balance, "0 credits");
+                    assert!(plan.allowance.unwrap().used_up);
+                }
+                Scenario::PlanLapsed => {
+                    assert_eq!(plan.state, PlanState::Lapsed);
+                    assert_eq!(plan.allowance, None);
+                    let comeback = plan.comeback.unwrap();
+                    assert_eq!(
+                        (comeback.months, comeback.price.as_str()),
+                        (2, "$50")
+                    );
+                }
+                Scenario::PlanCancelled => assert!(!plan.renews),
+                Scenario::PlanComped =>
+                    assert_eq!(plan.method, PayMethod::Comp),
+                _ => unreachable!("Not a case"),
+            }
+        }
+    }
+
+    /// Without a plan, a turn ends out of credit, whatever the credit, and
+    /// says why.
+    #[tokio::test(start_paused = true)]
+    async fn spends_nothing_without_a_plan() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::PlanNone);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+        assert!(ui.mirror.credits.as_ref().unwrap().balance_micro > 0);
+        let laptop =
+            ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Machine);
+        client.dispatch(Intent::SelectHome {
+            home: laptop.unwrap().id.clone(),
+        });
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+        });
+        let words = ErrorView::no_credit(Some(WhyOut::NoPlan)).message;
+        ui.until("out of credit", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::TurnEnd {
+                        outcome: TurnOutcome::NoCredit { message }
+                    } if *message == words
+                )
+            })
+        })
+        .await;
     }
 
     /// A new chat wakes the cloud home, which streams a reply with a tool
