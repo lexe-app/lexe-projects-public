@@ -541,8 +541,9 @@ pub struct Period {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CreditEntry {
     pub kind: CreditKind,
-    /// In unix seconds: when a payment or adjustment was made, or the start
-    /// of the UTC day whose usage a `compute` or `models` entry sums.
+    /// In unix seconds: when a payment or adjustment was made, or, for a
+    /// `compute` or `models` entry, which sums a UTC day's usage, the time of
+    /// its latest charge, in that day. Entries are ordered by it.
     pub at: u64,
     /// USD micro-dollars: positive for credit, negative for what charges
     /// took from the balance.
