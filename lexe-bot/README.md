@@ -264,7 +264,12 @@ Where the secrets rest, and what that keeps out:
   So a program can't read it silently, but one can ask, and a user who
   allows it gives it away.
   Until releases are signed, a `botd` built anew, or replaced, is another
-  program too, and asks the same way when it starts.
+  program too, and asks the same way when it starts, in a dialog that
+  names `botd`.
+  The item's label says that `botd` never asks for it, as a signed release
+  won't; until then, allow only the dialog that a `botd` you just built or
+  installed raises as it starts, as a command could name a program of its
+  own `botd`.
   A `botd run` the keychain refuses says why in its log and exits cleanly,
   so its service doesn't start it again, and ask again, until the next login
   or `botd install`.
@@ -435,7 +440,8 @@ What it does not stop:
 - On macOS, the keychain answers a command as any program of the user: a
   command can make macOS ask for the login password, to give it `botd`'s
   item or another.
-  `botd` never asks for the login password that way, so deny it.
+  A released `botd` never asks for the login password that way, so deny
+  it; the item's label says so.
   Shutting the keychain off would break git's, gh's and Docker's
   credential helpers.
 - Root, the user's other accounts, and a debugger the user runs on

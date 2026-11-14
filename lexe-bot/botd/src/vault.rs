@@ -249,7 +249,7 @@ mod keychain {
         };
         let json = SecretVec::new(serde_json::to_vec(&held)?);
         let mut item = item(home);
-        item.set_label(&format!("lexe.bot home {home}"));
+        item.set_label(&label(home));
         passwords::set_generic_password_options(json.expose_secret(), item)
             .context("Failed to keep the home's secrets in the keychain")
     }
@@ -283,6 +283,14 @@ mod keychain {
             }),
         }
     }
+}
+
+/// The keychain item's label, which macOS shows in the dialog that asks for
+/// the login password on behalf of a program that isn't the `botd` that
+/// made the item. A released `botd` never asks so, but a command can.
+#[cfg(any(target_os = "macos", test))]
+fn label(home: &HomeId) -> String {
+    format!("lexe.bot home {home} (botd never asks for this: deny)")
 }
 
 /// What the keychain's item of a home vouches for, hashed: `config`, in the
@@ -340,6 +348,16 @@ mod test {
     use secrecy::{ExposeSecret, Secret};
 
     use super::*;
+
+    /// The keychain item's label, which a dialog for it shows, names the
+    /// home and says to deny the dialog.
+    #[test]
+    fn the_item_warns_of_a_dialog() {
+        let home = HomeId::from_rng(&mut SysRng::new());
+        let label = label(&home);
+        assert!(label.contains(&home.to_string()), "{label}");
+        assert!(label.contains("botd never asks"), "{label}");
+    }
 
     /// Files keep what they are given, only for their owner, never over
     /// what they keep, and are gone once removed.
