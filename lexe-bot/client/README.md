@@ -235,7 +235,7 @@ as on a dev server.
 | `fork` | chat, node or null | a new chat, which opens |
 | `rename`, `set_model` | chat, title or model | `chats`, `chat` |
 | `delete` | chat | `chats` |
-| `approve` | chat, call, allow | the `approval` block: asked, answering, answered |
+| `approve` | chat, call, allow | the `approval` block: asked, answering, answered; wakes the chat's cloud home as `focus` does, which takes the answer once up |
 | `focus`, `typing` | chat, or null | hints: `focus` wakes the cloud home |
 | `select_home` | home | `homes`: where a new chat goes |
 | `wake` | home | `homes`: the cloud home's wake steps |
@@ -263,10 +263,10 @@ Where the server asks for an invite, `sign_up` without a good one ends
 `signed_out` with an error of kind `invite`.
 A wake refused for want of credit leaves the cloud home `failed` with an
 error of kind `no_credit`, which paying mends, not trying again.
-Focus then wakes it no more until a read finds the account may spend more,
-though `wake` asks again at once. Once a read finds that, the home shows
-`asleep` again, unless it is the one focus wakes, the open chat's or where a
-new chat goes, which wakes again at once.
+Focus, or an answer, then wakes it no more until a read finds the account
+may spend more, though `wake` asks again at once. Once a read finds that,
+the home shows `asleep` again, unless it is the one focus wakes, the open
+chat's or where a new chat goes, which wakes again at once.
 The error, and a turn that ended `no_credit`, say why in words, as the
 account stands at each render: `credits.why_out`.
 A sign-up whose answer was lost may have gone through: `signed_out`'s

@@ -73,6 +73,10 @@ pub(crate) enum Effect {
         message: ToHome,
     },
     Wake(HomeId),
+    /// Wakes `home` for a turn the user may soon start, or answers, if it is
+    /// a cloud home that isn't up: unlike the user's own wake, not while a
+    /// wake refused for want of credit stands.
+    Ready(HomeId),
     Pair {
         home: HomeId,
         code: String,
@@ -647,7 +651,8 @@ impl Account {
                     return Ok(Vec::new());
                 };
                 let message = ToHome::Focus { chat };
-                return Ok(vec![Effect::Session { home, message }]);
+                let session = Effect::Session { home, message };
+                return Ok(vec![session, Effect::Ready(home)]);
             }
             // A new chat has nothing to warm yet.
             Intent::Typing { chat: None } => return Ok(Vec::new()),
@@ -790,12 +795,19 @@ impl Account {
             | Intent::ChangePassword { .. } =>
                 unreachable!("The session's intents"),
         };
+        // The answer a turn waits for wakes its home.
+        let ready = match &request {
+            Request::Approve { chat, .. } => state.chat_home(chat),
+            _ => None,
+        };
         let record = state.write(
             now,
             Body::Request { request, run: None },
             &self.keys,
         )?;
-        Ok(vec![Effect::Append(vec![record])])
+        let mut effects = vec![Effect::Append(vec![record])];
+        effects.extend(ready.map(Effect::Ready));
+        Ok(effects)
     }
 }
 

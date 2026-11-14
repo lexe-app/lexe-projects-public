@@ -365,6 +365,18 @@ impl Backend for FakeBackend {
                 }
                 Box::pin(async move { ctx.wake(home).await })
             }
+            Effect::Ready(home) => {
+                let mut wakes = true;
+                if let Some(client) = ctx.client.upgrade() {
+                    client.update_account(|account| {
+                        wakes = account.state.wakes_on_focus();
+                    });
+                }
+                if !wakes {
+                    return;
+                }
+                Box::pin(async move { ctx.wake(home).await })
+            }
             Effect::Credits { read, before } =>
                 Box::pin(async move { ctx.credit_page(read, before).await }),
             Effect::DeleteHome(home) =>
@@ -833,19 +845,15 @@ impl Ctx {
         self.poke();
     }
 
-    /// Starts each home on the requests it can take now, and wakes a cloud
-    /// home that has work.
+    /// Starts each home on the requests it can take now. A cloud home takes
+    /// none while asleep, as the client alone wakes it.
     fn poke(&self) {
         let mut world = self.lock();
         let mut work = Vec::new();
-        let mut wake = Vec::new();
-        for home in world.homes.values_mut() {
+        let homes = world.homes.values_mut();
+        for home in homes.filter(|h| h.kind != HomeKind::Cloud || h.awake) {
             let pending = home.model.pending(&home.id).cloned();
             for pending in pending.collect::<Vec<_>>() {
-                if home.kind == HomeKind::Cloud && !home.awake {
-                    wake.push(home.id);
-                    break;
-                }
                 let chat = pending.request.chat();
                 let busy = chat.is_some_and(|chat| home.busy.contains(&chat));
                 if home.taken.contains(&pending.re) || busy {
@@ -873,11 +881,6 @@ impl Ctx {
                 }
                 ctx.poke();
             }));
-        }
-        for home in wake {
-            let ctx = self.clone();
-            self.platform
-                .spawn(Box::pin(async move { ctx.wake(home).await }));
         }
     }
 
@@ -1168,23 +1171,9 @@ impl Ctx {
 
     /// Takes a message from this device's session with `home`.
     fn session_message(&self, home: HomeId, message: ToHome) {
-        let mut wakes = true;
-        if let Some(client) = self.client.upgrade() {
-            client.update_account(|account| {
-                wakes = account.state.wakes_on_focus();
-            });
-        }
         let mut world = self.lock();
         let fake = world.home(home);
-        let asleep = fake.kind == HomeKind::Cloud && !fake.awake;
         if !fake.session {
-            // Focus wakes it, but not one refused for want of credit while
-            // that stands.
-            if asleep && wakes && matches!(message, ToHome::Focus { .. }) {
-                let ctx = self.clone();
-                let wake = async move { ctx.wake(home).await };
-                self.platform.spawn(Box::pin(wake));
-            }
             return;
         }
         match message {
@@ -4023,9 +4012,12 @@ mod test {
 
     /// A routine's run that stopped for an approval while its home sleeps
     /// shows waiting for the user, in its chat and its routine, not working,
-    /// until this device answers; then the answer is on its way.
+    /// until this device answers. Then the answer is on its way, and wakes
+    /// the home, which goes on.
     #[tokio::test(start_paused = true)]
     async fn shows_a_chat_waiting_for_you() {
+        use crate::view::HomeKind;
+
         let client = client(Scenario::RoutineWaits);
         let mut ui = Ui::new(&client);
         let summary = |m: &Mirror| {
@@ -4055,6 +4047,12 @@ mod test {
         let open = ui.mirror.chat.as_ref().map(|chat| chat.run);
         assert_eq!(open, Some(RunView::WaitingApproval));
 
+        let cloud = |m: &Mirror| {
+            let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+            cloud.unwrap().state.clone()
+        };
+        assert_eq!(cloud(&ui.mirror), HomeState::Asleep);
+
         let call = call(&ui.mirror).unwrap();
         client.dispatch(Intent::Approve {
             chat,
@@ -4064,16 +4062,19 @@ mod test {
         ui.until("answering", |m| run(m) == Some(RunView::Queued))
             .await;
         assert_eq!(since(&ui.mirror), None);
+        ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
+        ui.until("done", |m| run(m) == Some(RunView::Idle)).await;
     }
 
-    /// A new chat wakes the cloud home, which streams a reply with a tool
-    /// call and asks for approval; the approval runs the call.
+    /// Focus wakes the cloud home, which streams a new chat's reply with a
+    /// tool call and asks for approval; the approval runs the call.
     #[tokio::test(start_paused = true)]
     async fn runs_a_chat() {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
 
+        client.dispatch(Intent::Focus { chat: None });
         client.dispatch(Intent::Send {
             chat: None,
             text: "Look at my notes".to_owned(),
@@ -4341,7 +4342,9 @@ mod test {
         });
         assert_eq!(Mirror::snapshot(&client).settings, Some(auto));
 
+        // Its home writes it once up.
         let home = ui.mirror.homes[0].id.clone();
+        client.dispatch(Intent::Wake { home: home.clone() });
         let schedule = ScheduleView::Cron {
             expr: "0 9 * * *".to_owned(),
             tz: "Europe/Berlin".to_owned(),
@@ -4374,6 +4377,7 @@ mod test {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
+        client.dispatch(Intent::Focus { chat: None });
         client.dispatch(Intent::Send {
             chat: None,
             text: "Look at my notes".to_owned(),

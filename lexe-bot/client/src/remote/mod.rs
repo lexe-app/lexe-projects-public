@@ -36,7 +36,6 @@ use lexe_bot_core::{
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
     log::HomeKind,
-    session::ToHome,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -238,14 +237,12 @@ impl Backend for Remote {
                 Box::pin(async move { ctx.wake(home).await })
             }
             Effect::Session { home, message } => {
-                let focus = matches!(message, ToHome::Focus { .. });
                 ctx.command(home, Command::Send(message));
-                // Focus wakes a cloud home that isn't up, so that it is by
-                // the time the user sends; but not one refused for want of
-                // credit while that stands.
+                return;
+            }
+            Effect::Ready(home) => {
                 let wakes = ctx.read_account(|a| a.state.wakes_on_focus());
-                if !focus
-                    || ctx.is_online(home)
+                if ctx.is_online(home)
                     || !ctx.is_cloud(home)
                     || !wakes.is_ok_and(|wakes| wakes)
                 {

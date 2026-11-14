@@ -1136,16 +1136,24 @@ impl Writer {
         record.as_ref()
     }
 
-    /// Runs `routine`'s occurrence `at` in a new chat on its home, as the
-    /// home does, until the run stops at a gated call; returns the chat and
-    /// the call.
+    /// Runs a routine of `home`'s, due at unix milliseconds
+    /// 1_800_000_000_000, in a new chat as the home does, until the run stops
+    /// a minute later at a gated call; returns the chat and the call.
     fn routine_waits(
         &self,
         servers: &mut Servers,
-        routine: Routine,
-        at: u64,
+        home: HomeId,
     ) -> (ChatId, NodeId) {
-        let home = routine.home;
+        let at = 1_800_000_000_000;
+        let routine = Routine {
+            id: RoutineId::from_array([1; 16]),
+            home,
+            schedule: Schedule::At { at },
+            prompt: "What's the date today?".to_owned(),
+            chat: None,
+            enabled: true,
+            deleted: false,
+        };
         let chat = ChatId::from_rng(&mut SysRng::new());
         let text = routine.prompt.clone();
         let run = Some(RoutineRun {
@@ -2242,23 +2250,8 @@ async fn deposits_once_the_first_wakes_disk_opens() {
 async fn shows_a_chat_waiting_for_you() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    let routine = Routine {
-        id: RoutineId::from_array([1; 16]),
-        home,
-        schedule: Schedule::At {
-            at: 1_800_000_000_000,
-        },
-        prompt: "What's the date today?".to_owned(),
-        chat: None,
-        enabled: true,
-        deleted: false,
-    };
     let writer = Writer::of(&client);
-    let (chat, call) = writer.routine_waits(
-        &mut platform.servers(),
-        routine,
-        1_800_000_000_000,
-    );
+    let (chat, call) = writer.routine_waits(&mut platform.servers(), home);
     let run = |w: &Watch| {
         let summary = w.chats.iter().find(|c| c.id == chat.to_string());
         summary.map(|c| c.run)
@@ -2280,6 +2273,29 @@ async fn shows_a_chat_waiting_for_you() {
         .until("answering", |w| run(w) == Some(RunView::Queued))
         .await;
     watch.until("answered", |w| since(w).is_none()).await;
+}
+
+/// The answer a turn waits for wakes the asleep cloud home, which takes it
+/// from the log once up.
+#[tokio::test]
+async fn an_answer_wakes_its_home() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let (chat, call) = writer.routine_waits(&mut platform.servers(), home);
+    let waiting = |w: &Watch| {
+        let run = w.chats.first().map(|c| c.run);
+        run == Some(RunView::WaitingApproval)
+    };
+    watch.until("waiting", waiting).await;
+    assert_eq!(platform.servers().wakes, 0);
+
+    client.dispatch(Intent::Approve {
+        chat: chat.to_string(),
+        call: call.to_string(),
+        allow: true,
+    });
+    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
 }
 
 /// A routine waits for a device while the user wants unattended wakes and
