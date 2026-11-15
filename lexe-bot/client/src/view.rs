@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::markdown::MdBlock;
+use crate::{intent::Secret, markdown::MdBlock};
 
 // --- Session --- //
 
@@ -42,7 +42,7 @@ pub enum SessionView {
         /// The account number, as `1234 567 890`.
         account: String,
         /// The code, in groups of four letters and digits.
-        code: String,
+        code: Secret,
     },
     /// Signed in and unlocked.
     Ready { account: AccountView },

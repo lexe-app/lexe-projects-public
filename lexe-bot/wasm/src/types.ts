@@ -503,7 +503,7 @@ export type Inline = { "kind": "text", text: string, } | { "kind": "code", text:
  * give: hex strings. An intent that makes no sense now, such as a send
  * while signed out, does nothing.
  */
-export type Intent = { "kind": "sign_up", password: string, email: string | null, 
+export type Intent = { "kind": "sign_up", password: Secret, email: string | null, 
 /**
  * The invite that signing up needs, except on a dev server.
  */
@@ -511,7 +511,7 @@ invite: string | null, } | { "kind": "use_here" } | { "kind": "discard_sign_up" 
 /**
  * As typed: ten digits, spaces allowed.
  */
-account: string, password: string, } | { "kind": "recover", 
+account: string, password: Secret, } | { "kind": "recover", 
 /**
  * As typed: ten digits, spaces allowed.
  */
@@ -519,7 +519,7 @@ account: string,
 /**
  * As typed: case, spaces and dashes don't matter.
  */
-code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: string, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: string, password: string, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
+code: Secret, password: Secret, } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
 /**
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
@@ -811,8 +811,9 @@ export type SandboxView = { "kind": "in_force" } | { "kind": "off", why: string,
 export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", expr: string, tz: string, } | { "kind": "unknown" };
 
 /**
- * A secret the user pasted or typed, which goes where it is sent and stays
- * nowhere else. Its `Debug` shows nothing of it.
+ * A secret of the user's: a password, a recovery code or a wallet's
+ * connection string. The core exposes it only where it is used, and its
+ * `Debug` shows nothing of it.
  */
 export type Secret = string;
 
@@ -851,7 +852,7 @@ account: string,
 /**
  * The code, in groups of four letters and digits.
  */
-code: string, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "locked", 
+code: Secret, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "locked", 
 /**
  * The account number, as `1234 567 890`.
  */

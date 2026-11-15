@@ -309,9 +309,9 @@ impl Backend for Remote {
                     ctx.complete_connect(n, flow_id, approval).await
                 })
             }
-            Effect::PasteWallet { n, request } => {
+            Effect::PasteWallet { n, uri, wallet } => {
                 let ctx = ctx.clone();
-                Box::pin(async move { ctx.paste_wallet(n, request).await })
+                Box::pin(async move { ctx.paste_wallet(n, uri, wallet).await })
             }
             Effect::Disconnect => {
                 let ctx = ctx.clone();

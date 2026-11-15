@@ -120,6 +120,8 @@ use crate::{
 /// lexe.bot's backend and lexe.cloud, in memory.
 #[derive(Default)]
 struct Servers {
+    /// Every request's body, in order.
+    bodies: Vec<Vec<u8>>,
     /// The invite a signup needs, if any.
     invite: Option<String>,
     /// How many signups to answer that another is under way.
@@ -1766,6 +1768,7 @@ impl Platform for TestPlatform {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             let mut servers = servers.lock().unwrap();
+            servers.bodies.extend(request.body.clone());
             let response = servers.handle(&request, now);
             if request.url.ends_with("/v1/signup") && servers.lose_signup_answer
             {
@@ -2079,10 +2082,10 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
 });
 
 /// Signs up, and says the recovery code is saved; returns it.
-async fn sign_up(client: &Client, watch: &mut Watch) -> String {
+async fn sign_up(client: &Client, watch: &mut Watch) -> Secret {
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignUp {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
         email: None,
         invite: None,
     });
@@ -2149,7 +2152,7 @@ async fn sign_in_elsewhere_with(
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignIn {
         account: number.to_string(),
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     watch.until("ready", Watch::ready).await;
     (client, watch, platform)
@@ -2180,7 +2183,7 @@ async fn signs_up_locks_and_signs_in() {
     );
 
     client.dispatch(Intent::SignUp {
-        password: "password1".to_owned(),
+        password: Secret::new("password1"),
         email: None,
         invite: None,
     });
@@ -2188,7 +2191,7 @@ async fn signs_up_locks_and_signs_in() {
         .until("weak password", |w| w.signed_out_with(ErrorKind::Password))
         .await;
     let code = sign_up(&client, &mut watch).await;
-    BotSeed::from_recovery_code(&code).unwrap();
+    BotSeed::from_recovery_code(code.expose()).unwrap();
     let number = *platform.servers().accounts.keys().next().unwrap();
     // The cloud home is the server's.
     let (_, cloud) = platform.servers().homes.pop_first().unwrap();
@@ -2215,7 +2218,7 @@ async fn signs_up_locks_and_signs_in() {
         })
         .await;
     client.dispatch(Intent::Unlock {
-        password: "not the password".to_owned(),
+        password: Secret::new("not the password"),
     });
     watch
         .until("wrong password", |w| {
@@ -2226,15 +2229,15 @@ async fn signs_up_locks_and_signs_in() {
         })
         .await;
     client.dispatch(Intent::Unlock {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     watch.until("unlocked", Watch::ready).await;
 
     // A new password, then signing out and in with it.
     let new_password = "another unusual passphrase, longer";
     client.dispatch(Intent::ChangePassword {
-        current: PASSWORD.to_owned(),
-        password: new_password.to_owned(),
+        current: Secret::new(PASSWORD),
+        password: Secret::new(new_password),
     });
     watch
         .until("password changed", |w| w.password_changed == Some(None))
@@ -2255,14 +2258,14 @@ async fn signs_up_locks_and_signs_in() {
 
     client.dispatch(Intent::SignIn {
         account: number.to_string(),
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     watch
         .until("bad login", |w| w.signed_out_with(ErrorKind::BadLogin))
         .await;
     client.dispatch(Intent::SignIn {
         account: number.to_string(),
-        password: new_password.to_owned(),
+        password: Secret::new(new_password),
     });
     watch
         .until("stretching", |w| {
@@ -3372,10 +3375,97 @@ async fn pastes_a_connection_string_and_keeps_it_nowhere() {
     assert!(sent.len() > 2);
     assert!(sent.iter().all(|update| !update.contains(SECRET)));
     let written = platform.written.lock().unwrap();
-    let secret = SECRET.as_bytes();
-    assert!(written.iter().all(|value| {
-        !value.windows(secret.len()).any(|window| window == secret)
-    }));
+    assert!(written.iter().all(|value| !holds(value, SECRET)));
+}
+
+/// Passwords and the recovery code stay where they are used, the stretch
+/// and the code's parse: no intent's or update's `Debug` shows them, nor
+/// does a request or a stored value. Only the view of a new account's code
+/// shows it, once, for the user to write down.
+#[tokio::test]
+async fn keeps_passwords_and_the_code_nowhere() {
+    const CHANGED: &str = "a second long and unusual passphrase";
+    const RECOVERED: &str = "a third long and unusual passphrase";
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let mut updates = client.subscribe();
+    let code = sign_up(&client, &mut watch).await;
+    let code = code.expose().to_owned();
+    let number = platform
+        .servers()
+        .accounts
+        .keys()
+        .next()
+        .unwrap()
+        .to_string();
+    let secrets = [PASSWORD, CHANGED, RECOVERED, &code];
+    let hidden = |debug: String| {
+        assert!(secrets.iter().all(|s| !debug.contains(s)), "{debug}");
+    };
+    let dispatch = |intent: Intent| {
+        hidden(format!("{intent:?}"));
+        client.dispatch(intent);
+    };
+    let locked =
+        |w: &Watch| matches!(w.session, Some(SessionView::Locked { .. }));
+
+    // The sign-up's, as `sign_up` sent it.
+    hidden(format!(
+        "{:?}",
+        Intent::SignUp {
+            password: Secret::new(PASSWORD),
+            email: None,
+            invite: None,
+        }
+    ));
+    dispatch(Intent::ChangePassword {
+        current: Secret::new(PASSWORD),
+        password: Secret::new(CHANGED),
+    });
+    watch
+        .until("password changed", |w| w.password_changed == Some(None))
+        .await;
+    dispatch(Intent::Lock);
+    watch.until("locked", locked).await;
+    dispatch(Intent::Unlock {
+        password: Secret::new(CHANGED),
+    });
+    watch.until("unlocked", Watch::ready).await;
+    dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    dispatch(Intent::SignIn {
+        account: number.clone(),
+        password: Secret::new(CHANGED),
+    });
+    watch.until("signed in", Watch::ready).await;
+    dispatch(Intent::SignOut);
+    watch.until("signed out again", signed_out(true)).await;
+    dispatch(Intent::Recover {
+        account: number,
+        code: Secret::new(code.as_str()),
+        password: Secret::new(RECOVERED),
+    });
+    watch.until("recovered", Watch::ready).await;
+
+    // Every update sent, every request, and every value stored.
+    let mut sent = Vec::new();
+    while let Some(Some(update)) = updates.next().now_or_never() {
+        sent.push(format!("{update:?}"));
+    }
+    assert!(sent.iter().any(|u| u.contains("RecoveryCode")));
+    sent.into_iter().for_each(hidden);
+    let bodies = platform.servers().bodies.clone();
+    assert!(!bodies.is_empty());
+    let written = platform.written.lock().unwrap();
+    for value in bodies.iter().chain(written.iter()) {
+        assert!(secrets.iter().all(|s| !holds(value, s)));
+    }
+}
+
+/// Whether `bytes` hold `secret`.
+fn holds(bytes: &[u8], secret: &str) -> bool {
+    let secret = secret.as_bytes();
+    bytes.windows(secret.len()).any(|window| window == secret)
 }
 
 /// Disconnecting deletes the wallet, which then shows gone; a wallet gone
@@ -4034,7 +4124,7 @@ async fn drops_a_top_up_kept_for_another_account() {
 
     client.dispatch(Intent::SignIn {
         account: other.to_string(),
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     watch.until("the other account", Watch::ready).await;
     watch.until("its credit", |w| w.credits.is_some()).await;
@@ -4370,7 +4460,7 @@ async fn signs_up_with_an_invite() {
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     let sign_up = |invite: Option<&str>| Intent::SignUp {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
         email: None,
         invite: invite.map(str::to_owned),
     };
@@ -4398,7 +4488,7 @@ async fn keeps_a_sign_up_the_server_may_yet_make() {
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     let sign_up = |invite: &str| Intent::SignUp {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
         email: None,
         invite: Some(invite.to_owned()),
     };
@@ -4449,8 +4539,8 @@ async fn recovers() {
     let other = BotSeed::from_rng(&mut SysRng::new()).recovery_code();
     client.dispatch(Intent::Recover {
         account: number.to_string(),
-        code: other.expose_secret().clone(),
-        password: "a brand new passphrase, quite long".to_owned(),
+        code: Secret::new(other.expose_secret().clone()),
+        password: Secret::new("a brand new passphrase, quite long"),
     });
     watch
         .until("not this account", |w| {
@@ -4460,8 +4550,8 @@ async fn recovers() {
 
     client.dispatch(Intent::Recover {
         account: number.to_string(),
-        code: code.to_lowercase().replace('-', " "),
-        password: "a brand new passphrase, quite long".to_owned(),
+        code: Secret::new(code.expose().to_lowercase().replace('-', " ")),
+        password: Secret::new("a brand new passphrase, quite long"),
     });
     watch.until("recovered", Watch::ready).await;
     client.dispatch(Intent::Lock);
@@ -4471,7 +4561,7 @@ async fn recovers() {
         })
         .await;
     client.dispatch(Intent::Unlock {
-        password: "a brand new passphrase, quite long".to_owned(),
+        password: Secret::new("a brand new passphrase, quite long"),
     });
     watch.until("unlocked", Watch::ready).await;
 }
@@ -4613,7 +4703,7 @@ async fn fails_the_session_on_a_panic() {
     watch.until("start", Watch::started).await;
     platform.servers().panic_on_signup = true;
     client.dispatch(Intent::SignUp {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
         email: None,
         invite: None,
     });
@@ -4691,7 +4781,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignIn {
         account: number.to_string(),
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     first_answer(&other).await;
     let first = tokio::time::timeout(
@@ -4714,7 +4804,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         servers.homes_reads = 0;
     }
     client.dispatch(Intent::Unlock {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     first_answer(&other).await;
     let first = tokio::time::timeout(
@@ -5143,7 +5233,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
         assert_eq!(record.unwrap(), None);
     }
     client.dispatch(Intent::Unlock {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     watch.until("unlocked", Watch::ready).await;
     let device = client.inner().read(|state| {
@@ -5246,7 +5336,7 @@ async fn a_lock_overtakes_an_unlock() {
     assert_eq!(seed().await.unwrap(), None);
 
     client.dispatch(Intent::Unlock {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     watch
         .until("unlocking", |w| {
@@ -5610,7 +5700,7 @@ async fn finishes_a_sign_up_whose_answer_was_lost() {
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     let sign_up = |password: &str| Intent::SignUp {
-        password: password.to_owned(),
+        password: Secret::new(password),
         email: None,
         invite: Some("Let me in".to_owned()),
     };
@@ -5727,7 +5817,7 @@ async fn fails_to_start_on_what_it_cant_read() {
     watch.until("failed", failed).await;
 
     client.dispatch(Intent::SignUp {
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
         email: None,
         invite: None,
     });
@@ -6544,7 +6634,7 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
 
     client.dispatch(Intent::SignIn {
         account: other.to_string(),
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     });
     watch.until("the other account", Watch::ready).await;
     let synced =
@@ -6570,7 +6660,7 @@ async fn clears_again_before_a_sign_in() {
     let failed = watch.session.clone();
     let sign_in = || Intent::SignIn {
         account: other.to_string(),
-        password: PASSWORD.to_owned(),
+        password: Secret::new(PASSWORD),
     };
 
     // The sign-in clears first, and fails as the clear does.

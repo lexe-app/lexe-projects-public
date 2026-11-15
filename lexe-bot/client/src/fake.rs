@@ -37,9 +37,9 @@ use lexe_bot_core::{
     api::{
         AlarmOutcome, Allowance, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
-        DeletedDesktop, NwcPasteRequest, NwcWallet, Offer, PayMethod, Payment,
-        PaymentPurpose, PaymentState, Period, PlanState, PlanStatus,
-        WalletKind, WalletStanding, WalletStatus,
+        DeletedDesktop, NwcWallet, Offer, PayMethod, Payment, PaymentPurpose,
+        PaymentState, Period, PlanState, PlanStatus, WalletKind,
+        WalletStanding, WalletStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -60,7 +60,7 @@ use lexe_cloud_core::{
     measure::Sha256Digest,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
-use secrecy::{ExposeSecret, Secret};
+use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 #[cfg(feature = "ts")]
@@ -70,7 +70,7 @@ use crate::{
     account::{AccountState, Credits, Purchase, RefusedWake},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     credit,
-    intent::Intent,
+    intent::{Intent, Secret},
     keys::Keys,
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
@@ -519,8 +519,8 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.connect_wallet(n, nwc).await }),
             Effect::CompleteConnect { n, .. } =>
                 Box::pin(async move { ctx.complete_connect(n).await }),
-            Effect::PasteWallet { n, request } =>
-                Box::pin(async move { ctx.paste_wallet(n, request).await }),
+            Effect::PasteWallet { n, uri, wallet } =>
+                Box::pin(async move { ctx.paste_wallet(n, uri, wallet).await }),
             Effect::Disconnect =>
                 Box::pin(async move { ctx.disconnect_wallet().await }),
         };
@@ -644,7 +644,7 @@ impl Ctx {
 
     async fn sign_up(
         &self,
-        password: String,
+        password: Secret,
         email: Option<String>,
         invite: Option<String>,
     ) {
@@ -652,13 +652,14 @@ impl Ctx {
         // fake takes to be any but the wrong one.
         let unfinished = self.read_state(|state| state.sign_up_unfinished);
         if !unfinished
-            && let Err(error) = check_password(&password, email.as_deref())
+            && let Err(error) =
+                check_password(password.expose(), email.as_deref())
         {
             return self.signed_out(error);
         }
         self.step(SessionTask::SignUp, SessionStep::Stretching)
             .await;
-        if unfinished && password == WRONG_PASSWORD {
+        if unfinished && password.expose() == WRONG_PASSWORD {
             let message = "Not the password of the sign-up this device began";
             return self
                 .signed_out(ErrorView::new(ErrorKind::BadLogin, message));
@@ -673,8 +674,9 @@ impl Ctx {
 
         let mut world = self.lock();
         *world = World::new(email, self.platform.now_ms());
-        let code = BotSeed::new(Secret::new(world.seed)).recovery_code();
-        let code = code.expose_secret().clone();
+        let seed = secrecy::Secret::new(world.seed);
+        let code = BotSeed::new(seed).recovery_code();
+        let code = Secret::new(code.expose_secret().clone());
         let cloud = world.next_id::<HomeId>();
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
         // Holding the world, so no record reaches the client between reading
@@ -686,7 +688,7 @@ impl Ctx {
         });
     }
 
-    async fn sign_in(&self, account: String, password: String) {
+    async fn sign_in(&self, account: String, password: Secret) {
         let number = match helpers::account_number(&account) {
             Ok(number) => number,
             Err(error) => return self.signed_out(error),
@@ -695,7 +697,7 @@ impl Ctx {
             .await;
         self.step(SessionTask::SignIn, SessionStep::Stretching)
             .await;
-        if password == WRONG_PASSWORD {
+        if password.expose() == WRONG_PASSWORD {
             let message = "The account number or the password is wrong";
             return self
                 .signed_out(ErrorView::new(ErrorKind::BadLogin, message));
@@ -705,12 +707,12 @@ impl Ctx {
         self.ready(number);
     }
 
-    async fn recover(&self, account: String, code: String, password: String) {
+    async fn recover(&self, account: String, code: Secret, password: Secret) {
         let checked = helpers::account_number(&account).and_then(|number| {
-            BotSeed::from_recovery_code(&code).map_err(|e| {
+            BotSeed::from_recovery_code(code.expose()).map_err(|e| {
                 ErrorView::new(ErrorKind::RecoveryCode, e.to_string())
             })?;
-            check_password(&password, None)?;
+            check_password(password.expose(), None)?;
             Ok(number)
         });
         let number = match checked {
@@ -725,7 +727,7 @@ impl Ctx {
         self.ready(number);
     }
 
-    async fn unlock(&self, password: String) {
+    async fn unlock(&self, password: Secret) {
         let mut locked = None;
         self.update(|session| {
             if let Session::Locked { number, .. } = session {
@@ -735,7 +737,7 @@ impl Ctx {
         let Some(number) = locked else { return };
         self.step(SessionTask::Unlock, SessionStep::Stretching)
             .await;
-        if password == WRONG_PASSWORD {
+        if password.expose() == WRONG_PASSWORD {
             let error = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
             let error = Some(error);
             return self.update(|session| {
@@ -747,19 +749,19 @@ impl Ctx {
         self.ready(number);
     }
 
-    async fn change_password(&self, current: String, password: String) {
+    async fn change_password(&self, current: Secret, password: Secret) {
         let Some(client) = self.client.upgrade() else {
             return;
         };
         let end = |error: Option<ErrorView>| {
             client.update(|state| state.password_changed(error));
         };
-        if let Err(error) = check_password(&password, None) {
+        if let Err(error) = check_password(password.expose(), None) {
             return end(Some(error));
         }
         client.update_account(|account| account.changing_password = true);
         self.platform.sleep(Duration::from_millis(1500)).await;
-        end(match current == WRONG_PASSWORD {
+        end(match current.expose() == WRONG_PASSWORD {
             true => Some(ErrorView::new(ErrorKind::BadLogin, "Wrong password")),
             false => None,
         });
@@ -1313,12 +1315,17 @@ impl Ctx {
     /// Connects, as flow `n`, the wallet whose connection string was pasted,
     /// a while later, as the server does: one that isn't `nostr+walletconnect`
     /// fails, as one that doesn't parse would.
-    async fn paste_wallet(&self, n: u64, request: NwcPasteRequest) {
+    async fn paste_wallet(
+        &self,
+        n: u64,
+        uri: Secret,
+        wallet: Option<NwcWallet>,
+    ) {
         self.platform.sleep(Self::LATENCY).await;
         let Some(client) = self.client.upgrade() else {
             return;
         };
-        if !request.uri.starts_with("nostr+walletconnect://") {
+        if !uri.expose().starts_with("nostr+walletconnect://") {
             let error = "Invalid connection string: not nostr+walletconnect";
             let error = ErrorView::new(ErrorKind::Other, error);
             return client.update_account(|account| {
@@ -1326,7 +1333,7 @@ impl Ctx {
                 account.state.connect_ended(n, failed);
             });
         }
-        let name = Self::nwc_name(request.wallet);
+        let name = Self::nwc_name(wallet);
         self.settle_connect(n, (WalletKind::Nwc, name));
     }
 
@@ -3407,7 +3414,6 @@ mod test {
     use super::*;
     use crate::{
         client::Updates,
-        intent::Secret,
         platform::native::NativePlatform,
         update::Update,
         view::{
@@ -3597,7 +3603,7 @@ mod test {
     fn sign_in(password: &str) -> Intent {
         Intent::SignIn {
             account: "1234 567 890".to_owned(),
-            password: password.to_owned(),
+            password: Secret::new(password),
         }
     }
 
@@ -3609,7 +3615,7 @@ mod test {
 
         client.dispatch(Intent::SignIn {
             account: "123".to_owned(),
-            password: "x".to_owned(),
+            password: Secret::new("x"),
         });
         ui.until("bad number", signed_out_with(ErrorKind::AccountNumber))
             .await;
@@ -3645,7 +3651,7 @@ mod test {
         .await;
         assert!(ui.mirror.chats.is_empty());
         client.dispatch(Intent::Unlock {
-            password: WRONG_PASSWORD.to_owned(),
+            password: Secret::new(WRONG_PASSWORD),
         });
         ui.until("wrong password", |m| {
             matches!(
@@ -3655,7 +3661,7 @@ mod test {
         })
         .await;
         client.dispatch(Intent::Unlock {
-            password: "correct horse".to_owned(),
+            password: Secret::new("correct horse"),
         });
         ui.until("unlocked", |m| ready(m) && m.chats.len() == 3)
             .await;
@@ -3667,7 +3673,7 @@ mod test {
         let client = client(Scenario::SignedOut);
         let mut ui = Ui::new(&client);
         client.dispatch(Intent::SignUp {
-            password: "password1".to_owned(),
+            password: Secret::new("password1"),
             email: None,
             invite: None,
         });
@@ -3675,7 +3681,7 @@ mod test {
             .await;
 
         client.dispatch(Intent::SignUp {
-            password: "a long and unusual passphrase".to_owned(),
+            password: Secret::new("a long and unusual passphrase"),
             email: None,
             invite: None,
         });
@@ -3687,7 +3693,7 @@ mod test {
         else {
             unreachable!("Just matched");
         };
-        BotSeed::from_recovery_code(code).unwrap();
+        BotSeed::from_recovery_code(code.expose()).unwrap();
         client.dispatch(Intent::RecoveryCodeSaved);
         ui.until("ready", ready).await;
         assert!(ui.mirror.chats.is_empty());
@@ -3713,7 +3719,7 @@ mod test {
             let client = client(Scenario::SignedOut);
             let mut ui = Ui::new(&client);
             client.dispatch(Intent::SignUp {
-                password: "a long and unusual passphrase".to_owned(),
+                password: Secret::new("a long and unusual passphrase"),
                 email: None,
                 invite: None,
             });
@@ -4072,7 +4078,7 @@ mod test {
         let client = client(Scenario::InviteRequired);
         let mut ui = Ui::new(&client);
         let sign_up = |invite: Option<&str>| Intent::SignUp {
-            password: "a long and unusual passphrase".to_owned(),
+            password: Secret::new("a long and unusual passphrase"),
             email: None,
             invite: invite.map(str::to_owned),
         };
@@ -4101,7 +4107,7 @@ mod test {
             }
         };
         let sign_up = |password: &str| Intent::SignUp {
-            password: password.to_owned(),
+            password: Secret::new(password),
             email: None,
             invite: None,
         };

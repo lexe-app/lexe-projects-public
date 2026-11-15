@@ -18,10 +18,7 @@ use std::{
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures_core::Stream;
 use lexe_bot_core::{
-    api::{
-        self, NwcCompleteRequest, NwcPasteRequest, PlanCheckoutRequest,
-        TopUpRequest,
-    },
+    api::{self, NwcCompleteRequest, PlanCheckoutRequest, TopUpRequest},
     ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
@@ -33,7 +30,7 @@ use lexe_crypto::rng::{RngExt, SysRng};
 
 use crate::{
     account::{AccountState, Paying, Purchase},
-    intent::Intent,
+    intent::{Intent, Secret},
     keys::Keys,
     platform::{MaybeSendSync, Platform},
     update::Update,
@@ -127,11 +124,12 @@ pub(crate) enum Effect {
         flow_id: String,
         approval: NwcCompleteRequest,
     },
-    /// Connects, as flow `n`, the wallet whose connection string the user
-    /// pasted.
+    /// Connects, as flow `n`, the wallet whose connection string `uri` the
+    /// user pasted, from `wallet` if they said.
     PasteWallet {
         n: u64,
-        request: NwcPasteRequest,
+        uri: Secret,
+        wallet: Option<api::NwcWallet>,
     },
     /// Disconnects the wallet.
     Disconnect,
@@ -173,7 +171,7 @@ pub(crate) enum Session {
     },
     /// A new account, until its recovery code is saved.
     RecoveryCode {
-        code: String,
+        code: Secret,
         account: Box<Account>,
     },
     Ready(Box<Account>),
@@ -735,11 +733,8 @@ impl Account {
             Intent::PasteWallet { uri, wallet } => {
                 let by = ConnectBy::Pasted;
                 let n = state.start_connect(by, None, ConnectState::Starting);
-                let request = NwcPasteRequest {
-                    uri: uri.expose(),
-                    wallet: wallet.map(helpers::nwc_wallet),
-                };
-                return Ok(vec![Effect::PasteWallet { n, request }]);
+                let wallet = wallet.map(helpers::nwc_wallet);
+                return Ok(vec![Effect::PasteWallet { n, uri, wallet }]);
             }
             Intent::WalletReturned { query } =>
                 return Ok(state.wallet_returned(&query)),

@@ -13,6 +13,7 @@ use lexe_bot_core::api::{
 };
 
 use crate::{
+    intent::Secret,
     remote::{Ctx, TaskError, http::ApiError},
     view::{ConnectState, ErrorKind, ErrorView},
 };
@@ -167,13 +168,22 @@ impl Ctx {
         false
     }
 
-    /// Connects, as flow `n`, the wallet whose connection string `request`
-    /// carries, then reads the account for it. A failure shows the server's
-    /// words, which never echo the string.
-    pub(super) async fn paste_wallet(&self, n: u64, request: NwcPasteRequest) {
+    /// Connects, as flow `n`, the wallet whose connection string the user
+    /// pasted, `uri`, from `wallet` if they said; then reads the account for
+    /// it. A failure shows the server's words, which never echo the string.
+    pub(super) async fn paste_wallet(
+        &self,
+        n: u64,
+        uri: Secret,
+        wallet: Option<NwcWallet>,
+    ) {
         let pasted = async {
             let token = self.token().await?;
             let path = "/wallet/nwc";
+            let request = NwcPasteRequest {
+                uri: uri.expose().to_owned(),
+                wallet,
+            };
             let wallet = self.bot.post(path, &request, Some(&token));
             Ok::<WalletStatus, TaskError>(wallet.await?)
         };

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     client::Session,
-    intent::Intent,
+    intent::{Intent, Secret},
     keys::Keys,
     password::check_password,
     remote::{
@@ -114,7 +114,7 @@ impl Ctx {
 
     async fn sign_up(
         &self,
-        password: String,
+        password: Secret,
         email: Option<String>,
         invite: Option<String>,
     ) {
@@ -142,7 +142,7 @@ impl Ctx {
                     (Keys::new(seed), stretched, unfinished, true)
                 }
                 None => {
-                    check_password(&password, email.as_deref())
+                    check_password(password.expose(), email.as_deref())
                         .map_err(TaskError::Other)?;
                     let keys = Keys::from_rng(&mut SysRng::new());
                     let kdf = KdfParams::from_rng(&mut SysRng::new());
@@ -198,7 +198,8 @@ impl Ctx {
         };
         let opened = async {
             let (account, keys, home) = signed_up.await?;
-            let code = keys.seed.recovery_code().expose_secret().clone();
+            let code = keys.seed.recovery_code();
+            let code = Secret::new(code.expose_secret().clone());
             Ok::<_, TaskError>((self.open(&account, keys, epoch)?, code, home))
         };
         let (mut account, code, home) = match opened.await {
@@ -392,7 +393,7 @@ impl Ctx {
         Ok(())
     }
 
-    async fn sign_in(&self, account: String, password: String) {
+    async fn sign_in(&self, account: String, password: Secret) {
         let epoch = self.begin().await;
         let task = SessionTask::SignIn;
         let signed_in = async {
@@ -447,19 +448,21 @@ impl Ctx {
         }
     }
 
-    async fn recover(&self, account: String, code: String, password: String) {
+    async fn recover(&self, account: String, code: Secret, password: Secret) {
         let epoch = self.begin().await;
         let task = SessionTask::Recover;
         let recovered = async {
             self.clear_leftover().await?;
             let number = parse_number(&account)?;
-            let seed = BotSeed::from_recovery_code(&code).map_err(|e| {
-                TaskError::Other(ErrorView::new(
-                    ErrorKind::RecoveryCode,
-                    e.to_string(),
-                ))
-            })?;
-            check_password(&password, None).map_err(TaskError::Other)?;
+            let seed =
+                BotSeed::from_recovery_code(code.expose()).map_err(|e| {
+                    TaskError::Other(ErrorView::new(
+                        ErrorKind::RecoveryCode,
+                        e.to_string(),
+                    ))
+                })?;
+            check_password(password.expose(), None)
+                .map_err(TaskError::Other)?;
             let keys = Keys::new(seed);
 
             // The seed's account key proves the account is the code's.
@@ -511,7 +514,7 @@ impl Ctx {
 
     // --- Lock and sign out --- //
 
-    async fn unlock(&self, password: String) {
+    async fn unlock(&self, password: Secret) {
         let epoch = self.begin().await;
         let Some(account) = self.lock().account.clone() else {
             return;
@@ -571,7 +574,7 @@ impl Ctx {
 
     // --- The password --- //
 
-    async fn change_password(&self, current: String, password: String) {
+    async fn change_password(&self, current: Secret, password: Secret) {
         let (Some(account), Some(me)) = ({
             let shared = self.lock();
             (shared.account.clone(), shared.unlocked.clone())
@@ -582,7 +585,7 @@ impl Ctx {
         let ctx = self.with_me(Some(me));
         ctx.update_account(|account| account.changing_password = true);
         let changed = async {
-            check_password(&password, account.email.as_deref())
+            check_password(password.expose(), account.email.as_deref())
                 .map_err(TaskError::Other)?;
             let old = self.stretch(current, account.kdf.clone()).await?;
             let wrong = || {
@@ -657,12 +660,12 @@ impl Ctx {
     /// checking that `kdf` costs what lexe.bot's stretch must.
     async fn stretch(
         &self,
-        password: String,
+        password: Secret,
         kdf: KdfParams,
     ) -> Result<Stretched, TaskError> {
         kdf.check().map_err(|e| TaskError::other(&e.to_string()))?;
         let stretched = self
-            .blocking(move || StretchedPassword::new(&password, &kdf))
+            .blocking(move || StretchedPassword::new(password.expose(), &kdf))
             .await?;
         let stretched =
             stretched.map_err(|e| TaskError::other(&e.to_string()))?;

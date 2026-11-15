@@ -22,7 +22,7 @@ pub enum Intent {
     /// Creates an account. A password that breaks the rules fails at once,
     /// with an error of kind `password`.
     SignUp {
-        password: String,
+        password: Secret,
         email: Option<String>,
         /// The invite that signing up needs, except on a dev server.
         invite: Option<String>,
@@ -37,28 +37,28 @@ pub enum Intent {
     SignIn {
         /// As typed: ten digits, spaces allowed.
         account: String,
-        password: String,
+        password: Secret,
     },
     /// Signs in with the recovery code, and sets a new password.
     Recover {
         /// As typed: ten digits, spaces allowed.
         account: String,
         /// As typed: case, spaces and dashes don't matter.
-        code: String,
-        password: String,
+        code: Secret,
+        password: Secret,
     },
     /// The user wrote down the recovery code.
     RecoveryCodeSaved,
     Unlock {
-        password: String,
+        password: Secret,
     },
     /// Forgets the keys until `unlock`.
     Lock,
     /// Forgets the account on this device.
     SignOut,
     ChangePassword {
-        current: String,
-        password: String,
+        current: Secret,
+        password: Secret,
     },
 
     // --- Chats --- //
@@ -248,8 +248,9 @@ pub enum Intent {
     },
 }
 
-/// A secret the user pasted or typed, which goes where it is sent and stays
-/// nowhere else. Its `Debug` shows nothing of it.
+/// A secret of the user's: a password, a recovery code or a wallet's
+/// connection string. The core exposes it only where it is used, and its
+/// `Debug` shows nothing of it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(transparent)]
@@ -259,13 +260,13 @@ pub struct Secret(String);
 uniffi::custom_newtype!(Secret, String);
 
 impl Secret {
-    pub fn new(secret: String) -> Self {
-        Self(secret)
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self(secret.into())
     }
 
-    /// The secret, for where it is sent.
-    pub fn expose(self) -> String {
-        self.0
+    /// The secret, for where it is used.
+    pub fn expose(&self) -> &str {
+        &self.0
     }
 }
 
