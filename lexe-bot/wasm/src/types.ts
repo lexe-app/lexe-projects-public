@@ -598,10 +598,17 @@ export type NextComputer = "with_plan" | "when_used";
 export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", error: ErrorView, } | { "kind": "waiting" } | { "kind": "turned_off" };
 
 /**
- * The NWC wallets the user may pick. Alby Hub and Coinos approve on their
- * page, which returns the user to `/connect/nwc/return`; the rest approve
- * in their app, which opens the link, a `nostr+walletauth` URI, and the
- * server hears of it.
+ * The NWC wallets the user may pick, each of which a UI connects the one
+ * way it can:
+ * - Alby Hub and Coinos by `connect_nwc`: the user approves on the wallet's
+ *   page, which returns them to `/connect/nwc/return`.
+ * - Alby Go by `connect_nwc`: the user approves in its app, which opens the
+ *   link, a `nostr+walletauth` URI, and the server hears of it.
+ * - Zeus, Primal and any other by `paste_wallet`: the wallet makes a
+ *   connection string that the user pastes, and the pick only names it.
+ *
+ * The server gives a link for any of them, but only these three approve
+ * by one.
  */
 export type NwcWallet = "alby" | "alby_go" | "coinos" | "other" | "primal" | "zeus";
 

@@ -283,8 +283,8 @@ as on a dev server.
 | `check_payment` | | the payment read at once, as when back from its page; an `unconfirmed` one asked again, as it was; with none `ready`, `charging` or `invoice`, the account |
 | `dismiss_payment` | | `credits.payment` and `credits.portal` cleared, and the payment no longer read; but an `unconfirmed` payment stays, with `cant_check`, until a read of the credit since it was last asked |
 | `connect_lexe` | | `credits.connect`: `starting`, then `open` with the LexeConnect link to open or show as a QR code, then `connected`, `rejected` or `expired`, or `failed` |
-| `connect_nwc` | wallet: `alby`, `alby_go`, `coinos`, `primal`, `zeus` or `other` | as for `connect_lexe`, its link Alby Hub's or Coinos's page, which returns to `/connect/nwc/return`, or else a `nostr+walletauth` URI for the wallet's app |
-| `paste_wallet` | uri, a `nostr+walletconnect` string, and its wallet or null | `credits.connect`: `starting`, then `connected` or `failed` with the server's words; the string goes to the server, and stays nowhere on the device |
+| `connect_nwc` | wallet: `alby`, `coinos` or `alby_go`, the wallets that approve by its link (see `NwcWallet`) | as for `connect_lexe`, its link Alby Hub's or Coinos's page, which returns to `/connect/nwc/return`, or else a `nostr+walletauth` URI, which Alby Go opens |
+| `paste_wallet` | uri, the `nostr+walletconnect` string a wallet made, as Zeus, Primal and others do, and its wallet or null | `credits.connect`: `starting`, then `connected` or `failed` with the server's words; the string goes to the server, and stays nowhere on the device |
 | `wallet_returned` | query, the return page's query string | `credits.connect`: `completing`, then as for `connect_nwc`; the flow it names needn't be the one shown |
 | `dismiss_connect` | | `credits.connect` cleared, and the flow no longer read |
 | `disconnect_wallet` | | `credits.wallet` null once the server deleted it, or an error |

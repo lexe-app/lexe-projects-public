@@ -202,7 +202,8 @@ pub enum Intent {
     /// shown.
     ConnectLexe,
     /// Connects `wallet` by Nostr Wallet Connect, as `connect_lexe` does:
-    /// the user approves on its page or in its app.
+    /// the user approves on its page or in its app. Only some wallets
+    /// approve so, as `NwcWallet` says.
     ConnectNwc {
         wallet: NwcWallet,
     },
