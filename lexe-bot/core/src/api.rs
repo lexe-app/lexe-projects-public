@@ -640,11 +640,30 @@ pub struct WalletStatus {
     pub connected_at: u64,
     /// When its connection expires, in unix seconds, if it does.
     pub expires_at: Option<u64>,
-    /// Why it can't pay: its connection was revoked, so it must be connected
-    /// again; or why the plan's renewal it failed is retried.
-    pub problem: Option<String>,
-    /// While the plan's renewal it failed is retried: when, in unix seconds.
-    pub next_attempt_at: Option<u64>,
+    pub standing: WalletStanding,
+}
+
+/// Whether a wallet can pay, tagged by its `state`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WalletStanding {
+    /// It pays when asked.
+    Ready,
+    /// It failed the plan's renewal, as `problem` says, which is tried again
+    /// at `next_attempt_at`, in unix seconds.
+    Retrying {
+        problem: String,
+        next_attempt_at: u64,
+    },
+    /// Its connection was revoked, or can't be opened, as `problem` says:
+    /// it pays nothing until it is connected again.
+    Revoked { problem: String },
+    /// Its connection expired, at `expires_at`: it pays nothing until it is
+    /// connected again.
+    Expired,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How a wallet is connected.
@@ -1890,8 +1909,10 @@ mod test {
                 name: "Lexe".to_owned(),
                 connected_at: NOW - 86_400,
                 expires_at: None,
-                problem: Some("Wallet is empty".to_owned()),
-                next_attempt_at: Some(NOW + 3_600),
+                standing: WalletStanding::Retrying {
+                    problem: "Wallet is empty".to_owned(),
+                    next_attempt_at: NOW + 3_600,
+                },
             }),
             entries: vec![
                 CreditEntry {
@@ -1944,8 +1965,11 @@ mod test {
                     "name": "Lexe",
                     "connected_at": NOW - 86_400,
                     "expires_at": null,
-                    "problem": "Wallet is empty",
-                    "next_attempt_at": NOW + 3_600,
+                    "standing": {
+                        "state": "retrying",
+                        "problem": "Wallet is empty",
+                        "next_attempt_at": NOW + 3_600,
+                    },
                 },
                 "entries": [
                     {
@@ -1970,6 +1994,20 @@ mod test {
                 "next": "cursor",
             }),
         );
+        let revoked = WalletStanding::Revoked {
+            problem: "Revoked".to_owned(),
+        };
+        let standings = [
+            (WalletStanding::Ready, json!({ "state": "ready" })),
+            (revoked, json!({ "state": "revoked", "problem": "Revoked" })),
+            (WalletStanding::Expired, json!({ "state": "expired" })),
+        ];
+        for (standing, json) in standings {
+            assert_round_trips(&standing, json);
+        }
+        let later = json!({ "state": "later", "why": "?" });
+        let later = serde_json::from_value::<WalletStanding>(later).unwrap();
+        assert_eq!(later, WalletStanding::Unknown);
         assert_round_trips(
             &PlanCheckoutRequest {
                 method: PayMethod::Card,
