@@ -683,10 +683,9 @@ pending: boolean,
  */
 last_run: number | null, 
 /**
- * Since when its run has waited for the user to answer an approval, in
- * unix milliseconds.
+ * Its run, while it waits for the user to answer an approval.
  */
-waiting_since: number | null, 
+waiting: WaitingView | null, 
 /**
  * For a routine that runs once, what becomes of it if its time passed
  * and it never ran.
@@ -835,6 +834,19 @@ blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind
  * The chat whose composer it is.
  */
 chat: string, text: string, } | { "kind": "password_changed", error: ErrorView | null, } | { "kind": "error", error: ErrorView, };
+
+/**
+ * A routine's run that waits for the user to answer an approval.
+ */
+export type WaitingView = { 
+/**
+ * The chat it waits in.
+ */
+chat: string, 
+/**
+ * Since when, in unix milliseconds: the time of the call it waits at.
+ */
+since: number, };
 
 /**
  * How far waking the cloud desktop is.

@@ -38,7 +38,7 @@ use crate::{
         PayMethod, PaymentPurpose, PaymentState, PaymentView, PeriodView,
         PlanAction, PlanState, PlanView, PortalView, RoutineView, RunView,
         SandboxView, ScheduleView, SettingsView, SyncState, SyncView,
-        TurnOutcome, WhyOut,
+        TurnOutcome, WaitingView, WhyOut,
     },
 };
 
@@ -742,15 +742,18 @@ impl AccountState {
         }
     }
 
-    /// Since when `routine`'s run has waited for the user at a gated call,
-    /// in unix milliseconds.
-    fn waiting_since(&self, routine: &Routine) -> Option<u64> {
+    /// `routine`'s run, while it waits for the user at a gated call.
+    fn waiting(&self, routine: &Routine) -> Option<WaitingView> {
         let mut pending = self.model.pending(&routine.home);
         let chat = pending.find_map(|asked| {
             asked.run.filter(|run| run.routine == routine.id)?;
             asked.request.chat()
         })?;
-        self.waiting_call(&chat).map(|call| call.at)
+        let call = self.waiting_call(&chat)?;
+        Some(WaitingView {
+            chat: chat.to_string(),
+            since: call.at,
+        })
     }
 
     /// What becomes of `routine` if it runs once, and its time passed before
@@ -1290,7 +1293,7 @@ impl AccountState {
             enabled: routine.enabled,
             pending,
             last_run: self.model.last_run(&routine.id),
-            waiting_since: self.waiting_since(routine),
+            waiting: self.waiting(routine),
             missed: self.missed(routine, now),
             // With the wish off, no device has it run.
             waits_for_device: routine.enabled

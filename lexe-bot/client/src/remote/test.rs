@@ -103,7 +103,8 @@ use crate::{
         CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
         HomeState, MissedView, NotKeptReason, PairingState, PaymentState,
         PlanAction, PortalView, RunView, ScheduleView, SessionStep,
-        SessionTask, SessionView, SyncState, TurnOutcome, WakeStep, WhyOut,
+        SessionTask, SessionView, SyncState, TurnOutcome, WaitingView,
+        WakeStep, WhyOut,
     },
 };
 
@@ -2256,12 +2257,17 @@ async fn shows_a_chat_waiting_for_you() {
         let summary = w.chats.iter().find(|c| c.id == chat.to_string());
         summary.map(|c| c.run)
     };
-    let since = |w: &Watch| w.routines.first().and_then(|r| r.waiting_since);
+    let waiting =
+        |w: &Watch| w.routines.first().and_then(|r| r.waiting.clone());
     watch
         .until("waiting", |w| run(w) == Some(RunView::WaitingApproval))
         .await;
+    let in_its_chat = Some(WaitingView {
+        chat: chat.to_string(),
+        since: 1_700_000_060_000,
+    });
     watch
-        .until("since its call", |w| since(w) == Some(1_700_000_060_000))
+        .until("in its chat, since its call", |w| waiting(w) == in_its_chat)
         .await;
 
     client.dispatch(Intent::Approve {
@@ -2272,7 +2278,7 @@ async fn shows_a_chat_waiting_for_you() {
     watch
         .until("answering", |w| run(w) == Some(RunView::Queued))
         .await;
-    watch.until("answered", |w| since(w).is_none()).await;
+    watch.until("answered", |w| waiting(w).is_none()).await;
 }
 
 /// A routine that was to run once and never did says what becomes of it:

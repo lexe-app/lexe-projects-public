@@ -262,9 +262,8 @@ pub struct RoutineView {
     pub pending: bool,
     /// When it last ran, in unix milliseconds.
     pub last_run: Option<u64>,
-    /// Since when its run has waited for the user to answer an approval, in
-    /// unix milliseconds.
-    pub waiting_since: Option<u64>,
+    /// Its run, while it waits for the user to answer an approval.
+    pub waiting: Option<WaitingView>,
     /// For a routine that runs once, what becomes of it if its time passed
     /// and it never ran.
     pub missed: Option<MissedView>,
@@ -272,6 +271,17 @@ pub struct RoutineView {
     /// lexe.cloud keeping no copy of the cloud home's key, or the cloud home
     /// never opened, so the routine waits for a device to connect.
     pub waits_for_device: bool,
+}
+
+/// A routine's run that waits for the user to answer an approval.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct WaitingView {
+    /// The chat it waits in.
+    pub chat: String,
+    /// Since when, in unix milliseconds: the time of the call it waits at.
+    pub since: u64,
 }
 
 /// What becomes of a routine that runs once, whose time `at`, in unix

@@ -2993,7 +2993,7 @@ mod test {
             HomeView, MissedView, ModelView, NotKeptReason, PayMethod,
             PaymentState, PaymentView, PlanAction, PlanState, PortalView,
             RoutineView, RunView, SandboxView, ScheduleView, SessionView,
-            SettingsView, ToolStatus, TurnOutcome, WhyOut,
+            SettingsView, ToolStatus, TurnOutcome, WaitingView, WhyOut,
         },
     };
 
@@ -4113,12 +4113,16 @@ mod test {
         ui.until("the routine's chat", |m| summary(m).is_some())
             .await;
         assert_eq!(run(&ui.mirror), Some(RunView::WaitingApproval));
-        // It has waited since its call, after its run began.
-        let since = |m: &Mirror| m.routines[0].waiting_since;
-        let began = ui.mirror.routines[0].last_run.unwrap();
-        assert!(since(&ui.mirror) > Some(began));
-
+        // It has waited in its chat since its call, after its run began.
         let chat = summary(&ui.mirror).unwrap().id;
+        let waiting = |m: &Mirror| m.routines[0].waiting.clone();
+        let WaitingView {
+            chat: waits_in,
+            since,
+        } = waiting(&ui.mirror).unwrap();
+        assert_eq!(waits_in, chat);
+        assert!(since > ui.mirror.routines[0].last_run.unwrap());
+
         client.dispatch(Intent::OpenChat {
             chat: Some(chat.clone()),
         });
@@ -4146,7 +4150,7 @@ mod test {
         });
         ui.until("answering", |m| run(m) == Some(RunView::Queued))
             .await;
-        assert_eq!(since(&ui.mirror), None);
+        assert_eq!(waiting(&ui.mirror), None);
         ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
         ui.until("done", |m| run(m) == Some(RunView::Idle)).await;
     }
