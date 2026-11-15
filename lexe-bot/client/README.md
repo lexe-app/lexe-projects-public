@@ -244,11 +244,11 @@ as on a dev server.
 
 ## Intents
 
-A password, a recovery code and a pasted connection string are each a
-`Secret`, as is the code that `recovery_code` shows: a string in JSON and in
-the bindings, whose `Debug` shows nothing of it. The core reads one only
-where it must: the password's stretch, the code's parse, and the request that
-connects a pasted wallet.
+A password, a recovery code, a pairing code and a pasted connection string
+are each a `Secret`, as is the code that `recovery_code` shows: a string in
+JSON and in the bindings, whose `Debug` shows nothing of it. The core reads
+one only where it must: the password's stretch, the code's parse, the
+pairing, and the request that connects a pasted wallet.
 
 | `kind` | Fields | What comes of it |
 |---|---|---|

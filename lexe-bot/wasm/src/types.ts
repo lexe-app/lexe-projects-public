@@ -524,7 +524,7 @@ code: Secret, password: Secret, } | { "kind": "recovery_code_saved" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
 
 /**
  * An item of a list.
@@ -811,9 +811,9 @@ export type SandboxView = { "kind": "in_force" } | { "kind": "off", why: string,
 export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", expr: string, tz: string, } | { "kind": "unknown" };
 
 /**
- * A secret of the user's: a password, a recovery code or a wallet's
- * connection string. The core exposes it only where it is used, and its
- * `Debug` shows nothing of it.
+ * A secret of the user's: a password, a recovery code, a pairing code or a
+ * wallet's connection string. The core exposes it only where it is used, and
+ * its `Debug` shows nothing of it.
  */
 export type Secret = string;
 

@@ -4957,7 +4957,7 @@ async fn opens_sessions_and_pairs() {
 
     client.dispatch(Intent::Pair {
         home: machine.to_string(),
-        code: "1234".to_owned(),
+        code: Secret::new("1234"),
     });
     watch.until("a malformed code", needs_code(true)).await;
     let wrong = if shown == "0000 0000" {
@@ -4967,7 +4967,7 @@ async fn opens_sessions_and_pairs() {
     };
     client.dispatch(Intent::Pair {
         home: machine.to_string(),
-        code: wrong.to_owned(),
+        code: Secret::new(wrong),
     });
     let checking = Some(HomeState::Unpaired {
         pairing: PairingState::Checking,
@@ -4976,10 +4976,12 @@ async fn opens_sessions_and_pairs() {
         .until("checking", |w| state_of(machine)(w) == checking)
         .await;
     watch.until("a wrong code", needs_code(true)).await;
-    client.dispatch(Intent::Pair {
+    let pair = Intent::Pair {
         home: machine.to_string(),
-        code: shown,
-    });
+        code: Secret::new(shown.as_str()),
+    };
+    assert!(!format!("{pair:?}").contains(&shown));
+    client.dispatch(pair);
     watch
         .until("paired", |w| state_of(machine)(w) == online)
         .await;

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::AccountState,
+    intent::Secret,
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
     view::{
@@ -55,7 +56,7 @@ enum Repair {
 pub(super) enum Command {
     Send(ToHome),
     /// Pairs with the code the home shows, as typed.
-    Pair(String),
+    Pair(Secret),
 }
 
 /// What a session's task waits on.
@@ -510,7 +511,8 @@ impl Ctx {
                     let _ = session.send(&message);
                 }
                 Input::Command(Command::Pair(code)) => {
-                    let paired = session.pair(&mut SysRng::new(), &code);
+                    let paired =
+                        session.pair(&mut SysRng::new(), code.expose());
                     let pairing = match paired {
                         Ok(()) => PairingState::Checking,
                         Err(PairError::InvalidCode) =>

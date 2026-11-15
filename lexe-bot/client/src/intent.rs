@@ -151,7 +151,7 @@ pub enum Intent {
     /// Pairs this device with machine home `home`, with the code it shows.
     Pair {
         home: String,
-        code: String,
+        code: Secret,
     },
     /// Deletes machine home `home` for good, with its name as the user typed
     /// it to confirm, which must be the home's. The cloud home can't be.
@@ -248,9 +248,9 @@ pub enum Intent {
     },
 }
 
-/// A secret of the user's: a password, a recovery code or a wallet's
-/// connection string. The core exposes it only where it is used, and its
-/// `Debug` shows nothing of it.
+/// A secret of the user's: a password, a recovery code, a pairing code or a
+/// wallet's connection string. The core exposes it only where it is used, and
+/// its `Debug` shows nothing of it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(transparent)]

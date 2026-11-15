@@ -86,7 +86,7 @@ pub(crate) enum Effect {
     },
     Pair {
         home: HomeId,
-        code: String,
+        code: Secret,
     },
     /// Deletes machine home `home` once the log has it retired.
     DeleteHome(HomeId),

@@ -1525,8 +1525,8 @@ impl Ctx {
         self.send(&mut world, home, status);
     }
 
-    async fn pair(&self, home: HomeId, code: String) {
-        let digits = code.chars().filter(|c| *c != ' ').collect::<String>();
+    async fn pair(&self, home: HomeId, code: Secret) {
+        let digits = code.expose().replace(' ', "");
         let paired = self.lock().home(home).session;
         if paired {
             return;
@@ -5308,7 +5308,7 @@ mod test {
 
         client.dispatch(Intent::Pair {
             home: laptop.clone(),
-            code: "1111 1111".to_owned(),
+            code: Secret::new("1111 1111"),
         });
         ui.until("wrong code", |m| {
             matches!(
@@ -5321,7 +5321,7 @@ mod test {
         .await;
         client.dispatch(Intent::Pair {
             home: laptop.clone(),
-            code: PAIRING_CODE.to_owned(),
+            code: Secret::new(PAIRING_CODE),
         });
         ui.until("paired", |m| {
             matches!(laptop_state(m), HomeState::Online { .. })
