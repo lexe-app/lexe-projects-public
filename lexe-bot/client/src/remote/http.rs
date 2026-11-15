@@ -216,14 +216,16 @@ impl ApiError {
 
     /// What to tell the user.
     pub fn view(&self) -> ErrorView {
+        // A deletion reads the same wherever the client learns of it.
+        if self.bot_kind() == Some(BotErrorKind::AccountDeleted) {
+            return ErrorView::account_deleted();
+        }
         let kind = match (self, self.bot_kind()) {
             (Self::Network { .. }, _) => ErrorKind::Network,
             (_, Some(BotErrorKind::BadLogin)) => ErrorKind::BadLogin,
             (_, Some(BotErrorKind::RateLimited)) => ErrorKind::RateLimited,
             (_, Some(BotErrorKind::InviteRequired)) => ErrorKind::Invite,
             (_, Some(BotErrorKind::NoCredit)) => ErrorKind::NoCredit,
-            (_, Some(BotErrorKind::AccountDeleted)) =>
-                ErrorKind::AccountDeleted,
             _ => ErrorKind::Other,
         };
         ErrorView::new(kind, self.to_string())

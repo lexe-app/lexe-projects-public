@@ -1410,7 +1410,8 @@ fn payment_pending(payment: &Payment) -> (u16, ErrorResponse) {
     (status, error)
 }
 
-const DELETED: &str = "This account was deleted.";
+/// As lexe.bot words the kind: its doc, without a period.
+const DELETED: &str = "This account was deleted";
 
 /// lexe.bot's answer to any request of a deleted account's.
 fn account_gone() -> (u16, ErrorResponse) {
