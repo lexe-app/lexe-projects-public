@@ -1169,6 +1169,15 @@ pub enum PaymentState {
     /// there is no page to open. It stays so until the server says it was
     /// paid or failed.
     Charging,
+    /// A Lightning invoice for `sats`, which the UI shows to pay from any
+    /// wallet, until it expires at `expires_at`, in unix seconds. Then it
+    /// shows `expired`, though a payment the server says came in time
+    /// still shows `paid`.
+    Invoice {
+        invoice: String,
+        sats: u64,
+        expires_at: u64,
+    },
     /// A charge of the wallet whose answer never came, which may have gone
     /// through. `check_payment` asks again as before, which charges nothing
     /// more if it did: the UI's "Try again". `dismiss_payment` forgets it

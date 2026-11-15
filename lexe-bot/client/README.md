@@ -184,7 +184,9 @@ those of the real client.
   checkout fails as the server's would, and `open_portal` gives
   `https://portal.invalid/`. The connected wallet pays each charge at once,
   unless a `wallet_charge_*` scenario says otherwise, and paying the plan
-  makes its renewal the wallet's.
+  makes its renewal the wallet's. A top-up by invoice shows an invoice that
+  no wallet pays, which expires unpaid 10 minutes later, unless an
+  `invoice_*` scenario settles it.
 - A flow that connects a wallet opens a link on `.invalid`, or a
   `nostr+walletauth` URI, and its wallet connects 3 s later, unless a
   `connect_*` scenario ends it otherwise; `wallet_returned` with any approval
@@ -233,6 +235,8 @@ takes by name, through the same reducers and views as the real client:
 | `connect_expires` | signed in, where nobody approves a wallet's connection: `expired` 3 s after its flow opens |
 | `wallet_charge_slow` | signed in, with no plan and a Lexe wallet connected, which pays each charge 3 s after it is asked: `charging`, then `paid` |
 | `wallet_charge_fails` | signed in, with no plan and a Lexe wallet connected, which refuses each charge 3 s after it is asked: `charging`, then `failed` with the wallet's words |
+| `invoice_paid` | signed in, where each invoice is paid 3 s after it shows |
+| `invoice_expires` | signed in, where each invoice expires unpaid 3 s after it shows |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,
@@ -274,9 +278,9 @@ as on a dev server.
 | `more_credits` | | `credit_history`: its next page, if `more` |
 | `refresh_credits` | | `credit_history`: its first page again |
 | `plan_checkout` | method, one of `can.plan_by` | `credits.payment`: `starting`, then by card `ready` with Stripe's page, by wallet `charging` while the wallet takes a while, then `paid`, `failed` or `expired`; by wallet with no answer, `unconfirmed`; or `failed` at once, with nothing sent, by a method not in `can.plan_by` |
-| `top_up` | cents, method, one of `can.top_up_by` | as for `plan_checkout`, or `failed` at once, with nothing sent, unless by a method in `can.top_up_by` and within the offer's range |
+| `top_up` | cents, method, one of `can.top_up_by` | as for `plan_checkout`, and by invoice `invoice` with the invoice to pay, then `paid` or `expired`; or `failed` at once, with nothing sent, unless by a method in `can.top_up_by` and within the offer's range, or with the server's words for its limit on unpaid invoices |
 | `open_portal` | | `credits.portal`: `starting`, then `ready` with Stripe's page, or `failed` |
-| `check_payment` | | the payment read at once, as when back from its page; an `unconfirmed` one asked again, as it was; with none `ready` or `charging`, the account |
+| `check_payment` | | the payment read at once, as when back from its page; an `unconfirmed` one asked again, as it was; with none `ready`, `charging` or `invoice`, the account |
 | `dismiss_payment` | | `credits.payment` and `credits.portal` cleared, and the payment no longer read; but an `unconfirmed` payment stays, with `cant_check`, until a read of the credit since it was last asked |
 | `connect_lexe` | | `credits.connect`: `starting`, then `open` with the LexeConnect link to open or show as a QR code, then `connected`, `rejected` or `expired`, or `failed` |
 | `connect_nwc` | wallet: `alby`, `alby_go`, `coinos`, `primal`, `zeus` or `other` | as for `connect_lexe`, its link Alby Hub's or Coinos's page, which returns to `/connect/nwc/return`, or else a `nostr+walletauth` URI for the wallet's app |
@@ -347,9 +351,9 @@ the server still has pending 5 minutes after its page closed shows
 `expired`. A payment is this device's alone, until it locks, signs out or
 restarts; the server then answers the next `plan_checkout` with the payment
 still pending. `plan_checkout` and `top_up` do nothing while a payment is
-under way: `starting`, `ready`, `charging` or `unconfirmed`. A checkout
-refused because a card already renews the plan fails, saying to manage it,
-with `can.plan` `manage`.
+under way: `starting`, `ready`, `charging`, `unconfirmed` or `invoice`. A
+checkout refused because a card already renews the plan fails, saying to
+manage it, with `can.plan` `manage`.
 
 A charge of the connected wallet is answered within about 20 s, paid, failed
 or still `charging`, which is read every 10 s, and every minute once it has
@@ -365,6 +369,12 @@ after a restart; one kept for another account, as a sign-out whose clear
 failed leaves, is dropped unshown. Dismissed once a read of the credit
 since it was last asked shows whether it went through, a top-up is
 forgotten.
+
+An invoice for a top-up is read as a page is. It shows `expired` once it
+expires, by this device's clock, but is read on through the 5 minutes after,
+so that one the server says was paid in time still shows `paid`. A top-up by
+invoice for as much as an unpaid one with 2 minutes left gets that one again;
+the server refuses another while 3 are unpaid.
 
 A flow that connects a wallet is read every 3 s while `open` or
 `completing`, until the server says it ended, or a minute past its
@@ -384,7 +394,7 @@ replacing the one connected. Only the server's word connects a wallet:
 | `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not), pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
 | `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; for a cloud home whose computer was deleted, `no_computer` in place of asleep, with `deleted_at` and `next`: `with_plan` while the plan isn't active, and else `when_used`, by the plan, not by what is left to spend; and once it has a new computer, `files_gone_before`, when the one before was deleted, or null. Times are unix seconds. For a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `lexebot` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks`. None while a device that started without a copy of the log first catches up with it |
-| `credits` | the credit, `balance_micro` in USD micro-dollars and `balance` in words; `out_of_credit` while the account can spend nothing, and `why_out`: `no_plan`, `lapsed`, `broken`, `used_up` (the week's allowance and the credit spent) or `unknown`; the `plan` or null: `name`, `state` (`active`, `lapsed`, `broken` or `unknown`), `paid_until`, `renews_by` (`card`, `wallet`, or null where it lapses then), `method` (`card`, `comp`, `dev`, `invoice`, `wallet` or `other`), while active its `allowance` (`percent_used`, `used_up`, `resets_at`), and while lapsed its `comeback` (`months`, `price`, `paid_until`, `breaks_at`); the connected `wallet` or null: `kind` (`lexe`, `nwc` or `other`), `name`, `connected_at`, `expires_at`, and its `standing`: `ready`, `retrying` with `why` the plan's renewal failed and `at` when it is tried again, `revoked` with `why` or `expired`, either until connected again, or `unknown`, a standing this version doesn't know, of which a UI says nothing; the flow this device follows that connects a wallet, `connect`, or null: `by` (`lexe`, `nwc` with the `wallet` picked, null for a flow another page started, or `pasted`) and its `state`: `starting`, `open` with its `link` and `expires_at`, `completing`, `connected`, `rejected` with `why`, `expired`, or `failed` with an error; what the user `can` do, `plan`: `start`, `come_back`, `add_card` or `manage`, and how, of the offer's methods, now: `plan_by`, `card` unless managed at Stripe and `wallet` while the connected one is `ready` or `retrying` but doesn't renew the active plan already, and `top_up_by`, none without an active plan, and `wallet` only while it is `ready` or `retrying`; and `connect_wallet`, as the offer takes a wallet, for the plan or a top-up, whether or not one is connected; and the `offer`: `plan_price`, and a top-up's least, suggested and most, each in cents and in words; the `payment` this device started, or the one under way that it waits on, or null: its `purpose` (`plan` or `top_up`), `method`, `price` in dollars, the plan's `months`, what a top-up `buys` in credits, its cost in `sats` over Lightning once the server says, and its `state`: `starting`, `ready` with the page's `url` and `expires_at`, `charging`, `unconfirmed` with `cant_check`, `paid` with the plan's new `paid_until` (null for a top-up, or a card saved alone), `failed` with an error, or `expired`; and the Customer Portal's page, `portal`, or null: `starting`, `ready` with its `url`, or `failed` with an error. Times are unix seconds. Null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last credit |
+| `credits` | the credit, `balance_micro` in USD micro-dollars and `balance` in words; `out_of_credit` while the account can spend nothing, and `why_out`: `no_plan`, `lapsed`, `broken`, `used_up` (the week's allowance and the credit spent) or `unknown`; the `plan` or null: `name`, `state` (`active`, `lapsed`, `broken` or `unknown`), `paid_until`, `renews_by` (`card`, `wallet`, or null where it lapses then), `method` (`card`, `comp`, `dev`, `invoice`, `wallet` or `other`), while active its `allowance` (`percent_used`, `used_up`, `resets_at`), and while lapsed its `comeback` (`months`, `price`, `paid_until`, `breaks_at`); the connected `wallet` or null: `kind` (`lexe`, `nwc` or `other`), `name`, `connected_at`, `expires_at`, and its `standing`: `ready`, `retrying` with `why` the plan's renewal failed and `at` when it is tried again, `revoked` with `why` or `expired`, either until connected again, or `unknown`, a standing this version doesn't know, of which a UI says nothing; the flow this device follows that connects a wallet, `connect`, or null: `by` (`lexe`, `nwc` with the `wallet` picked, null for a flow another page started, or `pasted`) and its `state`: `starting`, `open` with its `link` and `expires_at`, `completing`, `connected`, `rejected` with `why`, `expired`, or `failed` with an error; what the user `can` do, `plan`: `start`, `come_back`, `add_card` or `manage`, and how, of the offer's methods, now: `plan_by`, `card` unless managed at Stripe and `wallet` while the connected one is `ready` or `retrying` but doesn't renew the active plan already, and `top_up_by`, none without an active plan, and `wallet` only while it is `ready` or `retrying`; and `connect_wallet`, as the offer takes a wallet, for the plan or a top-up, whether or not one is connected; and the `offer`: `plan_price`, and a top-up's least, suggested and most, each in cents and in words; the `payment` this device started, or the one under way that it waits on, or null: its `purpose` (`plan` or `top_up`), `method`, `price` in dollars, the plan's `months`, what a top-up `buys` in credits, its cost in `sats` over Lightning once the server says, and its `state`: `starting`, `ready` with the page's `url` and `expires_at`, `charging`, `unconfirmed` with `cant_check`, `invoice` with the `invoice` to pay, its `sats` and `expires_at`, `paid` with the plan's new `paid_until` (null for a top-up, or a card saved alone), `failed` with an error, or `expired`; and the Customer Portal's page, `portal`, or null: `starting`, `ready` with its `url`, or `failed` with an error. Times are unix seconds. Null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last credit |
 | `credit_history` | null until `open_credits`; then `credits` as of the first page or the account since, whichever is newer, the entries read so far, newest first (kind `payment`, `top_up`, `adjustment`, `compute`, `models` or `other`; `at` in unix seconds, for a day's sum its latest charge; `day` for a day's sum; `micro`, the whole of what was added or used, and `amount`, the same in words with its sign, but null for a `payment` for the plan; `paid`, what a payment or top-up paid, in dollars; a plan payment's `period`, `from` and `to`; for a day's sum, `from`: `allowance`, `credits`, or `both` with the part the credit paid, in words without a sign; an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), whether homes may work unattended, and where the cloud home's key is kept for that (below); null until unlocked |

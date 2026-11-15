@@ -1,8 +1,9 @@
 //! Paying: on Stripe's pages, a checkout for the plan or a top-up, which the
 //! server starts, then reads back from Stripe each time this client reads
 //! it; by the connected wallet, which the server charges, answering within
-//! about 20 seconds with the payment as it is; and the Customer Portal. Only
-//! the server's word marks a payment paid, and no wait fails one.
+//! about 20 seconds with the payment as it is; by a Lightning invoice, for a
+//! top-up; and the Customer Portal. Only the server's word marks a payment
+//! paid, and no wait fails one.
 //!
 //! The server limits the payment routes to 20 calls a minute an account,
 //! from all its devices, refilled one every 3 seconds; each read of a pending
@@ -11,6 +12,11 @@
 //! it has taken [`Ctx::CHARGE_SLOW_AFTER`]; and on `check_payment` at once,
 //! though no sooner than [`Ctx::PAYMENT_MIN_GAP`] after the last read. After
 //! a refusal for the limit, the next read waits [`Ctx::PAYMENT_LIMITED`].
+//!
+//! An invoice for a top-up, which any wallet pays, is read as a page is. It
+//! shows expired once it expires, by this device's clock, but is read
+//! through [`Ctx::PAYMENT_GRACE`], so that a payment the server says came in
+//! time still shows paid.
 //!
 //! A charge of the wallet whose answer is lost may have gone through, so it
 //! is asked again as it was, which the server charges once: a top-up by its
@@ -65,8 +71,8 @@ impl Ctx {
         true => Duration::from_secs(3),
         false => Duration::from_secs(60),
     };
-    /// How long past its page's close a payment the server still has as
-    /// pending is read, before it shows expired.
+    /// How long past its page's close or its invoice's expiry a payment the
+    /// server still has as pending is read.
     pub(super) const PAYMENT_GRACE: Duration = match cfg!(test) {
         true => Duration::from_millis(500),
         false => Duration::from_secs(5 * 60),
@@ -288,19 +294,38 @@ impl Ctx {
             }
             let state =
                 self.read_account(|a| a.state.payment_state(n).cloned());
-            let closes_at = match state {
-                Ok(Some(PaymentState::Ready { expires_at, .. })) =>
-                    Some(expires_at),
-                Ok(Some(PaymentState::Charging)) => None,
+            let Ok(Some(state)) = state else {
+                return;
+            };
+            let invoice = payment
+                .as_ref()
+                .is_some_and(|payment| payment.method == PayMethod::Invoice);
+            // When its page closes or its invoice expires, in unix seconds.
+            let closes_at = match &state {
+                PaymentState::Ready { expires_at, .. }
+                | PaymentState::Invoice { expires_at, .. } => Some(*expires_at),
+                PaymentState::Charging => None,
+                // An invoice shown expired is read through the grace, as one
+                // paid in time may yet show paid.
+                PaymentState::Expired if invoice =>
+                    payment.as_ref().and_then(|payment| payment.expires_at),
                 _ => return,
             };
+            // A page shows expired past the grace, and an invoice once it
+            // expires; neither is read past the grace.
+            let now = self.platform.now_ms();
+            let past = |after: u64| {
+                closes_at
+                    .is_some_and(|closes_at| now > closes_at * 1000 + after)
+            };
             let grace = millis(Self::PAYMENT_GRACE);
-            if closes_at.is_some_and(|closes_at| {
-                self.platform.now_ms() > closes_at * 1000 + grace
-            }) {
+            let expired = past(if invoice { 0 } else { grace });
+            if expired && state != PaymentState::Expired {
                 self.update_account(|account| {
                     account.state.show_payment(n, PaymentState::Expired);
                 });
+            }
+            if past(grace) {
                 return;
             }
 

@@ -177,8 +177,10 @@ struct Servers {
     disconnects: u32,
     /// The account's payments, the first numbered 1.
     payments: Vec<Payment>,
-    /// How long a checkout's page stays open, in seconds, if not an hour.
+    /// How long a checkout's page stays open, in seconds, if not an hour,
+    /// and an invoice, if not 10 minutes.
     page_secs: Option<u64>,
+    invoice_secs: Option<u64>,
     /// How many reads of a payment were answered, and how many more to
     /// refuse for the limit.
     payment_reads: u32,
@@ -628,9 +630,10 @@ impl Servers {
     }
 
     /// Starts a payment, as the server does: a top-up of the request's
-    /// cents, or the plan's month. A card's has its checkout page, and the
-    /// wallet is charged, answering as [`Servers::charge_answer`] says. A
-    /// top-up asked again by its key answers with the payment made for it.
+    /// cents, or the plan's month. A card's has its checkout page, an
+    /// invoice its invoice, and the wallet is charged, answering as
+    /// [`Servers::charge_answer`] says. A top-up asked again by its key
+    /// answers with the payment made for it.
     fn start_payment(
         &mut self,
         bearer: Option<Bearer>,
@@ -663,12 +666,19 @@ impl Servers {
         if let Some(answer) = self.in_flight(purpose, method) {
             return answer;
         }
+        if method == WirePayMethod::Invoice
+            && let Some(answer) = self.unpaid_invoices(cents, now)
+        {
+            return answer;
+        }
 
         let id = self.payments.len() as i64 + 1;
         let card = method == WirePayMethod::Card;
-        let state = match card {
-            true => WireState::Pending,
-            false => self.charge_answer.unwrap_or(WireState::Paid),
+        let invoice = method == WirePayMethod::Invoice;
+        let state = match method {
+            WirePayMethod::Wallet =>
+                self.charge_answer.unwrap_or(WireState::Paid),
+            _ => WireState::Pending,
         };
         let failed = state == WireState::Failed;
         self.payments.push(Payment {
@@ -681,12 +691,18 @@ impl Servers {
             sats: (!card).then(|| cents.unsigned_abs() * 10),
             checkout_url: card
                 .then(|| format!("https://checkout.invalid/pay/{id}")),
-            invoice: None,
-            expires_at: card.then(|| now + self.page_secs.unwrap_or(60 * 60)),
+            invoice: invoice.then(|| format!("lnbc1test{id}")),
+            expires_at: match method {
+                WirePayMethod::Card =>
+                    Some(now + self.page_secs.unwrap_or(60 * 60)),
+                WirePayMethod::Invoice =>
+                    Some(now + self.invoice_secs.unwrap_or(10 * 60)),
+                _ => None,
+            },
             period: None,
             failure: failed.then(|| "The wallet has too little".to_owned()),
         });
-        self.charges += u32::from(!card);
+        self.charges += u32::from(method == WirePayMethod::Wallet);
         if let Some(key) = key {
             self.top_up_keys.insert(key, id);
         }
@@ -724,6 +740,29 @@ impl Servers {
             payment_id: Some(pending.id),
         });
         Some(Err((status, error)))
+    }
+
+    /// The answer to a top-up of `cents` by invoice at `now` while invoices
+    /// are unpaid, as the server gives it: one for as much with 2 minutes
+    /// left, given again, or a refusal with 3.
+    fn unpaid_invoices(&self, cents: i64, now: u64) -> Option<Answer> {
+        let unpaid = self.payments.iter().filter(|payment| {
+            payment.method == WirePayMethod::Invoice
+                && payment.state == WireState::Pending
+                && payment.expires_at.is_some_and(|at| at > now)
+        });
+        let unpaid = unpaid.collect::<Vec<_>>();
+        let same = unpaid.iter().find(|payment| {
+            payment.cents == cents
+                && payment.expires_at.is_some_and(|at| at >= now + 2 * 60)
+        });
+        if let Some(same) = same {
+            return Some(Ok(json!(same)));
+        }
+        let kind = BotErrorKind::InvoicesUnpaid;
+        let error = "Three invoices are unpaid: pay one, or wait for it to \
+                     expire";
+        (unpaid.len() >= 3).then(|| Err(refused(409, kind, error)))
     }
 
     /// Gives what charge `id`, paid at `now`, bought: the plan's month, which
@@ -2029,7 +2068,11 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     topup_default_cents: 2_500,
     topup_max_cents: 100_000,
     plan_methods: vec![WirePayMethod::Card, WirePayMethod::Wallet],
-    topup_methods: vec![WirePayMethod::Card, WirePayMethod::Wallet],
+    topup_methods: vec![
+        WirePayMethod::Card,
+        WirePayMethod::Wallet,
+        WirePayMethod::Invoice,
+    ],
 });
 
 /// Signs up, and says the recovery code is saved; returns it.
@@ -3809,8 +3852,8 @@ async fn pays_by_the_connected_wallet() {
     let paid_until = platform.servers().payments[0].period.map(|p| p.to);
     assert_eq!(shown.state, PaymentState::Paid { paid_until });
     // The wallet renews the plan now, which a card may still pay for.
-    let both = [PayMethod::Card, PayMethod::Wallet];
-    watch.until("the plan", |w| can(w).top_up_by == both).await;
+    let all = [PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice];
+    watch.until("the plan", |w| can(w).top_up_by == all).await;
     assert_eq!(can(&watch).plan_by, [PayMethod::Card]);
 
     client.dispatch(Intent::DismissPayment);
@@ -4051,6 +4094,140 @@ async fn shows_a_refused_charge() {
             )
         })
         .await;
+}
+
+/// A device signed up, with an active plan, that may top up by invoice.
+async fn signed_up_to_top_up() -> (Client, Arc<TestPlatform>, Watch) {
+    let (client, platform) = client();
+    platform.servers().plan = Some(active_plan(true));
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    watch
+        .until("the offer", |w| {
+            let can = w.credits.as_ref().map(|c| &c.can.top_up_by);
+            can.is_some_and(|by| by.contains(&PayMethod::Invoice))
+        })
+        .await;
+    (client, platform, watch)
+}
+
+/// Asks to top up `cents` by invoice.
+fn top_up_by_invoice(client: &Client, cents: i64) {
+    client.dispatch(Intent::TopUp {
+        cents,
+        method: PayMethod::Invoice,
+    });
+}
+
+/// The invoice shown, and when it expires, in unix seconds.
+fn invoice(w: &Watch) -> Option<(&str, u64)> {
+    match payment(w)? {
+        PaymentState::Invoice {
+            invoice,
+            expires_at,
+            ..
+        } => Some((invoice, *expires_at)),
+        _ => None,
+    }
+}
+
+/// A top-up by invoice shows the invoice, which is read until it is paid.
+/// Asked again for as much, with 2 minutes left, it is the same one.
+#[tokio::test]
+async fn tops_up_by_invoice() {
+    let (client, platform, mut watch) = signed_up_to_top_up().await;
+    top_up_by_invoice(&client, 2_500);
+    watch.until("the invoice", |w| invoice(w).is_some()).await;
+    assert_eq!(invoice(&watch).unwrap().0, "lnbc1test1");
+    let shown = watch.credits.as_ref().unwrap().payment.clone().unwrap();
+    assert_eq!(shown.method, PayMethod::Invoice);
+    assert!(matches!(
+        shown.state,
+        PaymentState::Invoice { sats: 25_000, .. }
+    ));
+
+    client.dispatch(Intent::DismissPayment);
+    watch.until("dismissed", |w| payment(w).is_none()).await;
+    top_up_by_invoice(&client, 2_500);
+    watch
+        .until("the same invoice", |w| invoice(w).is_some())
+        .await;
+    assert_eq!(invoice(&watch).unwrap().0, "lnbc1test1");
+    assert_eq!(platform.servers().payments.len(), 1);
+
+    let before = watch.credits.as_ref().unwrap().balance_micro;
+    {
+        let mut servers = platform.servers();
+        servers.payments[0].state = WireState::Paid;
+        servers.balance_micro += 25_000_000;
+    }
+    client.dispatch(Intent::CheckPayment);
+    watch.until("paid", paid).await;
+    watch
+        .until("the credit", |w| {
+            let balance = w.credits.as_ref().unwrap().balance_micro;
+            balance == before + 25_000_000
+        })
+        .await;
+}
+
+/// An invoice shows expired once it expires, by this device's clock, but is
+/// read on through the grace: one the server then says was paid in time
+/// shows paid.
+#[tokio::test]
+async fn reads_an_expired_invoice_through_the_grace() {
+    for late_paid in [false, true] {
+        let (client, platform, mut watch) = signed_up_to_top_up().await;
+        platform.servers().invoice_secs = Some(1);
+        top_up_by_invoice(&client, 2_500);
+        watch.until("the invoice", |w| invoice(w).is_some()).await;
+        let (_, expires_at) = invoice(&watch).unwrap();
+
+        // Past its expiry, which a check reads at once.
+        let expiry = UNIX_EPOCH + Duration::from_secs(expires_at);
+        let past = expiry + Duration::from_millis(100);
+        let wait = past.duration_since(SystemTime::now()).unwrap_or_default();
+        tokio::time::sleep(wait).await;
+        if late_paid {
+            platform.servers().payments[0].state = WireState::Paid;
+        }
+        client.dispatch(Intent::CheckPayment);
+        match late_paid {
+            true => watch.until("paid", paid).await,
+            false => {
+                let expired =
+                    |w: &Watch| payment(w) == Some(&PaymentState::Expired);
+                watch.until("expired", expired).await;
+                servers_hold(&platform, "a read", |s| s.payment_reads == 1)
+                    .await;
+                assert_eq!(payment(&watch), Some(&PaymentState::Expired));
+            }
+        }
+    }
+}
+
+/// With 3 invoices unpaid, a top-up by invoice fails, in the server's
+/// words.
+#[tokio::test]
+async fn refuses_a_fourth_unpaid_invoice() {
+    let (client, platform, mut watch) = signed_up_to_top_up().await;
+    for cents in [1_000, 2_000, 3_000] {
+        top_up_by_invoice(&client, cents);
+        watch.until("the invoice", |w| invoice(w).is_some()).await;
+        client.dispatch(Intent::DismissPayment);
+        watch.until("dismissed", |w| payment(w).is_none()).await;
+    }
+    top_up_by_invoice(&client, 4_000);
+    watch
+        .until("refused", |w| {
+            matches!(
+                payment(w),
+                Some(PaymentState::Failed { error })
+                    if error.message.starts_with("Three invoices are unpaid")
+            )
+        })
+        .await;
+    assert_eq!(platform.servers().payments.len(), 3);
 }
 
 /// The Customer Portal's page opens for an account with a plan, and fails

@@ -454,7 +454,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -656,7 +656,7 @@ export type PaymentPurpose = "plan" | "top_up";
  * it paid, which the client reads while its page is open or its charge
  * under way.
  */
-export type PaymentState = { "kind": "starting" } | { "kind": "ready", url: string, expires_at: number, } | { "kind": "charging" } | { "kind": "unconfirmed", 
+export type PaymentState = { "kind": "starting" } | { "kind": "ready", url: string, expires_at: number, } | { "kind": "charging" } | { "kind": "invoice", invoice: string, sats: number, expires_at: number, } | { "kind": "unconfirmed", 
 /**
  * `dismiss_payment` came before such a read: the UI says the
  * credit can't be checked now.

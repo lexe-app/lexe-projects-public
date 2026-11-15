@@ -89,7 +89,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     topup_default_cents: 2_500,
     topup_max_cents: 100_000,
     plan_methods: vec![PayMethod::Card, PayMethod::Wallet],
-    topup_methods: vec![PayMethod::Card, PayMethod::Wallet],
+    topup_methods: vec![PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice],
 });
 
 /// The password that the fake treats as wrong.
@@ -210,6 +210,11 @@ pub enum Scenario {
     /// Signed in, with no plan and a Lexe wallet connected, which refuses
     /// each charge a few seconds after it is asked.
     WalletChargeFails,
+    /// Signed in, where each invoice is paid a few seconds after it shows.
+    InvoicePaid,
+    /// Signed in, where each invoice expires unpaid a few seconds after it
+    /// shows.
+    InvoiceExpires,
 }
 
 impl FromStr for Scenario {
@@ -546,8 +551,10 @@ impl Ctx {
     const DELTA_INTERVAL: Duration = Duration::from_millis(30);
     /// How long a checkout page stays open, in seconds, as the server's.
     const PAGE_SECS: u64 = 60 * 60;
-    /// How long after its page opens a checkout settles, in seconds, where
-    /// the scenario says how.
+    /// How long an invoice lasts, in seconds, as the server's.
+    const INVOICE_SECS: u64 = 10 * 60;
+    /// How long after its page opens, or its invoice shows, or its charge
+    /// is asked, a payment settles, in seconds, where the scenario says how.
     const SETTLE_SECS: u64 = 3;
     /// The Customer Portal's page, which resolves to nothing: `.invalid`
     /// never does.
@@ -823,7 +830,9 @@ impl Ctx {
             | Scenario::ConnectRejected
             | Scenario::ConnectExpires
             | Scenario::WalletChargeSlow
-            | Scenario::WalletChargeFails => {
+            | Scenario::WalletChargeFails
+            | Scenario::InvoicePaid
+            | Scenario::InvoiceExpires => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -895,7 +904,9 @@ impl Ctx {
             | Scenario::ConnectRejected
             | Scenario::ConnectExpires
             | Scenario::WalletChargeSlow
-            | Scenario::WalletChargeFails => (),
+            | Scenario::WalletChargeFails
+            | Scenario::InvoicePaid
+            | Scenario::InvoiceExpires => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -1114,8 +1125,8 @@ impl Ctx {
     /// Starts payment `n` as the server does, a while later, for
     /// `purchase`. A card's page is paid, fails or closes a few seconds
     /// after it opens, as the scenario says, or else closes unpaid when it
-    /// would. The wallet pays a charge at once, or after a few seconds pays
-    /// or refuses it, as the scenario says.
+    /// would; an invoice likewise. The wallet pays a charge at once, or
+    /// after a few seconds pays or refuses it, as the scenario says.
     async fn pay(&self, n: u64, purchase: Purchase) {
         self.platform.sleep(Self::LATENCY).await;
         let Some(client) = self.client.upgrade() else {
@@ -1129,6 +1140,12 @@ impl Ctx {
             (PayMethod::Wallet, Scenario::WalletChargeFails) =>
                 (Self::SETTLE_SECS, PaymentState::Failed),
             (PayMethod::Wallet, _) => (0, PaymentState::Paid),
+            (PayMethod::Invoice, Scenario::InvoicePaid) =>
+                (Self::SETTLE_SECS, PaymentState::Paid),
+            (PayMethod::Invoice, Scenario::InvoiceExpires) =>
+                (Self::SETTLE_SECS, PaymentState::Expired),
+            (PayMethod::Invoice, _) =>
+                (Self::INVOICE_SECS, PaymentState::Expired),
             (_, Scenario::CheckoutPaid) =>
                 (Self::SETTLE_SECS, PaymentState::Paid),
             (_, Scenario::CheckoutFails) =>
@@ -1167,10 +1184,14 @@ impl Ctx {
             client.update_account(|account| {
                 shown = matches!(
                     account.state.payment_state(n),
-                    Some(view::PaymentState::Ready { .. })
+                    Some(
+                        view::PaymentState::Ready { .. }
+                            | view::PaymentState::Invoice { .. }
+                    )
                 );
             });
-            // A page no longer shown is never paid, but a charge goes on.
+            // A page or an invoice no longer shown is never paid, but a
+            // charge goes on.
             if !charge && !shown {
                 return;
             }
@@ -2626,9 +2647,9 @@ impl World {
     }
 
     /// A new pending payment by `method`, as the server starts it: a
-    /// `top_up` of cents, or what the plan owes. A card's page closes at
-    /// `closes_at`, in unix seconds. None for a card while one is saved for
-    /// an active plan, whose renewals it pays.
+    /// `top_up` of cents, or what the plan owes. A card's page closes, or an
+    /// invoice expires, at `closes_at`, in unix seconds. None for a card
+    /// while one is saved for an active plan, whose renewals it pays.
     fn start_payment(
         &mut self,
         top_up: Option<i64>,
@@ -2636,6 +2657,7 @@ impl World {
         closes_at: u64,
     ) -> Option<Payment> {
         let card = method == PayMethod::Card;
+        let invoice = method == PayMethod::Invoice;
         let (purpose, periods) = match (top_up, &self.plan) {
             (Some(_), _) => (PaymentPurpose::TopUp, 0),
             (None, Some(plan)) if plan.state == PlanState::Active =>
@@ -2663,8 +2685,9 @@ impl World {
                 .then(|| cents.unsigned_abs() * Self::SATS_PER_CENT),
             checkout_url: card
                 .then(|| format!("https://checkout.invalid/pay/{id}")),
-            invoice: None,
-            expires_at: card.then_some(closes_at),
+            // Not an invoice any wallet would pay: it doesn't parse.
+            invoice: invoice.then(|| format!("lnbc1fake{id}")),
+            expires_at: (card || invoice).then_some(closes_at),
             period: None,
             failure: None,
         })
@@ -3992,6 +4015,8 @@ mod test {
             ("connect_expires", Scenario::ConnectExpires),
             ("wallet_charge_slow", Scenario::WalletChargeSlow),
             ("wallet_charge_fails", Scenario::WalletChargeFails),
+            ("invoice_paid", Scenario::InvoicePaid),
+            ("invoice_expires", Scenario::InvoiceExpires),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -4275,7 +4300,7 @@ mod test {
             assert_eq!(credits.out_of_credit, why_out.is_some());
             assert_eq!(credits.can.plan, plan_action, "{scenario:?}");
             let top_up_by = match top_up {
-                true => vec![PayMethod::Card],
+                true => vec![PayMethod::Card, PayMethod::Invoice],
                 false => Vec::new(),
             };
             assert_eq!(credits.can.top_up_by, top_up_by, "{scenario:?}");
@@ -4574,7 +4599,10 @@ mod test {
         let credits = ui.mirror.credits.clone().unwrap();
         assert_eq!(credits.why_out, None);
         assert_eq!(credits.can.plan, PlanAction::Manage);
-        assert_eq!(credits.can.top_up_by, [PayMethod::Card]);
+        assert_eq!(
+            credits.can.top_up_by,
+            [PayMethod::Card, PayMethod::Invoice]
+        );
         ui.until("the payment", newest(CreditKind::Payment)).await;
 
         client.dispatch(Intent::DismissPayment);
@@ -4605,7 +4633,10 @@ mod test {
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.clone().unwrap();
-        assert_eq!(credits.can.top_up_by, [PayMethod::Card, PayMethod::Wallet]);
+        assert_eq!(
+            credits.can.top_up_by,
+            [PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice]
+        );
         client.dispatch(Intent::TopUp {
             cents: 2_500,
             method: PayMethod::Wallet,
@@ -4654,6 +4685,49 @@ mod test {
             let renews_by = plan.and_then(|plan| plan.renews_by);
             let wallet_renews = failure.is_none().then_some(RenewsBy::Wallet);
             assert_eq!(renews_by, wallet_renews, "{scenario:?}");
+        }
+    }
+
+    /// A top-up by invoice shows the invoice, which is paid or expires a few
+    /// seconds later, as the scenario says.
+    #[tokio::test(start_paused = true)]
+    async fn tops_up_by_invoice_as_each_scenario_says() {
+        let paid = PaymentState::Paid { paid_until: None };
+        let cases = [
+            (Scenario::InvoicePaid, paid, 25_000_000),
+            (Scenario::InvoiceExpires, PaymentState::Expired, 0),
+        ];
+        for (scenario, settled, added) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            let credits = ui.mirror.credits.clone().unwrap();
+            assert!(credits.can.top_up_by.contains(&PayMethod::Invoice));
+            client.dispatch(Intent::TopUp {
+                cents: 2_500,
+                method: PayMethod::Invoice,
+            });
+            ui.until("the invoice", |m| {
+                payment(m).is_some_and(|p| {
+                    matches!(p.state, PaymentState::Invoice { .. })
+                })
+            })
+            .await;
+            let paying = payment(&ui.mirror).unwrap().clone();
+            assert_eq!(paying.sats, Some(25_000));
+            let PaymentState::Invoice { invoice, sats, .. } = paying.state
+            else {
+                unreachable!("An invoice");
+            };
+            assert!(invoice.starts_with("lnbc1fake"));
+            assert_eq!(sats, 25_000);
+
+            ui.until("settled", |m| {
+                payment(m).is_some_and(|p| p.state == settled)
+            })
+            .await;
+            let balance = ui.mirror.credits.as_ref().unwrap().balance_micro;
+            assert_eq!(balance, credits.balance_micro + added, "{scenario:?}");
         }
     }
 

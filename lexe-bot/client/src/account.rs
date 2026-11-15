@@ -1552,7 +1552,7 @@ impl Purchase {
 
 impl Paying {
     /// Under way, so that another payment waits: starting, its page open,
-    /// charging or unconfirmed.
+    /// charging, unconfirmed or its invoice shown.
     pub fn under_way(&self) -> bool {
         matches!(
             self.state,
@@ -1560,14 +1560,18 @@ impl Paying {
                 | PaymentState::Ready { .. }
                 | PaymentState::Charging
                 | PaymentState::Unconfirmed { .. }
+                | PaymentState::Invoice { .. }
         )
     }
 
-    /// Read while shown, as its page is open or its charge under way.
+    /// Read while shown, as its page is open, its charge under way or its
+    /// invoice shown.
     pub fn followed(&self) -> bool {
         matches!(
             self.state,
-            PaymentState::Ready { .. } | PaymentState::Charging
+            PaymentState::Ready { .. }
+                | PaymentState::Charging
+                | PaymentState::Invoice { .. }
         )
     }
 
@@ -1758,8 +1762,8 @@ impl Credits {
         }
     }
 
-    /// Of `methods`, the offer's, those this client pays by now: by card,
-    /// and by the connected wallet while it can pay.
+    /// Of `methods`, the offer's, those this client pays by now: by card or
+    /// invoice, and by the connected wallet while it can pay.
     fn usable<'a>(
         &self,
         methods: &'a [api::PayMethod],
@@ -1774,7 +1778,7 @@ impl Credits {
         methods
             .iter()
             .filter(move |method| match method {
-                api::PayMethod::Card => true,
+                api::PayMethod::Card | api::PayMethod::Invoice => true,
                 api::PayMethod::Wallet => wallet_pays,
                 _ => false,
             })
@@ -1943,6 +1947,17 @@ mod helpers {
             api::PaymentState::Pending
                 if payment.method == api::PayMethod::Wallet =>
                 PaymentState::Charging,
+            api::PaymentState::Pending
+                if payment.method == api::PayMethod::Invoice =>
+                match (&payment.invoice, payment.sats, payment.expires_at) {
+                    (Some(invoice), Some(sats), Some(expires_at)) =>
+                        PaymentState::Invoice {
+                            invoice: invoice.clone(),
+                            sats,
+                            expires_at,
+                        },
+                    _ => error("The server gave no invoice to pay."),
+                },
             api::PaymentState::Pending =>
                 match (&payment.checkout_url, payment.expires_at) {
                     (Some(url), Some(expires_at)) => PaymentState::Ready {
