@@ -74,6 +74,12 @@ Dollars show only where money changes hands, and in the core's words too:
 `dollarWords(cents)` says a price, `$25`, `$12.50` or `$1,000`
 (`credit::dollars`), and `topUpCreditWords(cents)` the credit a top-up of
 that many cents buys, `25,000 credits` (`credit::top_up_words`).
+`qrCode(data)` gives the modules of a QR code for a link or an invoice,
+`size` a side and whether each is `dark`, row by row from the top left, or
+`null` past 2,953 bytes (`qr::encode`). It is at least 77 modules a side, by
+the Lexe wallet's rule, so that short data draws at the scale of an
+invoice's; it has no quiet zone, so the UI leaves a margin of 4 modules or
+more around it.
 
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.

@@ -678,6 +678,20 @@ comeback: ComebackView | null, };
 export type PortalView = { "kind": "starting" } | { "kind": "ready", url: string, } | { "kind": "failed", error: ErrorView, };
 
 /**
+ * A QR code's modules, without the quiet zone: the UI leaves a margin of 4
+ * modules or more around them.
+ */
+export type QrCode = { 
+/**
+ * Modules a side.
+ */
+size: number, 
+/**
+ * Each module, row by row from the top left: whether it is dark.
+ */
+dark: Array<boolean>, };
+
+/**
  * What pays for a plan's next month.
  */
 export type RenewsBy = "card" | "wallet";

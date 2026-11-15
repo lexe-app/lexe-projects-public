@@ -14,6 +14,7 @@
 //! - [`view`]: the view models.
 //! - [`markdown`]: messages parsed into blocks, as they stream.
 //! - [`password`]: a new password's check, as the user types it.
+//! - [`qr`]: QR codes, which the UIs draw.
 //! - [`platform`]: tasks, time, network and storage, natively or in a browser.
 //! - `fake`, with the `fake` feature: a client with an in-memory account and a
 //!   scripted agent, so that a UI can be built and shown with no server.
@@ -34,6 +35,7 @@ pub mod intent;
 pub mod markdown;
 pub mod password;
 pub mod platform;
+pub mod qr;
 pub mod update;
 pub mod view;
 

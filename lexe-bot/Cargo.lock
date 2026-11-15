@@ -1169,6 +1169,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast_qr"
+version = "0.12.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16e326670ab63ef13c7699301dbb3441573ba3288e83c3bb9efaacc91a33fd01"
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1889,6 +1895,7 @@ version = "0.0.0"
 dependencies = [
  "dcap-qvl",
  "der 0.8.3",
+ "fast_qr",
  "futures-channel",
  "futures-core",
  "futures-util",

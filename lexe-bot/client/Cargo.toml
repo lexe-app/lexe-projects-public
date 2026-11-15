@@ -31,6 +31,7 @@ lexe-sha256 = { workspace = true }
 
 dcap-qvl = { workspace = true }
 der = { workspace = true }
+fast_qr = { workspace = true }
 futures-channel = { workspace = true }
 futures-core = { workspace = true }
 pulldown-cmark = { workspace = true }

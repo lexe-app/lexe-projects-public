@@ -24,6 +24,7 @@ dcap-qvl = { version = "0.7.1", default-features = false, features = [
     "std",
 ] }
 der = { version = "0.8", features = ["alloc"] }
+fast_qr = { version = "0.12", default-features = false }
 futures-channel = "0.3"
 futures-core = "0.3"
 futures-executor = "0.3"
