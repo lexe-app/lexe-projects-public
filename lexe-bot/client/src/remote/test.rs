@@ -3872,12 +3872,11 @@ async fn pays_by_the_connected_wallet() {
     let before = watch.credits.as_ref().unwrap().balance_micro;
     top_up_by_wallet(&client);
     watch
-        .until("the credit", |w| {
+        .until("the top-up paid, and its credit", |w| {
             let balance = w.credits.as_ref().unwrap().balance_micro;
-            balance == before + 25_000_000
+            paid(w) && balance == before + 25_000_000
         })
         .await;
-    assert!(paid(&watch));
     {
         let servers = platform.servers();
         assert_eq!(servers.charges, 2);
