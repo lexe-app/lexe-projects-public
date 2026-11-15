@@ -6490,3 +6490,72 @@ async fn sends_typing_once_per_focus_or_send() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(*received.lock().unwrap(), expected);
 }
+
+/// A sign-out whose clear failed leaves the account's replica and outbox
+/// on the device. The next account to sign in sees none of its chats or
+/// homes, and sends none of its records.
+#[tokio::test]
+async fn shows_and_sends_nothing_a_failed_clear_left() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let signed_out = |cleared: bool| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::SignedOut { error, .. }) =>
+                error.is_none() == cleared,
+            _ => false,
+        }
+    };
+
+    // The other account, signed out of as it should be.
+    sign_up(&client, &mut watch).await;
+    let other = *platform.servers().accounts.keys().next().unwrap();
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+
+    // This account: a chat synced, then one the server doesn't take, then a
+    // sign-out whose clear fails.
+    sign_up(&client, &mut watch).await;
+    let (this, home) = platform
+        .servers()
+        .owners
+        .iter()
+        .find(|(_, owner)| **owner != other)
+        .map(|(home, owner)| (*owner, *home))
+        .unwrap();
+    watch.until("this account's home", shows(home)).await;
+    let send = |text: &str| Intent::Send {
+        chat: None,
+        text: text.to_owned(),
+        model: None,
+    };
+    client.dispatch(send("Synced"));
+    watch.until("a chat", |w| w.chats.len() == 1).await;
+    log_holds(&platform, this, 2).await;
+    platform.servers().refuse_appends = true;
+    client.dispatch(send("Unsent"));
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    platform.clearing.fails.store(true, Ordering::SeqCst);
+    client.dispatch(Intent::SignOut);
+    watch
+        .until("signed out, uncleared", signed_out(false))
+        .await;
+    platform.clearing.fails.store(false, Ordering::SeqCst);
+    platform.servers().refuse_appends = false;
+
+    client.dispatch(Intent::SignIn {
+        account: other.to_string(),
+        password: PASSWORD.to_owned(),
+    });
+    watch.until("the other account", Watch::ready).await;
+    let synced =
+        |w: &Watch| !matches!(w.sync(), None | Some(SyncState::Connecting));
+    watch.until("its sync", synced).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(watch.chats.is_empty());
+    assert!(watch.homes.iter().all(|h| h.id != home.to_string()));
+    let servers = platform.servers();
+    assert_eq!(servers.logs[&other].len(), 1);
+    assert_eq!(servers.logs[&this].len(), 2);
+}
