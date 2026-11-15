@@ -19,6 +19,7 @@
 //! - `POST /v1/auth`, signed: [`SignedRequest`] of [`AuthRequest`] →
 //!   [`AuthResponse`].
 //! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
+//! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
 //! - `POST /v1/log/append`, account or agent: [`AppendRequest`] →
 //!   [`AppendResponse`].
@@ -303,6 +304,14 @@ pub struct SetPasswordRequest {
     pub auth_secret: AuthSecret,
     pub sealed_seed: SealedSeed,
     pub sealed_wallet_seed: Option<SealedSeed>,
+}
+
+/// `POST /v1/account/delete`: deletes the account, at once and for good.
+/// A token alone is any device left unlocked, so the user proves the
+/// password again, with its auth secret as at `login/finish`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeleteAccountRequest {
+    pub auth_secret: AuthSecret,
 }
 
 /// `GET /v1/account`: the caller's account.
@@ -1306,6 +1315,9 @@ pub enum BotErrorKind {
     /// 3 invoices for top-ups are unpaid: pay one, or wait until one
     /// expires.
     InvoicesUnpaid = 117,
+    /// The account was deleted, so its tokens, keys and sockets are refused
+    /// for good: forget it and sign out.
+    AccountDeleted = 118,
 }
 
 /// An empty body: `{}`.
@@ -1328,7 +1340,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1358,6 +1370,7 @@ impl BotErrorKind {
         Self::PaymentPending,
         Self::NoComputer,
         Self::InvoicesUnpaid,
+        Self::AccountDeleted,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -1653,6 +1666,11 @@ mod test {
         let json =
             json!({ "account": 1_234_567_890, "auth_secret": "01".repeat(32) });
         assert_eq!(serde_json::to_value(&finish).unwrap(), json);
+        let delete = DeleteAccountRequest {
+            auth_secret: AuthSecret::new(Secret::new([1; 32])),
+        };
+        let json = json!({ "auth_secret": "01".repeat(32) });
+        assert_eq!(serde_json::to_value(&delete).unwrap(), json);
         assert_round_trips(
             &LoginFinishResponse {
                 sealed_seed: SealedSeed(vec![1]),
@@ -2339,6 +2357,7 @@ mod test {
         let error = serde_json::from_value::<ErrorResponse>(json).unwrap();
         assert_eq!(error.data, Some(ErrorData::default()));
         assert_eq!(BotErrorKind::InvoicesUnpaid.code(), 117);
+        assert_eq!(BotErrorKind::AccountDeleted.code(), 118);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
