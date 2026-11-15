@@ -339,7 +339,7 @@ pub async fn logout(
 /// place of the home's earlier one, which it records.
 pub fn install(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
     start::ensure_socket_fits(state_dir)?;
-    helpers::config(state_dir)?;
+    start::read_machine_config(state_dir)?;
     let service = Service::new(name)?;
     // One service runs a home.
     let earlier = Service::of(state_dir, None)?;
@@ -379,7 +379,7 @@ pub async fn status(
 ) -> anyhow::Result<()> {
     // It reads the home's secrets from the vault.
     memory::guard()?;
-    let config = helpers::config(state_dir)?;
+    let config = start::read_machine_config(state_dir)?;
     let service = Service::of(state_dir, service)?;
     println!("home      {}", config.home);
     println!("account   {}", config.account);
@@ -783,15 +783,6 @@ mod helpers {
             .context(
                 "lexebot asks for the password on a terminal, and has none",
             )
-    }
-
-    /// The config of the home at `state_dir`, which must be one.
-    pub(super) fn config(state_dir: &Path) -> anyhow::Result<HomeConfig> {
-        if !state_dir.join(MachineFiles::CONFIG).exists() {
-            let dir = state_dir.display();
-            bail!("No home at {dir}: `lexebot login` makes this machine one");
-        }
-        start::read_machine_config(state_dir)
     }
 
     /// `text` as the terminal may show it: newlines and tabs as they are,

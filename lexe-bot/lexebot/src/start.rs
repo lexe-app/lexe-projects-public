@@ -69,6 +69,12 @@ pub struct RunLock {
     _file: fs::File,
 }
 
+/// No home in a state directory: no login made one, or a logout or the
+/// account's deletion forgot it.
+#[derive(Debug, thiserror::Error)]
+#[error("No home at {0}: `lexebot login` makes this machine one")]
+pub struct NoHome(String);
+
 /// Another `lexebot run` holds the state directory's [`RunLock`].
 #[derive(Debug, thiserror::Error)]
 #[error("Another lexebot runs the home at {0}")]
@@ -164,8 +170,8 @@ impl Start {
 
     /// A machine home's start, from its state directory's `config.json`
     /// and its vault, of kind `vault_kind`. Fails first with [`LongSocket`]
-    /// if its socket can't bind, then with [`AnotherRuns`] if a daemon runs
-    /// it, before it reads the vault.
+    /// if its socket can't bind, then with [`NoHome`] without a home, then
+    /// with [`AnotherRuns`] if a daemon runs it, before it reads the vault.
     pub fn machine(
         state_dir: &Path,
         vault_kind: VaultKind,
@@ -254,8 +260,13 @@ pub unsafe fn forget_env() {
 }
 
 /// The config in machine home `state_dir`, which `lexebot login` wrote.
+/// Fails with [`NoHome`] if there is none.
 pub fn read_machine_config(state_dir: &Path) -> anyhow::Result<HomeConfig> {
-    helpers::read_config(&state_dir.join(MachineFiles::CONFIG))
+    let path = state_dir.join(MachineFiles::CONFIG);
+    if !path.exists() {
+        return Err(NoHome(state_dir.display().to_string()).into());
+    }
+    helpers::read_config(&path)
 }
 
 /// Refuses the state directory `state_dir` if its socket's path is too long
@@ -532,6 +543,18 @@ mod test {
         let error = Start::machine(&dir, VaultKind::Files).err().unwrap();
         assert!(error.is::<LongSocket>(), "{error:#}");
         assert!(!dir.join(MachineFiles::RUN_LOCK).exists());
+    }
+
+    /// `lexebot run` finds no home in a state directory without
+    /// `config.json`, or none at all, before it takes the home's lock.
+    #[test]
+    fn run_finds_no_home() {
+        let temp = tempfile::tempdir().unwrap();
+        for dir in [temp.path().to_owned(), temp.path().join("none")] {
+            let error = Start::machine(&dir, VaultKind::Files).err().unwrap();
+            assert!(error.is::<NoHome>(), "{error:#}");
+            assert!(!dir.join(MachineFiles::RUN_LOCK).exists());
+        }
     }
 
     /// `lexebot run`'s start keeps the process out of core dumps before it

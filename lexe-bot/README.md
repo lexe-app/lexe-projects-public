@@ -292,6 +292,9 @@ keeps here.
 One `lexebot run` runs a home: it holds `run.lock` in the state directory for
 as long as it runs, and a second one exits at once, cleanly, so that a
 service doesn't start it again, and leaves the first's socket alone.
+One with no home in its state directory, as after the account's deletion,
+exits at once, cleanly, too, so that a service left installed only says so
+at each start.
 Logout removes the service, stops the `lexebot` that answers on the home's
 socket, and proves that none is left by taking `run.lock` itself; it
 fails, changing nothing more, if it can't within 30 s.
