@@ -806,6 +806,9 @@ pub struct CreditsView {
     pub why_out: Option<WhyOut>,
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanView>,
+    /// Its connected wallet, if any, which pays for the plan and top-ups
+    /// over Lightning.
+    pub wallet: Option<WalletView>,
     /// What the user may do now.
     pub can: CanView,
     pub offer: OfferView,
@@ -844,8 +847,8 @@ pub struct PlanView {
     pub state: PlanState,
     /// When the months paid for end, in unix seconds.
     pub paid_until: u64,
-    /// Whether a payment is due then. If not, the plan lapses then.
-    pub renews: bool,
+    /// What pays for the next month then. If none, the plan lapses then.
+    pub renews_by: Option<RenewsBy>,
     /// How the last month was paid for.
     pub method: PayMethod,
     /// While active, this week's allowance.
@@ -872,7 +875,20 @@ pub enum PlanState {
     Unknown,
 }
 
-/// How a plan's month was paid for.
+/// What pays for a plan's next month.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RenewsBy {
+    /// A card, by its subscription at Stripe.
+    Card,
+    /// The connected wallet, which lexe.bot charges as the months paid for
+    /// end.
+    Wallet,
+}
+
+/// How a plan or a payment is paid.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -919,6 +935,55 @@ pub struct ComebackView {
     /// When the plan breaks, in unix seconds: from then the next payment
     /// starts afresh, owing nothing.
     pub breaks_at: u64,
+}
+
+/// The account's connected wallet.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct WalletView {
+    pub kind: WalletKind,
+    pub name: String,
+    /// In unix seconds.
+    pub connected_at: u64,
+    /// When its connection expires, in unix seconds, if it does.
+    pub expires_at: Option<u64>,
+    pub standing: WalletStanding,
+}
+
+/// How a wallet is connected.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WalletKind {
+    /// LexeConnect, to a Lexe wallet.
+    Lexe,
+    /// Nostr Wallet Connect.
+    Nwc,
+    /// A kind this version doesn't know.
+    Other,
+}
+
+/// Whether a wallet can pay, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WalletStanding {
+    /// It pays when charged.
+    Ready,
+    /// It failed the plan's renewal, as `why` says, which is tried again at
+    /// `at`, in unix seconds.
+    Retrying { why: String, at: u64 },
+    /// Its connection was revoked, or can't be opened, as `why` says: it
+    /// pays nothing until it is connected again.
+    Revoked { why: String },
+    /// Its connection expired at `expires_at`: it pays nothing until it is
+    /// connected again.
+    Expired,
+    /// A standing this version doesn't know, of which the UI says nothing.
+    Unknown,
 }
 
 /// What the user may do now.

@@ -10,7 +10,7 @@ use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop, Offer,
-        Payment, Period, PlanStatus,
+        Payment, Period, PlanStatus, WalletStatus,
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
@@ -37,8 +37,9 @@ use crate::{
         HomeState, HomeView, MissedView, ModelView, NextComputer,
         NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
         PaymentView, PeriodView, PlanAction, PlanState, PlanView, PortalView,
-        RoutineView, RunView, SandboxView, ScheduleView, SettingsView,
-        SyncState, SyncView, TurnOutcome, WaitingView, WhyOut,
+        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
+        SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
+        WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -1465,6 +1466,7 @@ pub(crate) struct Credits {
     pub spendable_micro: i64,
     pub plan: Option<PlanStatus>,
     pub offer: Offer,
+    pub wallet: Option<WalletStatus>,
     /// A checkout found a card subscription paying for the plan, which this
     /// read didn't show.
     pub card_subscription: bool,
@@ -1477,6 +1479,7 @@ impl From<&BotAccount> for Credits {
             spendable_micro: account.spendable_micro,
             plan: account.plan.clone(),
             offer: account.offer.clone(),
+            wallet: account.wallet.clone(),
             card_subscription: false,
         }
     }
@@ -1489,6 +1492,7 @@ impl From<&CreditsResponse> for Credits {
             spendable_micro: page.spendable_micro,
             plan: page.plan.clone(),
             offer: page.offer.clone(),
+            wallet: page.wallet.clone(),
             card_subscription: false,
         }
     }
@@ -1523,6 +1527,7 @@ impl Credits {
             out_of_credit: why_out.is_some(),
             why_out,
             plan: self.plan.as_ref().map(helpers::plan_view),
+            wallet: self.wallet.as_ref().map(helpers::wallet_view),
             can: CanView {
                 plan: self.plan_action(),
                 top_up: self.plan_active(),
@@ -1588,10 +1593,46 @@ mod helpers {
                 api::PlanState::Unknown => PlanState::Unknown,
             },
             paid_until: plan.paid_until,
-            renews: plan.renews,
+            renews_by: match plan.renews_by {
+                Some(api::PayMethod::Card) => Some(RenewsBy::Card),
+                Some(api::PayMethod::Wallet) => Some(RenewsBy::Wallet),
+                // The wire's renewals are by card or wallet alone.
+                _ => None,
+            },
             method: pay_method(plan.method),
             allowance: plan.allowance.as_ref().map(allowance_view),
             comeback,
+        }
+    }
+
+    /// `wallet`, as its user sees it.
+    pub(super) fn wallet_view(wallet: &WalletStatus) -> WalletView {
+        let standing = match &wallet.standing {
+            api::WalletStanding::Ready => WalletStanding::Ready,
+            api::WalletStanding::Retrying {
+                problem,
+                next_attempt_at,
+            } => WalletStanding::Retrying {
+                why: problem.clone(),
+                at: *next_attempt_at,
+            },
+            api::WalletStanding::Revoked { problem } =>
+                WalletStanding::Revoked {
+                    why: problem.clone(),
+                },
+            api::WalletStanding::Expired => WalletStanding::Expired,
+            api::WalletStanding::Unknown => WalletStanding::Unknown,
+        };
+        WalletView {
+            kind: match wallet.kind {
+                api::WalletKind::Lexe => WalletKind::Lexe,
+                api::WalletKind::Nwc => WalletKind::Nwc,
+                api::WalletKind::Unknown => WalletKind::Other,
+            },
+            name: wallet.name.clone(),
+            connected_at: wallet.connected_at,
+            expires_at: wallet.expires_at,
+            standing,
         }
     }
 

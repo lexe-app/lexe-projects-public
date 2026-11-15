@@ -333,6 +333,11 @@ why_out: WhyOut | null,
  */
 plan: PlanView | null, 
 /**
+ * Its connected wallet, if any, which pays for the plan and top-ups
+ * over Lightning.
+ */
+wallet: WalletView | null, 
+/**
  * What the user may do now.
  */
 can: CanView, offer: OfferView, 
@@ -414,7 +419,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -594,7 +599,7 @@ export type PairingState = { "kind": "needs_code",
 error: ErrorView | null, } | { "kind": "checking" };
 
 /**
- * How a plan's month was paid for.
+ * How a plan or a payment is paid.
  */
 export type PayMethod = "card" | "comp" | "dev" | "invoice" | "wallet" | "other";
 
@@ -651,9 +656,9 @@ export type PlanView = { name: string, state: PlanState,
  */
 paid_until: number, 
 /**
- * Whether a payment is due then. If not, the plan lapses then.
+ * What pays for the next month then. If none, the plan lapses then.
  */
-renews: boolean, 
+renews_by: RenewsBy | null, 
 /**
  * How the last month was paid for.
  */
@@ -671,6 +676,11 @@ comeback: ComebackView | null, };
  * Stripe's page for the card and the renewal, tagged by its `kind`.
  */
 export type PortalView = { "kind": "starting" } | { "kind": "ready", url: string, } | { "kind": "failed", error: ErrorView, };
+
+/**
+ * What pays for a plan's next month.
+ */
+export type RenewsBy = "card" | "wallet";
 
 /**
  * A prompt that a home runs on a schedule.
@@ -863,6 +873,29 @@ since: number, };
  * How far waking the cloud desktop is.
  */
 export type WakeStep = "placing" | "verifying" | "provisioning" | "starting";
+
+/**
+ * How a wallet is connected.
+ */
+export type WalletKind = "lexe" | "nwc" | "other";
+
+/**
+ * Whether a wallet can pay, tagged by its `kind`.
+ */
+export type WalletStanding = { "kind": "ready" } | { "kind": "retrying", why: string, at: number, } | { "kind": "revoked", why: string, } | { "kind": "expired" } | { "kind": "unknown" };
+
+/**
+ * The account's connected wallet.
+ */
+export type WalletView = { kind: WalletKind, name: string, 
+/**
+ * In unix seconds.
+ */
+connected_at: number, 
+/**
+ * When its connection expires, in unix seconds, if it does.
+ */
+expires_at: number | null, standing: WalletStanding, };
 
 /**
  * Why an account can spend nothing.

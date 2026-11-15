@@ -26,7 +26,8 @@ use lexe_bot_core::{
         PlanCheckoutRequest, PlanState, PlanStatus, PortalResponse,
         PutDesktopRequest, PutHomeRequest, ReadResponse, SealedRecord,
         SetPasswordRequest, SignedPayload, SignedRequest, SignupResponse,
-        TokenMessage, TopUpRequest,
+        TokenMessage, TopUpRequest, WalletKind as WireWalletKind,
+        WalletStanding as WireStanding, WalletStatus,
     },
     ids::{
         AccountNumber, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
@@ -102,9 +103,9 @@ use crate::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
         CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
         HomeState, MissedView, NextComputer, NotKeptReason, PairingState,
-        PaymentState, PlanAction, PortalView, RunView, ScheduleView,
+        PaymentState, PlanAction, PortalView, RenewsBy, RunView, ScheduleView,
         SessionStep, SessionTask, SessionView, SyncState, TurnOutcome,
-        WaitingView, WakeStep, WhyOut,
+        WaitingView, WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -153,6 +154,7 @@ struct Servers {
     /// balance. A wake or a turn is refused at or below zero.
     spendable_micro: Option<i64>,
     plan: Option<PlanStatus>,
+    wallet: Option<WalletStatus>,
     /// The account's payments, the first numbered 1.
     payments: Vec<Payment>,
     /// How long a checkout's page stays open, in seconds, if not an hour.
@@ -449,7 +451,7 @@ impl Servers {
             plan: self.plan.clone(),
             offer: OFFER,
             homes: homes.collect(),
-            wallet: None,
+            wallet: self.wallet.clone(),
         }))
     }
 
@@ -567,7 +569,7 @@ impl Servers {
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
             offer: OFFER,
-            wallet: None,
+            wallet: self.wallet.clone(),
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
         }))
@@ -2714,6 +2716,90 @@ async fn shows_the_accounts_credit() {
         })
         .await;
     assert_eq!(watch.errors, []);
+}
+
+/// The connected wallet shows as the server says it, and follows it: one
+/// that pays, one whose renewal of the plan failed and is tried again, and
+/// one revoked; and the plan says what renews it.
+#[tokio::test]
+async fn shows_the_connected_wallet() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    {
+        let mut servers = platform.servers();
+        servers.plan = Some(PlanStatus {
+            renews_by: Some(PayMethod::Wallet),
+            method: PayMethod::Wallet,
+            card_saved: false,
+            ..active_plan(true)
+        });
+        servers.wallet = Some(WalletStatus {
+            kind: WireWalletKind::Nwc,
+            name: "Alby Hub".to_owned(),
+            connected_at: 1_799_000_000,
+            expires_at: Some(1_830_536_000),
+            standing: WireStanding::Ready,
+        });
+    }
+    sign_up(&client, &mut watch).await;
+    let wallet = |w: &Watch| w.credits.as_ref()?.wallet.clone();
+    let standing = |standing: WalletStanding| {
+        move |w: &Watch| wallet(w).map(|w| w.standing) == Some(standing.clone())
+    };
+    watch.until("the wallet", |w| wallet(w).is_some()).await;
+    let shown = WalletView {
+        kind: WalletKind::Nwc,
+        name: "Alby Hub".to_owned(),
+        connected_at: 1_799_000_000,
+        expires_at: Some(1_830_536_000),
+        standing: WalletStanding::Ready,
+    };
+    assert_eq!(wallet(&watch), Some(shown));
+    let renews_by = |w: &Watch| w.credits.as_ref()?.plan.as_ref()?.renews_by;
+    assert_eq!(renews_by(&watch), Some(RenewsBy::Wallet));
+
+    let why = "The wallet has too little to pay $25";
+    platform.servers().wallet.as_mut().unwrap().standing =
+        WireStanding::Retrying {
+            problem: why.to_owned(),
+            next_attempt_at: 1_802_620_800,
+        };
+    let retrying = WalletStanding::Retrying {
+        why: why.to_owned(),
+        at: 1_802_620_800,
+    };
+    watch.until("the renewal retried", standing(retrying)).await;
+
+    // Revoked, it renews nothing.
+    let why = "The connection was revoked in the wallet";
+    {
+        let mut servers = platform.servers();
+        let wallet = servers.wallet.as_mut().unwrap();
+        wallet.standing = WireStanding::Revoked {
+            problem: why.to_owned(),
+        };
+        let plan = servers.plan.as_mut().unwrap();
+        plan.renews = false;
+        plan.renews_by = None;
+    }
+    let revoked = WalletStanding::Revoked {
+        why: why.to_owned(),
+    };
+    watch.until("revoked", standing(revoked)).await;
+    watch.until("no renewal", |w| renews_by(w).is_none()).await;
+
+    // Past its expiry, or in a state this version doesn't know, it shows
+    // what the server said, and no more.
+    for (wire, shown) in [
+        (WireStanding::Expired, WalletStanding::Expired),
+        (WireStanding::Unknown, WalletStanding::Unknown),
+    ] {
+        platform.servers().wallet.as_mut().unwrap().standing = wire;
+        watch.until("its standing", standing(shown)).await;
+    }
+
+    platform.servers().wallet = None;
+    watch.until("disconnected", |w| wallet(w).is_none()).await;
 }
 
 /// Out of credit, waking the cloud home is refused for it, and a turn

@@ -35,7 +35,8 @@ use lexe_bot_core::{
         AlarmOutcome, Allowance, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
         DeletedDesktop, Offer, PayMethod, Payment, PaymentPurpose,
-        PaymentState, Period, PlanState, PlanStatus,
+        PaymentState, Period, PlanState, PlanStatus, WalletKind,
+        WalletStanding, WalletStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -181,6 +182,19 @@ pub enum Scenario {
     /// Signed in, with the cloud home on a new computer, the one before
     /// deleted ten days ago.
     ComputerNew,
+    /// Signed in, with a wallet connected by LexeConnect, which renews the
+    /// plan.
+    WalletConnected,
+    /// Signed in, with the plan's renewal by the connected wallet failed
+    /// within its grace, and tried again in a few hours.
+    WalletRetrying,
+    /// Signed in, with the connected wallet's connection revoked, so that
+    /// it renews nothing until connected again.
+    WalletRevoked,
+    /// Signed in, with the connected wallet's connection expired yesterday,
+    /// so that it pays nothing until connected again, though it still
+    /// renews the plan.
+    WalletExpired,
 }
 
 impl FromStr for Scenario {
@@ -259,6 +273,37 @@ impl Client {
                 plan.method = PayMethod::Comp;
                 plan.card_saved = false;
             }
+            Scenario::WalletConnected => world.wallet_renews(now),
+            Scenario::WalletRetrying => {
+                // Its first try failed as the months ended.
+                plan.paid_until = now / 1000 - 3 * 60 * 60;
+                world.wallet_renews(now);
+                let wallet = world.wallet.as_mut().expect("Connected");
+                wallet.standing = WalletStanding::Retrying {
+                    problem: "The wallet has too little to pay $25".to_owned(),
+                    next_attempt_at: now / 1000 + 5 * 60 * 60,
+                };
+            }
+            Scenario::WalletRevoked => {
+                world.wallet_renews(now);
+                let wallet = world.wallet.as_mut().expect("Connected");
+                wallet.standing = WalletStanding::Revoked {
+                    problem: "The connection was revoked in the wallet"
+                        .to_owned(),
+                };
+                // A revoked connection renews nothing.
+                let plan = world.plan.as_mut().expect("Seeded");
+                plan.renews = false;
+                plan.renews_by = None;
+            }
+            Scenario::WalletExpired => {
+                world.wallet_renews(now);
+                let wallet = world.wallet.as_mut().expect("Connected");
+                wallet.kind = WalletKind::Nwc;
+                wallet.name = "Alby Hub".to_owned();
+                wallet.expires_at = Some(now / 1000 - day);
+                wallet.standing = WalletStanding::Expired;
+            }
             Scenario::DepositKept => world.deposit(now, KEY_HOST, 20 * day),
             Scenario::DepositEarlier => {
                 world.deposit(now, EARLIER_KEY_HOST, 9 * day);
@@ -313,9 +358,11 @@ struct World {
     account: AccountNumber,
     email: Option<String>,
     balance_micro: i64,
-    /// The credit history, newest first, and the plan.
+    /// The credit history, newest first, the plan, and the connected
+    /// wallet.
     history: Vec<CreditEntry>,
     plan: Option<PlanStatus>,
+    wallet: Option<WalletStatus>,
     /// The credit history's pages, by their offset, whose first read
     /// failed, in [`Scenario::CreditsFail`].
     failed_pages: BTreeSet<usize>,
@@ -731,7 +778,11 @@ impl Ctx {
             | Scenario::RoutineMissed
             | Scenario::ComputerDeleted
             | Scenario::ComputerDeletedActive
-            | Scenario::ComputerNew => {
+            | Scenario::ComputerNew
+            | Scenario::WalletConnected
+            | Scenario::WalletRetrying
+            | Scenario::WalletRevoked
+            | Scenario::WalletExpired => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -795,7 +846,11 @@ impl Ctx {
             | Scenario::RoutineMissed
             | Scenario::ComputerDeleted
             | Scenario::ComputerDeletedActive
-            | Scenario::ComputerNew => (),
+            | Scenario::ComputerNew
+            | Scenario::WalletConnected
+            | Scenario::WalletRetrying
+            | Scenario::WalletRevoked
+            | Scenario::WalletExpired => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -1109,7 +1164,7 @@ impl Ctx {
                 spendable_micro: world.spendable_micro(),
                 plan: world.plan.clone(),
                 offer: OFFER,
-                wallet: None,
+                wallet: world.wallet.clone(),
                 entries: world.history[start..end].to_vec(),
                 next: (end < len)
                     .then(|| format!("{}{end}", Self::PAGE_PREFIX)),
@@ -2018,6 +2073,7 @@ impl World {
                 }),
                 comeback: None,
             }),
+            wallet: None,
             failed_pages: BTreeSet::new(),
             payments: 0,
             ids: 0,
@@ -2257,6 +2313,23 @@ impl World {
         seed.tool_call("shell", &script::shell("date"), Some(Gate::Approval));
     }
 
+    /// Connects a Lexe wallet a month before `now`, in unix milliseconds,
+    /// which paid the last month and renews the plan in a card's stead.
+    fn wallet_renews(&mut self, now: u64) {
+        let plan = self.plan.as_mut().expect("Every account's");
+        plan.renews = true;
+        plan.renews_by = Some(PayMethod::Wallet);
+        plan.method = PayMethod::Wallet;
+        plan.card_saved = false;
+        self.wallet = Some(WalletStatus {
+            kind: WalletKind::Lexe,
+            name: "Lexe".to_owned(),
+            connected_at: now / 1000 - Self::MONTH_SECS,
+            expires_at: None,
+            standing: WalletStanding::Ready,
+        });
+    }
+
     /// This device's record, at `now` in unix milliseconds, of a copy of the
     /// cloud home's key on the key host `cert_key`, which lasts `lasts`
     /// seconds more.
@@ -2323,6 +2396,7 @@ impl World {
             spendable_micro: self.spendable_micro(),
             plan: self.plan.clone(),
             offer: OFFER,
+            wallet: self.wallet.clone(),
             card_subscription: false,
         }
     }
@@ -3086,8 +3160,9 @@ mod test {
             CreditsView, DeletionState, DepositView, DrawnFrom, ErrorView,
             HomeView, MissedView, ModelView, NotKeptReason, PayMethod,
             PaymentState, PaymentView, PlanAction, PlanState, PortalView,
-            RoutineView, RunView, SandboxView, ScheduleView, SessionView,
-            SettingsView, ToolStatus, TurnOutcome, WaitingView, WhyOut,
+            RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
+            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
+            WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -3676,6 +3751,10 @@ mod test {
             ("computer_deleted", Scenario::ComputerDeleted),
             ("computer_deleted_active", Scenario::ComputerDeletedActive),
             ("computer_new", Scenario::ComputerNew),
+            ("wallet_connected", Scenario::WalletConnected),
+            ("wallet_retrying", Scenario::WalletRetrying),
+            ("wallet_revoked", Scenario::WalletRevoked),
+            ("wallet_expired", Scenario::WalletExpired),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -3966,7 +4045,7 @@ mod test {
             };
             match scenario {
                 Scenario::SignedIn => {
-                    assert!(plan.renews);
+                    assert_eq!(plan.renews_by, Some(RenewsBy::Card));
                     assert_eq!(plan.method, PayMethod::Card);
                     let allowance = plan.allowance.unwrap();
                     assert_eq!(allowance.percent_used, 40);
@@ -3985,11 +4064,71 @@ mod test {
                         (2, "$50")
                     );
                 }
-                Scenario::PlanCancelled => assert!(!plan.renews),
+                Scenario::PlanCancelled => assert_eq!(plan.renews_by, None),
                 Scenario::PlanComped =>
                     assert_eq!(plan.method, PayMethod::Comp),
                 _ => unreachable!("Not a case"),
             }
+        }
+    }
+
+    /// Each wallet scenario shows the connected wallet as it stands: one
+    /// that pays renews the plan, as do one whose renewal is tried again and
+    /// one expired, while a revoked one renews nothing.
+    #[tokio::test(start_paused = true)]
+    async fn shows_the_connected_wallet() {
+        let cases = [
+            (Scenario::SignedIn, None),
+            (Scenario::WalletConnected, Some(WalletStanding::Ready)),
+            (
+                Scenario::WalletRetrying,
+                Some(WalletStanding::Retrying {
+                    why: "The wallet has too little to pay $25".to_owned(),
+                    at: 0,
+                }),
+            ),
+            (
+                Scenario::WalletRevoked,
+                Some(WalletStanding::Revoked {
+                    why: "The connection was revoked in the wallet".to_owned(),
+                }),
+            ),
+            (Scenario::WalletExpired, Some(WalletStanding::Expired)),
+        ];
+        for (scenario, standing) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            let credits = ui.mirror.credits.clone().unwrap();
+            let plan = credits.plan.unwrap();
+            let Some(standing) = standing else {
+                assert_eq!(credits.wallet, None);
+                assert_eq!(plan.renews_by, Some(RenewsBy::Card));
+                continue;
+            };
+            let wallet = credits.wallet.unwrap();
+            let (kind, name) = match scenario {
+                Scenario::WalletExpired => (WalletKind::Nwc, "Alby Hub"),
+                _ => (WalletKind::Lexe, "Lexe"),
+            };
+            assert_eq!((wallet.kind, wallet.name.as_str()), (kind, name));
+            let expires = wallet.expires_at.is_some();
+            assert_eq!(expires, scenario == Scenario::WalletExpired);
+            assert_eq!(plan.method, PayMethod::Wallet);
+            // The next try's time is a few hours on, which only it says.
+            let shown = match wallet.standing {
+                WalletStanding::Retrying { why, at } => {
+                    assert!(at > plan.paid_until, "{scenario:?}");
+                    WalletStanding::Retrying { why, at: 0 }
+                }
+                standing => standing,
+            };
+            assert_eq!(shown, standing, "{scenario:?}");
+            let renews_by = match scenario {
+                Scenario::WalletRevoked => None,
+                _ => Some(RenewsBy::Wallet),
+            };
+            assert_eq!(plan.renews_by, renews_by, "{scenario:?}");
         }
     }
 
