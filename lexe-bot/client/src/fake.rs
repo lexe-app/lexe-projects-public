@@ -2894,6 +2894,7 @@ impl World {
             number: self.account,
             email: self.email.clone(),
             changing_password: false,
+            deletion: None,
             keys: Arc::new(Keys::from_seed_bytes(self.seed)),
             epoch: 0,
             state,

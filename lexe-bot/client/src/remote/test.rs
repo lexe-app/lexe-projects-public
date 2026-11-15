@@ -20,9 +20,9 @@ use lexe_bot_core::{
         Account as BotAccount, AlarmOutcome, AlarmStatus, Allowance,
         AppendRequest, AppendResponse, AuthResponse, BotErrorKind, ConnectFlow,
         ConnectStarted, ConnectState as FlowState, CreditEntry,
-        CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop,
-        ErrorData, ErrorResponse, HomeStatus, LiveStart, LogEntry,
-        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        CreditKind as CreditEntryKind, CreditsResponse, DeleteAccountRequest,
+        DeletedDesktop, ErrorData, ErrorResponse, HomeStatus, LiveStart,
+        LogEntry, LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
         LoginStartResponse, NwcCompleteRequest, NwcPasteRequest,
         NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
@@ -105,13 +105,14 @@ use crate::{
     },
     update::Update,
     view::{
-        ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
-        ConnectBy, ConnectState, ConnectView, CreditKind, DeletionState,
-        DepositView, ErrorKind, ErrorView, HomeState, MissedView, NextComputer,
-        NotKeptReason, NwcWallet, PairingState, PayMethod, PaymentState,
-        PlanAction, PortalView, RenewsBy, RunView, ScheduleView, SessionStep,
-        SessionTask, SessionView, SyncState, TurnOutcome, WaitingView,
-        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
+        AccountDeletion, ApprovalMode, Block, BlockContent, ChatSummary,
+        ComputerView, ConnectBy, ConnectState, ConnectView, CreditKind,
+        DeletionState, DepositView, ErrorKind, ErrorView, HomeState,
+        MissedView, NextComputer, NotKeptReason, NwcWallet, PairingState,
+        PayMethod, PaymentState, PlanAction, PortalView, RenewsBy, RunView,
+        ScheduleView, SessionStep, SessionTask, SessionView, SyncState,
+        TurnOutcome, WaitingView, WakeStep, WalletKind, WalletStanding,
+        WalletView, WhyOut,
     },
 };
 
@@ -133,8 +134,13 @@ struct Servers {
     deleted_accounts: BTreeSet<AccountNumber>,
     /// Refuses the requests under this path as for a deleted account.
     gone_on: Option<&'static str>,
-    /// Holds changes of the password until cleared.
+    /// Holds changes of the password, and deletions of the account, until
+    /// cleared.
     hold_password: bool,
+    hold_delete: bool,
+    /// Loses the answer to the next deletion of the account, which goes
+    /// through.
+    lose_delete_answer: bool,
     /// Bearer tokens: lexe.bot's, by account, and lexe.cloud's, by user.
     tokens: BTreeMap<String, Bearer>,
     homes: BTreeMap<HomeId, PutHomeRequest>,
@@ -359,6 +365,8 @@ impl Servers {
             (Method::Delete, "/v1/wallet") => self.disconnect_wallet(bearer),
             (Method::Put, "/v1/account/password") =>
                 self.set_password(bearer, &body),
+            (Method::Post, "/v1/account/delete") =>
+                self.account_delete(bearer, &body),
             (Method::Put, path) if path.ends_with("/desktop") =>
                 self.put_desktop(bearer, path, &body, now),
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
@@ -551,6 +559,25 @@ impl Servers {
         account.kdf = request.kdf;
         account.auth_hash = request.auth_secret.sha256();
         account.sealed_seed = request.sealed_seed;
+        Ok(json!({}))
+    }
+
+    /// Deletes the account, unless the password is another's, or while a
+    /// charge of the wallet is in flight, which the refusal names.
+    fn account_delete(
+        &mut self,
+        bearer: Option<Bearer>,
+        body: &[u8],
+    ) -> Answer {
+        let number = bot_account(bearer)?;
+        let request = parse::<DeleteAccountRequest>(body)?;
+        if self.accounts[&number].auth_hash != request.auth_secret.sha256() {
+            return Err(refused(401, BotErrorKind::BadLogin, "Bad login"));
+        }
+        if let Some(charge) = self.charging() {
+            return Err(payment_pending(charge));
+        }
+        self.delete_account(number);
         Ok(json!({}))
     }
 
@@ -756,10 +783,7 @@ impl Servers {
         purpose: PaymentPurpose,
         method: WirePayMethod,
     ) -> Option<Answer> {
-        let pending = self.payments.iter().find(|payment| {
-            payment.method == WirePayMethod::Wallet
-                && payment.state == WireState::Pending
-        })?;
+        let pending = self.charging()?;
         let plans = purpose == PaymentPurpose::Plan
             && pending.purpose == PaymentPurpose::Plan;
         let by_wallet = method == WirePayMethod::Wallet;
@@ -769,12 +793,15 @@ impl Servers {
         if !by_wallet && !plans {
             return None;
         }
-        let kind = BotErrorKind::PaymentPending;
-        let (status, mut error) = refused(409, kind, "A payment is under way");
-        error.data = Some(ErrorData {
-            payment_id: Some(pending.id),
-        });
-        Some(Err((status, error)))
+        Some(Err(payment_pending(pending)))
+    }
+
+    /// The wallet's charge in flight, if any.
+    fn charging(&self) -> Option<&Payment> {
+        self.payments.iter().find(|payment| {
+            payment.method == WirePayMethod::Wallet
+                && payment.state == WireState::Pending
+        })
     }
 
     /// The answer to a top-up of `cents` by invoice at `now` while invoices
@@ -1373,6 +1400,16 @@ fn refused(status: u16, kind: BotErrorKind, msg: &str) -> (u16, ErrorResponse) {
     (status, ErrorResponse::new(kind, msg))
 }
 
+/// The refusal while `payment` is in flight, which names it.
+fn payment_pending(payment: &Payment) -> (u16, ErrorResponse) {
+    let kind = BotErrorKind::PaymentPending;
+    let (status, mut error) = refused(409, kind, "A payment is under way");
+    error.data = Some(ErrorData {
+        payment_id: Some(payment.id),
+    });
+    (status, error)
+}
+
 const DELETED: &str = "This account was deleted.";
 
 /// lexe.bot's answer to any request of a deleted account's.
@@ -1828,6 +1865,8 @@ impl Platform for TestPlatform {
                     || (url.ends_with("/v1/account") && servers.hold_homes)
                     || (url.ends_with("/v1/account/password")
                         && servers.hold_password)
+                    || (url.ends_with("/v1/account/delete")
+                        && servers.hold_delete)
             };
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1839,6 +1878,11 @@ impl Platform for TestPlatform {
             if request.url.ends_with("/v1/signup") && servers.lose_signup_answer
             {
                 servers.lose_signup_answer = false;
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
+            if url.ends_with("/v1/account/delete") && servers.lose_delete_answer
+            {
+                servers.lose_delete_answer = false;
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
             let pays = url.ends_with("/v1/topups")
@@ -2200,6 +2244,14 @@ fn forgotten(notice: ErrorView) -> impl Fn(&Watch) -> bool {
     }
 }
 
+/// The account's deletion, while it is ready.
+fn deletion(w: &Watch) -> Option<&AccountDeletion> {
+    match &w.session {
+        Some(SessionView::Ready { account }) => account.deletion.as_ref(),
+        _ => None,
+    }
+}
+
 /// A client on another device of the same account, signed in.
 async fn sign_in_elsewhere(
     platform: &TestPlatform,
@@ -2426,6 +2478,120 @@ async fn signs_out_once_the_device_is_clear() {
     client.dispatch(Intent::SignOut);
     watch.until("signed out again", signed_out(false)).await;
     assert_eq!(kept().await.unwrap(), None);
+}
+
+/// Deleting the account stretches the password, then asks lexe.bot, while
+/// the device keeps all of it; once lexe.bot deletes it, the device forgets
+/// it and says so. One deletion runs at a time, and only a refused one is
+/// dismissed.
+#[tokio::test]
+async fn deletes_the_account_with_its_password() {
+    let (client, platform, mut watch) = signed_up().await;
+    let kept = || platform.native.load("account".to_owned());
+    let delete = || Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    };
+    let deleting = || {
+        client.inner().read(|state| match &state.session {
+            crate::client::Session::Ready(account) =>
+                account.deletion == Some(AccountDeletion::Deleting),
+            _ => false,
+        })
+    };
+
+    platform.servers().hold_delete = true;
+    client.dispatch(delete());
+    let at = |at: AccountDeletion| move |w: &Watch| deletion(w) == Some(&at);
+    watch
+        .until("stretching", at(AccountDeletion::Stretching))
+        .await;
+    watch.until("deleting", at(AccountDeletion::Deleting)).await;
+    client.dispatch(delete());
+    client.dispatch(Intent::DismissAccountDeletion);
+    assert!(deleting());
+    assert!(kept().await.unwrap().is_some());
+
+    platform.servers().hold_delete = false;
+    watch
+        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .await;
+    assert_eq!(kept().await.unwrap(), None);
+    assert_eq!(platform.servers().deleted_accounts.len(), 1);
+}
+
+/// A deletion refused for a wrong password or a payment under way leaves
+/// the account as it was, saying why until dismissed; once the payment
+/// ends, the next goes through.
+#[tokio::test]
+async fn keeps_an_account_whose_deletion_was_refused() {
+    let plan = Some(active_plan(true));
+    let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
+    let kept = || platform.native.load("account".to_owned());
+    let refused = |error: ErrorView| {
+        let refused = AccountDeletion::Refused { error };
+        move |w: &Watch| deletion(w) == Some(&refused)
+    };
+
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new("not the password"),
+    });
+    watch
+        .until(
+            "wrong",
+            refused(ErrorView::new(ErrorKind::BadLogin, "Wrong password")),
+        )
+        .await;
+    client.dispatch(Intent::DismissAccountDeletion);
+    watch
+        .until("dismissed", |w| w.ready() && deletion(w).is_none())
+        .await;
+
+    platform.servers().charge_answer = Some(WireState::Pending);
+    top_up_by_wallet(&client);
+    let charging = |w: &Watch| payment(w) == Some(&PaymentState::Charging);
+    watch.until("charging", charging).await;
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    });
+    let pending = refused(ErrorView::payment_pending());
+    watch.until("a payment", pending).await;
+    assert!(kept().await.unwrap().is_some());
+
+    platform.servers().payments[0].state = WireState::Paid;
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .await;
+}
+
+/// lexe.bot's answer that the account was deleted counts as done: after a
+/// deletion's lost answer, lexe.bot's next answer forgets the account, and
+/// a deletion asked of an account already deleted is done.
+#[tokio::test]
+async fn takes_an_account_already_deleted_as_deleted() {
+    let (client, platform, mut watch) = signed_up().await;
+    let kept = || platform.native.load("account".to_owned());
+    platform.servers().lose_delete_answer = true;
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("forgotten", forgotten(ErrorView::account_deleted()))
+        .await;
+    assert_eq!(kept().await.unwrap(), None);
+
+    // Deleted while this device heard nothing of it.
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    platform.servers().deleted_accounts.insert(number);
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .await;
 }
 
 /// An account deleted elsewhere is forgotten on each device signed in to
@@ -3726,6 +3892,12 @@ async fn keeps_passwords_and_the_code_nowhere() {
         password: Secret::new(RECOVERED),
     });
     watch.until("recovered", Watch::ready).await;
+    dispatch(Intent::DeleteAccount {
+        password: Secret::new(RECOVERED),
+    });
+    watch
+        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .await;
 
     // Every update sent, every request, and every value stored.
     let mut sent = Vec::new();

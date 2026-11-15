@@ -623,6 +623,7 @@ impl Ctx {
             number: account.number,
             email: account.email.clone(),
             changing_password: false,
+            deletion: None,
             keys: Arc::new(keys),
             epoch,
             state,

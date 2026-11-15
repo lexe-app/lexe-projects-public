@@ -808,6 +808,7 @@ mod bench {
             number: AccountNumber::new(1_234_567_890).unwrap(),
             email: None,
             changing_password: false,
+            deletion: None,
             keys: Arc::new(keys),
             epoch: 0,
             state,

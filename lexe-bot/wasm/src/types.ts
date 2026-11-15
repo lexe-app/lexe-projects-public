@@ -3,6 +3,12 @@
 // `LEXE_BOT_UPDATE_TYPES=1` to update it.
 
 /**
+ * Where a `delete_account` is, tagged by its `kind`. Once it is done, the
+ * session is `signed_out`.
+ */
+export type AccountDeletion = { "kind": "stretching" } | { "kind": "deleting" } | { "kind": "refused", error: ErrorView, };
+
+/**
  * The unlocked account.
  */
 export type AccountView = { 
@@ -15,6 +21,10 @@ number: string, email: string | null,
  * how it ended.
  */
 changing_password: boolean, 
+/**
+ * A `delete_account` under way, or why the last was refused.
+ */
+deletion: AccountDeletion | null, 
 /**
  * How this device's copy of the account's log stands.
  */
@@ -519,7 +529,7 @@ account: string,
 /**
  * As typed: case, spaces and dashes don't matter.
  */
-code: Secret, password: Secret, } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
+code: Secret, password: Secret, } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
 /**
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.

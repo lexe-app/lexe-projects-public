@@ -60,6 +60,15 @@ pub enum Intent {
         current: Secret,
         password: Secret,
     },
+    /// Deletes the account for good, with its password, as the account's
+    /// `deletion` shows. Once lexe.bot deletes it, the device forgets it,
+    /// and the session is `signed_out`. Nothing while a deletion is under
+    /// way.
+    DeleteAccount {
+        password: Secret,
+    },
+    /// Clears a `deletion` that was refused.
+    DismissAccountDeletion,
 
     // --- Chats --- //
     /// Shows a chat, or none.

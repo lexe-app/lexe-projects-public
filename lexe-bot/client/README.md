@@ -261,6 +261,8 @@ pairing, and the request that connects a pasted wallet.
 | `unlock` | password | `session`: `ready`, or `locked` with an error |
 | `lock`, `sign_out` | | `session`: `locked`, or working on `sign_out`, then `signed_out` |
 | `change_password` | current, password | `ready`'s `changing_password`, then `password_changed` |
+| `delete_account` | password | `ready`'s `deletion`: `stretching`, then `deleting`; then `session`: `signed_out`, or `deletion`: `refused` with an error. Nothing while one is under way |
+| `dismiss_account_deletion` | | a `refused` `deletion`: null |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
 | `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block |
 | `stop` | chat | a `turn_end` block |
@@ -321,6 +323,13 @@ account may yet be made from it.
 account, with an error if clearing it failed; another `sign_out` tries again.
 Meanwhile the session is `working` on `sign_out`, at step `clearing`, so
 nothing can be sent.
+`delete_account` deletes the account for good, and the device keeps all of
+it until lexe.bot has. A wrong password (`bad_login`), a payment under way, a
+rate limit or no answer leaves the account `ready`, its `deletion` `refused`
+saying why. Asking again after no answer is safe, as an account already
+deleted counts as done. Once it is deleted, the device forgets it as
+`sign_out` does, and shows `signed_out` with an error of kind
+`account_deleted`, "Your account was deleted.".
 An account deleted elsewhere is forgotten in the same way. Once deleted,
 lexe.bot refuses all of its requests, `/auth` included, and closes its
 sockets, and the first refusal that reaches the device ends the session. It
@@ -401,7 +410,7 @@ replacing the one connected. Only the server's word connects a wallet:
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` that the account was deleted), `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked`, `open_elsewhere`, `failed` |
+| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` that the account was deleted), `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync and `deletion`), `locked`, `open_elsewhere`, `failed` |
 | `chats` | every chat, newest first: title, when it changed, `run`, as `chat` has it, and pending |
 | `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not), pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

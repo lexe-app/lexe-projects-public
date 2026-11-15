@@ -7,10 +7,10 @@ use std::time::Duration;
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AuthResponse, BotErrorKind, CloudSignup,
-        CloudSponsorResponse, Empty, HomeStatus, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-        PutHomeRequest, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupRequest, SignupResponse,
+        CloudSponsorResponse, DeleteAccountRequest, Empty, HomeStatus,
+        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        LoginStartResponse, PutHomeRequest, SetPasswordRequest, SignedPayload,
+        SignedRequest, SignupRequest, SignupResponse,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -39,7 +39,7 @@ use crate::{
         Ctx, StoredAccount, TaskError, Unlocked, auth_request, http::ApiError,
         sessions::MadeHome,
     },
-    view::{ErrorKind, ErrorView, SessionStep, SessionTask},
+    view::{AccountDeletion, ErrorKind, ErrorView, SessionStep, SessionTask},
 };
 
 /// What a password stretched into.
@@ -101,6 +101,8 @@ impl Ctx {
             Intent::SignOut => self.sign_out().await,
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
+            Intent::DeleteAccount { password } =>
+                self.delete_account(password).await,
             Intent::DiscardSignUp => {
                 if let Err(e) = self.keep_sign_up(None).await {
                     self.error(e);
@@ -661,6 +663,67 @@ impl Ctx {
         };
         let error = changed.await.err().map(|e| e.view());
         self.update(|state| state.password_changed(error));
+    }
+
+    // --- Deleting the account --- //
+
+    /// Deletes the account, once lexe.bot takes its password, then forgets
+    /// it as signing out does. A refusal, or no answer, leaves it as it was.
+    async fn delete_account(&self, password: Secret) {
+        let Some(me) = self.lock().unlocked.clone() else {
+            return;
+        };
+        let epoch = me.epoch;
+        let ctx = self.with_me(Some(me));
+        let deleted = async {
+            // The account's kdf, as lexe.bot has it now: another device may
+            // have changed the password.
+            let number = ctx.read_account(|account| account.number)?;
+            let request = LoginStartRequest { account: number };
+            let start = ctx
+                .bot
+                .post::<_, LoginStartResponse>("/login/start", &request, None)
+                .await?;
+            let stretched = ctx.stretch(password, start.kdf).await?;
+
+            // A lock or a sign-out since stops it before it asks.
+            ctx.check_current()?;
+            let deleting = Some(AccountDeletion::Deleting);
+            ctx.update_account(|account| account.deletion = deleting);
+            let token = ctx.token().await?;
+            let request = DeleteAccountRequest {
+                auth_secret: stretched.auth,
+            };
+            ctx.bot
+                .post::<_, Empty>("/account/delete", &request, Some(&token))
+                .await?;
+            Ok::<_, TaskError>(())
+        };
+
+        let error = match deleted.await {
+            Ok(()) => None,
+            Err(TaskError::Api(e)) => match e.bot_kind() {
+                // Deleted already, as when an answer was lost: done.
+                Some(BotErrorKind::AccountDeleted) => None,
+                Some(BotErrorKind::BadLogin) =>
+                    Some(ErrorView::new(ErrorKind::BadLogin, "Wrong password")),
+                Some(BotErrorKind::PaymentPending) =>
+                    Some(ErrorView::payment_pending()),
+                _ => Some(e.view()),
+            },
+            Err(TaskError::Stopped) => return,
+            Err(e) => Some(e.view()),
+        };
+        match error {
+            None => {
+                let notice = ErrorView::account_deleted_here();
+                self.forget_deleted(epoch, notice).await
+            }
+            Some(error) => {
+                let refused = Some(AccountDeletion::Refused { error });
+                ctx.update_account(|account| account.deletion = refused);
+            }
+        }
     }
 
     // --- Helpers --- //

@@ -35,11 +35,11 @@ use crate::{
     platform::{MaybeSendSync, Platform},
     update::Update,
     view::{
-        AccountView, ApprovalMode, Block, ChatSummary, ChatView, ConnectBy,
-        ConnectState, CreditHistoryView, CreditsView, ErrorKind, ErrorView,
-        HomeView, ModelView, NwcWallet, PayMethod, PaymentState, PortalView,
-        RoutineView, ScheduleView, SessionStep, SessionTask, SessionView,
-        SettingsView,
+        AccountDeletion, AccountView, ApprovalMode, Block, ChatSummary,
+        ChatView, ConnectBy, ConnectState, CreditHistoryView, CreditsView,
+        ErrorKind, ErrorView, HomeView, ModelView, NwcWallet, PayMethod,
+        PaymentState, PortalView, RoutineView, ScheduleView, SessionStep,
+        SessionTask, SessionView, SettingsView,
     },
 };
 
@@ -197,6 +197,8 @@ pub(crate) struct Account {
     pub email: Option<String>,
     /// A `change_password` is under way.
     pub changing_password: bool,
+    /// A `delete_account` under way, or why the last was refused.
+    pub deletion: Option<AccountDeletion>,
     /// Shared with the tasks working for this unlock.
     pub keys: Arc<Keys>,
     /// Names this unlock, so that a task working for an earlier one, or for
@@ -346,6 +348,28 @@ impl State {
             | Intent::SignOut
             | Intent::ChangePassword { .. }
             | Intent::UseHere => vec![Effect::Account(intent)],
+            Intent::DeleteAccount { .. } => {
+                let Session::Ready(account) = &mut self.session else {
+                    return Vec::new();
+                };
+                if let Some(
+                    AccountDeletion::Stretching | AccountDeletion::Deleting,
+                ) = account.deletion
+                {
+                    return Vec::new();
+                }
+                account.deletion = Some(AccountDeletion::Stretching);
+                vec![Effect::Account(intent)]
+            }
+            Intent::DismissAccountDeletion => {
+                if let Some(account) = self.session.account_mut()
+                    && let Some(AccountDeletion::Refused { .. }) =
+                        account.deletion
+                {
+                    account.deletion = None;
+                }
+                Vec::new()
+            }
             Intent::RecoveryCodeSaved => {
                 if let Session::RecoveryCode { .. } = self.session {
                     let account = self.session.take_account();
@@ -430,6 +454,7 @@ impl State {
                     number: account.number.to_string(),
                     email: account.email.clone(),
                     changing_password: account.changing_password,
+                    deletion: account.deletion.clone(),
                     sync: account.state.sync_view(),
                 },
             },
@@ -846,7 +871,9 @@ impl Account {
             | Intent::Unlock { .. }
             | Intent::Lock
             | Intent::SignOut
-            | Intent::ChangePassword { .. } =>
+            | Intent::ChangePassword { .. }
+            | Intent::DeleteAccount { .. }
+            | Intent::DismissAccountDeletion =>
                 unreachable!("The session's intents"),
         };
         // The answer a turn waits for wakes its home, as does a routine on

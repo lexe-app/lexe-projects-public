@@ -120,8 +120,26 @@ pub struct AccountView {
     /// A `change_password` is under way. A `password_changed` update says
     /// how it ended.
     pub changing_password: bool,
+    /// A `delete_account` under way, or why the last was refused.
+    pub deletion: Option<AccountDeletion>,
     /// How this device's copy of the account's log stands.
     pub sync: SyncView,
+}
+
+/// Where a `delete_account` is, tagged by its `kind`. Once it is done, the
+/// session is `signed_out`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountDeletion {
+    /// Stretching the password, which takes a few seconds on purpose.
+    Stretching,
+    /// Asking lexe.bot to delete the account.
+    Deleting,
+    /// Refused, or unanswered, so the account is as it was. Asking again
+    /// is safe: an account already deleted counts as done.
+    Refused { error: ErrorView },
 }
 
 /// How this device's copy of the account's log stands.
@@ -341,6 +359,17 @@ impl ErrorView {
     /// Why the session ended: lexe.bot said its account was deleted.
     pub(crate) fn account_deleted() -> Self {
         Self::new(ErrorKind::AccountDeleted, "This account was deleted.")
+    }
+
+    /// Why the session ended: this device deleted its account.
+    pub(crate) fn account_deleted_here() -> Self {
+        Self::new(ErrorKind::AccountDeleted, "Your account was deleted.")
+    }
+
+    /// A deletion of the account refused while a payment is under way.
+    pub(crate) fn payment_pending() -> Self {
+        let message = "A payment is under way. Try again in a few minutes.";
+        Self::new(ErrorKind::Other, message)
     }
 
     /// The account can spend nothing, for `why` if known, so its homes
