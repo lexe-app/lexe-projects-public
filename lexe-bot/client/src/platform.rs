@@ -161,7 +161,9 @@ pub trait Platform: MaybeSendSync + 'static {
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
-    /// Deletes everything stored: the replica, values and secrets.
+    /// Deletes everything stored: the replica, values and secrets. One that
+    /// fails must keep the replica and values whole, so that the client can
+    /// tell from a kept value that it must clear again.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
 
     // --- The lease --- //

@@ -216,9 +216,8 @@ impl Ctx {
     }
 
     /// The charge of the wallet for a top-up that the device keeps as
-    /// unanswered for `account`, if any. One kept for another account, as a
-    /// sign-out whose clear failed leaves, is dropped, so that it is never
-    /// asked again.
+    /// unanswered for `account`, if any. One kept for another account is
+    /// dropped, so that it is never asked again.
     pub(super) async fn kept_top_up(
         &self,
         account: AccountNumber,

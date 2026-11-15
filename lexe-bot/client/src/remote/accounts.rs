@@ -121,6 +121,7 @@ impl Ctx {
         let epoch = self.begin().await;
         let task = SessionTask::SignUp;
         let signed_up = async {
+            self.clear_leftover().await?;
             let unfinished = self.load_sign_up().await?;
             self.step(epoch, task, SessionStep::Stretching);
             let (keys, stretched, unfinished, repeated) = match unfinished {
@@ -395,6 +396,7 @@ impl Ctx {
         let epoch = self.begin().await;
         let task = SessionTask::SignIn;
         let signed_in = async {
+            self.clear_leftover().await?;
             let number = parse_number(&account)?;
             self.step(epoch, task, SessionStep::Contacting);
             let request = LoginStartRequest { account: number };
@@ -449,6 +451,7 @@ impl Ctx {
         let epoch = self.begin().await;
         let task = SessionTask::Recover;
         let recovered = async {
+            self.clear_leftover().await?;
             let number = parse_number(&account)?;
             let seed = BotSeed::from_recovery_code(&code).map_err(|e| {
                 TaskError::Other(ErrorView::new(
@@ -553,21 +556,15 @@ impl Ctx {
 
     /// Signs out once the device forgets the account, and its own identity,
     /// which was the account's: meanwhile the session is working on it, so
-    /// nothing is sent. One that fails says why, and signing out again tries
-    /// again.
+    /// nothing is sent. One that fails says why, and the next sign-up,
+    /// sign-in or recovery clears again first.
     async fn sign_out(&self) {
         self.set_session(Session::Working {
             task: SessionTask::SignOut,
             step: SessionStep::Clearing,
         });
         self.end_session().await;
-        let cleared = async {
-            self.platform.clear().await?;
-            let device = self.new_device().await?;
-            self.lock().device = Some(device);
-            Ok::<_, TaskError>(())
-        };
-        let error = cleared.await.err().map(|e| e.view());
+        let error = self.clear_device().await.err().map(|e| e.view());
         self.lock().account = None;
         self.set_session(Session::SignedOut { error });
     }
@@ -639,6 +636,22 @@ impl Ctx {
     }
 
     // --- Helpers --- //
+
+    /// Clears what a sign-out whose clear failed left on the device: the
+    /// account it signed out of, with its replica and outbox. Signing up, in
+    /// or recovering runs this before keeping anything, so that no account
+    /// is kept over another's.
+    async fn clear_leftover(&self) -> Result<(), TaskError> {
+        // A failed clear keeps every value, so an account record kept while
+        // the client is signed out says one failed.
+        let signed_out = self.lock().account.is_none();
+        if signed_out
+            && self.platform.load(Self::ACCOUNT.into()).await?.is_some()
+        {
+            self.clear_device().await?;
+        }
+        Ok(())
+    }
 
     /// Stretches `password` as `kdf` says, where it holds up no task, after
     /// checking that `kdf` costs what lexe.bot's stretch must.

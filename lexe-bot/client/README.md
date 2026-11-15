@@ -365,10 +365,9 @@ key, a new one for each `top_up`, and the plan by its one pending payment.
 With no answer still, it shows `unconfirmed`, which `check_payment` asks
 again. Until an answer, the device keeps the top-up and its key (under
 `wallet-top-up`) with its account, so that it shows `unconfirmed` again
-after a restart; one kept for another account, as a sign-out whose clear
-failed leaves, is dropped unshown. Dismissed once a read of the credit
-since it was last asked shows whether it went through, a top-up is
-forgotten.
+after a restart; one kept for another account is dropped unshown.
+Dismissed once a read of the credit since it was last asked shows whether
+it went through, a top-up is forgotten.
 
 An invoice for a top-up is read as a page is. It shows `expired` once it
 expires, by this device's clock, but is read on through the 5 minutes after,

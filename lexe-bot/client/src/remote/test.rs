@@ -6,7 +6,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -93,7 +93,7 @@ use tokio::{
     time::{timeout, timeout_at},
 };
 
-use super::{Ctx, payments::KeptTopUp};
+use super::{Ctx, StoredAccount, payments::KeptTopUp};
 use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
@@ -1701,6 +1701,8 @@ struct TestPlatform {
 struct Clearing {
     gate: Arc<tokio::sync::Mutex<()>>,
     fails: AtomicBool,
+    /// How many clears failed.
+    failed: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -1881,6 +1883,7 @@ impl Platform for TestPlatform {
 
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         if self.clearing.fails.load(Ordering::SeqCst) {
+            self.clearing.failed.fetch_add(1, Ordering::SeqCst);
             let failed = PlatformError::Storage("The disk failed".to_owned());
             return Box::pin(async { Err(failed) });
         }
@@ -2106,6 +2109,15 @@ impl TestPlatform {
 /// Whether the client shows `home`.
 fn shows(home: HomeId) -> impl Fn(&Watch) -> bool {
     move |w| w.homes.iter().any(|h| h.id == home.to_string())
+}
+
+/// Signed out, with the device `cleared` or not.
+fn signed_out(cleared: bool) -> impl Fn(&Watch) -> bool {
+    move |w| match &w.session {
+        Some(SessionView::SignedOut { error, .. }) =>
+            error.is_none() == cleared,
+        _ => false,
+    }
 }
 
 /// A client on another device of the same account, signed in.
@@ -3992,13 +4004,6 @@ async fn drops_a_top_up_kept_for_another_account() {
         servers.wallet = Some(wallet);
     }
     let mut watch = Watch::new(&client);
-    let signed_out = |cleared: bool| {
-        move |w: &Watch| match &w.session {
-            Some(SessionView::SignedOut { error, .. }) =>
-                error.is_none() == cleared,
-            _ => false,
-        }
-    };
 
     // The other account, signed out of as it should be.
     sign_up(&client, &mut watch).await;
@@ -6498,17 +6503,11 @@ async fn sends_typing_once_per_focus_or_send() {
 async fn shows_and_sends_nothing_a_failed_clear_left() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
-    let signed_out = |cleared: bool| {
-        move |w: &Watch| match &w.session {
-            Some(SessionView::SignedOut { error, .. }) =>
-                error.is_none() == cleared,
-            _ => false,
-        }
-    };
 
     // The other account, signed out of as it should be.
     sign_up(&client, &mut watch).await;
     let other = *platform.servers().accounts.keys().next().unwrap();
+    log_holds(&platform, other, 1).await;
     client.dispatch(Intent::SignOut);
     watch.until("signed out", signed_out(true)).await;
 
@@ -6558,4 +6557,106 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
     let servers = platform.servers();
     assert_eq!(servers.logs[&other].len(), 1);
     assert_eq!(servers.logs[&this].len(), 2);
+}
+
+/// After a sign-out whose clear failed, a sign-in clears the device again
+/// first. While that clear fails too, the sign-in fails, keeping nothing.
+/// Once it works, the account syncs and its chat shows, rather than being
+/// refused over the replica left.
+#[tokio::test]
+async fn clears_again_before_a_sign_in() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let (other, this) = fail_a_clear(&client, &platform, &mut watch).await;
+    let failed = watch.session.clone();
+    let sign_in = || Intent::SignIn {
+        account: other.to_string(),
+        password: PASSWORD.to_owned(),
+    };
+
+    // The sign-in clears first, and fails as the clear does.
+    client.dispatch(sign_in());
+    for _ in 0..1000 {
+        if platform.clearing.failed.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(platform.clearing.failed.load(Ordering::SeqCst), 2);
+    let changed = watch.until("another session", |w| w.session != failed);
+    let changed = tokio::time::timeout(Duration::from_millis(100), changed);
+    assert!(changed.await.is_err());
+    let kept = platform.load(Ctx::ACCOUNT.to_owned()).await.unwrap();
+    let kept = serde_json::from_slice::<StoredAccount>(&kept.unwrap());
+    assert_eq!(kept.unwrap().number, this);
+
+    // Once clears work, the account syncs over a clear device.
+    platform.clearing.fails.store(false, Ordering::SeqCst);
+    client.dispatch(sign_in());
+    watch.until("the other account", Watch::ready).await;
+    watch.until("its chat", |w| w.chats.len() == 1).await;
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+}
+
+/// After a sign-out whose clear failed, a sign-up clears the device again
+/// first, so the new account syncs.
+#[tokio::test]
+async fn clears_again_before_a_sign_up() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    fail_a_clear(&client, &platform, &mut watch).await;
+    platform.clearing.fails.store(false, Ordering::SeqCst);
+
+    sign_up(&client, &mut watch).await;
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+}
+
+/// Signs up the other account, which writes a chat, and out of it. Then
+/// signs up this one, and out of it once its replica holds a record, with
+/// a clear that fails; clears go on failing. Gives the other's number,
+/// then this one's.
+async fn fail_a_clear(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+) -> (AccountNumber, AccountNumber) {
+    sign_up(client, watch).await;
+    let other = *platform.servers().accounts.keys().next().unwrap();
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the other's home", shows(home)).await;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "The other's".to_owned(),
+        model: None,
+    });
+    watch.until("its chat", |w| w.chats.len() == 1).await;
+    log_holds(platform, other, 2).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+
+    sign_up(client, watch).await;
+    let this = platform
+        .servers()
+        .accounts
+        .keys()
+        .copied()
+        .find(|a| *a != other)
+        .unwrap();
+    for _ in 0..1000 {
+        if platform.native.last_log().await.unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(platform.native.last_log().await.unwrap().is_some());
+    platform.clearing.fails.store(true, Ordering::SeqCst);
+    client.dispatch(Intent::SignOut);
+    watch
+        .until("signed out, uncleared", signed_out(false))
+        .await;
+    (other, this)
 }

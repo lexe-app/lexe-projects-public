@@ -517,6 +517,15 @@ impl Ctx {
         Ok(device)
     }
 
+    /// Deletes everything the device keeps, then gives it a new identity, as
+    /// the last was the account's.
+    async fn clear_device(&self) -> Result<(), TaskError> {
+        self.platform.clear().await?;
+        let device = self.new_device().await?;
+        self.lock().device = Some(device);
+        Ok(())
+    }
+
     /// Keeps `account`, and its seed where the platform keeps secrets
     /// safely, unless the attempt `epoch` names was overtaken.
     async fn keep(
