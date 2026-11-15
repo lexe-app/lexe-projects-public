@@ -1314,15 +1314,17 @@ impl AccountState {
             last_run: self.model.last_run(&routine.id),
             waiting: self.waiting(routine),
             missed: self.missed(routine, now),
-            // With the wish off, no device has it run.
+            // With the wish off, no device has it run. A home with no
+            // computer leaves no alarm, and only a device makes it one.
             waits_for_device: routine.enabled
                 && self.unattended()
-                && self.alarms.get(&routine.home).is_some_and(|outcome| {
-                    matches!(
-                        outcome,
-                        AlarmOutcome::NoDeposit | AlarmOutcome::NotOpened
-                    )
-                }),
+                && (self.has_no_computer(&routine.home)
+                    || self.alarms.get(&routine.home).is_some_and(|outcome| {
+                        matches!(
+                            outcome,
+                            AlarmOutcome::NoDeposit | AlarmOutcome::NotOpened
+                        )
+                    })),
         };
         routines.map(view).collect()
     }

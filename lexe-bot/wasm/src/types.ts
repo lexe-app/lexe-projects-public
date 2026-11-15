@@ -704,7 +704,8 @@ missed: MissedView | null,
 /**
  * The user wants unattended wakes, and its home's alarm found
  * lexe.cloud keeping no copy of the cloud home's key, or the cloud home
- * never opened, so the routine waits for a device to connect.
+ * never opened, or it has no computer, so the routine waits for a
+ * device to connect.
  */
 waits_for_device: boolean, };
 

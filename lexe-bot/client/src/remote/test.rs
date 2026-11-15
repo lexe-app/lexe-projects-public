@@ -5145,6 +5145,46 @@ async fn says_a_home_has_no_computer() {
     assert!(!matches!(cloud(&watch).state, HomeState::NoComputer { .. }));
 }
 
+/// While the user wants unattended wakes, a routine on a cloud home with no
+/// computer waits for a device, until one makes the home a new one.
+#[tokio::test]
+async fn a_routine_waits_for_a_new_computer() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let routine = Routine {
+        id: RoutineId::from_array([1; 16]),
+        home,
+        schedule: Schedule::At {
+            at: 4_000_000_000_000,
+        },
+        prompt: "Water the plants".to_owned(),
+        chat: None,
+        enabled: true,
+        deleted: false,
+    };
+    let body = Body::Routine { routine, re: None };
+    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
+    let waits =
+        |w: &Watch| w.routines.first().is_some_and(|r| r.waits_for_device);
+    watch.until("the routine", |w| w.routines.len() == 1).await;
+    platform.servers().delete_desktop(DELETED_AT);
+    let no_computer = |w: &Watch| {
+        let state = w.homes.first().map(|h| &h.state);
+        matches!(state, Some(HomeState::NoComputer { .. }))
+    };
+    watch.until("no computer", no_computer).await;
+    assert!(!waits(&watch));
+
+    client.dispatch(unattended(true));
+    watch.until("waits", waits).await;
+
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    watch.until("runs unattended again", |w| !waits(w)).await;
+    assert_eq!(platform.servers().makes, 1);
+}
+
 /// A make waits out another device's, asking again a few times. Past
 /// those, the wake fails, saying so, and the next asks again.
 #[tokio::test]

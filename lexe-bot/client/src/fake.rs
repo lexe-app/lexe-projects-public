@@ -4356,6 +4356,32 @@ mod test {
         }
     }
 
+    /// While the user wants unattended wakes, as the fake's does, a routine
+    /// on the cloud home with no computer waits for a device.
+    #[tokio::test(start_paused = true)]
+    async fn a_routine_waits_for_a_new_computer() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::ComputerDeletedActive);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+        client.dispatch(Intent::SaveRoutine {
+            id: None,
+            home: cloud.unwrap().id.clone(),
+            schedule: ScheduleView::At {
+                at: 4_000_000_000_000,
+            },
+            prompt: "Water the plants".to_owned(),
+            chat: None,
+            enabled: true,
+        });
+        ui.until("waits", |m| {
+            m.routines.first().is_some_and(|r| r.waits_for_device)
+        })
+        .await;
+    }
+
     /// With no computer and the plan active, routines' wakes leave the cloud
     /// home as it is, while the user's makes it a new one and wakes it, and
     /// a chat from before goes on, its history intact.
