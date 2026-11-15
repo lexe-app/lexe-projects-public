@@ -56,6 +56,8 @@
 //!   [`PlanRequest`] → [`PlanStatus`].
 //! - `POST /v1/admin/accounts/{account}/desktop/delete`, account (an admin's):
 //!   → nothing (204).
+//! - `POST /v1/admin/accounts/{account}/delete`, account (an admin's): →
+//!   nothing (204).
 //! - `POST /v1/admin/invites`, account (an admin's): [`InviteRequest`] →
 //!   [`InviteResponse`].
 //! - `GET /v1/admin/invites`, account (an admin's): → [`InvitesResponse`].
@@ -1043,6 +1045,11 @@ pub struct AccountRow {
     pub held_at: Option<u64>,
     /// Unix seconds.
     pub created_at: u64,
+    /// When it was deleted, in unix seconds, if it was.
+    pub deleted_at: Option<u64>,
+    /// When its deletion finished, in unix seconds, if it has: all of it
+    /// gone but its payments and ledger.
+    pub purged_at: Option<u64>,
 }
 
 /// `POST /v1/admin/accounts/{account}/adjust`: credits or debits the
@@ -2210,6 +2217,8 @@ mod test {
             homes: 2,
             held_at: Some(NOW),
             created_at: NOW,
+            deleted_at: Some(NOW),
+            purged_at: None,
         };
         assert_round_trips(
             &AccountsResponse {
@@ -2224,6 +2233,8 @@ mod test {
                     "homes": 2,
                     "held_at": NOW,
                     "created_at": NOW,
+                    "deleted_at": NOW,
+                    "purged_at": null,
                 }],
                 "next_after": 1_234_567_890,
             }),
