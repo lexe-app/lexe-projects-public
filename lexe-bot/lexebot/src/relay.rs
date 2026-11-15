@@ -99,7 +99,8 @@ async fn serve(
                 heard = Instant::now();
                 let data = match message {
                     Message::Binary(data) => data,
-                    Message::Close(_) => return Ok(()),
+                    Message::Close(frame) =>
+                        return home.backend.closed(frame.as_ref()),
                     _ => continue,
                 };
                 let RelayMessage { conn, event } =

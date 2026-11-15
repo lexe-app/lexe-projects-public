@@ -29,10 +29,16 @@ use lexe_bot_core::{
 use lexe_crypto::ed25519;
 use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{net::TcpStream, sync::Mutex};
+use tokio::{
+    net::TcpStream,
+    sync::{Mutex, watch},
+};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
-    tungstenite::{self, protocol::WebSocketConfig},
+    tungstenite::{
+        self,
+        protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode},
+    },
 };
 
 use crate::{
@@ -50,6 +56,9 @@ pub struct Backend {
     url: String,
     key_pair: ed25519::KeyPair,
     token: Mutex<Option<Token>>,
+    /// Whether the backend said the account was deleted, after which
+    /// nothing asks it again.
+    deleted: watch::Sender<bool>,
 }
 
 struct Token {
@@ -88,6 +97,13 @@ pub enum BackendError {
         code: Option<ErrorCode>,
         msg: String,
     },
+    /// It closed a WebSocket for a reason, lexe.bot's `{ code, msg }` in a
+    /// 1008 close frame.
+    #[error("The backend closed the socket: {msg}")]
+    Closed { code: ErrorCode, msg: String },
+    /// It said the account was deleted, so nothing asks it again.
+    #[error("The account was deleted")]
+    AccountDeleted,
 }
 
 impl BackendError {
@@ -101,7 +117,9 @@ impl BackendError {
             | Self::TooLong { .. }
             | Self::Malformed(_)
             | Self::Redirected(_)
-            | Self::Broken(_) => true,
+            | Self::Broken(_)
+            | Self::Closed { .. } => true,
+            Self::AccountDeleted => false,
             Self::Api { status, .. } =>
                 status.is_server_error()
                     || matches!(
@@ -122,7 +140,9 @@ impl BackendError {
         match self {
             Self::Api {
                 code: Some(code), ..
-            } => BotErrorKind::from_code(*code),
+            }
+            | Self::Closed { code, .. } => BotErrorKind::from_code(*code),
+            Self::AccountDeleted => Some(BotErrorKind::AccountDeleted),
             _ => None,
         }
     }
@@ -180,6 +200,32 @@ impl Backend {
             url: url.trim_end_matches('/').to_owned(),
             key_pair,
             token: Mutex::new(None),
+            deleted: watch::channel(false).0,
+        }
+    }
+
+    /// Resolves once the backend says the account was deleted, after which
+    /// nothing asks it again.
+    pub async fn deleted(&self) {
+        let mut deleted = self.deleted.subscribe();
+        let _ = deleted.wait_for(|deleted| *deleted).await;
+    }
+
+    /// What closing a socket with `frame` says: nothing, unless the backend
+    /// closed it for a reason, as lexe.bot's `{ code, msg }` in a 1008.
+    pub fn closed(
+        &self,
+        frame: Option<&CloseFrame>,
+    ) -> Result<(), BackendError> {
+        let reason = frame
+            .filter(|frame| frame.code == CloseCode::Policy)
+            .and_then(|frame| {
+                serde_json::from_str::<ErrorResponse>(&frame.reason).ok()
+            });
+        match reason {
+            Some(ErrorResponse { code, msg, .. }) =>
+                self.noted(Err(BackendError::Closed { code, msg })),
+            None => Ok(()),
         }
     }
 
@@ -366,7 +412,7 @@ impl Backend {
             Method::GET | Method::DELETE => request.query(body),
             _ => request.json(body),
         };
-        Self::parse(request.send().await?, max).await
+        self.noted(Self::parse(request.send().await?, max).await)
     }
 
     /// Posts `body` to the route at `path` of the backend at `url`, which
@@ -390,8 +436,13 @@ impl Backend {
             .expect("A client with a timeout builds")
     }
 
-    /// A bearer token with at least a minute left.
+    /// A bearer token with at least a minute left. Every call and socket
+    /// takes one, so none asks the backend once it says the account was
+    /// deleted.
     async fn token(&self) -> Result<String, BackendError> {
+        if *self.deleted.borrow() {
+            return Err(BackendError::AccountDeleted);
+        }
         let mut token = self.token.lock().await;
         let now = time::now_secs();
         if let Some(token) = token.as_ref()
@@ -408,13 +459,27 @@ impl Backend {
         let base = &self.url;
         let url = format!("{base}/v1/auth");
         let response = self.http.post(url).json(&signed).send().await?;
-        let auth =
-            Self::parse::<AuthResponse>(response, Self::MAX_BODY).await?;
+        let auth = Self::parse::<AuthResponse>(response, Self::MAX_BODY).await;
+        let auth = self.noted(auth)?;
         let fresh = Token {
             token: auth.token,
             expires_at: auth.expires_at,
         };
         Ok(token.insert(fresh).token.clone())
+    }
+
+    /// `result`, once it notes whether the backend said the account was
+    /// deleted.
+    fn noted<R>(
+        &self,
+        result: Result<R, BackendError>,
+    ) -> Result<R, BackendError> {
+        if let Err(e) = &result
+            && e.kind() == Some(BotErrorKind::AccountDeleted)
+        {
+            self.deleted.send_replace(true);
+        }
+        result
     }
 
     /// `response`'s JSON, if it succeeded and its body is at most `max`
@@ -585,6 +650,9 @@ impl Unreachable {
 
 #[cfg(test)]
 mod test {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures_util::FutureExt;
     use lexe_bot_core::ids::AccountNumber;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -629,6 +697,85 @@ mod test {
         assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
         assert!(!elsewhere.is_finished());
         elsewhere.abort();
+    }
+
+    /// Once the backend says the account was deleted, every call and socket
+    /// fails at once, asking it nothing more.
+    #[tokio::test]
+    async fn a_deleted_account_is_asked_nothing_more() {
+        crate::install_crypto();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // Answers each request 410 `AccountDeleted`, counting them.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        tokio::spawn(async move {
+            let kind = BotErrorKind::AccountDeleted;
+            let body = serde_json::to_string(&ErrorResponse::new(kind, "Gone"))
+                .unwrap();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.read(&mut [0; 4096]).await;
+                let len = body.len();
+                let response = format!(
+                    "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\n\
+                     Content-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let backend = Backend::new(&url, ed25519::KeyPair::from_seed(&[1; 32]));
+        let error = backend.account().await.unwrap_err();
+        assert_eq!(error.kind(), Some(BotErrorKind::AccountDeleted));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        backend.deleted().now_or_never().expect("Noted");
+
+        let error = backend.account().await.unwrap_err();
+        assert!(matches!(error, BackendError::AccountDeleted), "{error}");
+        let error = backend.live(0).await.err().unwrap();
+        assert!(matches!(error, BackendError::AccountDeleted), "{error}");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// A socket the backend closed with lexe.bot's `{ code, msg }` in a 1008
+    /// says why, and notes a deleted account; any other close says nothing.
+    #[test]
+    fn closes_say_why() {
+        let backend = Backend::new(
+            "https://lexe.bot",
+            ed25519::KeyPair::from_seed(&[1; 32]),
+        );
+        let frame = |code, reason: String| CloseFrame {
+            code,
+            reason: reason.into(),
+        };
+        let refusal = |kind| {
+            let refusal = ErrorResponse::new(kind, "Refused");
+            serde_json::to_string(&refusal).unwrap()
+        };
+        let not_connected = refusal(BotErrorKind::NotConnected);
+
+        backend.closed(None).unwrap();
+        let normal = frame(CloseCode::Normal, String::new());
+        backend.closed(Some(&normal)).unwrap();
+        let unexplained = frame(CloseCode::Policy, "Refused".to_owned());
+        backend.closed(Some(&unexplained)).unwrap();
+        let elsewhere = frame(CloseCode::Normal, not_connected.clone());
+        backend.closed(Some(&elsewhere)).unwrap();
+
+        let refused = frame(CloseCode::Policy, not_connected);
+        let error = backend.closed(Some(&refused)).unwrap_err();
+        assert_eq!(error.kind(), Some(BotErrorKind::NotConnected));
+        assert!(error.is_transient());
+        assert!(backend.deleted().now_or_never().is_none());
+
+        let gone = refusal(BotErrorKind::AccountDeleted);
+        let gone = frame(CloseCode::Policy, gone);
+        let error = backend.closed(Some(&gone)).unwrap_err();
+        assert_eq!(error.kind(), Some(BotErrorKind::AccountDeleted));
+        backend.deleted().now_or_never().expect("Noted");
     }
 
     /// A failure to reach the backend is said with its URL and why, at

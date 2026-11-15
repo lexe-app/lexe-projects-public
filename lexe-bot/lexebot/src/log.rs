@@ -657,7 +657,8 @@ impl HomeLog {
             let data = match &message {
                 Message::Text(text) => text.as_bytes(),
                 Message::Binary(data) => data.as_ref(),
-                Message::Close(_) => return Ok(()),
+                Message::Close(frame) =>
+                    return self.backend.closed(frame.as_ref()),
                 _ => continue,
             };
             let Some(entry) = self.live_entry(data)? else {
