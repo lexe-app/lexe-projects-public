@@ -1917,6 +1917,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
  "ts-rs",
  "uniffi",
  "wasm-bindgen",

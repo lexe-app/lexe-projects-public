@@ -440,17 +440,32 @@ impl Ctx {
     async fn load(
         &self,
     ) -> Result<Option<(StoredAccount, Option<Keys>)>, TaskError> {
-        let device =
-            match self.platform.load_secret(Self::DEVICE.into()).await? {
-                Some(json) => serde_json::from_slice::<Device>(&json)
-                    .map_err(|e| TaskError::storage(e.to_string()))?,
-                None => self.new_device().await?,
-            };
+        let device = self.platform.load_secret(Self::DEVICE.into()).await?;
         let account = self.platform.load(Self::ACCOUNT.into()).await?;
         let account = account
             .map(|json| serde_json::from_slice::<StoredAccount>(&json))
             .transpose()
             .map_err(|e| TaskError::storage(e.to_string()))?;
+        let device = match device {
+            Some(json) => serde_json::from_slice::<Device>(&json)
+                .map_err(|e| TaskError::storage(e.to_string()))?,
+            None => {
+                // A kept account without its device, as when a database is
+                // restored without its secrets, still holds the lost
+                // device's unsent records. No other device can send them,
+                // so they go before anything reads them.
+                if account.is_some() {
+                    let dropped = self.drop_outbox().await?;
+                    if dropped > 0 {
+                        tracing::warn!(
+                            "The device is new: dropped {dropped} records \
+                             the lost one hadn't sent"
+                        );
+                    }
+                }
+                self.new_device().await?
+            }
+        };
         let seed = match account.is_some() && self.platform.keeps_secrets() {
             true => self.platform.load_secret(Self::SEED.into()).await?,
             false => None,

@@ -142,6 +142,10 @@ pub trait Platform: MaybeSendSync + 'static {
     /// can read them, such as the OS keychain. If so, the client keeps the
     /// account's seed across restarts, and stays unlocked; if not, it keeps
     /// the seed in memory only.
+    ///
+    /// Secrets last as long as the rest of what is stored, except that a
+    /// platform may lose them alone, and the client then starts as a new
+    /// device.
     fn keeps_secrets(&self) -> bool;
 
     /// A secret the client stored under `key`, such as the device's key.

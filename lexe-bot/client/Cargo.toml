@@ -38,6 +38,7 @@ secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 uniffi = { workspace = true, optional = true }
 x509-cert = { workspace = true }

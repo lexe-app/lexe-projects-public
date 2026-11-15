@@ -59,8 +59,8 @@ impl Ctx {
         mut changed: UnboundedReceiver<Keep>,
         kept: UnboundedSender<()>,
     ) {
-        let mut stored = match self.load_index().await {
-            Ok(stored) => stored,
+        let mut stored = match self.load_json::<Index>(Self::OUTBOX).await {
+            Ok(stored) => stored.unwrap_or_default(),
             Err(e) => {
                 self.error(e);
                 Index::default()
@@ -176,12 +176,16 @@ impl Ctx {
         Ok([sealed.hash.as_slice(), &sealed.data].concat())
     }
 
-    async fn load_index(&self) -> Result<Index, TaskError> {
-        let Some(index) = self.platform.load(Self::OUTBOX.into()).await? else {
-            return Ok(Index::default());
+    /// Deletes the outbox the device kept, as one, if it kept one: how many
+    /// records it held.
+    pub(super) async fn drop_outbox(&self) -> Result<usize, TaskError> {
+        let Some(index) = self.load_json::<Index>(Self::OUTBOX).await? else {
+            return Ok(0);
         };
-        serde_json::from_slice::<Index>(&index)
-            .map_err(|e| TaskError::storage(e.to_string()))
+        let records = index.ns.iter().map(|n| (helpers::key(*n), None));
+        let deletes = records.chain([(Self::OUTBOX.to_owned(), None)]);
+        self.platform.store_all(deletes.collect()).await?;
+        Ok(index.ns.len())
     }
 
     /// The outbox the device kept, and the hashes of records of this
@@ -192,7 +196,8 @@ impl Ctx {
     ) -> Result<(Vec<Outgoing>, VecDeque<(u64, [u8; 32])>), TaskError> {
         let storage =
             |e: &dyn std::fmt::Display| TaskError::storage(e.to_string());
-        let index = self.load_index().await?;
+        let index = self.load_json::<Index>(Self::OUTBOX).await?;
+        let index = index.unwrap_or_default();
         let mut outbox = Vec::with_capacity(index.ns.len());
         for n in &index.ns {
             let value = self.platform.load(helpers::key(*n)).await?;

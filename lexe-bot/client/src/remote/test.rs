@@ -3815,6 +3815,95 @@ async fn keeps_the_outbox_across_a_restart() {
     );
 }
 
+/// A kept account whose device's secrets are gone, as when a database is
+/// restored without its keychain, opens on a new device: the records the
+/// lost one hadn't sent are dropped, before anything reads them, and the
+/// new device's are numbered as on a fresh install.
+#[tokio::test]
+async fn drops_what_a_lost_device_hadnt_sent() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let lost = client
+        .inner()
+        .read(|state| state.session.account().expect("Unlocked").state.device);
+
+    // Two records the server never took, kept.
+    platform.servers().refuse_appends = true;
+    for text in ["Hi", "Again"] {
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+        });
+    }
+    // The records the outbox's index names, if it is kept.
+    let kept = async || {
+        let index = platform.native.load("outbox".to_owned()).await.unwrap();
+        let index = serde_json::from_slice::<Value>(&index?).unwrap();
+        Some(serde_json::from_value::<Vec<u64>>(index["ns"].clone()).unwrap())
+    };
+    for _ in 0..500 {
+        if kept().await.is_some_and(|ns| ns.len() == 2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let ns = kept().await.unwrap();
+    assert_eq!(ns.len(), 2);
+    drop(client);
+
+    // The keychain lost: the device, and the seed with it.
+    for secret in ["device", "seed"] {
+        let secret = secret.to_owned();
+        platform.native.store_secret(secret, None).await.unwrap();
+    }
+    platform.servers().refuse_appends = false;
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let locked =
+        |w: &Watch| matches!(w.session, Some(SessionView::Locked { .. }));
+    watch.until("locked", locked).await;
+    assert_eq!(kept().await, None);
+    for n in &ns {
+        let record = platform.native.load(format!("outbox/{n}")).await;
+        assert_eq!(record.unwrap(), None);
+    }
+    client.dispatch(Intent::Unlock {
+        password: PASSWORD.to_owned(),
+    });
+    watch.until("unlocked", Watch::ready).await;
+    let device = client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        assert!(account.state.outbox.is_empty());
+        account.state.device
+    });
+    assert_ne!(device, lost);
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Fresh".to_owned(),
+        model: None,
+    });
+    let sent = |model: &Model| model.next_n(&device) == 1;
+    for _ in 0..500 {
+        if sent(&Writer::of(&client).read(&platform.servers())) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let model = Writer::of(&client).read(&platform.servers());
+    assert!(sent(&model), "Not numbered from the start");
+    let requests = model.pending(&home).map(|pending| &pending.request);
+    let texts = requests.filter_map(|request| match request {
+        Request::NewChat { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(texts.collect::<Vec<_>>(), ["Fresh"]);
+}
+
 /// Signing out ends the account's tasks before anything else happens: a
 /// sync task of one account, waiting on an append, never seals or sends
 /// what the next account writes.
