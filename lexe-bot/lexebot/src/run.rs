@@ -27,7 +27,8 @@ use crate::{
     home::Home,
     hub::Hub,
     in_use::InUse,
-    lanes, local,
+    lanes,
+    local::{self, LocalReply},
     log::{HomeLog, Replica},
     login::{self, Locked},
     pairing::Pairing,
@@ -173,6 +174,31 @@ impl Running {
             }
             Place::Cloud { .. } => (None, None),
         };
+        // A machine home's socket, bound before it signs in, so that it says
+        // why while the home waits to start.
+        let socket = match &place {
+            Place::Machine { state_dir, .. } => {
+                let path = state_dir.join(MachineFiles::SOCKET);
+                let socket = local::Socket::bind(&path)
+                    .context("Failed to open the local socket")?;
+                Some(socket)
+            }
+            Place::Cloud { .. } => None,
+        };
+        let waiting = |reply| {
+            let socket = &socket;
+            async move {
+                match socket {
+                    Some(socket) => local::serve_waiting(socket, reply).await,
+                    None => future::pending().await,
+                }
+            }
+        };
+        helpers::sign_in(&backend, waiting(LocalReply::KeyRefused))
+            .await
+            .map_err(|e| helpers::failed_start(&backend, e))
+            .context("Failed to sign in")?;
+
         let pk = *home_key.public_key();
         let home_key_hex = hex::encode(home_key.expose_secret());
         let log = HomeLog::open(
@@ -197,30 +223,17 @@ impl Running {
             Some(_) => bail!("The log names another key for home {id}"),
             None => bail!("The log has no home {id}"),
         }
-        // A machine home's socket, bound before the start, so that it says
-        // so while the home waits for credit.
-        let socket = match &place {
-            Place::Machine { state_dir, .. } => {
-                let path = state_dir.join(MachineFiles::SOCKET);
-                let socket = local::Socket::bind(&path)
-                    .context("Failed to open the local socket")?;
-                Some(socket)
-            }
-            Place::Cloud { .. } => None,
-        };
-        let waiting = async {
-            match &socket {
-                Some(socket) => local::serve_no_credit(socket).await,
-                None => future::pending().await,
-            }
-        };
         let backoff =
             Backoff::between(Self::CREDIT_RETRY, Self::CREDIT_RETRY_MAX);
-        let started =
-            helpers::start_funded(|| backend.home_start(id), backoff, waiting)
-                .await
-                .map_err(|e| helpers::failed_start(&backend, e))
-                .context("Failed to start with the backend")?;
+        let no_credit = waiting(LocalReply::NoCredit);
+        let started = helpers::start_funded(
+            || backend.home_start(id),
+            backoff,
+            no_credit,
+        )
+        .await
+        .map_err(|e| helpers::failed_start(&backend, e))
+        .context("Failed to start with the backend")?;
         let seq = log.read(|model| model.seq());
         tracing::info!("Home {id} read the log to {seq}");
 
@@ -415,6 +428,41 @@ mod helpers {
             tracing::info!("The account has credit again; starting");
         }
         started
+    }
+
+    /// Signs in to `backend`, waiting while it refuses the key, as it does a
+    /// deleted account's once its keys are dropped. That can't be told from
+    /// a fault, and a home that exited on it would be started again within
+    /// 30 s, so it waits here, offering the key ever less often, meanwhile
+    /// running `waiting`. It logs one line as the wait begins and one as it
+    /// ends.
+    pub(super) async fn sign_in(
+        backend: &Backend,
+        waiting: impl Future<Output = Infallible>,
+    ) -> Result<(), BackendError> {
+        let error = match backend.sign_in().await {
+            Err(error @ BackendError::KeyRefused(_)) => error,
+            signed => return signed,
+        };
+
+        tracing::warn!("{error}; offering it again from time to time");
+        let tries = async {
+            loop {
+                backend.refusal_over().await;
+                match backend.sign_in().await {
+                    Err(BackendError::KeyRefused(_)) => (),
+                    signed => return signed,
+                }
+            }
+        };
+        let signed = tokio::select! {
+            signed = tries => signed,
+            never = waiting => match never {},
+        };
+        if signed.is_ok() {
+            tracing::info!("The backend took the key again; starting");
+        }
+        signed
     }
 
     /// Says that the account of the home `config` describes was deleted,

@@ -50,11 +50,22 @@ pub struct Connection {
     pub about: About,
 }
 
-/// `lexebot` waits to start the home, whose account has no credit left, so
-/// it answers nothing else.
+/// `lexebot` waits to start the home, so it answers nothing else.
 #[derive(Debug, thiserror::Error)]
-#[error("Waiting: the account has no credit left.")]
-pub struct Waiting;
+#[error("Waiting: {}.", self.why())]
+pub enum Waiting {
+    NoCredit,
+    KeyRefused,
+}
+
+impl Waiting {
+    fn why(&self) -> &'static str {
+        match self {
+            Self::NoCredit => "the account has no credit left",
+            Self::KeyRefused => "the backend refuses this home's key",
+        }
+    }
+}
 
 impl Connection {
     pub async fn open(socket: &Path) -> anyhow::Result<Self> {
@@ -66,14 +77,17 @@ impl Connection {
     }
 
     /// A connection on `stream`, once `lexebot` says who it is. Fails with
-    /// [`Waiting`] if it says it waits for credit instead.
+    /// [`Waiting`] if it says it waits to start instead.
     async fn on(stream: UnixStream) -> anyhow::Result<Self> {
         let (read, write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
         let first = lines.next_line().await?.context("lexebot hung up")?;
         let about = match serde_json::from_str(&first)? {
             ToCli::Local(LocalReply::About(about)) => about,
-            ToCli::Local(LocalReply::NoCredit) => return Err(Waiting.into()),
+            ToCli::Local(LocalReply::NoCredit) =>
+                return Err(Waiting::NoCredit.into()),
+            ToCli::Local(LocalReply::KeyRefused) =>
+                return Err(Waiting::KeyRefused.into()),
             _ => bail!("lexebot didn't say who it is"),
         };
         Ok(Self {
@@ -402,12 +416,13 @@ pub async fn status(
     let socket = state_dir.join(MachineFiles::SOCKET);
     let mut conn = match Connection::open(&socket).await {
         Ok(conn) => conn,
-        Err(e) if e.is::<Waiting>() => {
-            println!("lexebot   waiting: the account has no credit left");
-            return Ok(());
-        }
-        Err(_) => {
-            println!("lexebot   not answering on {}", socket.display());
+        Err(e) => {
+            match e.downcast_ref::<Waiting>() {
+                Some(waiting) =>
+                    println!("lexebot   waiting: {}", waiting.why()),
+                None =>
+                    println!("lexebot   not answering on {}", socket.display()),
+            }
             return Ok(());
         }
     };

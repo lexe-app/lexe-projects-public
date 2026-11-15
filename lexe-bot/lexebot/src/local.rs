@@ -79,6 +79,9 @@ pub enum LocalReply {
     /// Sent alone, in place of [`About`], while the home waits to start as
     /// its account has no credit left.
     NoCredit,
+    /// Sent alone, in place of [`About`], while the home waits to start as
+    /// the backend refuses its key.
+    KeyRefused,
     /// A submitted request is in the log as `re`.
     Submitted {
         re: RecordRef,
@@ -230,15 +233,15 @@ pub async fn serve(home: Arc<Home>, socket: Socket) {
     }
 }
 
-/// Answers each connection to `socket` with [`LocalReply::NoCredit`] alone,
-/// as a home does while it waits to start.
-pub async fn serve_no_credit(socket: &Socket) -> Infallible {
+/// Answers each connection to `socket` with `reply` alone, which says why
+/// the home waits to start.
+pub async fn serve_waiting(socket: &Socket, reply: LocalReply) -> Infallible {
     let mut conns = JoinSet::new();
     loop {
         tokio::select! {
             accepted = socket.listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    conns.spawn(helpers::no_credit(stream));
+                    conns.spawn(helpers::waiting(stream, reply.clone()));
                 }
                 Err(error) => tracing::warn!("Local socket: {error}"),
             },
@@ -438,12 +441,12 @@ impl ChatSummary {
 mod helpers {
     use super::*;
 
-    /// Says on `stream` that the home waits for credit, then holds it open
+    /// Says `reply` on `stream`, why the home waits, then holds it open
     /// until the CLI hangs up or the deadline passes. Meanwhile
     /// [`stop_daemon`] can read this daemon's pid from the connection, which
     /// it can't once this end has closed.
-    pub(super) async fn no_credit(mut stream: UnixStream) {
-        let reply = ToCli::Local(LocalReply::NoCredit);
+    pub(super) async fn waiting(mut stream: UnixStream, reply: LocalReply) {
+        let reply = ToCli::Local(reply);
         if Conn::write(&mut stream, &reply).await.is_ok() {
             let mut byte = [0; 1];
             let hung_up = stream.read(&mut byte);

@@ -55,16 +55,33 @@ pub struct Backend {
     /// Without a trailing slash.
     url: String,
     key_pair: ed25519::KeyPair,
-    token: Mutex<Option<Token>>,
+    sign_in: Mutex<SignIn>,
     /// Whether the backend said the account was deleted, after which
     /// nothing asks it again.
     deleted: watch::Sender<bool>,
+}
+
+/// A token, and the backend's refusal of the key, if it refused it last.
+#[derive(Default)]
+struct SignIn {
+    token: Option<Token>,
+    refused: Option<Refusal>,
 }
 
 struct Token {
     token: String,
     /// Unix seconds.
     expires_at: u64,
+}
+
+/// The backend's refusal of the key at `/v1/auth`, after which the key isn't
+/// offered again until `until`.
+struct Refusal {
+    /// What the backend said.
+    why: String,
+    until: Instant,
+    /// How long it waits until then.
+    wait: Duration,
 }
 
 /// Why a call to the backend failed.
@@ -104,6 +121,10 @@ pub enum BackendError {
     /// It said the account was deleted, so nothing asks it again.
     #[error("The account was deleted")]
     AccountDeleted,
+    /// It refused the key at `/v1/auth`, which isn't offered again for a
+    /// while.
+    #[error("The backend refused the key: {0}")]
+    KeyRefused(String),
 }
 
 impl BackendError {
@@ -118,7 +139,8 @@ impl BackendError {
             | Self::Malformed(_)
             | Self::Redirected(_)
             | Self::Broken(_)
-            | Self::Closed { .. } => true,
+            | Self::Closed { .. }
+            | Self::KeyRefused(_) => true,
             Self::AccountDeleted => false,
             Self::Api { status, .. } =>
                 status.is_server_error()
@@ -207,8 +229,22 @@ impl Backend {
             http: Self::http(),
             url: url.trim_end_matches('/').to_owned(),
             key_pair,
-            token: Mutex::new(None),
+            sign_in: Mutex::default(),
             deleted: watch::channel(false).0,
+        }
+    }
+
+    /// Signs in, as every call and socket does first.
+    pub async fn sign_in(&self) -> Result<(), BackendError> {
+        self.token().await.map(drop)
+    }
+
+    /// Resolves once the key the backend refused may be offered again, at
+    /// once if it didn't refuse it.
+    pub async fn refusal_over(&self) {
+        let until = self.sign_in.lock().await.refused.as_ref().map(|r| r.until);
+        if let Some(until) = until {
+            tokio::time::sleep_until(until.into()).await;
         }
     }
 
@@ -399,7 +435,7 @@ impl Backend {
             ..
         }) = result
         {
-            *self.token.lock().await = None;
+            self.sign_in.lock().await.token = None;
             result = self.call_once(method, path, body, max).await;
         }
         result
@@ -446,17 +482,22 @@ impl Backend {
 
     /// A bearer token with at least a minute left. Every call and socket
     /// takes one, so none asks the backend once it says the account was
-    /// deleted.
+    /// deleted, nor while a [`Refusal`] of the key holds.
     async fn token(&self) -> Result<String, BackendError> {
         if *self.deleted.borrow() {
             return Err(BackendError::AccountDeleted);
         }
-        let mut token = self.token.lock().await;
+        let mut sign_in = self.sign_in.lock().await;
         let now = time::now_secs();
-        if let Some(token) = token.as_ref()
+        if let Some(token) = &sign_in.token
             && token.expires_at > now + Self::TOKEN_MARGIN_SECS
         {
             return Ok(token.token.clone());
+        }
+        if let Some(refused) = &sign_in.refused
+            && Instant::now() < refused.until
+        {
+            return Err(BackendError::KeyRefused(refused.why.clone()));
         }
         let payload = SignedPayload::Auth(AuthRequest {
             pk: *self.key_pair.public_key(),
@@ -468,12 +509,30 @@ impl Backend {
         let url = format!("{base}/v1/auth");
         let response = self.http.post(url).json(&signed).send().await?;
         let auth = Self::parse::<AuthResponse>(response, Self::MAX_BODY).await;
-        let auth = self.noted(auth)?;
+        let auth = match self.noted(auth) {
+            Err(BackendError::Api { status, msg, .. })
+                if matches!(
+                    status,
+                    StatusCode::UNAUTHORIZED
+                        | StatusCode::FORBIDDEN
+                        | StatusCode::NOT_FOUND
+                ) =>
+            {
+                let why = format!("{status}: {msg}");
+                let last = sign_in.refused.as_ref();
+                let refused = Refusal::at(Instant::now(), last, why);
+                let error = BackendError::KeyRefused(refused.why.clone());
+                sign_in.refused = Some(refused);
+                return Err(error);
+            }
+            auth => auth?,
+        };
+        sign_in.refused = None;
         let fresh = Token {
             token: auth.token,
             expires_at: auth.expires_at,
         };
-        Ok(token.insert(fresh).token.clone())
+        Ok(sign_in.token.insert(fresh).token.clone())
     }
 
     /// `result`, once it notes whether the backend said the account was
@@ -565,6 +624,35 @@ impl Backend {
         let first = serde_json::to_string(first).expect("Serializes");
         socket.send(tungstenite::Message::text(first)).await?;
         Ok(socket)
+    }
+}
+
+impl Refusal {
+    /// How long the key waits after a first refusal. After each refusal
+    /// that follows, it waits twice as long, up to `MAX_WAIT`: a deleted
+    /// account's keys are refused for good, and its machine asks on.
+    const FIRST_WAIT: Duration = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_secs(30)
+    };
+    const MAX_WAIT: Duration = if cfg!(test) {
+        Duration::from_millis(40)
+    } else {
+        Duration::from_secs(15 * 60)
+    };
+
+    /// A refusal at `now`, for `why`, after `last`, if the key was refused
+    /// last.
+    fn at(now: Instant, last: Option<&Self>, why: String) -> Self {
+        let wait = last.map_or(Self::FIRST_WAIT, |last| {
+            (last.wait * 2).min(Self::MAX_WAIT)
+        });
+        Self {
+            why,
+            until: now + wait,
+            wait,
+        }
     }
 }
 
@@ -707,34 +795,28 @@ mod test {
         elsewhere.abort();
     }
 
+    /// A refused key waits twice as long after each refusal that follows
+    /// another, up to the longest wait.
+    #[test]
+    fn refusals_wait_ever_longer() {
+        let now = Instant::now();
+        let mut last = None::<Refusal>;
+        let waits = (0..6)
+            .map(|_| {
+                let refused = Refusal::at(now, last.as_ref(), String::new());
+                assert_eq!(refused.until, now + refused.wait);
+                last.insert(refused).wait.as_millis()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(waits, [10, 20, 40, 40, 40, 40]);
+    }
+
     /// Once the backend says the account was deleted, every call and socket
     /// fails at once, asking it nothing more.
     #[tokio::test]
     async fn a_deleted_account_is_asked_nothing_more() {
-        crate::install_crypto();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        // Answers each request 410 `AccountDeleted`, counting them.
-        let asked = Arc::new(AtomicUsize::new(0));
-        let counted = asked.clone();
-        tokio::spawn(async move {
-            let kind = BotErrorKind::AccountDeleted;
-            let body = serde_json::to_string(&ErrorResponse::new(kind, "Gone"))
-                .unwrap();
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                counted.fetch_add(1, Ordering::SeqCst);
-                let _ = stream.read(&mut [0; 4096]).await;
-                let len = body.len();
-                let response = format!(
-                    "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\n\
-                     Content-Length: {len}\r\nConnection: close\r\n\r\n{body}"
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
-
-        let backend = Backend::new(&url, ed25519::KeyPair::from_seed(&[1; 32]));
+        let kind = BotErrorKind::AccountDeleted;
+        let (backend, asked) = answering("410 Gone", kind).await;
         let error = backend.account().await.unwrap_err();
         assert_eq!(error.kind(), Some(BotErrorKind::AccountDeleted));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -745,6 +827,55 @@ mod test {
         let error = backend.live(0).await.err().unwrap();
         assert!(matches!(error, BackendError::AccountDeleted), "{error}");
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// Once the backend refuses the key, every call and socket fails at
+    /// once, offering it nothing, until the refusal's wait is over.
+    #[tokio::test]
+    async fn a_refused_key_is_offered_again_only_later() {
+        let kind = BotErrorKind::NotFound;
+        let (backend, asked) = answering("404 Not Found", kind).await;
+        let refused = |error: BackendError| {
+            assert!(matches!(error, BackendError::KeyRefused(_)), "{error}");
+        };
+        refused(backend.account().await.unwrap_err());
+        refused(backend.account().await.unwrap_err());
+        refused(backend.live(0).await.err().unwrap());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        backend.refusal_over().await;
+        refused(backend.account().await.unwrap_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A backend that answers each request `status` with `kind`, and how
+    /// many requests it was asked.
+    async fn answering(
+        status: &'static str,
+        kind: BotErrorKind,
+    ) -> (Backend, Arc<AtomicUsize>) {
+        crate::install_crypto();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        tokio::spawn(async move {
+            let body =
+                serde_json::to_string(&ErrorResponse::new(kind, "No")).unwrap();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.read(&mut [0; 4096]).await;
+                let len = body.len();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let key_pair = ed25519::KeyPair::from_seed(&[1; 32]);
+        (Backend::new(&url, key_pair), asked)
     }
 
     /// A socket the backend closed with lexe.bot's `{ code, msg }` in a 1008

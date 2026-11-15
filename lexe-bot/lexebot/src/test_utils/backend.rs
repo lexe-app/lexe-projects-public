@@ -112,6 +112,8 @@ struct Fake {
     /// Whether `/v1/auth` refuses every key as one no account has, as a
     /// deleted account's once its keys are dropped.
     refuse_keys: AtomicBool,
+    /// How many keys it refused so.
+    refused_keys: watch::Sender<usize>,
     /// The account's password, once a test sets it.
     password: Mutex<Option<Password>>,
     /// How many homes devices may put, if any number may not.
@@ -202,6 +204,7 @@ impl FakeBackend {
             spared: Mutex::new(None),
             after_deletion: AtomicUsize::new(0),
             refuse_keys: AtomicBool::new(false),
+            refused_keys: watch::channel(0).0,
             password: Mutex::new(None),
             home_quota: Mutex::new(None),
             reject_appends: AtomicUsize::new(0),
@@ -302,10 +305,16 @@ impl FakeBackend {
         self.state.after_deletion.load(Ordering::SeqCst)
     }
 
-    /// Refuses every key at `/v1/auth` with 404, as one no account has, as
-    /// a deleted account's once its keys are dropped.
-    pub fn refuse_keys(&self) {
-        self.state.refuse_keys.store(true, Ordering::SeqCst);
+    /// Whether to refuse every key at `/v1/auth` with 404, as one no account
+    /// has, as a deleted account's once its keys are dropped.
+    pub fn refuse_keys(&self, refuse: bool) {
+        self.state.refuse_keys.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Waits until `/v1/auth` has refused `keys` keys.
+    pub async fn wait_refused_keys(&self, keys: usize) {
+        let mut refused = self.state.refused_keys.subscribe();
+        let _ = refused.wait_for(|refused| *refused >= keys).await;
     }
 
     /// Waits until `home/start` has refused `starts` starts for want of
@@ -612,6 +621,7 @@ async fn auth(
         return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadSignedRequest);
     };
     if fake.refuse_keys.load(Ordering::SeqCst) {
+        fake.refused_keys.send_modify(|refused| *refused += 1);
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
     }
     let token = fake.mint_token();

@@ -317,6 +317,12 @@ tries its start again after 5 s, then twice as long each time up to a
 minute, so that it starts within a minute of the user paying.
 Meanwhile `lexebot status` says that it waits for credit, and the CLI's
 other commands fail saying so.
+A home whose key the backend refuses can't tell a deleted account,
+whose keys are dropped after 30 days, from a fault. So it forgets
+nothing and doesn't exit: it offers the key again after 30 s, then
+twice as long each time up to 15 minutes, and `lexebot status` says
+that the backend refuses its key.
+A running home offers a refused key no more often.
 A start that the backend fails otherwise exits, for the service to start it
 again.
 A home whose account or password is lost can't be retired from the machine;

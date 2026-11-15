@@ -1,11 +1,17 @@
 //! A home whose account is deleted stops asking the backend and ends its run
-//! cleanly, and a machine home forgets what it kept for the account.
+//! cleanly, and a machine home forgets what it kept for the account. One
+//! whose key is refused, as a deleted account's once its keys are dropped,
+//! forgets nothing, and waits.
 
-use std::{collections::BTreeMap, fs, future, path::Path, pin::Pin};
+use std::{
+    collections::BTreeMap, fs, future, path::Path, pin::Pin, time::Instant,
+};
+
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::{
-    backend,
+    cli::Connection,
     login::{Leaving, Locked},
     start::MachineFiles,
     test_utils::backend::Route,
@@ -125,21 +131,57 @@ async fn logout_learns_the_account_was_deleted() {
     assert!(leaving.deleted);
 }
 
-/// A key that `/v1/auth` refuses as one no account has, as a deleted
-/// account's once its keys are dropped, can't be told from a fault, so the
-/// home forgets nothing.
+/// A home whose key `/v1/auth` refuses as one no account has, as a deleted
+/// account's once its keys are dropped, can't tell that from a fault. So it
+/// forgets nothing, and rather than exit, for its service to start it again
+/// at once, it waits, offering the key ever less often and saying so on its
+/// socket, and starts once the key is taken.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_key_forgets_nothing() {
+async fn a_refused_key_waits_and_forgets_nothing() {
     let world = World::new(HomeKind::Machine).await;
     let dir = world.dir.path();
-    world.backend.refuse_keys();
-
+    let socket = dir.join(MachineFiles::SOCKET);
+    world.backend.refuse_keys(true);
     let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
     let start = world.start_config().await;
-    let error = Running::run(start, &wiring, future::pending())
-        .await
-        .unwrap_err();
-    assert!(!backend::says_deleted(&error), "{error:#}");
+    let (stop, stopped) = oneshot::channel();
+    let begun = Instant::now();
+    let run = Running::run(start, &wiring, async {
+        stopped.await.unwrap();
+        Ok(())
+    });
+    tokio::pin!(run);
+
+    // Three refusals take the first wait and twice that.
+    let refused = async {
+        world.backend.wait_refused_keys(3).await;
+        let elapsed = begun.elapsed();
+        (elapsed, Connection::open(&socket).await.err().unwrap())
+    };
+    let (elapsed, error) = tokio::select! {
+        ran = &mut run => panic!("Ran: {:?}", ran.err()),
+        refused = refused => refused,
+    };
+    assert!(elapsed >= Duration::from_millis(30), "{elapsed:?}");
+    let waiting = "Waiting: the backend refuses this home's key.";
+    assert_eq!(error.to_string(), waiting);
+
+    world.backend.refuse_keys(false);
+    let started = async {
+        loop {
+            match Connection::open(&socket).await {
+                Ok(local) => return local.about.home,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    let home = tokio::select! {
+        ran = &mut run => panic!("Ran: {:?}", ran.err()),
+        home = tokio::time::timeout(PATIENCE, started) => home.unwrap(),
+    };
+    assert_eq!(home, world.home);
+    stop.send(()).unwrap();
+    tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
     let kept = [
         MachineFiles::SECRET,
         MachineFiles::HOME_KEY,
