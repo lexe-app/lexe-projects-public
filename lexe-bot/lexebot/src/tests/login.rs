@@ -461,7 +461,7 @@ async fn a_retired_home_stops() {
         harness: Arc::new(ScriptedHarness::new(Vec::new())),
         computer: world.computer.clone(),
     };
-    let start = Running::start(world.start_config(), &wiring).await;
+    let start = Running::start(world.start_config().await, &wiring).await;
     let error = start.err().expect("A retired home doesn't start");
     assert!(error.is::<crate::run::Retired>(), "{error:#}");
 }

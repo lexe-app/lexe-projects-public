@@ -22,7 +22,7 @@ async fn a_home_waits_for_credit() {
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
     world.backend.set_no_credit(true);
-    let start = Running::start(world.start_config(), &wiring);
+    let start = Running::start(world.start_config().await, &wiring);
     tokio::pin!(start);
 
     // Asked once two starts were refused, so it is waiting.
@@ -57,7 +57,7 @@ async fn a_stop_ends_the_wait() {
     let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
     world.backend.set_no_credit(true);
     let (stop, stopped) = oneshot::channel();
-    let run = Running::run(world.start_config(), &wiring, async {
+    let run = Running::run(world.start_config().await, &wiring, async {
         stopped.await.unwrap();
         Ok(())
     });

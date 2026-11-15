@@ -170,7 +170,7 @@ async fn a_backend_that_sends_too_much() {
         harness: Arc::new(ScriptedHarness::new(Vec::new())),
         computer: world.computer.clone(),
     };
-    let start = Running::start(world.start_config(), &wiring).await;
+    let start = Running::start(world.start_config().await, &wiring).await;
     let error = format!("{:#}", start.err().unwrap());
     assert!(error.contains("sent more than"), "{error}");
 }

@@ -34,7 +34,9 @@ async fn a_real_model_reads_a_file() {
         home: home.path().to_owned(),
         ..RealWiring::default()
     };
-    let running = Running::start(world.start_config(), &wiring).await.unwrap();
+    let running = Running::start(world.start_config().await, &wiring)
+        .await
+        .unwrap();
 
     let chat = ChatId::from_rng(&mut SysRng::new());
     let text = "What does notes.txt say? Read it, and answer in a few words.";

@@ -105,7 +105,7 @@ async fn unauthentic_records_fill_nothing() {
     assert!(fs::metadata(&replica).unwrap().len() < 20_000);
 
     // Started again with a bound of 4, it reads the 5 from the replica.
-    let mut start = world.start_config();
+    let mut start = world.start_config().await;
     start.limits.max_unauthentic = 4;
     let wiring = TestWiring {
         harness: Arc::new(ScriptedHarness::new(Vec::new())),
@@ -154,7 +154,7 @@ async fn a_log_too_large_for_the_replica_halts_the_home() {
     // Authentic, though the log rejects it, as no such chat exists.
     world.send(chat_id(), &"x".repeat(100_000));
 
-    let mut start = world.start_config();
+    let mut start = world.start_config().await;
     start.limits.max_replica_bytes = 50_000;
     let wiring = TestWiring {
         harness: Arc::new(ScriptedHarness::new(Vec::new())),

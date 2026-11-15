@@ -98,7 +98,7 @@ async fn run(kill: Option<usize>) -> Run {
         harness: scripted,
         computer: world.computer.clone(),
     };
-    let start = world.start_config();
+    let start = world.start_config().await;
     let mut first = tokio::spawn(async move {
         let wiring: &dyn Wiring = &wiring;
         let running = Running::start(start, wiring).await.unwrap();
@@ -230,7 +230,7 @@ async fn a_home_starts_only_with_its_named_key() {
             harness: Arc::new(ScriptedHarness::new(Vec::new())),
             computer: world.computer.clone(),
         };
-        match Running::start(world.start_config(), &wiring).await {
+        match Running::start(world.start_config().await, &wiring).await {
             Ok(running) => {
                 running.stop().await;
                 None

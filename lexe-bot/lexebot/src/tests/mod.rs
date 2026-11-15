@@ -40,7 +40,7 @@ use crate::{
     agent::Agent,
     hub::{ClientId, Hub, Outbound},
     run::Running,
-    start::{Start, TOOL_SERVER_PORT},
+    start::{AnotherRuns, Start, TOOL_SERVER_PORT},
     test_utils::{self, Account, Device, TestWiring, backend::FakeBackend},
     vault::VaultKind,
 };
@@ -96,12 +96,30 @@ impl World {
     }
 
     /// What the home is started with, by its kind's contract.
-    fn start_config(&self) -> Start {
+    async fn start_config(&self) -> Start {
         match self.kind {
-            HomeKind::Machine =>
-                Start::machine(self.dir.path(), VaultKind::Files).unwrap(),
+            HomeKind::Machine => self.machine_start().await,
             _ => Start::cloud(self.dir.path(), "127.0.0.1", TOOL_SERVER_PORT)
                 .unwrap(),
+        }
+    }
+
+    /// A machine home's start, once no other process holds its run lock.
+    ///
+    /// A child process that another test forks shares every file this
+    /// process has open until it execs, and a run lock is released only
+    /// once each of its copies closes. So a home stopped a moment ago may
+    /// still seem to run, for longer the busier the machine.
+    async fn machine_start(&self) -> Start {
+        let deadline = tokio::time::Instant::now() + self.patience;
+        loop {
+            match Start::machine(self.dir.path(), VaultKind::Files) {
+                Err(e)
+                    if e.is::<AnotherRuns>()
+                        && tokio::time::Instant::now() < deadline =>
+                    tokio::time::sleep(Duration::from_millis(10)).await,
+                start => return start.unwrap(),
+            }
         }
     }
 
@@ -116,7 +134,9 @@ impl World {
 
     async fn start_with(&self, harness: Arc<dyn Agent>) -> Running {
         let wiring = self.wiring(harness);
-        Running::start(self.start_config(), &wiring).await.unwrap()
+        Running::start(self.start_config().await, &wiring)
+            .await
+            .unwrap()
     }
 
     /// Gives the home `harness`, and the world's computer.
