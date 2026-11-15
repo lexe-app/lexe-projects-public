@@ -18,6 +18,7 @@ use std::{
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures_core::Stream;
 use lexe_bot_core::{
+    api::{self, NwcCompleteRequest, NwcPasteRequest},
     ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
@@ -34,10 +35,10 @@ use crate::{
     platform::{MaybeSendSync, Platform},
     update::Update,
     view::{
-        AccountView, ApprovalMode, Block, ChatSummary, ChatView,
-        CreditHistoryView, CreditsView, ErrorKind, ErrorView, HomeView,
-        ModelView, PaymentState, PortalView, RoutineView, ScheduleView,
-        SessionStep, SessionTask, SessionView, SettingsView,
+        AccountView, ApprovalMode, Block, ChatSummary, ChatView, ConnectBy,
+        ConnectState, CreditHistoryView, CreditsView, ErrorKind, ErrorView,
+        HomeView, ModelView, NwcWallet, PaymentState, PortalView, RoutineView,
+        ScheduleView, SessionStep, SessionTask, SessionView, SettingsView,
     },
 };
 
@@ -107,6 +108,27 @@ pub(crate) enum Effect {
     CheckPayment,
     /// Asks for the Customer Portal's page.
     Portal,
+    /// Starts flow `n`, which connects a wallet by NWC, picked as `nwc`, or
+    /// else by LexeConnect, and reads it until it ends.
+    Connect {
+        n: u64,
+        nwc: Option<api::NwcWallet>,
+    },
+    /// Completes flow `n`, the server's `flow_id`, with the approval its
+    /// wallet's page returned, then reads it until it ends.
+    CompleteConnect {
+        n: u64,
+        flow_id: String,
+        approval: NwcCompleteRequest,
+    },
+    /// Connects, as flow `n`, the wallet whose connection string the user
+    /// pasted.
+    PasteWallet {
+        n: u64,
+        request: NwcPasteRequest,
+    },
+    /// Disconnects the wallet.
+    Disconnect,
 }
 
 /// Where a client's effects go.
@@ -704,6 +726,25 @@ impl Account {
                 state.portal = None;
                 return Ok(Vec::new());
             }
+            Intent::ConnectLexe => return Ok(state.connect(None)),
+            Intent::ConnectNwc { wallet } =>
+                return Ok(state.connect(Some(wallet))),
+            Intent::PasteWallet { uri, wallet } => {
+                let by = ConnectBy::Pasted;
+                let n = state.start_connect(by, None, ConnectState::Starting);
+                let request = NwcPasteRequest {
+                    uri: uri.expose(),
+                    wallet: wallet.map(helpers::nwc_wallet),
+                };
+                return Ok(vec![Effect::PasteWallet { n, request }]);
+            }
+            Intent::WalletReturned { query } =>
+                return Ok(state.wallet_returned(&query)),
+            Intent::DismissConnect => {
+                state.connecting = None;
+                return Ok(Vec::new());
+            }
+            Intent::DisconnectWallet => return Ok(vec![Effect::Disconnect]),
             Intent::DeleteHome { home, name } => {
                 let (home, retire) = state.delete_home(&home, &name)?;
                 let mut effects = Vec::new();
@@ -861,6 +902,51 @@ impl AccountState {
         effects
     }
 
+    /// Starts a flow that connects a wallet by NWC, picked as `nwc`, or
+    /// else by LexeConnect.
+    fn connect(&mut self, nwc: Option<NwcWallet>) -> Vec<Effect> {
+        let by = match nwc {
+            Some(wallet) => ConnectBy::Nwc {
+                wallet: Some(wallet),
+            },
+            None => ConnectBy::Lexe,
+        };
+        let n = self.start_connect(by, None, ConnectState::Starting);
+        let nwc = nwc.map(helpers::nwc_wallet);
+        vec![Effect::Connect { n, nwc }]
+    }
+
+    /// Completes the flow that an NWC wallet's page returned to, with
+    /// `query`, the page's query string: the flow shown, or else another,
+    /// which replaces it.
+    fn wallet_returned(&mut self, query: &str) -> Vec<Effect> {
+        let (flow_id, approval) = helpers::nwc_approval(query);
+        let by = match &self.connecting {
+            Some(c) if flow_id.is_some() && c.flow_id == flow_id =>
+                c.by.clone(),
+            _ => ConnectBy::Nwc { wallet: None },
+        };
+        match (flow_id, approval) {
+            (Some(flow_id), Some(approval)) => {
+                let completing = ConnectState::Completing;
+                let flow = Some(flow_id.clone());
+                let n = self.start_connect(by, flow, completing);
+                vec![Effect::CompleteConnect {
+                    n,
+                    flow_id,
+                    approval,
+                }]
+            }
+            (flow_id, _) => {
+                let error = "The wallet's page gave no approval. Try again.";
+                let error = ErrorView::new(ErrorKind::Other, error);
+                let failed = ConnectState::Failed { error };
+                self.start_connect(by, flow_id, failed);
+                Vec::new()
+            }
+        }
+    }
+
     /// Opens `chat`, or none, and watches it.
     fn open_chat(&mut self, chat: Option<ChatId>) -> Vec<Effect> {
         if self.open == chat {
@@ -1014,5 +1100,74 @@ impl Views {
             keys: (!same_keys).then(|| keys(blocks)),
             blocks: changed,
         })
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// `wallet`, as the server names it.
+    pub(super) fn nwc_wallet(wallet: NwcWallet) -> api::NwcWallet {
+        match wallet {
+            NwcWallet::Alby => api::NwcWallet::Alby,
+            NwcWallet::AlbyGo => api::NwcWallet::AlbyGo,
+            NwcWallet::Coinos => api::NwcWallet::Coinos,
+            NwcWallet::Other => api::NwcWallet::Other,
+            NwcWallet::Primal => api::NwcWallet::Primal,
+            NwcWallet::Zeus => api::NwcWallet::Zeus,
+        }
+    }
+
+    /// The flow that an NWC wallet's page returned to, from `query`, its
+    /// URL's query string, and the approval with it, if there is one.
+    /// NWC-08 names its parts `wallet_pubkey` and `relay_url`, and Alby
+    /// `pubkey` and `relay`.
+    pub(super) fn nwc_approval(
+        query: &str,
+    ) -> (Option<String>, Option<NwcCompleteRequest>) {
+        let params = query
+            .trim_start_matches('?')
+            .split('&')
+            .filter_map(|param| param.split_once('='))
+            .map(|(name, value)| (decoded(name), decoded(value)))
+            .collect::<HashMap<_, _>>();
+        let param = |names: &[&str]| {
+            let found = names.iter().find_map(|name| params.get(*name));
+            found.filter(|value| !value.is_empty()).cloned()
+        };
+        let approval = param(&["wallet_pubkey", "pubkey"])
+            .zip(param(&["relay_url", "relay"]))
+            .map(|(wallet_pubkey, relay_url)| NwcCompleteRequest {
+                relay_url,
+                state: param(&["state"]),
+                wallet_pubkey,
+            });
+        (param(&["flow"]), approval)
+    }
+
+    /// A URL query's `part`, percent-decoded, with `+` for a space.
+    fn decoded(part: &str) -> String {
+        let bytes = part.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            // `%` and two hex digits is one byte; anything else is itself.
+            let hex = bytes.get(i + 1..i + 3).filter(|_| bytes[i] == b'%');
+            match hex.filter(|hex| hex.iter().all(u8::is_ascii_hexdigit)) {
+                Some(hex) => {
+                    let hex = std::str::from_utf8(hex).expect("ASCII");
+                    decoded.push(u8::from_str_radix(hex, 16).expect("Hex"));
+                    i += 3;
+                }
+                None => {
+                    decoded.push(match bytes[i] {
+                        b'+' => b' ',
+                        byte => byte,
+                    });
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&decoded).into_owned()
     }
 }

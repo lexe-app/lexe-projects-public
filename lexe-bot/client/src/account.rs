@@ -31,15 +31,16 @@ use crate::{
     markdown::{MarkdownStream, MdBlock},
     view::{
         AllowanceView, ApprovalMode, CanView, ChatSummary, ChatView,
-        ComebackView, ComputerView, CreditEntryView, CreditHistoryView,
-        CreditKind, CreditsView, DeletionState, DeletionView, DepositView,
-        DrawnFrom, EarlierDepositView, ErrorKind, ErrorView, HomeKind,
-        HomeState, HomeView, MissedView, ModelView, NextComputer,
-        NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
-        PaymentView, PeriodView, PlanAction, PlanState, PlanView, PortalView,
-        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
-        SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
-        WalletKind, WalletStanding, WalletView, WhyOut,
+        ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
+        CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
+        DeletionState, DeletionView, DepositView, DrawnFrom,
+        EarlierDepositView, ErrorKind, ErrorView, HomeKind, HomeState,
+        HomeView, MissedView, ModelView, NextComputer, NotKeptReason,
+        OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
+        PeriodView, PlanAction, PlanState, PlanView, PortalView, RenewsBy,
+        RoutineView, RunView, SandboxView, ScheduleView, SettingsView,
+        SyncState, SyncView, TurnOutcome, WaitingView, WalletKind,
+        WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -122,6 +123,11 @@ pub(crate) struct AccountState {
     pub payments: u64,
     /// The Customer Portal's page, until dismissed.
     pub portal: Option<PortalView>,
+    /// The flow this device follows that connects a wallet, until
+    /// dismissed.
+    pub connecting: Option<Connecting>,
+    /// How many flows this device started, which names the last.
+    connects: u64,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
     /// A turn ended for want of credit, so the credit is to be read again.
@@ -281,6 +287,8 @@ impl AccountState {
             paying: None,
             payments: 0,
             portal: None,
+            connecting: None,
+            connects: 0,
             credit_history: None,
             credit_spent: false,
             deposit_check: DepositCheck::default(),
@@ -1068,15 +1076,76 @@ impl AccountState {
         ErrorView::no_credit(self.credits.as_ref().and_then(Credits::why_out))
     }
 
-    /// The account's credit and plan, once read, with the payment and the
-    /// portal's page shown.
+    /// The account's credit and plan, once read, with the payment, the
+    /// portal's page and the flow that connects a wallet shown.
     pub fn credits_view(&self) -> Option<CreditsView> {
         let credits = self.credits.as_ref()?;
         Some(CreditsView {
             payment: self.paying.as_ref().map(Paying::view),
             portal: self.portal.clone(),
+            connect: self.connecting.as_ref().map(Connecting::view),
             ..credits.view()
         })
+    }
+
+    /// Shows a flow that connects a wallet `by`, as `state`, in the place of
+    /// the one shown, which stops it; returns the `n` that names it.
+    pub fn start_connect(
+        &mut self,
+        by: ConnectBy,
+        flow_id: Option<String>,
+        state: ConnectState,
+    ) -> u64 {
+        self.connects += 1;
+        let n = self.connects;
+        self.connecting = Some(Connecting {
+            n,
+            by,
+            flow_id,
+            state,
+        });
+        n
+    }
+
+    /// Flow `n`, the server's `flow_id`, opened at `link`, while it is
+    /// shown. Returns whether it is.
+    pub fn connect_opened(
+        &mut self,
+        n: u64,
+        flow_id: String,
+        link: String,
+        expires_at: u64,
+    ) -> bool {
+        let Some(connecting) = self.connecting_mut(n) else {
+            return false;
+        };
+        connecting.flow_id = Some(flow_id);
+        connecting.state = ConnectState::Open { link, expires_at };
+        true
+    }
+
+    /// Ends flow `n` as `state`, while it is shown.
+    pub fn connect_ended(&mut self, n: u64, state: ConnectState) {
+        if let Some(connecting) = self.connecting_mut(n) {
+            connecting.state = state;
+        }
+    }
+
+    /// Whether flow `n` is shown, and waits for the server's word.
+    pub fn follows_connect(&self, n: u64) -> bool {
+        let connecting = self.connecting.as_ref().filter(|c| c.n == n);
+        connecting.is_some_and(|connecting| {
+            matches!(
+                connecting.state,
+                ConnectState::Open { .. } | ConnectState::Completing
+            )
+        })
+    }
+
+    fn connecting_mut(&mut self, n: u64) -> Option<&mut Connecting> {
+        self.connecting
+            .as_mut()
+            .filter(|connecting| connecting.n == n)
     }
 
     /// Why a top-up of `cents` is refused here, as the server would refuse
@@ -1457,6 +1526,25 @@ impl Paying {
     }
 }
 
+/// A flow this device follows that connects a wallet.
+pub(crate) struct Connecting {
+    /// Names it, so that a task working for another changes nothing.
+    pub n: u64,
+    pub by: ConnectBy,
+    /// The server's id for it, once it gave one.
+    pub flow_id: Option<String>,
+    pub state: ConnectState,
+}
+
+impl Connecting {
+    fn view(&self) -> ConnectView {
+        ConnectView {
+            by: self.by.clone(),
+            state: self.state.clone(),
+        }
+    }
+}
+
 /// The account's credit and plan, as the server last said them.
 #[derive(Clone, Debug)]
 pub(crate) struct Credits {
@@ -1531,11 +1619,20 @@ impl Credits {
             can: CanView {
                 plan: self.plan_action(),
                 top_up: self.plan_active(),
+                connect_wallet: self.connect_wallet(),
             },
             offer: helpers::offer_view(&self.offer),
             payment: None,
             portal: None,
+            connect: None,
         }
+    }
+
+    /// Whether the offer takes a wallet, for the plan or a top-up.
+    fn connect_wallet(&self) -> bool {
+        let offer = &self.offer;
+        let mut methods = offer.plan_methods.iter().chain(&offer.topup_methods);
+        methods.any(|method| *method == api::PayMethod::Wallet)
     }
 
     /// What the user may do about the plan: pay what it owes, or save a card

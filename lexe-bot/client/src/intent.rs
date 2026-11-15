@@ -2,11 +2,13 @@
 //! [`Client::dispatch`](crate::client::Client::dispatch), and sees what came of
 //! it in the [`Update`](crate::update::Update)s that follow.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::view::{ApprovalMode, ScheduleView};
+use crate::view::{ApprovalMode, NwcWallet, ScheduleView};
 
 /// Something the user did, tagged by its `kind`. Ids are those the views
 /// give: hex strings. An intent that makes no sense now, such as a send
@@ -189,6 +191,35 @@ pub enum Intent {
     /// reads.
     DismissPayment,
 
+    // --- Wallet --- //
+    /// Connects a Lexe wallet by LexeConnect: `credits.connect` shows the
+    /// flow, whose link the user opens in it or scans. It replaces the flow
+    /// shown.
+    ConnectLexe,
+    /// Connects `wallet` by Nostr Wallet Connect, as `connect_lexe` does:
+    /// the user approves on its page or in its app.
+    ConnectNwc {
+        wallet: NwcWallet,
+    },
+    /// Connects the NWC connection string `uri` the user pasted, which came
+    /// from `wallet` if they said. It goes to the server, and stays nowhere
+    /// on this device. It replaces the flow shown.
+    PasteWallet {
+        uri: Secret,
+        wallet: Option<NwcWallet>,
+    },
+    /// An NWC wallet's page returned to `/connect/nwc/return` with `query`,
+    /// its URL's query string: the flow it names, from this page or another,
+    /// is completed with the approval it carries.
+    WalletReturned {
+        query: String,
+    },
+    /// Forgets the flow shown, which stops its reads. A wallet approved in
+    /// it later still connects.
+    DismissConnect,
+    /// Disconnects the wallet, which then pays and renews nothing.
+    DisconnectWallet,
+
     // --- Settings and routines --- //
     SetSettings {
         model: Option<String>,
@@ -209,4 +240,31 @@ pub enum Intent {
     DeleteRoutine {
         id: String,
     },
+}
+
+/// A secret the user pasted or typed, which goes where it is sent and stays
+/// nowhere else. Its `Debug` shows nothing of it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(transparent)]
+pub struct Secret(String);
+
+#[cfg(feature = "uniffi")]
+uniffi::custom_newtype!(Secret, String);
+
+impl Secret {
+    pub fn new(secret: String) -> Self {
+        Self(secret)
+    }
+
+    /// The secret, for where it is sent.
+    pub fn expose(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
 }

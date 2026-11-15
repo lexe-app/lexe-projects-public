@@ -145,7 +145,12 @@ export type CanView = { plan: PlanAction,
 /**
  * Buy credit, which needs an active plan.
  */
-top_up: boolean, };
+top_up: boolean, 
+/**
+ * Connect a wallet, as the offer takes one, for the plan or a top-up.
+ * Whether one is connected, `wallet` says.
+ */
+connect_wallet: boolean, };
 
 /**
  * A chat in the list of chats, newest first.
@@ -239,6 +244,22 @@ device_name: string,
  * test sets it.
  */
 max_replica_bytes: number, };
+
+/**
+ * How a flow connects a wallet, tagged by its `kind`.
+ */
+export type ConnectBy = { "kind": "lexe" } | { "kind": "nwc", wallet: NwcWallet | null, } | { "kind": "pasted" };
+
+/**
+ * Where a flow that connects a wallet stands, tagged by its `kind`. A
+ * pasted string goes from `starting` to `connected` or `failed`.
+ */
+export type ConnectState = { "kind": "starting" } | { "kind": "open", link: string, expires_at: number, } | { "kind": "completing" } | { "kind": "connected" } | { "kind": "rejected", why: string | null, } | { "kind": "expired" } | { "kind": "failed", error: ErrorView, };
+
+/**
+ * A flow that connects a wallet.
+ */
+export type ConnectView = { by: ConnectBy, state: ConnectState, };
 
 /**
  * A line of the credit history.
@@ -338,6 +359,11 @@ plan: PlanView | null,
  */
 wallet: WalletView | null, 
 /**
+ * The flow this device follows that connects a wallet, until
+ * `dismiss_connect`.
+ */
+connect: ConnectView | null, 
+/**
  * What the user may do now.
  */
 can: CanView, offer: OfferView, 
@@ -419,7 +445,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -489,7 +515,7 @@ code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout" } | { "kind": "top_up", cents: number, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout" } | { "kind": "top_up", cents: number, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
 
 /**
  * An item of a list.
@@ -561,6 +587,14 @@ export type NextComputer = "with_plan" | "when_used";
  * Why the key host offered now holds no copy, tagged by its `kind`.
  */
 export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", error: ErrorView, } | { "kind": "waiting" } | { "kind": "turned_off" };
+
+/**
+ * The NWC wallets the user may pick. Alby Hub and Coinos approve on their
+ * page, which returns the user to `/connect/nwc/return`; the rest approve
+ * in their app, which opens the link, a `nostr+walletauth` URI, and the
+ * server hears of it.
+ */
+export type NwcWallet = "alby" | "alby_go" | "coinos" | "other" | "primal" | "zeus";
 
 /**
  * What lexe.bot offers: its plan, and top-ups of credit. Each amount is in
@@ -748,6 +782,12 @@ export type SandboxView = { "kind": "in_force" } | { "kind": "off", why: string,
  * When a routine runs, tagged by its `kind`.
  */
 export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", expr: string, tz: string, } | { "kind": "unknown" };
+
+/**
+ * A secret the user pasted or typed, which goes where it is sent and stays
+ * nowhere else. Its `Debug` shows nothing of it.
+ */
+export type Secret = string;
 
 /**
  * How far a `SessionTask` is.

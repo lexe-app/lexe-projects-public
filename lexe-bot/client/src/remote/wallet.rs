@@ -1,0 +1,212 @@
+//! Connecting a wallet, by LexeConnect or Nostr Wallet Connect, and
+//! disconnecting it. A flow starts at the server, which gives the link the
+//! user opens in their wallet; then it is read until the server says the
+//! wallet is connected or refused, or the flow expired. Only the server's
+//! word connects a wallet.
+
+use std::time::Duration;
+
+use lexe_bot_core::api::{
+    BotErrorKind, ConnectFlow, ConnectStarted, ConnectState as FlowState,
+    Empty, NwcCompleteRequest, NwcPasteRequest, NwcStartRequest, NwcWallet,
+    WalletStatus,
+};
+
+use crate::{
+    remote::{Ctx, TaskError, http::ApiError},
+    view::{ConnectState, ErrorKind, ErrorView},
+};
+
+impl Ctx {
+    /// How often a flow is read.
+    const FLOW_POLL: Duration = match cfg!(test) {
+        true => Duration::from_millis(200),
+        false => Duration::from_secs(3),
+    };
+    /// How long a flow lasts at the server.
+    const FLOW_LIFE: Duration = match cfg!(test) {
+        true => Duration::from_secs(2),
+        false => Duration::from_secs(10 * 60),
+    };
+    /// How long past its end, by this device's clock, a flow the server
+    /// still has as pending is read, before it shows expired.
+    const FLOW_GRACE: Duration = match cfg!(test) {
+        true => Duration::from_secs(1),
+        false => Duration::from_secs(60),
+    };
+
+    /// Starts flow `n`, which connects a wallet by NWC, picked as `nwc`, or
+    /// else by LexeConnect; then reads it until it ends.
+    pub(super) async fn connect_wallet(&self, n: u64, nwc: Option<NwcWallet>) {
+        let started = async {
+            let token = self.token().await?;
+            let started = match nwc {
+                Some(wallet) => {
+                    let request = NwcStartRequest { wallet };
+                    let path = "/wallet/nwc/start";
+                    self.bot.post(path, &request, Some(&token)).await?
+                }
+                None => {
+                    let path = "/wallet/lexe/start";
+                    self.bot.post(path, &Empty {}, Some(&token)).await?
+                }
+            };
+            Ok::<ConnectStarted, TaskError>(started)
+        };
+        let ConnectStarted { flow_id, link } = match started.await {
+            Ok(started) => started,
+            Err(e) => {
+                let failed = ConnectState::Failed { error: e.view() };
+                return self.connect_ended(n, failed);
+            }
+        };
+        let expires_at = self.now_secs() + Self::FLOW_LIFE.as_secs();
+        let opened = self.update_account(|account| {
+            let flow_id = flow_id.clone();
+            account.state.connect_opened(n, flow_id, link, expires_at)
+        });
+        if opened == Some(true) {
+            self.follow_flow(n, &flow_id, expires_at).await;
+        }
+    }
+
+    /// Completes flow `n`, the server's `flow_id`, with the `approval` its
+    /// wallet's page returned, then reads it until it ends. Sent again, as
+    /// by a page reloaded, it answers with the flow as it is.
+    pub(super) async fn complete_connect(
+        &self,
+        n: u64,
+        flow_id: String,
+        approval: NwcCompleteRequest,
+    ) {
+        let completed = async {
+            let token = self.token().await?;
+            let path = format!("/wallet/nwc/flows/{flow_id}/complete");
+            let flow = self.bot.post(&path, &approval, Some(&token));
+            Ok::<ConnectFlow, TaskError>(flow.await?)
+        };
+        match completed.await {
+            Ok(flow) =>
+                if !self.flow_read(n, flow).await {
+                    return;
+                },
+            // Unanswered, it may have gone through, as a read would show.
+            Err(TaskError::Api(ApiError::Network { .. })) => (),
+            Err(e) => {
+                let failed = ConnectState::Failed { error: e.view() };
+                return self.connect_ended(n, failed);
+            }
+        }
+        // A flow another page started began at most this long ago.
+        let expires_at = self.now_secs() + Self::FLOW_LIFE.as_secs();
+        self.follow_flow(n, &flow_id, expires_at).await;
+    }
+
+    /// Reads flow `n`, the server's `flow_id`, while it is shown, until the
+    /// server says it ended, or it is past `expires_at`, in unix seconds,
+    /// and the grace after.
+    async fn follow_flow(&self, n: u64, flow_id: &str, expires_at: u64) {
+        let ends_at = expires_at + Self::FLOW_GRACE.as_secs();
+        loop {
+            self.platform.sleep(Self::FLOW_POLL).await;
+            let follows = self.read_account(|a| a.state.follows_connect(n));
+            if !follows.unwrap_or(false) {
+                return;
+            }
+            if self.now_secs() > ends_at {
+                return self.connect_ended(n, ConnectState::Expired);
+            }
+            let read = async {
+                let token = self.token().await?;
+                let path = format!("/wallet/flows/{flow_id}");
+                Ok::<ConnectFlow, TaskError>(
+                    self.bot.get(&path, Some(&token)).await?,
+                )
+            };
+            match read.await {
+                Ok(flow) =>
+                    if !self.flow_read(n, flow).await {
+                        return;
+                    },
+                // The server forgot it, as on a restart.
+                Err(TaskError::Api(e))
+                    if e.bot_kind() == Some(BotErrorKind::NotFound) =>
+                {
+                    let error = "lexe.bot no longer has this request to \
+                                 connect a wallet. Start again.";
+                    let error = ErrorView::new(ErrorKind::Other, error);
+                    let failed = ConnectState::Failed { error };
+                    return self.connect_ended(n, failed);
+                }
+                Err(TaskError::Stopped) => return,
+                // A failed read isn't a failed flow: read again later.
+                Err(_) => (),
+            }
+        }
+    }
+
+    /// Takes the server's word on flow `n`: returns whether it is still
+    /// pending. Once granted, the account is read for its wallet.
+    async fn flow_read(&self, n: u64, flow: ConnectFlow) -> bool {
+        let ended = match flow.state {
+            FlowState::Pending => return true,
+            FlowState::Granted => {
+                let _ = self.read_bot_account().await;
+                ConnectState::Connected
+            }
+            FlowState::Rejected => ConnectState::Rejected { why: flow.detail },
+            FlowState::Expired => ConnectState::Expired,
+            FlowState::Unknown => {
+                let error = "The request to connect a wallet is in a state \
+                             this version doesn't know.";
+                let error = ErrorView::new(ErrorKind::Other, error);
+                ConnectState::Failed { error }
+            }
+        };
+        self.connect_ended(n, ended);
+        false
+    }
+
+    /// Connects, as flow `n`, the wallet whose connection string `request`
+    /// carries, then reads the account for it. A failure shows the server's
+    /// words, which never echo the string.
+    pub(super) async fn paste_wallet(&self, n: u64, request: NwcPasteRequest) {
+        let pasted = async {
+            let token = self.token().await?;
+            let path = "/wallet/nwc";
+            let wallet = self.bot.post(path, &request, Some(&token));
+            Ok::<WalletStatus, TaskError>(wallet.await?)
+        };
+        let ended = match pasted.await {
+            Ok(_) => {
+                let _ = self.read_bot_account().await;
+                ConnectState::Connected
+            }
+            Err(e) => ConnectState::Failed { error: e.view() },
+        };
+        self.connect_ended(n, ended);
+    }
+
+    /// Shows flow `n` ended as `state`, while it is shown.
+    fn connect_ended(&self, n: u64, state: ConnectState) {
+        self.update_account(|account| account.state.connect_ended(n, state));
+    }
+
+    /// Disconnects the wallet, then reads the account without it. A wallet
+    /// already gone, as another device's disconnect makes it, is no error.
+    pub(super) async fn disconnect_wallet(&self) {
+        let deleted = async {
+            let token = self.token().await?;
+            let deleted = self.bot.delete::<Empty>("/wallet", Some(&token));
+            Ok::<_, TaskError>(deleted.await?)
+        };
+        match deleted.await {
+            Ok(Empty {}) => (),
+            Err(TaskError::Api(e))
+                if e.bot_kind() == Some(BotErrorKind::NotFound) =>
+                (),
+            Err(e) => self.error(e),
+        }
+        let _ = self.read_bot_account().await;
+    }
+}

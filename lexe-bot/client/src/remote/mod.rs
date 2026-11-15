@@ -8,6 +8,7 @@
 //! - [`payments`]: paying on Stripe's pages, and the Customer Portal.
 //! - [`sessions`]: the agent sessions with the homes, and pairing.
 //! - [`sync`]: the replica of the log, and appending to it.
+//! - [`wallet`]: connecting a wallet, and disconnecting it.
 //!
 //! What the device keeps, through the platform: its own identity and the
 //! account's seed as secrets, the latter only where the platform keeps
@@ -66,6 +67,7 @@ mod sync;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test;
 mod unattended;
+mod wallet;
 
 impl Client {
     /// A client of `config`'s servers, on `platform`.
@@ -289,6 +291,28 @@ impl Backend for Remote {
             Effect::Portal => {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.open_portal().await })
+            }
+            Effect::Connect { n, nwc } => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.connect_wallet(n, nwc).await })
+            }
+            Effect::CompleteConnect {
+                n,
+                flow_id,
+                approval,
+            } => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    ctx.complete_connect(n, flow_id, approval).await
+                })
+            }
+            Effect::PasteWallet { n, request } => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.paste_wallet(n, request).await })
+            }
+            Effect::Disconnect => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.disconnect_wallet().await })
             }
             Effect::Append(_) => return ctx.outbox_changed(),
         };

@@ -18,16 +18,19 @@ use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AlarmOutcome, AlarmStatus, Allowance,
-        AppendRequest, AppendResponse, AuthResponse, BotErrorKind, CreditEntry,
+        AppendRequest, AppendResponse, AuthResponse, BotErrorKind, ConnectFlow,
+        ConnectStarted, ConnectState as FlowState, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop,
         ErrorResponse, HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse, Offer,
-        PayMethod, Payment, PaymentPurpose, PaymentState as WireState, Period,
-        PlanCheckoutRequest, PlanState, PlanStatus, PortalResponse,
-        PutDesktopRequest, PutHomeRequest, ReadResponse, SealedRecord,
-        SetPasswordRequest, SignedPayload, SignedRequest, SignupResponse,
-        TokenMessage, TopUpRequest, WalletKind as WireWalletKind,
-        WalletStanding as WireStanding, WalletStatus,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
+        NwcWallet as WireNwcWallet, Offer, PayMethod, Payment, PaymentPurpose,
+        PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
+        PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
+        ReadResponse, SealedRecord, SetPasswordRequest, SignedPayload,
+        SignedRequest, SignupResponse, TokenMessage, TopUpRequest,
+        WalletKind as WireWalletKind, WalletStanding as WireStanding,
+        WalletStatus,
     },
     ids::{
         AccountNumber, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
@@ -93,7 +96,7 @@ use super::Ctx;
 use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
-    intent::Intent,
+    intent::{Intent, Secret},
     platform::{
         BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Lease, Method,
         Platform, PlatformError, Socket, SocketMessage, native::NativePlatform,
@@ -101,11 +104,12 @@ use crate::{
     update::Update,
     view::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
-        CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
-        HomeState, MissedView, NextComputer, NotKeptReason, PairingState,
-        PaymentState, PlanAction, PortalView, RenewsBy, RunView, ScheduleView,
-        SessionStep, SessionTask, SessionView, SyncState, TurnOutcome,
-        WaitingView, WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
+        ConnectBy, ConnectState, ConnectView, CreditKind, DeletionState,
+        DepositView, ErrorKind, ErrorView, HomeState, MissedView, NextComputer,
+        NotKeptReason, NwcWallet, PairingState, PaymentState, PlanAction,
+        PortalView, RenewsBy, RunView, ScheduleView, SessionStep, SessionTask,
+        SessionView, SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
+        WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -155,6 +159,20 @@ struct Servers {
     spendable_micro: Option<i64>,
     plan: Option<PlanStatus>,
     wallet: Option<WalletStatus>,
+    /// The flows that connect a wallet, by id, and how many started, which
+    /// numbers them from 1.
+    flows: BTreeMap<String, FakeFlow>,
+    started_flows: u32,
+    /// How many reads of a flow to refuse, as a server out of service
+    /// would.
+    refuse_flow_reads: u32,
+    /// The connection strings pasted, and why to refuse the next, if set.
+    pasted: Vec<NwcPasteRequest>,
+    refuse_paste: Option<String>,
+    /// Refuses to disconnect the wallet, as a server out of service would,
+    /// and counts the asks.
+    refuse_disconnect: bool,
+    disconnects: u32,
     /// The account's payments, the first numbered 1.
     payments: Vec<Payment>,
     /// How long a checkout's page stays open, in seconds, if not an hour.
@@ -215,6 +233,15 @@ struct Servers {
     tenant: Option<TenantState>,
     /// Panics on a sign-up, as a runtime without IO makes a request do.
     panic_on_signup: bool,
+}
+
+/// A flow that connects a wallet: by NWC, in `nwc`, or else by LexeConnect.
+struct FakeFlow {
+    nwc: Option<WireNwcWallet>,
+    flow: ConnectFlow,
+    /// How many times it was read, and the approvals its page returned.
+    reads: u32,
+    completed: Vec<NwcCompleteRequest>,
 }
 
 /// A `lexebot`'s end of its sessions.
@@ -287,6 +314,19 @@ impl Servers {
             (Method::Get, path) if path.starts_with("/v1/payments/") =>
                 self.payment(bearer, path),
             (Method::Post, "/v1/plan/portal") => self.portal(bearer),
+            (Method::Post, "/v1/wallet/lexe/start") =>
+                self.start_flow(bearer, None),
+            (Method::Post, "/v1/wallet/nwc/start") =>
+                parse::<NwcStartRequest>(&body)
+                    .and_then(|start| self.start_flow(bearer, Some(start))),
+            (Method::Post, "/v1/wallet/nwc") =>
+                self.paste_wallet(bearer, &body),
+            (Method::Post, path)
+                if path.starts_with("/v1/wallet/nwc/flows/") =>
+                self.complete_flow(bearer, path, &body),
+            (Method::Get, path) if path.starts_with("/v1/wallet/flows/") =>
+                self.read_flow(bearer, path),
+            (Method::Delete, "/v1/wallet") => self.disconnect_wallet(bearer),
             (Method::Put, "/v1/account/password") =>
                 self.set_password(bearer, &body),
             (Method::Put, path) if path.ends_with("/desktop") =>
@@ -636,6 +676,108 @@ impl Servers {
         }
         let url = "https://portal.invalid/session".to_owned();
         Ok(json!(PortalResponse { url }))
+    }
+
+    /// Starts a flow that connects a wallet, by NWC as `start` asks, or else
+    /// by LexeConnect, which waits until [`Servers::grant`] or its page's
+    /// approval. Its link resolves to nothing: `.invalid` never does.
+    fn start_flow(
+        &mut self,
+        bearer: Option<Bearer>,
+        start: Option<NwcStartRequest>,
+    ) -> Answer {
+        bot_account(bearer)?;
+        self.started_flows += 1;
+        let flow_id = format!("flow-{}", self.started_flows);
+        let nwc = start.map(|start| start.wallet);
+        let link = match nwc {
+            None => format!("https://connect.invalid/lexe/{flow_id}"),
+            Some(WireNwcWallet::Alby | WireNwcWallet::Coinos) =>
+                format!("https://wallet.invalid/apps/new?flow={flow_id}"),
+            Some(_) => format!("nostr+walletauth://wallet.invalid?{flow_id}"),
+        };
+        let flow = FakeFlow {
+            nwc,
+            flow: ConnectFlow {
+                state: FlowState::Pending,
+                detail: None,
+            },
+            reads: 0,
+            completed: Vec::new(),
+        };
+        self.flows.insert(flow_id.clone(), flow);
+        Ok(json!(ConnectStarted { flow_id, link }))
+    }
+
+    fn read_flow(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
+        bot_account(bearer)?;
+        if self.refuse_flow_reads > 0 {
+            self.refuse_flow_reads -= 1;
+            return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
+        }
+        let id = path.trim_start_matches("/v1/wallet/flows/");
+        let found = self.flows.get_mut(id);
+        let flow =
+            found.ok_or_else(|| refused(404, BotErrorKind::NotFound, id))?;
+        flow.reads += 1;
+        Ok(json!(flow.flow))
+    }
+
+    /// Takes the approval a flow's page returned, which grants it, and
+    /// answers with the flow, as sent again too.
+    fn complete_flow(
+        &mut self,
+        bearer: Option<Bearer>,
+        path: &str,
+        body: &[u8],
+    ) -> Answer {
+        bot_account(bearer)?;
+        let approval = parse::<NwcCompleteRequest>(body)?;
+        let id = path.trim_start_matches("/v1/wallet/nwc/flows/");
+        let id = id.trim_end_matches("/complete").to_owned();
+        let flow = self.flows.get_mut(&id);
+        let flow =
+            flow.ok_or_else(|| refused(404, BotErrorKind::NotFound, &id))?;
+        flow.completed.push(approval);
+        if flow.flow.state == FlowState::Pending {
+            self.grant(&id);
+        }
+        Ok(json!(self.flows[&id].flow))
+    }
+
+    /// Grants flow `id`: its wallet is connected.
+    fn grant(&mut self, id: &str) {
+        let flow = self.flows.get_mut(id).unwrap();
+        flow.flow.state = FlowState::Granted;
+        self.wallet = Some(match flow.nwc {
+            Some(_) => connected_wallet(WireWalletKind::Nwc, "Alby Hub"),
+            None => connected_wallet(WireWalletKind::Lexe, "Lexe"),
+        });
+    }
+
+    /// Connects the wallet a pasted connection string names, unless told to
+    /// refuse it, with words that don't echo it.
+    fn paste_wallet(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+        bot_account(bearer)?;
+        let pasted = parse::<NwcPasteRequest>(body)?;
+        self.pasted.push(pasted);
+        if let Some(why) = self.refuse_paste.take() {
+            return Err(refused(400, BotErrorKind::Rejection, &why));
+        }
+        let wallet = connected_wallet(WireWalletKind::Nwc, "Alby Hub");
+        self.wallet = Some(wallet.clone());
+        Ok(json!(wallet))
+    }
+
+    fn disconnect_wallet(&mut self, bearer: Option<Bearer>) -> Answer {
+        bot_account(bearer)?;
+        self.disconnects += 1;
+        if self.refuse_disconnect {
+            return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
+        }
+        let gone = refused(404, BotErrorKind::NotFound, "No wallet");
+        self.wallet.take().ok_or(gone)?;
+        Ok(json!({}))
     }
 
     fn read_log(&mut self, bearer: Option<Bearer>, query: &str) -> Answer {
@@ -1417,6 +1559,8 @@ struct TestPlatform {
     /// The lease, as the tabs of one browser share it.
     leases: Arc<Mutex<Leases>>,
     clearing: Clearing,
+    /// Every value stored, secret or not, in order.
+    written: Mutex<Vec<Vec<u8>>>,
 }
 
 /// How [`TestPlatform`]'s clears go, as on a slow or failing disk: each
@@ -1572,6 +1716,8 @@ impl Platform for TestPlatform {
             let full = PlatformError::Storage("The disk is full".to_owned());
             return Box::pin(async { Err(full) });
         }
+        let values = writes.iter().filter_map(|(_, value)| value.clone());
+        self.written.lock().unwrap().extend(values);
         self.native.store_all(writes)
     }
 
@@ -1591,6 +1737,7 @@ impl Platform for TestPlatform {
         key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.written.lock().unwrap().extend(value.clone());
         self.native.store_secret(key, value)
     }
 
@@ -1768,6 +1915,7 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
         full: AtomicBool::new(false),
         leases: Arc::default(),
         clearing: Clearing::default(),
+        written: Mutex::default(),
     });
     (Client::new(config, platform.clone()), platform)
 }
@@ -1840,6 +1988,7 @@ async fn sign_in_elsewhere_with(
         full: AtomicBool::new(false),
         leases: Arc::default(),
         clearing: Clearing::default(),
+        written: Mutex::default(),
     });
     let client = Client::new(config, platform.clone());
     let mut watch = Watch::new(&client);
@@ -2262,6 +2411,17 @@ fn active_plan(card_saved: bool) -> PlanStatus {
             resets_at: 1_800_604_800,
         }),
         comeback: None,
+    }
+}
+
+/// A wallet that pays, connected as `kind` and named `name`.
+fn connected_wallet(kind: WireWalletKind, name: &str) -> WalletStatus {
+    WalletStatus {
+        kind,
+        name: name.to_owned(),
+        connected_at: 1_799_000_000,
+        expires_at: None,
+        standing: WireStanding::Ready,
     }
 }
 
@@ -2800,6 +2960,297 @@ async fn shows_the_connected_wallet() {
 
     platform.servers().wallet = None;
     watch.until("disconnected", |w| wallet(w).is_none()).await;
+}
+
+/// The flow that connects a wallet, as the client shows it.
+fn connect(w: &Watch) -> Option<&ConnectView> {
+    w.credits.as_ref()?.connect.as_ref()
+}
+
+/// Whether the flow shown is `state`.
+fn connect_is(state: ConnectState) -> impl Fn(&Watch) -> bool {
+    move |w| connect(w).map(|c| &c.state) == Some(&state)
+}
+
+/// Whether the flow shown is open.
+fn connect_open(w: &Watch) -> bool {
+    matches!(
+        connect(w).map(|c| &c.state),
+        Some(ConnectState::Open { .. })
+    )
+}
+
+/// A device signed up, with its credit read.
+async fn signed_up_with_credit() -> (Client, Arc<TestPlatform>, Watch) {
+    let (client, platform, mut watch) = signed_up().await;
+    watch.until("the credit", |w| w.credits.is_some()).await;
+    (client, platform, watch)
+}
+
+/// A LexeConnect flow opens at its link, then connects once the server
+/// says so, and the wallet shows; ended, it is read no more.
+#[tokio::test]
+async fn connects_by_lexe_connect() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    client.dispatch(Intent::ConnectLexe);
+    watch.until("the link", connect_open).await;
+    let connect = connect(&watch).unwrap().clone();
+    assert_eq!(connect.by, ConnectBy::Lexe);
+    let ConnectState::Open { link, expires_at } = connect.state else {
+        unreachable!("Open");
+    };
+    assert_eq!(link, "https://connect.invalid/lexe/flow-1");
+    assert!(expires_at > platform.now_ms() / 1000);
+
+    servers_hold(&platform, "a read", |s| s.flows["flow-1"].reads > 0).await;
+    platform.servers().grant("flow-1");
+    watch
+        .until("connected", connect_is(ConnectState::Connected))
+        .await;
+    let wallet = watch.credits.as_ref().unwrap().wallet.as_ref();
+    assert_eq!(wallet.map(|w| w.name.as_str()), Some("Lexe"));
+    let reads = platform.servers().flows["flow-1"].reads;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(platform.servers().flows["flow-1"].reads, reads);
+}
+
+/// An NWC wallet's page returns its approval, in the query as NWC-08 or
+/// Alby names its parts, which completes the flow: the one shown, or one
+/// this page didn't start, as when the wallet's page returns to a new one.
+/// A query without an approval fails at once.
+#[tokio::test]
+async fn completes_a_flow_a_wallets_page_returned() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    client.dispatch(Intent::ConnectNwc {
+        wallet: NwcWallet::Alby,
+    });
+    watch.until("the page", connect_open).await;
+    let alby = ConnectBy::Nwc {
+        wallet: Some(NwcWallet::Alby),
+    };
+    assert_eq!(connect(&watch).unwrap().by, alby);
+    client.dispatch(Intent::WalletReturned {
+        query: "?flow=flow-1&pubkey=ab12&relay=wss%3A%2F%2Frelay.invalid%2Fv1\
+                &state=x+y"
+            .to_owned(),
+    });
+    watch
+        .until("completing", connect_is(ConnectState::Completing))
+        .await;
+    assert_eq!(connect(&watch).unwrap().by, alby);
+    watch
+        .until("connected", connect_is(ConnectState::Connected))
+        .await;
+    let completed = platform.servers().flows["flow-1"].completed.clone();
+    let approval = NwcCompleteRequest {
+        relay_url: "wss://relay.invalid/v1".to_owned(),
+        state: Some("x y".to_owned()),
+        wallet_pubkey: "ab12".to_owned(),
+    };
+    assert_eq!(completed, [approval]);
+
+    // Another page's flow, which this one doesn't show.
+    client.dispatch(Intent::ConnectNwc {
+        wallet: NwcWallet::Coinos,
+    });
+    watch.until("another page", connect_open).await;
+    client.dispatch(Intent::DismissConnect);
+    watch.until("dismissed", |w| connect(w).is_none()).await;
+    client.dispatch(Intent::WalletReturned {
+        query: "flow=flow-2&wallet_pubkey=cd34&relay_url=wss://relay.invalid"
+            .to_owned(),
+    });
+    watch
+        .until("completing", connect_is(ConnectState::Completing))
+        .await;
+    let unknown = ConnectBy::Nwc { wallet: None };
+    assert_eq!(connect(&watch).unwrap().by, unknown);
+    watch
+        .until("connected", connect_is(ConnectState::Connected))
+        .await;
+    let completed = platform.servers().flows["flow-2"].completed.clone();
+    assert_eq!(completed[0].wallet_pubkey, "cd34");
+    assert_eq!(completed[0].state, None);
+
+    client.dispatch(Intent::WalletReturned {
+        query: "flow=flow-2&pubkey=&relay=wss://relay.invalid".to_owned(),
+    });
+    watch
+        .until("no approval", |w| {
+            matches!(
+                connect(w).map(|c| &c.state),
+                Some(ConnectState::Failed { .. })
+            )
+        })
+        .await;
+    assert_eq!(platform.servers().flows["flow-2"].completed.len(), 1);
+}
+
+/// A flow ends as the server says: refused, with why, or expired; one the
+/// server forgot fails, and one it still has as pending past its end, by
+/// this device's clock, expires. A failed read changes nothing.
+#[tokio::test]
+async fn ends_a_flow_as_the_server_says() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let ends = [
+        (
+            FlowState::Rejected,
+            Some("No budget"),
+            ConnectState::Rejected {
+                why: Some("No budget".to_owned()),
+            },
+        ),
+        (FlowState::Expired, None, ConnectState::Expired),
+    ];
+    for (n, (state, detail, shown)) in ends.into_iter().enumerate() {
+        client.dispatch(Intent::ConnectLexe);
+        let id = format!("flow-{}", n + 1);
+        servers_hold(&platform, "the flow", |s| s.flows.contains_key(&id))
+            .await;
+        watch.until("open", connect_open).await;
+        let flow = ConnectFlow {
+            state,
+            detail: detail.map(str::to_owned),
+        };
+        platform.servers().flows.get_mut(&id).unwrap().flow = flow;
+        watch.until("ended", connect_is(shown)).await;
+    }
+
+    client.dispatch(Intent::ConnectLexe);
+    watch.until("open", connect_open).await;
+    platform.servers().flows.remove("flow-3");
+    watch
+        .until("forgotten", |w| match connect(w).map(|c| &c.state) {
+            Some(ConnectState::Failed { error }) =>
+                error.message.contains("no longer has"),
+            _ => false,
+        })
+        .await;
+
+    platform.servers().refuse_flow_reads = 2;
+    client.dispatch(Intent::ConnectLexe);
+    watch.until("open", connect_open).await;
+    servers_hold(&platform, "refused reads", |s| s.refuse_flow_reads == 0)
+        .await;
+    assert!(connect_open(&watch));
+    watch
+        .until("expired by the clock", connect_is(ConnectState::Expired))
+        .await;
+    let flow = &platform.servers().flows["flow-4"];
+    assert_eq!(flow.flow.state, FlowState::Pending);
+}
+
+/// A device follows one flow at a time: a new one stops the reads of the
+/// one before, as dismissing it does.
+#[tokio::test]
+async fn follows_one_flow_at_a_time() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let reads = |id: &str| platform.servers().flows[id].reads;
+    client.dispatch(Intent::ConnectLexe);
+    watch.until("the first", connect_open).await;
+    servers_hold(&platform, "a read", |s| s.flows["flow-1"].reads > 0).await;
+    client.dispatch(Intent::ConnectNwc {
+        wallet: NwcWallet::Zeus,
+    });
+    watch
+        .until("the second", |w| {
+            let link = match connect(w).map(|c| &c.state) {
+                Some(ConnectState::Open { link, .. }) => link.as_str(),
+                _ => "",
+            };
+            link.starts_with("nostr+walletauth://")
+        })
+        .await;
+    let first = reads("flow-1");
+    servers_hold(&platform, "its reads", |s| s.flows["flow-2"].reads > 1).await;
+    assert_eq!(reads("flow-1"), first);
+
+    client.dispatch(Intent::DismissConnect);
+    watch.until("dismissed", |w| connect(w).is_none()).await;
+    let second = reads("flow-2");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(reads("flow-2"), second);
+}
+
+/// A pasted connection string goes to the server, and stays nowhere on the
+/// device: not in a view, an error, what it stores, or an intent's `Debug`.
+/// A refusal shows the server's words.
+#[tokio::test]
+async fn pastes_a_connection_string_and_keeps_it_nowhere() {
+    const SECRET: &str = "71a8c14c1407c113601079c4302dab36";
+    let uri = format!(
+        "nostr+walletconnect://b889ff5b1513b641e2a139f661a66136?relay=\
+         wss%3A%2F%2Frelay.invalid&secret={SECRET}"
+    );
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let mut updates = client.subscribe();
+    let paste = Intent::PasteWallet {
+        uri: Secret::new(uri.clone()),
+        wallet: Some(NwcWallet::Alby),
+    };
+    assert!(!format!("{paste:?}").contains(SECRET));
+
+    let why = "Invalid connection string: no relay answers";
+    platform.servers().refuse_paste = Some(why.to_owned());
+    client.dispatch(paste.clone());
+    watch
+        .until("refused", |w| match connect(w).map(|c| &c.state) {
+            Some(ConnectState::Failed { error }) => error.message == why,
+            _ => false,
+        })
+        .await;
+    assert_eq!(connect(&watch).unwrap().by, ConnectBy::Pasted);
+    client.dispatch(paste);
+    watch
+        .until("connected", connect_is(ConnectState::Connected))
+        .await;
+    let wallet = watch.credits.as_ref().unwrap().wallet.as_ref();
+    assert_eq!(wallet.map(|w| w.name.as_str()), Some("Alby Hub"));
+    let pasted = platform.servers().pasted.clone();
+    assert!(pasted.iter().all(|p| p.uri == uri));
+    assert_eq!(pasted[0].wallet, Some(WireNwcWallet::Alby));
+
+    // Every view and error sent, and every value stored.
+    let mut sent = Vec::new();
+    while let Some(Some(update)) = updates.next().now_or_never() {
+        sent.push(serde_json::to_string(&update).unwrap());
+    }
+    assert!(sent.len() > 2);
+    assert!(sent.iter().all(|update| !update.contains(SECRET)));
+    let written = platform.written.lock().unwrap();
+    let secret = SECRET.as_bytes();
+    assert!(written.iter().all(|value| {
+        !value.windows(secret.len()).any(|window| window == secret)
+    }));
+}
+
+/// Disconnecting deletes the wallet, which then shows gone; a wallet gone
+/// already is no error, and a failure shows once.
+#[tokio::test]
+async fn disconnects_the_wallet() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let wallet = |w: &Watch| w.credits.as_ref()?.wallet.clone();
+    {
+        let mut servers = platform.servers();
+        servers.refuse_disconnect = true;
+        let lexe = connected_wallet(WireWalletKind::Lexe, "Lexe");
+        servers.wallet = Some(lexe);
+    }
+    watch.until("the wallet", |w| wallet(w).is_some()).await;
+    client.dispatch(Intent::DisconnectWallet);
+    watch.until("the failure", |w| !w.errors.is_empty()).await;
+    assert!(wallet(&watch).is_some());
+
+    platform.servers().refuse_disconnect = false;
+    client.dispatch(Intent::DisconnectWallet);
+    watch.until("disconnected", |w| wallet(w).is_none()).await;
+    assert!(platform.servers().wallet.is_none());
+    client.dispatch(Intent::DisconnectWallet);
+    servers_hold(&platform, "the third ask", |s| s.disconnects == 3).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Some(Some(update)) = watch.updates.next().now_or_never() {
+        assert!(!matches!(update, Update::Error { .. }), "{update:?}");
+    }
 }
 
 /// Out of credit, waking the cloud home is refused for it, and a turn
@@ -3621,6 +4072,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         full: AtomicBool::new(false),
         leases: Arc::default(),
         clearing: Clearing::default(),
+        written: Mutex::default(),
     });
     {
         let mut servers = other.servers();
@@ -4345,6 +4797,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         full: AtomicBool::new(false),
         leases: platform.leases.clone(),
         clearing: Clearing::default(),
+        written: Mutex::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);
@@ -4625,6 +5078,7 @@ async fn one_client_at_a_time() {
         full: AtomicBool::new(false),
         leases: platform.leases.clone(),
         clearing: Clearing::default(),
+        written: Mutex::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);

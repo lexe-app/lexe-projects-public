@@ -21,12 +21,14 @@
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
 //!   one, and "fail" a turn that fails. A turn waiting for an approval goes on
 //!   once it is answered. `stop` stops a turn, waiting or not.
+//! - A flow that connects a wallet is approved a few seconds after it opens,
+//!   and a pasted `nostr+walletconnect` string connects.
 //! - A [`Scenario`] starts it in a state that these flows don't reach.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     str::FromStr,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 
@@ -34,9 +36,9 @@ use lexe_bot_core::{
     api::{
         AlarmOutcome, Allowance, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
-        DeletedDesktop, Offer, PayMethod, Payment, PaymentPurpose,
-        PaymentState, Period, PlanState, PlanStatus, WalletKind,
-        WalletStanding, WalletStatus,
+        DeletedDesktop, NwcPasteRequest, NwcWallet, Offer, PayMethod, Payment,
+        PaymentPurpose, PaymentState, Period, PlanState, PlanStatus,
+        WalletKind, WalletStanding, WalletStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -72,22 +74,22 @@ use crate::{
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     view::{
-        ComputerView, DeletionState, ErrorKind, ErrorView, HomeState,
-        PairingState, PortalView, SessionStep, SessionTask, SyncState,
-        WakeStep,
+        ComputerView, ConnectState, DeletionState, ErrorKind, ErrorView,
+        HomeState, PairingState, PortalView, SessionStep, SessionTask,
+        SyncState, WakeStep,
     },
 };
 
 /// What the fake lexe.bot offers.
-const OFFER: Offer = Offer {
+static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     plan_cents: 2_500,
     allowance_micro: 5_000_000,
     topup_min_cents: 1_000,
     topup_default_cents: 2_500,
     topup_max_cents: 100_000,
-    plan_methods: Vec::new(),
-    topup_methods: Vec::new(),
-};
+    plan_methods: vec![PayMethod::Card, PayMethod::Wallet],
+    topup_methods: vec![PayMethod::Card, PayMethod::Wallet],
+});
 
 /// The password that the fake treats as wrong.
 pub const WRONG_PASSWORD: &str = "wrong password";
@@ -127,7 +129,7 @@ pub enum Scenario {
     DeleteFails,
     /// Signed in, with the week's allowance used up and the credit below
     /// zero: each turn ends out of credit, and waking the cloud home is
-    /// refused.
+    /// refused. Its server takes cards alone, so no wallet may be connected.
     NoCredit,
     /// Signed in, where the first read of each page of the credit history
     /// fails, as a network failure would, and reading it again succeeds.
@@ -195,6 +197,12 @@ pub enum Scenario {
     /// so that it pays nothing until connected again, though it still
     /// renews the plan.
     WalletExpired,
+    /// Signed in, where each wallet refuses its connection a few seconds
+    /// after its flow opens.
+    ConnectRejected,
+    /// Signed in, where nobody approves a wallet's connection, so that each
+    /// flow expires a few seconds after it opens.
+    ConnectExpires,
 }
 
 impl FromStr for Scenario {
@@ -223,6 +231,9 @@ impl Client {
                     Scenario::NoCredit => -420_000,
                     _ => 0,
                 };
+                if scenario == Scenario::NoCredit {
+                    world.cards_only();
+                }
             }
             Scenario::PlanNone
             | Scenario::CheckoutPaid
@@ -363,6 +374,8 @@ struct World {
     history: Vec<CreditEntry>,
     plan: Option<PlanStatus>,
     wallet: Option<WalletStatus>,
+    /// What the server offers: [`OFFER`], unless it takes cards alone.
+    offer: Offer,
     /// The credit history's pages, by their offset, whose first read
     /// failed, in [`Scenario::CreditsFail`].
     failed_pages: BTreeSet<usize>,
@@ -484,6 +497,14 @@ impl Backend for FakeBackend {
                 return;
             }
             Effect::Portal => Box::pin(async move { ctx.open_portal().await }),
+            Effect::Connect { n, nwc } =>
+                Box::pin(async move { ctx.connect_wallet(n, nwc).await }),
+            Effect::CompleteConnect { n, .. } =>
+                Box::pin(async move { ctx.complete_connect(n).await }),
+            Effect::PasteWallet { n, request } =>
+                Box::pin(async move { ctx.paste_wallet(n, request).await }),
+            Effect::Disconnect =>
+                Box::pin(async move { ctx.disconnect_wallet().await }),
         };
         inner.platform.spawn(task);
     }
@@ -518,6 +539,9 @@ impl Ctx {
     /// The Customer Portal's page, which resolves to nothing: `.invalid`
     /// never does.
     const PORTAL_URL: &str = "https://portal.invalid/";
+    /// How long a flow that connects a wallet lasts, in seconds, as the
+    /// server's.
+    const FLOW_SECS: u64 = 10 * 60;
 
     /// Takes the lease, asking the client that holds it to let go if
     /// `ask`, then shows the account as it starts; or shows that another
@@ -782,7 +806,9 @@ impl Ctx {
             | Scenario::WalletConnected
             | Scenario::WalletRetrying
             | Scenario::WalletRevoked
-            | Scenario::WalletExpired => {
+            | Scenario::WalletExpired
+            | Scenario::ConnectRejected
+            | Scenario::ConnectExpires => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -850,7 +876,9 @@ impl Ctx {
             | Scenario::WalletConnected
             | Scenario::WalletRetrying
             | Scenario::WalletRevoked
-            | Scenario::WalletExpired => (),
+            | Scenario::WalletExpired
+            | Scenario::ConnectRejected
+            | Scenario::ConnectExpires => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -1140,6 +1168,139 @@ impl Ctx {
         });
     }
 
+    /// Starts flow `n` as the server does, a while later, which connects a
+    /// wallet by NWC, picked as `nwc`, or else by LexeConnect. Its wallet
+    /// approves it a few seconds after it opens, shown or not, or refuses
+    /// it, or nobody does, as the scenario says.
+    async fn connect_wallet(&self, n: u64, nwc: Option<NwcWallet>) {
+        self.platform.sleep(Self::LATENCY).await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let flow_id = format!("fake-{n}");
+        // The pages and URIs of the wallets, which resolve to nothing:
+        // `.invalid` never does.
+        let link = match nwc {
+            None => format!("https://connect.invalid/lexe/{flow_id}"),
+            Some(NwcWallet::Alby | NwcWallet::Coinos) =>
+                format!("https://wallet.invalid/apps/new?flow={flow_id}"),
+            Some(_) => format!(
+                "nostr+walletauth://wallet.invalid?relay=wss%3A%2F%2Frelay.\
+                 invalid&secret={flow_id}"
+            ),
+        };
+        let expires_at = self.platform.now_ms() / 1000 + Self::FLOW_SECS;
+        let mut opened = false;
+        client.update_account(|account| {
+            let state = &mut account.state;
+            opened = state.connect_opened(n, flow_id, link, expires_at);
+        });
+        if !opened {
+            return;
+        }
+        self.platform
+            .sleep(Duration::from_secs(Self::SETTLE_SECS))
+            .await;
+        let wallet = match nwc {
+            Some(wallet) => (WalletKind::Nwc, Self::nwc_name(Some(wallet))),
+            None => (WalletKind::Lexe, "Lexe"),
+        };
+        self.settle_connect(n, wallet);
+    }
+
+    /// Completes flow `n`, a while later, as its wallet's page approved it.
+    async fn complete_connect(&self, n: u64) {
+        self.platform.sleep(Self::LATENCY).await;
+        self.settle_connect(n, (WalletKind::Nwc, Self::nwc_name(None)));
+    }
+
+    /// Ends flow `n` as the scenario says: `wallet`, its kind and name,
+    /// connected, or refused, or nobody approved it in time.
+    fn settle_connect(&self, n: u64, (kind, name): (WalletKind, &str)) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let ended = match self.scenario {
+            Scenario::ConnectRejected => ConnectState::Rejected {
+                why: Some("The wallet has no budget for lexe.bot".to_owned()),
+            },
+            Scenario::ConnectExpires => ConnectState::Expired,
+            _ => ConnectState::Connected,
+        };
+        let credits = (ended == ConnectState::Connected).then(|| {
+            let mut world = self.lock();
+            world.wallet = Some(WalletStatus {
+                kind,
+                name: name.to_owned(),
+                connected_at: self.platform.now_ms() / 1000,
+                expires_at: None,
+                standing: WalletStanding::Ready,
+            });
+            world.credits()
+        });
+        client.update_account(|account| {
+            if let Some(credits) = credits {
+                self.read_credit(&mut account.state, credits);
+            }
+            account.state.connect_ended(n, ended);
+        });
+    }
+
+    /// Connects, as flow `n`, the wallet whose connection string was pasted,
+    /// a while later, as the server does: one that isn't `nostr+walletconnect`
+    /// fails, as one that doesn't parse would.
+    async fn paste_wallet(&self, n: u64, request: NwcPasteRequest) {
+        self.platform.sleep(Self::LATENCY).await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        if !request.uri.starts_with("nostr+walletconnect://") {
+            let error = "Invalid connection string: not nostr+walletconnect";
+            let error = ErrorView::new(ErrorKind::Other, error);
+            return client.update_account(|account| {
+                let failed = ConnectState::Failed { error };
+                account.state.connect_ended(n, failed);
+            });
+        }
+        let name = Self::nwc_name(request.wallet);
+        self.settle_connect(n, (WalletKind::Nwc, name));
+    }
+
+    /// The name the server gives an NWC wallet the user picked as `wallet`,
+    /// or else its relay's.
+    fn nwc_name(wallet: Option<NwcWallet>) -> &'static str {
+        match wallet {
+            Some(NwcWallet::Alby) => "Alby Hub",
+            Some(NwcWallet::AlbyGo) => "Alby Go",
+            Some(NwcWallet::Coinos) => "Coinos",
+            Some(NwcWallet::Primal) => "Primal",
+            Some(NwcWallet::Zeus) => "Zeus",
+            Some(NwcWallet::Other) | None => "relay.invalid",
+        }
+    }
+
+    /// Disconnects the wallet as the server does, a while later, which then
+    /// renews nothing.
+    async fn disconnect_wallet(&self) {
+        self.platform.sleep(Self::LATENCY).await;
+        let credits = {
+            let mut world = self.lock();
+            world.wallet = None;
+            if let Some(plan) = world.plan.as_mut()
+                && plan.renews_by == Some(PayMethod::Wallet)
+            {
+                plan.renews = false;
+                plan.renews_by = None;
+            }
+            world.credits()
+        };
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                self.read_credit(&mut account.state, credits);
+            });
+        }
+    }
+
     /// Answers a read of the credit history as the server does, a while
     /// later: the page after `before`, which this fake writes as an offset.
     /// In [`Scenario::CreditsFail`], each page's first read fails.
@@ -1163,7 +1324,7 @@ impl Ctx {
                 balance_micro: world.balance_micro,
                 spendable_micro: world.spendable_micro(),
                 plan: world.plan.clone(),
-                offer: OFFER,
+                offer: world.offer.clone(),
                 wallet: world.wallet.clone(),
                 entries: world.history[start..end].to_vec(),
                 next: (end < len)
@@ -2074,6 +2235,7 @@ impl World {
                 comeback: None,
             }),
             wallet: None,
+            offer: OFFER.clone(),
             failed_pages: BTreeSet::new(),
             payments: 0,
             ids: 0,
@@ -2330,6 +2492,18 @@ impl World {
         });
     }
 
+    /// Takes cards alone, as a server without Lightning does, such as
+    /// staging: no wallet may be connected.
+    fn cards_only(&mut self) {
+        let offer = &mut self.offer;
+        offer
+            .plan_methods
+            .retain(|method| *method == PayMethod::Card);
+        offer
+            .topup_methods
+            .retain(|method| *method == PayMethod::Card);
+    }
+
     /// This device's record, at `now` in unix milliseconds, of a copy of the
     /// cloud home's key on the key host `cert_key`, which lasts `lasts`
     /// seconds more.
@@ -2395,7 +2569,7 @@ impl World {
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable_micro(),
             plan: self.plan.clone(),
-            offer: OFFER,
+            offer: self.offer.clone(),
             wallet: self.wallet.clone(),
             card_subscription: false,
         }
@@ -3152,17 +3326,18 @@ mod test {
     use super::*;
     use crate::{
         client::Updates,
+        intent::Secret,
         platform::native::NativePlatform,
         update::Update,
         view::{
             ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
-            ChatView, CreditEntryView, CreditHistoryView, CreditKind,
-            CreditsView, DeletionState, DepositView, DrawnFrom, ErrorView,
-            HomeView, MissedView, ModelView, NotKeptReason, PayMethod,
-            PaymentState, PaymentView, PlanAction, PlanState, PortalView,
-            RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
-            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
-            WalletKind, WalletStanding, WhyOut,
+            ChatView, ConnectBy, ConnectState, CreditEntryView,
+            CreditHistoryView, CreditKind, CreditsView, DeletionState,
+            DepositView, DrawnFrom, ErrorView, HomeView, MissedView, ModelView,
+            NotKeptReason, NwcWallet, PayMethod, PaymentState, PaymentView,
+            PlanAction, PlanState, PortalView, RenewsBy, RoutineView, RunView,
+            SandboxView, ScheduleView, SessionView, SettingsView, ToolStatus,
+            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -3755,6 +3930,8 @@ mod test {
             ("wallet_retrying", Scenario::WalletRetrying),
             ("wallet_revoked", Scenario::WalletRevoked),
             ("wallet_expired", Scenario::WalletExpired),
+            ("connect_rejected", Scenario::ConnectRejected),
+            ("connect_expires", Scenario::ConnectExpires),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -4072,6 +4249,30 @@ mod test {
         }
     }
 
+    /// A wallet may be connected where the offer takes one: in each wallet
+    /// scenario and `signed_in`, but not `no_credit`, whose server takes
+    /// cards alone.
+    #[tokio::test(start_paused = true)]
+    async fn says_whether_a_wallet_may_be_connected() {
+        let cases = [
+            (Scenario::SignedIn, true),
+            (Scenario::WalletConnected, true),
+            (Scenario::WalletRetrying, true),
+            (Scenario::WalletRevoked, true),
+            (Scenario::WalletExpired, true),
+            (Scenario::ConnectRejected, true),
+            (Scenario::ConnectExpires, true),
+            (Scenario::NoCredit, false),
+        ];
+        for (scenario, connect_wallet) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            let can = &ui.mirror.credits.as_ref().unwrap().can;
+            assert_eq!(can.connect_wallet, connect_wallet, "{scenario:?}");
+        }
+    }
+
     /// Each wallet scenario shows the connected wallet as it stands: one
     /// that pays renews the plan, as do one whose renewal is tried again and
     /// one expired, while a revoked one renews nothing.
@@ -4130,6 +4331,98 @@ mod test {
             };
             assert_eq!(plan.renews_by, renews_by, "{scenario:?}");
         }
+    }
+
+    /// A flow opens at its link, and a few seconds later its wallet
+    /// connects, refuses it, or nobody approved it, as the scenario says.
+    #[tokio::test(start_paused = true)]
+    async fn connects_a_wallet_as_each_scenario_says() {
+        let cases = [
+            (Scenario::SignedIn, ConnectState::Connected),
+            (
+                Scenario::ConnectRejected,
+                ConnectState::Rejected {
+                    why: Some(
+                        "The wallet has no budget for lexe.bot".to_owned(),
+                    ),
+                },
+            ),
+            (Scenario::ConnectExpires, ConnectState::Expired),
+        ];
+        let state = |m: &Mirror| {
+            let connect = m.credits.as_ref()?.connect.as_ref();
+            connect.map(|connect| connect.state.clone())
+        };
+        for (scenario, ended) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            client.dispatch(Intent::ConnectNwc {
+                wallet: NwcWallet::Zeus,
+            });
+            ui.until("the link", |m| {
+                matches!(
+                    state(m),
+                    Some(ConnectState::Open { link, .. })
+                        if link.starts_with("nostr+walletauth://")
+                )
+            })
+            .await;
+            ui.until("its end", |m| state(m) == Some(ended.clone()))
+                .await;
+            let wallet = ui.mirror.credits.as_ref().unwrap().wallet.as_ref();
+            let connected = ended == ConnectState::Connected;
+            assert_eq!(wallet.is_some(), connected, "{scenario:?}");
+        }
+    }
+
+    /// A wallet's page returning completes its flow; a pasted string that
+    /// isn't NWC's fails, and one that is connects; and disconnecting ends
+    /// the wallet's renewal of the plan.
+    #[tokio::test(start_paused = true)]
+    async fn completes_pastes_and_disconnects() {
+        let client = client(Scenario::WalletConnected);
+        let mut ui = Ui::new(&client);
+        ui.until("the wallet", |m| {
+            m.credits.as_ref().is_some_and(|c| c.wallet.is_some())
+        })
+        .await;
+        let connect = |m: &Mirror| m.credits.as_ref()?.connect.clone();
+        let wallet = |m: &Mirror| m.credits.as_ref()?.wallet.clone();
+
+        client.dispatch(Intent::DisconnectWallet);
+        ui.until("disconnected", |m| wallet(m).is_none()).await;
+        let plan = ui.mirror.credits.as_ref().unwrap().plan.as_ref();
+        assert_eq!(plan.unwrap().renews_by, None);
+
+        client.dispatch(Intent::WalletReturned {
+            query: "flow=fake-9&pubkey=ab12&relay=wss://relay.invalid"
+                .to_owned(),
+        });
+        ui.until("completed", |m| {
+            connect(m).is_some_and(|c| c.state == ConnectState::Connected)
+        })
+        .await;
+        let by = ConnectBy::Nwc { wallet: None };
+        assert_eq!(connect(&ui.mirror).unwrap().by, by);
+        assert_eq!(wallet(&ui.mirror).unwrap().name, "relay.invalid");
+
+        let paste = |uri: &str| Intent::PasteWallet {
+            uri: Secret::new(uri.to_owned()),
+            wallet: Some(NwcWallet::Coinos),
+        };
+        client.dispatch(paste("https://wallet.invalid/"));
+        ui.until("refused", |m| {
+            let state = connect(m).map(|c| c.state);
+            matches!(state, Some(ConnectState::Failed { .. }))
+        })
+        .await;
+        client.dispatch(paste("nostr+walletconnect://wallet.invalid"));
+        ui.until("pasted", |m| {
+            connect(m).is_some_and(|c| c.state == ConnectState::Connected)
+        })
+        .await;
+        assert_eq!(wallet(&ui.mirror).unwrap().name, "Coinos");
     }
 
     /// Without a plan, a turn ends out of credit, whatever the credit, and

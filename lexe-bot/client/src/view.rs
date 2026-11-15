@@ -809,6 +809,9 @@ pub struct CreditsView {
     /// Its connected wallet, if any, which pays for the plan and top-ups
     /// over Lightning.
     pub wallet: Option<WalletView>,
+    /// The flow this device follows that connects a wallet, until
+    /// `dismiss_connect`.
+    pub connect: Option<ConnectView>,
     /// What the user may do now.
     pub can: CanView,
     pub offer: OfferView,
@@ -986,6 +989,80 @@ pub enum WalletStanding {
     Unknown,
 }
 
+/// A flow that connects a wallet.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConnectView {
+    pub by: ConnectBy,
+    pub state: ConnectState,
+}
+
+/// How a flow connects a wallet, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectBy {
+    /// LexeConnect, to a Lexe wallet.
+    Lexe,
+    /// Nostr Wallet Connect, approved in `wallet`: none for a flow another
+    /// page started, as when a wallet's page returns to a new one.
+    Nwc { wallet: Option<NwcWallet> },
+    /// An NWC connection string the user pasted.
+    Pasted,
+}
+
+/// Where a flow that connects a wallet stands, tagged by its `kind`. A
+/// pasted string goes from `starting` to `connected` or `failed`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectState {
+    /// Asking the server for it.
+    Starting,
+    /// Waiting for the user to approve it in their wallet: the UI opens
+    /// `link`, or shows it as a QR code for their phone, until
+    /// `expires_at`, in unix seconds by this device's clock.
+    Open {
+        link: String,
+        expires_at: u64,
+    },
+    /// The wallet's page returned its approval, which the server checks.
+    Completing,
+    /// The wallet is connected, as `credits.wallet` shows.
+    Connected,
+    /// The wallet was refused, as `why` says.
+    Rejected {
+        why: Option<String>,
+    },
+    /// Nobody approved it in time.
+    Expired,
+    Failed {
+        error: ErrorView,
+    },
+}
+
+/// The NWC wallets the user may pick. Alby Hub and Coinos approve on their
+/// page, which returns the user to `/connect/nwc/return`; the rest approve
+/// in their app, which opens the link, a `nostr+walletauth` URI, and the
+/// server hears of it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NwcWallet {
+    /// Alby Hub.
+    Alby,
+    AlbyGo,
+    Coinos,
+    /// Any other wallet.
+    Other,
+    Primal,
+    Zeus,
+}
+
 /// What the user may do now.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -994,6 +1071,9 @@ pub struct CanView {
     pub plan: PlanAction,
     /// Buy credit, which needs an active plan.
     pub top_up: bool,
+    /// Connect a wallet, as the offer takes one, for the plan or a top-up.
+    /// Whether one is connected, `wallet` says.
+    pub connect_wallet: bool,
 }
 
 /// What the user may do about the plan.
