@@ -146,7 +146,8 @@ those of the real client.
 
 - Any account number and password sign in, except the password
   `wrong password`, which fails as a wrong password would.
-  The same goes for unlocking and changing the password.
+  The same goes for unlocking, changing the password and deleting the
+  account, which otherwise signs out with "Your account was deleted."
 - Signing up checks the password's strength, then shows a real recovery code
   for a new, empty account.
   Recovering takes any well-formed recovery code.
@@ -207,6 +208,8 @@ takes by name, through the same reducers and views as the real client:
 | `sync_refused` | signed in, with `sync` `refused`: what the user writes stays pending |
 | `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails |
 | `delete_fails` | signed in, where deleting a machine home ends `failed` |
+| `delete_payment_pending` | signed in, where `delete_account` is `refused`, as a payment is under way |
+| `deleted_elsewhere` | signed in, until the account is deleted elsewhere 3 s after it starts: `signed_out` with an error of kind `account_deleted`, "This account was deleted." |
 | `no_credit` | signed in, with the week's allowance used up and the credit below zero: each turn ends `no_credit`, and waking the cloud home fails with an error of kind `no_credit`. Its server takes cards alone, so `can.connect_wallet` is false |
 | `credits_fail` | signed in, where the first read of each page of the credit history fails with a `network` error, and reading it again succeeds |
 | `deposit_kept` | signed in, with the cloud home's key kept for unattended wakes |

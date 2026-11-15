@@ -9,9 +9,10 @@
 //!
 //! - Any account number and password sign in, unless the password is
 //!   [`WRONG_PASSWORD`], which fails as a wrong one would; likewise for
-//!   unlocking and changing the password. Signing up checks the password's
-//!   strength, then shows a real recovery code for a new, empty account.
-//!   Recovering takes any well-formed recovery code.
+//!   unlocking, changing the password and deleting the account, which otherwise
+//!   signs out. Signing up checks the password's strength, then shows a real
+//!   recovery code for a new, empty account. Recovering takes any well-formed
+//!   recovery code.
 //! - "Cloud" sleeps until a request, a focus or `wake` wakes it, through each
 //!   step of a wake. "Work laptop" is a machine home this device isn't paired
 //!   with: it answers requests, but streams nothing until paired with
@@ -75,9 +76,9 @@ use crate::{
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     view::{
-        self, ComputerView, ConnectState, DeletionState, ErrorKind, ErrorView,
-        HomeState, PairingState, PortalView, SessionStep, SessionTask,
-        SyncState, WakeStep,
+        self, AccountDeletion, ComputerView, ConnectState, DeletionState,
+        ErrorKind, ErrorView, HomeState, PairingState, PortalView, SessionStep,
+        SessionTask, SyncState, WakeStep,
     },
 };
 
@@ -128,6 +129,12 @@ pub enum Scenario {
     CloudStartFailed,
     /// Signed in, where the server fails to delete a machine home.
     DeleteFails,
+    /// Signed in, where deleting the account is refused, as a payment is
+    /// under way.
+    DeletePaymentPending,
+    /// Signed in, until the account is deleted elsewhere a few seconds after
+    /// it starts: the session then signs out, saying so.
+    DeletedElsewhere,
     /// Signed in, with the week's allowance used up and the credit below
     /// zero: each turn ends out of credit, and waking the cloud home is
     /// refused. Its server takes cards alone, so no wallet may be connected.
@@ -562,6 +569,9 @@ impl Ctx {
     /// How long a flow that connects a wallet lasts, in seconds, as the
     /// server's.
     const FLOW_SECS: u64 = 10 * 60;
+    /// How long after it starts the account is deleted elsewhere, in
+    /// [`Scenario::DeletedElsewhere`].
+    const DELETED_AFTER: Duration = Duration::from_secs(3);
 
     /// Takes the lease, asking the client that holds it to let go if
     /// `ask`, then shows the account as it starts; or shows that another
@@ -638,6 +648,8 @@ impl Ctx {
             }
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
+            Intent::DeleteAccount { password } =>
+                self.delete_account(password).await,
             _ => (),
         }
     }
@@ -767,6 +779,38 @@ impl Ctx {
         });
     }
 
+    /// Deletes the account, unless the password is [`WRONG_PASSWORD`], or
+    /// in [`Scenario::DeletePaymentPending`].
+    async fn delete_account(&self, password: Secret) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let deletion = |deletion| {
+            client.update_account(|account| account.deletion = deletion);
+        };
+        self.platform.sleep(Duration::from_millis(1500)).await;
+        deletion(Some(AccountDeletion::Deleting));
+        self.platform.sleep(Self::LATENCY).await;
+        let error = match password.expose() {
+            WRONG_PASSWORD =>
+                ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
+            _ if self.scenario == Scenario::DeletePaymentPending =>
+                ErrorView::payment_pending(),
+            _ => return self.deleted(ErrorView::account_deleted_here()),
+        };
+        deletion(Some(AccountDeletion::Refused { error }));
+    }
+
+    /// Signs a ready account out, as it was deleted, with `notice`.
+    fn deleted(&self, notice: ErrorView) {
+        self.update(|session| {
+            if let Session::Ready(_) = session {
+                let error = Some(notice);
+                *session = Session::SignedOut { error };
+            }
+        });
+    }
+
     /// Shows `step` of `task`, for as long as such a step takes.
     async fn step(&self, task: SessionTask, step: SessionStep) {
         self.update(|session| *session = Session::Working { task, step });
@@ -805,6 +849,8 @@ impl Ctx {
             | Scenario::SyncRefused
             | Scenario::CloudStartFailed
             | Scenario::DeleteFails
+            | Scenario::DeletePaymentPending
+            | Scenario::DeletedElsewhere
             | Scenario::NoCredit
             | Scenario::CreditsFail
             | Scenario::DepositKept
@@ -847,6 +893,13 @@ impl Ctx {
                 None => Session::SignedOut { error: None },
             };
         });
+        if self.scenario == Scenario::DeletedElsewhere {
+            let ctx = self.clone();
+            self.platform.spawn(Box::pin(async move {
+                ctx.platform.sleep(Self::DELETED_AFTER).await;
+                ctx.deleted(ErrorView::account_deleted());
+            }));
+        }
     }
 
     /// The account as a client that just read the whole log has it, and
@@ -880,6 +933,8 @@ impl Ctx {
             | Scenario::InviteRequired
             | Scenario::SignUpUnfinished
             | Scenario::DeleteFails
+            | Scenario::DeletePaymentPending
+            | Scenario::DeletedElsewhere
             | Scenario::NoCredit
             | Scenario::CreditsFail
             | Scenario::DepositKept
@@ -3744,6 +3799,59 @@ mod test {
             (code, account.number, home)
         };
         assert_eq!(new().await, new().await);
+    }
+
+    /// Deleting the account stretches, asks, then signs out, saying so. A
+    /// wrong password, or a payment under way, leaves it ready, saying why
+    /// until dismissed. Deleted elsewhere, a ready account signs out.
+    #[tokio::test(start_paused = true)]
+    async fn deletes_the_account() {
+        let deletion = |m: &Mirror| match &m.session {
+            Some(SessionView::Ready { account }) => account.deletion.clone(),
+            _ => None,
+        };
+        let refused = |error| Some(AccountDeletion::Refused { error });
+        let signed_out = |notice: ErrorView| {
+            let session = SessionView::SignedOut {
+                error: Some(notice),
+                sign_up_unfinished: false,
+            };
+            move |m: &Mirror| m.session.as_ref() == Some(&session)
+        };
+        let delete = |password: &str| Intent::DeleteAccount {
+            password: Secret::new(password),
+        };
+
+        let signed_in = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&signed_in);
+        ui.until("ready", ready).await;
+        signed_in.dispatch(delete(WRONG_PASSWORD));
+        let wrong = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
+        let wrong = refused(wrong);
+        ui.until("wrong", |m| deletion(m) == wrong).await;
+        signed_in.dispatch(Intent::DismissAccountDeletion);
+        ui.until("dismissed", |m| ready(m) && deletion(m).is_none())
+            .await;
+        signed_in.dispatch(delete("any password"));
+        let at = |at| move |m: &Mirror| deletion(m).as_ref() == Some(&at);
+        ui.until("stretching", at(AccountDeletion::Stretching))
+            .await;
+        ui.until("deleting", at(AccountDeletion::Deleting)).await;
+        let deleted = signed_out(ErrorView::account_deleted_here());
+        ui.until("deleted", deleted).await;
+
+        let pending = client(Scenario::DeletePaymentPending);
+        let mut ui = Ui::new(&pending);
+        ui.until("ready", ready).await;
+        pending.dispatch(delete("any password"));
+        let refusal = refused(ErrorView::payment_pending());
+        ui.until("a payment", |m| deletion(m) == refusal).await;
+
+        let elsewhere = client(Scenario::DeletedElsewhere);
+        let mut ui = Ui::new(&elsewhere);
+        ui.until("ready", ready).await;
+        let deleted = signed_out(ErrorView::account_deleted());
+        ui.until("deleted elsewhere", deleted).await;
     }
 
     /// A machine home deletes once the user types its name, after saying
