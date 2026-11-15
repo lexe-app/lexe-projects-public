@@ -11,7 +11,7 @@ use std::{collections::BTreeSet, time::Duration};
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
-    api::{BotErrorKind, Empty, ErrorResponse, HomeStatus, TokenMessage},
+    api::{BotErrorKind, Empty, HomeStatus, TokenMessage},
     ids::{AccountNumber, HomeId},
     log::{Body, HomeKind},
     session::{
@@ -26,7 +26,7 @@ use crate::{
     account::AccountState,
     intent::Secret,
     platform::{Socket, SocketMessage},
-    remote::{Ctx, TaskError},
+    remote::{Ctx, TaskError, close_refusal},
     view::{
         ComputerView, DeletionState, ErrorKind, ErrorView, HomeState,
         PairingState, SyncState, WakeStep,
@@ -500,10 +500,15 @@ impl Ctx {
                         self.on_event(home, &mut session, event);
                     }
                 }
-                Input::Socket(SocketMessage::Close { code, reason })
-                    if helpers::not_connected(code, &reason) =>
-                    return Ok(Ended::NotConnected),
-                Input::Socket(_) => (),
+                Input::Socket(message) => match close_refusal(&message) {
+                    Some(BotErrorKind::NotConnected) =>
+                        return Ok(Ended::NotConnected),
+                    Some(BotErrorKind::AccountDeleted) => {
+                        self.bot.account_deleted();
+                        return Ok(Ended::Stopped);
+                    }
+                    _ => (),
+                },
                 Input::Closed => return Ok(Ended::Closed { useful }),
                 Input::Command(Command::Send(message)) => {
                     // A message the session doesn't take now is dropped: it
@@ -599,17 +604,5 @@ impl Ctx {
                 unpaired(Some("That code is wrong, or it expired")),
             ),
         }
-    }
-}
-
-mod helpers {
-    use super::*;
-
-    /// Whether a close is the relay's 1008 for a home that isn't connected,
-    /// with lexe.bot's `{ code, msg }` as the reason.
-    pub(super) fn not_connected(code: u16, reason: &str) -> bool {
-        let refused = serde_json::from_str::<ErrorResponse>(reason);
-        let kind = refused.ok().and_then(|refused| refused.kind());
-        code == 1008 && kind == Some(BotErrorKind::NotConnected)
     }
 }

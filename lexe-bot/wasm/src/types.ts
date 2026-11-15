@@ -439,7 +439,7 @@ export type Environment = "dev" | "staging" | "prod";
 /**
  * What an `ErrorView` is about, so a UI can put it by the right field.
  */
-export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "rate_limited" | "invite" | "no_credit" | "network" | "other";
+export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "rate_limited" | "invite" | "no_credit" | "account_deleted" | "network" | "other";
 
 /**
  * Something that failed, for the user.
@@ -832,7 +832,8 @@ export type SessionTask = "sign_up" | "sign_in" | "recover" | "unlock" | "sign_o
  */
 export type SessionView = { "kind": "starting" } | { "kind": "signed_out", 
 /**
- * Why the last attempt failed.
+ * Why the last attempt failed, or, with kind `account_deleted`,
+ * that the account was deleted.
  */
 error: ErrorView | null, 
 /**

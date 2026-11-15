@@ -21,8 +21,8 @@ use futures_util::{
 };
 use lexe_bot_core::{
     api::{
-        AppendRequest, AppendResponse, LiveStart, LogEntry, ReadResponse,
-        SealedRecord,
+        AppendRequest, AppendResponse, BotErrorKind, LiveStart, LogEntry,
+        ReadResponse, SealedRecord,
     },
     seal::{self, LogKey},
 };
@@ -33,7 +33,7 @@ use crate::{
     account::Verdict,
     client::Account,
     platform::{Kept, KeptData, Socket, SocketMessage},
-    remote::{Ctx, TaskError},
+    remote::{Ctx, TaskError, close_refusal},
     view::{ErrorKind, ErrorView, SyncState},
 };
 
@@ -315,6 +315,14 @@ impl Ctx {
             self.send_outbox(sync).await?;
             match inputs.next().await {
                 Some(Input::Socket(messages)) => {
+                    let deleted = messages.iter().any(|message| {
+                        close_refusal(message)
+                            == Some(BotErrorKind::AccountDeleted)
+                    });
+                    if deleted {
+                        self.bot.account_deleted();
+                        return Ok(Ended::Stopped);
+                    }
                     useful = true;
                     let entries = helpers::entries(&messages)?;
                     let took = self.take_entries(sync, seq, seq, entries);

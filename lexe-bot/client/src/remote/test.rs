@@ -3,7 +3,7 @@
 //! as the servers would, from the core crates' models.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -122,11 +122,19 @@ use crate::{
 struct Servers {
     /// Every request's body, in order.
     bodies: Vec<Vec<u8>>,
+    /// How many requests and sockets the clients made.
+    requests: u32,
     /// The invite a signup needs, if any.
     invite: Option<String>,
     /// How many signups to answer that another is under way.
     pending_signups: u32,
     accounts: BTreeMap<AccountNumber, FakeAccount>,
+    /// The accounts deleted, whose tokens, `/auth` and sockets are refused.
+    deleted_accounts: BTreeSet<AccountNumber>,
+    /// Refuses the requests under this path as for a deleted account.
+    gone_on: Option<&'static str>,
+    /// Holds changes of the password until cleared.
+    hold_password: bool,
     /// Bearer tokens: lexe.bot's, by account, and lexe.cloud's, by user.
     tokens: BTreeMap<String, Bearer>,
     homes: BTreeMap<HomeId, PutHomeRequest>,
@@ -147,8 +155,10 @@ struct Servers {
     /// The homes whose `lexebot` is connected, as each knows the account.
     lexebots: BTreeMap<HomeId, FakeLexebot>,
     logs: BTreeMap<AccountNumber, Vec<LogEntry>>,
-    /// The server ends of the live sockets, by account.
+    /// The server ends of the live sockets, and of the relay's, by
+    /// account.
     live: Vec<(AccountNumber, mpsc::Sender<SocketMessage>)>,
+    relays: Vec<(AccountNumber, mpsc::Sender<SocketMessage>)>,
     /// Refuses appends, as a server out of service would.
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
@@ -311,7 +321,11 @@ impl Servers {
         let body = request.body.clone().unwrap_or_default();
         let path = request.url.split_once("://").unwrap().1;
         let path = &path[path.find('/').unwrap()..];
+        let gone = matches!(&bearer, Some(Bearer::Bot(number))
+            if self.deleted_accounts.contains(number))
+            || self.gone_on.is_some_and(|route| path.starts_with(route));
         let answer = match (request.method, path.split('?').next().unwrap()) {
+            _ if gone => Err(account_gone()),
             (Method::Get, "/v1/cloud/sponsor") =>
                 Ok(json!({ "sponsor_pk": sponsor_pk() })),
             (Method::Post, "/v1/signup") => self.signup(&body, now),
@@ -395,6 +409,23 @@ impl Servers {
         HttpResponse { status, body }
     }
 
+    /// Deletes `account` at once, as lexe.bot does: its open sockets close,
+    /// and its requests, `/auth` and sockets are refused from now on.
+    fn delete_account(&mut self, account: AccountNumber) {
+        self.deleted_accounts.insert(account);
+        for (number, socket) in self.live.iter_mut().chain(&mut self.relays) {
+            if *number == account {
+                let _ = socket.try_send(deleted_close());
+            }
+        }
+    }
+
+    /// `number`'s account, unless it was deleted.
+    fn live_account(&self, number: AccountNumber) -> Option<&FakeAccount> {
+        let deleted = self.deleted_accounts.contains(&number);
+        self.accounts.get(&number).filter(|_| !deleted)
+    }
+
     /// What the account may spend, in USD micro-dollars.
     fn spendable(&self) -> i64 {
         self.spendable_micro.unwrap_or(self.balance_micro)
@@ -437,7 +468,7 @@ impl Servers {
 
     fn login_start(&mut self, body: &[u8]) -> Answer {
         let request = parse::<LoginStartRequest>(body)?;
-        let account = self.accounts.get(&request.account);
+        let account = self.live_account(request.account);
         let kdf = account
             .map(|a| a.kdf.clone())
             .unwrap_or_else(|| KdfParams::from_rng(&mut SysRng::new()));
@@ -447,8 +478,7 @@ impl Servers {
     fn login_finish(&mut self, body: &[u8]) -> Answer {
         let request = parse::<LoginFinishRequest>(body)?;
         let account = self
-            .accounts
-            .get(&request.account)
+            .live_account(request.account)
             .filter(|a| a.auth_hash == request.auth_secret.sha256())
             .ok_or_else(|| refused(401, BotErrorKind::BadLogin, "Bad login"))?;
         Ok(json!(LoginFinishResponse {
@@ -470,6 +500,9 @@ impl Servers {
             .ok_or_else(|| {
                 refused(404, BotErrorKind::NotFound, "No account")
             })?;
+        if self.deleted_accounts.contains(&number) {
+            return Err(account_gone());
+        }
         let token = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
         self.tokens.insert(token.clone(), Bearer::Bot(number));
         Ok(json!(AuthResponse {
@@ -1340,6 +1373,26 @@ fn refused(status: u16, kind: BotErrorKind, msg: &str) -> (u16, ErrorResponse) {
     (status, ErrorResponse::new(kind, msg))
 }
 
+const DELETED: &str = "This account was deleted.";
+
+/// lexe.bot's answer to any request of a deleted account's.
+fn account_gone() -> (u16, ErrorResponse) {
+    refused(410, BotErrorKind::AccountDeleted, DELETED)
+}
+
+/// A socket's close as lexe.bot refuses: 1008, with its error as the
+/// reason.
+fn close_refused(kind: BotErrorKind, msg: &str) -> SocketMessage {
+    let error = ErrorResponse::new(kind, msg);
+    let reason = serde_json::to_string(&error).unwrap();
+    SocketMessage::Close { code: 1008, reason }
+}
+
+/// The close of a deleted account's socket.
+fn deleted_close() -> SocketMessage {
+    close_refused(BotErrorKind::AccountDeleted, DELETED)
+}
+
 fn bot_account(
     bearer: Option<Bearer>,
 ) -> Result<AccountNumber, (u16, ErrorResponse)> {
@@ -1366,24 +1419,30 @@ async fn lexebot(
     mut from_client: mpsc::UnboundedReceiver<SocketMessage>,
     mut to_client: mpsc::Sender<SocketMessage>,
 ) {
-    // The relay takes the token, and refuses a home that isn't connected.
+    // The relay takes the token, and refuses a deleted account and a home
+    // that isn't connected.
     let Some(SocketMessage::Text(first)) = from_client.next().await else {
         return;
     };
     let token = serde_json::from_str::<TokenMessage>(&first).unwrap().token;
     let (mut session, received) = {
         let mut servers = servers.lock().unwrap();
-        assert!(servers.tokens.contains_key(&token));
-        *servers.relayed.entry(home).or_default() += 1;
-        // As the relay does: 1008, with lexe.bot's error as the reason.
-        let Some(lexebot) = servers.lexebots.get(&home) else {
-            let error = ErrorResponse::new(BotErrorKind::NotConnected, "No");
-            let _ = to_client.try_send(SocketMessage::Close {
-                code: 1008,
-                reason: serde_json::to_string(&error).unwrap(),
-            });
-            return;
+        let Some(Bearer::Bot(account)) = servers.tokens.get(&token).cloned()
+        else {
+            panic!("Not a token");
         };
+        if servers.deleted_accounts.contains(&account) {
+            let _ = to_client.try_send(deleted_close());
+            return;
+        }
+        *servers.relayed.entry(home).or_default() += 1;
+        if !servers.lexebots.contains_key(&home) {
+            let refused = close_refused(BotErrorKind::NotConnected, "No");
+            let _ = to_client.try_send(refused);
+            return;
+        }
+        servers.relays.push((account, to_client.clone()));
+        let lexebot = &servers.lexebots[&home];
         let session = HomeSession::new(
             &mut SysRng::new(),
             &lexebot.psk,
@@ -1445,6 +1504,10 @@ async fn live_log(
     else {
         return;
     };
+    if servers.deleted_accounts.contains(&account) {
+        let _ = to_client.try_send(deleted_close());
+        return;
+    }
     let log = servers
         .logs
         .get(&account)
@@ -1763,11 +1826,14 @@ impl Platform for TestPlatform {
                 (url.ends_with("/log/append") && servers.hold_appends)
                     || (url.contains("/log/read") && servers.hold_log_reads)
                     || (url.ends_with("/v1/account") && servers.hold_homes)
+                    || (url.ends_with("/v1/account/password")
+                        && servers.hold_password)
             };
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             let mut servers = servers.lock().unwrap();
+            servers.requests += 1;
             servers.bodies.extend(request.body.clone());
             let response = servers.handle(&request, now);
             if request.url.ends_with("/v1/signup") && servers.lose_signup_answer
@@ -1793,6 +1859,7 @@ impl Platform for TestPlatform {
         _read_idle: Duration,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         let servers = self.servers.clone();
+        servers.lock().unwrap().requests += 1;
         let (to_server, from_client) = mpsc::unbounded();
         let (to_client, from_server) = mpsc::channel(Socket::QUEUE);
         let server: BoxFuture<'static, ()> = match url.split_once("home=") {
@@ -2123,6 +2190,16 @@ fn signed_out(cleared: bool) -> impl Fn(&Watch) -> bool {
     }
 }
 
+/// Signed out, as the account was deleted, with `notice`.
+fn forgotten(notice: ErrorView) -> impl Fn(&Watch) -> bool {
+    move |w| match &w.session {
+        Some(SessionView::SignedOut {
+            error: Some(error), ..
+        }) => *error == notice,
+        _ => false,
+    }
+}
+
 /// A client on another device of the same account, signed in.
 async fn sign_in_elsewhere(
     platform: &TestPlatform,
@@ -2349,6 +2426,209 @@ async fn signs_out_once_the_device_is_clear() {
     client.dispatch(Intent::SignOut);
     watch.until("signed out again", signed_out(false)).await;
     assert_eq!(kept().await.unwrap(), None);
+}
+
+/// An account deleted elsewhere is forgotten on each device signed in to
+/// it, which says so and then asks the server nothing more. Signing in to it
+/// again is refused as for a wrong password, as lexe.bot answers, and its
+/// recovery code says it was deleted.
+#[tokio::test]
+async fn forgets_an_account_deleted_elsewhere() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let code = sign_up(&client, &mut watch).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let (other, mut other_watch, other_platform) =
+        sign_in_elsewhere_with(&platform, number, config()).await;
+
+    platform.servers().delete_account(number);
+    watch
+        .until("forgotten", forgotten(ErrorView::account_deleted()))
+        .await;
+    other_watch
+        .until(
+            "forgotten elsewhere",
+            forgotten(ErrorView::account_deleted()),
+        )
+        .await;
+    for platform in [&platform, &other_platform] {
+        let kept = platform.native.load("account".to_owned()).await;
+        assert_eq!(kept.unwrap(), None);
+    }
+    let requests = platform.servers().requests;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(platform.servers().requests, requests);
+
+    other.dispatch(Intent::SignIn {
+        account: number.to_string(),
+        password: Secret::new(PASSWORD),
+    });
+    other_watch
+        .until("refused", |w| w.signed_out_with(ErrorKind::BadLogin))
+        .await;
+    client.dispatch(Intent::Recover {
+        account: number.to_string(),
+        code,
+        password: Secret::new("a brand new passphrase, quite long"),
+    });
+    watch
+        .until("recovering", |w| {
+            matches!(
+                w.session,
+                Some(SessionView::Working {
+                    task: SessionTask::Recover,
+                    ..
+                })
+            )
+        })
+        .await;
+    watch
+        .until("deleted", forgotten(ErrorView::account_deleted()))
+        .await;
+}
+
+/// A device that locks keeps a deleted account until it unlocks: lexe.bot's
+/// refusals of the session that ended forget nothing, and its first of the
+/// next does.
+#[tokio::test]
+async fn learns_of_a_deletion_once_unlocked() {
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let kept = || platform.native.load("account".to_owned());
+    let locked_with = |kind: Option<ErrorKind>| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::Locked { error, .. }) =>
+                error.as_ref().map(|e| e.kind) == kind,
+            _ => false,
+        }
+    };
+
+    // A new password, sent as the account is deleted and the device locks,
+    // is refused for the session that ended.
+    platform.servers().hold_password = true;
+    client.dispatch(Intent::ChangePassword {
+        current: Secret::new(PASSWORD),
+        password: Secret::new("another long and unusual passphrase"),
+    });
+    platform.servers().delete_account(number);
+    client.dispatch(Intent::Lock);
+    platform.servers().hold_password = false;
+    watch.until("locked", locked_with(None)).await;
+
+    // The intents' task ran all it had once it refuses a wrong password.
+    client.dispatch(Intent::Unlock {
+        password: Secret::new("not the password"),
+    });
+    watch
+        .until("still locked", locked_with(Some(ErrorKind::BadLogin)))
+        .await;
+    assert!(kept().await.unwrap().is_some());
+
+    client.dispatch(Intent::Unlock {
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("forgotten", forgotten(ErrorView::account_deleted()))
+        .await;
+    assert_eq!(kept().await.unwrap(), None);
+}
+
+/// Each of a session's requests, whatever task makes it, goes through the
+/// lexe.bot API that acts on a deletion, so a refusal of any one as deleted
+/// forgets the account. So does the close of the live log or of a relay
+/// session as deleted.
+#[tokio::test]
+async fn acts_on_a_deletion_whichever_request_learns_it() {
+    type Trigger = fn(HomeId) -> Vec<Intent>;
+    let relock: Trigger = |_| {
+        let password = Secret::new(PASSWORD);
+        vec![Intent::Lock, Intent::Unlock { password }]
+    };
+    let top_up: Trigger = |_| {
+        let method = PayMethod::Invoice;
+        vec![Intent::TopUp {
+            cents: 2_500,
+            method,
+        }]
+    };
+    let cases: [(&str, Trigger); 12] = [
+        ("/v1/auth", relock),
+        ("/v1/log/read", relock),
+        ("/v1/account", relock),
+        ("/v1/models", relock),
+        ("/v1/log/append", |_| {
+            let text = "Hello".to_owned();
+            vec![Intent::Send {
+                chat: None,
+                text,
+                model: None,
+            }]
+        }),
+        ("/v1/credits", |_| vec![Intent::OpenCredits]),
+        ("/v1/account/password", |_| {
+            vec![Intent::ChangePassword {
+                current: Secret::new(PASSWORD),
+                password: Secret::new("another long and unusual passphrase"),
+            }]
+        }),
+        ("/v1/homes/", |home| {
+            vec![Intent::Wake {
+                home: home.to_string(),
+            }]
+        }),
+        ("/v1/topups", top_up),
+        ("/v1/payments/", top_up),
+        ("/v1/plan/portal", |_| vec![Intent::OpenPortal]),
+        ("/v1/wallet/", |_| vec![Intent::ConnectLexe]),
+    ];
+    let refused = cases.map(async |(route, trigger)| {
+        let (client, platform, mut watch) = signed_up_to_top_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        watch.until("the cloud home", shows(home)).await;
+        platform.servers().gone_on = Some(route);
+        for intent in trigger(home) {
+            client.dispatch(intent);
+        }
+        watch
+            .until(route, forgotten(ErrorView::account_deleted()))
+            .await;
+    });
+    futures_util::future::join_all(refused).await;
+
+    // The live log's socket.
+    let (_client, platform, mut watch) = signed_up().await;
+    servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
+    for (_, socket) in &mut platform.servers().live {
+        let _ = socket.try_send(deleted_close());
+    }
+    watch
+        .until("closed live", forgotten(ErrorView::account_deleted()))
+        .await;
+
+    // A relay session's.
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    platform.servers().lexebots.insert(
+        home,
+        FakeLexebot {
+            psk: writer.agent.derive_session_psk(&home),
+            config: HomeSessionConfig {
+                home,
+                account_pk: *writer.account_key.public_key(),
+                paired: None,
+            },
+            code: None,
+            received: Arc::default(),
+        },
+    );
+    servers_hold(&platform, "a relay", |s| !s.relays.is_empty()).await;
+    for (_, socket) in &mut platform.servers().relays {
+        let _ = socket.try_send(deleted_close());
+    }
+    watch
+        .until("closed relay", forgotten(ErrorView::account_deleted()))
+        .await;
 }
 
 /// A machine home deletes from the log, then from the server, and leaves

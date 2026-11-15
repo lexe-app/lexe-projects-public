@@ -321,6 +321,13 @@ account may yet be made from it.
 account, with an error if clearing it failed; another `sign_out` tries again.
 Meanwhile the session is `working` on `sign_out`, at step `clearing`, so
 nothing can be sent.
+An account deleted elsewhere is forgotten in the same way. Once deleted,
+lexe.bot refuses all of its requests, `/auth` included, and closes its
+sockets, and the first refusal that reaches the device ends the session. It
+then shows `signed_out` with an error of kind `account_deleted`, "This
+account was deleted.", which is a notice rather than a failure. A locked
+device learns it at its next `unlock`. Signing in to the account then fails
+as for a wrong password, and `recover` says that it was deleted.
 Every intent waits until the session has left `starting`, then runs.
 One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does
@@ -394,7 +401,7 @@ replacing the one connected. Only the server's word connects a wallet:
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out`, `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked`, `open_elsewhere`, `failed` |
+| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` that the account was deleted), `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync), `locked`, `open_elsewhere`, `failed` |
 | `chats` | every chat, newest first: title, when it changed, `run`, as `chat` has it, and pending |
 | `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not), pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

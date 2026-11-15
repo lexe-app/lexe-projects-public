@@ -468,7 +468,10 @@ impl Ctx {
             // The seed's account key proves the account is the code's.
             self.step(epoch, task, SessionStep::Contacting);
             let token = self.token_for(&keys).await.map_err(|e| match e {
-                TaskError::Api(e) if e.bot_kind().is_some() =>
+                TaskError::Api(e)
+                    if e.bot_kind().is_some_and(|kind| {
+                        kind != BotErrorKind::AccountDeleted
+                    }) =>
                     TaskError::Other(not_this_account()),
                 e => e,
             })?;
@@ -566,10 +569,32 @@ impl Ctx {
             task: SessionTask::SignOut,
             step: SessionStep::Clearing,
         });
-        self.end_session().await;
-        let error = self.clear_device().await.err().map(|e| e.view());
-        self.lock().account = None;
+        let error = self.forget_account().await.err().map(|e| e.view());
         self.set_session(Session::SignedOut { error });
+    }
+
+    /// Forgets the deleted account of the session that `epoch` names, as
+    /// signing out does, then signs out with `notice`. Does nothing if that
+    /// session ended: the account was forgotten already, or a lock or a
+    /// sign-out ended it, and the next session learns of the deletion itself.
+    pub(super) async fn forget_deleted(&self, epoch: u64, notice: ErrorView) {
+        if self.lock().epoch != epoch {
+            return;
+        }
+        if let Err(e) = self.forget_account().await {
+            tracing::warn!("Couldn't clear the deleted account: {e}");
+        }
+        let error = Some(notice);
+        self.set_session(Session::SignedOut { error });
+    }
+
+    /// Ends the session, and forgets the account and the device's own
+    /// identity, which was the account's.
+    async fn forget_account(&self) -> Result<(), TaskError> {
+        self.end_session().await;
+        let cleared = self.clear_device().await;
+        self.lock().account = None;
+        cleared
     }
 
     // --- The password --- //
@@ -619,7 +644,7 @@ impl Ctx {
                 sealed_wallet_seed: sealed_wallet_seed.clone(),
             };
             let token = ctx.token().await?;
-            self.bot
+            ctx.bot
                 .put::<_, Empty>("/account/password", &request, Some(&token))
                 .await?;
             // The account as the server now has it, and the seed unless the

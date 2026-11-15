@@ -22,7 +22,8 @@ pub enum SessionView {
     /// No account on this device, so the UI offers sign-up, sign-in and
     /// recovery.
     SignedOut {
-        /// Why the last attempt failed.
+        /// Why the last attempt failed, or, with kind `account_deleted`,
+        /// that the account was deleted.
         error: Option<ErrorView>,
         /// A sign-up this device began may have reached the server, its
         /// answer lost: `sign_up` with its password finishes it, whatever
@@ -337,6 +338,11 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
+    /// Why the session ended: lexe.bot said its account was deleted.
+    pub(crate) fn account_deleted() -> Self {
+        Self::new(ErrorKind::AccountDeleted, "This account was deleted.")
+    }
+
     /// The account can spend nothing, for `why` if known, so its homes
     /// neither start nor answer.
     pub(crate) fn no_credit(why: Option<WhyOut>) -> Self {
@@ -375,6 +381,9 @@ pub enum ErrorKind {
     /// The account can spend nothing, so paying helps and trying again
     /// doesn't.
     NoCredit,
+    /// The account was deleted, here or on another device. As why a session
+    /// signed out, it is a notice, not a failure.
+    AccountDeleted,
     /// The server or the network failed.
     Network,
     /// Anything else.

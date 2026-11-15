@@ -31,8 +31,8 @@ use futures_util::{
 };
 use lexe_bot_core::{
     api::{
-        AuthRequest, AuthResponse, HomeStatus, ModelsResponse, SignedPayload,
-        SignedRequest,
+        AuthRequest, AuthResponse, BotErrorKind, ErrorResponse, HomeStatus,
+        ModelsResponse, SignedPayload, SignedRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
@@ -47,7 +47,7 @@ use crate::{
     config::Config,
     intent::Intent,
     keys::{Device, Keys},
-    platform::{BoxFuture, Lease, Platform, PlatformError},
+    platform::{BoxFuture, Lease, Platform, PlatformError, SocketMessage},
     remote::{
         http::{ApiError, Http},
         outbox::Keep,
@@ -131,6 +131,16 @@ enum Job {
     Intent(Intent),
     /// Another client asked for the lease.
     Release,
+    /// lexe.bot said that the unlocked account the epoch names was deleted.
+    Gone(u64),
+}
+
+/// Tells the task that runs the account's intents that the unlocked account
+/// `epoch` names was deleted.
+#[derive(Clone)]
+struct Gone {
+    epoch: u64,
+    jobs: UnboundedSender<Job>,
 }
 
 /// What the device keeps of its account: enough to unlock it offline.
@@ -207,6 +217,10 @@ impl Backend for Remote {
                 match job {
                     Job::Intent(intent) => ctx.account(intent).await,
                     Job::Release => ctx.release().await,
+                    Job::Gone(epoch) => {
+                        let notice = ErrorView::account_deleted();
+                        ctx.forget_deleted(epoch, notice).await
+                    }
                 }
             }
         }));
@@ -786,9 +800,19 @@ impl Ctx {
         }
     }
 
-    /// This context, for the unlocked account `me`.
+    /// This context, for the unlocked account `me`, whose lexe.bot API
+    /// tells the account's runner if the account was deleted.
     fn with_me(&self, me: Option<Unlocked>) -> Self {
-        Self { me, ..self.clone() }
+        let jobs = self.lock().intents.clone();
+        let gone = me.as_ref().zip(jobs).map(|(me, jobs)| Gone {
+            epoch: me.epoch,
+            jobs,
+        });
+        Self {
+            bot: self.bot.telling(gone),
+            me,
+            ..self.clone()
+        }
     }
 
     /// Reads the models a user may choose.
@@ -949,6 +973,21 @@ fn auth_request(key: &ed25519::KeyPair, now: u64) -> SignedRequest {
 /// Whether `token` lives on for at least a minute after `now`.
 fn fresh(token: &Token, now: u64) -> bool {
     token.expires_at > now + 60
+}
+
+/// The kind of lexe.bot's refusal, if `message` closes a socket with one: a
+/// 1008, with its `{ code, msg }` as the reason.
+fn close_refusal(message: &SocketMessage) -> Option<BotErrorKind> {
+    let SocketMessage::Close { code: 1008, reason } = message else {
+        return None;
+    };
+    serde_json::from_str::<ErrorResponse>(reason).ok()?.kind()
+}
+
+impl Gone {
+    fn tell(&self) {
+        let _ = self.jobs.unbounded_send(Job::Gone(self.epoch));
+    }
 }
 
 impl Unlocked {

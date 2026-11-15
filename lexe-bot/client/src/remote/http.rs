@@ -8,6 +8,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     platform::{HttpRequest, Method, Platform},
+    remote::Gone,
     view::{ErrorKind, ErrorView},
 };
 
@@ -19,6 +20,9 @@ pub(crate) struct Http {
     base: String,
     /// Names the server in errors.
     name: &'static str,
+    /// Told when lexe.bot refuses an unlocked account's request because the
+    /// account was deleted.
+    gone: Option<Gone>,
 }
 
 /// Why a request failed.
@@ -60,6 +64,23 @@ impl Http {
             platform,
             base,
             name,
+            gone: None,
+        }
+    }
+
+    /// This API, as an unlocked account's: `gone`, if any, is told when
+    /// the account was deleted.
+    pub fn telling(&self, gone: Option<Gone>) -> Self {
+        Self {
+            gone,
+            ..self.clone()
+        }
+    }
+
+    /// Tells this API's `gone` that the account was deleted.
+    pub fn account_deleted(&self) {
+        if let Some(gone) = &self.gone {
+            gone.tell();
         }
     }
 
@@ -154,6 +175,9 @@ impl Http {
             msg: String::from_utf8_lossy(&response.body).into_owned(),
             data: None,
         });
+        if error.code == BotErrorKind::AccountDeleted.code() {
+            self.account_deleted();
+        }
         Err(ApiError::Refused {
             status: response.status,
             code: error.code,
@@ -198,6 +222,8 @@ impl ApiError {
             (_, Some(BotErrorKind::RateLimited)) => ErrorKind::RateLimited,
             (_, Some(BotErrorKind::InviteRequired)) => ErrorKind::Invite,
             (_, Some(BotErrorKind::NoCredit)) => ErrorKind::NoCredit,
+            (_, Some(BotErrorKind::AccountDeleted)) =>
+                ErrorKind::AccountDeleted,
             _ => ErrorKind::Other,
         };
         ErrorView::new(kind, self.to_string())
