@@ -101,10 +101,10 @@ use crate::{
     view::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
         CreditKind, DeletionState, DepositView, ErrorKind, ErrorView,
-        HomeState, MissedView, NotKeptReason, PairingState, PaymentState,
-        PlanAction, PortalView, RunView, ScheduleView, SessionStep,
-        SessionTask, SessionView, SyncState, TurnOutcome, WaitingView,
-        WakeStep, WhyOut,
+        HomeState, MissedView, NextComputer, NotKeptReason, PairingState,
+        PaymentState, PlanAction, PortalView, RunView, ScheduleView,
+        SessionStep, SessionTask, SessionView, SyncState, TurnOutcome,
+        WaitingView, WakeStep, WhyOut,
     },
 };
 
@@ -5067,9 +5067,9 @@ async fn only_the_users_use_makes_a_computer() {
     watch.until("waking", waking).await;
     servers_hold(&platform, "no computer", |s| s.computerless_wakes == 1).await;
     platform.servers().hold_homes = false;
-    watch
-        .until("asleep", |w| state(w) == Some(HomeState::Asleep))
-        .await;
+    let no_computer =
+        |w: &Watch| matches!(state(w), Some(HomeState::NoComputer { .. }));
+    watch.until("no computer", no_computer).await;
 
     client.dispatch(Intent::SaveRoutine {
         id: None,
@@ -5096,6 +5096,53 @@ async fn only_the_users_use_makes_a_computer() {
     });
     servers_hold(&platform, "a made wake", |s| s.makes == 1 && s.wakes == 1)
         .await;
+}
+
+/// A cloud home with no computer says so in place of asleep, with when it
+/// was deleted, and when it gets a new one: with the plan, or, while the
+/// plan is active, even out of credit, when next used. On the new
+/// computer, it says since when its files are gone.
+#[tokio::test]
+async fn says_a_home_has_no_computer() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let cloud = |w: &Watch| w.homes.first().cloned().unwrap();
+    let no_computer = |next| {
+        move |w: &Watch| {
+            cloud(w).state
+                == HomeState::NoComputer {
+                    deleted_at: DELETED_AT,
+                    next,
+                }
+        }
+    };
+    assert_eq!(cloud(&watch).files_gone_before, None);
+
+    platform.servers().delete_desktop(DELETED_AT);
+    watch
+        .until("with the plan", no_computer(NextComputer::WithPlan))
+        .await;
+    {
+        let mut servers = platform.servers();
+        servers.plan = Some(active_plan(false));
+        servers.spendable_micro = Some(0);
+    }
+    watch
+        .until("when used", no_computer(NextComputer::WhenUsed))
+        .await;
+    assert_eq!(cloud(&watch).files_gone_before, None);
+
+    platform.servers().spendable_micro = None;
+    platform.servers().balance_micro = 1_000_000;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    watch
+        .until("a new computer", |w| {
+            cloud(w).files_gone_before == Some(DELETED_AT)
+        })
+        .await;
+    assert!(!matches!(cloud(&watch).state, HomeState::NoComputer { .. }));
 }
 
 /// A make waits out another device's, asking again a few times. Past

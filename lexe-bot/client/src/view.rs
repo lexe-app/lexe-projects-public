@@ -633,6 +633,9 @@ pub struct HomeView {
     /// cloud home, and for a machine home that hasn't said, as before its
     /// session opens or from a `lexebot` older than the sandbox.
     pub sandbox: Option<SandboxView>,
+    /// For a cloud home on a new computer, when the one before was deleted,
+    /// in unix seconds: its files from before then are gone.
+    pub files_gone_before: Option<u64>,
 }
 
 /// Whether a machine home runs the agent's programs in a sandbox, tagged by
@@ -700,6 +703,13 @@ pub enum HomeState {
     /// turn waits for, and, while unattended wakes are on, a routine of its
     /// that is on, as it is saved or they turn on.
     Asleep,
+    /// The cloud home's computer was deleted, at unix second `deleted_at`,
+    /// and it has none, in place of `asleep`. Its chats are kept, its files
+    /// not. A wake of the user's makes it a new one, but no routine's.
+    NoComputer {
+        deleted_at: u64,
+        next: NextComputer,
+    },
     /// The cloud desktop wakes.
     Waking {
         step: WakeStep,
@@ -719,6 +729,18 @@ pub enum HomeState {
     Failed {
         error: ErrorView,
     },
+}
+
+/// When a cloud home with no computer gets a new one.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NextComputer {
+    /// With the plan, which isn't active.
+    WithPlan,
+    /// When the user next uses the home, as the plan is active.
+    WhenUsed,
 }
 
 /// How far waking the cloud desktop is.

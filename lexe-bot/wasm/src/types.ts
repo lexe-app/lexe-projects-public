@@ -414,14 +414,14 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new";
 
 export type HomeKind = "cloud" | "machine";
 
 /**
  * How a home is, tagged by its `kind`.
  */
-export type HomeState = { "kind": "asleep" } | { "kind": "waking", step: WakeStep, } | { "kind": "offline" } | { "kind": "connecting" } | { "kind": "unpaired", pairing: PairingState, } | { "kind": "online", computer: ComputerView, } | { "kind": "failed", error: ErrorView, };
+export type HomeState = { "kind": "asleep" } | { "kind": "no_computer", deleted_at: number, next: NextComputer, } | { "kind": "waking", step: WakeStep, } | { "kind": "offline" } | { "kind": "connecting" } | { "kind": "unpaired", pairing: PairingState, } | { "kind": "online", computer: ComputerView, } | { "kind": "failed", error: ErrorView, };
 
 /**
  * A home: one `lexebot`, on the cloud desktop or the user's machine.
@@ -446,7 +446,12 @@ deletion: DeletionView | null,
  * cloud home, and for a machine home that hasn't said, as before its
  * session opens or from a `lexebot` older than the sandbox.
  */
-sandbox: SandboxView | null, };
+sandbox: SandboxView | null, 
+/**
+ * For a cloud home on a new computer, when the one before was deleted,
+ * in unix seconds: its files from before then are gone.
+ */
+files_gone_before: number | null, };
 
 /**
  * A span of text, tagged by its `kind`.
@@ -541,6 +546,11 @@ name: string,
  * A chat uses it unless the settings or the chat name another.
  */
 default: boolean, };
+
+/**
+ * When a cloud home with no computer gets a new one.
+ */
+export type NextComputer = "with_plan" | "when_used";
 
 /**
  * Why the key host offered now holds no copy, tagged by its `kind`.

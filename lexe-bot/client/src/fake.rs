@@ -33,9 +33,9 @@ use std::{
 use lexe_bot_core::{
     api::{
         AlarmOutcome, Allowance, Comeback, CreditEntry,
-        CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse, Offer,
-        PayMethod, Payment, PaymentPurpose, PaymentState, Period, PlanState,
-        PlanStatus,
+        CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
+        DeletedDesktop, Offer, PayMethod, Payment, PaymentPurpose,
+        PaymentState, Period, PlanState, PlanStatus,
     },
     ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
     keys::{BotSeed, HomeKey},
@@ -172,6 +172,15 @@ pub enum Scenario {
     /// home that ran never, though each was to run once, an hour or two ago:
     /// one on and one off.
     RoutineMissed,
+    /// Signed in, with the plan broken and the cloud home's computer
+    /// deleted three days ago, so that it gets a new one with the plan.
+    ComputerDeleted,
+    /// Signed in, with the cloud home's computer deleted two days ago: the
+    /// user's next wake makes it a new one.
+    ComputerDeletedActive,
+    /// Signed in, with the cloud home on a new computer, the one before
+    /// deleted ten days ago.
+    ComputerNew,
 }
 
 impl FromStr for Scenario {
@@ -228,6 +237,22 @@ impl Client {
             }
             Scenario::RoutineWaits => world.routine_waits(now),
             Scenario::RoutineMissed => world.routine_missed(now),
+            Scenario::ComputerDeleted => {
+                let paid_until = now / 1000 - 48 * day;
+                *plan = PlanStatus {
+                    paid_until,
+                    renews: false,
+                    renews_by: None,
+                    state: PlanState::Broken,
+                    allowance: None,
+                    ..plan.clone()
+                };
+                world.delete_computer(now / 1000 - 3 * day, false);
+            }
+            Scenario::ComputerDeletedActive =>
+                world.delete_computer(now / 1000 - 2 * day, false),
+            Scenario::ComputerNew =>
+                world.delete_computer(now / 1000 - 10 * day, true),
             Scenario::PlanComped => {
                 plan.renews = false;
                 plan.renews_by = None;
@@ -318,6 +343,8 @@ struct FakeHome {
     awake: bool,
     /// A cloud home's desktop is waking.
     waking: bool,
+    /// A cloud home's last desktop deleted.
+    deleted: Option<DeletedDesktop>,
     /// This device has a session with it.
     session: bool,
     /// The chat this device watches.
@@ -375,9 +402,9 @@ impl Backend for FakeBackend {
                         account.state.refused_wake = None;
                     });
                 }
-                Box::pin(async move { ctx.wake(home).await })
+                Box::pin(async move { ctx.wake(home, true).await })
             }
-            Effect::Ready { home, .. } => {
+            Effect::Ready { home, make } => {
                 let mut wakes = true;
                 if let Some(client) = ctx.client.upgrade() {
                     client.update_account(|account| {
@@ -387,7 +414,7 @@ impl Backend for FakeBackend {
                 if !wakes {
                     return;
                 }
-                Box::pin(async move { ctx.wake(home).await })
+                Box::pin(async move { ctx.wake(home, make).await })
             }
             Effect::Credits { read, before } =>
                 Box::pin(async move { ctx.credit_page(read, before).await }),
@@ -701,7 +728,10 @@ impl Ctx {
             | Scenario::CheckoutFails
             | Scenario::CheckoutExpires
             | Scenario::RoutineWaits
-            | Scenario::RoutineMissed => {
+            | Scenario::RoutineMissed
+            | Scenario::ComputerDeleted
+            | Scenario::ComputerDeletedActive
+            | Scenario::ComputerNew => {
                 let world = self.lock();
                 Some(Box::new(self.scenario_account(&world)))
             }
@@ -762,7 +792,10 @@ impl Ctx {
             | Scenario::CheckoutFails
             | Scenario::CheckoutExpires
             | Scenario::RoutineWaits
-            | Scenario::RoutineMissed => (),
+            | Scenario::RoutineMissed
+            | Scenario::ComputerDeleted
+            | Scenario::ComputerDeletedActive
+            | Scenario::ComputerNew => (),
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -1107,20 +1140,28 @@ impl Ctx {
         if let Some(home) = focused {
             let ctx = self.clone();
             self.platform
-                .spawn(Box::pin(async move { ctx.wake(home).await }));
+                .spawn(Box::pin(async move { ctx.wake(home, true).await }));
         }
     }
 
-    /// Wakes a cloud home, through each step, then opens its session.
-    async fn wake(&self, home: HomeId) {
-        {
+    /// Wakes a cloud home, through each step, then opens its session. One
+    /// with no computer is made one first if `make`, and else left asleep.
+    async fn wake(&self, home: HomeId, make: bool) {
+        let computerless = {
             let mut world = self.lock();
             let fake = world.home(home);
-            if fake.kind != HomeKind::Cloud || fake.awake || fake.waking {
+            let computerless =
+                fake.deleted.as_ref().is_some_and(|d| !d.replaced);
+            if fake.kind != HomeKind::Cloud
+                || fake.awake
+                || fake.waking
+                || (computerless && !make)
+            {
                 return;
             }
             fake.waking = true;
-        }
+            computerless
+        };
         // As the real client shows it: the wake is refused at once.
         if self.lock().spendable_micro() <= 0 {
             let step = WakeStep::Placing;
@@ -1140,6 +1181,28 @@ impl Ctx {
                 });
             }
             return self.connection(home, HomeState::Failed { error });
+        }
+        // As the real client shows it: the make is the wake's first step.
+        if computerless {
+            self.connection(
+                home,
+                HomeState::Waking {
+                    step: WakeStep::Placing,
+                },
+            );
+            self.platform.sleep(Duration::from_millis(1500)).await;
+            let deleted = {
+                let mut world = self.lock();
+                let deleted =
+                    world.home(home).deleted.as_mut().expect("Deleted");
+                deleted.replaced = true;
+                deleted.clone()
+            };
+            if let Some(client) = self.client.upgrade() {
+                client.update_account(|account| {
+                    account.state.deleted_desktops.insert(home, deleted);
+                });
+            }
         }
         // As the real client shows it: starting until `lexebot` is up and its
         // session opens.
@@ -2132,6 +2195,13 @@ impl World {
         T::from_array(id)
     }
 
+    /// Deletes the cloud home's computer at unix second `at`, and makes it
+    /// a new one since if `replaced`.
+    fn delete_computer(&mut self, at: u64, replaced: bool) {
+        let cloud = self.homes.values_mut().find(|h| h.kind == HomeKind::Cloud);
+        cloud.expect("Seeded").deleted = Some(DeletedDesktop { at, replaced });
+    }
+
     /// Unattended wakes off, and two routines on the cloud home, one on and
     /// one off, that were to run once, an hour and two before `now`.
     fn routine_missed(&mut self, now: u64) {
@@ -2476,6 +2546,11 @@ impl World {
                 state.on_message(home.id, home.status(), 0);
             }
         }
+        let deleted = self
+            .homes
+            .values()
+            .filter_map(|home| Some((home.id, home.deleted.clone()?)));
+        state.deleted_desktops = deleted.collect();
         state.credits = Some(self.credits());
         state.models = script::models();
         state.sync = SyncState::Live;
@@ -2507,6 +2582,7 @@ impl FakeHome {
             stopping: BTreeSet::new(),
             awake: false,
             waking: false,
+            deleted: None,
             session: false,
             watching: None,
             computer: match kind {
@@ -2990,7 +3066,11 @@ mod helpers {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test {
-    use std::{collections::HashMap, task};
+    use std::{
+        collections::HashMap,
+        task,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     use futures_util::StreamExt;
     use tokio::{runtime::Handle, time::timeout};
@@ -3593,6 +3673,9 @@ mod test {
             ("checkout_expires", Scenario::CheckoutExpires),
             ("routine_waits", Scenario::RoutineWaits),
             ("routine_missed", Scenario::RoutineMissed),
+            ("computer_deleted", Scenario::ComputerDeleted),
+            ("computer_deleted_active", Scenario::ComputerDeletedActive),
+            ("computer_new", Scenario::ComputerNew),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -4223,6 +4306,131 @@ mod test {
         let off = routine(&ui.mirror, "Call Mom");
         assert_eq!(off.last_run, None);
         assert!(matches!(off.missed, Some(MissedView::WontRun { .. })));
+    }
+
+    /// Each computer scenario shows the cloud home as it stands: with no
+    /// computer since its deletion, in place of asleep, which comes with the
+    /// plan, or when next used while the plan is active; or on a new
+    /// computer, which says since when its files are gone.
+    #[tokio::test(start_paused = true)]
+    async fn shows_a_deleted_computer() {
+        use crate::view::{HomeKind, NextComputer};
+
+        let day = 24 * 60 * 60;
+        let cases = [
+            (
+                Scenario::ComputerDeleted,
+                3 * day,
+                Some(NextComputer::WithPlan),
+            ),
+            (
+                Scenario::ComputerDeletedActive,
+                2 * day,
+                Some(NextComputer::WhenUsed),
+            ),
+            (Scenario::ComputerNew, 10 * day, None),
+        ];
+        for (scenario, ago, next) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            let homes = ui.mirror.homes.iter();
+            let cloud = homes.clone().find(|h| h.kind == HomeKind::Cloud);
+            let cloud = cloud.unwrap();
+            let at = match (&cloud.state, next) {
+                (HomeState::NoComputer { deleted_at, next }, Some(want)) => {
+                    assert_eq!(*next, want, "{scenario:?}");
+                    assert_eq!(cloud.files_gone_before, None);
+                    *deleted_at
+                }
+                (HomeState::Asleep, None) => cloud.files_gone_before.unwrap(),
+                (state, _) => panic!("{scenario:?}: {state:?}"),
+            };
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let age = now.as_secs() - at;
+            assert!((ago..ago + 60).contains(&age), "{scenario:?}: {age}");
+            assert!(homes.filter(|h| h.kind == HomeKind::Machine).all(|h| {
+                h.files_gone_before.is_none()
+                    && !matches!(h.state, HomeState::NoComputer { .. })
+            }));
+        }
+    }
+
+    /// With no computer and the plan active, routines' wakes leave the cloud
+    /// home as it is, while the user's makes it a new one and wakes it, and
+    /// a chat from before goes on, its history intact.
+    #[tokio::test(start_paused = true)]
+    async fn makes_a_deleted_computer_and_goes_on() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::ComputerDeletedActive);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| {
+            let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+            cloud.unwrap().clone()
+        };
+        let no_computer =
+            |m: &Mirror| matches!(cloud(m).state, HomeState::NoComputer { .. });
+        assert!(no_computer(&ui.mirror));
+        let home = cloud(&ui.mirror).id;
+
+        client.dispatch(Intent::SaveRoutine {
+            id: None,
+            home: home.clone(),
+            schedule: ScheduleView::At {
+                at: 4_000_000_000_000,
+            },
+            prompt: "Water the plants".to_owned(),
+            chat: None,
+            enabled: true,
+        });
+        let woke = ui.until("woken", |m| !no_computer(m));
+        let woke = tokio::time::timeout(Duration::from_secs(5), woke).await;
+        assert!(woke.is_err(), "A routine's wake made a computer");
+
+        let chat = ui.mirror.chats[0].id.clone();
+        client.dispatch(Intent::OpenChat {
+            chat: Some(chat.clone()),
+        });
+        ui.until("its history", |m| !m.blocks.is_empty()).await;
+        let before = ui.mirror.blocks.len();
+        client.dispatch(Intent::Wake { home });
+        ui.until("waking", |m| {
+            matches!(cloud(m).state, HomeState::Waking { .. })
+        })
+        .await;
+        ui.until("online", |m| {
+            matches!(cloud(m).state, HomeState::Online { .. })
+        })
+        .await;
+        assert!(cloud(&ui.mirror).files_gone_before.is_some());
+
+        let text = "quick: still there?";
+        client.dispatch(Intent::Send {
+            chat: Some(chat),
+            text: text.to_owned(),
+            model: None,
+        });
+        // Its reply follows its history.
+        ui.until("the reply", |m| {
+            let sent = m.blocks.iter().rposition(|b| {
+                matches!(&b.content, BlockContent::User { text: t, .. } if t == text)
+            });
+            sent.is_some_and(|sent| {
+                sent >= before
+                    && m.blocks[sent + 1..].iter().any(|b| {
+                        matches!(
+                            b.content,
+                            BlockContent::Assistant {
+                                streaming: false,
+                                ..
+                            }
+                        )
+                    })
+            })
+        })
+        .await;
     }
 
     /// Focus wakes the cloud home, which streams a new chat's reply with a

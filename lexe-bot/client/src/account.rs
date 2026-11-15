@@ -34,11 +34,11 @@ use crate::{
         ComebackView, ComputerView, CreditEntryView, CreditHistoryView,
         CreditKind, CreditsView, DeletionState, DeletionView, DepositView,
         DrawnFrom, EarlierDepositView, ErrorKind, ErrorView, HomeKind,
-        HomeState, HomeView, MissedView, ModelView, NotKeptReason, OfferView,
-        PayMethod, PaymentPurpose, PaymentState, PaymentView, PeriodView,
-        PlanAction, PlanState, PlanView, PortalView, RoutineView, RunView,
-        SandboxView, ScheduleView, SettingsView, SyncState, SyncView,
-        TurnOutcome, WaitingView, WhyOut,
+        HomeState, HomeView, MissedView, ModelView, NextComputer,
+        NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
+        PaymentView, PeriodView, PlanAction, PlanState, PlanView, PortalView,
+        RoutineView, RunView, SandboxView, ScheduleView, SettingsView,
+        SyncState, SyncView, TurnOutcome, WaitingView, WhyOut,
     },
 };
 
@@ -1000,6 +1000,15 @@ impl AccountState {
         written.or(self.model.settings())
     }
 
+    /// When a cloud home with no computer gets a new one: by the plan, not
+    /// by what is left to spend.
+    fn next_computer(&self) -> NextComputer {
+        match self.credits.as_ref().is_some_and(Credits::plan_active) {
+            true => NextComputer::WhenUsed,
+            false => NextComputer::WithPlan,
+        }
+    }
+
     /// Whether cloud home `home` has no computer, as its last was deleted
     /// and none was made since.
     pub fn has_no_computer(&self, home: &HomeId) -> bool {
@@ -1346,6 +1355,18 @@ impl AccountState {
                     None if kind == HomeKind::Cloud => HomeState::Asleep,
                     None => HomeState::Offline,
                 };
+                let deleted = self.deleted_desktops.get(&home.home);
+                let state = match (state, deleted) {
+                    (HomeState::Asleep, Some(deleted)) if !deleted.replaced =>
+                        HomeState::NoComputer {
+                            deleted_at: deleted.at,
+                            next: self.next_computer(),
+                        },
+                    (state, _) => state,
+                };
+                let files_gone_before = deleted
+                    .filter(|deleted| deleted.replaced)
+                    .map(|deleted| deleted.at);
                 let deletion =
                     (kind == HomeKind::Machine).then(|| DeletionView {
                         warning: helpers::deletion_warning(&home.name),
@@ -1360,6 +1381,7 @@ impl AccountState {
                     state,
                     deletion,
                     sandbox: sandbox.map(helpers::sandbox_view),
+                    files_gone_before,
                 })
             })
             .collect()
