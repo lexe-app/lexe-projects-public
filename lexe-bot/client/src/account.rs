@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CreditEntry,
-        CreditKind as CreditEntryKind, CreditsResponse, Offer, Payment, Period,
-        PlanStatus,
+        CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop, Offer,
+        Payment, Period, PlanStatus,
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
@@ -129,6 +129,8 @@ pub(crate) struct AccountState {
     pub deposit_check: DepositCheck,
     /// What came of each home's alarm, as the server last said.
     pub alarms: BTreeMap<HomeId, AlarmOutcome>,
+    /// Each cloud home's last desktop deleted, as the server last said.
+    pub deleted_desktops: BTreeMap<HomeId, DeletedDesktop>,
     /// Each machine home's sandbox, as its `lexebot` last said.
     pub sandboxes: BTreeMap<HomeId, SandboxState>,
     /// The last wake refused for want of credit, which focus doesn't repeat
@@ -282,6 +284,7 @@ impl AccountState {
             credit_spent: false,
             deposit_check: DepositCheck::default(),
             alarms: BTreeMap::new(),
+            deleted_desktops: BTreeMap::new(),
             refused_wake: None,
             sandboxes: BTreeMap::new(),
             deletions: BTreeMap::new(),
@@ -995,6 +998,13 @@ impl AccountState {
             _ => None,
         });
         written.or(self.model.settings())
+    }
+
+    /// Whether cloud home `home` has no computer, as its last was deleted
+    /// and none was made since.
+    pub fn has_no_computer(&self, home: &HomeId) -> bool {
+        let deleted = self.deleted_desktops.get(home);
+        deleted.is_some_and(|deleted| !deleted.replaced)
     }
 
     /// Whether focus, an answer or routines may wake a cloud home: not while

@@ -76,7 +76,7 @@ impl Ctx {
             return;
         };
         let ctx = self.clone();
-        self.spawn_task(Box::pin(async move { ctx.wake(home).await }));
+        self.spawn_task(Box::pin(async move { ctx.wake(home, true).await }));
     }
 }
 

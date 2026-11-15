@@ -131,14 +131,20 @@ impl Ctx {
         while self.check_current().is_ok() {
             // A failed read shows no error, and what the last read said
             // stands until the next.
-            if let Ok(found) = self.read_bot_account().await {
-                self.lock().listed_homes = found.homes.clone();
-                if let Err(e) = self.show_homes(found.homes).await {
-                    self.error(e);
-                }
-            }
+            let _ = self.read_homes().await;
             self.platform.sleep(Self::HOMES_POLL).await;
         }
+    }
+
+    /// Reads what the server says of the homes, and acts on it: it fails if
+    /// the read does, and shows what acting on it failed with.
+    pub(super) async fn read_homes(&self) -> Result<(), TaskError> {
+        let found = self.read_bot_account().await?;
+        self.lock().listed_homes = found.homes.clone();
+        if let Err(e) = self.show_homes(found.homes).await {
+            self.error(e);
+        }
+        Ok(())
     }
 
     /// Deletes machine home `home` from the server, once the log has it
@@ -212,6 +218,10 @@ impl Ctx {
                 Some((status.home, outcome))
             });
             account.state.alarms = alarms.collect();
+            let deleted = homes.iter().filter_map(|status| {
+                Some((status.home, status.deleted.clone()?))
+            });
+            account.state.deleted_desktops = deleted.collect();
         });
         // A machine home the log retired, which the server still lists, as
         // when the app closed before it was deleted, is deleted now.

@@ -377,7 +377,7 @@ impl Backend for FakeBackend {
                 }
                 Box::pin(async move { ctx.wake(home).await })
             }
-            Effect::Ready(home) => {
+            Effect::Ready { home, .. } => {
                 let mut wakes = true;
                 if let Some(client) = ctx.client.upgrade() {
                     client.update_account(|account| {

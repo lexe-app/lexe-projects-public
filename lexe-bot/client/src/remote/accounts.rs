@@ -253,17 +253,8 @@ impl Ctx {
         unfinished: &UnfinishedSignUp,
         auth_secret: AuthSecret,
     ) -> Result<AccountNumber, TaskError> {
-        let sponsor = self
-            .bot
-            .get::<CloudSponsorResponse>("/cloud/sponsor", None)
-            .await?;
+        let grant = self.cloud_grant(keys).await?;
         let now = self.now_secs();
-        let user_key = keys.root.derive_user_key_pair();
-        let grant = CloudPayload::SponsorGrant(SponsorGrant {
-            user_pk: UserPk::from(*user_key.public_key()),
-            issued_at: now,
-            sponsor_pk: sponsor.sponsor_pk,
-        });
         let signup = SignupRequest {
             pk: *keys.account.public_key(),
             issued_at: now,
@@ -274,7 +265,7 @@ impl Ctx {
             email: unfinished.email.clone(),
             cloud: Some(CloudSignup {
                 home: unfinished.home,
-                grant: CloudSignedRequest::sign(&user_key, &grant),
+                grant,
             }),
             invite: unfinished.invite.clone(),
         };
@@ -303,6 +294,26 @@ impl Ctx {
                 self.own_account(keys).await?.ok_or(TaskError::Api(e)),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// lexe.cloud's grant, signed by the lexe.cloud user of `keys`, that
+    /// lets lexe.bot's sponsor sign that user up: at sign-up, or to make the
+    /// cloud home a computer again.
+    pub(super) async fn cloud_grant(
+        &self,
+        keys: &Keys,
+    ) -> Result<CloudSignedRequest, TaskError> {
+        let sponsor = self
+            .bot
+            .get::<CloudSponsorResponse>("/cloud/sponsor", None)
+            .await?;
+        let user_key = keys.root.derive_user_key_pair();
+        let grant = CloudPayload::SponsorGrant(SponsorGrant {
+            user_pk: UserPk::from(*user_key.public_key()),
+            issued_at: self.now_secs(),
+            sponsor_pk: sponsor.sponsor_pk,
+        });
+        Ok(CloudSignedRequest::sign(&user_key, &grant))
     }
 
     /// The number of the account `keys` sign for, if the server has one.

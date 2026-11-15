@@ -16,7 +16,7 @@ use std::{
 use dcap_qvl::QuoteCollateralV3;
 use der::Decode;
 use lexe_bot_core::{
-    api::{Empty, HomeConfig, HomeStatus},
+    api::{BotErrorKind, Empty, HomeConfig, HomeStatus, PutDesktopRequest},
     ids::HomeId,
 };
 use lexe_byte_array::ByteArray;
@@ -96,13 +96,19 @@ impl Ctx {
     };
 
     /// Wakes cloud home `home`, and provisions its host, reporting each
-    /// step in the home's state.
-    pub(super) async fn wake(&self, home: HomeId) {
-        if !self.is_cloud(home) || !self.lock().waking.insert(home) {
+    /// step in the home's state. A home with no computer is made one first
+    /// if `make`, as for the user's use, and else left as it is.
+    pub(super) async fn wake(&self, home: HomeId, make: bool) {
+        let computerless =
+            self.read_account(|a| a.state.has_no_computer(&home));
+        if !self.is_cloud(home)
+            || (!make && computerless.unwrap_or(false))
+            || !self.lock().waking.insert(home)
+        {
             return;
         }
         self.lock().failed_starts.remove(&home);
-        let woken = self.wake_cloud(home).await;
+        let woken = self.wake_cloud(home, make).await;
         self.lock().waking.remove(&home);
         match woken {
             Ok(()) => {
@@ -111,6 +117,14 @@ impl Ctx {
                 });
             }
             Err(TaskError::Stopped) => (),
+            // A stale status hid that it has no computer, so it shows as the
+            // server now says; a failed read, as the homes' poll's, shows
+            // nothing.
+            Err(TaskError::Api(e))
+                if !make && e.bot_kind() == Some(BotErrorKind::NoComputer) =>
+            {
+                let _ = self.read_homes().await;
+            }
             Err(e) => {
                 self.lock().starting.remove(&home);
                 // lexe.cloud's relay passes on the host's own error, whose
@@ -145,15 +159,36 @@ impl Ctx {
         }
     }
 
-    async fn wake_cloud(&self, home: HomeId) -> Result<(), TaskError> {
+    async fn wake_cloud(
+        &self,
+        home: HomeId,
+        make: bool,
+    ) -> Result<(), TaskError> {
         let step = |step| self.connection(home, HomeState::Waking { step });
 
         step(WakeStep::Placing);
         let token = self.token().await?;
+        if make && self.read_account(|a| a.state.has_no_computer(&home))? {
+            self.make_computer(home, &token).await?;
+        }
         let path = format!("/homes/{home}/wake");
-        self.bot
-            .post::<_, HomeStatus>(&path, &Empty {}, Some(&token))
-            .await?;
+        let wake = || {
+            self.bot
+                .post::<_, HomeStatus>(&path, &Empty {}, Some(&token))
+        };
+        let woken = match wake().await {
+            // A stale status hid that it has no computer, so read it again,
+            // make it one and wake it once more.
+            Err(e)
+                if make && e.bot_kind() == Some(BotErrorKind::NoComputer) =>
+            {
+                self.read_homes().await?;
+                self.make_computer(home, &token).await?;
+                wake().await
+            }
+            woken => woken,
+        };
+        woken?;
         self.expect_start(home);
         let (desktop, placement) = self.placed().await?;
 
@@ -169,6 +204,30 @@ impl Ctx {
         // `lexebot` starts now: its session follows once it is up.
         step(WakeStep::Starting);
         self.connect(home);
+        Ok(())
+    }
+
+    /// Makes cloud home `home`, whose computer was deleted, a new one:
+    /// lexe.bot signs its lexe.cloud user up again, by a grant as sign-up's.
+    async fn make_computer(
+        &self,
+        home: HomeId,
+        token: &str,
+    ) -> Result<(), TaskError> {
+        let keys = self.me.as_ref().ok_or(TaskError::Stopped)?.keys.clone();
+        let request = PutDesktopRequest {
+            grant: self.cloud_grant(&keys).await?,
+        };
+        let path = format!("/homes/{home}/desktop");
+        let made = self.bot.put::<_, HomeStatus>(&path, &request, Some(token));
+        let status = made.await?;
+        // The user is new at lexe.cloud, so the old one's token is no good.
+        self.lock().cloud_token = None;
+        if let Some(deleted) = status.deleted {
+            self.update_account(|account| {
+                account.state.deleted_desktops.insert(home, deleted);
+            });
+        }
         Ok(())
     }
 

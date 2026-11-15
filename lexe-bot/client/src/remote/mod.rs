@@ -234,13 +234,13 @@ impl Backend for Remote {
                 // The user's own wake asks again, whatever was refused.
                 ctx.update_account(|account| account.state.refused_wake = None);
                 let ctx = ctx.clone();
-                Box::pin(async move { ctx.wake(home).await })
+                Box::pin(async move { ctx.wake(home, true).await })
             }
             Effect::Session { home, message } => {
                 ctx.command(home, Command::Send(message));
                 return;
             }
-            Effect::Ready(home) => {
+            Effect::Ready { home, make } => {
                 let wakes = ctx.read_account(|a| a.state.wakes_on_focus());
                 if ctx.is_online(home)
                     || !ctx.is_cloud(home)
@@ -249,7 +249,7 @@ impl Backend for Remote {
                     return;
                 }
                 let ctx = ctx.clone();
-                Box::pin(async move { ctx.wake(home).await })
+                Box::pin(async move { ctx.wake(home, make).await })
             }
             Effect::DeleteHome(home) => {
                 let ctx = ctx.clone();

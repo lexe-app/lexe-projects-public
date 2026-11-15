@@ -19,14 +19,14 @@ use lexe_bot_core::{
     api::{
         Account as BotAccount, AlarmOutcome, AlarmStatus, Allowance,
         AppendRequest, AppendResponse, AuthResponse, BotErrorKind, CreditEntry,
-        CreditKind as CreditEntryKind, CreditsResponse, ErrorResponse,
-        HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
+        CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop,
+        ErrorResponse, HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, Offer,
         PayMethod, Payment, PaymentPurpose, PaymentState as WireState, Period,
         PlanCheckoutRequest, PlanState, PlanStatus, PortalResponse,
-        PutHomeRequest, ReadResponse, SealedRecord, SetPasswordRequest,
-        SignedPayload, SignedRequest, SignupResponse, TokenMessage,
-        TopUpRequest,
+        PutDesktopRequest, PutHomeRequest, ReadResponse, SealedRecord,
+        SetPasswordRequest, SignedPayload, SignedRequest, SignupResponse,
+        TokenMessage, TopUpRequest,
     },
     ids::{
         AccountNumber, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
@@ -185,6 +185,14 @@ struct Servers {
     /// credit.
     wakes: u32,
     refused_wakes: u32,
+    /// The cloud home's last desktop deleted.
+    deleted: Option<DeletedDesktop>,
+    /// The lexe.cloud user that sign-up's grant named.
+    cloud_user: Option<UserPk>,
+    /// How many times the cloud home was made a computer, and a wake was
+    /// refused as it had none.
+    makes: u32,
+    computerless_wakes: u32,
     /// Loses the answer to the next sign-up, which goes through.
     lose_signup_answer: bool,
     /// What the relay proves of the host's release, and Intel's collateral
@@ -275,6 +283,8 @@ impl Servers {
             (Method::Post, "/v1/plan/portal") => self.portal(bearer),
             (Method::Put, "/v1/account/password") =>
                 self.set_password(bearer, &body),
+            (Method::Put, path) if path.ends_with("/desktop") =>
+                self.put_desktop(bearer, path, &body, now),
             (Method::Put, path) if path.starts_with("/v1/homes/") =>
                 self.put_home(bearer, path, &body),
             (Method::Delete, path) if path.starts_with("/v1/homes/") =>
@@ -349,6 +359,7 @@ impl Servers {
         };
         assert_eq!(grant.sponsor_pk, sponsor_pk());
         assert_eq!(cloud.grant.user_pk, grant.user_pk);
+        self.cloud_user = Some(grant.user_pk);
         let number = AccountNumber::from_rng(&mut SysRng::new());
         self.accounts.insert(
             number,
@@ -421,7 +432,10 @@ impl Servers {
             connected: self.lexebots.contains_key(home),
             desktop: None,
             alarm: self.alarm.clone(),
-            deleted: None,
+            deleted: self
+                .deleted
+                .clone()
+                .filter(|_| put.kind == HomeKind::Cloud),
         });
         Ok(json!(BotAccount {
             account,
@@ -641,6 +655,10 @@ impl Servers {
 
     fn wake(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
         bot_account(bearer)?;
+        if self.has_no_computer() {
+            self.computerless_wakes += 1;
+            return Err(refused(409, BotErrorKind::NoComputer, "No computer"));
+        }
         if self.spendable() <= 0 {
             self.refused_wakes += 1;
             return Err(refused(409, BotErrorKind::NoCredit, "No credit"));
@@ -664,6 +682,53 @@ impl Servers {
         }))
     }
 
+    /// Makes the cloud home a computer, unless it has one: lexe.cloud signs
+    /// its user up again, with a new instance and disk, and the old user's
+    /// tokens are no good.
+    fn put_desktop(
+        &mut self,
+        bearer: Option<Bearer>,
+        path: &str,
+        body: &[u8],
+        now: u64,
+    ) -> Answer {
+        bot_account(bearer)?;
+        let home = path
+            .trim_start_matches("/v1/homes/")
+            .trim_end_matches("/desktop")
+            .parse::<HomeId>()
+            .unwrap();
+        let request = parse::<PutDesktopRequest>(body)?;
+        let grant = request.grant.verify(now).expect("A signed grant");
+        let CloudPayload::SponsorGrant(grant) = grant else {
+            panic!("Not a grant");
+        };
+        assert_eq!(grant.sponsor_pk, sponsor_pk());
+        assert_eq!(Some(grant.user_pk), self.cloud_user);
+
+        if self.has_no_computer() {
+            self.host = Some(FakeHost {
+                instance: InstanceId::from_array([5; 16]),
+                data_disk: new_data_disk(),
+                ..FakeHost::new()
+            });
+            self.tokens
+                .retain(|_, bearer| !matches!(bearer, Bearer::Cloud));
+            self.deleted.as_mut().unwrap().replaced = true;
+            self.makes += 1;
+        }
+        let put = &self.homes[&home];
+        Ok(json!(HomeStatus {
+            home,
+            kind: put.kind,
+            name: put.name.clone(),
+            connected: false,
+            desktop: None,
+            alarm: None,
+            deleted: self.deleted.clone(),
+        }))
+    }
+
     fn cloud_auth(&mut self, body: &[u8], now: u64) -> Answer {
         let signed = parse::<CloudSignedRequest>(body)?;
         let Ok(CloudPayload::Auth(_)) = signed.verify(now) else {
@@ -681,6 +746,9 @@ impl Servers {
         let Some(Bearer::Cloud) = bearer else {
             return Err(refused(401, BotErrorKind::Unauthorized, "token"));
         };
+        if self.has_no_computer() {
+            return Err(refused(404, BotErrorKind::NotFound, "No desktop"));
+        }
         let host = self.host.get_or_insert_with(FakeHost::new);
         self.placing = self.placing.saturating_sub(1);
         let ready = self.placing == 0;
@@ -816,6 +884,25 @@ impl Servers {
         self.provisioned.push(request);
         self.tenant = Some(TenantState::WaitingForDisk);
         Ok(json!({}))
+    }
+
+    /// Deletes the cloud home's desktop at unix second `at`, as the plan's
+    /// end or an operator does: lexe.cloud deletes its user, deposit
+    /// included.
+    fn delete_desktop(&mut self, at: u64) {
+        self.deleted = Some(DeletedDesktop {
+            at,
+            replaced: false,
+        });
+        self.host = None;
+        self.tenant = None;
+        self.key_host.held = None;
+    }
+
+    fn has_no_computer(&self) -> bool {
+        self.deleted
+            .as_ref()
+            .is_some_and(|deleted| !deleted.replaced)
     }
 
     /// Attaches a blank disk to the tenant, as a host does a while after its
@@ -2076,6 +2163,12 @@ fn machine_home(
 /// The cloud home's data disk, as the fake host has it.
 fn data_disk() -> DataDiskId {
     DataDiskId::from_array([3; 16])
+}
+
+/// The data disk of the cloud home's computer made after its first was
+/// deleted.
+fn new_data_disk() -> DataDiskId {
+    DataDiskId::from_array([6; 16])
 }
 
 /// Marks that the device saw the cloud home's disk open, as it does once
@@ -4854,6 +4947,135 @@ async fn refuses_a_blank_disk_it_knew() {
     };
     watch.until("refused", missing).await;
     assert_eq!(platform.servers().provisioned.len(), 1);
+}
+
+// --- A home with no computer --- //
+
+/// When the cloud home's computer was deleted.
+const DELETED_AT: u64 = 1_700_000_000;
+
+/// Deletes the cloud home's computer once the homes reads under way are
+/// held, so that what the device last read stands until they are let go.
+async fn delete_unread(platform: &TestPlatform) {
+    platform.servers().hold_homes = true;
+    // Past a read that went by before the hold.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    platform.servers().delete_desktop(DELETED_AT);
+}
+
+/// A wake of a cloud home whose computer was deleted makes it a new one
+/// first. lexe.cloud has a new user, instance and disk for it: the device
+/// asks it with a new token, formats the disk it never saw open, and
+/// leaves the key again for it.
+#[tokio::test]
+async fn makes_a_deleted_computer_before_its_wake() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+
+    // The first computer: its disk opens, and the key is left for it.
+    client.dispatch(unattended(true));
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(wake());
+    provisioned(&platform, 1).await;
+    platform.servers().attach_blank_disk();
+    watch.until("kept", kept).await;
+
+    // Deleted, and read so.
+    let reads = {
+        let mut servers = platform.servers();
+        servers.delete_desktop(DELETED_AT);
+        servers.homes_reads
+    };
+    servers_hold(&platform, "a read", |s| s.homes_reads > reads + 1).await;
+
+    client.dispatch(wake());
+    provisioned(&platform, 2).await;
+    {
+        let servers = platform.servers();
+        assert_eq!(servers.makes, 1);
+        assert_eq!(servers.computerless_wakes, 0);
+        assert_eq!(servers.wakes, 2);
+        let provisioned = &servers.provisioned[1];
+        assert_eq!(provisioned.data_disk_id, new_data_disk());
+        assert!(!provisioned.expect_existing);
+    }
+    platform.servers().attach_blank_disk();
+    servers_hold(&platform, "a deposit", |s| s.deposits == 2).await;
+    let (held, _) = platform.servers().key_host.held.clone().unwrap();
+    assert_eq!(held.data_disk_id, new_data_disk());
+}
+
+/// A wake that finds the cloud home has no computer, which the status this
+/// device last read hid, reads the status again, makes the computer and
+/// wakes it once more.
+#[tokio::test]
+async fn makes_a_computer_a_stale_status_hid() {
+    let (client, platform, _watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    delete_unread(&platform).await;
+
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    servers_hold(&platform, "no computer", |s| s.computerless_wakes == 1).await;
+    platform.servers().hold_homes = false;
+    provisioned(&platform, 1).await;
+    let servers = platform.servers();
+    assert_eq!(servers.makes, 1);
+    assert_eq!(servers.wakes, 1);
+}
+
+/// Only the user's use makes a cloud home with no computer one: an answer
+/// does, while turning unattended wakes on and saving a routine don't. A
+/// wake that finds the home has none then fails nothing, and the home
+/// shows as the server says.
+#[tokio::test]
+async fn only_the_users_use_makes_a_computer() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let (chat, call) = writer.routine_waits(&mut platform.servers(), home);
+    watch.until("the routine", |w| w.routines.len() == 1).await;
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+
+    delete_unread(&platform).await;
+    client.dispatch(unattended(true));
+    let waking = |w: &Watch| matches!(state(w), Some(HomeState::Waking { .. }));
+    watch.until("waking", waking).await;
+    servers_hold(&platform, "no computer", |s| s.computerless_wakes == 1).await;
+    platform.servers().hold_homes = false;
+    watch
+        .until("asleep", |w| state(w) == Some(HomeState::Asleep))
+        .await;
+
+    client.dispatch(Intent::SaveRoutine {
+        id: None,
+        home: home.to_string(),
+        schedule: ScheduleView::At {
+            at: 4_000_000_000_000,
+        },
+        prompt: "Water the plants".to_owned(),
+        chat: None,
+        enabled: true,
+    });
+    watch.until("saved", |w| w.routines.len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    {
+        let servers = platform.servers();
+        assert_eq!(servers.computerless_wakes, 1);
+        assert_eq!(servers.makes, 0);
+    }
+
+    client.dispatch(Intent::Approve {
+        chat: chat.to_string(),
+        call: call.to_string(),
+        allow: true,
+    });
+    servers_hold(&platform, "a made wake", |s| s.makes == 1 && s.wakes == 1)
+        .await;
 }
 
 /// A home hears `typing` once after each focus or send, however many the

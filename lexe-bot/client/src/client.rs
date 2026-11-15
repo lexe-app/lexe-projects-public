@@ -75,8 +75,13 @@ pub(crate) enum Effect {
     Wake(HomeId),
     /// Wakes `home` for a turn the user may soon start, or answers, or for
     /// its routines, if it is a cloud home that isn't up: unlike the user's
-    /// own wake, not while a wake refused for want of credit stands.
-    Ready(HomeId),
+    /// own wake, not while a wake refused for want of credit stands. If the
+    /// home has no computer, it is made one only if `make`, as for the
+    /// user's use of it.
+    Ready {
+        home: HomeId,
+        make: bool,
+    },
     Pair {
         home: HomeId,
         code: String,
@@ -653,7 +658,8 @@ impl Account {
                 };
                 let message = ToHome::Focus { chat };
                 let session = Effect::Session { home, message };
-                return Ok(vec![session, Effect::Ready(home)]);
+                let ready = Effect::Ready { home, make: true };
+                return Ok(vec![session, ready]);
             }
             // A new chat has nothing to warm yet.
             Intent::Typing { chat: None } => return Ok(Vec::new()),
@@ -746,7 +752,8 @@ impl Account {
                 // it missed and leave its alarm.
                 if changed && unattended {
                     let homes = state.routine_homes().into_iter();
-                    effects.extend(homes.map(Effect::Ready));
+                    let ready = |home| Effect::Ready { home, make: false };
+                    effects.extend(homes.map(ready));
                 }
                 return Ok(effects);
             }
@@ -804,14 +811,20 @@ impl Account {
                 unreachable!("The session's intents"),
         };
         // The answer a turn waits for wakes its home, as does a routine on
-        // while unattended wakes are, for its home to leave its alarm.
+        // while unattended wakes are, for its home to leave its alarm. Only
+        // the answer is the user's use, which makes a computer.
         let ready = match &request {
-            Request::Approve { chat, .. } => state.chat_home(chat),
+            Request::Approve { chat, .. } => state
+                .chat_home(chat)
+                .map(|home| Effect::Ready { home, make: true }),
             Request::Routine(routine)
                 if routine.enabled
                     && !routine.deleted
                     && state.unattended() =>
-                Some(routine.home),
+                Some(Effect::Ready {
+                    home: routine.home,
+                    make: false,
+                }),
             _ => None,
         };
         let record = state.write(
@@ -820,7 +833,7 @@ impl Account {
             &self.keys,
         )?;
         let mut effects = vec![Effect::Append(vec![record])];
-        effects.extend(ready.map(Effect::Ready));
+        effects.extend(ready);
         Ok(effects)
     }
 }
