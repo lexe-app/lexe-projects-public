@@ -1589,16 +1589,21 @@ mod helpers {
             },
             paid_until: plan.paid_until,
             renews: plan.renews,
-            method: match plan.method {
-                api::PayMethod::Card => PayMethod::Card,
-                api::PayMethod::Comp => PayMethod::Comp,
-                api::PayMethod::Dev => PayMethod::Dev,
-                api::PayMethod::Invoice
-                | api::PayMethod::Wallet
-                | api::PayMethod::Unknown => PayMethod::Other,
-            },
+            method: pay_method(plan.method),
             allowance: plan.allowance.as_ref().map(allowance_view),
             comeback,
+        }
+    }
+
+    /// `method`, as the views say it.
+    pub(super) fn pay_method(method: api::PayMethod) -> PayMethod {
+        match method {
+            api::PayMethod::Card => PayMethod::Card,
+            api::PayMethod::Comp => PayMethod::Comp,
+            api::PayMethod::Dev => PayMethod::Dev,
+            api::PayMethod::Invoice => PayMethod::Invoice,
+            api::PayMethod::Wallet => PayMethod::Wallet,
+            api::PayMethod::Unknown => PayMethod::Other,
         }
     }
 
@@ -1754,6 +1759,35 @@ mod helpers {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// A plan says how its last month was paid for, by wallet and invoice
+    /// too.
+    #[test]
+    fn says_how_a_plan_was_paid() {
+        let cases = [
+            (api::PayMethod::Card, PayMethod::Card),
+            (api::PayMethod::Comp, PayMethod::Comp),
+            (api::PayMethod::Dev, PayMethod::Dev),
+            (api::PayMethod::Invoice, PayMethod::Invoice),
+            (api::PayMethod::Wallet, PayMethod::Wallet),
+            (api::PayMethod::Unknown, PayMethod::Other),
+        ];
+        for (method, expected) in cases {
+            let plan = PlanStatus {
+                name: "lexe.bot".to_owned(),
+                paid_until: 1_794_614_400,
+                renews: false,
+                renews_by: None,
+                state: api::PlanState::Active,
+                method,
+                card_saved: false,
+                allowance: None,
+                comeback: None,
+            };
+            let plan = helpers::plan_view(&plan);
+            assert_eq!(plan.method, expected, "{method:?}");
+        }
+    }
 
     /// A day's charge says what paid for it, the credit's part as an
     /// amount, without a sign.

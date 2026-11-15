@@ -596,7 +596,7 @@ error: ErrorView | null, } | { "kind": "checking" };
 /**
  * How a plan's month was paid for.
  */
-export type PayMethod = "card" | "comp" | "dev" | "other";
+export type PayMethod = "card" | "comp" | "dev" | "invoice" | "wallet" | "other";
 
 /**
  * What a payment is for.

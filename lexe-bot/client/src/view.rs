@@ -884,6 +884,10 @@ pub enum PayMethod {
     Comp,
     /// On a dev server, which fakes money.
     Dev,
+    /// A Lightning invoice, which any wallet pays: top-ups only.
+    Invoice,
+    /// The account's connected wallet, over Lightning.
+    Wallet,
     /// A method this version doesn't know.
     Other,
 }
