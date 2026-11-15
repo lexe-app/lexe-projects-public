@@ -3440,6 +3440,7 @@ async fn shows_why_a_wake_failed() {
     platform.servers().refuse_provision = Some(ErrorResponse {
         code: HostdErrorKind::NoFreeSlot.code(),
         msg: "No free slot".to_owned(),
+        data: None,
     });
     client.dispatch(wake());
     let no_room = failed("No host has room");

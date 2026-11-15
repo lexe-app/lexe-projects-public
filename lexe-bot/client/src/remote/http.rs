@@ -150,6 +150,7 @@ impl Http {
         let error = error.unwrap_or_else(|_| ErrorResponse {
             code: BotErrorKind::Server.code(),
             msg: String::from_utf8_lossy(&response.body).into_owned(),
+            data: None,
         });
         Err(ApiError::Refused {
             status: response.status,

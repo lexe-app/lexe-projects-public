@@ -510,11 +510,11 @@ pub enum PaymentState {
 /// for the plan is pending, it answers with that one, but for a card's
 /// while the wallet is asked, which then expires. 409 `CardSubscription`
 /// while a card subscription renews the active plan and a card is asked;
-/// 409 `PaymentPending` while the wallet's payment is pending and a card is
-/// asked, or a top-up's charge and the wallet is asked. A charge of the
-/// wallet answers within about 20 seconds, with the payment paid or failed
-/// if the wallet answered by then, else pending: read it at
-/// `GET /v1/payments/{id}`.
+/// 409 `PaymentPending`, naming the payment, while the wallet's payment is
+/// pending and a card is asked, or a top-up's charge and the wallet is
+/// asked. A charge of the wallet answers within about 20 seconds, with the
+/// payment paid or failed if the wallet answered by then, else pending:
+/// read it at `GET /v1/payments/{id}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanCheckoutRequest {
     /// `card` or `wallet`.
@@ -531,11 +531,11 @@ pub struct PortalResponse {
 /// `POST /v1/topups`: buys credit, which never expires, and is spent once
 /// the week's allowance is. 400 unless the plan is active, and `cents` is
 /// within [`Offer`]'s bounds. An `invoice` of the same amount with 2
-/// minutes left is returned again; 409 `PaymentPending` with 3 unpaid, or
-/// while the wallet's last payment is pending. A charge of the `wallet`
-/// answers within about 20 seconds, with the payment paid or failed if the
-/// wallet answered by then, else pending: read it at
-/// `GET /v1/payments/{id}`.
+/// minutes left is returned again; 409 `InvoicesUnpaid` with 3 unpaid. 409
+/// `PaymentPending`, naming the payment, while the wallet's last charge is
+/// in flight. A charge of the `wallet` answers within about 20 seconds,
+/// with the payment paid or failed if the wallet answered by then, else
+/// pending: read it at `GET /v1/payments/{id}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TopUpRequest {
     /// USD cents.
@@ -1200,6 +1200,19 @@ pub struct ErrorResponse {
     /// A [`BotErrorKind`].
     pub code: ErrorCode,
     pub msg: String,
+    /// What the error names, for the kinds that name something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ErrorData>,
+}
+
+/// An [`ErrorResponse`]'s `data`. Each field is optional, so that what this
+/// version doesn't know still parses.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ErrorData {
+    /// With `PaymentPending`: the payment in flight, to read at
+    /// `GET /v1/payments/{id}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_id: Option<i64>,
 }
 
 /// lexe-api's `ErrorCode`.
@@ -1265,11 +1278,15 @@ pub enum BotErrorKind {
     /// The plan has a card subscription, so it can't be paid for or comped
     /// another way until that ends.
     CardSubscription = 114,
-    /// Another payment is pending: wait until it is paid, fails or expires.
+    /// A charge of the wallet is in flight, which [`ErrorData::payment_id`]
+    /// names: wait until it is paid or fails.
     PaymentPending = 115,
     /// The cloud home has no desktop, as its last was deleted:
     /// `PUT /v1/homes/{home}/desktop` makes another.
     NoComputer = 116,
+    /// 3 invoices for top-ups are unpaid: pay one, or wait until one
+    /// expires.
+    InvoicesUnpaid = 117,
 }
 
 /// An empty body: `{}`.
@@ -1281,6 +1298,7 @@ impl ErrorResponse {
         Self {
             code: kind.code(),
             msg: msg.into(),
+            data: None,
         }
     }
 
@@ -1291,7 +1309,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1320,6 +1338,7 @@ impl BotErrorKind {
         Self::CardSubscription,
         Self::PaymentPending,
         Self::NoComputer,
+        Self::InvoicesUnpaid,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -2265,6 +2284,23 @@ mod test {
         let json = json!({ "code": 105, "msg": "Bad login" });
         assert_round_trips(&error, json);
         assert_eq!(error.kind(), Some(BotErrorKind::BadLogin));
+        let pending = ErrorResponse {
+            data: Some(ErrorData {
+                payment_id: Some(7),
+            }),
+            ..ErrorResponse::new(BotErrorKind::PaymentPending, "Pending")
+        };
+        let json = json!({
+            "code": 115,
+            "msg": "Pending",
+            "data": { "payment_id": 7 },
+        });
+        assert_round_trips(&pending, json);
+        // Data this version doesn't know still parses.
+        let json = json!({ "code": 115, "msg": "Pending", "data": { "x": 1 } });
+        let error = serde_json::from_value::<ErrorResponse>(json).unwrap();
+        assert_eq!(error.data, Some(ErrorData::default()));
+        assert_eq!(BotErrorKind::InvoicesUnpaid.code(), 117);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
