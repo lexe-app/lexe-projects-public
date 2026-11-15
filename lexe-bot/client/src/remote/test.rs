@@ -193,6 +193,10 @@ struct Servers {
     /// refused as it had none.
     makes: u32,
     computerless_wakes: u32,
+    /// How many makes of a computer to answer that another is under way,
+    /// and how many more to fail, as lexe.cloud failing would.
+    pending_makes: u32,
+    fail_makes: u32,
     /// Loses the answer to the next sign-up, which goes through.
     lose_signup_answer: bool,
     /// What the relay proves of the host's release, and Intel's collateral
@@ -707,6 +711,22 @@ impl Servers {
         assert_eq!(Some(grant.user_pk), self.cloud_user);
 
         if self.has_no_computer() {
+            if self.spendable() <= 0 {
+                return Err(refused(409, BotErrorKind::NoCredit, "No credit"));
+            }
+            if self.pending_makes > 0 {
+                self.pending_makes -= 1;
+                let kind = BotErrorKind::SignupPending;
+                return Err(refused(409, kind, "Another make is under way"));
+            }
+            if self.fail_makes > 0 {
+                self.fail_makes -= 1;
+                return Err(refused(
+                    502,
+                    BotErrorKind::Cloud,
+                    "lexe.cloud failed",
+                ));
+            }
             self.host = Some(FakeHost {
                 instance: InstanceId::from_array([5; 16]),
                 data_disk: new_data_disk(),
@@ -5076,6 +5096,97 @@ async fn only_the_users_use_makes_a_computer() {
     });
     servers_hold(&platform, "a made wake", |s| s.makes == 1 && s.wakes == 1)
         .await;
+}
+
+/// A make waits out another device's, asking again a few times. Past
+/// those, the wake fails, saying so, and the next asks again.
+#[tokio::test]
+async fn waits_out_another_devices_make() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+    {
+        let mut servers = platform.servers();
+        servers.delete_desktop(DELETED_AT);
+        servers.pending_makes = u32::MAX;
+    }
+
+    client.dispatch(wake());
+    let elsewhere = |w: &Watch| match state(w) {
+        Some(HomeState::Failed { error }) =>
+            error.message.starts_with("Another device is making"),
+        _ => false,
+    };
+    watch.until("made elsewhere", elsewhere).await;
+    assert_eq!(platform.servers().makes, 0);
+
+    platform.servers().pending_makes = 2;
+    client.dispatch(wake());
+    provisioned(&platform, 1).await;
+    let servers = platform.servers();
+    assert_eq!(servers.pending_makes, 0);
+    assert_eq!(servers.makes, 1);
+}
+
+/// A make refused for want of credit is a wake refused for it, which a
+/// read that finds credit again ends, making the computer then.
+#[tokio::test]
+async fn a_make_refused_for_credit_is_a_refused_wake() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+    {
+        let mut servers = platform.servers();
+        servers.delete_desktop(DELETED_AT);
+        servers.balance_micro = -1;
+    }
+
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let no_credit = |w: &Watch| match state(w) {
+        Some(HomeState::Failed { error }) => error.kind == ErrorKind::NoCredit,
+        _ => false,
+    };
+    watch.until("no credit", no_credit).await;
+    let balance = |w: &Watch| w.credits.as_ref().map(|c| c.balance_micro);
+    watch
+        .until("the credit read", |w| balance(w) == Some(-1))
+        .await;
+    assert_eq!(platform.servers().makes, 0);
+
+    platform.servers().balance_micro = 1_000_000;
+    provisioned(&platform, 1).await;
+    assert_eq!(platform.servers().makes, 1);
+}
+
+/// A make that lexe.cloud failed fails the wake, which the next tries
+/// again.
+#[tokio::test]
+async fn a_failed_make_fails_its_wake() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+    let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
+    {
+        let mut servers = platform.servers();
+        servers.delete_desktop(DELETED_AT);
+        servers.fail_makes = 1;
+    }
+
+    client.dispatch(wake());
+    let failed = |w: &Watch| matches!(state(w), Some(HomeState::Failed { .. }));
+    watch.until("failed", failed).await;
+    assert_eq!(platform.servers().makes, 0);
+
+    client.dispatch(wake());
+    provisioned(&platform, 1).await;
+    assert_eq!(platform.servers().makes, 1);
 }
 
 /// A home hears `typing` once after each focus or send, however many the

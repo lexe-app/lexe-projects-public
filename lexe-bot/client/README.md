@@ -301,6 +301,9 @@ A cloud home whose computer was deleted is made a new one, at step `placing`,
 by a wake of the user's: `wake`, `focus` or an answer. Turning `unattended`
 on and saving a routine wake no such home. The new computer's disk is one no
 device saw open, so its host formats it, and the key is left again for it.
+A make refused for want of credit is a wake refused for it, and one that
+lexe.cloud failed is a failed wake. One that another device's is under way
+for waits it out a few seconds, then fails the wake, saying so.
 Attachments are not in v1: messages are sent without them, and the views'
 attachment lists are empty unless another client sent some.
 Only the server marks a payment paid, so while its page is `ready`, the

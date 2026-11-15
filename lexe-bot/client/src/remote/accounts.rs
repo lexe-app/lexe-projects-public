@@ -36,7 +36,7 @@ use crate::{
     keys::Keys,
     password::check_password,
     remote::{
-        Ctx, StoredAccount, TaskError, Unlocked, auth_request,
+        Ctx, StoredAccount, TaskError, Unlocked, auth_request, http::ApiError,
         sessions::MadeHome,
     },
     view::{ErrorKind, ErrorView, SessionStep, SessionTask},
@@ -63,8 +63,8 @@ pub(super) struct UnfinishedSignUp {
 impl Ctx {
     const CLOUD_HOME_NAME: &str = "Cloud";
     const SIGN_UP: &str = "sign-up";
-    /// How many times a signup is tried while another for the same cloud
-    /// home is under way, and how long apart.
+    /// How many times a request that signs a lexe.cloud user up is tried
+    /// while another for the same user is under way, and how long apart.
     const SIGNUP_TRIES: u32 = 5;
     const SIGNUP_RETRY: Duration = match cfg!(test) {
         true => Duration::from_millis(10),
@@ -271,28 +271,39 @@ impl Ctx {
         };
         let signed =
             SignedRequest::sign(&keys.account, &SignedPayload::Signup(signup));
-        let mut tries = 1;
-        let posted = loop {
-            let posted = self
-                .bot
-                .post::<_, SignupResponse>("/signup", &signed, None)
-                .await;
-            let pending = posted.as_ref().is_err_and(|e| {
-                e.bot_kind() == Some(BotErrorKind::SignupPending)
-            });
-            if !pending || tries == Self::SIGNUP_TRIES {
-                break posted;
-            }
-            tries += 1;
-            self.platform.sleep(Self::SIGNUP_RETRY).await;
-        };
-        match posted {
+        let posted = self.while_signup_pending(|| {
+            self.bot.post::<_, SignupResponse>("/signup", &signed, None)
+        });
+        match posted.await {
             Ok(response) => Ok(response.account),
             // It went through before, its answer lost, if the account key
             // has the account; else another key has the desktop.
             Err(e) if e.bot_kind() == Some(BotErrorKind::AccountExists) =>
                 self.own_account(keys).await?.ok_or(TaskError::Api(e)),
             Err(e) => Err(e.into()),
+        }
+    }
+
+    /// What `request` answers, tried up to [`Self::SIGNUP_TRIES`] times
+    /// while another request signs the same lexe.cloud user up.
+    pub(super) async fn while_signup_pending<T, F>(
+        &self,
+        request: impl Fn() -> F,
+    ) -> Result<T, ApiError>
+    where
+        F: Future<Output = Result<T, ApiError>>,
+    {
+        let mut tries = 1;
+        loop {
+            let answer = request().await;
+            let pending = answer.as_ref().is_err_and(|e| {
+                e.bot_kind() == Some(BotErrorKind::SignupPending)
+            });
+            if !pending || tries == Self::SIGNUP_TRIES {
+                return answer;
+            }
+            tries += 1;
+            self.platform.sleep(Self::SIGNUP_RETRY).await;
         }
     }
 

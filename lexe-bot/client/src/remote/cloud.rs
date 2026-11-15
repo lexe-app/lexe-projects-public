@@ -139,6 +139,14 @@ impl Ctx {
                             "No host has room for the cloud home now. Try \
                              again in a few minutes.",
                         ),
+                    TaskError::Api(e)
+                        if e.bot_kind()
+                            == Some(BotErrorKind::SignupPending) =>
+                        ErrorView::new(
+                            ErrorKind::Other,
+                            "Another device is making the cloud home a new \
+                             computer. Try again in a minute.",
+                        ),
                     TaskError::Api(ApiError::Refused {
                         status: 503, ..
                     }) => ErrorView::new(
@@ -219,7 +227,9 @@ impl Ctx {
             grant: self.cloud_grant(&keys).await?,
         };
         let path = format!("/homes/{home}/desktop");
-        let made = self.bot.put::<_, HomeStatus>(&path, &request, Some(token));
+        let made = self.while_signup_pending(|| {
+            self.bot.put::<_, HomeStatus>(&path, &request, Some(token))
+        });
         let status = made.await?;
         // The user is new at lexe.cloud, so the old one's token is no good.
         self.lock().cloud_token = None;
