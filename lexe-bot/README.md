@@ -285,6 +285,10 @@ removes the service, stops the `lexebot` that runs the home, removes what
 `lexebot` keeps here, the keychain item too if it can, and exits non-zero,
 saying that the home still shows in the account, for a device signed in
 to it to retire.
+If the backend says, as logout reads the log, that the account was deleted,
+there is nothing to retire: logout asks for no password, removes the
+service, stops the `lexebot` that runs the home, and removes what `lexebot`
+keeps here.
 One `lexebot run` runs a home: it holds `run.lock` in the state directory for
 as long as it runs, and a second one exits at once, cleanly, so that a
 service doesn't start it again, and leaves the first's socket alone.
@@ -297,6 +301,14 @@ secrets and its state directory.
 A login left unfinished is logged out the same way.
 A home the log shows retired, by this machine's logout or another device,
 doesn't start, and a running one stops as soon as it reads that it is.
+A home whose account was deleted stops as soon as the backend says so,
+answering a request or closing the live log or the relay, and asks it
+nothing more.
+A machine home then removes its secrets, the keychain item too if it can,
+`paired.json`, its replica and `config.json`, keeps the state directory,
+`service` and `lexebot.log`, and exits cleanly, so that its service doesn't
+start it again; `lexebot login` makes the machine a home again.
+A cloud home only stops: its credentials are hostd's.
 A home whose account has no credit left doesn't exit for it: `lexebot run`
 tries its start again after 5 s, then twice as long each time up to a
 minute, so that it starts within a minute of the user paying.

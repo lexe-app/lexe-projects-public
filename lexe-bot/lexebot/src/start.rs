@@ -41,8 +41,12 @@ pub enum Place {
     /// A lexe.cloud tenant service. Its computer is the tenant's container,
     /// reached through the tool server at this address.
     Cloud { computer: SocketAddr },
-    /// The user's own machine, with its state directory.
-    Machine { state_dir: PathBuf },
+    /// The user's own machine, with its state directory and the kind of
+    /// vault that keeps its secrets.
+    Machine {
+        state_dir: PathBuf,
+        vault: VaultKind,
+    },
 }
 
 /// What a home is started with.
@@ -174,6 +178,7 @@ impl Start {
             Vault::of(vault_kind, state_dir, config.home).load(&config)?;
         let place = Place::Machine {
             state_dir: state_dir.to_owned(),
+            vault: vault_kind,
         };
         Ok(Self {
             secret,
@@ -463,7 +468,8 @@ mod test {
         assert_eq!(start.secret.expose_secret(), &[0xcd; 32]);
         assert_eq!(start.home_key.expose_secret(), &[0xef; 32]);
         let state_dir = dir.path().to_owned();
-        assert_eq!(start.place, Place::Machine { state_dir });
+        let vault = VaultKind::Files;
+        assert_eq!(start.place, Place::Machine { state_dir, vault });
         drop(start);
 
         // A secret or a key others can read is refused.

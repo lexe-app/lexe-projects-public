@@ -148,6 +148,14 @@ impl BackendError {
     }
 }
 
+/// Whether `error` comes of the backend's saying the account was deleted.
+pub fn says_deleted(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|e| e.downcast_ref::<BackendError>())
+        .any(|e| e.kind() == Some(BotErrorKind::AccountDeleted))
+}
+
 /// What `home/start` tells of the home's account: 409 `NoCredit` once it has
 /// none left, else the home's provider, whose key the start may have
 /// replaced, as for one lexerouter lost.

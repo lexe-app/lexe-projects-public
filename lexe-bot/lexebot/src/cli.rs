@@ -305,6 +305,14 @@ pub async fn logout(
              device signed in to the account"
         );
     }
+    if leaving.deleted {
+        println!("Account {account} was deleted, which leaves nothing to");
+        println!("retire; logout removes what lexebot keeps here.");
+        let _stopped = helpers::stop_home(&service, state_dir).await?;
+        login::forget(&locked, &leaving.config)?;
+        println!("Removed what lexebot kept for home {home}.");
+        return Ok(());
+    }
     let name = match &leaving.named {
         Some(named) => format!("\"{}\"", helpers::shown(&named.name)),
         None => "which the log doesn't name".to_owned(),

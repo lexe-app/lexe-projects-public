@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, bail};
 use futures_util::future;
 use lexe_bot_core::{
-    api::{BotErrorKind, HomeStartResponse, UsageReport},
+    api::{BotErrorKind, HomeConfig, HomeStartResponse, UsageReport},
     ids::{HomeId, WriterId},
     log::Body,
 };
@@ -21,12 +21,15 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     agent::{Site, Wiring},
-    backend::{Backend, BackendError, Backoff, StartFunding, Unreachable},
+    backend::{
+        self, Backend, BackendError, Backoff, StartFunding, Unreachable,
+    },
     home::Home,
     hub::Hub,
     in_use::InUse,
     lanes, local,
     log::{HomeLog, Replica},
+    login::{self, Locked},
     pairing::Pairing,
     relay, schedule,
     secrets::Secrets,
@@ -92,14 +95,17 @@ impl Running {
         Duration::from_secs(60)
     };
 
-    /// Runs the home until `stop` resolves, as on a signal, or the log
-    /// retires it, then stops cleanly. A stop while it starts, as while it
-    /// waits for credit, ends the start.
+    /// Runs the home until `stop` resolves, as on a signal, the log retires
+    /// it, or the backend says its account was deleted, then stops cleanly.
+    /// A stop while it starts, as while it waits for credit, ends the start.
+    /// A machine home whose account was deleted then forgets its secrets and
+    /// what it made.
     pub async fn run(
         start: Start,
         wiring: &dyn Wiring,
         stop: impl Future<Output = anyhow::Result<()>>,
     ) -> anyhow::Result<()> {
+        let (config, place) = (start.config.clone(), start.place.clone());
         tokio::pin!(stop);
         let running = tokio::select! {
             running = Self::start(start, wiring) => running,
@@ -111,14 +117,25 @@ impl Running {
                 tracing::warn!("{e}");
                 return Ok(());
             }
+            Err(e) if backend::says_deleted(&e) =>
+                return helpers::forget_deleted(&config, &place),
             running => running?,
         };
-        tokio::select! {
-            stopped = stop => stopped?,
-            () = running.retired() =>
-                tracing::warn!("The home was retired; stopping"),
-        }
+        let deleted = tokio::select! {
+            stopped = stop => {
+                stopped?;
+                false
+            }
+            () = running.retired() => {
+                tracing::warn!("The home was retired; stopping");
+                false
+            }
+            () = running.home.backend.deleted() => true,
+        };
         running.stop().await;
+        if deleted {
+            helpers::forget_deleted(&config, &place)?;
+        }
         Ok(())
     }
 
@@ -144,7 +161,7 @@ impl Running {
         ));
 
         let (replica, pairing) = match &place {
-            Place::Machine { state_dir } => {
+            Place::Machine { state_dir, .. } => {
                 start::create_state_dir(state_dir)?;
                 let replica =
                     Replica::open(&state_dir.join(MachineFiles::REPLICA))
@@ -183,7 +200,7 @@ impl Running {
         // A machine home's socket, bound before the start, so that it says
         // so while the home waits for credit.
         let socket = match &place {
-            Place::Machine { state_dir } => {
+            Place::Machine { state_dir, .. } => {
                 let path = state_dir.join(MachineFiles::SOCKET);
                 let socket = local::Socket::bind(&path)
                     .context("Failed to open the local socket")?;
@@ -242,7 +259,7 @@ impl Running {
         ));
         let tools = schedule::tools(log.clone(), id);
         let site = match &place {
-            Place::Machine { state_dir } =>
+            Place::Machine { state_dir, .. } =>
                 Site::Machine(wiring.walls(state_dir).await),
             Place::Cloud { computer } => Site::Cloud(*computer),
         };
@@ -398,6 +415,27 @@ mod helpers {
             tracing::info!("The account has credit again; starting");
         }
         started
+    }
+
+    /// Says that the account of the home `config` describes was deleted,
+    /// and has a machine home at `place` forget its secrets and what it
+    /// made, but not its service, whose files stay.
+    pub(super) fn forget_deleted(
+        config: &HomeConfig,
+        place: &Place,
+    ) -> anyhow::Result<()> {
+        let HomeConfig { account, home, .. } = config;
+        let Place::Machine { state_dir, vault } = place else {
+            tracing::warn!("Account {account} was deleted; home {home} stops");
+            return Ok(());
+        };
+        tracing::warn!(
+            "Account {account} was deleted, so home {home} forgets its \
+             secrets, paired devices and replica; `lexebot login` makes this \
+             machine a home again"
+        );
+        let locked = Locked::take(state_dir, *vault)?;
+        login::forget_home(&locked, config)
     }
 
     /// Says at warn, with the backend's URL, that `error` keeps the home

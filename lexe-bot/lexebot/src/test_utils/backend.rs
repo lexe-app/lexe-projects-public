@@ -20,10 +20,11 @@ use std::{
 use axum::{
     Json, Router,
     extract::{
-        Path, Query, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, Query, Request, State,
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
     http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
@@ -101,6 +102,16 @@ struct Fake {
     no_credit: AtomicBool,
     /// How many starts it refused so.
     refused_starts: watch::Sender<usize>,
+    /// Whether the account was deleted.
+    deleted: watch::Sender<bool>,
+    /// A route whose sockets the deletion leaves open, as if their close
+    /// were lost.
+    spared: Mutex<Option<Route>>,
+    /// How many requests came once the account was deleted.
+    after_deletion: AtomicUsize,
+    /// Whether `/v1/auth` refuses every key as one no account has, as a
+    /// deleted account's once its keys are dropped.
+    refuse_keys: AtomicBool,
     /// The account's password, once a test sets it.
     password: Mutex<Option<Password>>,
     /// How many homes devices may put, if any number may not.
@@ -187,6 +198,10 @@ impl FakeBackend {
             provider: Mutex::new(provider),
             no_credit: AtomicBool::new(false),
             refused_starts: watch::channel(0).0,
+            deleted: watch::channel(false).0,
+            spared: Mutex::new(None),
+            after_deletion: AtomicUsize::new(0),
+            refuse_keys: AtomicBool::new(false),
             password: Mutex::new(None),
             home_quota: Mutex::new(None),
             reject_appends: AtomicUsize::new(0),
@@ -209,7 +224,8 @@ impl FakeBackend {
             .route("/v1/home/busy", put(busy))
             .route("/v1/relay/home", get(relay_home))
             .route("/v1/relay/client", get(relay_client))
-            .with_state(state.clone());
+            .with_state(state.clone())
+            .layer(middleware::from_fn_with_state(state.clone(), gone));
         let listener = TcpListener::bind(addr).await.expect("Binds");
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -265,6 +281,31 @@ impl FakeBackend {
     /// for an account with no credit left.
     pub fn set_no_credit(&self, no_credit: bool) {
         self.state.no_credit.store(no_credit, Ordering::SeqCst);
+    }
+
+    /// Deletes the account, as the backend does at once: every route but
+    /// the password's two steps answers 410 `AccountDeleted`, and every
+    /// socket is closed with it.
+    pub fn delete_account(&self) {
+        self.state.deleted.send_replace(true);
+    }
+
+    /// Deletes the account, but leaves `route`'s sockets open, as if their
+    /// close were lost.
+    pub fn delete_account_sparing(&self, route: Route) {
+        *self.state.spared.lock().unwrap() = Some(route);
+        self.delete_account();
+    }
+
+    /// How many requests came once the account was deleted.
+    pub fn requests_after_deletion(&self) -> usize {
+        self.state.after_deletion.load(Ordering::SeqCst)
+    }
+
+    /// Refuses every key at `/v1/auth` with 404, as one no account has, as
+    /// a deleted account's once its keys are dropped.
+    pub fn refuse_keys(&self) {
+        self.state.refuse_keys.store(true, Ordering::SeqCst);
     }
 
     /// Waits until `home/start` has refused `starts` starts for want of
@@ -476,6 +517,23 @@ impl Fake {
         bloat
     }
 
+    fn is_deleted(&self) -> bool {
+        *self.deleted.borrow()
+    }
+
+    /// Whether `route`'s sockets are to be closed, the account deleted.
+    fn closes(&self, route: Route) -> bool {
+        self.is_deleted() && *self.spared.lock().unwrap() != Some(route)
+    }
+
+    /// Returns once `route`'s sockets are to be closed.
+    async fn until_closes(&self, route: Route) {
+        let _ = self.deleted.subscribe().wait_for(|deleted| *deleted).await;
+        if !self.closes(route) {
+            std::future::pending().await
+        }
+    }
+
     fn minted(&self, token: &str) -> bool {
         self.inner.lock().unwrap().tokens.contains_key(token)
     }
@@ -524,6 +582,27 @@ fn error(status: StatusCode, kind: BotErrorKind) -> Response {
 
 // --- Routes --- //
 
+/// Once the account is deleted, counts each request, and answers 410
+/// `AccountDeleted` but to the password's two steps and to the sockets,
+/// which close themselves.
+async fn gone(
+    State(fake): State<Arc<Fake>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if fake.is_deleted() {
+        fake.after_deletion.fetch_add(1, Ordering::SeqCst);
+        let path = request.uri().path();
+        let open = path.starts_with("/v1/login/")
+            || path == "/v1/log/live"
+            || path.starts_with("/v1/relay/");
+        if !open {
+            return error(StatusCode::GONE, BotErrorKind::AccountDeleted);
+        }
+    }
+    next.run(request).await
+}
+
 async fn auth(
     State(fake): State<Arc<Fake>>,
     Json(signed): Json<SignedRequest>,
@@ -532,6 +611,9 @@ async fn auth(
     else {
         return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadSignedRequest);
     };
+    if fake.refuse_keys.load(Ordering::SeqCst) {
+        return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
+    }
     let token = fake.mint_token();
     let expires_at = time::now_secs() + u64::from(request.lifetime_secs);
     Json(AuthResponse { token, expires_at }).into_response()
@@ -652,6 +734,9 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     let mut stalls = fake.stalls.subscribe();
     let stalled_at = *stalls.borrow();
     loop {
+        if fake.closes(Route::Live) {
+            return close_deleted(&mut socket).await;
+        }
         let entries = {
             let inner = fake.inner.lock().unwrap();
             inner
@@ -683,6 +768,8 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
                 if stalled.is_ok() {
                     break;
                 },
+            // Closed at the loop's top.
+            () = fake.until_closes(Route::Live) => (),
         }
     }
     // Stalled: holds the socket open, and reads nothing from it.
@@ -937,6 +1024,8 @@ async fn relay_home_socket(
                     break;
                 }
             }
+            () = fake.until_closes(Route::Relay) =>
+                return close_deleted(&mut socket).await,
             else => break,
         }
     }
@@ -1004,6 +1093,19 @@ async fn authenticate(fake: &Fake, socket: &mut WebSocket) -> bool {
     };
     serde_json::from_str::<TokenMessage>(first.as_str())
         .is_ok_and(|first| fake.minted(&first.token))
+}
+
+/// Closes `socket` as the backend does once the account is deleted: 1008,
+/// with `AccountDeleted` as the reason.
+async fn close_deleted(socket: &mut WebSocket) {
+    let kind = BotErrorKind::AccountDeleted;
+    let reason = ErrorResponse::new(kind, "This account was deleted.");
+    let reason = serde_json::to_string(&reason).expect("Serializes");
+    let frame = CloseFrame {
+        code: close_code::POLICY,
+        reason: reason.into(),
+    };
+    let _ = socket.send(Message::Close(Some(frame))).await;
 }
 
 /// Takes one of `count`, if any is left.

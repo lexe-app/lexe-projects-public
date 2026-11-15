@@ -44,7 +44,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    backend::{Backend, BackendError},
+    backend::{self, Backend, BackendError},
     log::HomeLog,
     start::{self, Limits, MachineFiles},
     time,
@@ -305,6 +305,9 @@ pub struct Leaving {
     pub kept: anyhow::Result<Kept>,
     /// Its `home` record, if the log names it, as read with `kept`.
     pub named: Option<Home>,
+    /// Whether the backend said, as the log was read, that the account was
+    /// deleted, which leaves nothing to retire.
+    pub deleted: bool,
 }
 
 /// A home cleared to retire, with what that takes.
@@ -333,13 +336,15 @@ impl Leaving {
             kept => kept,
         };
         let named = match &kept {
-            Ok(kept) => helpers::named(&config, &kept.secret).await.ok(),
-            Err(_) => None,
+            Ok(kept) => helpers::named(&config, &kept.secret).await,
+            Err(_) => Ok(None),
         };
+        let deleted = named.as_ref().is_err_and(backend::says_deleted);
         Ok(Self {
             config,
             kept,
-            named: named.flatten(),
+            named: named.ok().flatten(),
+            deleted,
         })
     }
 
@@ -426,33 +431,63 @@ pub fn forget(state_dir: &Locked, config: &HomeConfig) -> anyhow::Result<()> {
     helpers::remove_made(state_dir)
 }
 
+/// Removes what login kept for home `config.home` at `state_dir`, and what
+/// the home made there, as when its account was deleted, but leaves the
+/// directory and what the machine's service keeps there: the service
+/// outlives the home. A vault that fails to forget the secrets fails it,
+/// but only once the rest is removed, so that the home doesn't start again.
+pub fn forget_home(
+    state_dir: &Locked,
+    config: &HomeConfig,
+) -> anyhow::Result<()> {
+    let vault = state_dir.vault(config.home).remove();
+    helpers::remove_files(state_dir, &helpers::HOME_FILES)?;
+    vault
+}
+
 mod helpers {
     use super::*;
 
-    /// Removes what login and the home made in the state directory `locked`
-    /// holds, but the vault, and the directory itself if nothing else is
-    /// in it.
+    /// What login and the home make in the state directory, but the vault.
+    pub(super) const HOME_FILES: [&str; 5] = [
+        MachineFiles::PAIRED,
+        MachineFiles::REPLICA,
+        MachineFiles::SOCKET,
+        MachineFiles::CONFIG,
+        MachineFiles::LOGIN,
+    ];
+    /// What the machine's service makes there, which outlives a home.
+    const SERVICE_FILES: [&str; 3] = [
+        MachineFiles::LOG,
+        MachineFiles::SERVICE,
+        MachineFiles::RUN_LOCK,
+    ];
+
+    /// Removes what login, the home and its service made in the state
+    /// directory `locked` holds, but the vault, and the directory itself if
+    /// nothing else is in it.
     pub(super) fn remove_made(locked: &Locked) -> anyhow::Result<()> {
+        remove_files(locked, &HOME_FILES)?;
+        remove_files(locked, &SERVICE_FILES)?;
         let state_dir = locked.dir();
-        let made = [
-            MachineFiles::PAIRED,
-            MachineFiles::REPLICA,
-            MachineFiles::SOCKET,
-            MachineFiles::LOG,
-            MachineFiles::SERVICE,
-            MachineFiles::CONFIG,
-            MachineFiles::LOGIN,
-            MachineFiles::RUN_LOCK,
-        ];
-        for name in made {
-            let path = state_dir.join(name);
-            start::remove_file(&path)?;
-            start::remove_file(&start::tmp_path(&path))?;
-        }
         fs::remove_dir(state_dir).with_context(|| {
             let dir = state_dir.display();
             format!("Left {dir}, which holds what lexebot didn't make")
         })
+    }
+
+    /// Removes the files `names` from the state directory `locked` holds,
+    /// and any that a crash left half written.
+    pub(super) fn remove_files(
+        locked: &Locked,
+        names: &[&str],
+    ) -> anyhow::Result<()> {
+        for name in names {
+            let path = locked.dir().join(name);
+            start::remove_file(&path)?;
+            start::remove_file(&start::tmp_path(&path))?;
+        }
+        Ok(())
     }
 
     /// The password's two steps, as a client takes them: the account's
