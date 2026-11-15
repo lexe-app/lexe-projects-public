@@ -10,7 +10,8 @@ use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop, Offer,
-        Payment, Period, PlanStatus, WalletStatus,
+        Payment, Period, PlanCheckoutRequest, PlanStatus, TopUpRequest,
+        WalletStatus,
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
@@ -1038,6 +1039,9 @@ impl AccountState {
     pub fn read_credit(&mut self, credits: Credits) -> Vec<HomeId> {
         let spendable = credits.spendable_micro;
         self.credits = Some(credits);
+        if let Some(paying) = &mut self.paying {
+            paying.credit_read();
+        }
         match self.refused_wake {
             Some(RefusedWake::Unread) =>
                 self.refused_wake = Some(RefusedWake::At(spendable)),
@@ -1148,14 +1152,29 @@ impl AccountState {
             .filter(|connecting| connecting.n == n)
     }
 
-    /// Why a top-up of `cents` is refused here, as the server would refuse
-    /// it, if it is.
-    pub fn top_up_refusal(&self, cents: i64) -> Option<ErrorView> {
+    /// Why a payment by `method`, for the plan or a `top_up` of cents, is
+    /// refused here, as the server would refuse it, if it is.
+    pub fn payment_refusal(
+        &self,
+        top_up: Option<i64>,
+        method: PayMethod,
+    ) -> Option<ErrorView> {
         let error = |message: &str| {
             Some(ErrorView::new(ErrorKind::Other, message.to_owned()))
         };
         let Some(credits) = &self.credits else {
             return error("The account isn't read yet. Try again in a moment.");
+        };
+        let Some(cents) = top_up else {
+            if credits.plan_by().contains(&method) {
+                return None;
+            }
+            if method == PayMethod::Card
+                && credits.plan_action() == PlanAction::Manage
+            {
+                return Some(ErrorView::card_subscription());
+            }
+            return error("The plan can't be paid that way now.");
         };
         if !credits.plan_active() {
             return error("A top-up needs an active plan.");
@@ -1166,18 +1185,37 @@ impl AccountState {
             let (min, max) = (credit::dollars(min), credit::dollars(max));
             return error(&format!("A top-up is from {min} to {max}."));
         }
+        if !credits.top_up_by().contains(&method) {
+            return error("A top-up can't be paid that way now.");
+        }
         None
     }
 
-    /// Payment `n`'s id at the server and when its page closes, in unix
-    /// seconds, while it is shown and ready.
-    pub fn ready_payment(&self, n: u64) -> Option<(i64, u64)> {
-        let paying = self.paying.as_ref().filter(|paying| paying.n == n)?;
-        let expires_at = match paying.state {
-            PaymentState::Ready { expires_at, .. } => expires_at,
-            _ => return None,
-        };
-        Some((paying.payment.as_ref()?.id, expires_at))
+    /// Payment `n`'s state, while it is shown.
+    pub fn payment_state(&self, n: u64) -> Option<&PaymentState> {
+        let paying = self.paying.as_ref().filter(|paying| paying.n == n);
+        paying.map(|paying| &paying.state)
+    }
+
+    /// Payment `n` is asked of the server again, while it is shown: a read
+    /// of the credit before shows nothing of it.
+    pub fn payment_asked(&mut self, n: u64) {
+        if let Some(paying) = self.paying.as_mut().filter(|p| p.n == n) {
+            paying.read_since = false;
+        }
+    }
+
+    /// Shows `top_up`, a charge of the wallet that this device kept as
+    /// unanswered, as `unconfirmed`.
+    pub fn kept_top_up(&mut self, top_up: TopUpRequest) {
+        self.payments += 1;
+        self.paying = Some(Paying {
+            n: self.payments,
+            purchase: Purchase::TopUp(top_up),
+            payment: None,
+            state: PaymentState::Unconfirmed { cant_check: false },
+            read_since: false,
+        });
     }
 
     /// Takes the server's word on payment `n`, from its start or a read,
@@ -1195,8 +1233,8 @@ impl AccountState {
         paid
     }
 
-    /// Ends payment `n` as `state`, while it is shown.
-    pub fn payment_ended(&mut self, n: u64, state: PaymentState) {
+    /// Shows payment `n` as `state`, while it is shown.
+    pub fn show_payment(&mut self, n: u64, state: PaymentState) {
         if let Some(paying) =
             self.paying.as_mut().filter(|paying| paying.n == n)
         {
@@ -1209,7 +1247,7 @@ impl AccountState {
     /// next read.
     pub fn card_subscription(&mut self, n: u64) {
         let error = ErrorView::card_subscription();
-        self.payment_ended(n, PaymentState::Failed { error });
+        self.show_payment(n, PaymentState::Failed { error });
         if let Some(credits) = &mut self.credits {
             credits.card_subscription = true;
         }
@@ -1485,42 +1523,108 @@ impl CreditHistory {
 pub(crate) struct Paying {
     /// Names it, so that a task working for another changes nothing.
     pub n: u64,
-    /// A top-up's USD cents; none for the plan.
-    pub top_up: Option<i64>,
-    /// The server's word on it, once it answered.
+    /// What it asked of the server, as it is asked again.
+    pub purchase: Purchase,
+    /// The server's word on it, once it answered, or on the payment under
+    /// way that it waits on.
     pub payment: Option<Payment>,
     pub state: PaymentState,
+    /// A read of the credit succeeded since it was last asked.
+    pub read_since: bool,
+}
+
+/// What a payment buys, as it is asked of the server.
+#[derive(Clone, Debug)]
+pub(crate) enum Purchase {
+    Plan(PlanCheckoutRequest),
+    /// A charge of the wallet carries its idempotency key.
+    TopUp(TopUpRequest),
+}
+
+impl Purchase {
+    pub fn method(&self) -> api::PayMethod {
+        match self {
+            Self::Plan(plan) => plan.method,
+            Self::TopUp(top_up) => top_up.method,
+        }
+    }
 }
 
 impl Paying {
-    /// Starting, or its page open.
+    /// Under way, so that another payment waits: starting, its page open,
+    /// charging or unconfirmed.
     pub fn under_way(&self) -> bool {
         matches!(
             self.state,
-            PaymentState::Starting | PaymentState::Ready { .. }
+            PaymentState::Starting
+                | PaymentState::Ready { .. }
+                | PaymentState::Charging
+                | PaymentState::Unconfirmed { .. }
         )
+    }
+
+    /// Read while shown, as its page is open or its charge under way.
+    pub fn followed(&self) -> bool {
+        matches!(
+            self.state,
+            PaymentState::Ready { .. } | PaymentState::Charging
+        )
+    }
+
+    /// The charge of the wallet for a top-up that the device keeps for it,
+    /// as it was never answered.
+    pub fn kept(&self) -> Option<&TopUpRequest> {
+        match (&self.purchase, &self.state) {
+            (Purchase::TopUp(top_up), PaymentState::Unconfirmed { .. })
+                if top_up.idempotency_key.is_some() =>
+                Some(top_up),
+            _ => None,
+        }
+    }
+
+    /// A read of the credit succeeded, which shows what it bought, if it
+    /// was paid: an unconfirmed payment may now be dismissed.
+    fn credit_read(&mut self) {
+        self.read_since = true;
+        if let PaymentState::Unconfirmed { cant_check } = &mut self.state {
+            *cant_check = false;
+        }
     }
 
     fn view(&self) -> PaymentView {
         let payment = self.payment.as_ref();
-        let cents = payment.map(|payment| payment.cents).or(self.top_up);
-        let (purpose, months, buys) = match self.top_up {
-            None => {
-                let months = payment.map(|payment| payment.periods);
-                (
-                    PaymentPurpose::Plan,
-                    months.filter(|months| *months > 0),
-                    None,
-                )
+        let asked = match &self.purchase {
+            Purchase::Plan(plan) => (PaymentPurpose::Plan, plan.method, None),
+            Purchase::TopUp(top_up) =>
+                (PaymentPurpose::TopUp, top_up.method, Some(top_up.cents)),
+        };
+        // The server's word, once it gave it, which may be of the payment
+        // under way that this one waits on.
+        let (purpose, method, cents) = match payment {
+            Some(payment) => {
+                let purpose = match payment.purpose {
+                    api::PaymentPurpose::Plan => PaymentPurpose::Plan,
+                    api::PaymentPurpose::TopUp => PaymentPurpose::TopUp,
+                    api::PaymentPurpose::Unknown => asked.0,
+                };
+                (purpose, payment.method, Some(payment.cents))
             }
-            Some(_) =>
-                (PaymentPurpose::TopUp, None, cents.map(credit::top_up_words)),
+            None => asked,
+        };
+        let (months, buys) = match purpose {
+            PaymentPurpose::Plan => {
+                let months = payment.map(|payment| payment.periods);
+                (months.filter(|months| *months > 0), None)
+            }
+            PaymentPurpose::TopUp => (None, cents.map(credit::top_up_words)),
         };
         PaymentView {
             purpose,
+            method: helpers::pay_method(method),
             price: cents.filter(|cents| *cents > 0).map(credit::dollars),
             months,
             buys,
+            sats: payment.and_then(|payment| payment.sats),
             state: self.state.clone(),
         }
     }
@@ -1618,7 +1722,8 @@ impl Credits {
             wallet: self.wallet.as_ref().map(helpers::wallet_view),
             can: CanView {
                 plan: self.plan_action(),
-                top_up: self.plan_active(),
+                plan_by: self.plan_by(),
+                top_up_by: self.top_up_by(),
                 connect_wallet: self.connect_wallet(),
             },
             offer: helpers::offer_view(&self.offer),
@@ -1626,6 +1731,54 @@ impl Credits {
             portal: None,
             connect: None,
         }
+    }
+
+    /// How `plan_checkout` may pay now: see [`CanView::plan_by`].
+    fn plan_by(&self) -> Vec<PayMethod> {
+        let managed = self.plan_action() == PlanAction::Manage;
+        let wallet_renews = self.plan_active()
+            && self.plan.as_ref().is_some_and(|plan| {
+                plan.renews_by == Some(api::PayMethod::Wallet)
+            });
+        let usable = self.usable(&self.offer.plan_methods);
+        usable
+            .filter(|method| match method {
+                PayMethod::Card => !managed,
+                PayMethod::Wallet => !wallet_renews,
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// How `top_up` may pay now: see [`CanView::top_up_by`].
+    fn top_up_by(&self) -> Vec<PayMethod> {
+        match self.plan_active() {
+            true => self.usable(&self.offer.topup_methods).collect(),
+            false => Vec::new(),
+        }
+    }
+
+    /// Of `methods`, the offer's, those this client pays by now: by card,
+    /// and by the connected wallet while it can pay.
+    fn usable<'a>(
+        &self,
+        methods: &'a [api::PayMethod],
+    ) -> impl Iterator<Item = PayMethod> + 'a {
+        let wallet_pays = self.wallet.as_ref().is_some_and(|wallet| {
+            matches!(
+                wallet.standing,
+                api::WalletStanding::Ready
+                    | api::WalletStanding::Retrying { .. }
+            )
+        });
+        methods
+            .iter()
+            .filter(move |method| match method {
+                api::PayMethod::Card => true,
+                api::PayMethod::Wallet => wallet_pays,
+                _ => false,
+            })
+            .map(|method| helpers::pay_method(*method))
     }
 
     /// Whether the offer takes a wallet, for the plan or a top-up.
@@ -1787,6 +1940,9 @@ mod helpers {
             error: ErrorView::new(ErrorKind::Other, message.to_owned()),
         };
         match payment.state {
+            api::PaymentState::Pending
+                if payment.method == api::PayMethod::Wallet =>
+                PaymentState::Charging,
             api::PaymentState::Pending =>
                 match (&payment.checkout_url, payment.expires_at) {
                     (Some(url), Some(expires_at)) => PaymentState::Ready {
@@ -1798,7 +1954,11 @@ mod helpers {
             api::PaymentState::Paid => PaymentState::Paid {
                 paid_until: payment.period.map(|period| period.to),
             },
-            api::PaymentState::Failed => error("The payment failed."),
+            // As the wallet or the server's node said.
+            api::PaymentState::Failed => match &payment.failure {
+                Some(failure) => error(failure),
+                None => error("The payment failed."),
+            },
             api::PaymentState::Expired => PaymentState::Expired,
             api::PaymentState::Unknown =>
                 error("The payment is in a state this version doesn't know."),

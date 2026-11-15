@@ -1,13 +1,21 @@
-//! Paying, on Stripe's pages: a checkout for the plan or a top-up, which the
+//! Paying: on Stripe's pages, a checkout for the plan or a top-up, which the
 //! server starts, then reads back from Stripe each time this client reads
-//! it; and the Customer Portal. Only the server's word marks a payment paid.
+//! it; by the connected wallet, which the server charges, answering within
+//! about 20 seconds with the payment as it is; and the Customer Portal. Only
+//! the server's word marks a payment paid, and no wait fails one.
 //!
 //! The server limits the payment routes to 20 calls a minute an account,
 //! from all its devices, refilled one every 3 seconds; each read of a pending
-//! payment also calls Stripe. So a payment is read every
-//! [`Ctx::PAYMENT_POLL`], and on `check_payment` at once, though no sooner
-//! than [`Ctx::PAYMENT_MIN_GAP`] after the last read. After a refusal for the
-//! limit, the next read waits [`Ctx::PAYMENT_LIMITED`].
+//! payment also calls Stripe or the server's node. So a payment is read every
+//! [`Ctx::PAYMENT_POLL`], and a charge every [`Ctx::CHARGE_SLOW_POLL`] once
+//! it has taken [`Ctx::CHARGE_SLOW_AFTER`]; and on `check_payment` at once,
+//! though no sooner than [`Ctx::PAYMENT_MIN_GAP`] after the last read. After
+//! a refusal for the limit, the next read waits [`Ctx::PAYMENT_LIMITED`].
+//!
+//! A charge of the wallet whose answer is lost may have gone through, so it
+//! is asked again as it was, which the server charges once: a top-up by its
+//! idempotency key, which the device keeps until an answer, so that it may
+//! be asked again after a restart; and the plan by its one pending payment.
 
 use std::time::Duration;
 
@@ -16,21 +24,35 @@ use futures_util::{
     StreamExt,
     future::{self, Either},
 };
-use lexe_bot_core::api::{
-    BotErrorKind, Empty, PayMethod, Payment, PaymentState as WireState,
-    PlanCheckoutRequest, PortalResponse, TopUpRequest,
+use lexe_bot_core::{
+    api::{
+        BotErrorKind, Empty, PayMethod, Payment, PaymentState as WireState,
+        PortalResponse, TopUpRequest,
+    },
+    ids::AccountNumber,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
+    account::Purchase,
     remote::{Ctx, TaskError},
     view::{PaymentState, PortalView},
 };
 
 impl Ctx {
-    /// How often a payment whose page is open is read.
+    /// How often a payment whose page is open, or a charge, is read.
     pub(super) const PAYMENT_POLL: Duration = match cfg!(test) {
         true => Duration::from_secs(2),
         false => Duration::from_secs(10),
+    };
+    /// After how long a charge is read less often, and how often then.
+    const CHARGE_SLOW_AFTER: Duration = match cfg!(test) {
+        true => Duration::from_secs(3),
+        false => Duration::from_secs(2 * 60),
+    };
+    const CHARGE_SLOW_POLL: Duration = match cfg!(test) {
+        true => Duration::from_secs(4),
+        false => Duration::from_secs(60),
     };
     /// The least time between two reads that `check_payment` keeps to.
     const PAYMENT_MIN_GAP: Duration = match cfg!(test) {
@@ -49,38 +71,55 @@ impl Ctx {
         true => Duration::from_millis(500),
         false => Duration::from_secs(5 * 60),
     };
+    /// The waits before each ask again of a charge of the wallet that went
+    /// unanswered.
+    const ASK_AGAIN: [Duration; 2] = match cfg!(test) {
+        true => [Duration::from_millis(100), Duration::from_millis(300)],
+        false => [Duration::from_secs(2), Duration::from_secs(8)],
+    };
+    /// What the device keeps of a charge of the wallet for a top-up, from
+    /// before it is asked until an answer: the request, with its key.
+    pub(super) const TOP_UP: &str = "wallet-top-up";
 
-    /// Starts payment `n`: the plan's checkout, or a `top_up` of cents. Then
-    /// reads it until it settles, or is no longer shown, at once for each of
-    /// `checks`.
+    /// Asks for payment `n`, `purchase`. Then reads it until it settles, or
+    /// is no longer shown, at once for each of `checks`; or, if another
+    /// payment is under way, which the server names, reads that one.
     pub(super) async fn pay(
         &self,
         n: u64,
-        top_up: Option<i64>,
+        purchase: Purchase,
         checks: UnboundedReceiver<()>,
     ) {
-        let started = async {
-            let token = self.token().await?;
-            let method = PayMethod::Card;
-            let payment = match top_up {
-                None => {
-                    let request = PlanCheckoutRequest { method };
-                    let path = "/plan/checkout";
-                    self.bot.post(path, &request, Some(&token)).await?
-                }
-                Some(cents) => {
-                    let request = TopUpRequest {
-                        cents,
-                        method,
-                        idempotency_key: None,
-                    };
-                    self.bot.post("/topups", &request, Some(&token)).await?
-                }
-            };
-            Ok::<Payment, TaskError>(payment)
+        let kept = match &purchase {
+            Purchase::TopUp(top_up) if top_up.idempotency_key.is_some() =>
+                Some(top_up),
+            _ => None,
         };
-        match started.await {
-            Ok(payment) => self.follow_payment(n, payment, checks).await,
+        if let Some(top_up) = kept
+            && let Err(e) = self.keep_top_up(top_up).await
+        {
+            return self.payment_failed(n, e);
+        }
+        let asked = self.ask(n, &purchase).await;
+        let unanswered = matches!(&asked, Err(e) if e.unanswered());
+        if let Some(top_up) = kept
+            && !unanswered
+        {
+            self.forget_top_up(top_up).await;
+        }
+        match asked {
+            Ok(payment) =>
+                self.follow_payment(n, payment.id, Some(payment), checks)
+                    .await,
+            Err(TaskError::Api(e))
+                if e.bot_kind() == Some(BotErrorKind::PaymentPending)
+                    && let Some(id) = e.payment_id() =>
+            {
+                self.update_account(|account| {
+                    account.state.show_payment(n, PaymentState::Charging);
+                });
+                self.follow_payment(n, id, None, checks).await;
+            }
             Err(TaskError::Api(e))
                 if e.bot_kind() == Some(BotErrorKind::CardSubscription) =>
             {
@@ -89,31 +128,130 @@ impl Ctx {
                 });
                 self.refresh_credit();
             }
-            Err(e) => {
-                let error = e.view();
+            // It may have gone through: only the server can say.
+            Err(_) if unanswered && purchase.method() == PayMethod::Wallet => {
+                let unconfirmed =
+                    PaymentState::Unconfirmed { cant_check: false };
                 self.update_account(|account| {
-                    let failed = PaymentState::Failed { error };
-                    account.state.payment_ended(n, failed);
+                    account.state.show_payment(n, unconfirmed);
                 });
+            }
+            Err(e) => self.payment_failed(n, e),
+        }
+    }
+
+    /// Asks for payment `n`, `purchase`, and again after each of
+    /// [`Self::ASK_AGAIN`] while a charge of the wallet goes unanswered.
+    async fn ask(
+        &self,
+        n: u64,
+        purchase: &Purchase,
+    ) -> Result<Payment, TaskError> {
+        let by_wallet = purchase.method() == PayMethod::Wallet;
+        let mut waits = Self::ASK_AGAIN.iter().filter(|_| by_wallet);
+        loop {
+            self.update_account(|account| account.state.payment_asked(n));
+            let asked = async {
+                let token = self.token().await?;
+                let payment = match purchase {
+                    Purchase::Plan(plan) =>
+                        self.bot
+                            .post("/plan/checkout", plan, Some(&token))
+                            .await?,
+                    Purchase::TopUp(top_up) =>
+                        self.bot.post("/topups", top_up, Some(&token)).await?,
+                };
+                Ok::<Payment, TaskError>(payment)
+            };
+            match (asked.await, waits.next()) {
+                (Err(e), Some(wait)) if e.unanswered() =>
+                    self.platform.sleep(*wait).await,
+                (asked, _) => return asked,
             }
         }
     }
 
-    /// Shows payment `n` as the server first said it, then reads it until it
-    /// settles: once paid, the credit is read again, and the history too if
-    /// it is open.
+    /// Shows payment `n` failed, as `error` says.
+    fn payment_failed(&self, n: u64, error: TaskError) {
+        let error = error.view();
+        self.update_account(|account| {
+            account
+                .state
+                .show_payment(n, PaymentState::Failed { error });
+        });
+    }
+
+    /// Keeps `top_up`, a charge of the wallet not yet answered, for this
+    /// account.
+    async fn keep_top_up(
+        &self,
+        top_up: &TopUpRequest,
+    ) -> Result<(), TaskError> {
+        let kept = KeptTopUp {
+            account: self.read_account(|account| account.number)?,
+            top_up: top_up.clone(),
+        };
+        self.keep_json(Self::TOP_UP, Some(&kept)).await
+    }
+
+    /// Forgets `top_up`, this account's, once it is answered or dismissed,
+    /// unless a later one replaced it.
+    pub(super) async fn forget_top_up(&self, top_up: &TopUpRequest) {
+        let Ok(account) = self.read_account(|account| account.number) else {
+            return;
+        };
+        if let Ok(Some(kept)) = self.kept_top_up(account).await
+            && kept == *top_up
+            && let Err(e) =
+                self.keep_json::<KeptTopUp>(Self::TOP_UP, None).await
+        {
+            tracing::warn!("Couldn't forget a top-up: {e}");
+        }
+    }
+
+    /// The charge of the wallet for a top-up that the device keeps as
+    /// unanswered for `account`, if any. One kept for another account, as a
+    /// sign-out whose clear failed leaves, is dropped, so that it is never
+    /// asked again.
+    pub(super) async fn kept_top_up(
+        &self,
+        account: AccountNumber,
+    ) -> Result<Option<TopUpRequest>, TaskError> {
+        let Some(json) = self.platform.load(Self::TOP_UP.into()).await? else {
+            return Ok(None);
+        };
+        match serde_json::from_slice::<KeptTopUp>(&json) {
+            Ok(kept) if kept.account == account =>
+                return Ok(Some(kept.top_up)),
+            Ok(_) => tracing::warn!("Dropped a kept top-up of another account"),
+            Err(e) =>
+                tracing::warn!("Dropped a kept top-up that doesn't parse: {e}"),
+        }
+        self.keep_json::<KeptTopUp>(Self::TOP_UP, None).await?;
+        Ok(None)
+    }
+
+    /// Shows payment `n`, `id` at the server, as the server first said it,
+    /// if it did, then reads it until it settles: once paid, the credit is
+    /// read again, and the history too if it is open.
     async fn follow_payment(
         &self,
         n: u64,
-        mut payment: Payment,
+        id: i64,
+        mut payment: Option<Payment>,
         mut checks: UnboundedReceiver<()>,
     ) {
-        let mut last_read = self.platform.now_ms();
+        let started = self.platform.now_ms();
+        let mut last_read = started;
         let mut limited = false;
         let mut shown = None;
+        // Nothing is known of a payment another started: read it at once.
+        let mut read_now = payment.is_none();
         loop {
             // The account is touched only when the payment changes.
-            if shown.as_ref() != Some(&payment) {
+            if let Some(payment) = &payment
+                && shown.as_ref() != Some(payment)
+            {
                 let paid = self.update_account(|account| {
                     account.state.payment_read(n, payment.clone())
                 });
@@ -123,25 +261,45 @@ impl Ctx {
                     Some(false) => shown = Some(payment.clone()),
                 }
             }
-            if payment.state != WireState::Pending {
+            if payment
+                .as_ref()
+                .is_some_and(|p| p.state != WireState::Pending)
+            {
                 return;
             }
 
-            // Once the limit refused a read, a check doesn't hurry the next.
-            let (wait, min_gap) = match limited {
-                true => (Self::PAYMENT_LIMITED, Self::PAYMENT_LIMITED),
-                false => (Self::PAYMENT_POLL, Self::PAYMENT_MIN_GAP),
+            // Once the limit refused a read, a check doesn't hurry the next;
+            // a charge that has taken a while is read less often.
+            let charge = payment
+                .as_ref()
+                .is_some_and(|payment| payment.method == PayMethod::Wallet);
+            let millis = |duration: Duration| duration.as_millis() as u64;
+            let taken = self.platform.now_ms().saturating_sub(started);
+            let slow = charge && taken > millis(Self::CHARGE_SLOW_AFTER);
+            let (wait, min_gap) = match (limited, slow) {
+                (true, _) => (Self::PAYMENT_LIMITED, Self::PAYMENT_LIMITED),
+                (false, true) =>
+                    (Self::CHARGE_SLOW_POLL, Self::PAYMENT_MIN_GAP),
+                (false, false) => (Self::PAYMENT_POLL, Self::PAYMENT_MIN_GAP),
             };
-            self.wait_to_read(last_read, wait, min_gap, &mut checks)
-                .await;
-            let ready = self.read_account(|a| a.state.ready_payment(n));
-            let Ok(Some((id, expires_at))) = ready else {
-                return;
+            if !std::mem::take(&mut read_now) {
+                self.wait_to_read(last_read, wait, min_gap, &mut checks)
+                    .await;
+            }
+            let state =
+                self.read_account(|a| a.state.payment_state(n).cloned());
+            let closes_at = match state {
+                Ok(Some(PaymentState::Ready { expires_at, .. })) =>
+                    Some(expires_at),
+                Ok(Some(PaymentState::Charging)) => None,
+                _ => return,
             };
-            let grace = Self::PAYMENT_GRACE.as_millis() as u64;
-            if self.platform.now_ms() > expires_at * 1000 + grace {
+            let grace = millis(Self::PAYMENT_GRACE);
+            if closes_at.is_some_and(|closes_at| {
+                self.platform.now_ms() > closes_at * 1000 + grace
+            }) {
                 self.update_account(|account| {
-                    account.state.payment_ended(n, PaymentState::Expired);
+                    account.state.show_payment(n, PaymentState::Expired);
                 });
                 return;
             }
@@ -156,7 +314,7 @@ impl Ctx {
                 )
             };
             match read.await {
-                Ok(read) => payment = read,
+                Ok(read) => payment = Some(read),
                 // Read again later: a failed read isn't a failed payment.
                 Err(TaskError::Api(e))
                     if e.bot_kind() == Some(BotErrorKind::RateLimited) =>
@@ -233,4 +391,12 @@ impl Ctx {
             }
         });
     }
+}
+
+/// A charge of the wallet for a top-up, which the device keeps until it is
+/// answered, with the account that asked for it.
+#[derive(Serialize, Deserialize)]
+pub(super) struct KeptTopUp {
+    pub account: AccountNumber,
+    pub top_up: TopUpRequest,
 }

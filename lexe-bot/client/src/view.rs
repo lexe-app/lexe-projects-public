@@ -1069,8 +1069,15 @@ pub enum NwcWallet {
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CanView {
     pub plan: PlanAction,
-    /// Buy credit, which needs an active plan.
-    pub top_up: bool,
+    /// How `plan_checkout` may pay now, of the offer's methods: `card`
+    /// unless the card is managed at Stripe, and `wallet` while the
+    /// connected one is `ready` or `retrying`, unless it renews the active
+    /// plan already.
+    pub plan_by: Vec<PayMethod>,
+    /// How `top_up` may pay now, of the offer's methods: none without an
+    /// active plan, and `wallet` only while the connected one is `ready` or
+    /// `retrying`.
+    pub top_up_by: Vec<PayMethod>,
     /// Connect a wallet, as the offer takes one, for the plan or a top-up.
     /// Whether one is connected, `wallet` says.
     pub connect_wallet: bool,
@@ -1111,12 +1118,14 @@ pub struct OfferView {
     pub top_up_max: String,
 }
 
-/// A payment this device started, on Stripe's page.
+/// A payment this device started: on Stripe's page, or by the connected
+/// wallet, or one under way that a new payment waits on.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct PaymentView {
     pub purpose: PaymentPurpose,
+    pub method: PayMethod,
     /// What it costs, in words: `$50`. None for a card saved alone, and for
     /// the plan until the server says.
     pub price: Option<String>,
@@ -1124,6 +1133,8 @@ pub struct PaymentView {
     pub months: Option<u32>,
     /// The credit a top-up buys, in words: `25,000 credits`.
     pub buys: Option<String>,
+    /// What it costs over Lightning, in sats, once the server says.
+    pub sats: Option<u64>,
     pub state: PaymentState,
 }
 
@@ -1138,19 +1149,35 @@ pub enum PaymentPurpose {
 }
 
 /// Where a payment is, tagged by its `kind`. Only the server's word marks
-/// it paid, which the client reads while its page is open.
+/// it paid, which the client reads while its page is open or its charge
+/// under way.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PaymentState {
-    /// Asking the server for Stripe's page.
+    /// Asking the server for Stripe's page or the wallet's charge, or
+    /// asking again.
     Starting,
     /// Stripe's page, which the UI opens at `url`, until it closes at
     /// `expires_at`, in unix seconds.
     Ready {
         url: String,
         expires_at: u64,
+    },
+    /// The connected wallet is being charged, which may take a while:
+    /// there is no page to open. It stays so until the server says it was
+    /// paid or failed.
+    Charging,
+    /// A charge of the wallet whose answer never came, which may have gone
+    /// through. `check_payment` asks again as before, which charges nothing
+    /// more if it did: the UI's "Try again". `dismiss_payment` forgets it
+    /// once a read of the credit since it was asked shows what it bought;
+    /// until then the payment stays, with `cant_check`.
+    Unconfirmed {
+        /// `dismiss_payment` came before such a read: the UI says the
+        /// credit can't be checked now.
+        cant_check: bool,
     },
     /// For the plan, when the months it bought end, in unix seconds; none
     /// for a card saved alone, or a top-up.

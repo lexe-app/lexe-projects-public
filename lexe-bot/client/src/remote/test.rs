@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -21,10 +21,11 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, AuthResponse, BotErrorKind, ConnectFlow,
         ConnectStarted, ConnectState as FlowState, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop,
-        ErrorResponse, HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
-        NwcWallet as WireNwcWallet, Offer, PayMethod, Payment, PaymentPurpose,
+        ErrorData, ErrorResponse, HomeStatus, LiveStart, LogEntry,
+        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        LoginStartResponse, NwcCompleteRequest, NwcPasteRequest,
+        NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
+        PayMethod as WirePayMethod, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
         PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
         ReadResponse, SealedRecord, SetPasswordRequest, SignedPayload,
@@ -92,10 +93,11 @@ use tokio::{
     time::{timeout, timeout_at},
 };
 
-use super::Ctx;
+use super::{Ctx, payments::KeptTopUp};
 use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
+    credit,
     intent::{Intent, Secret},
     platform::{
         BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Lease, Method,
@@ -106,10 +108,10 @@ use crate::{
         ApprovalMode, Block, BlockContent, ChatSummary, ComputerView,
         ConnectBy, ConnectState, ConnectView, CreditKind, DeletionState,
         DepositView, ErrorKind, ErrorView, HomeState, MissedView, NextComputer,
-        NotKeptReason, NwcWallet, PairingState, PaymentState, PlanAction,
-        PortalView, RenewsBy, RunView, ScheduleView, SessionStep, SessionTask,
-        SessionView, SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
-        WalletStanding, WalletView, WhyOut,
+        NotKeptReason, NwcWallet, PairingState, PayMethod, PaymentState,
+        PlanAction, PortalView, RenewsBy, RunView, ScheduleView, SessionStep,
+        SessionTask, SessionView, SyncState, TurnOutcome, WaitingView,
+        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -181,6 +183,16 @@ struct Servers {
     /// refuse for the limit.
     payment_reads: u32,
     limit_payment_reads: u32,
+    /// How the wallet answers a charge within the server's wait: paid,
+    /// unless set.
+    charge_answer: Option<WireState>,
+    /// How many times the wallet was charged, and the payment made for each
+    /// top-up's idempotency key, which is the account's alone.
+    charges: u32,
+    top_up_keys: BTreeMap<(AccountNumber, String), i64>,
+    /// How many answers to a payment's start to lose, though each goes
+    /// through.
+    lose_payment_answers: u32,
     /// A card subscription renews the plan, which refuses a checkout,
     /// whether or not the plan's status says a card is saved.
     card_subscription: bool,
@@ -489,7 +501,7 @@ impl Servers {
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
-            offer: OFFER,
+            offer: OFFER.clone(),
             homes: homes.collect(),
             wallet: self.wallet.clone(),
         }))
@@ -608,15 +620,17 @@ impl Servers {
             balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
-            offer: OFFER,
+            offer: OFFER.clone(),
             wallet: self.wallet.clone(),
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
         }))
     }
 
-    /// Starts a card payment with its checkout page, as the server does: a
-    /// top-up of the request's cents, or the plan's month.
+    /// Starts a payment, as the server does: a top-up of the request's
+    /// cents, or the plan's month. A card's has its checkout page, and the
+    /// wallet is charged, answering as [`Servers::charge_answer`] says. A
+    /// top-up asked again by its key answers with the payment made for it.
     fn start_payment(
         &mut self,
         bearer: Option<Bearer>,
@@ -624,36 +638,115 @@ impl Servers {
         body: &[u8],
         now: u64,
     ) -> Answer {
-        bot_account(bearer)?;
-        let cents = match purpose {
-            PaymentPurpose::TopUp => parse::<TopUpRequest>(body)?.cents,
+        let account = bot_account(bearer)?;
+        let (method, cents, key) = match purpose {
+            PaymentPurpose::TopUp => {
+                let top_up = parse::<TopUpRequest>(body)?;
+                (top_up.method, top_up.cents, top_up.idempotency_key)
+            }
             _ => {
-                parse::<PlanCheckoutRequest>(body)?;
-                if self.card_subscription {
+                let plan = parse::<PlanCheckoutRequest>(body)?;
+                let card = plan.method == WirePayMethod::Card;
+                if card && self.card_subscription {
                     let error = "A card subscription renews the plan";
                     let kind = BotErrorKind::CardSubscription;
                     return Err(refused(409, kind, error));
                 }
-                OFFER.plan_cents
+                (plan.method, OFFER.plan_cents, None)
             }
         };
+        let key = key.map(|key| (account, key));
+        if let Some(id) = key.as_ref().and_then(|key| self.top_up_keys.get(key))
+        {
+            return Ok(json!(self.payments[*id as usize - 1]));
+        }
+        if let Some(answer) = self.in_flight(purpose, method) {
+            return answer;
+        }
+
         let id = self.payments.len() as i64 + 1;
-        let payment = Payment {
+        let card = method == WirePayMethod::Card;
+        let state = match card {
+            true => WireState::Pending,
+            false => self.charge_answer.unwrap_or(WireState::Paid),
+        };
+        let failed = state == WireState::Failed;
+        self.payments.push(Payment {
             id,
             purpose,
-            method: PayMethod::Card,
-            state: WireState::Pending,
+            method,
+            state,
             periods: u32::from(purpose == PaymentPurpose::Plan),
             cents,
-            sats: None,
-            checkout_url: Some(format!("https://checkout.invalid/pay/{id}")),
+            sats: (!card).then(|| cents.unsigned_abs() * 10),
+            checkout_url: card
+                .then(|| format!("https://checkout.invalid/pay/{id}")),
             invoice: None,
-            expires_at: Some(now + self.page_secs.unwrap_or(60 * 60)),
+            expires_at: card.then(|| now + self.page_secs.unwrap_or(60 * 60)),
             period: None,
-            failure: None,
+            failure: failed.then(|| "The wallet has too little".to_owned()),
+        });
+        self.charges += u32::from(!card);
+        if let Some(key) = key {
+            self.top_up_keys.insert(key, id);
+        }
+        if state == WireState::Paid {
+            self.charge_paid(id, now);
+        }
+        Ok(json!(self.payments[id as usize - 1]))
+    }
+
+    /// The answer to a payment by `method` for `purpose` while the
+    /// wallet's charge is in flight, as the server gives it: one for the
+    /// plan answers a checkout by wallet, and refuses one by card; and any
+    /// refuses another by wallet. Each refusal names it.
+    fn in_flight(
+        &self,
+        purpose: PaymentPurpose,
+        method: WirePayMethod,
+    ) -> Option<Answer> {
+        let pending = self.payments.iter().find(|payment| {
+            payment.method == WirePayMethod::Wallet
+                && payment.state == WireState::Pending
+        })?;
+        let plans = purpose == PaymentPurpose::Plan
+            && pending.purpose == PaymentPurpose::Plan;
+        let by_wallet = method == WirePayMethod::Wallet;
+        if by_wallet && plans {
+            return Some(Ok(json!(pending)));
+        }
+        if !by_wallet && !plans {
+            return None;
+        }
+        let kind = BotErrorKind::PaymentPending;
+        let (status, mut error) = refused(409, kind, "A payment is under way");
+        error.data = Some(ErrorData {
+            payment_id: Some(pending.id),
+        });
+        Some(Err((status, error)))
+    }
+
+    /// Gives what charge `id`, paid at `now`, bought: the plan's month, which
+    /// the wallet then renews, or its credit.
+    fn charge_paid(&mut self, id: i64, now: u64) {
+        let payment = &mut self.payments[id as usize - 1];
+        if payment.purpose == PaymentPurpose::TopUp {
+            self.balance_micro += payment.cents * credit::CENT_MICRO;
+            return;
+        }
+        let period = Period {
+            from: now,
+            to: now + 30 * 24 * 60 * 60,
         };
-        self.payments.push(payment.clone());
-        Ok(json!(payment))
+        payment.period = Some(period);
+        self.plan = Some(PlanStatus {
+            paid_until: period.to,
+            renews: true,
+            renews_by: Some(WirePayMethod::Wallet),
+            method: WirePayMethod::Wallet,
+            card_saved: false,
+            ..active_plan(false)
+        });
     }
 
     fn payment(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
@@ -1638,6 +1731,12 @@ impl Platform for TestPlatform {
                 servers.lose_signup_answer = false;
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
+            let pays = url.ends_with("/v1/topups")
+                || url.ends_with("/v1/plan/checkout");
+            if pays && servers.lose_payment_answers > 0 {
+                servers.lose_payment_answers -= 1;
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
             Ok(response)
         })
     }
@@ -1923,15 +2022,15 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
 const PASSWORD: &str = "a long and unusual passphrase";
 
 /// What the fake lexe.bot offers.
-const OFFER: Offer = Offer {
+static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     plan_cents: 2_500,
     allowance_micro: 5_000_000,
     topup_min_cents: 1_000,
     topup_default_cents: 2_500,
     topup_max_cents: 100_000,
-    plan_methods: Vec::new(),
-    topup_methods: Vec::new(),
-};
+    plan_methods: vec![WirePayMethod::Card, WirePayMethod::Wallet],
+    topup_methods: vec![WirePayMethod::Card, WirePayMethod::Wallet],
+});
 
 /// Signs up, and says the recovery code is saved; returns it.
 async fn sign_up(client: &Client, watch: &mut Watch) -> String {
@@ -2398,11 +2497,11 @@ fn active_plan(card_saved: bool) -> PlanStatus {
         name: "lexe.bot".to_owned(),
         paid_until: 1_802_592_000,
         renews: card_saved,
-        renews_by: card_saved.then_some(PayMethod::Card),
+        renews_by: card_saved.then_some(WirePayMethod::Card),
         state: PlanState::Active,
         method: match card_saved {
-            true => PayMethod::Card,
-            false => PayMethod::Comp,
+            true => WirePayMethod::Card,
+            false => WirePayMethod::Comp,
         },
         card_saved,
         allowance: Some(Allowance {
@@ -2888,8 +2987,8 @@ async fn shows_the_connected_wallet() {
     {
         let mut servers = platform.servers();
         servers.plan = Some(PlanStatus {
-            renews_by: Some(PayMethod::Wallet),
-            method: PayMethod::Wallet,
+            renews_by: Some(WirePayMethod::Wallet),
+            method: WirePayMethod::Wallet,
             card_saved: false,
             ..active_plan(true)
         });
@@ -3410,7 +3509,9 @@ async fn pays_for_the_plan() {
         })
         .await;
 
-    client.dispatch(Intent::PlanCheckout);
+    client.dispatch(Intent::PlanCheckout {
+        method: PayMethod::Card,
+    });
     watch.until("the page", ready_to_pay).await;
     let Some(PaymentState::Ready { url, .. }) = payment(&watch) else {
         unreachable!("Ready");
@@ -3477,7 +3578,9 @@ async fn shows_a_failed_or_expired_payment() {
     let cases: [(_, &dyn Fn(&Watch) -> bool); 2] =
         [(WireState::Failed, &failed), (WireState::Expired, &expired)];
     for (n, (settled, shown)) in cases.into_iter().enumerate() {
-        client.dispatch(Intent::PlanCheckout);
+        client.dispatch(Intent::PlanCheckout {
+            method: PayMethod::Card,
+        });
         watch.until("the page", ready_to_pay).await;
         platform.servers().payments[n].state = settled;
         watch.until("settled", shown).await;
@@ -3489,7 +3592,9 @@ async fn shows_a_failed_or_expired_payment() {
 async fn expires_a_payment_past_its_page() {
     let (client, platform, mut watch) = signed_up().await;
     platform.servers().page_secs = Some(0);
-    client.dispatch(Intent::PlanCheckout);
+    client.dispatch(Intent::PlanCheckout {
+        method: PayMethod::Card,
+    });
     watch.until("the page", ready_to_pay).await;
 
     tokio::time::sleep(Ctx::PAYMENT_GRACE + Duration::from_millis(100)).await;
@@ -3516,7 +3621,9 @@ async fn sends_a_card_subscription_to_the_portal() {
         .until("add a card", |w| can_plan(w) == Some(PlanAction::AddCard))
         .await;
 
-    client.dispatch(Intent::PlanCheckout);
+    client.dispatch(Intent::PlanCheckout {
+        method: PayMethod::Card,
+    });
     let words = ErrorView::card_subscription().message;
     watch
         .until("refused", |w| {
@@ -3535,7 +3642,9 @@ async fn sends_a_card_subscription_to_the_portal() {
 #[tokio::test]
 async fn waits_out_the_payment_limit() {
     let (client, platform, mut watch) = signed_up().await;
-    client.dispatch(Intent::PlanCheckout);
+    client.dispatch(Intent::PlanCheckout {
+        method: PayMethod::Card,
+    });
     watch.until("the page", ready_to_pay).await;
     platform.servers().limit_payment_reads = 1;
     client.dispatch(Intent::CheckPayment);
@@ -3562,7 +3671,9 @@ async fn waits_out_the_payment_limit() {
 #[tokio::test]
 async fn reads_a_payment_once_for_many_checks() {
     let (client, platform, mut watch) = signed_up().await;
-    client.dispatch(Intent::PlanCheckout);
+    client.dispatch(Intent::PlanCheckout {
+        method: PayMethod::Card,
+    });
     watch.until("the page", ready_to_pay).await;
 
     for _ in 0..10 {
@@ -3578,7 +3689,9 @@ async fn reads_a_payment_once_for_many_checks() {
 #[tokio::test]
 async fn stops_reading_a_dismissed_payment() {
     let (client, platform, mut watch) = signed_up().await;
-    client.dispatch(Intent::PlanCheckout);
+    client.dispatch(Intent::PlanCheckout {
+        method: PayMethod::Card,
+    });
     watch.until("the page", ready_to_pay).await;
     client.dispatch(Intent::DismissPayment);
     watch.until("dismissed", |w| payment(w).is_none()).await;
@@ -3604,7 +3717,10 @@ async fn refuses_a_top_up_it_cant_send() {
             )
         }
     };
-    client.dispatch(Intent::TopUp { cents: 2_500 });
+    client.dispatch(Intent::TopUp {
+        cents: 2_500,
+        method: PayMethod::Card,
+    });
     watch
         .until("no plan", failed("A top-up needs an active plan."))
         .await;
@@ -3614,17 +3730,327 @@ async fn refuses_a_top_up_it_cant_send() {
     client.dispatch(Intent::CheckPayment);
     watch
         .until("the plan", |w| {
-            w.credits.as_ref().is_some_and(|c| c.can.top_up)
+            w.credits
+                .as_ref()
+                .is_some_and(|c| !c.can.top_up_by.is_empty())
         })
         .await;
     for cents in [999, 100_001] {
         client.dispatch(Intent::DismissPayment);
-        client.dispatch(Intent::TopUp { cents });
+        client.dispatch(Intent::TopUp {
+            cents,
+            method: PayMethod::Card,
+        });
         watch
             .until("out of range", failed("A top-up is from $10 to $1,000."))
             .await;
     }
     assert!(platform.servers().payments.is_empty());
+}
+
+/// A device signed up, with `plan` and a wallet that pays connected, and
+/// its credit read.
+async fn signed_up_with_wallet(
+    plan: Option<PlanStatus>,
+) -> (Client, Arc<TestPlatform>, Watch) {
+    let (client, platform) = client();
+    {
+        let mut servers = platform.servers();
+        servers.plan = plan;
+        let wallet = connected_wallet(WireWalletKind::Lexe, "Lexe");
+        servers.wallet = Some(wallet);
+    }
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    watch
+        .until("the wallet", |w| {
+            w.credits.as_ref().is_some_and(|c| c.wallet.is_some())
+        })
+        .await;
+    (client, platform, watch)
+}
+
+/// Asks to top up $25 by the wallet.
+fn top_up_by_wallet(client: &Client) {
+    client.dispatch(Intent::TopUp {
+        cents: 2_500,
+        method: PayMethod::Wallet,
+    });
+}
+
+fn paid(w: &Watch) -> bool {
+    matches!(payment(w), Some(PaymentState::Paid { .. }))
+}
+
+/// The top-up the device keeps as unanswered, if any.
+async fn kept_top_up(platform: &TestPlatform) -> Option<TopUpRequest> {
+    let kept = platform.load(Ctx::TOP_UP.to_owned()).await.unwrap();
+    let kept = kept.map(|json| serde_json::from_slice::<KeptTopUp>(&json));
+    kept.map(|kept| kept.unwrap().top_up)
+}
+
+/// The wallet pays for the plan, which it then renews, and for a top-up,
+/// each charge answered paid; the credit is read again each time, and the
+/// top-up's key is kept only until its answer.
+#[tokio::test]
+async fn pays_by_the_connected_wallet() {
+    let (client, platform, mut watch) = signed_up_with_wallet(None).await;
+    let can = |w: &Watch| w.credits.as_ref().unwrap().can.clone();
+    assert_eq!(can(&watch).plan_by, [PayMethod::Card, PayMethod::Wallet]);
+    assert!(can(&watch).top_up_by.is_empty());
+
+    client.dispatch(Intent::PlanCheckout {
+        method: PayMethod::Wallet,
+    });
+    watch.until("the plan paid", paid).await;
+    let shown = watch.credits.as_ref().unwrap().payment.clone().unwrap();
+    assert_eq!(shown.method, PayMethod::Wallet);
+    assert_eq!(shown.sats, Some(25_000));
+    let paid_until = platform.servers().payments[0].period.map(|p| p.to);
+    assert_eq!(shown.state, PaymentState::Paid { paid_until });
+    // The wallet renews the plan now, which a card may still pay for.
+    let both = [PayMethod::Card, PayMethod::Wallet];
+    watch.until("the plan", |w| can(w).top_up_by == both).await;
+    assert_eq!(can(&watch).plan_by, [PayMethod::Card]);
+
+    client.dispatch(Intent::DismissPayment);
+    let before = watch.credits.as_ref().unwrap().balance_micro;
+    top_up_by_wallet(&client);
+    watch
+        .until("the credit", |w| {
+            let balance = w.credits.as_ref().unwrap().balance_micro;
+            balance == before + 25_000_000
+        })
+        .await;
+    assert!(paid(&watch));
+    {
+        let servers = platform.servers();
+        assert_eq!(servers.charges, 2);
+        let keys = servers.top_up_keys.keys().map(|(_, key)| key);
+        let [key] = keys.collect::<Vec<_>>()[..] else {
+            panic!("Not one key");
+        };
+        assert_eq!(key.len(), 32);
+        let written = platform.written.lock().unwrap();
+        let key = key.as_bytes();
+        assert!(
+            written
+                .iter()
+                .any(|value| value.windows(32).any(|w| w == key))
+        );
+    }
+    assert_eq!(kept_top_up(&platform).await, None);
+}
+
+/// A charge whose answer is lost is asked again as it was, which charges
+/// once; another top-up has a key of its own.
+#[tokio::test]
+async fn asks_a_lost_charge_again() {
+    let plan = Some(active_plan(true));
+    let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
+    platform.servers().lose_payment_answers = 2;
+    top_up_by_wallet(&client);
+    watch.until("paid", paid).await;
+    {
+        let servers = platform.servers();
+        assert_eq!(servers.lose_payment_answers, 0);
+        assert_eq!((servers.charges, servers.payments.len()), (1, 1));
+    }
+
+    client.dispatch(Intent::DismissPayment);
+    top_up_by_wallet(&client);
+    servers_hold(&platform, "a second charge", |s| s.charges == 2).await;
+    assert_eq!(platform.servers().top_up_keys.len(), 2);
+}
+
+/// A charge none of whose asks is answered shows unconfirmed, at the price
+/// asked, and its key is kept across a restart. Asked again, it charges
+/// nothing more, and the key goes once it is answered.
+#[tokio::test]
+async fn keeps_an_unconfirmed_charge_across_a_restart() {
+    let plan = Some(active_plan(true));
+    let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
+    platform.servers().lose_payment_answers = 3;
+    top_up_by_wallet(&client);
+    let unconfirmed = PaymentState::Unconfirmed { cant_check: false };
+    watch
+        .until("unconfirmed", |w| payment(w) == Some(&unconfirmed))
+        .await;
+    let shown = watch.credits.as_ref().unwrap().payment.clone().unwrap();
+    assert_eq!(shown.price.as_deref(), Some("$25"));
+    let kept = kept_top_up(&platform).await.unwrap();
+    {
+        let servers = platform.servers();
+        assert_eq!((servers.charges, servers.payments.len()), (1, 1));
+        let key = kept.idempotency_key.as_ref().unwrap();
+        assert!(servers.top_up_keys.keys().any(|(_, kept)| kept == key));
+    }
+
+    drop(watch);
+    drop(client);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch
+        .until("unconfirmed again", |w| payment(w) == Some(&unconfirmed))
+        .await;
+    client.dispatch(Intent::CheckPayment);
+    watch.until("paid", paid).await;
+    assert_eq!(platform.servers().charges, 1);
+    assert_eq!(kept_top_up(&platform).await, None);
+}
+
+/// Dismissed before a read of the credit since it was last asked, an
+/// unconfirmed charge stays, saying the credit can't be checked; after
+/// one, it goes, and its key too.
+#[tokio::test]
+async fn dismisses_an_unconfirmed_charge_once_the_credit_is_read() {
+    let plan = Some(active_plan(true));
+    let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
+    {
+        let mut servers = platform.servers();
+        servers.lose_payment_answers = 3;
+        servers.refuse_account_reads = u32::MAX;
+    }
+    top_up_by_wallet(&client);
+    let unconfirmed = |cant_check| PaymentState::Unconfirmed { cant_check };
+    watch
+        .until("unconfirmed", |w| payment(w) == Some(&unconfirmed(false)))
+        .await;
+    client.dispatch(Intent::DismissPayment);
+    watch
+        .until("can't check", |w| payment(w) == Some(&unconfirmed(true)))
+        .await;
+
+    platform.servers().refuse_account_reads = 0;
+    watch
+        .until("read", |w| payment(w) == Some(&unconfirmed(false)))
+        .await;
+    client.dispatch(Intent::DismissPayment);
+    watch.until("dismissed", |w| payment(w).is_none()).await;
+    for _ in 0..100 {
+        if kept_top_up(&platform).await.is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("The key is kept");
+}
+
+/// A top-up kept for one account, which a sign-out whose clear failed
+/// leaves, is dropped once another account unlocks on the device: it shows
+/// no payment, so nothing is asked again under the other account.
+#[tokio::test]
+async fn drops_a_top_up_kept_for_another_account() {
+    let (client, platform) = client();
+    {
+        let mut servers = platform.servers();
+        servers.plan = Some(active_plan(true));
+        let wallet = connected_wallet(WireWalletKind::Lexe, "Lexe");
+        servers.wallet = Some(wallet);
+    }
+    let mut watch = Watch::new(&client);
+    let signed_out = |cleared: bool| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::SignedOut { error, .. }) =>
+                error.is_none() == cleared,
+            _ => false,
+        }
+    };
+
+    // The other account, signed out of as it should be.
+    sign_up(&client, &mut watch).await;
+    let other = *platform.servers().accounts.keys().next().unwrap();
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+
+    // This account's top-up, unanswered and kept, then a sign-out whose
+    // clear fails.
+    sign_up(&client, &mut watch).await;
+    watch
+        .until("the wallet", |w| {
+            w.credits.as_ref().is_some_and(|c| c.wallet.is_some())
+        })
+        .await;
+    platform.servers().lose_payment_answers = 3;
+    top_up_by_wallet(&client);
+    let unconfirmed = PaymentState::Unconfirmed { cant_check: false };
+    watch
+        .until("unconfirmed", |w| payment(w) == Some(&unconfirmed))
+        .await;
+    assert!(kept_top_up(&platform).await.is_some());
+    platform.clearing.fails.store(true, Ordering::SeqCst);
+    client.dispatch(Intent::SignOut);
+    watch
+        .until("signed out, uncleared", signed_out(false))
+        .await;
+    platform.clearing.fails.store(false, Ordering::SeqCst);
+
+    client.dispatch(Intent::SignIn {
+        account: other.to_string(),
+        password: PASSWORD.to_owned(),
+    });
+    watch.until("the other account", Watch::ready).await;
+    watch.until("its credit", |w| w.credits.is_some()).await;
+    assert_eq!(payment(&watch), None);
+    assert_eq!(platform.load(Ctx::TOP_UP.to_owned()).await.unwrap(), None);
+
+    // A check, as "Try again" would send, charges nothing.
+    client.dispatch(Intent::CheckPayment);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let servers = platform.servers();
+    assert_eq!((servers.charges, servers.payments.len()), (1, 1));
+}
+
+/// A charge the wallet hasn't paid within the server's wait shows
+/// charging until it is. Dismissed meanwhile, a new top-up waits on it, as
+/// the server's refusal names it.
+#[tokio::test]
+async fn follows_the_charge_a_refusal_names() {
+    let plan = Some(active_plan(true));
+    let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
+    platform.servers().charge_answer = Some(WireState::Pending);
+    top_up_by_wallet(&client);
+    let charging = |w: &Watch| payment(w) == Some(&PaymentState::Charging);
+    watch.until("charging", charging).await;
+    client.dispatch(Intent::DismissPayment);
+    watch.until("dismissed", |w| payment(w).is_none()).await;
+
+    client.dispatch(Intent::TopUp {
+        cents: 5_000,
+        method: PayMethod::Wallet,
+    });
+    watch
+        .until("the charge named", |w| {
+            let payment = w.credits.as_ref().unwrap().payment.as_ref();
+            payment.is_some_and(|payment| {
+                payment.state == PaymentState::Charging
+                    && payment.price.as_deref() == Some("$25")
+            })
+        })
+        .await;
+    platform.servers().payments[0].state = WireState::Paid;
+    client.dispatch(Intent::CheckPayment);
+    watch.until("paid", paid).await;
+    let servers = platform.servers();
+    assert_eq!((servers.charges, servers.payments.len()), (1, 1));
+}
+
+/// A charge the wallet refused shows failed, with the wallet's words.
+#[tokio::test]
+async fn shows_a_refused_charge() {
+    let plan = Some(active_plan(true));
+    let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
+    platform.servers().charge_answer = Some(WireState::Failed);
+    top_up_by_wallet(&client);
+    watch
+        .until("failed", |w| {
+            matches!(
+                payment(w),
+                Some(PaymentState::Failed { error })
+                    if error.message == "The wallet has too little"
+            )
+        })
+        .await;
 }
 
 /// The Customer Portal's page opens for an account with a plan, and fails
@@ -3659,7 +4085,7 @@ async fn wakes_again_once_the_plan_is_paid() {
         renews: false,
         renews_by: None,
         state: PlanState::Lapsed,
-        method: PayMethod::Card,
+        method: WirePayMethod::Card,
         card_saved: false,
         allowance: None,
         comeback: None,

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::view::{ApprovalMode, NwcWallet, ScheduleView};
+use crate::view::{ApprovalMode, NwcWallet, PayMethod, ScheduleView};
 
 /// Something the user did, tagged by its `kind`. Ids are those the views
 /// give: hex strings. An intent that makes no sense now, such as a send
@@ -171,24 +171,29 @@ pub enum Intent {
     RefreshCredits,
 
     // --- Paying --- //
-    /// Pays for the plan on Stripe's page, `credits.payment`: a first
-    /// month, every month owed, or a card for the renewals, as the plan
-    /// stands. Nothing while a payment is starting or ready.
-    PlanCheckout,
-    /// Buys `cents` USD cents of credit on Stripe's page, within the
-    /// offer's bounds, while the plan is active. Nothing while a payment is
-    /// starting or ready.
+    /// Pays for the plan by `method`, one of `can.plan_by`, as
+    /// `credits.payment` shows: a first month, every month owed, or what
+    /// renews it, as the plan stands. By card, on Stripe's page; by the
+    /// connected wallet, which then renews the plan, in a card's stead.
+    /// Nothing while a payment is under way.
+    PlanCheckout {
+        method: PayMethod,
+    },
+    /// Buys `cents` USD cents of credit by `method`, one of `can.top_up_by`,
+    /// within the offer's bounds. Nothing while a payment is under way.
     TopUp {
         cents: i64,
+        method: PayMethod,
     },
     /// Asks for Stripe's page for the card and the renewal,
     /// `credits.portal`.
     OpenPortal,
-    /// Reads the payment that is ready at once, or the account if none is,
-    /// as when the UI's window gains focus again after Stripe's page.
+    /// Reads the payment that is ready or charging at once, or the account
+    /// if none is, as when the UI's window gains focus again after Stripe's
+    /// page; and asks for an `unconfirmed` one again.
     CheckPayment,
     /// Forgets the payment and the portal's page shown, which stops their
-    /// reads.
+    /// reads, but for an `unconfirmed` payment the credit wasn't read since.
     DismissPayment,
 
     // --- Wallet --- //

@@ -42,7 +42,7 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    account::AccountState,
+    account::{AccountState, Paying},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     config::Config,
     intent::Intent,
@@ -268,16 +268,15 @@ impl Backend for Remote {
                 ctx.command(home, Command::Pair(code));
                 return;
             }
-            Effect::Pay { n, top_up } => {
+            Effect::Pay { n, purchase } => {
                 let (checks, checked) = mpsc::unbounded();
                 ctx.lock().payment_checks = Some(checks);
                 let ctx = ctx.clone();
-                Box::pin(async move { ctx.pay(n, top_up, checked).await })
+                Box::pin(async move { ctx.pay(n, purchase, checked).await })
             }
             Effect::CheckPayment => {
                 let ready = ctx.read_account(|a| {
-                    let paying = a.state.paying.as_ref();
-                    paying.and_then(|p| a.state.ready_payment(p.n)).is_some()
+                    a.state.paying.as_ref().is_some_and(Paying::followed)
                 });
                 let checks = ctx.lock().payment_checks.clone();
                 match (ready, checks) {
@@ -287,6 +286,10 @@ impl Backend for Remote {
                     _ => ctx.refresh_credit(),
                 }
                 return;
+            }
+            Effect::ForgetTopUp(top_up) => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.forget_top_up(&top_up).await })
             }
             Effect::Portal => {
                 let ctx = ctx.clone();
@@ -613,7 +616,11 @@ impl Ctx {
     ) {
         let read = async {
             let opened = self.open(account, keys, epoch)?;
-            self.read_replica(opened).await
+            let mut account = self.read_replica(opened).await?;
+            if let Some(top_up) = self.kept_top_up(account.number).await? {
+                account.state.kept_top_up(top_up);
+            }
+            Ok(account)
         };
         let session = match read.await {
             Ok(account) => Session::Ready(account),
@@ -951,6 +958,12 @@ impl TaskError {
 
     fn other(message: &str) -> Self {
         Self::Other(ErrorView::new(ErrorKind::Other, message))
+    }
+
+    /// Whether the request may have gone through with no answer that says
+    /// so: see [`ApiError::unanswered`].
+    fn unanswered(&self) -> bool {
+        matches!(self, Self::Api(e) if e.unanswered())
     }
 
     /// What to tell the user.

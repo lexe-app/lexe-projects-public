@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use lexe_bot_core::api::{BotErrorKind, ErrorResponse};
+use lexe_bot_core::api::{BotErrorKind, ErrorData, ErrorResponse};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -36,6 +36,8 @@ pub(crate) enum ApiError {
         status: u16,
         code: u16,
         message: String,
+        /// What the refusal names, for the kinds that name something.
+        data: Option<ErrorData>,
     },
     /// An answer that doesn't parse.
     #[error("{server} gave a malformed answer: {message}")]
@@ -156,6 +158,7 @@ impl Http {
             status: response.status,
             code: error.code,
             message: error.msg,
+            data: error.data,
         })
     }
 }
@@ -165,6 +168,24 @@ impl ApiError {
     pub fn bot_kind(&self) -> Option<BotErrorKind> {
         match self {
             Self::Refused { code, .. } => BotErrorKind::from_code(*code),
+            Self::Network { .. } | Self::Malformed { .. } => None,
+        }
+    }
+
+    /// Whether the request may have gone through with no answer that says
+    /// so: none came, or the server failed, or what came doesn't parse.
+    pub fn unanswered(&self) -> bool {
+        match self {
+            Self::Network { .. } | Self::Malformed { .. } => true,
+            Self::Refused { status, .. } => *status >= 500,
+        }
+    }
+
+    /// The payment a refusal names: with `PaymentPending`, the one under
+    /// way.
+    pub fn payment_id(&self) -> Option<i64> {
+        match self {
+            Self::Refused { data, .. } => data.as_ref()?.payment_id,
             Self::Network { .. } | Self::Malformed { .. } => None,
         }
     }

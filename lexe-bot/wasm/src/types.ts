@@ -143,9 +143,18 @@ index: number, count: number, previous: string | null, next: string | null, };
  */
 export type CanView = { plan: PlanAction, 
 /**
- * Buy credit, which needs an active plan.
+ * How `plan_checkout` may pay now, of the offer's methods: `card`
+ * unless the card is managed at Stripe, and `wallet` while the
+ * connected one is `ready` or `retrying`, unless it renews the active
+ * plan already.
  */
-top_up: boolean, 
+plan_by: Array<PayMethod>, 
+/**
+ * How `top_up` may pay now, of the offer's methods: none without an
+ * active plan, and `wallet` only while the connected one is `ready` or
+ * `retrying`.
+ */
+top_up_by: Array<PayMethod>, 
 /**
  * Connect a wallet, as the offer takes one, for the plan or a top-up.
  * Whether one is connected, `wallet` says.
@@ -445,7 +454,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -515,7 +524,7 @@ code: string, password: string, } | { "kind": "recovery_code_saved" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout" } | { "kind": "top_up", cents: number, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: string, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, } | { "kind": "delete_routine", id: string, };
 
 /**
  * An item of a list.
@@ -644,14 +653,21 @@ export type PaymentPurpose = "plan" | "top_up";
 
 /**
  * Where a payment is, tagged by its `kind`. Only the server's word marks
- * it paid, which the client reads while its page is open.
+ * it paid, which the client reads while its page is open or its charge
+ * under way.
  */
-export type PaymentState = { "kind": "starting" } | { "kind": "ready", url: string, expires_at: number, } | { "kind": "paid", paid_until: number | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "expired" };
+export type PaymentState = { "kind": "starting" } | { "kind": "ready", url: string, expires_at: number, } | { "kind": "charging" } | { "kind": "unconfirmed", 
+/**
+ * `dismiss_payment` came before such a read: the UI says the
+ * credit can't be checked now.
+ */
+cant_check: boolean, } | { "kind": "paid", paid_until: number | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "expired" };
 
 /**
- * A payment this device started, on Stripe's page.
+ * A payment this device started: on Stripe's page, or by the connected
+ * wallet, or one under way that a new payment waits on.
  */
-export type PaymentView = { purpose: PaymentPurpose, 
+export type PaymentView = { purpose: PaymentPurpose, method: PayMethod, 
 /**
  * What it costs, in words: `$50`. None for a card saved alone, and for
  * the plan until the server says.
@@ -664,7 +680,11 @@ months: number | null,
 /**
  * The credit a top-up buys, in words: `25,000 credits`.
  */
-buys: string | null, state: PaymentState, };
+buys: string | null, 
+/**
+ * What it costs over Lightning, in sats, once the server says.
+ */
+sats: number | null, state: PaymentState, };
 
 /**
  * Months of the plan, in unix seconds.

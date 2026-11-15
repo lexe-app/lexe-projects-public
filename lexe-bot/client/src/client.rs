@@ -18,7 +18,10 @@ use std::{
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures_core::Stream;
 use lexe_bot_core::{
-    api::{self, NwcCompleteRequest, NwcPasteRequest},
+    api::{
+        self, NwcCompleteRequest, NwcPasteRequest, PlanCheckoutRequest,
+        TopUpRequest,
+    },
     ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
@@ -26,10 +29,10 @@ use lexe_bot_core::{
     },
     session::ToHome,
 };
-use lexe_crypto::rng::SysRng;
+use lexe_crypto::rng::{RngExt, SysRng};
 
 use crate::{
-    account::{AccountState, Paying},
+    account::{AccountState, Paying, Purchase},
     intent::Intent,
     keys::Keys,
     platform::{MaybeSendSync, Platform},
@@ -37,8 +40,9 @@ use crate::{
     view::{
         AccountView, ApprovalMode, Block, ChatSummary, ChatView, ConnectBy,
         ConnectState, CreditHistoryView, CreditsView, ErrorKind, ErrorView,
-        HomeView, ModelView, NwcWallet, PaymentState, PortalView, RoutineView,
-        ScheduleView, SessionStep, SessionTask, SessionView, SettingsView,
+        HomeView, ModelView, NwcWallet, PayMethod, PaymentState, PortalView,
+        RoutineView, ScheduleView, SessionStep, SessionTask, SessionView,
+        SettingsView,
     },
 };
 
@@ -98,14 +102,16 @@ pub(crate) enum Effect {
         read: u64,
         before: Option<String>,
     },
-    /// Starts payment `n`: the plan's checkout, or a `top_up` of cents, and
-    /// reads it until it settles.
+    /// Asks for payment `n`, `purchase`, and reads it until it settles.
     Pay {
         n: u64,
-        top_up: Option<i64>,
+        purchase: Purchase,
     },
-    /// Reads the payment that is ready at once, or else the account.
+    /// Reads the payment that is ready or charging at once, or else the
+    /// account.
     CheckPayment,
+    /// Forgets `top_up`, which the device kept as unanswered.
+    ForgetTopUp(TopUpRequest),
     /// Asks for the Customer Portal's page.
     Portal,
     /// Starts flow `n`, which connects a wallet by NWC, picked as `nwc`, or
@@ -710,9 +716,10 @@ impl Account {
                 });
                 return Ok(more.collect());
             }
-            Intent::PlanCheckout => return Ok(state.start_payment(None)),
-            Intent::TopUp { cents } =>
-                return Ok(state.start_payment(Some(cents))),
+            Intent::PlanCheckout { method } =>
+                return Ok(state.start_payment(None, method)),
+            Intent::TopUp { cents, method } =>
+                return Ok(state.start_payment(Some(cents), method)),
             Intent::OpenPortal => {
                 if state.portal == Some(PortalView::Starting) {
                     return Ok(Vec::new());
@@ -720,12 +727,8 @@ impl Account {
                 state.portal = Some(PortalView::Starting);
                 return Ok(vec![Effect::Portal]);
             }
-            Intent::CheckPayment => return Ok(vec![Effect::CheckPayment]),
-            Intent::DismissPayment => {
-                state.paying = None;
-                state.portal = None;
-                return Ok(Vec::new());
-            }
+            Intent::CheckPayment => return Ok(state.check_payment()),
+            Intent::DismissPayment => return Ok(state.dismiss_payment()),
             Intent::ConnectLexe => return Ok(state.connect(None)),
             Intent::ConnectNwc { wallet } =>
                 return Ok(state.connect(Some(wallet))),
@@ -880,26 +883,82 @@ impl Account {
 }
 
 impl AccountState {
-    /// Starts a payment, for the plan or a `top_up` of cents, unless one is
-    /// under way. A top-up the server would refuse fails here.
-    fn start_payment(&mut self, top_up: Option<i64>) -> Vec<Effect> {
+    /// Starts a payment by `method`, for the plan or a `top_up` of cents,
+    /// unless one is under way. One the server would refuse fails here. A
+    /// charge of the wallet for a top-up gets the idempotency key that each
+    /// of its asks carries, so that the server charges it once.
+    fn start_payment(
+        &mut self,
+        top_up: Option<i64>,
+        method: PayMethod,
+    ) -> Vec<Effect> {
         if self.paying.as_ref().is_some_and(Paying::under_way) {
             return Vec::new();
         }
         self.payments += 1;
         let n = self.payments;
-        let refusal = top_up.and_then(|cents| self.top_up_refusal(cents));
+        let refusal = self.payment_refusal(top_up, method);
+        let method = helpers::wire_pay_method(method);
+        let purchase = match top_up {
+            None => Purchase::Plan(PlanCheckoutRequest { method }),
+            Some(cents) => Purchase::TopUp(TopUpRequest {
+                cents,
+                method,
+                idempotency_key: (method == api::PayMethod::Wallet)
+                    .then(helpers::idempotency_key),
+            }),
+        };
         let (state, effects) = match refusal {
             Some(error) => (PaymentState::Failed { error }, Vec::new()),
-            None => (PaymentState::Starting, vec![Effect::Pay { n, top_up }]),
+            None => {
+                let purchase = purchase.clone();
+                (PaymentState::Starting, vec![Effect::Pay { n, purchase }])
+            }
         };
         self.paying = Some(Paying {
             n,
-            top_up,
+            purchase,
             payment: None,
             state,
+            read_since: false,
         });
         effects
+    }
+
+    /// Asks for an unconfirmed payment again, as it was asked, or else reads
+    /// the payment shown or the account.
+    fn check_payment(&mut self) -> Vec<Effect> {
+        let unconfirmed = self.paying.as_mut().filter(|paying| {
+            matches!(paying.state, PaymentState::Unconfirmed { .. })
+        });
+        let Some(paying) = unconfirmed else {
+            return vec![Effect::CheckPayment];
+        };
+        paying.state = PaymentState::Starting;
+        let purchase = paying.purchase.clone();
+        vec![Effect::Pay {
+            n: paying.n,
+            purchase,
+        }]
+    }
+
+    /// Forgets the payment and the portal's page shown. An unconfirmed
+    /// payment stays until a read of the credit since it was asked shows
+    /// what it bought; forgotten, a top-up's key goes too.
+    fn dismiss_payment(&mut self) -> Vec<Effect> {
+        self.portal = None;
+        if let Some(paying) = &mut self.paying
+            && let PaymentState::Unconfirmed { cant_check } = &mut paying.state
+            && !paying.read_since
+        {
+            *cant_check = true;
+            return Vec::new();
+        }
+        let paying = self.paying.take();
+        match paying.as_ref().and_then(Paying::kept) {
+            Some(top_up) => vec![Effect::ForgetTopUp(top_up.clone())],
+            None => Vec::new(),
+        }
     }
 
     /// Starts a flow that connects a wallet by NWC, picked as `nwc`, or
@@ -1105,6 +1164,23 @@ impl Views {
 
 mod helpers {
     use super::*;
+
+    /// A new idempotency key: 16 random bytes, in hex.
+    pub(super) fn idempotency_key() -> String {
+        lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>())
+    }
+
+    /// `method`, as the server names it.
+    pub(super) fn wire_pay_method(method: PayMethod) -> api::PayMethod {
+        match method {
+            PayMethod::Card => api::PayMethod::Card,
+            PayMethod::Comp => api::PayMethod::Comp,
+            PayMethod::Dev => api::PayMethod::Dev,
+            PayMethod::Invoice => api::PayMethod::Invoice,
+            PayMethod::Wallet => api::PayMethod::Wallet,
+            PayMethod::Other => api::PayMethod::Unknown,
+        }
+    }
 
     /// `wallet`, as the server names it.
     pub(super) fn nwc_wallet(wallet: NwcWallet) -> api::NwcWallet {
