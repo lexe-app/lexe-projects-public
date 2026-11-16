@@ -151,6 +151,10 @@ those of the real client.
 - Signing up checks the password's strength, then shows a real recovery code
   for a new, empty account.
   Recovering takes any well-formed recovery code.
+- Signing up with an email, or in with one once the password is right, mails
+  the code `1234-5678` there, which the session then awaits; any other code
+  is wrong. Setting the account's email mails it likewise, and removing it
+  takes a moment.
 - The account starts with three chats: a markdown reply, tool calls with an
   approval, and a report with an edited message, an email sent (an effect), and
   a failed turn.
@@ -204,12 +208,21 @@ takes by name, through the same reducers and views as the real client:
 | `signed_in` | signed in, where a wallet's connection is approved 3 s after its flow opens |
 | `invite_required` | signed out, where a `sign_up` without an invite ends `signed_out` with an `invite` error, and one with any invite goes on |
 | `sign_up_unfinished` | signed out with `sign_up_unfinished`: a `sign_up` with any password but `wrong password` finishes it, and `discard_sign_up` forgets it |
+| `code_sign_up` | `awaiting_code` that a `sign_up` mailed to `new@example.com` |
+| `code_sign_in` | `awaiting_code` that a `sign_in` mailed to `user@example.com` |
+| `code_wrong` | as `code_sign_in`, with a wrong code entered: an error of kind `bad_code` |
+| `code_spent` | as `code_sign_in`, with the code expired: each `enter_code` ends with an error of kind `bad_code` until `resend_code` mails a new one |
+| `email_taken` | as `code_sign_up`, where the address signs in to another account by the time its code is entered: `signed_out` with an error of kind `email`. A new email set in Settings is taken too: `email_change` `refused` |
 | `sync_offline` | signed in, with `sync` `offline`: what the user writes stays pending |
 | `sync_refused` | signed in, with `sync` `refused`: what the user writes stays pending |
 | `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails |
 | `delete_fails` | signed in, where deleting a machine home ends `failed` |
 | `delete_payment_pending` | signed in, where `delete_account` is `refused`, as a payment is under way |
 | `deleted_elsewhere` | signed in, until the account is deleted elsewhere 3 s after it starts: `signed_out` with an error of kind `account_deleted`, "This account was deleted." |
+| `email_none` | signed in, with no email |
+| `email_adding` | signed in with no email, its `email_change` `awaiting_code` for `new@example.com` |
+| `email_changing` | signed in, its `email_change` `awaiting_code` for `new@example.com` |
+| `email_refused` | signed in, where `set_email` is `refused` with an error of kind `rate_limited`, and `remove_email` with one of kind `network` |
 | `no_credit` | signed in, with the week's allowance used up and the credit below zero: each turn ends `no_credit`, and waking the cloud home fails with an error of kind `no_credit`. Its server takes cards alone, so `can.connect_wallet` is false |
 | `credits_fail` | signed in, where the first read of each page of the credit history fails with a `network` error, and reading it again succeeds |
 | `deposit_kept` | signed in, with the cloud home's key kept for unattended wakes |
@@ -247,25 +260,32 @@ as on a dev server.
 
 ## Intents
 
-A password, a recovery code, a pairing code and a pasted connection string
-are each a `Secret`, as is the code that `recovery_code` shows: a string in
+A password, a recovery code, a mailed code, a pairing code and a pasted
+connection string are each a `Secret`, as is the code that `recovery_code` shows: a string in
 JSON and in the bindings, whose `Debug` shows nothing of it. The core reads
 one only where it must: the password's stretch, the code's parse, the
 pairing, and the request that connects a pasted wallet.
 
 | `kind` | Fields | What comes of it |
 |---|---|---|
-| `sign_up` | password, email, invite | `session`: working, then `recovery_code` |
+| `sign_up` | password, email or null, invite | `session`: working, then `recovery_code`; with an email, `awaiting_code` first |
 | `discard_sign_up` | | `session`: `signed_out` with no unfinished sign-up |
 | `use_here` | | from `open_elsewhere`: the other tab or window locks and lets go, and this one starts |
-| `sign_in` | account, password | `session`: working, then `ready` |
-| `recover` | account, code, password | as for `sign_in` |
+| `sign_in` | name: an email or an account number, as typed; password | `session`: working, then `ready`; by email, `awaiting_code` first |
+| `enter_code` | code | from `awaiting_code`: working, then as its task goes on, or `awaiting_code` with an error of kind `bad_code` |
+| `resend_code` | | from `awaiting_code`: a new code mailed in place of the last, and the error cleared |
+| `cancel_code` | | from `awaiting_code`: `signed_out` |
+| `recover` | code, password | as for `sign_in` by number |
 | `recovery_code_saved` | | `session`: `ready` |
 | `unlock` | password | `session`: `ready`, or `locked` with an error |
 | `lock`, `sign_out` | | `session`: `locked`, or working on `sign_out`, then `signed_out` |
 | `change_password` | current, password | `ready`'s `changing_password`, then `password_changed` |
 | `delete_account` | password | `ready`'s `deletion`: `stretching`, then `deleting`; then `session`: `signed_out`, or `deletion`: `refused` with an error. Nothing while one is under way |
 | `dismiss_account_deletion` | | a `refused` `deletion`: null |
+| `set_email` | email | `ready`'s `email_change`: `sending`, then `awaiting_code`, or `refused` with an error. Nothing while one is under way |
+| `confirm_email` | code | from `awaiting_code`: `confirming`, then `email` set and `email_change` null, or `awaiting_code` with an error of kind `bad_code`, or `refused` |
+| `cancel_email_change` | | an `awaiting_code` or `refused` `email_change`: null |
+| `remove_email` | | with an email: `email_change` `removing`, then `email` and `email_change` null, or `refused` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
 | `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block |
 | `stop` | chat | a `turn_end` block |
@@ -340,6 +360,13 @@ then shows `signed_out` with an error of kind `account_deleted`, "This
 account was deleted.", which is a notice rather than a failure. A locked
 device learns it at its next `unlock`. Signing in to the account then fails
 as for a wrong password, and `recover` says that it was deleted.
+`recover` takes the recovery code alone: the code is the seed, whose account
+key proves the account, and lexe.bot then tells its number. A code that
+matches no account ends `signed_out` with an error of kind `recovery_code`.
+Until lexe.bot mails codes, the client refuses an email before any request:
+`sign_up` with one and `sign_in` by one end `signed_out` with an error of kind
+`email` and `account_number`, and `set_email` and `remove_email` end
+`refused`.
 Every intent waits until the session has left `starting`, then runs.
 One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does
@@ -413,7 +440,7 @@ replacing the one connected. Only the server's word connects a wallet:
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` that the account was deleted), `working` (task, step, and the task's steps in order), `recovery_code`, `ready` (account, with its sync and `deletion`), `locked`, `open_elsewhere`, `failed` |
+| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` that the account was deleted), `working` (task, step, and the task's steps in order), `awaiting_code` (task, `sign_up` or `sign_in`, the email it was mailed to, and an error, as of kind `bad_code`), `recovery_code` (code, account number, and email or null), `ready` (account, with its email, sync, `deletion` and `email_change`), `locked`, `open_elsewhere`, `failed` |
 | `chats` | every chat, newest first: title, when it changed, `run`, as `chat` has it, and pending |
 | `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not), pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

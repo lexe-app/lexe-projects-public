@@ -107,12 +107,12 @@ use crate::{
     view::{
         AccountDeletion, ApprovalMode, Block, BlockContent, ChatSummary,
         ComputerView, ConnectBy, ConnectState, ConnectView, CreditKind,
-        DeletionState, DepositView, ErrorKind, ErrorView, HomeState,
-        MissedView, NextComputer, NotKeptReason, NwcWallet, PairingState,
-        PayMethod, PaymentState, PlanAction, PortalView, RenewsBy, RunView,
-        ScheduleView, SessionStep, SessionTask, SessionView, SyncState,
-        TurnOutcome, WaitingView, WakeStep, WalletKind, WalletStanding,
-        WalletView, WhyOut,
+        DeletionState, DepositView, EmailChange, ErrorKind, ErrorView,
+        HomeState, MissedView, NextComputer, NotKeptReason, NwcWallet,
+        PairingState, PayMethod, PaymentState, PlanAction, PortalView,
+        RenewsBy, RunView, ScheduleView, SessionStep, SessionTask, SessionView,
+        SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
+        WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -2289,7 +2289,7 @@ async fn sign_in_elsewhere_with(
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignIn {
-        account: number.to_string(),
+        name: number.to_string(),
         password: Secret::new(PASSWORD),
     });
     watch.until("ready", Watch::ready).await;
@@ -2395,14 +2395,14 @@ async fn signs_up_locks_and_signs_in() {
     assert_eq!(platform.native.load("account".into()).await.unwrap(), None);
 
     client.dispatch(Intent::SignIn {
-        account: number.to_string(),
+        name: number.to_string(),
         password: Secret::new(PASSWORD),
     });
     watch
         .until("bad login", |w| w.signed_out_with(ErrorKind::BadLogin))
         .await;
     client.dispatch(Intent::SignIn {
-        account: number.to_string(),
+        name: number.to_string(),
         password: Secret::new(new_password),
     });
     watch
@@ -2635,14 +2635,13 @@ async fn forgets_an_account_deleted_elsewhere() {
     assert_eq!(platform.servers().requests, requests);
 
     other.dispatch(Intent::SignIn {
-        account: number.to_string(),
+        name: number.to_string(),
         password: Secret::new(PASSWORD),
     });
     other_watch
         .until("refused", |w| w.signed_out_with(ErrorKind::BadLogin))
         .await;
     client.dispatch(Intent::Recover {
-        account: number.to_string(),
         code,
         password: Secret::new("a brand new passphrase, quite long"),
     });
@@ -3889,14 +3888,13 @@ async fn keeps_passwords_and_the_code_nowhere() {
     dispatch(Intent::SignOut);
     watch.until("signed out", signed_out(true)).await;
     dispatch(Intent::SignIn {
-        account: number.clone(),
+        name: number.clone(),
         password: Secret::new(CHANGED),
     });
     watch.until("signed in", Watch::ready).await;
     dispatch(Intent::SignOut);
     watch.until("signed out again", signed_out(true)).await;
     dispatch(Intent::Recover {
-        account: number,
         code: Secret::new(code.as_str()),
         password: Secret::new(RECOVERED),
     });
@@ -4584,7 +4582,7 @@ async fn drops_a_top_up_kept_for_another_account() {
     platform.clearing.fails.store(false, Ordering::SeqCst);
 
     client.dispatch(Intent::SignIn {
-        account: other.to_string(),
+        name: other.to_string(),
         password: Secret::new(PASSWORD),
     });
     watch.until("the other account", Watch::ready).await;
@@ -4996,25 +4994,35 @@ async fn recovers() {
         })
         .await;
 
-    // Another seed's code is not this account's.
+    // Another seed's code matches no account.
     let other = BotSeed::from_rng(&mut SysRng::new()).recovery_code();
     client.dispatch(Intent::Recover {
-        account: number.to_string(),
         code: Secret::new(other.expose_secret().clone()),
         password: Secret::new("a brand new passphrase, quite long"),
     });
+    let none = ErrorView::new(
+        ErrorKind::RecoveryCode,
+        "No account has this recovery code",
+    );
     watch
-        .until("not this account", |w| {
-            w.signed_out_with(ErrorKind::RecoveryCode)
+        .until("no account", |w| {
+            matches!(
+                &w.session,
+                Some(SessionView::SignedOut { error: Some(e), .. }) if *e == none
+            )
         })
         .await;
 
+    // The code alone finds its account, as lexe.bot numbers it.
     client.dispatch(Intent::Recover {
-        account: number.to_string(),
         code: Secret::new(code.expose().to_lowercase().replace('-', " ")),
         password: Secret::new("a brand new passphrase, quite long"),
     });
     watch.until("recovered", Watch::ready).await;
+    let Some(SessionView::Ready { account }) = &watch.session else {
+        unreachable!("Ready");
+    };
+    assert_eq!(account.number, number.to_string());
     client.dispatch(Intent::Lock);
     watch
         .until("locked", |w| {
@@ -5025,6 +5033,49 @@ async fn recovers() {
         password: Secret::new("a brand new passphrase, quite long"),
     });
     watch.until("unlocked", Watch::ready).await;
+}
+
+/// Until lexe.bot mails codes, an email is refused plainly, before any
+/// request: at sign-up, at sign-in, and as the account's.
+#[tokio::test]
+async fn refuses_an_email_for_now() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    let requests = platform.servers().requests;
+    client.dispatch(Intent::SignUp {
+        password: Secret::new(PASSWORD),
+        email: Some("user@example.com".to_owned()),
+        invite: None,
+    });
+    watch
+        .until("no sign-up", |w| w.signed_out_with(ErrorKind::Email))
+        .await;
+    client.dispatch(Intent::SignIn {
+        name: "user@example.com".to_owned(),
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("no sign-in", |w| {
+            w.signed_out_with(ErrorKind::AccountNumber)
+        })
+        .await;
+    assert_eq!(platform.servers().requests, requests);
+
+    sign_up(&client, &mut watch).await;
+    client.dispatch(Intent::SetEmail {
+        email: "user@example.com".to_owned(),
+    });
+    watch
+        .until("no email", |w| match &w.session {
+            Some(SessionView::Ready { account }) => matches!(
+                &account.email_change,
+                Some(EmailChange::Refused { error })
+                    if error.kind == ErrorKind::Email
+            ),
+            _ => false,
+        })
+        .await;
 }
 
 /// Waking the cloud home provisions its host with the `lexe-bot` service.
@@ -5241,7 +5292,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignIn {
-        account: number.to_string(),
+        name: number.to_string(),
         password: Secret::new(PASSWORD),
     });
     first_answer(&other).await;
@@ -7096,7 +7147,7 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
     platform.servers().refuse_appends = false;
 
     client.dispatch(Intent::SignIn {
-        account: other.to_string(),
+        name: other.to_string(),
         password: Secret::new(PASSWORD),
     });
     watch.until("the other account", Watch::ready).await;
@@ -7122,7 +7173,7 @@ async fn clears_again_before_a_sign_in() {
     let (other, this) = fail_a_clear(&client, &platform, &mut watch).await;
     let failed = watch.session.clone();
     let sign_in = || Intent::SignIn {
-        account: other.to_string(),
+        name: other.to_string(),
         password: Secret::new(PASSWORD),
     };
 

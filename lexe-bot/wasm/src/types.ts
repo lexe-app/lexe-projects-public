@@ -26,6 +26,10 @@ changing_password: boolean,
  */
 deletion: AccountDeletion | null, 
 /**
+ * A change of the email under way, or why the last was refused.
+ */
+email_change: EmailChange | null, 
+/**
  * How this device's copy of the account's log stands.
  */
 sync: SyncView, };
@@ -204,6 +208,11 @@ model: string | null, run: RunView,
  * Asked for, and not yet started by its home.
  */
 pending: boolean, };
+
+/**
+ * What a mailed code is for, while the session is `awaiting_code`.
+ */
+export type CodeTask = "sign_up" | "sign_in";
 
 /**
  * What brings a lapsed plan back: a payment for every month owed.
@@ -442,6 +451,16 @@ export type EarlierDepositView = {
 expires_at: number, };
 
 /**
+ * Where a change of the account's email is, tagged by its `kind`. Once
+ * it is done, the account's `email` shows the new one, or none.
+ */
+export type EmailChange = { "kind": "sending" } | { "kind": "awaiting_code", email: string, 
+/**
+ * Why the last code was refused, as with kind `bad_code`.
+ */
+error: ErrorView | null, } | { "kind": "confirming" } | { "kind": "removing" } | { "kind": "refused", error: ErrorView, };
+
+/**
  * A deployment of lexe.bot and the lexe.cloud it uses.
  */
 export type Environment = "dev" | "staging" | "prod";
@@ -449,7 +468,7 @@ export type Environment = "dev" | "staging" | "prod";
 /**
  * What an `ErrorView` is about, so a UI can put it by the right field.
  */
-export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "rate_limited" | "invite" | "no_credit" | "account_deleted" | "network" | "other";
+export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "bad_code" | "email" | "rate_limited" | "invite" | "no_credit" | "account_deleted" | "network" | "other";
 
 /**
  * Something that failed, for the user.
@@ -464,7 +483,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires";
 
 export type HomeKind = "cloud" | "machine";
 
@@ -513,23 +532,32 @@ export type Inline = { "kind": "text", text: string, } | { "kind": "code", text:
  * give: hex strings. An intent that makes no sense now, such as a send
  * while signed out, does nothing.
  */
-export type Intent = { "kind": "sign_up", password: Secret, email: string | null, 
+export type Intent = { "kind": "sign_up", password: Secret, 
+/**
+ * The email the account signs in with, if any.
+ */
+email: string | null, 
 /**
  * The invite that signing up needs, except on a dev server.
  */
 invite: string | null, } | { "kind": "use_here" } | { "kind": "discard_sign_up" } | { "kind": "sign_in", 
 /**
- * As typed: ten digits, spaces allowed.
+ * As typed: the account's email, or its number, ten digits with
+ * spaces allowed.
  */
-account: string, password: Secret, } | { "kind": "recover", 
-/**
- * As typed: ten digits, spaces allowed.
- */
-account: string, 
+name: string, password: Secret, } | { "kind": "recover", 
 /**
  * As typed: case, spaces and dashes don't matter.
  */
-code: Secret, password: Secret, } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
+code: Secret, password: Secret, } | { "kind": "enter_code", 
+/**
+ * As typed: case, spaces and dashes don't matter.
+ */
+code: Secret, } | { "kind": "resend_code" } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
+/**
+ * As typed: case, spaces and dashes don't matter.
+ */
+code: Secret, } | { "kind": "cancel_email_change" } | { "kind": "remove_email" } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
 /**
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
@@ -821,9 +849,9 @@ export type SandboxView = { "kind": "in_force" } | { "kind": "off", why: string,
 export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", expr: string, tz: string, } | { "kind": "unknown" };
 
 /**
- * A secret of the user's: a password, a recovery code, a pairing code or a
- * wallet's connection string. The core exposes it only where it is used, and
- * its `Debug` shows nothing of it.
+ * A secret of the user's: a password, a recovery code, a code mailed to
+ * them, a pairing code or a wallet's connection string. The core exposes it
+ * only where it is used, and its `Debug` shows nothing of it.
  */
 export type Secret = string;
 
@@ -855,7 +883,11 @@ sign_up_unfinished: boolean, } | { "kind": "working", task: SessionTask, step: S
 /**
  * The task's steps, in order, of which `step` is one.
  */
-steps: Array<SessionStep>, } | { "kind": "recovery_code", 
+steps: Array<SessionStep>, } | { "kind": "awaiting_code", task: CodeTask, email: string, 
+/**
+ * Why the last code was refused, as with kind `bad_code`.
+ */
+error: ErrorView | null, } | { "kind": "recovery_code", 
 /**
  * The account number, as `1234 567 890`.
  */
@@ -863,7 +895,11 @@ account: string,
 /**
  * The code, in groups of four letters and digits.
  */
-code: Secret, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "locked", 
+code: Secret, 
+/**
+ * The email the account signs in with, if it has one.
+ */
+email: string | null, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "locked", 
 /**
  * The account number, as `1234 567 890`.
  */

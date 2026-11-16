@@ -13,6 +13,9 @@
 //!   signs out. Signing up checks the password's strength, then shows a real
 //!   recovery code for a new, empty account. Recovering takes any well-formed
 //!   recovery code.
+//! - Signing up with an email, or in with one, mails [`MAILED_CODE`] there,
+//!   which the session then awaits; any other code is wrong. Setting the
+//!   account's email mails it likewise, and removing it takes a moment.
 //! - "Cloud" sleeps until a request, a focus or `wake` wakes it, through each
 //!   step of a wake. "Work laptop" is a machine home this device isn't paired
 //!   with: it answers requests, but streams nothing until paired with
@@ -76,9 +79,10 @@ use crate::{
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     view::{
-        self, AccountDeletion, ComputerView, ConnectState, DeletionState,
-        ErrorKind, ErrorView, HomeState, PairingState, PortalView, SessionStep,
-        SessionTask, SyncState, WakeStep,
+        self, AccountDeletion, CodeTask, ComputerView, ConnectState,
+        DeletionState, EmailChange, ErrorKind, ErrorView, HomeState,
+        PairingState, PortalView, SessionStep, SessionTask, SyncState,
+        WakeStep,
     },
 };
 
@@ -95,6 +99,12 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
 
 /// The password that the fake treats as wrong.
 pub const WRONG_PASSWORD: &str = "wrong password";
+/// The code that the fake mails.
+pub const MAILED_CODE: &str = "1234-5678";
+/// The fake account's email.
+const EMAIL: &str = "user@example.com";
+/// The email that the fake's scenarios await a code for.
+const NEW_EMAIL: &str = "new@example.com";
 /// The code that pairs this device with the fake's machine home.
 pub const PAIRING_CODE: &str = "1234 5678";
 
@@ -119,6 +129,21 @@ pub enum Scenario {
     /// through: `sign_up` with any password but [`WRONG_PASSWORD`] finishes
     /// it.
     SignUpUnfinished,
+    /// Signed out, awaiting the code that a sign-up mailed to
+    /// `new@example.com`.
+    CodeSignUp,
+    /// Signed out, awaiting the code that a sign-in mailed to
+    /// `user@example.com`.
+    CodeSignIn,
+    /// As [`Scenario::CodeSignIn`], with a wrong code entered.
+    CodeWrong,
+    /// As [`Scenario::CodeSignIn`], with the code expired: each is wrong
+    /// until `resend_code` mails a new one.
+    CodeSpent,
+    /// As [`Scenario::CodeSignUp`], where the address signs in to another
+    /// account by the time its code is entered, as does any new email set
+    /// in Settings.
+    EmailTaken,
     /// Signed in, with the server out of reach: what the user writes stays
     /// pending.
     SyncOffline,
@@ -135,6 +160,18 @@ pub enum Scenario {
     /// Signed in, until the account is deleted elsewhere a few seconds after
     /// it starts: the session then signs out, saying so.
     DeletedElsewhere,
+    /// Signed in, with no email, so that the account signs in by number
+    /// alone.
+    EmailNone,
+    /// Signed in with no email, awaiting the code that adding
+    /// `new@example.com` mailed.
+    EmailAdding,
+    /// Signed in, awaiting the code that changing the email to
+    /// `new@example.com` mailed.
+    EmailChanging,
+    /// Signed in, where mailing a code to a new email is refused, as too
+    /// many were sent, and removing the email fails, as the network would.
+    EmailRefused,
     /// Signed in, with the week's allowance used up and the credit below
     /// zero: each turn ends out of credit, and waking the cloud home is
     /// refused. Its server takes cards alone, so no wallet may be connected.
@@ -243,6 +280,22 @@ impl Client {
         let day = 24 * 60 * 60;
         let plan = world.plan.as_mut().expect("Seeded");
         match scenario {
+            Scenario::CodeSignUp | Scenario::EmailTaken =>
+                world.code = Some(CodeFlow::new(CodeTask::SignUp, NEW_EMAIL)),
+            Scenario::CodeSignIn | Scenario::CodeWrong =>
+                world.code = Some(CodeFlow::new(CodeTask::SignIn, EMAIL)),
+            Scenario::CodeSpent => {
+                let mut flow = CodeFlow::new(CodeTask::SignIn, EMAIL);
+                flow.spent = true;
+                world.code = Some(flow);
+            }
+            Scenario::EmailNone => world.email = None,
+            Scenario::EmailAdding => {
+                world.email = None;
+                world.new_email = Some(NEW_EMAIL.to_owned());
+            }
+            Scenario::EmailChanging =>
+                world.new_email = Some(NEW_EMAIL.to_owned()),
             Scenario::NoCredit | Scenario::PlanUsedUp => {
                 let allowance = plan.allowance.as_mut().expect("Active");
                 allowance.used_micro = allowance.micro;
@@ -391,6 +444,10 @@ struct World {
     account_key: ed25519::KeyPair,
     account: AccountNumber,
     email: Option<String>,
+    /// A sign-up or a sign-in by email, awaiting its code.
+    code: Option<CodeFlow>,
+    /// The address that the last `set_email` mailed its code to.
+    new_email: Option<String>,
     balance_micro: i64,
     /// The credit history, newest first, the plan, and the connected
     /// wallet.
@@ -406,6 +463,33 @@ struct World {
     payments: i64,
     /// How many ids [`World::next_id`] has made.
     ids: u16,
+}
+
+/// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
+struct CodeFlow {
+    task: CodeTask,
+    email: String,
+    /// Its code expired, so that each is wrong until a new one is mailed.
+    spent: bool,
+}
+
+impl CodeFlow {
+    fn new(task: CodeTask, email: &str) -> Self {
+        Self {
+            task,
+            email: email.to_owned(),
+            spent: false,
+        }
+    }
+
+    /// The session that awaits this flow's code, with `error`.
+    fn session(&self, error: Option<ErrorView>) -> Session {
+        Session::AwaitingCode {
+            task: self.task,
+            email: self.email.clone(),
+            error,
+        }
+    }
 }
 
 /// A fake `lexebot`.
@@ -623,13 +707,20 @@ impl Ctx {
             Intent::DiscardSignUp => self.update_state(|state| {
                 state.sign_up_unfinished = false;
             }),
-            Intent::SignIn { account, password } =>
-                self.sign_in(account, password).await,
-            Intent::Recover {
-                account,
-                code,
-                password,
-            } => self.recover(account, code, password).await,
+            Intent::SignIn { name, password } =>
+                self.sign_in(name, password).await,
+            Intent::Recover { code, password } =>
+                self.recover(code, password).await,
+            Intent::EnterCode { code } => self.enter_code(code).await,
+            Intent::ResendCode => self.resend_code().await,
+            Intent::CancelCode => {
+                self.lock().code = None;
+                self.update(|session| {
+                    if let Session::AwaitingCode { .. } = session {
+                        *session = Session::SignedOut { error: None };
+                    }
+                });
+            }
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.update(|session| {
                 if let Session::Ready(account) = session {
@@ -650,6 +741,9 @@ impl Ctx {
                 self.change_password(current, password).await,
             Intent::DeleteAccount { password } =>
                 self.delete_account(password).await,
+            Intent::SetEmail { email } => self.set_email(email).await,
+            Intent::ConfirmEmail { code } => self.confirm_email(code).await,
+            Intent::RemoveEmail => self.remove_email().await,
             _ => (),
         }
     }
@@ -660,6 +754,11 @@ impl Ctx {
         email: Option<String>,
         invite: Option<String>,
     ) {
+        let email = email.map(|email| helpers::email(&email, ErrorKind::Email));
+        let email = match email.transpose() {
+            Ok(email) => email,
+            Err(error) => return self.signed_out(error),
+        };
         // A sign-up this device began takes its own password, which the
         // fake takes to be any but the wrong one.
         let unfinished = self.read_state(|state| state.sign_up_unfinished);
@@ -683,7 +782,14 @@ impl Ctx {
             let message = "Sign-up needs a valid invite code";
             return self.signed_out(ErrorView::new(ErrorKind::Invite, message));
         }
+        match email {
+            Some(email) => self.mail_code(CodeTask::SignUp, email),
+            None => self.signed_up(None),
+        }
+    }
 
+    /// Makes the new account that a sign-up asked for, with `email`.
+    fn signed_up(&self, email: Option<String>) {
         let mut world = self.lock();
         *world = World::new(email, self.platform.now_ms());
         let seed = secrecy::Secret::new(world.seed);
@@ -700,9 +806,17 @@ impl Ctx {
         });
     }
 
-    async fn sign_in(&self, account: String, password: Secret) {
-        let number = match helpers::account_number(&account) {
-            Ok(number) => number,
+    /// Signs in by number, or by email once its code is entered.
+    async fn sign_in(&self, name: String, password: Secret) {
+        // An email signs in to the fake's account, whichever its number.
+        let checked = match name.contains('@') {
+            true => helpers::email(&name, ErrorKind::AccountNumber)
+                .map(|email| (Some(email), self.lock().account)),
+            false =>
+                helpers::account_number(&name).map(|number| (None, number)),
+        };
+        let (email, number) = match checked {
+            Ok(checked) => checked,
             Err(error) => return self.signed_out(error),
         };
         self.step(SessionTask::SignIn, SessionStep::Contacting)
@@ -710,33 +824,101 @@ impl Ctx {
         self.step(SessionTask::SignIn, SessionStep::Stretching)
             .await;
         if password.expose() == WRONG_PASSWORD {
-            let message = "The account number or the password is wrong";
+            let message = match email {
+                Some(_) => "The email or the password is wrong",
+                None => "The account number or the password is wrong",
+            };
             return self
                 .signed_out(ErrorView::new(ErrorKind::BadLogin, message));
         }
+        match email {
+            Some(email) => self.mail_code(CodeTask::SignIn, email),
+            None => self.signed_in(number).await,
+        }
+    }
+
+    /// Ends a sign-in to account `number`.
+    async fn signed_in(&self, number: AccountNumber) {
         self.step(SessionTask::SignIn, SessionStep::Unlocking).await;
         self.step(SessionTask::SignIn, SessionStep::Syncing).await;
         self.ready(number);
     }
 
-    async fn recover(&self, account: String, code: Secret, password: Secret) {
-        let checked = helpers::account_number(&account).and_then(|number| {
-            BotSeed::from_recovery_code(code.expose()).map_err(|e| {
-                ErrorView::new(ErrorKind::RecoveryCode, e.to_string())
-            })?;
-            check_password(password.expose(), None)?;
-            Ok(number)
-        });
-        let number = match checked {
-            Ok(number) => number,
-            Err(error) => return self.signed_out(error),
-        };
+    /// Recovers the fake's account, whichever its number.
+    async fn recover(&self, code: Secret, password: Secret) {
+        let checked = BotSeed::from_recovery_code(code.expose())
+            .map_err(|e| ErrorView::new(ErrorKind::RecoveryCode, e.to_string()))
+            .and_then(|_| check_password(password.expose(), None));
+        if let Err(error) = checked {
+            return self.signed_out(error);
+        }
+        let number = self.lock().account;
         self.step(SessionTask::Recover, SessionStep::Contacting)
             .await;
         self.step(SessionTask::Recover, SessionStep::Stretching)
             .await;
         self.step(SessionTask::Recover, SessionStep::Syncing).await;
         self.ready(number);
+    }
+
+    /// Mails a code for `task` to `email`, which the session then awaits.
+    fn mail_code(&self, task: CodeTask, email: String) {
+        let flow = CodeFlow::new(task, &email);
+        let session = flow.session(None);
+        self.lock().code = Some(flow);
+        self.update(|current| *current = session);
+    }
+
+    /// Ends the sign-up or the sign-in that awaits a code, if `code` is
+    /// [`MAILED_CODE`] and the flow's code hasn't expired.
+    async fn enter_code(&self, code: Secret) {
+        let awaiting = self.read_state(|state| {
+            matches!(state.session, Session::AwaitingCode { .. })
+        });
+        let flow = awaiting.then(|| self.lock().code.take()).flatten();
+        let Some(flow) = flow else { return };
+        let task = match flow.task {
+            CodeTask::SignUp => SessionTask::SignUp,
+            CodeTask::SignIn => SessionTask::SignIn,
+        };
+        self.step(task, SessionStep::Contacting).await;
+
+        if flow.spent || !helpers::is_mailed_code(code.expose()) {
+            let session = flow.session(Some(ErrorView::bad_code()));
+            self.lock().code = Some(flow);
+            return self.update(|current| *current = session);
+        }
+        match flow.task {
+            CodeTask::SignUp if self.scenario == Scenario::EmailTaken =>
+                self.signed_out(ErrorView::email_taken()),
+            CodeTask::SignUp => self.signed_up(Some(flow.email)),
+            CodeTask::SignIn => {
+                let number = {
+                    let mut world = self.lock();
+                    world.email = Some(flow.email);
+                    world.account
+                };
+                self.signed_in(number).await;
+            }
+        }
+    }
+
+    /// Mails a new code in place of the last, which may have expired.
+    async fn resend_code(&self) {
+        self.platform.sleep(Self::LATENCY).await;
+        let session = {
+            let mut world = self.lock();
+            let Some(flow) = world.code.as_mut() else {
+                return;
+            };
+            flow.spent = false;
+            flow.session(None)
+        };
+        self.update(|current| {
+            if let Session::AwaitingCode { .. } = current {
+                *current = session;
+            }
+        });
     }
 
     async fn unlock(&self, password: Secret) {
@@ -801,6 +983,80 @@ impl Ctx {
         deletion(Some(AccountDeletion::Refused { error }));
     }
 
+    /// Mails a code to `email`, which `confirm_email` takes, unless in
+    /// [`Scenario::EmailRefused`].
+    async fn set_email(&self, email: String) {
+        self.platform.sleep(Duration::from_millis(500)).await;
+        let change = match helpers::email(&email, ErrorKind::Email) {
+            Err(error) => EmailChange::Refused { error },
+            Ok(_) if self.scenario == Scenario::EmailRefused => {
+                let message = "Too many codes were sent. Try again in an hour.";
+                let error = ErrorView::new(ErrorKind::RateLimited, message);
+                EmailChange::Refused { error }
+            }
+            Ok(email) if self.lock().email.as_ref() == Some(&email) => {
+                let message = "That is the account's email already";
+                let error = ErrorView::new(ErrorKind::Email, message);
+                EmailChange::Refused { error }
+            }
+            Ok(email) => {
+                self.lock().new_email = Some(email.clone());
+                EmailChange::AwaitingCode { email, error: None }
+            }
+        };
+        self.show_email_change(change);
+    }
+
+    /// Makes the address that `set_email` mailed the account's email, if
+    /// `code` is [`MAILED_CODE`], unless in [`Scenario::EmailTaken`].
+    async fn confirm_email(&self, code: Secret) {
+        self.platform.sleep(Duration::from_millis(500)).await;
+        let Some(email) = self.lock().new_email.clone() else {
+            return;
+        };
+        let change = match helpers::is_mailed_code(code.expose()) {
+            false => EmailChange::AwaitingCode {
+                email,
+                error: Some(ErrorView::bad_code()),
+            },
+            true if self.scenario == Scenario::EmailTaken => {
+                let error = ErrorView::email_taken();
+                EmailChange::Refused { error }
+            }
+            true => return self.email_set(Some(email)),
+        };
+        self.show_email_change(change);
+    }
+
+    /// Removes the account's email, unless in [`Scenario::EmailRefused`].
+    async fn remove_email(&self) {
+        self.platform.sleep(Duration::from_millis(500)).await;
+        if self.scenario == Scenario::EmailRefused {
+            let error = Self::unreachable();
+            return self.show_email_change(EmailChange::Refused { error });
+        }
+        self.email_set(None);
+    }
+
+    fn show_email_change(&self, change: EmailChange) {
+        if let Some(client) = self.client.upgrade() {
+            client
+                .update_account(|account| account.email_change = Some(change));
+        }
+    }
+
+    /// Makes `email` the account's, which ends its change.
+    fn email_set(&self, email: Option<String>) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        self.lock().email = email.clone();
+        client.update_account(|account| {
+            account.email = email;
+            account.email_change = None;
+        });
+    }
+
     /// Signs a ready account out, as it was deleted, with `notice`.
     fn deleted(&self, notice: ErrorView) {
         self.update(|session| {
@@ -838,12 +1094,22 @@ impl Ctx {
         self.update(|session| *session = Session::Ready(account));
     }
 
-    /// Shows the account as the scenario starts it.
+    /// Shows the session as the scenario starts it.
     fn start(&self) {
-        let account = match self.scenario {
+        let session = match self.scenario {
             Scenario::SignedOut
             | Scenario::InviteRequired
-            | Scenario::SignUpUnfinished => None,
+            | Scenario::SignUpUnfinished => Session::SignedOut { error: None },
+            Scenario::CodeSignUp
+            | Scenario::CodeSignIn
+            | Scenario::CodeWrong
+            | Scenario::CodeSpent
+            | Scenario::EmailTaken => {
+                let error = (self.scenario == Scenario::CodeWrong)
+                    .then(ErrorView::bad_code);
+                let world = self.lock();
+                world.code.as_ref().expect("The scenario's").session(error)
+            }
             Scenario::SignedIn
             | Scenario::SyncOffline
             | Scenario::SyncRefused
@@ -851,6 +1117,10 @@ impl Ctx {
             | Scenario::DeleteFails
             | Scenario::DeletePaymentPending
             | Scenario::DeletedElsewhere
+            | Scenario::EmailNone
+            | Scenario::EmailAdding
+            | Scenario::EmailChanging
+            | Scenario::EmailRefused
             | Scenario::NoCredit
             | Scenario::CreditsFail
             | Scenario::DepositKept
@@ -882,16 +1152,17 @@ impl Ctx {
             | Scenario::InvoicePaid
             | Scenario::InvoiceExpires => {
                 let world = self.lock();
-                Some(Box::new(self.scenario_account(&world)))
+                let mut account = self.scenario_account(&world);
+                account.email_change = world.new_email.clone().map(|email| {
+                    EmailChange::AwaitingCode { email, error: None }
+                });
+                Session::Ready(Box::new(account))
             }
         };
         let unfinished = self.scenario == Scenario::SignUpUnfinished;
         self.update_state(|state| {
             state.sign_up_unfinished = unfinished;
-            state.session = match account {
-                Some(account) => Session::Ready(account),
-                None => Session::SignedOut { error: None },
-            };
+            state.session = session;
         });
         if self.scenario == Scenario::DeletedElsewhere {
             let ctx = self.clone();
@@ -932,9 +1203,18 @@ impl Ctx {
             | Scenario::SignedIn
             | Scenario::InviteRequired
             | Scenario::SignUpUnfinished
+            | Scenario::CodeSignUp
+            | Scenario::CodeSignIn
+            | Scenario::CodeWrong
+            | Scenario::CodeSpent
+            | Scenario::EmailTaken
             | Scenario::DeleteFails
             | Scenario::DeletePaymentPending
             | Scenario::DeletedElsewhere
+            | Scenario::EmailNone
+            | Scenario::EmailAdding
+            | Scenario::EmailChanging
+            | Scenario::EmailRefused
             | Scenario::NoCredit
             | Scenario::CreditsFail
             | Scenario::DepositKept
@@ -2345,6 +2625,8 @@ impl World {
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::new(2_345_678_901).expect("10 digits"),
             email,
+            code: None,
+            new_email: None,
             balance_micro: 10_000_000,
             history: Vec::new(),
             plan: Some(PlanStatus {
@@ -2372,7 +2654,7 @@ impl World {
 
     /// The fake account, with two homes and three chats, as of `now`.
     fn seed(now: u64) -> Self {
-        let mut world = Self::new(Some("user@example.com".to_owned()), now);
+        let mut world = Self::new(Some(EMAIL.to_owned()), now);
         world.balance_micro = 12_345_678;
         world.history = Self::history(now / 1000);
         // Paid by card, which renews it, with 40% of the week's allowance
@@ -2950,6 +3232,7 @@ impl World {
             email: self.email.clone(),
             changing_password: false,
             deletion: None,
+            email_change: None,
             keys: Arc::new(Keys::from_seed_bytes(self.seed)),
             epoch: 0,
             state,
@@ -3419,6 +3702,34 @@ mod helpers {
         account.parse().map_err(|_| error())
     }
 
+    /// `email` as the fake's server keeps it, trimmed and lowercased, or an
+    /// error of `kind` if it isn't an email.
+    pub(super) fn email(
+        email: &str,
+        kind: ErrorKind,
+    ) -> Result<String, ErrorView> {
+        let email = email.trim().to_lowercase();
+        let valid = email.split_once('@').is_some_and(|(user, domain)| {
+            !user.is_empty() && domain.contains('.') && !domain.contains('@')
+        });
+        match valid {
+            true => Ok(email),
+            false => Err(ErrorView::new(kind, "Not an email address")),
+        }
+    }
+
+    /// Whether `code`, as typed, is [`MAILED_CODE`]: case, spaces and
+    /// dashes don't matter.
+    pub(super) fn is_mailed_code(code: &str) -> bool {
+        let bare = |code: &str| {
+            code.chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .map(|c| c.to_ascii_uppercase())
+                .collect::<String>()
+        };
+        bare(code) == bare(MAILED_CODE)
+    }
+
     /// A new chat's title, from its first message: its first few words.
     pub(super) fn title(text: &str) -> String {
         let words = text.split_whitespace().take(5).collect::<Vec<_>>();
@@ -3473,8 +3784,8 @@ mod test {
         platform::native::NativePlatform,
         update::Update,
         view::{
-            ApprovalMode, ApprovalState, Block, BlockContent, ChatSummary,
-            ChatView, ConnectBy, ConnectState, CreditEntryView,
+            AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
+            ChatSummary, ChatView, ConnectBy, ConnectState, CreditEntryView,
             CreditHistoryView, CreditKind, CreditsView, DeletionState,
             DepositView, DrawnFrom, ErrorView, HomeView, MissedView, ModelView,
             NotKeptReason, NwcWallet, PayMethod, PaymentState, PaymentView,
@@ -3658,7 +3969,7 @@ mod test {
 
     fn sign_in(password: &str) -> Intent {
         Intent::SignIn {
-            account: "1234 567 890".to_owned(),
+            name: "1234 567 890".to_owned(),
             password: Secret::new(password),
         }
     }
@@ -3670,7 +3981,7 @@ mod test {
         ui.until("session", |m| m.session.is_some()).await;
 
         client.dispatch(Intent::SignIn {
-            account: "123".to_owned(),
+            name: "123".to_owned(),
             password: Secret::new("x"),
         });
         ui.until("bad number", signed_out_with(ErrorKind::AccountNumber))
@@ -3754,6 +4065,300 @@ mod test {
         ui.until("ready", ready).await;
         assert!(ui.mirror.chats.is_empty());
         assert_eq!(ui.mirror.homes.len(), 1);
+    }
+
+    fn awaiting(
+        task: CodeTask,
+        email: &str,
+        error: Option<ErrorView>,
+    ) -> impl Fn(&Mirror) -> bool {
+        let awaiting = SessionView::AwaitingCode {
+            task,
+            email: email.to_owned(),
+            error,
+        };
+        move |m| m.session.as_ref() == Some(&awaiting)
+    }
+
+    fn account(mirror: &Mirror) -> Option<&AccountView> {
+        match &mirror.session {
+            Some(SessionView::Ready { account }) => Some(account),
+            _ => None,
+        }
+    }
+
+    /// The account's email and its change, once ready.
+    fn email_is(
+        email: Option<&str>,
+        change: Option<EmailChange>,
+    ) -> impl Fn(&Mirror) -> bool {
+        move |m| {
+            account(m).is_some_and(|account| {
+                account.email.as_deref() == email
+                    && account.email_change == change
+            })
+        }
+    }
+
+    fn code(code: &str) -> Intent {
+        let code = Secret::new(code);
+        Intent::EnterCode { code }
+    }
+
+    /// A sign-up with an email awaits the code mailed there: a wrong one
+    /// is refused, and the right one, as typed, makes the account.
+    #[tokio::test(start_paused = true)]
+    async fn signs_up_with_a_mailed_code() {
+        let client = client(Scenario::SignedOut);
+        let mut ui = Ui::new(&client);
+        let sign_up = |email: &str| Intent::SignUp {
+            password: Secret::new("a long and unusual passphrase"),
+            email: Some(email.to_owned()),
+            invite: None,
+        };
+        client.dispatch(sign_up("not an email"));
+        ui.until("not an email", signed_out_with(ErrorKind::Email))
+            .await;
+        client.dispatch(sign_up(" New@Example.com"));
+        let task = CodeTask::SignUp;
+        ui.until("awaiting", awaiting(task, NEW_EMAIL, None)).await;
+
+        client.dispatch(code("8765-4321"));
+        let bad_code = Some(ErrorView::bad_code());
+        ui.until("wrong code", awaiting(task, NEW_EMAIL, bad_code))
+            .await;
+        client.dispatch(code(" 1234 5678 "));
+        ui.until("code", |m| {
+            matches!(
+                &m.session,
+                Some(SessionView::RecoveryCode { email: Some(email), .. })
+                    if email == NEW_EMAIL
+            )
+        })
+        .await;
+        client.dispatch(Intent::RecoveryCodeSaved);
+        ui.until("ready", email_is(Some(NEW_EMAIL), None)).await;
+    }
+
+    /// A sign-in by email awaits the code mailed there once the password is
+    /// right, until the code is entered or given up on.
+    #[tokio::test(start_paused = true)]
+    async fn signs_in_with_a_mailed_code() {
+        let client = client(Scenario::EmailNone);
+        let mut ui = Ui::new(&client);
+        ui.until("no email", email_is(None, None)).await;
+        client.dispatch(Intent::SignOut);
+        ui.until("signed out", |m| {
+            matches!(m.session, Some(SessionView::SignedOut { .. }))
+        })
+        .await;
+        let sign_in = |name: &str, password: &str| Intent::SignIn {
+            name: name.to_owned(),
+            password: Secret::new(password),
+        };
+
+        client.dispatch(sign_in("user@", "correct horse"));
+        ui.until("not an email", signed_out_with(ErrorKind::AccountNumber))
+            .await;
+        client.dispatch(sign_in(EMAIL, WRONG_PASSWORD));
+        ui.until("bad login", signed_out_with(ErrorKind::BadLogin))
+            .await;
+        client.dispatch(sign_in(EMAIL, "correct horse"));
+        let task = CodeTask::SignIn;
+        ui.until("awaiting", awaiting(task, EMAIL, None)).await;
+        client.dispatch(Intent::CancelCode);
+        ui.until("given up", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::SignedOut { error: None, .. })
+            )
+        })
+        .await;
+
+        client.dispatch(sign_in("User@Example.com", "correct horse"));
+        ui.until("awaiting again", awaiting(task, EMAIL, None))
+            .await;
+        client.dispatch(code(MAILED_CODE));
+        ui.until("ready", email_is(Some(EMAIL), None)).await;
+        assert_eq!(ui.mirror.chats.len(), 3);
+    }
+
+    /// The scenarios that start awaiting a code: a wrong code shown, a
+    /// spent one that only a new code replaces, and an address taken by
+    /// the time its code is entered.
+    #[tokio::test(start_paused = true)]
+    async fn starts_awaiting_a_code() {
+        let (sign_up, sign_in) = (CodeTask::SignUp, CodeTask::SignIn);
+        let bad_code = || Some(ErrorView::bad_code());
+        let client = client(Scenario::CodeSignUp);
+        let mut ui = Ui::new(&client);
+        ui.until("sign-up", awaiting(sign_up, NEW_EMAIL, None))
+            .await;
+        let client = self::client(Scenario::CodeSignIn);
+        let mut ui = Ui::new(&client);
+        ui.until("sign-in", awaiting(sign_in, EMAIL, None)).await;
+        let client = self::client(Scenario::CodeWrong);
+        let mut ui = Ui::new(&client);
+        ui.until("wrong", awaiting(sign_in, EMAIL, bad_code()))
+            .await;
+
+        let client = self::client(Scenario::CodeSpent);
+        let mut ui = Ui::new(&client);
+        ui.until("spent", awaiting(sign_in, EMAIL, None)).await;
+        client.dispatch(code(MAILED_CODE));
+        ui.until("refused", awaiting(sign_in, EMAIL, bad_code()))
+            .await;
+        client.dispatch(Intent::ResendCode);
+        ui.until("sent again", awaiting(sign_in, EMAIL, None)).await;
+        client.dispatch(code(MAILED_CODE));
+        ui.until("ready", ready).await;
+
+        let client = self::client(Scenario::EmailTaken);
+        let mut ui = Ui::new(&client);
+        ui.until("taken", awaiting(sign_up, NEW_EMAIL, None)).await;
+        client.dispatch(code(MAILED_CODE));
+        ui.until("refused", |m| {
+            matches!(
+                &m.session,
+                Some(SessionView::SignedOut { error: Some(e), .. })
+                    if *e == ErrorView::email_taken()
+            )
+        })
+        .await;
+    }
+
+    /// The email is set by the code mailed to it, one change at a time, and
+    /// removed. A refusal shows until it is dismissed.
+    #[tokio::test(start_paused = true)]
+    async fn sets_and_removes_the_email() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", email_is(Some(EMAIL), None)).await;
+        let set = |email: &str| Intent::SetEmail {
+            email: email.to_owned(),
+        };
+        let confirm = |code: &str| Intent::ConfirmEmail {
+            code: Secret::new(code),
+        };
+        let refused = |kind| {
+            move |m: &Mirror| {
+                account(m).is_some_and(|account| {
+                    matches!(
+                        &account.email_change,
+                        Some(EmailChange::Refused { error }) if error.kind == kind
+                    )
+                })
+            }
+        };
+        let awaiting = |error: Option<ErrorView>| {
+            let change = EmailChange::AwaitingCode {
+                email: NEW_EMAIL.to_owned(),
+                error,
+            };
+            email_is(Some(EMAIL), Some(change))
+        };
+
+        client.dispatch(set("not an email"));
+        ui.until("not an email", refused(ErrorKind::Email)).await;
+        client.dispatch(Intent::CancelEmailChange);
+        ui.until("dismissed", email_is(Some(EMAIL), None)).await;
+        client.dispatch(set(EMAIL));
+        ui.until("the same", refused(ErrorKind::Email)).await;
+
+        // A second change, while one is sent, is dropped.
+        client.dispatch(set(NEW_EMAIL));
+        client.dispatch(set("other@example.com"));
+        ui.until("sending", email_is(Some(EMAIL), Some(EmailChange::Sending)))
+            .await;
+        ui.until("awaiting", awaiting(None)).await;
+        client.dispatch(confirm("8765-4321"));
+        ui.until("wrong code", awaiting(Some(ErrorView::bad_code())))
+            .await;
+        client.dispatch(confirm(MAILED_CODE));
+        ui.until("set", email_is(Some(NEW_EMAIL), None)).await;
+
+        client.dispatch(Intent::RemoveEmail);
+        let removing = Some(EmailChange::Removing);
+        ui.until("removing", email_is(Some(NEW_EMAIL), removing))
+            .await;
+        ui.until("removed", email_is(None, None)).await;
+        // With no email, there is none to remove.
+        client.dispatch(Intent::RemoveEmail);
+        let now = Mirror::snapshot(&client);
+        assert_eq!(account(&now).unwrap().email_change, None);
+    }
+
+    /// The scenarios of the email in Settings: none, a code awaited for a
+    /// new one, each change refused, and an address taken by the time its
+    /// code is entered.
+    #[tokio::test(start_paused = true)]
+    async fn starts_with_an_email_change() {
+        let awaiting = EmailChange::AwaitingCode {
+            email: NEW_EMAIL.to_owned(),
+            error: None,
+        };
+        let client = client(Scenario::EmailAdding);
+        let mut ui = Ui::new(&client);
+        ui.until("adding", email_is(None, Some(awaiting.clone())))
+            .await;
+        let client = self::client(Scenario::EmailChanging);
+        let mut ui = Ui::new(&client);
+        ui.until("changing", email_is(Some(EMAIL), Some(awaiting)))
+            .await;
+
+        let refused = |kind| {
+            move |m: &Mirror| {
+                account(m).is_some_and(|account| {
+                    matches!(
+                        &account.email_change,
+                        Some(EmailChange::Refused { error }) if error.kind == kind
+                    )
+                })
+            }
+        };
+        let client = self::client(Scenario::EmailRefused);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", email_is(Some(EMAIL), None)).await;
+        client.dispatch(Intent::SetEmail {
+            email: NEW_EMAIL.to_owned(),
+        });
+        ui.until("rate limited", refused(ErrorKind::RateLimited))
+            .await;
+        client.dispatch(Intent::RemoveEmail);
+        ui.until("unreachable", refused(ErrorKind::Network)).await;
+
+        // Signed in to set an email, the address is taken too.
+        let client = self::client(Scenario::EmailTaken);
+        let mut ui = Ui::new(&client);
+        ui.until("awaiting", |m| m.session.is_some()).await;
+        client.dispatch(Intent::CancelCode);
+        client.dispatch(sign_in("correct horse"));
+        ui.until("ready", ready).await;
+        client.dispatch(Intent::SetEmail {
+            email: "other@example.com".to_owned(),
+        });
+        ui.until("awaiting", |m| {
+            account(m).is_some_and(|account| {
+                matches!(
+                    account.email_change,
+                    Some(EmailChange::AwaitingCode { .. })
+                )
+            })
+        })
+        .await;
+        client.dispatch(Intent::ConfirmEmail {
+            code: Secret::new(MAILED_CODE),
+        });
+        ui.until("taken", |m| {
+            account(m).is_some_and(|account| {
+                matches!(
+                    &account.email_change,
+                    Some(EmailChange::Refused { error })
+                        if *error == ErrorView::email_taken()
+                )
+            })
+        })
+        .await;
     }
 
     /// The fake is the same each run: its homes and chats, and a new
@@ -4098,10 +4703,19 @@ mod test {
             ("signed_in", Scenario::SignedIn),
             ("invite_required", Scenario::InviteRequired),
             ("sign_up_unfinished", Scenario::SignUpUnfinished),
+            ("code_sign_up", Scenario::CodeSignUp),
+            ("code_sign_in", Scenario::CodeSignIn),
+            ("code_wrong", Scenario::CodeWrong),
+            ("code_spent", Scenario::CodeSpent),
+            ("email_taken", Scenario::EmailTaken),
             ("sync_offline", Scenario::SyncOffline),
             ("sync_refused", Scenario::SyncRefused),
             ("cloud_start_failed", Scenario::CloudStartFailed),
             ("delete_fails", Scenario::DeleteFails),
+            ("email_none", Scenario::EmailNone),
+            ("email_adding", Scenario::EmailAdding),
+            ("email_changing", Scenario::EmailChanging),
+            ("email_refused", Scenario::EmailRefused),
             ("no_credit", Scenario::NoCredit),
             ("credits_fail", Scenario::CreditsFail),
             ("deposit_kept", Scenario::DepositKept),

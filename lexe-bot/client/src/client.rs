@@ -36,10 +36,10 @@ use crate::{
     update::Update,
     view::{
         AccountDeletion, AccountView, ApprovalMode, Block, ChatSummary,
-        ChatView, ConnectBy, ConnectState, CreditHistoryView, CreditsView,
-        ErrorKind, ErrorView, HomeView, ModelView, NwcWallet, PayMethod,
-        PaymentState, PortalView, RoutineView, ScheduleView, SessionStep,
-        SessionTask, SessionView, SettingsView,
+        ChatView, CodeTask, ConnectBy, ConnectState, CreditHistoryView,
+        CreditsView, EmailChange, ErrorKind, ErrorView, HomeView, ModelView,
+        NwcWallet, PayMethod, PaymentState, PortalView, RoutineView,
+        ScheduleView, SessionStep, SessionTask, SessionView, SettingsView,
     },
 };
 
@@ -169,6 +169,13 @@ pub(crate) enum Session {
         task: SessionTask,
         step: SessionStep,
     },
+    /// A sign-up or a sign-in by email, until the code mailed to `email`
+    /// is entered.
+    AwaitingCode {
+        task: CodeTask,
+        email: String,
+        error: Option<ErrorView>,
+    },
     /// A new account, until its recovery code is saved.
     RecoveryCode {
         code: Secret,
@@ -199,6 +206,8 @@ pub(crate) struct Account {
     pub changing_password: bool,
     /// A `delete_account` under way, or why the last was refused.
     pub deletion: Option<AccountDeletion>,
+    /// A change of the email under way, or why the last was refused.
+    pub email_change: Option<EmailChange>,
     /// Shared with the tasks working for this unlock.
     pub keys: Arc<Keys>,
     /// Names this unlock, so that a task working for an earlier one, or for
@@ -343,6 +352,9 @@ impl State {
             | Intent::DiscardSignUp
             | Intent::SignIn { .. }
             | Intent::Recover { .. }
+            | Intent::EnterCode { .. }
+            | Intent::ResendCode
+            | Intent::CancelCode
             | Intent::Unlock { .. }
             | Intent::Lock
             | Intent::SignOut
@@ -360,6 +372,46 @@ impl State {
                 }
                 account.deletion = Some(AccountDeletion::Stretching);
                 vec![Effect::Account(intent)]
+            }
+            Intent::SetEmail { .. }
+            | Intent::ConfirmEmail { .. }
+            | Intent::RemoveEmail => {
+                let Session::Ready(account) = &mut self.session else {
+                    return Vec::new();
+                };
+                // One change at a time. A code is confirmed only once mailed,
+                // and an email removed only if there is one.
+                let next = match (&intent, &account.email_change) {
+                    (
+                        _,
+                        Some(
+                            EmailChange::Sending
+                            | EmailChange::Confirming
+                            | EmailChange::Removing,
+                        ),
+                    ) => return Vec::new(),
+                    (Intent::SetEmail { .. }, _) => EmailChange::Sending,
+                    (
+                        Intent::ConfirmEmail { .. },
+                        Some(EmailChange::AwaitingCode { .. }),
+                    ) => EmailChange::Confirming,
+                    (Intent::RemoveEmail, _) if account.email.is_some() =>
+                        EmailChange::Removing,
+                    _ => return Vec::new(),
+                };
+                account.email_change = Some(next);
+                vec![Effect::Account(intent)]
+            }
+            Intent::CancelEmailChange => {
+                if let Some(account) = self.session.account_mut()
+                    && let Some(
+                        EmailChange::AwaitingCode { .. }
+                        | EmailChange::Refused { .. },
+                    ) = account.email_change
+                {
+                    account.email_change = None;
+                }
+                Vec::new()
             }
             Intent::DismissAccountDeletion => {
                 if let Some(account) = self.session.account_mut()
@@ -444,10 +496,17 @@ impl State {
                 step: *step,
                 steps: task.steps().to_vec(),
             },
+            Session::AwaitingCode { task, email, error } =>
+                SessionView::AwaitingCode {
+                    task: *task,
+                    email: email.clone(),
+                    error: error.clone(),
+                },
             Session::RecoveryCode { code, account } =>
                 SessionView::RecoveryCode {
                     account: account.number.to_string(),
                     code: code.clone(),
+                    email: account.email.clone(),
                 },
             Session::Ready(account) => SessionView::Ready {
                 account: AccountView {
@@ -455,6 +514,7 @@ impl State {
                     email: account.email.clone(),
                     changing_password: account.changing_password,
                     deletion: account.deletion.clone(),
+                    email_change: account.email_change.clone(),
                     sync: account.state.sync_view(),
                 },
             },
@@ -501,6 +561,7 @@ impl Session {
             | Self::Failed { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
+            | Self::AwaitingCode { .. }
             | Self::Locked { .. } => None,
         }
     }
@@ -515,6 +576,7 @@ impl Session {
             | Self::Failed { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
+            | Self::AwaitingCode { .. }
             | Self::Locked { .. } => None,
         }
     }
@@ -530,6 +592,7 @@ impl Session {
             | Self::Failed { .. }
             | Self::SignedOut { .. }
             | Self::Working { .. }
+            | Self::AwaitingCode { .. }
             | Self::Locked { .. } => None,
         }
     }
@@ -873,8 +936,14 @@ impl Account {
             | Intent::SignOut
             | Intent::ChangePassword { .. }
             | Intent::DeleteAccount { .. }
-            | Intent::DismissAccountDeletion =>
-                unreachable!("The session's intents"),
+            | Intent::DismissAccountDeletion
+            | Intent::EnterCode { .. }
+            | Intent::ResendCode
+            | Intent::CancelCode
+            | Intent::SetEmail { .. }
+            | Intent::ConfirmEmail { .. }
+            | Intent::CancelEmailChange
+            | Intent::RemoveEmail => unreachable!("The session's intents"),
         };
         // The answer a turn waits for wakes its home, as does a routine on
         // while unattended wakes are, for its home to leave its alarm. Only

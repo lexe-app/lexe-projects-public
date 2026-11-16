@@ -37,6 +37,15 @@ pub enum SessionView {
         /// The task's steps, in order, of which `step` is one.
         steps: Vec<SessionStep>,
     },
+    /// A sign-up or a sign-in by email, waiting for the code mailed to
+    /// `email`: `enter_code` sends it, `resend_code` mails a new one, and
+    /// `cancel_code` gives up.
+    AwaitingCode {
+        task: CodeTask,
+        email: String,
+        /// Why the last code was refused, as with kind `bad_code`.
+        error: Option<ErrorView>,
+    },
     /// A new account's recovery code, shown once. The UI asks the user to
     /// write it down, then sends `recovery_code_saved`.
     RecoveryCode {
@@ -44,6 +53,8 @@ pub enum SessionView {
         account: String,
         /// The code, in groups of four letters and digits.
         code: Secret,
+        /// The email the account signs in with, if it has one.
+        email: Option<String>,
     },
     /// Signed in and unlocked.
     Ready { account: AccountView },
@@ -62,6 +73,16 @@ pub enum SessionView {
         /// Why the last unlock failed.
         error: Option<ErrorView>,
     },
+}
+
+/// What a mailed code is for, while the session is `awaiting_code`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CodeTask {
+    SignUp,
+    SignIn,
 }
 
 /// What a session that is `working` works on.
@@ -122,6 +143,8 @@ pub struct AccountView {
     pub changing_password: bool,
     /// A `delete_account` under way, or why the last was refused.
     pub deletion: Option<AccountDeletion>,
+    /// A change of the email under way, or why the last was refused.
+    pub email_change: Option<EmailChange>,
     /// How this device's copy of the account's log stands.
     pub sync: SyncView,
 }
@@ -139,6 +162,29 @@ pub enum AccountDeletion {
     Deleting,
     /// Refused, or unanswered, so the account is as it was. Asking again
     /// is safe: an account already deleted counts as done.
+    Refused { error: ErrorView },
+}
+
+/// Where a change of the account's email is, tagged by its `kind`. Once
+/// it is done, the account's `email` shows the new one, or none.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EmailChange {
+    /// Asking lexe.bot to mail a code to the new email.
+    Sending,
+    /// Waiting for the code mailed to `email`, which `confirm_email` sends.
+    AwaitingCode {
+        email: String,
+        /// Why the last code was refused, as with kind `bad_code`.
+        error: Option<ErrorView>,
+    },
+    /// Asking lexe.bot to take the code.
+    Confirming,
+    /// Asking lexe.bot to remove the email.
+    Removing,
+    /// Refused, or unanswered, so the email is as it was.
     Refused { error: ErrorView },
 }
 
@@ -366,6 +412,17 @@ impl ErrorView {
         Self::new(ErrorKind::AccountDeleted, "Your account was deleted.")
     }
 
+    /// A mailed code refused: wrong, expired or used.
+    pub(crate) fn bad_code() -> Self {
+        Self::new(ErrorKind::BadCode, "That code is wrong or has expired.")
+    }
+
+    /// An email refused, as another account signs in with it.
+    pub(crate) fn email_taken() -> Self {
+        let message = "That email signs in to another account";
+        Self::new(ErrorKind::Email, message)
+    }
+
     /// A deletion of the account refused while a payment is under way.
     pub(crate) fn payment_pending() -> Self {
         let message = "A payment is under way. Try again in a few minutes.";
@@ -397,12 +454,17 @@ impl ErrorView {
 pub enum ErrorKind {
     /// A new password breaks the rules: too short, too long, or too weak.
     Password,
-    /// Not a 10-digit account number.
+    /// What a sign-in names is neither a 10-digit account number nor an
+    /// email.
     AccountNumber,
-    /// Not a recovery code, or another account's.
+    /// Not a recovery code, or one that no account has.
     RecoveryCode,
-    /// The account number or the password is wrong.
+    /// The account's number or email, or the password, is wrong.
     BadLogin,
+    /// A mailed code that is wrong, expired or used.
+    BadCode,
+    /// Not an email, or one that another account signs in with.
+    Email,
     /// Too many attempts; try again later.
     RateLimited,
     /// Signing up needs an invite, and this one is wrong or used.

@@ -809,6 +809,7 @@ mod bench {
             email: None,
             changing_password: false,
             deletion: None,
+            email_change: None,
             keys: Arc::new(keys),
             epoch: 0,
             state,

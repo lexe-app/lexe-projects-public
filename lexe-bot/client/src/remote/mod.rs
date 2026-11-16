@@ -624,6 +624,7 @@ impl Ctx {
             email: account.email.clone(),
             changing_password: false,
             deletion: None,
+            email_change: None,
             keys: Arc::new(keys),
             epoch,
             state,

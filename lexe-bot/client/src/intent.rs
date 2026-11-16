@@ -20,9 +20,11 @@ use crate::view::{ApprovalMode, NwcWallet, PayMethod, ScheduleView};
 pub enum Intent {
     // --- Account --- //
     /// Creates an account. A password that breaks the rules fails at once,
-    /// with an error of kind `password`.
+    /// with an error of kind `password`. With an email, it mails a code
+    /// there, and the session is `awaiting_code`.
     SignUp {
         password: Secret,
+        /// The email the account signs in with, if any.
         email: Option<String>,
         /// The invite that signing up needs, except on a dev server.
         invite: Option<String>,
@@ -33,20 +35,32 @@ pub enum Intent {
     /// Forgets a sign-up this device began and didn't finish, so that the
     /// next `sign_up` starts another.
     DiscardSignUp,
-    /// Signs in to an existing account on this device.
+    /// Signs in to an existing account on this device. By email, once the
+    /// password is right, it mails a code there, and the session is
+    /// `awaiting_code`.
     SignIn {
-        /// As typed: ten digits, spaces allowed.
-        account: String,
+        /// As typed: the account's email, or its number, ten digits with
+        /// spaces allowed.
+        name: String,
         password: Secret,
     },
-    /// Signs in with the recovery code, and sets a new password.
+    /// Signs in with the recovery code alone, and sets a new password.
     Recover {
-        /// As typed: ten digits, spaces allowed.
-        account: String,
         /// As typed: case, spaces and dashes don't matter.
         code: Secret,
         password: Secret,
     },
+    /// Sends the code mailed, while the session is `awaiting_code`.
+    EnterCode {
+        /// As typed: case, spaces and dashes don't matter.
+        code: Secret,
+    },
+    /// Mails a new code, in place of the last, while the session is
+    /// `awaiting_code`.
+    ResendCode,
+    /// Gives up on the code, while the session is `awaiting_code`: it is
+    /// then `signed_out`.
+    CancelCode,
     /// The user wrote down the recovery code.
     RecoveryCodeSaved,
     Unlock {
@@ -69,6 +83,21 @@ pub enum Intent {
     },
     /// Clears a `deletion` that was refused.
     DismissAccountDeletion,
+    /// Mails a code to `email`, which becomes the account's email once
+    /// `confirm_email` sends the code. The account's `email_change` shows
+    /// how it goes.
+    SetEmail {
+        email: String,
+    },
+    /// The code that `set_email` mailed.
+    ConfirmEmail {
+        /// As typed: case, spaces and dashes don't matter.
+        code: Secret,
+    },
+    /// Forgets an `email_change` that awaits its code or was refused.
+    CancelEmailChange,
+    /// Removes the account's email, so that its number alone signs in.
+    RemoveEmail,
 
     // --- Chats --- //
     /// Shows a chat, or none.
@@ -257,9 +286,9 @@ pub enum Intent {
     },
 }
 
-/// A secret of the user's: a password, a recovery code, a pairing code or a
-/// wallet's connection string. The core exposes it only where it is used, and
-/// its `Debug` shows nothing of it.
+/// A secret of the user's: a password, a recovery code, a code mailed to
+/// them, a pairing code or a wallet's connection string. The core exposes it
+/// only where it is used, and its `Debug` shows nothing of it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(transparent)]

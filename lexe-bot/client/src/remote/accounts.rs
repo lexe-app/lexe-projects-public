@@ -39,7 +39,10 @@ use crate::{
         Ctx, StoredAccount, TaskError, Unlocked, auth_request, http::ApiError,
         sessions::MadeHome,
     },
-    view::{AccountDeletion, ErrorKind, ErrorView, SessionStep, SessionTask},
+    view::{
+        AccountDeletion, EmailChange, ErrorKind, ErrorView, SessionStep,
+        SessionTask,
+    },
 };
 
 /// What a password stretched into.
@@ -89,13 +92,10 @@ impl Ctx {
                 email,
                 invite,
             } => self.sign_up(password, email, invite).await,
-            Intent::SignIn { account, password } =>
-                self.sign_in(account, password).await,
-            Intent::Recover {
-                account,
-                code,
-                password,
-            } => self.recover(account, code, password).await,
+            Intent::SignIn { name, password } =>
+                self.sign_in(name, password).await,
+            Intent::Recover { code, password } =>
+                self.recover(code, password).await,
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.lock_account().await,
             Intent::SignOut => self.sign_out().await,
@@ -103,6 +103,9 @@ impl Ctx {
                 self.change_password(current, password).await,
             Intent::DeleteAccount { password } =>
                 self.delete_account(password).await,
+            Intent::SetEmail { .. }
+            | Intent::ConfirmEmail { .. }
+            | Intent::RemoveEmail => self.refuse_email_change(),
             Intent::DiscardSignUp => {
                 if let Err(e) = self.keep_sign_up(None).await {
                     self.error(e);
@@ -123,6 +126,9 @@ impl Ctx {
         let epoch = self.begin().await;
         let task = SessionTask::SignUp;
         let signed_up = async {
+            if email.is_some() {
+                return Err(TaskError::Other(no_email(ErrorKind::Email)));
+            }
             self.clear_leftover().await?;
             let unfinished = self.load_sign_up().await?;
             self.step(epoch, task, SessionStep::Stretching);
@@ -396,12 +402,17 @@ impl Ctx {
         Ok(())
     }
 
-    async fn sign_in(&self, account: String, password: Secret) {
+    async fn sign_in(&self, name: String, password: Secret) {
         let epoch = self.begin().await;
         let task = SessionTask::SignIn;
         let signed_in = async {
+            if name.contains('@') {
+                return Err(TaskError::Other(no_email(
+                    ErrorKind::AccountNumber,
+                )));
+            }
             self.clear_leftover().await?;
-            let number = parse_number(&account)?;
+            let number = parse_number(&name)?;
             self.step(epoch, task, SessionStep::Contacting);
             let request = LoginStartRequest::Account(number);
             let start = self
@@ -451,12 +462,11 @@ impl Ctx {
         }
     }
 
-    async fn recover(&self, account: String, code: Secret, password: Secret) {
+    async fn recover(&self, code: Secret, password: Secret) {
         let epoch = self.begin().await;
         let task = SessionTask::Recover;
         let recovered = async {
             self.clear_leftover().await?;
-            let number = parse_number(&account)?;
             let seed =
                 BotSeed::from_recovery_code(code.expose()).map_err(|e| {
                     TaskError::Other(ErrorView::new(
@@ -468,21 +478,21 @@ impl Ctx {
                 .map_err(TaskError::Other)?;
             let keys = Keys::new(seed);
 
-            // The seed's account key proves the account is the code's.
+            // The seed's account key proves the account, whose number the
+            // server then tells.
             self.step(epoch, task, SessionStep::Contacting);
             let token = self.token_for(&keys).await.map_err(|e| match e {
                 TaskError::Api(e)
-                    if e.bot_kind().is_some_and(|kind| {
-                        kind != BotErrorKind::AccountDeleted
-                    }) =>
-                    TaskError::Other(not_this_account()),
+                    if e.bot_kind() == Some(BotErrorKind::NotFound) =>
+                    TaskError::Other(ErrorView::new(
+                        ErrorKind::RecoveryCode,
+                        "No account has this recovery code",
+                    )),
                 e => e,
             })?;
             let found =
                 self.bot.get::<BotAccount>("/account", Some(&token)).await?;
-            if found.account != number {
-                return Err(TaskError::Other(not_this_account()));
-            }
+            let number = found.account;
 
             self.step(epoch, task, SessionStep::Stretching);
             let kdf = KdfParams::from_rng(&mut SysRng::new());
@@ -727,6 +737,18 @@ impl Ctx {
         }
     }
 
+    /// Refuses a change to the account's email, which this client can't
+    /// make yet.
+    fn refuse_email_change(&self) {
+        let Some(me) = self.lock().unlocked.clone() else {
+            return;
+        };
+        let error = no_email(ErrorKind::Email);
+        let refused = Some(EmailChange::Refused { error });
+        let ctx = self.with_me(Some(me));
+        ctx.update_account(|account| account.email_change = refused);
+    }
+
     // --- Helpers --- //
 
     /// Clears what a sign-out whose clear failed left on the device: the
@@ -826,6 +848,7 @@ fn parse_number(account: &str) -> Result<AccountNumber, TaskError> {
     })
 }
 
-fn not_this_account() -> ErrorView {
-    ErrorView::new(ErrorKind::RecoveryCode, "Not this account's recovery code")
+/// An email refused, as an error of `kind`, until lexe.bot mails codes.
+fn no_email(kind: ErrorKind) -> ErrorView {
+    ErrorView::new(kind, "This server doesn't take an email yet")
 }
