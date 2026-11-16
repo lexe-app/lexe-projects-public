@@ -12,7 +12,7 @@
 //!
 //! The routes, with the [`Scope`] each takes, and body → response:
 //!
-//! - `POST /v1/signup/code`: [`EmailRequest`] → [`FlowResponse`].
+//! - `POST /v1/signup/code`: [`SignupCodeRequest`] → [`FlowResponse`].
 //! - `POST /v1/signup`, signed: [`SignedRequest`] of [`SignupRequest`] →
 //!   [`SignupResponse`].
 //! - `POST /v1/login/start`: [`LoginStartRequest`] → [`LoginStartResponse`].
@@ -293,9 +293,10 @@ pub struct LoginCodeRequest {
 /// `POST /v1/login/finish`: proves the password, and for a sign-in by email
 /// the mailbox, with a code from `POST /v1/login/code`. `BadLogin` for a
 /// wrong password, then `BadCode` for a wrong code. Rate limited per IP and
-/// per account.
+/// per account. A body with fields of both, or a code by number, is refused,
+/// as no variant has them all.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum LoginFinishRequest {
     Account {
         account: AccountNumber,
@@ -364,7 +365,18 @@ pub struct Account {
 
 // --- Mailed codes --- //
 
-/// `POST /v1/signup/code` and `POST /v1/account/email/code`: mails a code
+/// `POST /v1/signup/code`: mails a code for [`SignupRequest::email`] to
+/// `email`. An address that an account signs in with is mailed a notice
+/// instead, under the same answer. Where signups need an invite, a bad or
+/// missing one is refused first, with `InviteRequired`, before any mail;
+/// the sign-up then uses it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignupCodeRequest {
+    pub email: String,
+    pub invite: Option<String>,
+}
+
+/// `POST /v1/account/email/code`: mails a code for `PUT /v1/account/email`
 /// to `email`. An address that another account signs in with is mailed a
 /// notice instead, under the same answer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1753,6 +1765,8 @@ mod test {
             &LoginStartRequest::Email("a@b.co".to_owned()),
             json!({ "email": "a@b.co" }),
         );
+        let both = json!({ "account": 1_234_567_890, "email": "a@b.co" });
+        assert!(serde_json::from_value::<LoginStartRequest>(both).is_err());
         let auth_secret = || AuthSecret::new(Secret::new([1; 32]));
         let login_code = LoginCodeRequest {
             email: "a@b.co".to_owned(),
@@ -1782,13 +1796,21 @@ mod test {
         assert_eq!(serde_json::to_value(&finish).unwrap(), by_email);
         let parse = serde_json::from_value::<LoginFinishRequest>;
         assert!(matches!(
-            parse(by_number),
+            parse(by_number.clone()),
             Ok(LoginFinishRequest::Account { .. })
         ));
         assert!(matches!(
             parse(by_email.clone()),
             Ok(LoginFinishRequest::Email { .. })
         ));
+        // Fields of both, a code by number, and by email no code.
+        let code = by_email["code"].clone();
+        let mut both = by_email.clone();
+        both["account"] = json!(1_234_567_890);
+        assert!(parse(both).is_err());
+        let mut by_number_with_code = by_number.clone();
+        by_number_with_code["code"] = code;
+        assert!(parse(by_number_with_code).is_err());
         by_email.as_object_mut().unwrap().remove("code");
         assert!(parse(by_email).is_err());
 
@@ -1886,6 +1908,13 @@ mod test {
 
     #[test]
     fn mailed_code_json_snapshots() {
+        assert_round_trips(
+            &SignupCodeRequest {
+                email: "a@b.co".to_owned(),
+                invite: Some("invite".to_owned()),
+            },
+            json!({ "email": "a@b.co", "invite": "invite" }),
+        );
         assert_round_trips(
             &EmailRequest {
                 email: "a@b.co".to_owned(),
