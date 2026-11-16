@@ -41,6 +41,7 @@ pub mod view;
 
 mod account;
 mod blocks;
+mod email;
 #[cfg(feature = "fake")]
 pub mod fake;
 mod keys;

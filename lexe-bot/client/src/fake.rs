@@ -14,8 +14,10 @@
 //!   recovery code for a new, empty account. Recovering takes any well-formed
 //!   recovery code.
 //! - Signing up with an email, or in with one, mails [`MAILED_CODE`] there,
-//!   which the session then awaits; any other code is wrong. Setting the
-//!   account's email mails it likewise, and removing it takes a moment.
+//!   which the session then awaits; any other code is wrong. `resend_code`
+//!   mails it again once, and is then refused, as too many codes were sent.
+//!   Setting the account's email mails it likewise, and removing it takes a
+//!   moment.
 //! - "Cloud" sleeps until a request, a focus or `wake` wakes it, through each
 //!   step of a wake. "Work laptop" is a machine home this device isn't paired
 //!   with: it answers requests, but streams nothing until paired with
@@ -74,6 +76,7 @@ use crate::{
     account::{AccountState, Credits, Purchase, RefusedWake},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     credit,
+    email::check_email,
     intent::{Intent, Secret},
     keys::Keys,
     password::check_password,
@@ -471,6 +474,9 @@ struct CodeFlow {
     email: String,
     /// Its code expired, so that each is wrong until a new one is mailed.
     spent: bool,
+    /// Its code was mailed again, after which it isn't, as too many were
+    /// sent.
+    resent: bool,
 }
 
 impl CodeFlow {
@@ -479,6 +485,7 @@ impl CodeFlow {
             task,
             email: email.to_owned(),
             spent: false,
+            resent: false,
         }
     }
 
@@ -903,17 +910,27 @@ impl Ctx {
         }
     }
 
-    /// Mails a new code in place of the last, which may have expired.
+    /// Mails a new code in place of the last, which may have expired, once:
+    /// after that, refuses, as too many codes were sent. The new code is
+    /// mailed at once, so that one entered meanwhile is taken, as the real
+    /// client's intents run in turn.
     async fn resend_code(&self) {
-        self.platform.sleep(Self::LATENCY).await;
-        let session = {
+        let refused = {
             let mut world = self.lock();
             let Some(flow) = world.code.as_mut() else {
                 return;
             };
-            flow.spent = false;
-            flow.session(None)
+            let refused = flow.resent;
+            if !refused {
+                flow.resent = true;
+                flow.spent = false;
+            }
+            refused
         };
+        self.platform.sleep(Self::LATENCY).await;
+        let error = refused.then(Self::too_many_codes);
+        let session = self.lock().code.as_ref().map(|flow| flow.session(error));
+        let Some(session) = session else { return };
         self.update(|current| {
             if let Session::AwaitingCode { .. } = current {
                 *current = session;
@@ -989,11 +1006,10 @@ impl Ctx {
         self.platform.sleep(Duration::from_millis(500)).await;
         let change = match helpers::email(&email, ErrorKind::Email) {
             Err(error) => EmailChange::Refused { error },
-            Ok(_) if self.scenario == Scenario::EmailRefused => {
-                let message = "Too many codes were sent. Try again in an hour.";
-                let error = ErrorView::new(ErrorKind::RateLimited, message);
-                EmailChange::Refused { error }
-            }
+            Ok(_) if self.scenario == Scenario::EmailRefused =>
+                EmailChange::Refused {
+                    error: Self::too_many_codes(),
+                },
             Ok(email) if self.lock().email.as_ref() == Some(&email) => {
                 let message = "That is the account's email already";
                 let error = ErrorView::new(ErrorKind::Email, message);
@@ -1304,6 +1320,12 @@ impl Ctx {
             self.platform.sleep(Self::LATENCY).await;
             self.upload();
         }
+    }
+
+    /// Why a code isn't mailed.
+    fn too_many_codes() -> ErrorView {
+        let message = "Too many codes were sent. Try again in an hour.";
+        ErrorView::new(ErrorKind::RateLimited, message)
     }
 
     /// What a network failure gives.
@@ -3708,14 +3730,7 @@ mod helpers {
         email: &str,
         kind: ErrorKind,
     ) -> Result<String, ErrorView> {
-        let email = email.trim().to_lowercase();
-        let valid = email.split_once('@').is_some_and(|(user, domain)| {
-            !user.is_empty() && domain.contains('.') && !domain.contains('@')
-        });
-        match valid {
-            true => Ok(email),
-            false => Err(ErrorView::new(kind, "Not an email address")),
-        }
+        Ok(check_email(email, kind)?.to_lowercase())
     }
 
     /// Whether `code`, as typed, is [`MAILED_CODE`]: case, spaces and
@@ -4225,6 +4240,28 @@ mod test {
             )
         })
         .await;
+    }
+
+    /// `resend_code` mails the code again once, then is refused. Each
+    /// refusal ends with an update that shows it, even one the same as the
+    /// last: the error clears while the code is asked for.
+    #[tokio::test(start_paused = true)]
+    async fn refuses_a_code_mailed_again_twice() {
+        let task = CodeTask::SignIn;
+        let refused = || Some(Ctx::too_many_codes());
+        let client = client(Scenario::CodeSignIn);
+        let mut ui = Ui::new(&client);
+        ui.until("awaiting", awaiting(task, EMAIL, None)).await;
+        client.dispatch(Intent::ResendCode);
+        // Mailed again, which shows nothing new.
+        tokio::time::sleep(Ctx::LATENCY * 2).await;
+
+        client.dispatch(Intent::ResendCode);
+        ui.until("refused", awaiting(task, EMAIL, refused())).await;
+        client.dispatch(Intent::ResendCode);
+        ui.until("cleared", awaiting(task, EMAIL, None)).await;
+        ui.until("refused again", awaiting(task, EMAIL, refused()))
+            .await;
     }
 
     /// The email is set by the code mailed to it, one change at a time, and

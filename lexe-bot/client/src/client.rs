@@ -353,13 +353,20 @@ impl State {
             | Intent::SignIn { .. }
             | Intent::Recover { .. }
             | Intent::EnterCode { .. }
-            | Intent::ResendCode
             | Intent::CancelCode
             | Intent::Unlock { .. }
             | Intent::Lock
             | Intent::SignOut
             | Intent::ChangePassword { .. }
             | Intent::UseHere => vec![Effect::Account(intent)],
+            Intent::ResendCode => {
+                // The last error clears while a code is asked for, so that
+                // a refusal shows anew, even one the same as the last.
+                if let Session::AwaitingCode { error, .. } = &mut self.session {
+                    *error = None;
+                }
+                vec![Effect::Account(intent)]
+            }
             Intent::DeleteAccount { .. } => {
                 let Session::Ready(account) = &mut self.session else {
                     return Vec::new();

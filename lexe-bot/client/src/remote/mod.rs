@@ -49,6 +49,7 @@ use crate::{
     keys::{Device, Keys},
     platform::{BoxFuture, Lease, Platform, PlatformError, SocketMessage},
     remote::{
+        accounts::{AwaitingCode, EmailFlow},
         http::{ApiError, Http},
         outbox::Keep,
         sessions::Command,
@@ -94,6 +95,11 @@ struct Shared {
     token: Option<Token>,
     /// lexe.cloud's for the user key.
     cloud_token: Option<Token>,
+    /// A sign-up or a sign-in by email, while the session awaits its code.
+    awaiting: Option<AwaitingCode>,
+    /// The new email that the unlocked account's `set_email` mailed a code
+    /// to.
+    email_flow: Option<EmailFlow>,
     /// Counts the ends of unlocked sessions, and the starts of attempts to
     /// open one: what a task working for an earlier one finds changed.
     epoch: u64,
@@ -764,6 +770,8 @@ impl Ctx {
             shared.unlocked = None;
             shared.token = None;
             shared.cloud_token = None;
+            shared.awaiting = None;
+            shared.email_flow = None;
             shared.sessions.clear();
             shared.waking.clear();
             shared.starting.clear();
@@ -1014,6 +1022,16 @@ impl TaskError {
     /// so: see [`ApiError::unanswered`].
     fn unanswered(&self) -> bool {
         matches!(self, Self::Api(e) if e.unanswered())
+    }
+
+    /// `e`, from a request that sent an address typed in a field of kind
+    /// `field`: lexe.bot's refusal of the address shows under that field.
+    fn in_field(e: ApiError, field: ErrorKind) -> Self {
+        match e.bot_kind() {
+            Some(BotErrorKind::Rejection) =>
+                Self::Other(ErrorView::new(field, e.to_string())),
+            _ => Self::Api(e),
+        }
     }
 
     /// What to tell the user.

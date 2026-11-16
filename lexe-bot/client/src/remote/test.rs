@@ -3,6 +3,7 @@
 //! as the servers would, from the core crates' models.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
@@ -21,22 +22,25 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, AuthResponse, BotErrorKind, ConnectFlow,
         ConnectStarted, ConnectState as FlowState, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeleteAccountRequest,
-        DeletedDesktop, ErrorData, ErrorResponse, HomeStatus, LiveStart,
-        LogEntry, LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, NwcCompleteRequest, NwcPasteRequest,
-        NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
-        PayMethod as WirePayMethod, Payment, PaymentPurpose,
-        PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
-        PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
-        ReadResponse, SealedRecord, SetPasswordRequest, SignedPayload,
-        SignedRequest, SignupResponse, TokenMessage, TopUpRequest,
-        WalletKind as WireWalletKind, WalletStanding as WireStanding,
-        WalletStatus,
+        DeletedDesktop, EmailRequest, ErrorData, ErrorResponse, FlowResponse,
+        HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
+        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
+        NwcWallet as WireNwcWallet, Offer, PayMethod as WirePayMethod, Payment,
+        PaymentPurpose, PaymentState as WireState, Period, PlanCheckoutRequest,
+        PlanState, PlanStatus, PortalResponse, PutDesktopRequest,
+        PutHomeRequest, ReadResponse, SealedRecord, SetPasswordRequest,
+        SignedPayload, SignedRequest, SignupCodeRequest, SignupResponse,
+        TokenMessage, TopUpRequest, WalletKind as WireWalletKind,
+        WalletStanding as WireStanding, WalletStatus,
     },
     ids::{
         AccountNumber, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
     },
-    keys::{AgentSecret, BotSeed, HomeKey, KdfParams, SealedSeed, SessionPsk},
+    keys::{
+        AgentSecret, AuthSecret, BotSeed, HomeKey, KdfParams, SealedSeed,
+        SessionPsk,
+    },
     log::{
         Body, Gate, Home, HomeKind, Node, Outcome, Payload, Record, RecordRef,
         Request, Routine, RoutineRun, Schedule,
@@ -106,12 +110,12 @@ use crate::{
     update::Update,
     view::{
         AccountDeletion, ApprovalMode, Block, BlockContent, ChatSummary,
-        ComputerView, ConnectBy, ConnectState, ConnectView, CreditKind,
-        DeletionState, DepositView, EmailChange, ErrorKind, ErrorView,
-        HomeState, MissedView, NextComputer, NotKeptReason, NwcWallet,
-        PairingState, PayMethod, PaymentState, PlanAction, PortalView,
-        RenewsBy, RunView, ScheduleView, SessionStep, SessionTask, SessionView,
-        SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
+        CodeTask, ComputerView, ConnectBy, ConnectState, ConnectView,
+        CreditKind, DeletionState, DepositView, EmailChange, ErrorKind,
+        ErrorView, HomeState, MissedView, NextComputer, NotKeptReason,
+        NwcWallet, PairingState, PayMethod, PaymentState, PlanAction,
+        PortalView, RenewsBy, RunView, ScheduleView, SessionStep, SessionTask,
+        SessionView, SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
         WalletStanding, WalletView, WhyOut,
     },
 };
@@ -121,12 +125,20 @@ use crate::{
 /// lexe.bot's backend and lexe.cloud, in memory.
 #[derive(Default)]
 struct Servers {
-    /// Every request's body, in order.
+    /// Every request's URL, and its body, in order.
+    urls: Vec<String>,
     bodies: Vec<Vec<u8>>,
     /// How many requests and sockets the clients made.
     requests: u32,
     /// The invite a signup needs, if any.
     invite: Option<String>,
+    /// The flows of mailed codes, by id, and every mail sent, in order: to
+    /// whom, and its code, or `None` for a notice that the address is
+    /// taken.
+    mail_flows: BTreeMap<String, MailFlow>,
+    mailbox: Vec<(String, Option<String>)>,
+    /// Refuses to mail any code, as lexe.bot's limits do.
+    mail_limited: bool,
     /// How many signups to answer that another is under way.
     pending_signups: u32,
     accounts: BTreeMap<AccountNumber, FakeAccount>,
@@ -291,6 +303,24 @@ struct FakeAccount {
     kdf: KdfParams,
     auth_hash: [u8; 32],
     sealed_seed: SealedSeed,
+    email: Option<String>,
+}
+
+/// A mailed code's flow, as lexe.bot keeps it.
+struct MailFlow {
+    purpose: MailPurpose,
+    email: String,
+    /// `None` where a notice went in its place, so that no code redeems it.
+    code: Option<String>,
+    /// The wrong codes it takes before it ends; none once used or expired.
+    tries: u32,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum MailPurpose {
+    SignUp,
+    SignIn(AccountNumber),
+    SetEmail(AccountNumber),
 }
 
 #[derive(Clone)]
@@ -334,9 +364,15 @@ impl Servers {
             _ if gone => Err(account_gone()),
             (Method::Get, "/v1/cloud/sponsor") =>
                 Ok(json!({ "sponsor_pk": sponsor_pk() })),
+            (Method::Post, "/v1/signup/code") => self.signup_code(&body),
             (Method::Post, "/v1/signup") => self.signup(&body, now),
             (Method::Post, "/v1/login/start") => self.login_start(&body),
+            (Method::Post, "/v1/login/code") => self.login_code(&body),
             (Method::Post, "/v1/login/finish") => self.login_finish(&body),
+            (Method::Post, "/v1/account/email/code") =>
+                self.email_code(bearer, &body),
+            (Method::Put, "/v1/account/email") => self.set_email(bearer, &body),
+            (Method::Delete, "/v1/account/email") => self.remove_email(bearer),
             (Method::Post, "/v1/auth") => self.auth(&body, now),
             (Method::Get, "/v1/account") => self.account(bearer),
             (Method::Get, "/v1/credits") => self.credits_page(
@@ -444,14 +480,27 @@ impl Servers {
         let Ok(SignedPayload::Signup(signup)) = signed.verify(now) else {
             return Err(refused(400, BotErrorKind::BadSignedRequest, "signup"));
         };
-        if self.invite.is_some() && signup.invite != self.invite {
-            let kind = BotErrorKind::InviteRequired;
-            return Err(refused(403, kind, "An invite is required"));
+        // Before the code, whose flow a sign-up that went through spent.
+        if self
+            .accounts
+            .values()
+            .any(|account| account.pk == signup.pk)
+        {
+            let kind = BotErrorKind::AccountExists;
+            return Err(refused(409, kind, "The key has an account"));
         }
+        self.check_invite(signup.invite.as_ref())?;
         if self.pending_signups > 0 {
             self.pending_signups -= 1;
             let kind = BotErrorKind::SignupPending;
             return Err(refused(409, kind, "Another signup is under way"));
+        }
+        let email = signup
+            .email
+            .map(|code| self.redeem(MailPurpose::SignUp, &code))
+            .transpose()?;
+        if let Some(email) = &email {
+            self.untaken(email)?;
         }
         let cloud = signup.cloud.expect("A cloud home");
         let grant = cloud.grant.verify(now).expect("A signed grant");
@@ -469,6 +518,7 @@ impl Servers {
                 kdf: signup.kdf,
                 auth_hash: signup.auth_secret.sha256(),
                 sealed_seed: signup.sealed_seed,
+                email,
             },
         );
         Ok(json!(SignupResponse { account: number }))
@@ -477,7 +527,10 @@ impl Servers {
     fn login_start(&mut self, body: &[u8]) -> Answer {
         let account = match parse::<LoginStartRequest>(body)? {
             LoginStartRequest::Account(number) => self.live_account(number),
-            LoginStartRequest::Email(_) => None,
+            LoginStartRequest::Email(email) => {
+                let email = normalized(&email)?;
+                self.email_account(&email).map(|(_, account)| account)
+            }
         };
         let kdf = account
             .map(|a| a.kdf.clone())
@@ -493,7 +546,15 @@ impl Servers {
             } => self
                 .live_account(account)
                 .filter(|a| a.auth_hash == auth_secret.sha256()),
-            LoginFinishRequest::Email { .. } => None,
+            LoginFinishRequest::Email {
+                email,
+                auth_secret,
+                code,
+            } => {
+                let (number, _) = self.login(&email, &auth_secret)?;
+                self.redeem(MailPurpose::SignIn(number), &code)?;
+                self.accounts.get(&number)
+            }
         };
         let account = account
             .ok_or_else(|| refused(401, BotErrorKind::BadLogin, "Bad login"))?;
@@ -501,6 +562,184 @@ impl Servers {
             sealed_seed: account.sealed_seed.clone(),
             sealed_wallet_seed: None,
         }))
+    }
+
+    /// Mails a sign-up code, once the invite passes.
+    fn signup_code(&mut self, body: &[u8]) -> Answer {
+        let request = parse::<SignupCodeRequest>(body)?;
+        self.check_invite(request.invite.as_ref())?;
+        let email = normalized(&request.email)?;
+        let taken = self.email_account(&email).is_some();
+        self.mail(MailPurpose::SignUp, email, taken)
+    }
+
+    /// Mails a sign-in code, once the password is the account's.
+    fn login_code(&mut self, body: &[u8]) -> Answer {
+        let request = parse::<LoginCodeRequest>(body)?;
+        let (number, email) =
+            self.login(&request.email, &request.auth_secret)?;
+        self.mail(MailPurpose::SignIn(number), email, false)
+    }
+
+    fn email_code(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+        let number = bot_account(bearer)?;
+        let email = normalized(&parse::<EmailRequest>(body)?.email)?;
+        if self.accounts[&number].email.as_ref() == Some(&email) {
+            let kind = BotErrorKind::Rejection;
+            return Err(refused(400, kind, "That's your email already"));
+        }
+        let taken = self.email_account(&email).is_some();
+        self.mail(MailPurpose::SetEmail(number), email, taken)
+    }
+
+    fn set_email(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+        let number = bot_account(bearer)?;
+        let code = parse::<MailedCode>(body)?;
+        let email = self.redeem(MailPurpose::SetEmail(number), &code)?;
+        self.untaken(&email)?;
+        self.accounts.get_mut(&number).unwrap().email = Some(email);
+        Ok(json!({}))
+    }
+
+    fn remove_email(&mut self, bearer: Option<Bearer>) -> Answer {
+        let number = bot_account(bearer)?;
+        self.accounts.get_mut(&number).unwrap().email = None;
+        Ok(json!({}))
+    }
+
+    /// The live account that signs in with `email`, and its number.
+    fn email_account(
+        &self,
+        email: &str,
+    ) -> Option<(AccountNumber, &FakeAccount)> {
+        let email = email.trim().to_lowercase();
+        let (number, _) = self
+            .accounts
+            .iter()
+            .find(|(_, account)| account.email.as_ref() == Some(&email))?;
+        Some((*number, self.live_account(*number)?))
+    }
+
+    /// `InviteRequired` unless `invite` is the one asked for, if any.
+    fn check_invite(
+        &self,
+        invite: Option<&String>,
+    ) -> Result<(), (u16, ErrorResponse)> {
+        match self.invite.is_some() && invite != self.invite.as_ref() {
+            true => {
+                let kind = BotErrorKind::InviteRequired;
+                Err(refused(403, kind, "An invite is required"))
+            }
+            false => Ok(()),
+        }
+    }
+
+    /// The account that signs in with `email` under `auth_secret`, and its
+    /// address. `BadLogin` otherwise, an unknown address included.
+    fn login(
+        &self,
+        email: &str,
+        auth_secret: &AuthSecret,
+    ) -> Result<(AccountNumber, String), (u16, ErrorResponse)> {
+        let (number, account) = self
+            .email_account(email)
+            .filter(|(_, a)| a.auth_hash == auth_secret.sha256())
+            .ok_or_else(|| refused(401, BotErrorKind::BadLogin, "Bad login"))?;
+        Ok((number, account.email.clone().unwrap()))
+    }
+
+    /// Mails a code for `purpose` to `email`, or where it is `taken` a
+    /// notice in its place: its flow either way. `RateLimited` while
+    /// `mail_limited`.
+    fn mail(
+        &mut self,
+        purpose: MailPurpose,
+        email: String,
+        taken: bool,
+    ) -> Answer {
+        if self.mail_limited {
+            let kind = BotErrorKind::RateLimited;
+            return Err(refused(429, kind, "Too many codes were sent"));
+        }
+        let code = (!taken).then(|| {
+            let [a, b] = SysRng::new().gen_bytes::<2>().map(u32::from);
+            format!("{:04}-{:04}", a * 39 % 10_000, b * 41 % 10_000)
+        });
+        self.mailbox.push((email.clone(), code.clone()));
+        let flow = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
+        let mail_flow = MailFlow {
+            purpose,
+            email,
+            code,
+            tries: 5,
+        };
+        self.mail_flows.insert(flow.clone(), mail_flow);
+        Ok(json!(FlowResponse { flow }))
+    }
+
+    /// The address of the flow that `mailed` redeems for `purpose`, ignoring
+    /// case, `-` and whitespace. `BadCode` otherwise, and a wrong code costs
+    /// one of the flow's tries.
+    fn redeem(
+        &mut self,
+        purpose: MailPurpose,
+        mailed: &MailedCode,
+    ) -> Result<String, (u16, ErrorResponse)> {
+        let bad = || refused(403, BotErrorKind::BadCode, "Wrong code");
+        let flow = self.mail_flows.get_mut(&mailed.flow);
+        let flow = flow
+            .filter(|flow| flow.purpose == purpose && flow.tries > 0)
+            .ok_or_else(bad)?;
+        let bare = |code: &str| {
+            let code = code.chars().filter(|c| *c != '-' && !c.is_whitespace());
+            code.collect::<String>().to_lowercase()
+        };
+        if flow.code.as_deref().map(bare) != Some(bare(&mailed.code)) {
+            flow.tries -= 1;
+            return Err(bad());
+        }
+        flow.tries = 0;
+        Ok(flow.email.clone())
+    }
+
+    /// `EmailTaken` if another account signs in with `email` now.
+    fn untaken(&self, email: &str) -> Result<(), (u16, ErrorResponse)> {
+        match self
+            .accounts
+            .values()
+            .any(|a| a.email.as_deref() == Some(email))
+        {
+            true => Err(refused(409, BotErrorKind::EmailTaken, "Taken")),
+            false => Ok(()),
+        }
+    }
+
+    /// The last code mailed to `email`.
+    fn code_for(&self, email: &str) -> String {
+        let mail = self.mailbox.iter().rev().find(|(to, _)| to == email);
+        mail.and_then(|(_, code)| code.clone()).expect("A code")
+    }
+
+    /// Ends every flow, as 10 minutes do.
+    fn expire_codes(&mut self) {
+        for flow in self.mail_flows.values_mut() {
+            flow.tries = 0;
+        }
+    }
+
+    /// Gives `email` to another account, as one that signs up with it
+    /// does.
+    fn take_email(&mut self, email: &str) {
+        let key = ed25519::KeyPair::from_seed(&SysRng::new().gen_bytes());
+        let account = FakeAccount {
+            pk: *key.public_key(),
+            kdf: KdfParams::from_rng(&mut SysRng::new()),
+            auth_hash: [0; 32],
+            sealed_seed: SealedSeed(Vec::new()),
+            email: Some(email.to_owned()),
+        };
+        let number = AccountNumber::from_rng(&mut SysRng::new());
+        self.accounts.insert(number, account);
     }
 
     fn auth(&mut self, body: &[u8], now: u64) -> Answer {
@@ -550,7 +789,7 @@ impl Servers {
         });
         Ok(json!(BotAccount {
             account,
-            email: None,
+            email: self.accounts[&account].email.clone(),
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
@@ -1404,6 +1643,26 @@ fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, (u16, ErrorResponse)> {
         .map_err(|e| refused(400, BotErrorKind::Rejection, &e.to_string()))
 }
 
+/// `email` as lexe.bot keeps it, trimmed and lowercased, if it is one. As
+/// lexe.bot's, the check is stricter than the device's: ASCII, with no dot
+/// beside another.
+fn normalized(email: &str) -> Result<String, (u16, ErrorResponse)> {
+    let email = email.trim().to_lowercase();
+    let valid = email.is_ascii()
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            local.split('.').all(|run| !run.is_empty())
+                && domain.contains('.')
+                && domain.split('.').all(|label| !label.is_empty())
+        });
+    match valid {
+        true => Ok(email),
+        false => {
+            let message = "That doesn't look like an email address";
+            Err(refused(400, BotErrorKind::Rejection, message))
+        }
+    }
+}
+
 fn refused(status: u16, kind: BotErrorKind, msg: &str) -> (u16, ErrorResponse) {
     (status, ErrorResponse::new(kind, msg))
 }
@@ -1882,6 +2141,7 @@ impl Platform for TestPlatform {
             }
             let mut servers = servers.lock().unwrap();
             servers.requests += 1;
+            servers.urls.push(request.url.clone());
             servers.bodies.extend(request.body.clone());
             let response = servers.handle(&request, now);
             if request.url.ends_with("/v1/signup") && servers.lose_signup_answer
@@ -5035,26 +5295,114 @@ async fn recovers() {
     watch.until("unlocked", Watch::ready).await;
 }
 
-/// Until lexe.bot mails codes, an email is refused plainly, before any
-/// request: at sign-up, at sign-in, and as the account's.
+// --- Signing up and in by email --- //
+
+const EMAIL: &str = "someone@example.com";
+
+/// Awaiting a code for `task` mailed to `email`, with an error of `kind`.
+fn awaiting(
+    task: CodeTask,
+    email: &str,
+    kind: Option<ErrorKind>,
+) -> impl Fn(&Watch) -> bool {
+    move |w| match &w.session {
+        Some(SessionView::AwaitingCode {
+            task: t,
+            email: e,
+            error,
+        }) =>
+            *t == task && e == email && error.as_ref().map(|e| e.kind) == kind,
+        _ => false,
+    }
+}
+
+fn enter_code(code: &str) -> Intent {
+    let code = Secret::new(code);
+    Intent::EnterCode { code }
+}
+
+fn sign_up_with(email: &str) -> Intent {
+    Intent::SignUp {
+        password: Secret::new(PASSWORD),
+        email: Some(email.to_owned()),
+        invite: None,
+    }
+}
+
+fn sign_in_as(name: &str, password: &str) -> Intent {
+    Intent::SignIn {
+        name: name.to_owned(),
+        password: Secret::new(password),
+    }
+}
+
+/// Waits until the servers mailed `count` mails, and no more.
+async fn until_mailed(platform: &TestPlatform, count: usize) {
+    for _ in 0..500 {
+        let mailed = platform.servers().mailbox.len();
+        if mailed >= count {
+            return assert_eq!(mailed, count);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("The servers never mailed {count} mails");
+}
+
+/// Signs up with [`EMAIL`], and saves the recovery code: it, and the
+/// account's number.
+async fn signed_up_with_email(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+) -> (Secret, AccountNumber) {
+    watch.until("start", Watch::started).await;
+    client.dispatch(sign_up_with(EMAIL));
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch
+        .until("the code", |w| {
+            matches!(w.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+    let Some(SessionView::RecoveryCode { code, .. }) = watch.session.clone()
+    else {
+        unreachable!("Just matched");
+    };
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    (code, number)
+}
+
+/// The account's email, while it is ready.
+fn email_of(w: &Watch) -> Option<Option<&str>> {
+    match &w.session {
+        Some(SessionView::Ready { account }) => Some(account.email.as_deref()),
+        _ => None,
+    }
+}
+
+/// The email the device keeps for its account.
+async fn kept_email(platform: &TestPlatform) -> Option<String> {
+    let kept = platform.native.load("account".to_owned()).await.unwrap();
+    let kept = serde_json::from_slice::<Value>(&kept.unwrap()).unwrap();
+    kept["email"].as_str().map(str::to_owned)
+}
+
+/// An email that isn't one fails on the device, before any request: at
+/// sign-up, as a sign-in's name, and as the account's.
 #[tokio::test]
-async fn refuses_an_email_for_now() {
+async fn checks_an_email_before_sending_it() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     let requests = platform.servers().requests;
-    client.dispatch(Intent::SignUp {
-        password: Secret::new(PASSWORD),
-        email: Some("user@example.com".to_owned()),
-        invite: None,
-    });
+    client.dispatch(sign_up_with("someone@example"));
     watch
         .until("no sign-up", |w| w.signed_out_with(ErrorKind::Email))
         .await;
-    client.dispatch(Intent::SignIn {
-        name: "user@example.com".to_owned(),
-        password: Secret::new(PASSWORD),
-    });
+    client.dispatch(sign_in_as("someone@", PASSWORD));
     watch
         .until("no sign-in", |w| {
             w.signed_out_with(ErrorKind::AccountNumber)
@@ -5064,7 +5412,7 @@ async fn refuses_an_email_for_now() {
 
     sign_up(&client, &mut watch).await;
     client.dispatch(Intent::SetEmail {
-        email: "user@example.com".to_owned(),
+        email: "some one@example.com".to_owned(),
     });
     watch
         .until("no email", |w| match &w.session {
@@ -5076,6 +5424,565 @@ async fn refuses_an_email_for_now() {
             _ => false,
         })
         .await;
+    let urls = platform.servers().urls.clone();
+    assert!(urls.iter().all(|url| !url.contains("/v1/account/email")));
+}
+
+/// An address that the device takes but lexe.bot refuses shows under the
+/// field it was typed in: at sign-up, as a sign-in's name, and as the
+/// account's.
+#[tokio::test]
+async fn shows_a_refused_email_under_its_field() {
+    const MALFORMED: &str = "jöe@example.com";
+    let refused = |kind| {
+        let message = "That doesn't look like an email address";
+        Some(ErrorView::new(kind, message))
+    };
+    let signed_out = |kind| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::SignedOut { error, .. }) =>
+                *error == refused(kind),
+            _ => false,
+        }
+    };
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.dispatch(sign_up_with(MALFORMED));
+    watch
+        .until("no sign-up", signed_out(ErrorKind::Email))
+        .await;
+    client.dispatch(sign_in_as("a..b@example.com", PASSWORD));
+    watch
+        .until("no sign-in", signed_out(ErrorKind::AccountNumber))
+        .await;
+    let urls = platform.servers().urls.clone();
+    assert!(urls.iter().any(|url| url.ends_with("/v1/signup/code")));
+    assert!(urls.iter().any(|url| url.ends_with("/v1/login/start")));
+
+    sign_up(&client, &mut watch).await;
+    client.dispatch(Intent::SetEmail {
+        email: MALFORMED.to_owned(),
+    });
+    watch
+        .until("no email", |w| match &w.session {
+            Some(SessionView::Ready { account }) => matches!(
+                &account.email_change,
+                Some(EmailChange::Refused { error })
+                    if Some(error) == refused(ErrorKind::Email).as_ref()
+            ),
+            _ => false,
+        })
+        .await;
+}
+
+/// A sign-up with an email awaits the code mailed there, keeping nothing
+/// until it is entered. A wrong code, or one whose flow ended, awaits
+/// another, and `resend_code` mails a new one; the right one, as typed,
+/// makes the account with the address.
+#[tokio::test]
+async fn signs_up_with_a_mailed_code() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.dispatch(sign_up_with(&format!("  {EMAIL} ")));
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    let kept = || platform.native.load("sign-up".to_owned());
+    assert_eq!(kept().await.unwrap(), None);
+    assert!(platform.servers().accounts.is_empty());
+
+    let bad_code = Some(ErrorKind::BadCode);
+    client.dispatch(enter_code("not the code"));
+    watch
+        .until("a wrong code", awaiting(task, EMAIL, bad_code))
+        .await;
+    assert!(platform.servers().accounts.is_empty());
+    assert_eq!(kept().await.unwrap(), None);
+    let Some(SessionView::AwaitingCode { error, .. }) = &watch.session else {
+        unreachable!("Just matched");
+    };
+    assert_eq!(*error, Some(ErrorView::bad_code()));
+
+    // A flow that ended takes no code, until another is mailed.
+    platform.servers().expire_codes();
+    let code = platform.servers().code_for(EMAIL);
+    client.dispatch(enter_code(&code));
+    watch
+        .until("sent", |w| {
+            matches!(w.session, Some(SessionView::Working { .. }))
+        })
+        .await;
+    watch
+        .until("refused", awaiting(task, EMAIL, bad_code))
+        .await;
+    client.dispatch(Intent::ResendCode);
+    until_mailed(&platform, 2).await;
+    let code = platform.servers().code_for(EMAIL);
+    client.dispatch(enter_code(&format!(" {} ", code.to_uppercase())));
+    watch
+        .until("the recovery code", |w| {
+            matches!(
+                &w.session,
+                Some(SessionView::RecoveryCode { email: Some(email), .. })
+                    if email == EMAIL
+            )
+        })
+        .await;
+    let email = platform
+        .servers()
+        .accounts
+        .values()
+        .next()
+        .map(|a| a.email.clone());
+    assert_eq!(email.flatten().as_deref(), Some(EMAIL));
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch
+        .until("ready", |w| email_of(w) == Some(Some(EMAIL)))
+        .await;
+    assert_eq!(kept_email(&platform).await.as_deref(), Some(EMAIL));
+    assert_eq!(kept().await.unwrap(), None);
+}
+
+/// lexe.bot checks a sign-up's invite before it mails a code: on the first
+/// ask, whose refusal keeps nothing, and on each code mailed again, whose
+/// refusal ends the sign-up.
+#[tokio::test]
+async fn refuses_a_sign_up_for_its_invite_before_mailing() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    let no_invite = |w: &Watch| match &w.session {
+        Some(SessionView::SignedOut {
+            error: Some(error),
+            sign_up_unfinished: false,
+        }) => error.kind == ErrorKind::Invite,
+        _ => false,
+    };
+    let kept = || platform.native.load("sign-up".to_owned());
+    platform.servers().invite = Some("Let me in".to_owned());
+    client.dispatch(sign_up_with(EMAIL));
+    watch.until("no invite", no_invite).await;
+    assert!(platform.servers().mailbox.is_empty());
+    assert_eq!(kept().await.unwrap(), None);
+
+    client.dispatch(Intent::SignUp {
+        password: Secret::new(PASSWORD),
+        email: Some(EMAIL.to_owned()),
+        invite: Some("Let me in".to_owned()),
+    });
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    client.dispatch(Intent::ResendCode);
+    until_mailed(&platform, 2).await;
+    platform.servers().invite = Some("Another".to_owned());
+    client.dispatch(Intent::ResendCode);
+    watch.until("no invite on resending", no_invite).await;
+    assert_eq!(platform.servers().mailbox.len(), 2);
+    assert_eq!(kept().await.unwrap(), None);
+}
+
+/// Each refused `resend_code` ends with an update that shows it, even one
+/// the same as the last: the error clears while the code is asked for.
+#[tokio::test]
+async fn shows_each_refused_resend() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.dispatch(sign_up_with(EMAIL));
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    platform.servers().mail_limited = true;
+    let limited = Some(ErrorKind::RateLimited);
+    client.dispatch(Intent::ResendCode);
+    watch.until("refused", awaiting(task, EMAIL, limited)).await;
+    client.dispatch(Intent::ResendCode);
+    watch.until("cleared", awaiting(task, EMAIL, None)).await;
+    watch
+        .until("refused again", awaiting(task, EMAIL, limited))
+        .await;
+}
+
+/// A sign-up whose address another account takes before the code is
+/// entered is refused for good, saying so. One whose invite stopped
+/// passing since the code was mailed is refused once it is entered, and
+/// goes again from the form, with a new code.
+#[tokio::test]
+async fn refuses_a_sign_up_by_email() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.dispatch(sign_up_with(EMAIL));
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    platform.servers().take_email(EMAIL);
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch
+        .until("taken", |w| match &w.session {
+            Some(SessionView::SignedOut {
+                error: Some(error),
+                sign_up_unfinished: false,
+            }) => *error == ErrorView::email_taken(),
+            _ => false,
+        })
+        .await;
+
+    // The invite is checked again once the code is entered, whose refusal
+    // doesn't spend it.
+    const OTHER: &str = "other@example.com";
+    client.dispatch(sign_up_with(OTHER));
+    watch.until("awaiting", awaiting(task, OTHER, None)).await;
+    platform.servers().invite = Some("Let me in".to_owned());
+    let code = platform.servers().code_for(OTHER);
+    client.dispatch(enter_code(&code));
+    watch
+        .until("no invite", |w| match &w.session {
+            Some(SessionView::SignedOut {
+                error: Some(error),
+                sign_up_unfinished: false,
+            }) => error.kind == ErrorKind::Invite,
+            _ => false,
+        })
+        .await;
+    let tries = |servers: &Servers| {
+        let flows = servers.mail_flows.values();
+        flows
+            .filter(|flow| flow.email == OTHER)
+            .map(|f| f.tries)
+            .sum::<u32>()
+    };
+    assert_eq!(tries(&platform.servers()), 5);
+
+    client.dispatch(Intent::SignUp {
+        password: Secret::new(PASSWORD),
+        email: Some(OTHER.to_owned()),
+        invite: Some("Let me in".to_owned()),
+    });
+    watch
+        .until("awaiting again", awaiting(task, OTHER, None))
+        .await;
+    assert_ne!(platform.servers().code_for(OTHER), code);
+    client.dispatch(enter_code(&platform.servers().code_for(OTHER)));
+    watch
+        .until("the recovery code", |w| {
+            matches!(w.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+}
+
+/// A sign-up with an email whose answer was lost after it went through is
+/// finished with its password and no new code: lexe.bot answers for the
+/// account key before it looks at a code, whose flow is spent.
+#[tokio::test]
+async fn finishes_a_sign_up_by_email_whose_answer_was_lost() {
+    let (client, platform) = client();
+    platform.servers().lose_signup_answer = true;
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.dispatch(sign_up_with(EMAIL));
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch
+        .until("the lost answer", |w| match &w.session {
+            Some(SessionView::SignedOut {
+                error: Some(error),
+                sign_up_unfinished: true,
+            }) => error.kind == ErrorKind::Network,
+            _ => false,
+        })
+        .await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+
+    // The form, sent again, finishes it.
+    let mailed = platform.servers().mailbox.len();
+    client.dispatch(sign_up_with(EMAIL));
+    watch
+        .until("the recovery code", |w| {
+            matches!(
+                &w.session,
+                Some(SessionView::RecoveryCode { account, email, .. })
+                    if *account == number.to_string()
+                        && email.as_deref() == Some(EMAIL)
+            )
+        })
+        .await;
+    assert_eq!(platform.servers().mailbox.len(), mailed);
+    assert_eq!(platform.servers().accounts.len(), 1);
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+    let kept = platform.native.load("sign-up".to_owned()).await.unwrap();
+    assert_eq!(kept, None);
+}
+
+/// A sign-in by email awaits the code that lexe.bot mails once it takes
+/// the password. A wrong code awaits another, the right one signs in to
+/// the account, whose number lexe.bot tells, and a password lexe.bot no
+/// longer takes is refused. By number, a sign-in takes no code.
+#[tokio::test]
+async fn signs_in_by_email_with_a_mailed_code() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let (_, number) =
+        signed_up_with_email(&client, &platform, &mut watch).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+
+    let typed = "  Someone@Example.com ";
+    client.dispatch(sign_in_as(typed, "not the password at all"));
+    watch
+        .until("a wrong password", |w| {
+            w.signed_out_with(ErrorKind::BadLogin)
+        })
+        .await;
+    let mailed = platform.servers().mailbox.len();
+    let as_typed = "Someone@Example.com";
+    client.dispatch(sign_in_as(typed, PASSWORD));
+    let task = CodeTask::SignIn;
+    watch
+        .until("awaiting", awaiting(task, as_typed, None))
+        .await;
+    assert_eq!(platform.servers().mailbox.len(), mailed + 1);
+    let bad_code = Some(ErrorKind::BadCode);
+    client.dispatch(enter_code("not the code"));
+    watch
+        .until("a wrong code", awaiting(task, as_typed, bad_code))
+        .await;
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch
+        .until("signed in", |w| email_of(w) == Some(Some(EMAIL)))
+        .await;
+    let Some(SessionView::Ready { account }) = &watch.session else {
+        unreachable!("Just matched");
+    };
+    assert_eq!(account.number, number.to_string());
+    assert_eq!(kept_email(&platform).await.as_deref(), Some(EMAIL));
+
+    // A password changed elsewhere since the code was mailed.
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    client.dispatch(sign_in_as(EMAIL, PASSWORD));
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    platform
+        .servers()
+        .accounts
+        .get_mut(&number)
+        .unwrap()
+        .auth_hash = [0; 32];
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch
+        .until("refused", |w| w.signed_out_with(ErrorKind::BadLogin))
+        .await;
+}
+
+/// A sign-in by number takes no code, whether or not the account has an
+/// email.
+#[tokio::test]
+async fn signs_in_by_number_with_no_code() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let (_, number) =
+        signed_up_with_email(&client, &platform, &mut watch).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    let mailed = platform.servers().mailbox.len();
+    client.dispatch(sign_in_as(&number.to_string(), PASSWORD));
+    watch
+        .until("signed in", |w| email_of(w) == Some(Some(EMAIL)))
+        .await;
+    assert_eq!(platform.servers().mailbox.len(), mailed);
+}
+
+/// A sign-in's code whose flow ended takes no code, until `resend_code`
+/// mails a new one, which lexe.bot sends only for the password.
+#[tokio::test]
+async fn mails_a_sign_in_code_again() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    signed_up_with_email(&client, &platform, &mut watch).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    client.dispatch(sign_in_as(EMAIL, PASSWORD));
+    let task = CodeTask::SignIn;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    platform.servers().expire_codes();
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    let bad_code = Some(ErrorKind::BadCode);
+    watch
+        .until("refused", awaiting(task, EMAIL, bad_code))
+        .await;
+    let mailed = platform.servers().mailbox.len();
+    client.dispatch(Intent::ResendCode);
+    until_mailed(&platform, mailed + 1).await;
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch.until("signed in", Watch::ready).await;
+}
+
+/// What the password stretched into, held while a code is awaited, is
+/// dropped when the code is given up on, at a sign-out, by another task
+/// and at the task's end: a code entered after any of them sends nothing.
+/// It is never kept, nor in a view.
+#[tokio::test]
+async fn drops_the_stretched_password() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let mut updates = client.subscribe();
+    signed_up_with_email(&client, &platform, &mut watch).await;
+    let task = CodeTask::SignIn;
+    // How many stretched passwords the client holds.
+    let held = || super::accounts::STRETCHED.with(Cell::get);
+    let awaited = async |watch: &mut Watch| {
+        client.dispatch(sign_in_as(EMAIL, PASSWORD));
+        watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+        assert_eq!(held(), 1);
+    };
+    // A code entered once the attempt is over sends nothing.
+    let signing_in = || {
+        let urls = platform.servers().urls.clone();
+        let signing_in = |url: &&String| {
+            url.contains("/v1/login/") || url.contains("/v1/signup")
+        };
+        urls.iter().filter(signing_in).count()
+    };
+    let ignored = async |watch: &mut Watch| {
+        assert_eq!(held(), 0);
+        let asked = signing_in();
+        client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+        client.dispatch(Intent::ResendCode);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(signing_in(), asked);
+        assert!(!matches!(
+            watch.session,
+            Some(SessionView::AwaitingCode { .. })
+        ));
+    };
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+
+    awaited(&mut watch).await;
+    client.dispatch(Intent::CancelCode);
+    watch.until("given up", signed_out(true)).await;
+    ignored(&mut watch).await;
+
+    awaited(&mut watch).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    ignored(&mut watch).await;
+
+    awaited(&mut watch).await;
+    client.dispatch(Intent::Lock);
+    watch.until("given up", signed_out(true)).await;
+    ignored(&mut watch).await;
+
+    awaited(&mut watch).await;
+    let number = platform
+        .servers()
+        .accounts
+        .keys()
+        .next()
+        .unwrap()
+        .to_string();
+    client.dispatch(sign_in_as(&number, PASSWORD));
+    watch.until("signed in by number", Watch::ready).await;
+    ignored(&mut watch).await;
+
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    awaited(&mut watch).await;
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch.until("signed in", Watch::ready).await;
+    ignored(&mut watch).await;
+
+    // The auth secret the password stretches to, as the requests sent it.
+    let bodies = platform.servers().bodies.clone();
+    let secrets = bodies
+        .iter()
+        .filter_map(|body| serde_json::from_slice::<Value>(body).ok())
+        .filter_map(|body| Some(body.get("auth_secret")?.as_str()?.to_owned()))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(secrets.len(), 1);
+    let mut sent = Vec::new();
+    while let Some(Some(update)) = updates.next().now_or_never() {
+        sent.push(format!("{update:?}"));
+        sent.push(serde_json::to_string(&update).unwrap());
+    }
+    let written = platform.written.lock().unwrap();
+    for secret in &secrets {
+        assert!(sent.iter().all(|update| !update.contains(secret.as_str())));
+        assert!(written.iter().all(|value| !holds(value, secret)));
+    }
+}
+
+/// The account's email is set by the code mailed to the new address, and
+/// removed, here and in what the device keeps, as lexe.bot has it. A wrong
+/// code awaits another, an address taken meanwhile is refused, and so is
+/// the account's own.
+#[tokio::test]
+async fn sets_and_removes_the_email() {
+    let (client, platform, mut watch) = signed_up().await;
+    let change = |w: &Watch| match &w.session {
+        Some(SessionView::Ready { account }) => account.email_change.clone(),
+        _ => None,
+    };
+    let set = |email: &str| Intent::SetEmail {
+        email: email.to_owned(),
+    };
+    let confirm = |code: &str| Intent::ConfirmEmail {
+        code: Secret::new(code),
+    };
+    let awaiting = |email: &str, error: Option<ErrorView>| {
+        let awaiting = EmailChange::AwaitingCode {
+            email: email.to_owned(),
+            error,
+        };
+        move |w: &Watch| change(w).as_ref() == Some(&awaiting)
+    };
+
+    let typed = "Someone@Example.com";
+    client.dispatch(set(&format!(" {typed} ")));
+    watch.until("awaiting", awaiting(typed, None)).await;
+    client.dispatch(confirm("not the code"));
+    let bad_code = Some(ErrorView::bad_code());
+    watch.until("a wrong code", awaiting(typed, bad_code)).await;
+    client.dispatch(confirm(&platform.servers().code_for(EMAIL)));
+    watch
+        .until("set", |w| {
+            email_of(w) == Some(Some(EMAIL)) && change(w).is_none()
+        })
+        .await;
+    assert_eq!(kept_email(&platform).await.as_deref(), Some(EMAIL));
+
+    // The account's own address, and one taken once its code was mailed.
+    client.dispatch(set(EMAIL));
+    watch
+        .until("its own", |w| {
+            matches!(change(w), Some(EmailChange::Refused { .. }))
+        })
+        .await;
+    client.dispatch(Intent::CancelEmailChange);
+    watch.until("dismissed", |w| change(w).is_none()).await;
+    const OTHER: &str = "other@example.com";
+    client.dispatch(set(OTHER));
+    watch.until("awaiting", awaiting(OTHER, None)).await;
+    platform.servers().take_email(OTHER);
+    client.dispatch(confirm(&platform.servers().code_for(OTHER)));
+    let taken = Some(EmailChange::Refused {
+        error: ErrorView::email_taken(),
+    });
+    watch.until("taken", |w| change(w) == taken).await;
+    assert_eq!(email_of(&watch), Some(Some(EMAIL)));
+    client.dispatch(Intent::CancelEmailChange);
+    watch.until("dismissed", |w| change(w).is_none()).await;
+
+    client.dispatch(Intent::RemoveEmail);
+    watch
+        .until("removing", |w| change(w) == Some(EmailChange::Removing))
+        .await;
+    watch.until("removed", |w| email_of(w) == Some(None)).await;
+    assert_eq!(change(&watch), None);
+    assert_eq!(kept_email(&platform).await, None);
+    let number = *platform.servers().owners.values().next().unwrap();
+    assert_eq!(platform.servers().accounts[&number].email, None);
 }
 
 /// Waking the cloud home provisions its host with the `lexe-bot` service.

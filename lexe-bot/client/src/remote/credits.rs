@@ -12,7 +12,7 @@ use crate::{
 };
 
 impl Ctx {
-    /// Reads the account from the server, and shows its credit.
+    /// Reads the account from the server, and shows its credit and email.
     pub(super) async fn read_bot_account(
         &self,
     ) -> Result<BotAccount, TaskError> {
@@ -20,7 +20,11 @@ impl Ctx {
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
         let credits = Credits::from(&found);
-        let asleep = self.update_account(|a| a.state.read_credit(credits));
+        let asleep = self.update_account(|account| {
+            // The email follows lexe.bot's, which another device may change.
+            account.email = found.email.clone();
+            account.state.read_credit(credits)
+        });
         self.refusal_ended(asleep.unwrap_or_default());
         Ok(found)
     }

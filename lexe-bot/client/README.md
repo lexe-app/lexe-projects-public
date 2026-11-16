@@ -153,8 +153,9 @@ those of the real client.
   Recovering takes any well-formed recovery code.
 - Signing up with an email, or in with one once the password is right, mails
   the code `1234-5678` there, which the session then awaits; any other code
-  is wrong. Setting the account's email mails it likewise, and removing it
-  takes a moment.
+  is wrong. `resend_code` mails it again once, and is then refused with an
+  error of kind `rate_limited`. Setting the account's email mails it
+  likewise, and removing it takes a moment.
 - The account starts with three chats: a markdown reply, tool calls with an
   approval, and a report with an edited message, an email sent (an effect), and
   a failed turn.
@@ -363,10 +364,29 @@ as for a wrong password, and `recover` says that it was deleted.
 `recover` takes the recovery code alone: the code is the seed, whose account
 key proves the account, and lexe.bot then tells its number. A code that
 matches no account ends `signed_out` with an error of kind `recovery_code`.
-Until lexe.bot mails codes, the client refuses an email before any request:
-`sign_up` with one and `sign_in` by one end `signed_out` with an error of kind
-`email` and `account_number`, and `set_email` and `remove_email` end
-`refused`.
+An email that isn't an address fails on the device, before any request:
+`sign_up` and `sign_in` end `signed_out` with an error of kind `email` and
+`account_number`, and `set_email` ends `refused`. lexe.bot's check is
+stricter, and an address it refuses ends the same way, with its message. The
+client sends an email as typed, trimmed, and lexe.bot normalizes it.
+A sign-up or a sign-in by email awaits the code that lexe.bot mails, the
+latter only once lexe.bot takes the password. What the password stretched
+into is held in memory alone until the code is entered, or `cancel_code`, a
+sign-out, a lock or another sign-up, sign-in or recovery drops it.
+A wrong code, or one whose flow ended, awaits another, with an error of kind
+`bad_code`; `resend_code` mails a new one. It clears the error at once, so
+that its refusal shows anew, even one the same as the last. An address that
+another account took meanwhile ends a sign-up `signed_out`, and a change of
+the email `refused`, with an error of kind `email`. A sign-in whose password
+lexe.bot no longer takes ends `signed_out`, kind `bad_login`.
+Any other refusal of a sign-up by email ends `signed_out` as a sign-up's
+refusal does; the form, sent again, mails a new code. Its invite is checked
+before each code is mailed, by `resend_code` too, and again once the code is
+entered.
+A sign-up whose answer was lost after it went through finishes with its
+password and no code, as lexe.bot answers for the account key first.
+The account's `email` follows lexe.bot's, which each read of the account
+gives, and which the device keeps once it changes it.
 Every intent waits until the session has left `starting`, then runs.
 One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does

@@ -7,10 +7,11 @@ use std::time::Duration;
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AuthResponse, BotErrorKind, CloudSignup,
-        CloudSponsorResponse, DeleteAccountRequest, Empty, HomeStatus,
-        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, PutHomeRequest, SetPasswordRequest, SignedPayload,
-        SignedRequest, SignupRequest, SignupResponse,
+        CloudSponsorResponse, DeleteAccountRequest, EmailRequest, Empty,
+        FlowResponse, HomeStatus, LoginCodeRequest, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
+        PutHomeRequest, SetPasswordRequest, SignedPayload, SignedRequest,
+        SignupCodeRequest, SignupRequest, SignupResponse,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     client::Session,
+    email::check_email,
     intent::{Intent, Secret},
     keys::Keys,
     password::check_password,
@@ -40,15 +42,88 @@ use crate::{
         sessions::MadeHome,
     },
     view::{
-        AccountDeletion, EmailChange, ErrorKind, ErrorView, SessionStep,
-        SessionTask,
+        AccountDeletion, CodeTask, EmailChange, ErrorKind, ErrorView,
+        SessionStep, SessionTask,
     },
 };
 
-/// What a password stretched into.
-struct Stretched {
-    auth: AuthSecret,
-    unlock: UnlockKey,
+/// What a password stretched into, from which its auth secret and its
+/// unlock key derive.
+struct Stretched(StretchedPassword);
+
+#[cfg(test)]
+thread_local! {
+    /// How many stretched passwords are held on this thread, which a test
+    /// checks to prove that each is dropped.
+    pub(super) static STRETCHED: std::cell::Cell<i64> =
+        const { std::cell::Cell::new(0) };
+}
+
+impl Stretched {
+    fn new(stretched: StretchedPassword) -> Self {
+        #[cfg(test)]
+        STRETCHED.with(|held| held.set(held.get() + 1));
+        Self(stretched)
+    }
+
+    fn auth(&self) -> AuthSecret {
+        self.0.derive_auth_secret()
+    }
+
+    fn unlock(&self) -> UnlockKey {
+        self.0.derive_unlock_key()
+    }
+}
+
+#[cfg(test)]
+impl Drop for Stretched {
+    fn drop(&mut self) {
+        STRETCHED.with(|held| held.set(held.get() - 1));
+    }
+}
+
+/// A sign-up ready to send: its keys, its password stretched, and what the
+/// device keeps of it.
+struct SignUpAttempt {
+    keys: Keys,
+    stretched: Stretched,
+    unfinished: UnfinishedSignUp,
+    /// The sign-up this device began, which may have gone through.
+    repeated: bool,
+}
+
+/// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
+/// What the password stretched into is held here, in memory alone, until
+/// the code is entered or given up on, or the attempt `epoch` names ends.
+pub(super) struct AwaitingCode {
+    epoch: u64,
+    email: String,
+    /// The flow that the request for the code answered.
+    flow: String,
+    attempt: CodeAttempt,
+}
+
+enum CodeAttempt {
+    SignUp(Box<SignUpAttempt>),
+    SignIn {
+        kdf: KdfParams,
+        stretched: Stretched,
+    },
+}
+
+impl CodeAttempt {
+    fn task(&self) -> CodeTask {
+        match self {
+            Self::SignUp(_) => CodeTask::SignUp,
+            Self::SignIn { .. } => CodeTask::SignIn,
+        }
+    }
+}
+
+/// The new email that a `set_email` mailed a code to, with its flow.
+pub(super) struct EmailFlow {
+    email: String,
+    flow: String,
 }
 
 /// A sign-up begun on this device, as it keeps it until the sign-up
@@ -59,7 +134,6 @@ pub(super) struct UnfinishedSignUp {
     kdf: KdfParams,
     sealed_seed: SealedSeed,
     home: HomeId,
-    email: Option<String>,
     invite: Option<String>,
 }
 
@@ -96,6 +170,9 @@ impl Ctx {
                 self.sign_in(name, password).await,
             Intent::Recover { code, password } =>
                 self.recover(code, password).await,
+            Intent::EnterCode { code } => self.enter_code(code).await,
+            Intent::ResendCode => self.resend_code().await,
+            Intent::CancelCode => self.cancel_code(),
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.lock_account().await,
             Intent::SignOut => self.sign_out().await,
@@ -103,9 +180,9 @@ impl Ctx {
                 self.change_password(current, password).await,
             Intent::DeleteAccount { password } =>
                 self.delete_account(password).await,
-            Intent::SetEmail { .. }
-            | Intent::ConfirmEmail { .. }
-            | Intent::RemoveEmail => self.refuse_email_change(),
+            Intent::SetEmail { email } => self.set_email(email).await,
+            Intent::ConfirmEmail { code } => self.confirm_email(code).await,
+            Intent::RemoveEmail => self.remove_email().await,
             Intent::DiscardSignUp => {
                 if let Err(e) = self.keep_sign_up(None).await {
                     self.error(e);
@@ -117,6 +194,10 @@ impl Ctx {
 
     // --- Sign up and in --- //
 
+    /// Signs up: at once, or with an email once the code mailed there is
+    /// entered. A sign-up this device began and didn't finish is sent
+    /// again, under the same password; if it went through, its account is
+    /// done, with no code.
     async fn sign_up(
         &self,
         password: Secret,
@@ -124,116 +205,149 @@ impl Ctx {
         invite: Option<String>,
     ) {
         let epoch = self.begin().await;
-        let task = SessionTask::SignUp;
-        let signed_up = async {
-            if email.is_some() {
-                return Err(TaskError::Other(no_email(ErrorKind::Email)));
-            }
+        let prepared = async {
+            let email =
+                email.map(|email| check_email(&email, ErrorKind::Email));
+            let email = email.transpose().map_err(TaskError::Other)?;
             self.clear_leftover().await?;
-            let unfinished = self.load_sign_up().await?;
-            self.step(epoch, task, SessionStep::Stretching);
-            let (keys, stretched, unfinished, repeated) = match unfinished {
-                // The sign-up this device began, under the same password.
-                Some(unfinished) => {
-                    let kdf = unfinished.kdf.clone();
-                    let stretched = self.stretch(password, kdf).await?;
-                    let seed =
-                        stretched.unlock.open_seed(&unfinished.sealed_seed);
-                    let seed = seed.map_err(|_| {
-                        let message = "Not the password of the sign-up this \
-                                       device began";
-                        TaskError::Other(ErrorView::new(
-                            ErrorKind::BadLogin,
-                            message,
-                        ))
-                    })?;
-                    (Keys::new(seed), stretched, unfinished, true)
-                }
-                None => {
-                    check_password(password.expose(), email.as_deref())
-                        .map_err(TaskError::Other)?;
-                    let keys = Keys::from_rng(&mut SysRng::new());
-                    let kdf = KdfParams::from_rng(&mut SysRng::new());
-                    let stretched = self.stretch(password, kdf.clone()).await?;
-                    let rng = &mut SysRng::new();
-                    let unfinished = UnfinishedSignUp {
-                        kdf,
-                        sealed_seed: stretched
-                            .unlock
-                            .seal_seed(rng, &keys.seed),
-                        home: HomeId::from_rng(rng),
-                        email,
-                        invite,
-                    };
-                    // Kept before it is sent, so that a lost answer loses
-                    // nothing.
-                    self.keep_sign_up(Some(&unfinished)).await?;
-                    (keys, stretched, unfinished, false)
-                }
-            };
-
+            let attempt = self
+                .prepare_sign_up(epoch, password, email.as_deref(), invite)
+                .await?;
             // A sign-up repeated may have gone through already: the account
             // key then has its account.
-            self.step(epoch, task, SessionStep::Contacting);
-            let found = match repeated {
-                true => self.own_account(&keys).await?,
+            self.step(epoch, SessionTask::SignUp, SessionStep::Contacting);
+            let found = match attempt.repeated {
+                true => self.own_account(&attempt.keys).await?,
                 false => None,
             };
-            let number = match found {
-                Some(number) => number,
-                None => {
-                    let auth = stretched.auth;
-                    self.post_sign_up(&keys, &unfinished, auth).await?
+            Ok::<_, TaskError>((attempt, email, found))
+        };
+        let (attempt, email, found) = match prepared.await {
+            Ok(prepared) => prepared,
+            Err(e) => return self.sign_up_failed(epoch, e).await,
+        };
+
+        match (found, email) {
+            (Some(found), _) =>
+                self.signed_up(epoch, attempt, found.account, found.email)
+                    .await,
+            (None, None) => match self.post_sign_up(&attempt, None).await {
+                Ok(number) =>
+                    self.signed_up(epoch, attempt, number, None).await,
+                Err(e) => self.sign_up_failed(epoch, e).await,
+            },
+            (None, Some(email)) => {
+                let request = SignupCodeRequest {
+                    email: email.clone(),
+                    invite: attempt.unfinished.invite.clone(),
+                };
+                let mailed = self
+                    .bot
+                    .post::<_, FlowResponse>("/signup/code", &request, None)
+                    .await;
+                match mailed {
+                    Ok(mailed) => self.await_code(
+                        AwaitingCode {
+                            epoch,
+                            email,
+                            flow: mailed.flow,
+                            attempt: CodeAttempt::SignUp(Box::new(attempt)),
+                        },
+                        None,
+                    ),
+                    Err(e) => {
+                        let e = TaskError::in_field(e, ErrorKind::Email);
+                        self.sign_up_failed(epoch, e).await
+                    }
                 }
-            };
+            }
+        }
+    }
+
+    /// The sign-up to send: the one this device began, under the same
+    /// password, or a new one.
+    async fn prepare_sign_up(
+        &self,
+        epoch: u64,
+        password: Secret,
+        email: Option<&str>,
+        invite: Option<String>,
+    ) -> Result<SignUpAttempt, TaskError> {
+        let unfinished = self.load_sign_up().await?;
+        self.step(epoch, SessionTask::SignUp, SessionStep::Stretching);
+        if let Some(unfinished) = unfinished {
+            let kdf = unfinished.kdf.clone();
+            let stretched = self.stretch(password, kdf).await?;
+            let seed = stretched.unlock().open_seed(&unfinished.sealed_seed);
+            let seed = seed.map_err(|_| {
+                let message =
+                    "Not the password of the sign-up this device began";
+                TaskError::Other(ErrorView::new(ErrorKind::BadLogin, message))
+            })?;
+            return Ok(SignUpAttempt {
+                keys: Keys::new(seed),
+                stretched,
+                unfinished,
+                repeated: true,
+            });
+        }
+
+        check_password(password.expose(), email).map_err(TaskError::Other)?;
+        let keys = Keys::from_rng(&mut SysRng::new());
+        let kdf = KdfParams::from_rng(&mut SysRng::new());
+        let stretched = self.stretch(password, kdf.clone()).await?;
+        let rng = &mut SysRng::new();
+        let unfinished = UnfinishedSignUp {
+            kdf,
+            sealed_seed: stretched.unlock().seal_seed(rng, &keys.seed),
+            home: HomeId::from_rng(rng),
+            invite,
+        };
+        Ok(SignUpAttempt {
+            keys,
+            stretched,
+            unfinished,
+            repeated: false,
+        })
+    }
+
+    /// Keeps the account that `attempt` made, `number` with `email`, and
+    /// shows its recovery code; then the account is ready.
+    async fn signed_up(
+        &self,
+        epoch: u64,
+        attempt: SignUpAttempt,
+        number: AccountNumber,
+        email: Option<String>,
+    ) {
+        let SignUpAttempt {
+            keys, unfinished, ..
+        } = attempt;
+        let home = unfinished.home;
+        let opened = async {
             // Kept first, so that whatever is lost after, this device can
             // write the home's record again.
             let made = MadeHome {
                 account: number,
-                home: unfinished.home,
+                home,
             };
             self.keep_json(Self::MADE_HOME, Some(&made)).await?;
             let account = StoredAccount {
                 number,
-                email: unfinished.email,
+                email,
                 kdf: unfinished.kdf,
                 sealed_seed: unfinished.sealed_seed,
                 sealed_wallet_seed: None,
             };
             self.keep(epoch, &account, &keys).await?;
             self.keep_sign_up(None).await?;
-            Ok::<_, TaskError>((account, keys, unfinished.home))
-        };
-        let opened = async {
-            let (account, keys, home) = signed_up.await?;
             let code = keys.seed.recovery_code();
             let code = Secret::new(code.expose_secret().clone());
-            Ok::<_, TaskError>((self.open(&account, keys, epoch)?, code, home))
+            Ok::<_, TaskError>((self.open(&account, keys, epoch)?, code))
         };
-        let (mut account, code, home) = match opened.await {
+        let (mut account, code) = match opened.await {
             Ok(opened) => opened,
-            Err(TaskError::Stopped) => return,
-            Err(e) => {
-                // A request refused for a bad invite, or as malformed, made
-                // no account and never will, so the next sign-up is another.
-                // After any other answer, the account may yet be made from
-                // it, so its seed is kept.
-                let refused = match &e {
-                    TaskError::Api(e) => matches!(
-                        e.bot_kind(),
-                        Some(
-                            BotErrorKind::InviteRequired
-                                | BotErrorKind::Rejection
-                                | BotErrorKind::BadSignedRequest
-                        )
-                    ),
-                    _ => false,
-                };
-                if refused && let Err(e) = self.keep_sign_up(None).await {
-                    self.error(e);
-                }
-                return self.signed_out(epoch, e.view());
-            }
+            Err(e) => return self.sign_up_failed(epoch, e).await,
         };
 
         // The account starts with its cloud home, which the outbox adds to
@@ -255,14 +369,53 @@ impl Ctx {
         me.ready();
     }
 
-    /// Asks the server for the account of `keys`, sending the sign-up again,
-    /// with fresh times, if it has none: gives its number.
+    /// Shows why the sign-up that `epoch` names failed. One refused as
+    /// malformed, for a bad invite or code, or for an address taken, made no
+    /// account and never will, so the next sign-up is another. After any
+    /// other answer, the account may yet be made from it, so its seed is
+    /// kept.
+    async fn sign_up_failed(&self, epoch: u64, e: TaskError) {
+        if let TaskError::Stopped = e {
+            return;
+        }
+        if Self::made_no_account(&e)
+            && let Err(e) = self.keep_sign_up(None).await
+        {
+            self.error(e);
+        }
+        self.signed_out(epoch, e.view());
+    }
+
+    /// Whether lexe.bot refused a sign-up for good: it made no account.
+    fn made_no_account(e: &TaskError) -> bool {
+        let TaskError::Api(e) = e else {
+            return false;
+        };
+        matches!(
+            e.bot_kind(),
+            Some(
+                BotErrorKind::InviteRequired
+                    | BotErrorKind::Rejection
+                    | BotErrorKind::BadSignedRequest
+                    | BotErrorKind::BadCode
+                    | BotErrorKind::EmailTaken
+            )
+        )
+    }
+
+    /// Asks the server for the account of `attempt`'s keys, sending the
+    /// sign-up, with `code` for its email, if it has none: gives its number.
+    /// The device keeps the sign-up first, so that a lost answer loses
+    /// nothing.
     async fn post_sign_up(
         &self,
-        keys: &Keys,
-        unfinished: &UnfinishedSignUp,
-        auth_secret: AuthSecret,
+        attempt: &SignUpAttempt,
+        code: Option<MailedCode>,
     ) -> Result<AccountNumber, TaskError> {
+        let SignUpAttempt {
+            keys, unfinished, ..
+        } = attempt;
+        self.keep_sign_up(Some(unfinished)).await?;
         let grant = self.cloud_grant(keys).await?;
         let now = self.now_secs();
         let signup = SignupRequest {
@@ -270,10 +423,9 @@ impl Ctx {
             issued_at: now,
             agent_pk: *keys.agent.derive_agent_key_pair().public_key(),
             kdf: unfinished.kdf.clone(),
-            auth_secret,
+            auth_secret: attempt.stretched.auth(),
             sealed_seed: unfinished.sealed_seed.clone(),
-            // No code proves the address yet.
-            email: None,
+            email: code,
             cloud: Some(CloudSignup {
                 home: unfinished.home,
                 grant,
@@ -289,8 +441,10 @@ impl Ctx {
             Ok(response) => Ok(response.account),
             // It went through before, its answer lost, if the account key
             // has the account; else another key has the desktop.
-            Err(e) if e.bot_kind() == Some(BotErrorKind::AccountExists) =>
-                self.own_account(keys).await?.ok_or(TaskError::Api(e)),
+            Err(e) if e.bot_kind() == Some(BotErrorKind::AccountExists) => {
+                let found = self.own_account(keys).await?;
+                found.map(|found| found.account).ok_or(TaskError::Api(e))
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -338,11 +492,11 @@ impl Ctx {
         Ok(CloudSignedRequest::sign(&user_key, &grant))
     }
 
-    /// The number of the account `keys` sign for, if the server has one.
+    /// The account `keys` sign for, if the server has one.
     async fn own_account(
         &self,
         keys: &Keys,
-    ) -> Result<Option<AccountNumber>, TaskError> {
+    ) -> Result<Option<BotAccount>, TaskError> {
         let token = match self.token_for(keys).await {
             Ok(token) => token,
             Err(TaskError::Api(e))
@@ -351,7 +505,7 @@ impl Ctx {
             Err(e) => return Err(e),
         };
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
-        Ok(Some(found.await?.account))
+        Ok(Some(found.await?))
     }
 
     /// The sign-up this device began and hasn't finished, if any.
@@ -402,15 +556,15 @@ impl Ctx {
         Ok(())
     }
 
+    /// Signs in by the account's number, or by its email once the code
+    /// mailed there is entered.
     async fn sign_in(&self, name: String, password: Secret) {
         let epoch = self.begin().await;
+        if name.contains('@') {
+            return self.sign_in_by_email(epoch, name, password).await;
+        }
         let task = SessionTask::SignIn;
         let signed_in = async {
-            if name.contains('@') {
-                return Err(TaskError::Other(no_email(
-                    ErrorKind::AccountNumber,
-                )));
-            }
             self.clear_leftover().await?;
             let number = parse_number(&name)?;
             self.step(epoch, task, SessionStep::Contacting);
@@ -427,23 +581,13 @@ impl Ctx {
             self.step(epoch, task, SessionStep::Unlocking);
             let request = LoginFinishRequest::Account {
                 account: number,
-                auth_secret: stretched.auth,
+                auth_secret: stretched.auth(),
             };
             let sealed = self
                 .bot
                 .post::<_, LoginFinishResponse>("/login/finish", &request, None)
                 .await?;
-
-            // The server took the password, so a seed that doesn't open is
-            // the server's fault.
-            let seed = stretched
-                .unlock
-                .open_seed(&sealed.sealed_seed)
-                .map_err(|_| {
-                    TaskError::other(
-                        "The server's copy of the account doesn't open",
-                    )
-                })?;
+            let keys = Self::open_sealed(&stretched, &sealed)?;
             let account = StoredAccount {
                 number,
                 email: None,
@@ -451,7 +595,6 @@ impl Ctx {
                 sealed_seed: sealed.sealed_seed,
                 sealed_wallet_seed: sealed.sealed_wallet_seed,
             };
-            let keys = Keys::new(seed);
             self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys))
         };
@@ -459,6 +602,258 @@ impl Ctx {
             Ok((account, keys)) =>
                 self.unlocked(epoch, task, &account, keys).await,
             Err(e) => self.signed_out(epoch, e.view()),
+        }
+    }
+
+    /// Signs in by `email`: once lexe.bot takes the password, it mails a
+    /// code there, which the session then awaits.
+    async fn sign_in_by_email(
+        &self,
+        epoch: u64,
+        email: String,
+        password: Secret,
+    ) {
+        let task = SessionTask::SignIn;
+        let mailed = async {
+            let email = check_email(&email, ErrorKind::AccountNumber)
+                .map_err(TaskError::Other)?;
+            self.clear_leftover().await?;
+            self.step(epoch, task, SessionStep::Contacting);
+            let request = LoginStartRequest::Email(email.clone());
+            let start = self
+                .bot
+                .post::<_, LoginStartResponse>("/login/start", &request, None)
+                .await
+                .map_err(|e| {
+                    TaskError::in_field(e, ErrorKind::AccountNumber)
+                })?;
+
+            self.step(epoch, task, SessionStep::Stretching);
+            let stretched = self.stretch(password, start.kdf.clone()).await?;
+
+            // Proving the password to the server, which mails the code.
+            self.step(epoch, task, SessionStep::Unlocking);
+            let request = LoginCodeRequest {
+                email: email.clone(),
+                auth_secret: stretched.auth(),
+            };
+            let mailed = self
+                .bot
+                .post::<_, FlowResponse>("/login/code", &request, None)
+                .await?;
+            Ok::<_, TaskError>(AwaitingCode {
+                epoch,
+                email,
+                flow: mailed.flow,
+                attempt: CodeAttempt::SignIn {
+                    kdf: start.kdf,
+                    stretched,
+                },
+            })
+        };
+        match mailed.await {
+            Ok(awaiting) => self.await_code(awaiting, None),
+            Err(e) => self.signed_out(epoch, e.view()),
+        }
+    }
+
+    /// The keys that `sealed` holds, opened with the password that the
+    /// server took: a seed that doesn't open is the server's fault.
+    fn open_sealed(
+        stretched: &Stretched,
+        sealed: &LoginFinishResponse,
+    ) -> Result<Keys, TaskError> {
+        let seed = stretched.unlock().open_seed(&sealed.sealed_seed);
+        let seed = seed.map_err(|_| {
+            TaskError::other("The server's copy of the account doesn't open")
+        })?;
+        Ok(Keys::new(seed))
+    }
+
+    // --- The mailed code --- //
+
+    /// Awaits the code mailed for `awaiting`, showing `error`, unless its
+    /// attempt was overtaken.
+    fn await_code(&self, awaiting: AwaitingCode, error: Option<ErrorView>) {
+        let epoch = awaiting.epoch;
+        let session = Session::AwaitingCode {
+            task: awaiting.attempt.task(),
+            email: awaiting.email.clone(),
+            error,
+        };
+        {
+            let mut shared = self.lock();
+            if shared.epoch != epoch {
+                return;
+            }
+            shared.awaiting = Some(awaiting);
+        }
+        self.set_session_in(epoch, session);
+    }
+
+    /// What the session awaits a code for, unless its attempt was
+    /// overtaken.
+    fn take_awaiting(&self) -> Option<AwaitingCode> {
+        let mut shared = self.lock();
+        let awaiting = shared.awaiting.take()?;
+        (awaiting.epoch == shared.epoch).then_some(awaiting)
+    }
+
+    /// Ends the sign-up or the sign-in that awaits `code`. A wrong one, or
+    /// one whose flow ended, awaits another.
+    async fn enter_code(&self, code: Secret) {
+        let Some(awaiting) = self.take_awaiting() else {
+            return;
+        };
+        let AwaitingCode {
+            epoch,
+            email,
+            flow,
+            attempt,
+        } = awaiting;
+        let mailed = MailedCode {
+            flow: flow.clone(),
+            code: code.expose().trim().to_owned(),
+        };
+        let bad_code = |e: &TaskError| match e {
+            TaskError::Api(e) => e.bot_kind() == Some(BotErrorKind::BadCode),
+            _ => false,
+        };
+
+        match attempt {
+            CodeAttempt::SignUp(attempt) => {
+                let task = SessionTask::SignUp;
+                self.step(epoch, task, SessionStep::Contacting);
+                match self.post_sign_up(&attempt, Some(mailed)).await {
+                    Ok(number) =>
+                        self.signed_up(epoch, *attempt, number, Some(email))
+                            .await,
+                    Err(e) if bad_code(&e) => {
+                        // No account was made, so none may yet be.
+                        if let Err(e) = self.keep_sign_up(None).await {
+                            self.error(e);
+                        }
+                        let attempt = CodeAttempt::SignUp(attempt);
+                        let awaiting = AwaitingCode {
+                            epoch,
+                            email,
+                            flow,
+                            attempt,
+                        };
+                        self.await_code(awaiting, Some(e.view()));
+                    }
+                    Err(e) => self.sign_up_failed(epoch, e).await,
+                }
+            }
+            CodeAttempt::SignIn { kdf, stretched } => {
+                let task = SessionTask::SignIn;
+                self.step(epoch, task, SessionStep::Unlocking);
+                let request = LoginFinishRequest::Email {
+                    email: email.clone(),
+                    auth_secret: stretched.auth(),
+                    code: mailed,
+                };
+                let finished = self
+                    .finish_sign_in_by_email(epoch, &request, &kdf, &stretched)
+                    .await;
+                match finished {
+                    Ok((account, keys)) =>
+                        self.unlocked(epoch, task, &account, keys).await,
+                    Err(e) if bad_code(&e) => {
+                        let attempt = CodeAttempt::SignIn { kdf, stretched };
+                        let awaiting = AwaitingCode {
+                            epoch,
+                            email,
+                            flow,
+                            attempt,
+                        };
+                        self.await_code(awaiting, Some(e.view()));
+                    }
+                    Err(e) => self.signed_out(epoch, e.view()),
+                }
+            }
+        }
+    }
+
+    /// Signs in by email with `request`, which holds the mailed code: keeps
+    /// the account, whose number and email lexe.bot then tells.
+    async fn finish_sign_in_by_email(
+        &self,
+        epoch: u64,
+        request: &LoginFinishRequest,
+        kdf: &KdfParams,
+        stretched: &Stretched,
+    ) -> Result<(StoredAccount, Keys), TaskError> {
+        let sealed = self
+            .bot
+            .post::<_, LoginFinishResponse>("/login/finish", request, None)
+            .await?;
+        let keys = Self::open_sealed(stretched, &sealed)?;
+        let token = self.token_for(&keys).await?;
+        let found = self.bot.get::<BotAccount>("/account", Some(&token));
+        let found = found.await?;
+        let account = StoredAccount {
+            number: found.account,
+            email: found.email,
+            kdf: kdf.clone(),
+            sealed_seed: sealed.sealed_seed,
+            sealed_wallet_seed: sealed.sealed_wallet_seed,
+        };
+        self.keep(epoch, &account, &keys).await?;
+        Ok((account, keys))
+    }
+
+    /// Mails a new code in place of the last, which may have expired.
+    async fn resend_code(&self) {
+        let Some(mut awaiting) = self.take_awaiting() else {
+            return;
+        };
+        let email = awaiting.email.clone();
+        let mailed = match &awaiting.attempt {
+            CodeAttempt::SignUp(attempt) => {
+                let request = SignupCodeRequest {
+                    email,
+                    invite: attempt.unfinished.invite.clone(),
+                };
+                self.bot
+                    .post::<_, FlowResponse>("/signup/code", &request, None)
+                    .await
+            }
+            CodeAttempt::SignIn { stretched, .. } => {
+                let request = LoginCodeRequest {
+                    email,
+                    auth_secret: stretched.auth(),
+                };
+                self.bot
+                    .post::<_, FlowResponse>("/login/code", &request, None)
+                    .await
+            }
+        };
+        let error = match mailed {
+            Ok(mailed) => {
+                awaiting.flow = mailed.flow;
+                None
+            }
+            Err(e) => {
+                // A sign-up refused for good, as for an invite revoked
+                // since, ends.
+                let e = TaskError::from(e);
+                let signing_up =
+                    matches!(awaiting.attempt, CodeAttempt::SignUp(_));
+                if signing_up && Self::made_no_account(&e) {
+                    return self.sign_up_failed(awaiting.epoch, e).await;
+                }
+                Some(e.view())
+            }
+        };
+        self.await_code(awaiting, error);
+    }
+
+    /// Gives up on the code: what the password stretched into is dropped.
+    fn cancel_code(&self) {
+        if let Some(awaiting) = self.take_awaiting() {
+            let session = Session::SignedOut { error: None };
+            self.set_session_in(awaiting.epoch, session);
         }
     }
 
@@ -498,13 +893,13 @@ impl Ctx {
             let kdf = KdfParams::from_rng(&mut SysRng::new());
             let stretched = self.stretch(password, kdf.clone()).await?;
             let sealed_seed =
-                stretched.unlock.seal_seed(&mut SysRng::new(), &keys.seed);
+                stretched.unlock().seal_seed(&mut SysRng::new(), &keys.seed);
 
             // A wallet's seed was sealed under the forgotten password, so its
             // own recovery phrase restores it.
             let request = SetPasswordRequest {
                 kdf: kdf.clone(),
-                auth_secret: stretched.auth,
+                auth_secret: stretched.auth(),
                 sealed_seed: sealed_seed.clone(),
                 sealed_wallet_seed: None,
             };
@@ -542,7 +937,7 @@ impl Ctx {
             let stretched = self.stretch(password, account.kdf.clone()).await?;
             self.step(epoch, task, SessionStep::Unlocking);
             let seed = stretched
-                .unlock
+                .unlock()
                 .open_seed(&account.sealed_seed)
                 .map_err(|_| {
                     let error =
@@ -563,6 +958,12 @@ impl Ctx {
     /// Locks the account: its seed is gone before it shows as locked.
     async fn lock_account(&self) {
         let Some(account) = self.end_session().await else {
+            // A code awaited, which ending the session dropped, is given up.
+            self.update(|state| {
+                if let Session::AwaitingCode { .. } = state.session {
+                    state.session = Session::SignedOut { error: None };
+                }
+            });
             return;
         };
         let deleted = self.platform.store_secret(Self::SEED.into(), None);
@@ -633,26 +1034,26 @@ impl Ctx {
                 ))
             };
             let seed = old
-                .unlock
+                .unlock()
                 .open_seed(&account.sealed_seed)
                 .map_err(|_| wrong())?;
             let wallet_seed = account
                 .sealed_wallet_seed
                 .as_ref()
-                .map(|sealed| old.unlock.open_wallet_seed(sealed))
+                .map(|sealed| old.unlock().open_wallet_seed(sealed))
                 .transpose()
                 .map_err(|_| wrong())?;
 
             let kdf = KdfParams::from_rng(&mut SysRng::new());
             let new = self.stretch(password, kdf.clone()).await?;
             let rng = &mut SysRng::new();
-            let sealed_seed = new.unlock.seal_seed(rng, &seed);
+            let sealed_seed = new.unlock().seal_seed(rng, &seed);
             let sealed_wallet_seed = wallet_seed.map(|wallet_seed| {
-                new.unlock.seal_wallet_seed(rng, &wallet_seed)
+                new.unlock().seal_wallet_seed(rng, &wallet_seed)
             });
             let request = SetPasswordRequest {
                 kdf: kdf.clone(),
-                auth_secret: new.auth,
+                auth_secret: new.auth(),
                 sealed_seed: sealed_seed.clone(),
                 sealed_wallet_seed: sealed_wallet_seed.clone(),
             };
@@ -703,7 +1104,7 @@ impl Ctx {
             ctx.update_account(|account| account.deletion = deleting);
             let token = ctx.token().await?;
             let request = DeleteAccountRequest {
-                auth_secret: stretched.auth,
+                auth_secret: stretched.auth(),
             };
             ctx.bot
                 .post::<_, Empty>("/account/delete", &request, Some(&token))
@@ -737,16 +1138,128 @@ impl Ctx {
         }
     }
 
-    /// Refuses a change to the account's email, which this client can't
-    /// make yet.
-    fn refuse_email_change(&self) {
+    // --- The account's email --- //
+
+    /// Mails a code to `email`, which `confirm_email` takes.
+    async fn set_email(&self, email: String) {
         let Some(me) = self.lock().unlocked.clone() else {
             return;
         };
-        let error = no_email(ErrorKind::Email);
-        let refused = Some(EmailChange::Refused { error });
         let ctx = self.with_me(Some(me));
-        ctx.update_account(|account| account.email_change = refused);
+        let mailed = async {
+            let email = check_email(&email, ErrorKind::Email)
+                .map_err(TaskError::Other)?;
+            let token = ctx.token().await?;
+            let request = EmailRequest {
+                email: email.clone(),
+            };
+            let path = "/account/email/code";
+            let mailed =
+                ctx.bot
+                    .post::<_, FlowResponse>(path, &request, Some(&token));
+            let mailed = mailed
+                .await
+                .map_err(|e| TaskError::in_field(e, ErrorKind::Email));
+            let flow = mailed?.flow;
+            Ok::<_, TaskError>(EmailFlow { email, flow })
+        };
+        let change = match mailed.await {
+            Ok(mailed) => {
+                let email = mailed.email.clone();
+                ctx.lock().email_flow = Some(mailed);
+                EmailChange::AwaitingCode { email, error: None }
+            }
+            Err(TaskError::Stopped) => return,
+            Err(e) => EmailChange::Refused { error: e.view() },
+        };
+        ctx.update_account(|account| account.email_change = Some(change));
+    }
+
+    /// Makes the address that `set_email` mailed the account's email, once
+    /// lexe.bot takes `code`. A wrong one, or one whose flow ended, awaits
+    /// another.
+    async fn confirm_email(&self, code: Secret) {
+        let Some(me) = self.lock().unlocked.clone() else {
+            return;
+        };
+        let ctx = self.with_me(Some(me));
+        let Some(mailed) = ctx.lock().email_flow.take() else {
+            let error = ErrorView::bad_code();
+            let refused = Some(EmailChange::Refused { error });
+            ctx.update_account(|account| account.email_change = refused);
+            return;
+        };
+        let confirmed = async {
+            let token = ctx.token().await?;
+            let request = MailedCode {
+                flow: mailed.flow.clone(),
+                code: code.expose().trim().to_owned(),
+            };
+            ctx.bot
+                .put::<_, Empty>("/account/email", &request, Some(&token))
+                .await?;
+            Ok::<_, TaskError>(())
+        };
+        let change = match confirmed.await {
+            Ok(()) => {
+                // The address as lexe.bot keeps it, normalized.
+                let email = match ctx.read_bot_account().await {
+                    Ok(found) => found.email,
+                    Err(_) => Some(mailed.email),
+                };
+                return ctx.keep_email(email).await;
+            }
+            Err(TaskError::Stopped) => return,
+            Err(TaskError::Api(e))
+                if e.bot_kind() == Some(BotErrorKind::BadCode) =>
+            {
+                let email = mailed.email.clone();
+                ctx.lock().email_flow = Some(mailed);
+                let error = Some(e.view());
+                EmailChange::AwaitingCode { email, error }
+            }
+            Err(e) => EmailChange::Refused { error: e.view() },
+        };
+        ctx.update_account(|account| account.email_change = Some(change));
+    }
+
+    /// Removes the account's email, so that its number alone signs in.
+    async fn remove_email(&self) {
+        let Some(me) = self.lock().unlocked.clone() else {
+            return;
+        };
+        let ctx = self.with_me(Some(me));
+        let removed = async {
+            let token = ctx.token().await?;
+            ctx.bot
+                .delete::<Empty>("/account/email", Some(&token))
+                .await?;
+            Ok::<_, TaskError>(())
+        };
+        match removed.await {
+            Ok(()) => ctx.keep_email(None).await,
+            Err(TaskError::Stopped) => (),
+            Err(e) => {
+                let refused = Some(EmailChange::Refused { error: e.view() });
+                ctx.update_account(|account| account.email_change = refused);
+            }
+        }
+    }
+
+    /// Makes `email` the account's, which ends its change, here and in what
+    /// the device keeps.
+    async fn keep_email(&self, email: Option<String>) {
+        self.update_account(|account| {
+            account.email = email.clone();
+            account.email_change = None;
+        });
+        let Some(account) = self.lock().account.clone() else {
+            return;
+        };
+        let account = StoredAccount { email, ..account };
+        if let Err(e) = self.keep_account(&account).await {
+            self.error(e);
+        }
     }
 
     // --- Helpers --- //
@@ -780,10 +1293,7 @@ impl Ctx {
             .await?;
         let stretched =
             stretched.map_err(|e| TaskError::other(&e.to_string()))?;
-        Ok(Stretched {
-            auth: stretched.derive_auth_secret(),
-            unlock: stretched.derive_unlock_key(),
-        })
+        Ok(Stretched::new(stretched))
     }
 
     /// A bearer token for `keys`, which aren't the client's yet.
@@ -846,9 +1356,4 @@ fn parse_number(account: &str) -> Result<AccountNumber, TaskError> {
             "Not a 10-digit account number",
         ))
     })
-}
-
-/// An email refused, as an error of `kind`, until lexe.bot mails codes.
-fn no_email(kind: ErrorKind) -> ErrorView {
-    ErrorView::new(kind, "This server doesn't take an email yet")
 }
