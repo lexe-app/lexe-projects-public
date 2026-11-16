@@ -17,13 +17,14 @@ use futures_util::SinkExt;
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthRequest,
-        AuthResponse, BotErrorKind, ErrorCode, ErrorResponse, HomeStartRequest,
-        HomeStartResponse, HomeStatus, LiveStart, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-        PutHomeRequest, ReadQuery, ReadResponse, SealedRecord, SignedPayload,
-        SignedRequest, TokenMessage, UsageReport,
+        AuthResponse, BotErrorKind, ErrorCode, ErrorResponse, FlowResponse,
+        HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart,
+        LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
+        LoginStartRequest, LoginStartResponse, PutHomeRequest, ReadQuery,
+        ReadResponse, SealedRecord, SignedPayload, SignedRequest, TokenMessage,
+        UsageReport,
     },
-    ids::{AccountNumber, HomeId},
+    ids::HomeId,
     seal::MAX_RECORD_LEN,
 };
 use lexe_crypto::ed25519;
@@ -281,10 +282,18 @@ impl Backend {
     /// The password's first step, which takes no key: how to stretch it.
     pub async fn login_start(
         url: &str,
-        account: AccountNumber,
+        body: &LoginStartRequest,
     ) -> Result<LoginStartResponse, BackendError> {
-        let body = LoginStartRequest::Account(account);
-        Self::post_public(url, "/v1/login/start", &body).await
+        Self::post_public(url, "/v1/login/start", body).await
+    }
+
+    /// A sign-in by email's middle step, which takes no key: has the backend
+    /// mail the address a code, once the password is its account's.
+    pub async fn login_code(
+        url: &str,
+        body: &LoginCodeRequest,
+    ) -> Result<FlowResponse, BackendError> {
+        Self::post_public(url, "/v1/login/code", body).await
     }
 
     /// The password's second step, which takes no key: the account's sealed
@@ -786,7 +795,8 @@ mod test {
         ));
 
         let account = AccountNumber::new(1_234_567_890).unwrap();
-        let refused = Backend::login_start(&url, account).await.err();
+        let start = LoginStartRequest::Account(account);
+        let refused = Backend::login_start(&url, &start).await.err();
         let Some(BackendError::Redirected(status)) = refused else {
             panic!("Not refused: {refused:?}");
         };

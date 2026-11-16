@@ -32,7 +32,7 @@ use crate::{
     local::{
         self, About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli,
     },
-    login::{self, Found, Leaving, Locked, Login, Unfinished},
+    login::{self, Found, Leaving, Locked, Login, SignInBy, Unfinished},
     memory,
     service::{Service, Unit},
     start::{self, MachineFiles, RunLock},
@@ -225,8 +225,9 @@ impl From<ToHome> for FromCli {
     }
 }
 
-/// `lexebot login`: asks for the account's number and password, then makes
-/// this machine a home; or finishes the login that began to.
+/// `lexebot login`: asks for the account's email or number and its
+/// password, and by email for the code mailed there, then makes this
+/// machine a home; or finishes the login that began to.
 pub async fn login(
     state_dir: &Path,
     options: &Login,
@@ -270,11 +271,27 @@ pub async fn login(
             let name = helpers::shown(name);
             println!("Logging this machine in to {backend_url} as \"{name}\",");
             println!("whose model provider is {provider_url}.");
-            let account = helpers::ask("Account number: ")?;
-            let account = account.parse::<AccountNumber>()?;
+            let who = helpers::ask("Email or account number: ")?;
             let password = helpers::ask_password()?;
-            let config =
-                login::login(&locked, options, account, &password).await?;
+            let config = if who.contains('@') {
+                let fake_mail = login::fake_mail(backend_url, &who)?;
+                let mut ask_code = |again: bool| {
+                    if again {
+                        println!("Wrong or expired code.");
+                    } else if let Some(url) = &fake_mail {
+                        println!("This server sends no mail; read it at {url}");
+                    }
+                    helpers::ask("Code from your email: ")
+                };
+                let by = SignInBy::Email {
+                    email: who,
+                    ask_code: &mut ask_code,
+                };
+                login::login(&locked, options, by, &password).await?
+            } else {
+                let by = SignInBy::Number(who.parse::<AccountNumber>()?);
+                login::login(&locked, options, by, &password).await?
+            };
             (config, name.into_owned())
         }
     };

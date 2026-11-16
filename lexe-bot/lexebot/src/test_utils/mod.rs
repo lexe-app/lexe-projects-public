@@ -65,6 +65,7 @@ impl Account {
             StretchedPassword::new(password, &kdf).expect("Fresh costs");
         Password {
             account: self.number,
+            email: None,
             kdf,
             auth_hash: stretched.derive_auth_secret().sha256(),
             sealed_seed: stretched

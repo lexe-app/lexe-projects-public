@@ -31,12 +31,12 @@ use axum::{
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
-        BotErrorKind, Empty, ErrorResponse, HomeQuery, HomeStartRequest,
-        HomeStartResponse, HomeStatus, LiveStart, LogEntry, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse, Offer,
-        Provider, PutHomeRequest, ReadQuery, ReadResponse, RelayEvent,
-        RelayMessage, SealedRecord, SignedPayload, SignedRequest, TokenMessage,
-        UsageReport,
+        BotErrorKind, Empty, ErrorResponse, FlowResponse, HomeQuery,
+        HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart, LogEntry,
+        LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
+        LoginStartRequest, LoginStartResponse, MailedCode, Offer, Provider,
+        PutHomeRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
+        SealedRecord, SignedPayload, SignedRequest, TokenMessage, UsageReport,
     },
     ids::{AccountNumber, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
@@ -49,7 +49,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{backend::Backend, time};
+use crate::{backend::Backend, login::SignInBy, time};
 
 /// The fake backend, serving until dropped.
 pub struct FakeBackend {
@@ -116,6 +116,10 @@ struct Fake {
     refused_keys: watch::Sender<usize>,
     /// The account's password, once a test sets it.
     password: Mutex<Option<Password>>,
+    /// The codes mailed to sign in, oldest first.
+    mailed: Mutex<Vec<Mailed>>,
+    /// How many times `login/code` was asked.
+    login_codes: AtomicUsize,
     /// How many homes devices may put, if any number may not.
     home_quota: Mutex<Option<usize>>,
     /// How many appends to refuse as a bad request, as a backend does one
@@ -135,6 +139,8 @@ struct Fake {
 #[derive(Clone)]
 pub struct Password {
     pub account: AccountNumber,
+    /// The address it signs in with, if any.
+    pub email: Option<String>,
     pub kdf: KdfParams,
     /// The auth secret's SHA-256.
     pub auth_hash: [u8; 32],
@@ -158,6 +164,14 @@ struct Inner {
     /// Each client's end of the relay: its home, and its socket.
     clients: BTreeMap<u32, (HomeId, mpsc::UnboundedSender<Option<Vec<u8>>>)>,
     next_conn: u32,
+}
+
+/// A code mailed to sign in, which redeems once, within its tries.
+struct Mailed {
+    flow: String,
+    email: String,
+    code: String,
+    tries: usize,
 }
 
 /// Which appends the fake takes.
@@ -206,6 +220,8 @@ impl FakeBackend {
             refuse_keys: AtomicBool::new(false),
             refused_keys: watch::channel(0).0,
             password: Mutex::new(None),
+            mailed: Mutex::new(Vec::new()),
+            login_codes: AtomicUsize::new(0),
             home_quota: Mutex::new(None),
             reject_appends: AtomicUsize::new(0),
             refuse_puts: AtomicUsize::new(0),
@@ -215,6 +231,7 @@ impl FakeBackend {
         let router = Router::new()
             .route("/v1/auth", post(auth))
             .route("/v1/login/start", post(login_start))
+            .route("/v1/login/code", post(login_code))
             .route("/v1/login/finish", post(login_finish))
             .route("/v1/account", get(account))
             .route("/v1/homes/{home}", put(put_home).delete(delete_home))
@@ -240,6 +257,19 @@ impl FakeBackend {
     /// Lets the account log in with the password that `password` keeps.
     pub fn set_password(&self, password: Password) {
         *self.state.password.lock().unwrap() = Some(password);
+    }
+
+    /// The code last mailed to `email` to sign in, as a fake mailer keeps
+    /// it for reading.
+    pub fn mailed_code(&self, email: &str) -> Option<String> {
+        let mailed = self.state.mailed.lock().unwrap();
+        let last = mailed.iter().rev().find(|m| same_address(&m.email, email));
+        last.map(|mailed| mailed.code.clone())
+    }
+
+    /// How many times `login/code` was asked.
+    pub fn login_codes(&self) -> usize {
+        self.state.login_codes.load(Ordering::SeqCst)
     }
 
     /// Answers the password's two steps for any account number with the
@@ -554,6 +584,33 @@ impl Fake {
             || self.mix_up_accounts.load(Ordering::SeqCst)
     }
 
+    /// Whether `email` signs in to `password`'s account.
+    fn is_email(password: &Password, email: &str) -> bool {
+        password
+            .email
+            .as_deref()
+            .is_some_and(|ours| same_address(ours, email))
+    }
+
+    /// Redeems `code`, mailed to `email`, which costs one of its tries if
+    /// it is wrong.
+    fn redeem(&self, email: &str, code: &MailedCode) -> bool {
+        let mut mailed = self.mailed.lock().unwrap();
+        let Some(index) = mailed
+            .iter()
+            .position(|m| m.flow == code.flow && same_address(&m.email, email))
+        else {
+            return false;
+        };
+        let entry = &mut mailed[index];
+        entry.tries -= 1;
+        let right = entry.code == code.code;
+        if right || entry.tries == 0 {
+            mailed.remove(index);
+        }
+        right
+    }
+
     fn authorized(&self, headers: &HeaderMap) -> bool {
         let token = headers
             .get(header::AUTHORIZATION)
@@ -796,9 +853,39 @@ async fn login_start(
         (Some(password), LoginStartRequest::Account(account))
             if fake.is_account(&password, account) =>
             password.kdf,
+        (Some(password), LoginStartRequest::Email(email))
+            if Fake::is_email(&password, &email) =>
+            password.kdf,
         _ => KdfParams::from_rng(&mut SysRng::new()),
     };
     Json(LoginStartResponse { kdf }).into_response()
+}
+
+/// Mails a sign-in code, which [`FakeBackend::mailed_code`] reads, once the
+/// password is the address's account's.
+async fn login_code(
+    State(fake): State<Arc<Fake>>,
+    Json(request): Json<LoginCodeRequest>,
+) -> Response {
+    fake.login_codes.fetch_add(1, Ordering::SeqCst);
+    let password = fake.password.lock().unwrap().clone();
+    let proven = password.is_some_and(|password| {
+        Fake::is_email(&password, &request.email)
+            && password.auth_hash == request.auth_secret.sha256()
+    });
+    if !proven {
+        return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadLogin);
+    }
+    let mut rng = SysRng::new();
+    let mailed = Mailed {
+        flow: hex::encode(&rng.gen_bytes::<16>()),
+        email: request.email,
+        code: hex::encode(&rng.gen_bytes::<4>()).to_uppercase(),
+        tries: SignInBy::CODE_TRIES,
+    };
+    let flow = mailed.flow.clone();
+    fake.mailed.lock().unwrap().push(mailed);
+    Json(FlowResponse { flow }).into_response()
 }
 
 async fn login_finish(
@@ -806,24 +893,37 @@ async fn login_finish(
     Json(request): Json<LoginFinishRequest>,
 ) -> Response {
     let password = fake.password.lock().unwrap().clone();
-    match (password, request) {
-        (
-            Some(password),
-            LoginFinishRequest::Account {
-                account,
-                auth_secret,
-            },
-        ) if fake.is_account(&password, account)
-            && password.auth_hash == auth_secret.sha256() =>
-        {
-            let response = LoginFinishResponse {
-                sealed_seed: password.sealed_seed,
-                sealed_wallet_seed: None,
-            };
-            Json(response).into_response()
-        }
-        _ => error(StatusCode::UNAUTHORIZED, BotErrorKind::BadLogin),
+    let Some(password) = password else {
+        return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadLogin);
+    };
+    let (named, auth_secret, code) = match &request {
+        LoginFinishRequest::Account {
+            account,
+            auth_secret,
+        } => (fake.is_account(&password, *account), auth_secret, None),
+        LoginFinishRequest::Email {
+            email,
+            auth_secret,
+            code,
+        } => (
+            Fake::is_email(&password, email),
+            auth_secret,
+            Some((email, code)),
+        ),
+    };
+    if !named || password.auth_hash != auth_secret.sha256() {
+        return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadLogin);
     }
+    if let Some((email, code)) = code
+        && !fake.redeem(email, code)
+    {
+        return error(StatusCode::FORBIDDEN, BotErrorKind::BadCode);
+    }
+    let response = LoginFinishResponse {
+        sealed_seed: password.sealed_seed,
+        sealed_wallet_seed: None,
+    };
+    Json(response).into_response()
 }
 
 /// The account whose password was set, whatever key asks.
@@ -840,7 +940,7 @@ async fn account(
     };
     Json(Account {
         account: password.account,
-        email: None,
+        email: password.email,
         balance_micro: 0,
         spendable_micro: 0,
         plan: None,
@@ -1109,6 +1209,11 @@ async fn authenticate(fake: &Fake, socket: &mut WebSocket) -> bool {
     };
     serde_json::from_str::<TokenMessage>(first.as_str())
         .is_ok_and(|first| fake.minted(&first.token))
+}
+
+/// Whether `a` and `b` are one address, as the backend compares them.
+fn same_address(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
 /// Closes `socket` as the backend does once the account is deleted: 1008,

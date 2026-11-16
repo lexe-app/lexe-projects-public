@@ -30,11 +30,11 @@ use std::{
 use anyhow::{Context, anyhow, bail, ensure};
 use lexe_bot_core::{
     api::{
-        BotErrorKind, HomeConfig, LoginFinishRequest, PutHomeRequest,
-        SealedRecord,
+        BotErrorKind, HomeConfig, LoginCodeRequest, LoginFinishRequest,
+        LoginStartRequest, MailedCode, PutHomeRequest, SealedRecord,
     },
     ids::{AccountNumber, HomeId, WriterId},
-    keys::{AgentSecret, BotSeed, HomeKey, StretchedPassword},
+    keys::{AgentSecret, BotSeed, HomeKey, SealedSeed, StretchedPassword},
     log::{Body, Home, HomeKind, Record},
     seal::LogKey,
 };
@@ -80,6 +80,50 @@ impl Login {
             false => name.chars().take(64).collect(),
         }
     }
+}
+
+/// Whom a login signs in as: an account by its number, or by its email,
+/// whose sign-in also takes a code the backend mails there.
+pub enum SignInBy<'a> {
+    Number(AccountNumber),
+    Email {
+        email: String,
+        /// Asks for the mailed code: the first time with `false`, and again,
+        /// with `true`, after a wrong or expired one.
+        ask_code: &'a mut dyn FnMut(bool) -> anyhow::Result<String>,
+    },
+}
+
+impl SignInBy<'_> {
+    /// How many codes a sign-in by email takes before it stops: a mailed
+    /// code's tries.
+    pub const CODE_TRIES: usize = 5;
+
+    /// The account's number, if the user named it.
+    fn number(&self) -> Option<AccountNumber> {
+        match self {
+            Self::Number(account) => Some(*account),
+            Self::Email { .. } => None,
+        }
+    }
+}
+
+/// Where the backend at `backend_url` shows the last mail it sent to
+/// `email`, unless it is lexe.bot's, which mails. No route says whether a
+/// backend mails, so its host does: any other, as staging's or a
+/// developer's, keeps its mail for reading instead.
+pub fn fake_mail(
+    backend_url: &str,
+    email: &str,
+) -> anyhow::Result<Option<reqwest::Url>> {
+    let base = backend_url.trim_end_matches('/');
+    let mut url = reqwest::Url::parse(&format!("{base}/fake/mail"))
+        .with_context(|| format!("{backend_url} isn't a URL"))?;
+    if url.host_str() == Some("lexe.bot") {
+        return Ok(None);
+    }
+    url.query_pairs_mut().append_pair("to", email);
+    Ok(Some(url))
 }
 
 /// A state directory, locked while `lexebot login` or `logout` works in it,
@@ -212,16 +256,18 @@ pub fn already_home(locked: &Locked, config: &HomeConfig) -> anyhow::Error {
     )
 }
 
-/// Makes this machine, whose state directory `locked` holds, a home of
-/// account `account`, with its `password`. Refuses a machine that is already
-/// a home, or in the middle of a login.
+/// Makes this machine, whose state directory `locked` holds, a home of the
+/// account `by` names, with its `password`. Refuses a machine that is
+/// already a home, or in the middle of a login. The home's config keeps the
+/// account's number, which the backend names for a sign-in by email, and
+/// by which everything after signs in.
 ///
 /// Once the backend may have heard of the home, a failure removes nothing
 /// unless the backend surely refused it: [`finish`] then finishes the login.
 pub async fn login(
     locked: &Locked,
     login: &Login,
-    account: AccountNumber,
+    by: SignInBy<'_>,
     password: &SecretString,
 ) -> anyhow::Result<HomeConfig> {
     match find(locked)? {
@@ -237,11 +283,13 @@ pub async fn login(
     let state_dir = locked.dir();
     let url = &login.backend_url;
     let unlocked = async {
-        let seed = helpers::unlock(url, account, password).await?;
-        let account_key = helpers::account_key(url, account, &seed).await?;
-        anyhow::Ok((account_key, seed.derive_agent_secret()))
+        let asked = by.number();
+        let seed = helpers::unlock(url, by, password).await?;
+        let (account_key, account) =
+            helpers::account_key(url, asked, &seed).await?;
+        anyhow::Ok((account_key, account, seed.derive_agent_secret()))
     };
-    let (account_key, secret) = match unlocked.await {
+    let (account_key, account, secret) = match unlocked.await {
         Ok(unlocked) => unlocked,
         Err(e) => return Err(helpers::undo(locked, None, e)),
     };
@@ -490,14 +538,19 @@ mod helpers {
         Ok(())
     }
 
-    /// The password's two steps, as a client takes them: the account's
-    /// seed, which `password` opens.
+    /// The password's steps, as a client takes them: the account's seed,
+    /// which `password` opens.
     pub(super) async fn unlock(
         url: &str,
-        account: AccountNumber,
+        by: SignInBy<'_>,
         password: &SecretString,
     ) -> anyhow::Result<BotSeed> {
-        let kdf = Backend::login_start(url, account)
+        let start = match &by {
+            SignInBy::Number(account) => LoginStartRequest::Account(*account),
+            SignInBy::Email { email, .. } =>
+                LoginStartRequest::Email(email.clone()),
+        };
+        let kdf = Backend::login_start(url, &start)
             .await
             .context("Failed to reach the backend")?
             .kdf;
@@ -508,21 +561,72 @@ mod helpers {
         })
         .await?
         .context("The backend asked for a stretch that a client refuses")?;
-        let request = LoginFinishRequest::Account {
-            account,
-            auth_secret: stretched.derive_auth_secret(),
-        };
-        let sealed = match Backend::login_finish(url, &request).await {
-            Ok(finish) => finish.sealed_seed,
-            Err(BackendError::Api { code, .. })
-                if code == Some(BotErrorKind::BadLogin.code()) =>
-                bail!("Wrong account number or password"),
-            Err(e) => return Err(e).context("Failed to log in"),
+
+        let sealed = match by {
+            SignInBy::Number(account) => {
+                let request = LoginFinishRequest::Account {
+                    account,
+                    auth_secret: stretched.derive_auth_secret(),
+                };
+                match Backend::login_finish(url, &request).await {
+                    Ok(finish) => finish.sealed_seed,
+                    Err(e) if is_kind(&e, BotErrorKind::BadLogin) =>
+                        bail!("Wrong account number or password"),
+                    Err(e) => return Err(e).context("Failed to log in"),
+                }
+            }
+            SignInBy::Email { email, ask_code } =>
+                by_email(url, email, &stretched, ask_code).await?,
         };
         stretched
             .derive_unlock_key()
             .open_seed(&sealed)
             .context("The account's seed doesn't open with that password")
+    }
+
+    /// The sealed seed of the account that `email` signs in to, once the
+    /// backend mailed it a code and `ask_code` gave it back, asked again
+    /// after each wrong or expired code, up to a code's tries.
+    async fn by_email(
+        url: &str,
+        email: String,
+        stretched: &StretchedPassword,
+        ask_code: &mut dyn FnMut(bool) -> anyhow::Result<String>,
+    ) -> anyhow::Result<SealedSeed> {
+        let bad_login = || anyhow!("Wrong email or password");
+        let request = LoginCodeRequest {
+            email: email.clone(),
+            auth_secret: stretched.derive_auth_secret(),
+        };
+        let flow = match Backend::login_code(url, &request).await {
+            Ok(mailed) => mailed.flow,
+            Err(e) if is_kind(&e, BotErrorKind::BadLogin) =>
+                return Err(bad_login()),
+            Err(e) => return Err(e).context("Failed to mail a code"),
+        };
+        for asked in 0..SignInBy::CODE_TRIES {
+            let request = LoginFinishRequest::Email {
+                email: email.clone(),
+                auth_secret: stretched.derive_auth_secret(),
+                code: MailedCode {
+                    flow: flow.clone(),
+                    code: ask_code(asked > 0)?,
+                },
+            };
+            match Backend::login_finish(url, &request).await {
+                Ok(finish) => return Ok(finish.sealed_seed),
+                Err(e) if is_kind(&e, BotErrorKind::BadCode) => (),
+                Err(e) if is_kind(&e, BotErrorKind::BadLogin) =>
+                    return Err(bad_login()),
+                Err(e) => return Err(e).context("Failed to log in"),
+            }
+        }
+        bail!("Wrong or expired code; `lexebot login` again mails a new one")
+    }
+
+    /// Whether the backend answered `e`, an error of kind `kind`.
+    fn is_kind(e: &BackendError, kind: BotErrorKind) -> bool {
+        e.kind() == Some(kind)
     }
 
     /// The account key and the agent secret of `config`'s account, opened
@@ -533,8 +637,10 @@ mod helpers {
     ) -> anyhow::Result<(ed25519::KeyPair, AgentSecret)> {
         let url = &config.backend_url;
         ensure_private(url)?;
-        let seed = unlock(url, config.account, password).await?;
-        let account_key = account_key(url, config.account, &seed).await?;
+        let by = SignInBy::Number(config.account);
+        let seed = unlock(url, by, password).await?;
+        let asked = Some(config.account);
+        let (account_key, _) = account_key(url, asked, &seed).await?;
         ensure!(
             account_key.public_key() == &config.account_pk,
             "That password opens another account than home {}'s",
@@ -555,28 +661,30 @@ mod helpers {
         Ok(())
     }
 
-    /// `seed`'s account key, once the backend at `url` says it is account
-    /// `account`'s, as the user asked for. This catches a backend that, by
-    /// a bug, handed out another account's seed; one that lies on purpose
-    /// can answer this as it likes too, and gains nothing by it that the
-    /// password didn't give it.
+    /// `seed`'s account key, and the number of its account, as the backend
+    /// at `url` names it: `asked`, if the user named it. That catches a
+    /// backend that, by a bug, handed out another account's seed; one that
+    /// lies on purpose can answer this as it likes too, and gains nothing by
+    /// it that the password didn't give it.
     pub(super) async fn account_key(
         url: &str,
-        account: AccountNumber,
+        asked: Option<AccountNumber>,
         seed: &BotSeed,
-    ) -> anyhow::Result<ed25519::KeyPair> {
+    ) -> anyhow::Result<(ed25519::KeyPair, AccountNumber)> {
         let backend = Backend::new(url, seed.derive_account_key_pair());
         let signed_in = backend
             .account()
             .await
             .context("Failed to read the account")?
             .account;
-        ensure!(
-            signed_in == account,
-            "The backend unlocked account {signed_in}, not {account}; \
-             nothing was changed",
-        );
-        Ok(seed.derive_account_key_pair())
+        if let Some(asked) = asked {
+            ensure!(
+                signed_in == asked,
+                "The backend unlocked account {signed_in}, not {asked}; \
+                 nothing was changed",
+            );
+        }
+        Ok((seed.derive_account_key_pair(), signed_in))
     }
 
     /// Tells the backend of `unfinished`'s home, then writes its `home`

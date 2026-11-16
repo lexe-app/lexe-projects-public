@@ -236,16 +236,22 @@ The CLI: `lexebot login`, `logout`, `install`, `uninstall`, `status`, `pair`,
 
 `lexebot login` makes the machine a home of the account, as a device of the
 account would.
-It asks for the account's number and password on the terminal, never in an
-argument or the environment, opens the account's seed as a client does, and
-derives from it the account key and the agent secret.
-It checks that the backend unlocked the account asked for, then makes the
-home's id and key, records the login in `login.json`, keeps the agent
-secret and the home key, records that it kept them, tells the backend of
-the home, writes the log's `home` record for it, named after the host
-unless `--name` says otherwise, signed with the account key, and writes
-`config.json` last, so that no `lexebot run` starts a home the log doesn't
-name.
+It asks on the terminal, never in an argument or the environment, for the
+account's email or number and its password, and by email for the code the
+backend mails there, as a client does; a backend other than `lexe.bot`'s
+sends no mail, so it says where that backend shows it.
+It opens the account's seed and derives from it the account key and the
+agent secret.
+By number, it checks that the backend unlocked the account asked for; by
+email, it learns the account's number from the backend.
+The home's config keeps that number, by which logout and a resumed login
+sign in, with no code.
+Then it makes the home's id and key, records the login in `login.json`,
+keeps the agent secret and the home key, records that it kept them, tells
+the backend of the home, writes the log's `home` record for it, named after
+the host unless `--name` says otherwise, signed with the account key, and
+writes `config.json` last, so that no `lexebot run` starts a home the log
+doesn't name.
 It writes `login.json` and `config.json` whole or not at all, even across
 a crash; a login a crash cut short before it kept the secrets is undone at
 the next `lexebot login`, and a `config.json` that doesn't parse beside

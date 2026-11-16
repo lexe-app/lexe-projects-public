@@ -13,11 +13,16 @@ use super::*;
 use crate::{
     backend::Backend,
     local,
-    login::{self, Found, Leaving, Locked, Login, Unfinished},
+    login::{self, Found, Leaving, Locked, Login, SignInBy, Unfinished},
     start::{self, AnotherRuns, RunLock},
+    test_utils::backend::Password,
 };
 
 const PASSWORD: &str = "correct horse battery staple";
+/// An address that signs in to the account: its `+` must survive a URL.
+const EMAIL: &str = "a+b@example.com";
+/// A code no mail carries.
+const WRONG_CODE: &str = "WRONG000";
 
 fn options(backend: &FakeBackend) -> Login {
     Login {
@@ -31,7 +36,7 @@ fn options(backend: &FakeBackend) -> Login {
 /// names it with the key it made and keeps, the backend routes to it, and it
 /// runs. Another login says so and changes nothing. Logout retires it, has
 /// the backend forget it, so that it no longer counts against the quota,
-/// and leaves nothing behind.
+/// and leaves nothing behind. By number, nothing asks for a mailed code.
 #[tokio::test(flavor = "multi_thread")]
 async fn login_makes_a_home_and_logout_unmakes_it() {
     crate::install_crypto();
@@ -45,9 +50,14 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     backend.set_home_quota(1);
     let locked = lock(&dir);
 
-    let config = login::login(&locked, &options, account.number, &password)
-        .await
-        .unwrap();
+    let config = login::login(
+        &locked,
+        &options,
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap();
     assert_eq!(config.account_pk, *account.account_key().public_key());
     let home = config.home;
     let model = test_utils::model(&backend, &account);
@@ -69,9 +79,14 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     // Another login waits for this one's lock, then changes nothing.
     let error = Locked::take(&dir, VaultKind::Files).err().unwrap();
     assert!(error.to_string().contains("Another"), "{error}");
-    let error = login::login(&locked, &options, account.number, &password)
-        .await
-        .unwrap_err();
+    let error = login::login(
+        &locked,
+        &options,
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("already home"), "{error}");
     assert_eq!(start::read_machine_config(&dir).unwrap(), config);
     assert_eq!(backend.log().len(), 1);
@@ -99,9 +114,15 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
 
     // Within the quota again.
     let locked = lock(&dir);
-    login::login(&locked, &options, account.number, &password)
-        .await
-        .unwrap();
+    login::login(
+        &locked,
+        &options,
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap();
+    assert_eq!(backend.login_codes(), 0);
 }
 
 /// Logout retires only a machine home that the log names with this
@@ -117,10 +138,14 @@ async fn logout_retires_only_this_machine() {
     let dir = temp.path().join("state");
     let password = SecretString::new(PASSWORD.to_owned());
     let locked = lock(&dir);
-    let config =
-        login::login(&locked, &options(&backend), account.number, &password)
-            .await
-            .unwrap();
+    let config = login::login(
+        &locked,
+        &options(&backend),
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap();
 
     // `config.json` changed to name another machine home, or the cloud home.
     let mut device = Device::new(&account);
@@ -170,9 +195,14 @@ async fn logout_undoes_an_unfinished_login() {
     let password = SecretString::new(PASSWORD.to_owned());
     let locked = lock(&dir);
     backend.lose_responses(1);
-    login::login(&locked, &options(&backend), account.number, &password)
-        .await
-        .unwrap_err();
+    login::login(
+        &locked,
+        &options(&backend),
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap_err();
 
     let leaving = Leaving::read(&locked).await.unwrap();
     let home = leaving.config.home;
@@ -253,9 +283,14 @@ async fn an_unfinished_login_finishes() {
             false => backend.refuse_appends(1),
         }
         let locked = lock(&dir);
-        let error = login::login(&locked, &options, account.number, &password)
-            .await
-            .unwrap_err();
+        let error = login::login(
+            &locked,
+            &options,
+            SignInBy::Number(account.number),
+            &password,
+        )
+        .await
+        .unwrap_err();
         assert!(format!("{error:#}").contains("unfinished"), "{error:#}");
         let Found::Unfinished(unfinished) = login::find(&locked).unwrap()
         else {
@@ -299,9 +334,14 @@ async fn a_login_cut_short_recovers() {
     let password = SecretString::new(PASSWORD.to_owned());
     let locked = lock(&dir);
     backend.lose_responses(1);
-    login::login(&locked, &options(&backend), account.number, &password)
-        .await
-        .unwrap_err();
+    login::login(
+        &locked,
+        &options(&backend),
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap_err();
     let Found::Unfinished(unfinished) = login::find(&locked).unwrap() else {
         panic!("No unfinished login");
     };
@@ -346,9 +386,14 @@ async fn a_refused_login_is_undone() {
 
     backend.reject_appends(1);
     let locked = lock(&dir);
-    let error = login::login(&locked, &options, account.number, &password)
-        .await
-        .unwrap_err();
+    let error = login::login(
+        &locked,
+        &options,
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap_err();
     assert!(
         format!("{error:#}").contains("refused the home"),
         "{error:#}"
@@ -360,9 +405,14 @@ async fn a_refused_login_is_undone() {
     // The vault's second file fails to write.
     let locked = lock(&dir);
     fs::create_dir(dir.join(start::MachineFiles::HOME_KEY)).unwrap();
-    login::login(&locked, &options, account.number, &password)
-        .await
-        .unwrap_err();
+    login::login(
+        &locked,
+        &options,
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap_err();
     let left = fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name());
@@ -379,9 +429,14 @@ async fn a_refused_login_is_undone() {
     backend.lack_deletes();
     backend.reject_appends(1);
     let locked = lock(&dir);
-    let error = login::login(&locked, &options, account.number, &password)
-        .await
-        .unwrap_err();
+    let error = login::login(
+        &locked,
+        &options,
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap_err();
     assert!(!format!("{error:#}").contains("may still"), "{error:#}");
     assert!(!dir.exists());
     assert_eq!(backend.homes().len(), 1);
@@ -411,7 +466,8 @@ async fn a_failed_login_leaves_nothing() {
 
     for (number, password) in [(account.number, &wrong), (nobody, &password)] {
         let locked = lock(&dir);
-        let error = login::login(&locked, &options, number, password)
+        let by = SignInBy::Number(number);
+        let error = login::login(&locked, &options, by, password)
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "Wrong account number or password");
@@ -420,7 +476,8 @@ async fn a_failed_login_leaves_nothing() {
     // A backend that hands out another account's seed.
     backend.mix_up_accounts();
     let locked = lock(&dir);
-    let error = login::login(&locked, &options, nobody, &password)
+    let by = SignInBy::Number(nobody);
+    let error = login::login(&locked, &options, by, &password)
         .await
         .unwrap_err();
     let not = format!("not {nobody}");
@@ -430,9 +487,14 @@ async fn a_failed_login_leaves_nothing() {
 
     backend.set_home_quota(0);
     let locked = lock(&dir);
-    login::login(&locked, &options, account.number, &password)
-        .await
-        .unwrap_err();
+    login::login(
+        &locked,
+        &options,
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap_err();
     assert!(!dir.exists());
     assert!(backend.log().is_empty());
     assert!(backend.homes().is_empty());
@@ -464,4 +526,167 @@ async fn a_retired_home_stops() {
     let start = Running::start(world.start_config().await, &wiring).await;
     let error = start.err().expect("A retired home doesn't start");
     assert!(error.is::<crate::run::Retired>(), "{error:#}");
+}
+
+/// A backend that keeps `account`'s password, with `EMAIL` as its address.
+async fn with_email(account: &Account) -> FakeBackend {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    backend.set_password(Password {
+        email: Some(EMAIL.to_owned()),
+        ..account.password(PASSWORD)
+    });
+    backend
+}
+
+/// Login by email: once the password is the address's account's, the
+/// backend mails a code, and the code from the mail finishes the login. The
+/// home's config keeps the account's number, which only the backend named,
+/// and by which logout signs in, with no code.
+#[tokio::test(flavor = "multi_thread")]
+async fn login_by_email_takes_a_mailed_code() {
+    let account = Account::new();
+    let backend = with_email(&account).await;
+    let temp = tempfile::tempdir().unwrap();
+    let locked = lock(&temp.path().join("state"));
+    let password = SecretString::new(PASSWORD.to_owned());
+
+    let mut asks = Vec::new();
+    let mut ask_code = |again: bool| {
+        asks.push(again);
+        anyhow::Ok(backend.mailed_code(EMAIL).unwrap())
+    };
+    let by = SignInBy::Email {
+        email: EMAIL.to_owned(),
+        ask_code: &mut ask_code,
+    };
+    let config = login::login(&locked, &options(&backend), by, &password)
+        .await
+        .unwrap();
+    assert_eq!(asks, [false]);
+    assert_eq!(config.account, account.number);
+    assert_eq!(backend.login_codes(), 1);
+
+    let leaving = Leaving::read(&locked).await.unwrap();
+    let retiring = leaving.check(&password).await.unwrap();
+    assert!(retiring.retire().await.unwrap());
+    assert_eq!(backend.login_codes(), 1);
+}
+
+/// A wrong code is asked for again, saying so, and the right one then
+/// finishes the login.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_code_is_asked_again() {
+    let account = Account::new();
+    let backend = with_email(&account).await;
+    let temp = tempfile::tempdir().unwrap();
+    let locked = lock(&temp.path().join("state"));
+    let password = SecretString::new(PASSWORD.to_owned());
+
+    let mut asks = Vec::new();
+    let mut ask_code = |again: bool| {
+        asks.push(again);
+        anyhow::Ok(match asks.len() {
+            1 => WRONG_CODE.to_owned(),
+            _ => backend.mailed_code(EMAIL).unwrap(),
+        })
+    };
+    let by = SignInBy::Email {
+        email: EMAIL.to_owned(),
+        ask_code: &mut ask_code,
+    };
+    let config = login::login(&locked, &options(&backend), by, &password)
+        .await
+        .unwrap();
+    assert_eq!(asks, [false, true]);
+    assert_eq!(config.account, account.number);
+}
+
+/// A code's tries, all wrong, stop the login, which says how to get a new
+/// code. Nothing was written to the state directory before the seed would
+/// open, so the login leaves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_codes_stop_the_login_and_leave_nothing() {
+    let account = Account::new();
+    let backend = with_email(&account).await;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let locked = lock(&dir);
+    let password = SecretString::new(PASSWORD.to_owned());
+
+    let mut asks = 0;
+    let mut ask_code = |_| {
+        asks += 1;
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        anyhow::Ok(WRONG_CODE.to_owned())
+    };
+    let by = SignInBy::Email {
+        email: EMAIL.to_owned(),
+        ask_code: &mut ask_code,
+    };
+    let error = login::login(&locked, &options(&backend), by, &password)
+        .await
+        .unwrap_err();
+    assert_eq!(asks, SignInBy::CODE_TRIES);
+    assert!(
+        error.to_string().contains("`lexebot login` again"),
+        "{error}"
+    );
+    drop(locked);
+    assert!(!dir.exists());
+}
+
+/// A wrong password, or an address no account signs in with, is refused
+/// before any code is mailed: none is asked for, and nothing is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_email_login_asks_for_no_code() {
+    let account = Account::new();
+    let backend = with_email(&account).await;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    let wrong = SecretString::new("wrong horse battery staple".to_owned());
+
+    for (email, password) in
+        [(EMAIL, &wrong), ("nobody@example.com", &password)]
+    {
+        let locked = lock(&dir);
+        let mut ask_code =
+            |_| -> anyhow::Result<String> { panic!("A code was asked for") };
+        let by = SignInBy::Email {
+            email: email.to_owned(),
+            ask_code: &mut ask_code,
+        };
+        let error = login::login(&locked, &options(&backend), by, password)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Wrong email or password");
+        drop(locked);
+        assert!(!dir.exists());
+    }
+    assert_eq!(backend.login_codes(), 2);
+    assert_eq!(backend.mailed_code(EMAIL), None);
+}
+
+/// A backend that sends no mail, any but lexe.bot's, shows the last mail to
+/// an address at `/fake/mail`, the address encoded whole.
+#[test]
+fn only_lexe_bots_backend_mails() {
+    let fake_mail = |url| login::fake_mail(url, "a+b@c.co").unwrap();
+    for (backend, mail) in [
+        (
+            "https://staging.lexe.bot",
+            "https://staging.lexe.bot/fake/mail?to=a%2Bb%40c.co",
+        ),
+        (
+            "http://localhost:8080/",
+            "http://localhost:8080/fake/mail?to=a%2Bb%40c.co",
+        ),
+    ] {
+        let url = fake_mail(backend).unwrap();
+        assert_eq!(url.as_str(), mail);
+        let (_, to) = url.query_pairs().find(|(key, _)| key == "to").unwrap();
+        assert_eq!(to, "a+b@c.co");
+    }
+    assert_eq!(fake_mail("https://lexe.bot"), None);
 }

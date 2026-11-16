@@ -66,8 +66,9 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:3300")]
         listen: SocketAddr,
     },
-    /// Makes this machine a home of your account: asks for the account's
-    /// number and password, and keeps what the home needs here.
+    /// Makes this machine a home of your account: asks for its email or
+    /// number, its password and, by email, a code mailed there, and keeps
+    /// what the home needs here.
     Login {
         /// lexe.bot's backend.
         #[arg(long, default_value = "https://staging.lexe.bot")]
