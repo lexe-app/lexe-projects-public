@@ -508,7 +508,7 @@ mod helpers {
         })
         .await?
         .context("The backend asked for a stretch that a client refuses")?;
-        let request = LoginFinishRequest {
+        let request = LoginFinishRequest::Account {
             account,
             auth_secret: stretched.derive_auth_secret(),
         };

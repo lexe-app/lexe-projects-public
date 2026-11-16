@@ -12,15 +12,21 @@
 //!
 //! The routes, with the [`Scope`] each takes, and body → response:
 //!
+//! - `POST /v1/signup/code`: [`EmailRequest`] → [`FlowResponse`].
 //! - `POST /v1/signup`, signed: [`SignedRequest`] of [`SignupRequest`] →
 //!   [`SignupResponse`].
 //! - `POST /v1/login/start`: [`LoginStartRequest`] → [`LoginStartResponse`].
+//! - `POST /v1/login/code`: [`LoginCodeRequest`] → [`FlowResponse`].
 //! - `POST /v1/login/finish`: [`LoginFinishRequest`] → [`LoginFinishResponse`].
 //! - `POST /v1/auth`, signed: [`SignedRequest`] of [`AuthRequest`] →
 //!   [`AuthResponse`].
 //! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
 //! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
+//! - `POST /v1/account/email/code`, account: [`EmailRequest`] →
+//!   [`FlowResponse`].
+//! - `PUT /v1/account/email`, account: [`MailedCode`] → [`Empty`].
+//! - `DELETE /v1/account/email`, account: → [`Empty`].
 //! - `POST /v1/log/append`, account or agent: [`AppendRequest`] →
 //!   [`AppendResponse`].
 //! - `GET /v1/log/read`, account or agent: [`ReadQuery`] → [`ReadResponse`].
@@ -128,8 +134,9 @@ pub struct SignupRequest {
     /// The server stores its SHA-256.
     pub auth_secret: AuthSecret,
     pub sealed_seed: SealedSeed,
-    /// For receipts and notices, if the user wants them.
-    pub email: Option<String>,
+    /// For an account that signs in with an email, a code mailed to it by
+    /// `POST /v1/signup/code`. The address is the code's flow's.
+    pub email: Option<MailedCode>,
     /// Creates the cloud home and its desktop.
     pub cloud: Option<CloudSignup>,
     /// An invite an admin made, which a signup needs where the server says
@@ -257,26 +264,48 @@ pub struct SignupResponse {
     pub account: AccountNumber,
 }
 
-/// `POST /v1/login/start`: the first step of signing in with a password.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct LoginStartRequest {
-    pub account: AccountNumber,
+/// `POST /v1/login/start`: the first step of signing in with a password,
+/// naming the account by its number or by its email.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginStartRequest {
+    Account(AccountNumber),
+    Email(String),
 }
 
-/// How to stretch the account's password. An unknown account gets
-/// parameters derived from a server secret, so that numbers can't be
-/// probed.
+/// How to stretch the account's password. A number or an email with no
+/// account gets parameters derived from a server secret, so that neither
+/// can be probed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LoginStartResponse {
     pub kdf: KdfParams,
 }
 
-/// `POST /v1/login/finish`: proves the password. Rate limited per IP and
+/// `POST /v1/login/code`: proves the password of the account that signs in
+/// with `email`, which mails it a code for [`LoginFinishRequest::Email`].
+/// `BadLogin` otherwise, an unknown address included.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LoginCodeRequest {
+    pub email: String,
+    pub auth_secret: AuthSecret,
+}
+
+/// `POST /v1/login/finish`: proves the password, and for a sign-in by email
+/// the mailbox, with a code from `POST /v1/login/code`. `BadLogin` for a
+/// wrong password, then `BadCode` for a wrong code. Rate limited per IP and
 /// per account.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct LoginFinishRequest {
-    pub account: AccountNumber,
-    pub auth_secret: AuthSecret,
+#[serde(untagged)]
+pub enum LoginFinishRequest {
+    Account {
+        account: AccountNumber,
+        auth_secret: AuthSecret,
+    },
+    Email {
+        email: String,
+        auth_secret: AuthSecret,
+        code: MailedCode,
+    },
 }
 
 /// The account's seeds, sealed under the password's unlock key.
@@ -320,6 +349,7 @@ pub struct DeleteAccountRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub account: AccountNumber,
+    /// The address it signs in with, which a mailed code confirmed.
     pub email: Option<String>,
     /// As [`CreditsResponse::balance_micro`].
     pub balance_micro: i64,
@@ -330,6 +360,31 @@ pub struct Account {
     pub homes: Vec<HomeStatus>,
     /// Its connected wallet, if any.
     pub wallet: Option<WalletStatus>,
+}
+
+// --- Mailed codes --- //
+
+/// `POST /v1/signup/code` and `POST /v1/account/email/code`: mails a code
+/// to `email`. An address that another account signs in with is mailed a
+/// notice instead, under the same answer.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EmailRequest {
+    pub email: String,
+}
+
+/// A mailed code's flow, for [`MailedCode::flow`].
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FlowResponse {
+    pub flow: String,
+}
+
+/// A code from a mail, with the flow that the request for it answered.
+/// Only the client that asked knows the flow, so only it can redeem the
+/// code.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MailedCode {
+    pub flow: String,
+    pub code: String,
 }
 
 // --- Credits --- //
@@ -1325,6 +1380,11 @@ pub enum BotErrorKind {
     /// The account was deleted, so its tokens, keys and sockets are refused
     /// for good: forget it and sign out.
     AccountDeleted = 118,
+    /// The mailed code is wrong, or its flow expired or ended. A wrong code
+    /// costs one of the flow's tries.
+    BadCode = 119,
+    /// Another account took the address since its code was mailed.
+    EmailTaken = 120,
 }
 
 /// An empty body: `{}`.
@@ -1347,7 +1407,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 32] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1378,6 +1438,8 @@ impl BotErrorKind {
         Self::NoComputer,
         Self::InvoicesUnpaid,
         Self::AccountDeleted,
+        Self::BadCode,
+        Self::EmailTaken,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -1425,6 +1487,20 @@ impl fmt::Debug for LiveStart {
         f.debug_struct("LiveStart")
             .field("after", &self.after)
             .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the flow, which redeems its code.
+impl fmt::Debug for FlowResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FlowResponse").finish_non_exhaustive()
+    }
+}
+
+/// Redacts the flow and the code.
+impl fmt::Debug for MailedCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MailedCode").finish_non_exhaustive()
     }
 }
 
@@ -1528,6 +1604,13 @@ mod test {
             "plan_methods": ["card", "wallet"],
             "topup_methods": ["card", "wallet", "invoice"],
         })
+    }
+
+    fn mailed_code() -> MailedCode {
+        MailedCode {
+            flow: "flow".to_owned(),
+            code: "1234-5678".to_owned(),
+        }
     }
 
     fn assert_round_trips<T>(value: &T, json: serde_json::Value)
@@ -1663,18 +1746,54 @@ mod test {
     #[test]
     fn account_json_snapshots() {
         assert_round_trips(
-            &LoginStartRequest { account: account() },
+            &LoginStartRequest::Account(account()),
             json!({ "account": 1_234_567_890 }),
         );
-        let finish = LoginFinishRequest {
-            account: account(),
-            auth_secret: AuthSecret::new(Secret::new([1; 32])),
+        assert_round_trips(
+            &LoginStartRequest::Email("a@b.co".to_owned()),
+            json!({ "email": "a@b.co" }),
+        );
+        let auth_secret = || AuthSecret::new(Secret::new([1; 32]));
+        let login_code = LoginCodeRequest {
+            email: "a@b.co".to_owned(),
+            auth_secret: auth_secret(),
         };
-        let json =
+        let json = json!({ "email": "a@b.co", "auth_secret": "01".repeat(32) });
+        assert_eq!(serde_json::to_value(&login_code).unwrap(), json);
+
+        // By number without a code, by email with one, and nothing else.
+        let finish = LoginFinishRequest::Account {
+            account: account(),
+            auth_secret: auth_secret(),
+        };
+        let by_number =
             json!({ "account": 1_234_567_890, "auth_secret": "01".repeat(32) });
-        assert_eq!(serde_json::to_value(&finish).unwrap(), json);
+        assert_eq!(serde_json::to_value(&finish).unwrap(), by_number);
+        let finish = LoginFinishRequest::Email {
+            email: "a@b.co".to_owned(),
+            auth_secret: auth_secret(),
+            code: mailed_code(),
+        };
+        let mut by_email = json!({
+            "email": "a@b.co",
+            "auth_secret": "01".repeat(32),
+            "code": { "flow": "flow", "code": "1234-5678" },
+        });
+        assert_eq!(serde_json::to_value(&finish).unwrap(), by_email);
+        let parse = serde_json::from_value::<LoginFinishRequest>;
+        assert!(matches!(
+            parse(by_number),
+            Ok(LoginFinishRequest::Account { .. })
+        ));
+        assert!(matches!(
+            parse(by_email.clone()),
+            Ok(LoginFinishRequest::Email { .. })
+        ));
+        by_email.as_object_mut().unwrap().remove("code");
+        assert!(parse(by_email).is_err());
+
         let delete = DeleteAccountRequest {
-            auth_secret: AuthSecret::new(Secret::new([1; 32])),
+            auth_secret: auth_secret(),
         };
         let json = json!({ "auth_secret": "01".repeat(32) });
         assert_eq!(serde_json::to_value(&delete).unwrap(), json);
@@ -1763,6 +1882,27 @@ mod test {
             },
             json!({ "kind": "machine", "name": "Max's MacBook" }),
         );
+    }
+
+    #[test]
+    fn mailed_code_json_snapshots() {
+        assert_round_trips(
+            &EmailRequest {
+                email: "a@b.co".to_owned(),
+            },
+            json!({ "email": "a@b.co" }),
+        );
+        let flow = FlowResponse {
+            flow: "flow".to_owned(),
+        };
+        assert_round_trips(&flow, json!({ "flow": "flow" }));
+        assert_eq!(format!("{flow:?}"), "FlowResponse { .. }");
+        let code = mailed_code();
+        assert_round_trips(
+            &code,
+            json!({ "flow": "flow", "code": "1234-5678" }),
+        );
+        assert_eq!(format!("{code:?}"), "MailedCode { .. }");
     }
 
     #[test]

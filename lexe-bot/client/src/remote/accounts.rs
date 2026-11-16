@@ -266,7 +266,8 @@ impl Ctx {
             kdf: unfinished.kdf.clone(),
             auth_secret,
             sealed_seed: unfinished.sealed_seed.clone(),
-            email: unfinished.email.clone(),
+            // No code proves the address yet.
+            email: None,
             cloud: Some(CloudSignup {
                 home: unfinished.home,
                 grant,
@@ -402,7 +403,7 @@ impl Ctx {
             self.clear_leftover().await?;
             let number = parse_number(&account)?;
             self.step(epoch, task, SessionStep::Contacting);
-            let request = LoginStartRequest { account: number };
+            let request = LoginStartRequest::Account(number);
             let start = self
                 .bot
                 .post::<_, LoginStartResponse>("/login/start", &request, None)
@@ -413,7 +414,7 @@ impl Ctx {
 
             // Proving the password to the server, then opening the seed.
             self.step(epoch, task, SessionStep::Unlocking);
-            let request = LoginFinishRequest {
+            let request = LoginFinishRequest::Account {
                 account: number,
                 auth_secret: stretched.auth,
             };
@@ -679,7 +680,7 @@ impl Ctx {
             // The account's kdf, as lexe.bot has it now: another device may
             // have changed the password.
             let number = ctx.read_account(|account| account.number)?;
-            let request = LoginStartRequest { account: number };
+            let request = LoginStartRequest::Account(number);
             let start = ctx
                 .bot
                 .post::<_, LoginStartResponse>("/login/start", &request, None)

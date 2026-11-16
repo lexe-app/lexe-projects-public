@@ -792,8 +792,9 @@ async fn login_start(
     Json(request): Json<LoginStartRequest>,
 ) -> Response {
     let password = fake.password.lock().unwrap().clone();
-    let kdf = match password {
-        Some(password) if fake.is_account(&password, request.account) =>
+    let kdf = match (password, request) {
+        (Some(password), LoginStartRequest::Account(account))
+            if fake.is_account(&password, account) =>
             password.kdf,
         _ => KdfParams::from_rng(&mut SysRng::new()),
     };
@@ -805,10 +806,15 @@ async fn login_finish(
     Json(request): Json<LoginFinishRequest>,
 ) -> Response {
     let password = fake.password.lock().unwrap().clone();
-    match password {
-        Some(password)
-            if fake.is_account(&password, request.account)
-                && password.auth_hash == request.auth_secret.sha256() =>
+    match (password, request) {
+        (
+            Some(password),
+            LoginFinishRequest::Account {
+                account,
+                auth_secret,
+            },
+        ) if fake.is_account(&password, account)
+            && password.auth_hash == auth_secret.sha256() =>
         {
             let response = LoginFinishResponse {
                 sealed_seed: password.sealed_seed,

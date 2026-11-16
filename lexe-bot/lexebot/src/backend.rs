@@ -283,7 +283,7 @@ impl Backend {
         url: &str,
         account: AccountNumber,
     ) -> Result<LoginStartResponse, BackendError> {
-        let body = LoginStartRequest { account };
+        let body = LoginStartRequest::Account(account);
         Self::post_public(url, "/v1/login/start", &body).await
     }
 

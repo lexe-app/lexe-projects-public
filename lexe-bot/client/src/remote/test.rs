@@ -475,8 +475,10 @@ impl Servers {
     }
 
     fn login_start(&mut self, body: &[u8]) -> Answer {
-        let request = parse::<LoginStartRequest>(body)?;
-        let account = self.live_account(request.account);
+        let account = match parse::<LoginStartRequest>(body)? {
+            LoginStartRequest::Account(number) => self.live_account(number),
+            LoginStartRequest::Email(_) => None,
+        };
         let kdf = account
             .map(|a| a.kdf.clone())
             .unwrap_or_else(|| KdfParams::from_rng(&mut SysRng::new()));
@@ -484,10 +486,16 @@ impl Servers {
     }
 
     fn login_finish(&mut self, body: &[u8]) -> Answer {
-        let request = parse::<LoginFinishRequest>(body)?;
-        let account = self
-            .live_account(request.account)
-            .filter(|a| a.auth_hash == request.auth_secret.sha256())
+        let account = match parse::<LoginFinishRequest>(body)? {
+            LoginFinishRequest::Account {
+                account,
+                auth_secret,
+            } => self
+                .live_account(account)
+                .filter(|a| a.auth_hash == auth_secret.sha256()),
+            LoginFinishRequest::Email { .. } => None,
+        };
+        let account = account
             .ok_or_else(|| refused(401, BotErrorKind::BadLogin, "Bad login"))?;
         Ok(json!(LoginFinishResponse {
             sealed_seed: account.sealed_seed.clone(),
