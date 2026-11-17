@@ -5,8 +5,8 @@
 # the host reaches the VNC port: hostd serves it to the tenant's owner,
 # end to end encrypted (hostd/src/desktop.rs).
 # The agent installs its own toolchains (rustup, nvm, ...): nix-ld runs
-# their generic Linux binaries, and the host's nix-daemon serves
-# `nix shell` / `nix profile`.
+# their generic Linux binaries, and only a host switched in place has a
+# nix-daemon, for `nix shell` / `nix profile`.
 {
   config,
   lib,
@@ -78,6 +78,23 @@ let
     kill -KILL $(programs) 2>/dev/null
     exit 0
   '';
+
+  # The firewall opens the VNC port once the session is up. hostd serves
+  # the desktop as soon as the port accepts, and a viewer resizes the
+  # screen as it connects: xfdesktop, starting meanwhile, would miss the
+  # resize and draw the desktop at Xvnc's first size.
+  iptables = lib.getExe' config.networking.firewall.package "iptables";
+  vncRule = "nixos-fw -p tcp --dport 5901 -j nixos-fw-accept";
+  openVnc = pkgs.writeShellScript "lexe-cloud-desktop-open" ''
+    # Waits, for at most 5 s, until xfdesktop has drawn the desktop. Xfce
+    # starts it after its window manager and panel.
+    for _ in {1..50}; do
+      DISPLAY=:1 ${lib.getExe pkgs.xprop} -root _XROOTPMAP_ID |
+        grep -q 'pixmap id' && break
+      sleep 0.1
+    done
+    ${iptables} -I ${vncRule}
+  '';
 in
 {
   users.groups.agent.gid = uid;
@@ -98,7 +115,6 @@ in
     enable = true;
     settings.Resolve.LLMNR = false;
   };
-  networking.firewall.allowedTCPPorts = [ 5901 ];
 
   services.xserver.desktopManager.xfce = {
     enable = true;
@@ -152,6 +168,8 @@ in
       RestartSec = 2;
       # As root, to reach programs the agent started with sudo.
       ExecStop = "+${stopSession}";
+      ExecStartPost = "+${openVnc}";
+      ExecStopPost = "-+${iptables} -D ${vncRule}";
     };
     script = ''
       # The session needs a login shell's environment (PATH, XDG_*).
