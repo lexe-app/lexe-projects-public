@@ -3401,6 +3401,33 @@ async fn deposits_once_the_first_wakes_disk_opens() {
     assert_eq!(platform.servers().deposits, 1);
 }
 
+/// A check before the log takes the last check's record counts that record,
+/// and leaves the deposit no second time.
+#[tokio::test]
+async fn deposits_once_while_the_log_lacks_the_record() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    client.dispatch(unattended(true));
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    platform.servers().hold_appends = true;
+    platform.servers().attach_blank_disk();
+    servers_hold(&platform, "a deposit", |s| s.deposits == 1).await;
+
+    // Two more checks start, so the first of them has ended.
+    let attests = platform.servers().key_host_attests;
+    servers_hold(&platform, "two more checks", |s| {
+        s.key_host_attests >= attests + 2
+    })
+    .await;
+    assert_eq!(platform.servers().deposits, 1);
+    platform.servers().hold_appends = false;
+    watch.until("kept", kept).await;
+}
+
 /// A routine's run that stopped for an approval while its home sleeps shows
 /// waiting for the user, in its chat and its routine, not working, until
 /// this device answers; then the answer is on its way.

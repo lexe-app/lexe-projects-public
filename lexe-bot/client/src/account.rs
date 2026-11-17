@@ -15,8 +15,9 @@ use lexe_bot_core::{
     },
     ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
     log::{
-        Body, Home, HomeKind as LogHomeKind, Mode, Node, Outcome, Payload,
-        Record, RecordRef, Request, Routine, Schedule, Settings, SignedRecord,
+        Body, Deposit, Home, HomeKind as LogHomeKind, Mode, Node, Outcome,
+        Payload, Record, RecordRef, Request, Routine, Schedule, Settings,
+        SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{ComputerState, DeltaField, RunState, SandboxState, ToClient},
@@ -1008,6 +1009,20 @@ impl AccountState {
             _ => None,
         });
         written.or(self.model.settings())
+    }
+
+    /// The deposits, with this device's records that the log doesn't have
+    /// yet: as in the model, the latest per key host, in the order written.
+    pub fn deposits(&self) -> Vec<&Deposit> {
+        let mut deposits = self.model.deposits().iter().collect::<Vec<_>>();
+        for mine in &self.outbox {
+            if let Body::Deposit(deposit) = &mine.record.body {
+                let cert_key = &deposit.key_host.cert_key;
+                deposits.retain(|d| d.key_host.cert_key != *cert_key);
+                deposits.push(deposit);
+            }
+        }
+        deposits
     }
 
     /// When a cloud home with no computer gets a new one: by the plan, not

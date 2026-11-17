@@ -149,7 +149,10 @@ impl Ctx {
             let home = state.model.homes().find(|home| {
                 home.home_kind == HomeKind::Cloud && !home.retired
             });
-            let pin = state.model.deposits().iter().rev().find(|deposit| {
+            // A check's own record counts before the log takes it, or each
+            // check until then would leave the deposit again.
+            let deposits = state.deposits();
+            let pin = deposits.into_iter().rev().find(|deposit| {
                 deposit.held.as_ref().is_some_and(|h| h.expires_at > now)
             });
             (state.unattended(), home.map(|h| h.home), pin.cloned())
