@@ -38,6 +38,46 @@ let
       "WebBrowser"
     ];
   };
+
+  # Stops the session's programs while their display and session bus are
+  # up. systemd alone would signal every process at once, and again when
+  # the main script exits: Brave aborts as its bus goes away, or dies at the
+  # second SIGTERM before it has saved, and starts next time as after a
+  # crash. Each program gets one SIGTERM, and a SIGCONT in case it is
+  # stopped, then 5 s to exit before SIGKILL; systemd stops Xvnc and the
+  # bus after.
+  stopSession = pkgs.writeShellScript "lexe-cloud-desktop-stop" ''
+    read -r cgroup < /proc/self/cgroup
+    procs=/sys/fs/cgroup''${cgroup#0::}/cgroup.procs
+
+    # The unit's processes but Xvnc, the bus, the main script and this one.
+    programs() {
+      local pid pids comm
+      mapfile -t pids < "$procs"
+      for pid in "''${pids[@]}"; do
+        case $pid in "$$" | "$BASHPID" | "$MAINPID") continue ;; esac
+        read -r comm < "/proc/$pid/comm" || continue
+        case $comm in Xvnc | dbus-daemon) ;; *) echo "$pid" ;; esac
+      done 2>/dev/null
+    }
+
+    # Each is asked once, as are those that start meanwhile: the bus starts
+    # services on demand.
+    declare -A asked
+    for _ in {1..50}; do
+      pids=$(programs)
+      [[ -n $pids ]] || exit 0
+      for pid in $pids; do
+        [[ -v asked[$pid] ]] && continue
+        asked[$pid]=1
+        kill -TERM "$pid" && kill -CONT "$pid"
+      done 2>/dev/null
+      sleep 0.1
+    done
+    echo "Killing the session's programs still running after 5 s"
+    kill -KILL $(programs) 2>/dev/null
+    exit 0
+  '';
 in
 {
   users.groups.agent.gid = uid;
@@ -110,6 +150,8 @@ in
       WorkingDirectory = "/home/agent";
       Restart = "on-failure";
       RestartSec = 2;
+      # As root, to reach programs the agent started with sudo.
+      ExecStop = "+${stopSession}";
     };
     script = ''
       # The session needs a login shell's environment (PATH, XDG_*).
@@ -135,7 +177,9 @@ in
         ${lib.getExe pkgs.xdpyinfo} >/dev/null 2>&1 && break
         sleep 0.2
       done
-      ${lib.getExe' pkgs.dbus "dbus-launch"} --exit-with-session \
+      # No `--exit-with-session`: the unit ends the bus with the rest, and
+      # the watcher it starts can hold a stop for 3 s.
+      ${lib.getExe' pkgs.dbus "dbus-launch"} \
         ${lib.getExe' pkgs.xfce4-session "xfce4-session"} &
       wait "$xvnc"
     '';

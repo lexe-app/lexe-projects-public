@@ -259,8 +259,11 @@ in
           # nspawn creates missing bind-mount parents owned by the tenant's
           # shifted root, which the mapped root shows as `nobody`; tenant
           # root could then not even `useradd -m`. Create them as root.
+          # nspawn also refuses to start while the mount it shares with the
+          # container is left over from a stop that killed it.
           preStart = lib.mkAfter ''
             install -d -o 0 -g 0 -m 755 ${root}/home ${root}/nix ${root}/nix/var ${root}/nix/var/nix
+            ${lib.getExe' pkgs.util-linux "umount"} -q /run/systemd/nspawn/unix-export/${name} || true
           '';
           # The bandwidth ceiling, on the host's end of the veth, which tenant
           # root can't reconfigure. Downloads leave the host through it and
@@ -286,6 +289,10 @@ in
             MemoryMax = s.memory;
             CPUQuota = s.cpu;
             TasksMax = s.tasks;
+            # A sleep stops the container, whose own shutdown tenant root
+            # could stretch: the host kills it after this. The desktop's
+            # programs get 5 s of it (tenant.nix).
+            TimeoutStopSec = "15s";
           };
         }
       ) cfg.tenantSlots

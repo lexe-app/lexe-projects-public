@@ -302,9 +302,12 @@ tenant in steps, which `GET /tenants/<tenant_id>` shows:
 A tenant that fails at any step keeps its slot, `failed` with why, until
 it sleeps or is provisioned again, and nothing it started keeps running.
 Sleeping a tenant stops its service and then its container, and ends its
-wait for its disk. A request for a tenant that another request is
-provisioning waits until that one ends, and then goes on as if it had come
-then; with the same `H` and `wait: "claimed"`, it is answered at once.
+wait for its disk. The container's desktop asks its programs to quit while
+its display is still up, and kills any still running 5 seconds later; the
+host kills a container still stopping after 15 seconds. A request for a
+tenant that another request is provisioning waits until that one ends, and
+then goes on as if it had come then; with the same `H` and
+`wait: "claimed"`, it is answered at once.
 
 A request for a tenant that runs already gets it as it is, once its `H`
 opens the tenant's disk, and makes its owner the tenant's. It must ask for
