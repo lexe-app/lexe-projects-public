@@ -157,10 +157,13 @@ pub async fn check_descendants(computer: &dyn Computer) {
     // SAFETY: Only sends a signal.
     unsafe { libc::kill(pid, libc::SIGKILL) };
 
-    // On its timeout, which comes as what it started still writes.
+    // On its timeout, which comes as what it started still writes. Once the
+    // command exits, a 100 ms pause in the writing would end the run, so it
+    // exits 50 ms before its timeout, which then comes first however slowly
+    // the writer runs.
     let exec = Exec {
         timeout: Some(Duration::from_millis(300)),
-        ..sh(writer)
+        ..sh(&format!("{writer}; sleep 0.25"))
     };
     let mut events = computer.exec(exec).await.unwrap();
     let pid = self::pid(&mut events, true).await;
