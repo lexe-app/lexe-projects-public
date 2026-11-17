@@ -103,7 +103,7 @@ pub struct WrongPassword;
 pub enum PasswordError {
     #[error("Password must not start or end with whitespace")]
     Whitespace,
-    #[error("Password must be at least {} bytes", Self::MIN_LEN)]
+    #[error("Password must be at least {} characters", Self::MIN_CHARS)]
     TooShort,
     #[error("Password must be at most {} bytes", Self::MAX_LEN)]
     TooLong,
@@ -117,10 +117,10 @@ pub enum PasswordError {
     },
 }
 
-/// Checks a new password against the rules, on the client: 10 to 128 bytes,
-/// no whitespace at either end, and a zxcvbn score of 3 or more, all in the
-/// NFKC form that is stretched. `user_inputs`, such as the email, count
-/// against its strength.
+/// Checks a new password against the rules, on the client: at least 10
+/// characters and at most 128 bytes, no whitespace at either end, and a
+/// zxcvbn score of 3 or more, all in the NFKC form that is stretched.
+/// `user_inputs`, such as the email, count against its strength.
 pub fn validate_password(
     password: &str,
     user_inputs: &[&str],
@@ -130,7 +130,7 @@ pub fn validate_password(
     if password.trim() != password {
         return Err(PasswordError::Whitespace);
     }
-    if password.len() < PasswordError::MIN_LEN {
+    if password.chars().count() < PasswordError::MIN_CHARS {
         return Err(PasswordError::TooShort);
     }
     if password.len() > PasswordError::MAX_LEN {
@@ -149,7 +149,7 @@ pub fn validate_password(
 }
 
 impl PasswordError {
-    const MIN_LEN: usize = 10;
+    const MIN_CHARS: usize = 10;
     /// Bounds the work of zxcvbn and Argon2.
     const MAX_LEN: usize = 128;
 }
@@ -1054,6 +1054,8 @@ mod test {
             (" correct horse battery", PasswordError::Whitespace),
             ("correct horse battery\n", PasswordError::Whitespace),
             ("Xk9#mQ2!z", PasswordError::TooShort),
+            // 12 bytes, but 4 characters.
+            ("鍵錠扉門", PasswordError::TooShort),
         ];
         for (password, err) in cases {
             assert_eq!(
@@ -1062,6 +1064,9 @@ mod test {
                 "{password}"
             );
         }
+        let short = PasswordError::TooShort.to_string();
+        assert_eq!(short, "Password must be at least 10 characters");
+
         let long = "correct horse battery staple ".repeat(5);
         let long = long.trim();
         assert!(long.len() > 128);
