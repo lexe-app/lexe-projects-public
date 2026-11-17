@@ -20,8 +20,8 @@ use lexe_cloud_core::{
     attest::Nonce,
     hostd_api::{ProvisionRequest, ProvisionWait},
     key_service::{
-        Deposit, DepositKey, DepositKeyRequest, DepositKeyResponse,
-        DepositResponse, DepositState, OpenError, Records, RecordsRequest,
+        CertKey, DepositKey, DepositKeyRequest, DepositKeyResponse,
+        DepositResponse, HeldDeposit, OpenError, Records, RecordsRequest,
         RecordsResponse, ReleaseBeginRequest, ReleaseBeginResponse,
         ReleaseRecord, ReleaseRequest, SealedDeposit, TargetAttestation,
         TargetPolicy,
@@ -77,6 +77,11 @@ struct KeyState {
     deposit_keys: HashMap<UserPk, Issued<DepositKey>>,
     /// Release nonces issued and not used yet, with their owners.
     release_nonces: HashMap<Nonce, Issued<UserPk>>,
+    held: Holdings,
+}
+
+/// The deposits, their records, the limits' counts and the floor.
+struct Holdings {
     /// Owners with a deposit, or with records of one.
     owners: HashMap<UserPk, Owner>,
     /// When each host, by its VM, was released to within the window.
@@ -93,19 +98,13 @@ struct Issued<T> {
 
 #[derive(Default)]
 struct Owner {
-    deposit: Option<Held>,
+    /// Boxed, so that the deposit stays where it is as the owners' map
+    /// grows, and leaves no copy of its secret behind.
+    deposit: Option<Box<HeldDeposit>>,
     /// The latest releases, oldest first.
     records: VecDeque<ReleaseRecord>,
     /// When its releases within the window were sealed.
     released: VecDeque<Instant>,
-}
-
-/// A deposit, and when it was taken and is dropped, in seconds since the
-/// Unix epoch.
-struct Held {
-    deposit: Deposit,
-    deposited_at: u64,
-    expires_at: u64,
 }
 
 /// A target that passed every check.
@@ -115,8 +114,8 @@ struct VerifiedTarget {
     release: semver::Version,
     /// Its VM: the SHA-256 of its AK certificate.
     host: Sha256Digest,
-    /// Its certificate's key, an uncompressed SEC1 P-256 point.
-    host_pk: Vec<u8>,
+    /// Its certificate's key.
+    host_pk: CertKey,
     /// The floor once its release is accepted; `None` under the fake policy.
     floor: Option<Floor>,
 }
@@ -178,12 +177,15 @@ impl KeyService {
             tree_size: 0,
             version: release,
         };
-        let state = KeyState {
-            deposit_keys: HashMap::new(),
-            release_nonces: HashMap::new(),
+        let held = Holdings {
             owners: HashMap::new(),
             hosts: HashMap::new(),
             floor,
+        };
+        let state = KeyState {
+            deposit_keys: HashMap::new(),
+            release_nonces: HashMap::new(),
+            held,
         };
         Self {
             host_key,
@@ -238,37 +240,35 @@ impl KeyService {
         })?;
 
         let now = unix_secs(SystemTime::now());
-        state.drop_expired(now);
+        state.held.drop_expired(now);
+        let owners = &mut state.held.owners;
         match deposit {
             Some(deposit) => {
                 let holds = |o: &Owner| o.deposit.is_some();
-                let new = !state.owners.get(&owner).is_some_and(holds);
-                let count = state.owners.values().filter(|o| holds(o)).count();
+                let new = !owners.get(&owner).is_some_and(holds);
+                let count = owners.values().filter(|o| holds(o)).count();
                 if new && count >= self.max_deposits {
                     return Err(KeyServiceError::DepositsFull(count));
                 }
-                let held = Held {
-                    deposit,
-                    deposited_at: now,
-                    expires_at: now + self.deposit_lifetime.as_secs(),
-                };
-                let service = held.deposit.service.as_ref().map(|s| s.name());
+                let expires_at = now + self.deposit_lifetime.as_secs();
+                let held = Box::new(HeldDeposit::new(deposit, now, expires_at));
+                let service = held.service.as_ref().map(|s| s.name());
                 tracing::info!(%owner, ?service, "Took a deposit");
-                state.owners.entry(owner).or_default().deposit = Some(held);
+                owners.entry(owner).or_default().deposit = Some(held);
             }
             None => {
-                if let Some(o) = state.owners.get_mut(&owner) {
+                if let Some(o) = owners.get_mut(&owner) {
                     o.deposit = None;
                     if o.records.is_empty() {
-                        state.owners.remove(&owner);
+                        owners.remove(&owner);
                     }
                 }
                 tracing::info!(%owner, "Withdrew a deposit");
             }
         }
 
-        let held = state.owners.get(&owner).and_then(|o| o.deposit.as_ref());
-        let json = serde_json::to_string(&held.map(Held::state))
+        let held = owners.get(&owner).and_then(|o| o.deposit.as_deref());
+        let json = serde_json::to_string(&held.map(HeldDeposit::state))
             .expect("A deposit state serializes");
         let message = DepositResponse::signed_message(&transcript, &json);
         Ok(DepositResponse {
@@ -286,12 +286,12 @@ impl KeyService {
         request.verify().map_err(|_| KeyServiceError::NotOwner)?;
         let records = {
             let mut state = self.state.lock().unwrap();
-            state.drop_expired(unix_secs(SystemTime::now()));
-            let owner = state.owners.get(&request.owner);
+            state.held.drop_expired(unix_secs(SystemTime::now()));
+            let owner = state.held.owners.get(&request.owner);
             Records {
                 deposit: owner
-                    .and_then(|o| o.deposit.as_ref())
-                    .map(Held::state),
+                    .and_then(|o| o.deposit.as_deref())
+                    .map(HeldDeposit::state),
                 releases: owner
                     .map(|o| o.records.iter().cloned().collect())
                     .unwrap_or_default(),
@@ -314,7 +314,7 @@ impl KeyService {
     ) -> Result<ReleaseBeginResponse, KeyServiceError> {
         let owner = request.owner;
         let mut state = self.state.lock().unwrap();
-        state.check_owner(&owner, Instant::now())?;
+        state.held.check_owner(&owner, Instant::now())?;
         let nonces = &mut state.release_nonces;
         nonces.retain(|_, issued| issued.at.elapsed() < ISSUED_TTL);
         if nonces.len() >= MAX_PENDING {
@@ -363,26 +363,27 @@ impl KeyService {
                 issued.value == *owner && issued.at.elapsed() < ISSUED_TTL
             });
             fresh.ok_or(KeyServiceError::NoReleaseNonce(*owner))?;
-            state.check_owner(owner, Instant::now())?;
-            state.floor.clone()
+            state.held.check_owner(owner, Instant::now())?;
+            state.held.floor.clone()
         };
 
+        let floor = Some(&floor);
         let target =
-            VerifiedTarget::verify(&self.policy, &floor, nonce, target, now)
+            VerifiedTarget::verify(&self.policy, floor, nonce, target, now)
                 .map_err(KeyServiceError::TargetUntrusted)?;
 
         let mut state = self.state.lock().unwrap();
+        let held = &mut state.held;
         let now_instant = Instant::now();
-        state.check_owner(owner, now_instant)?;
-        state.check_host(&target.host, now_instant)?;
+        held.check_owner(owner, now_instant)?;
+        held.check_host(&target.host, now_instant)?;
         if let Some(floor) = &target.floor {
-            state.check_floor(floor)?;
+            held.check_floor(floor)?;
         }
-        let deposit = state
+        let deposit = held
             .owners
             .get(owner)
             .and_then(|o| o.deposit.as_ref())
-            .map(|held| &held.deposit)
             .expect("check_owner checked it");
 
         if provision_key.data_disk == DataDiskState::Blank {
@@ -407,7 +408,7 @@ impl KeyService {
             wait: ProvisionWait::Claimed,
         };
         let rng = &mut SysRng::new();
-        let host_pk = &target.host_pk;
+        let host_pk = target.host_pk.as_slice();
         let sealed = provision_key
             .seal(rng, &key_request, host_pk, provision)
             .map_err(|e| match e {
@@ -429,21 +430,21 @@ impl KeyService {
             %owner, %tenant_id, host = %target.host, release = %target.release,
             "Released a deposit"
         );
-        state.record(owner, record, now_instant);
+        held.record(owner, record, now_instant);
         if let Some(floor) = &target.floor {
-            state.raise_floor(floor);
+            held.raise_floor(floor);
         }
         Ok(sealed)
     }
 }
 
-impl KeyState {
+impl Holdings {
     /// Drops every deposit that has expired at `now`, in seconds since the
     /// Unix epoch.
     fn drop_expired(&mut self, now: u64) {
-        let expired = |held: &Held| held.expires_at <= now;
+        let expired = |held: &HeldDeposit| held.expires_at <= now;
         for (owner, held) in &mut self.owners {
-            if held.deposit.as_ref().is_some_and(expired) {
+            if held.deposit.as_deref().is_some_and(expired) {
                 held.deposit = None;
                 tracing::info!(%owner, "Dropped an expired deposit");
             }
@@ -518,24 +519,6 @@ impl KeyState {
     }
 }
 
-impl Held {
-    fn state(&self) -> DepositState {
-        let Deposit {
-            instance_id,
-            data_disk_id,
-            host_secret: _,
-            service,
-        } = &self.deposit;
-        DepositState {
-            instance_id: *instance_id,
-            data_disk_id: *data_disk_id,
-            service: service.as_ref().map(|s| s.name().to_owned()),
-            deposited_at: self.deposited_at,
-            expires_at: self.expires_at,
-        }
-    }
-}
-
 impl<T> Issued<T> {
     fn now(value: T) -> Self {
         Self {
@@ -547,10 +530,10 @@ impl<T> Issued<T> {
 
 impl VerifiedTarget {
     /// Verifies `target` as a client verifies a host, by `policy` and `floor`,
-    /// for `nonce`, at `now`.
+    /// if any, for `nonce`, at `now`.
     fn verify(
         policy: &TargetPolicy,
-        floor: &Floor,
+        floor: Option<&Floor>,
         nonce: &Nonce,
         target: &TargetAttestation,
         now: SystemTime,
@@ -558,6 +541,8 @@ impl VerifiedTarget {
         let TargetAttestation { doc, tls_cert, .. } = target;
         let host_pk = lexe_cloud_attest::cert_key(tls_cert)
             .map_err(|e| format!("Malformed certificate: {e}"))?;
+        let host_pk = CertKey::try_from_vec(host_pk)
+            .map_err(|_| "Not a P-256 certificate key")?;
         let tls_cert = Sha256Digest::new(sha256::digest(tls_cert).to_array());
 
         let host = doc
@@ -578,7 +563,7 @@ impl VerifiedTarget {
     /// release it proves, and the floor once that release is accepted.
     fn verify_doc(
         policy: &TargetPolicy,
-        floor: &Floor,
+        floor: Option<&Floor>,
         nonce: &Nonce,
         tls_cert: &Sha256Digest,
         target: &TargetAttestation,
@@ -601,7 +586,7 @@ impl VerifiedTarget {
             TargetPolicy::Log(log) => log,
         };
         let policy = LogPolicy {
-            floor: Some(floor.clone()),
+            floor: floor.cloned(),
             ..log.clone()
         };
         let proof = proof.as_ref().ok_or("No release proof")?;
@@ -714,7 +699,7 @@ mod test {
         attest::{AttestationDoc, Evidence},
         hostd_api::TenantService,
         ids::{DataDiskId, InstanceId, TenantId},
-        key_service::DepositError,
+        key_service::{Deposit, DepositError, DepositState},
         log::ReleaseProof,
         provision::{ProvisionKey, ProvisionKeyResponse},
         release::ImageRelease,
@@ -1135,10 +1120,10 @@ mod test {
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
         key_host.service.begin(&begin).unwrap();
 
-        let mut held = key_host.service.state.lock().unwrap();
-        let owner = held.owners.get_mut(&owner_pk(1)).unwrap();
+        let mut key_state = key_host.service.state.lock().unwrap();
+        let owner = key_state.held.owners.get_mut(&owner_pk(1)).unwrap();
         owner.deposit.as_mut().unwrap().expires_at = state.deposited_at;
-        drop(held);
+        drop(key_state);
         let err = key_host.service.begin(&begin);
         assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
         assert_eq!(key_host.records(1), Records::default());
@@ -1380,10 +1365,10 @@ mod test {
 
         // An hour later, both have room again.
         let later = Instant::now() + LIMIT_WINDOW;
-        let mut state = key_host.service.state.lock().unwrap();
-        state.check_owner(&owner_pk(1), later).unwrap();
+        let held = &mut key_host.service.state.lock().unwrap().held;
+        held.check_owner(&owner_pk(1), later).unwrap();
         let vm_a = Sha256Digest::new(sha256::digest(b"vm-a").to_array());
-        state.check_host(&vm_a, later).unwrap();
+        held.check_host(&vm_a, later).unwrap();
     }
 
     /// The floor only rises: a target verified at an older floor is refused
@@ -1392,20 +1377,20 @@ mod test {
     #[test]
     fn the_floor_only_rises() {
         let key_host = KeyHost::new(Log::new().policy(), "0.1.0");
-        let mut state = key_host.service.state.lock().unwrap();
-        state.raise_floor(&floor(5, "0.2.0"));
-        assert_eq!(state.floor, floor(5, "0.2.0"));
+        let held = &mut key_host.service.state.lock().unwrap().held;
+        held.raise_floor(&floor(5, "0.2.0"));
+        assert_eq!(held.floor, floor(5, "0.2.0"));
 
         // Verified against the floor before that raise, then checked under
         // the lock after it.
-        let err = state.check_floor(&floor(5, "0.1.0"));
+        let err = held.check_floor(&floor(5, "0.1.0"));
         assert_err(err, |e| matches!(e, KeyServiceError::TargetUntrusted(_)));
-        state.check_floor(&floor(9, "0.2.0")).unwrap();
+        held.check_floor(&floor(9, "0.2.0")).unwrap();
 
-        state.raise_floor(&floor(3, "0.3.0"));
-        assert_eq!(state.floor, floor(5, "0.3.0"));
-        state.raise_floor(&floor(9, "0.1.0"));
-        assert_eq!(state.floor, floor(9, "0.3.0"));
+        held.raise_floor(&floor(3, "0.3.0"));
+        assert_eq!(held.floor, floor(5, "0.3.0"));
+        held.raise_floor(&floor(9, "0.1.0"));
+        assert_eq!(held.floor, floor(9, "0.3.0"));
     }
 
     /// An owner's records keep the latest [`MAX_RECORDS`] releases.
@@ -1421,7 +1406,7 @@ mod test {
                 host: Sha256Digest::new([1; 32]),
                 tenant_id: TenantId::from_array([1; 16]),
             };
-            state.record(&owner_pk(1), record, Instant::now());
+            state.held.record(&owner_pk(1), record, Instant::now());
         }
         drop(state);
         let releases = key_host.records(1).releases;
@@ -1526,7 +1511,12 @@ mod test {
         // Within the fixtures' validity; see `attest/tests/fixtures`.
         let now = UNIX_EPOCH + Duration::from_secs(1_794_027_600);
         VerifiedTarget::verify_doc(
-            policy, floor, &nonce, &tls_cert, &target, now,
+            policy,
+            Some(floor),
+            &nonce,
+            &tls_cert,
+            &target,
+            now,
         )
     }
 
@@ -1637,7 +1627,7 @@ mod test {
         // No proof, or a stale one.
         let err = key_host.release_with(1, &target, 7, |_| ());
         assert!(err.unwrap_err().to_string().contains("No release proof"));
-        key_host.service.state.lock().unwrap().floor = floor(5, "0.1.0");
+        key_host.service.state.lock().unwrap().held.floor = floor(5, "0.1.0");
         let err = key_host.release_with(1, &target, 7, |r| {
             r.target.proof = Some(proof.clone());
             r.target.collateral =
