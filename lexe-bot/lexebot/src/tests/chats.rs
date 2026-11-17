@@ -364,13 +364,25 @@ async fn a_message_moves_on_from_a_gate() {
     let late = world.approve(c, call, true);
     world.answered(late).await;
 
-    // The approval first, then a message, both while it waits.
+    // The approval first, then a message, both while it waits. They reach
+    // the log in one append, as two would let the approved turn end before
+    // the home reads the message.
     let send = world.send(c, "remove b.txt");
     let call = world
         .until("the second gate", gate("call c2 (gated)"))
         .await;
-    world.approve(c, call, true);
-    let after = world.send(c, "and then?");
+    let approve = Request::Approve {
+        chat: c,
+        call,
+        allow: true,
+        sig: None,
+    };
+    let message = Request::Send {
+        chat: c,
+        text: "and then?".to_owned(),
+        attachments: Vec::new(),
+    };
+    let after = world.requests(vec![approve, message])[1];
     world.answered(send).await;
     world.answered(after).await;
     let model = world.model();

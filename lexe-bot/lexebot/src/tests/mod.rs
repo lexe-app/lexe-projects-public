@@ -29,7 +29,8 @@ use lexe_bot_agent::{
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
-        HomeKind, Node, Part, Payload, Prompt, RecordRef, Request, model::Model,
+        Body, HomeKind, Node, Part, Payload, Prompt, RecordRef, Request,
+        model::Model,
     },
     session::{ComputerState, DeltaField, ToClient},
 };
@@ -154,6 +155,18 @@ impl World {
 
     fn request(&mut self, request: Request) -> RecordRef {
         self.device.request(&self.backend, request)
+    }
+
+    /// Appends `requests` to the log at once, in order.
+    fn requests(&mut self, requests: Vec<Request>) -> Vec<RecordRef> {
+        let (refs, sealed) = requests
+            .into_iter()
+            .map(|request| {
+                self.device.seal(Body::Request { request, run: None })
+            })
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        self.backend.append(sealed);
+        refs
     }
 
     /// Waits until `f` finds what it looks for in the log.
