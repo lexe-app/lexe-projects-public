@@ -2659,9 +2659,8 @@ async fn signs_up_locks_and_signs_in() {
         name: number.to_string(),
         password: Secret::new(PASSWORD),
     });
-    watch
-        .until("bad login", |w| w.signed_out_with(ErrorKind::BadLogin))
-        .await;
+    let by_number = "Wrong account number or password";
+    watch.until("bad login", refused_sign_in(by_number)).await;
     client.dispatch(Intent::SignIn {
         name: number.to_string(),
         password: Secret::new(new_password),
@@ -5337,6 +5336,15 @@ fn sign_in_as(name: &str, password: &str) -> Intent {
     }
 }
 
+/// Whether the session signed out refusing a sign-in with `message`.
+fn refused_sign_in(message: &str) -> impl Fn(&Watch) -> bool {
+    let refusal = Some(ErrorView::new(ErrorKind::BadLogin, message));
+    move |w| match &w.session {
+        Some(SessionView::SignedOut { error, .. }) => *error == refusal,
+        _ => false,
+    }
+}
+
 /// Waits until the servers mailed `count` mails, and no more.
 async fn until_mailed(platform: &TestPlatform, count: usize) {
     for _ in 0..500 {
@@ -5731,10 +5739,9 @@ async fn signs_in_by_email_with_a_mailed_code() {
 
     let typed = "  Someone@Example.com ";
     client.dispatch(sign_in_as(typed, "not the password at all"));
+    let by_email = "Wrong email or password";
     watch
-        .until("a wrong password", |w| {
-            w.signed_out_with(ErrorKind::BadLogin)
-        })
+        .until("a wrong password", refused_sign_in(by_email))
         .await;
     let mailed = platform.servers().mailbox.len();
     let as_typed = "Someone@Example.com";
@@ -5759,7 +5766,8 @@ async fn signs_in_by_email_with_a_mailed_code() {
     assert_eq!(account.number, number.to_string());
     assert_eq!(kept_email(&platform).await.as_deref(), Some(EMAIL));
 
-    // A password changed elsewhere since the code was mailed.
+    // A password changed elsewhere since the code was mailed: a code
+    // mailed again is refused, and so is the one mailed.
     client.dispatch(Intent::SignOut);
     watch.until("signed out", signed_out(true)).await;
     client.dispatch(sign_in_as(EMAIL, PASSWORD));
@@ -5770,10 +5778,18 @@ async fn signs_in_by_email_with_a_mailed_code() {
         .get_mut(&number)
         .unwrap()
         .auth_hash = [0; 32];
-    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    client.dispatch(Intent::ResendCode);
     watch
-        .until("refused", |w| w.signed_out_with(ErrorKind::BadLogin))
+        .until("not mailed again", |w| match &w.session {
+            Some(SessionView::AwaitingCode {
+                error: Some(error), ..
+            }) =>
+                error.kind == ErrorKind::BadLogin && error.message == by_email,
+            _ => false,
+        })
         .await;
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch.until("refused", refused_sign_in(by_email)).await;
 }
 
 /// A sign-in by number takes no code, whether or not the account has an

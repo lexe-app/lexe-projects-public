@@ -831,12 +831,7 @@ impl Ctx {
         self.step(SessionTask::SignIn, SessionStep::Stretching)
             .await;
         if password.expose() == WRONG_PASSWORD {
-            let message = match email {
-                Some(_) => "The email or the password is wrong",
-                None => "The account number or the password is wrong",
-            };
-            return self
-                .signed_out(ErrorView::new(ErrorKind::BadLogin, message));
+            return self.signed_out(ErrorView::bad_login(email.is_some()));
         }
         match email {
             Some(email) => self.mail_code(CodeTask::SignIn, email),
@@ -3958,6 +3953,15 @@ mod test {
         }
     }
 
+    /// Whether the session signed out refusing a sign-in with `message`.
+    fn refused_sign_in(message: &str) -> impl Fn(&Mirror) -> bool {
+        let refusal = Some(ErrorView::new(ErrorKind::BadLogin, message));
+        move |mirror| match &mirror.session {
+            Some(SessionView::SignedOut { error, .. }) => *error == refusal,
+            _ => false,
+        }
+    }
+
     fn has(mirror: &Mirror, found: impl Fn(&BlockContent) -> bool) -> bool {
         mirror.blocks.iter().any(|block| found(&block.content))
     }
@@ -4002,8 +4006,8 @@ mod test {
         ui.until("bad number", signed_out_with(ErrorKind::AccountNumber))
             .await;
         client.dispatch(sign_in(WRONG_PASSWORD));
-        ui.until("bad login", signed_out_with(ErrorKind::BadLogin))
-            .await;
+        let refused = refused_sign_in("Wrong account number or password");
+        ui.until("bad login", refused).await;
 
         client.dispatch(sign_in("correct horse"));
         ui.until("stretching", |m| {
@@ -4176,8 +4180,8 @@ mod test {
         ui.until("not an email", signed_out_with(ErrorKind::AccountNumber))
             .await;
         client.dispatch(sign_in(EMAIL, WRONG_PASSWORD));
-        ui.until("bad login", signed_out_with(ErrorKind::BadLogin))
-            .await;
+        let refused = refused_sign_in("Wrong email or password");
+        ui.until("bad login", refused).await;
         client.dispatch(sign_in(EMAIL, "correct horse"));
         let task = CodeTask::SignIn;
         ui.until("awaiting", awaiting(task, EMAIL, None)).await;

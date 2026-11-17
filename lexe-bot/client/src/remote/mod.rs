@@ -1034,6 +1034,17 @@ impl TaskError {
         }
     }
 
+    /// What to tell the user of a sign-in by email, if `by_email`, else by
+    /// account number. lexe.bot's `BadLogin` names neither, so the client,
+    /// which knows what was typed, words it.
+    fn sign_in_view(&self, by_email: bool) -> ErrorView {
+        match self {
+            Self::Api(e) if e.bot_kind() == Some(BotErrorKind::BadLogin) =>
+                ErrorView::bad_login(by_email),
+            _ => self.view(),
+        }
+    }
+
     /// What to tell the user.
     fn view(&self) -> ErrorView {
         match self {

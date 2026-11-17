@@ -378,7 +378,9 @@ A wrong code, or one whose flow ended, awaits another, with an error of kind
 that its refusal shows anew, even one the same as the last. An address that
 another account took meanwhile ends a sign-up `signed_out`, and a change of
 the email `refused`, with an error of kind `email`. A sign-in whose password
-lexe.bot no longer takes ends `signed_out`, kind `bad_login`.
+lexe.bot no longer takes ends `signed_out`, kind `bad_login`. A refused
+sign-in says "Wrong email or password" by email, and "Wrong account number or
+password" by number.
 Any other refusal of a sign-up by email ends `signed_out` as a sign-up's
 refusal does; the form, sent again, mails a new code. Its invite is checked
 before each code is mailed, by `resend_code` too, and again once the code is

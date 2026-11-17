@@ -601,7 +601,7 @@ impl Ctx {
         match signed_in.await {
             Ok((account, keys)) =>
                 self.unlocked(epoch, task, &account, keys).await,
-            Err(e) => self.signed_out(epoch, e.view()),
+            Err(e) => self.signed_out(epoch, e.sign_in_view(false)),
         }
     }
 
@@ -653,7 +653,7 @@ impl Ctx {
         };
         match mailed.await {
             Ok(awaiting) => self.await_code(awaiting, None),
-            Err(e) => self.signed_out(epoch, e.view()),
+            Err(e) => self.signed_out(epoch, e.sign_in_view(true)),
         }
     }
 
@@ -769,7 +769,7 @@ impl Ctx {
                         };
                         self.await_code(awaiting, Some(e.view()));
                     }
-                    Err(e) => self.signed_out(epoch, e.view()),
+                    Err(e) => self.signed_out(epoch, e.sign_in_view(true)),
                 }
             }
         }
@@ -843,7 +843,10 @@ impl Ctx {
                 if signing_up && Self::made_no_account(&e) {
                     return self.sign_up_failed(awaiting.epoch, e).await;
                 }
-                Some(e.view())
+                Some(match signing_up {
+                    true => e.view(),
+                    false => e.sign_in_view(true),
+                })
             }
         };
         self.await_code(awaiting, error);

@@ -412,6 +412,17 @@ impl ErrorView {
         Self::new(ErrorKind::AccountDeleted, "Your account was deleted.")
     }
 
+    /// A sign-in refused, by email if `by_email`, else by account number:
+    /// no account has the name, or the password isn't its, which lexe.bot
+    /// doesn't tell apart.
+    pub(crate) fn bad_login(by_email: bool) -> Self {
+        let message = match by_email {
+            true => "Wrong email or password",
+            false => "Wrong account number or password",
+        };
+        Self::new(ErrorKind::BadLogin, message)
+    }
+
     /// A mailed code refused: wrong, expired or used.
     pub(crate) fn bad_code() -> Self {
         Self::new(ErrorKind::BadCode, "That code is wrong or has expired.")
