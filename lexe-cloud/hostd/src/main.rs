@@ -5,14 +5,16 @@
 //! So far it serves the attestation document over its own TLS endpoint,
 //! whose certificate the document binds ([`api`]), on provision opens a
 //! tenant's volumes ([`storage`]) and starts it in a slot ([`tenants`]), and
-//! serves each tenant's desktop to its owner end to end ([`session`],
-//! [`desktop`]). Clients that reach it through the control plane's relay
-//! provision with a request sealed to a key it signed ([`provision`]). It
-//! runs each tenant's service, if it asks for one ([`services`]), and
-//! reports its load to the control plane ([`load`]). On a host whose image
-//! names a target policy, it runs the key service ([`key_service`]).
+//! serves each tenant's desktop and its sound to its owner end to end
+//! ([`session`], [`desktop`], [`audio`]). Clients that reach it through the
+//! control plane's relay provision with a request sealed to a key it signed
+//! ([`provision`]). It runs each tenant's service, if it asks for one
+//! ([`services`]), and reports its load to the control plane ([`load`]). On a
+//! host whose image names a target policy, it runs the key service
+//! ([`key_service`]).
 
 mod api;
+mod audio;
 mod azure;
 mod command;
 mod desktop;
@@ -40,7 +42,10 @@ use std::{
 };
 
 use anyhow::{Context, bail, ensure};
-use axum_server::tls_rustls::RustlsConfig;
+use axum_server::{
+    accept::NoDelayAcceptor,
+    tls_rustls::{RustlsAcceptor, RustlsConfig},
+};
 use clap::{Parser, ValueEnum};
 use lexe_cloud_core::{
     hostd_api::{ControlToken, TenantService},
@@ -56,6 +61,7 @@ use tokio::signal::{self, unix::SignalKind};
 
 use crate::{
     api::{Release, RouterState},
+    audio::Audio,
     azure::AzureCvm,
     desktop::Vnc,
     key_service::KeyService,
@@ -104,6 +110,10 @@ struct Args {
     /// shows.
     #[arg(long, default_value = "127.0.0.1:5901")]
     fake_desktop: SocketAddr,
+    /// With `--platform none`: the sound encoder that every tenant's desktop
+    /// plays.
+    #[arg(long, default_value = "127.0.0.1:5902")]
+    fake_audio: SocketAddr,
     /// A tenant service the host has, repeated for each: its name, which
     /// names its unit (`lexe-cloud-service-<name>@<slot>.service`). With
     /// `--platform none`, `<name>=<command>`: hostd runs the command, with
@@ -195,7 +205,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         None => None,
     };
 
-    let (platform, runner, vnc) = match args.platform {
+    let (platform, runner, vnc, audio) = match args.platform {
         PlatformArg::AzureCvm => {
             let ca_bundle = args.azure_vtpm_ca.expect("clap requires it");
             let ca_bundle = fs::read(&ca_bundle)
@@ -213,7 +223,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 .collect::<anyhow::Result<BTreeSet<_>>>()?;
             let services = SystemdServices::new(names);
             let runner = SystemdRunner::new(args.data_disks, azure, services);
-            (platform, Runner::Systemd(runner), Vnc::Containers)
+            let runner = Runner::Systemd(runner);
+            (platform, runner, Vnc::Containers, Audio::Containers)
         }
         PlatformArg::None => {
             tracing::warn!(
@@ -230,7 +241,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
             let tenant_addr = args.fake_desktop.ip();
             let services = ChildServices::new(commands, tenant_addr)?;
             let runner = Runner::Fake(FakeRunner::new(services));
-            (Platform::Fake, runner, Vnc::Fake(args.fake_desktop))
+            let vnc = Vnc::Fake(args.fake_desktop);
+            (Platform::Fake, runner, vnc, Audio::Fake(args.fake_audio))
         }
     };
 
@@ -301,6 +313,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         key_service,
         role: Arc::new(HostRole::default()),
         vnc,
+        audio,
         load: Arc::new(load),
     };
 
@@ -315,14 +328,19 @@ async fn run(args: Args) -> anyhow::Result<()> {
     })
     .detach();
 
+    // Without Nagle's algorithm on its connections, so that the desktop's
+    // small messages, a sound packet or a key's echo, go at once rather than
+    // wait on a delayed ACK.
+    let tls = RustlsAcceptor::new(RustlsConfig::from_config(tls_config))
+        .acceptor(NoDelayAcceptor::new());
     let listen = args.listen;
     tracing::info!("Listening on https://{listen}");
-    let served =
-        axum_server::bind_rustls(listen, RustlsConfig::from_config(tls_config))
-            .handle(handle)
-            .serve(api::router(state).into_make_service())
-            .await
-            .context("Server error");
+    let served = axum_server::bind(listen)
+        .acceptor(tls)
+        .handle(handle)
+        .serve(api::router(state).into_make_service())
+        .await
+        .context("Server error");
 
     // Tenants live only as long as hostd.
     tenants.sleep_all().await;

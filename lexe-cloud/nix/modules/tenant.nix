@@ -1,9 +1,10 @@
 # The NixOS system inside each tenant container, replacing proto's
 # debootstrapped Ubuntu base: the `agent` user (uid 1000, password-less
 # sudo, home on the tenant's LUKS volume), an Xfce desktop on TigerVNC's
-# Xvnc on port 5901 with Brave as its browser, and a basic toolbox. Only
-# the host reaches the VNC port: hostd serves it to the tenant's owner,
-# end to end encrypted (hostd/src/desktop.rs).
+# Xvnc on port 5901 with Brave as its browser, its sound as Opus on port
+# 5902, and a basic toolbox. Only the host reaches the two ports: hostd
+# serves them to the tenant's owner, end to end encrypted
+# (hostd/src/desktop.rs, hostd/src/audio.rs).
 # The agent installs its own toolchains (rustup, nvm, ...): nix-ld runs
 # their generic Linux binaries, and only a host switched in place has a
 # nix-daemon, for `nix shell` / `nix profile`.
@@ -15,6 +16,8 @@
 }:
 let
   uid = 1000;
+  # Where the desktop's sound is served. It must match hostd/src/audio.rs.
+  audioPort = 5902;
 
   # Chromium's own sandbox works in a tenant: renderers get nested user
   # and pid namespaces with seccomp. /dev/shm in a container is small.
@@ -115,6 +118,9 @@ in
     enable = true;
     settings.Resolve.LLMNR = false;
   };
+  # VNC's port opens once the session is up (`openVnc`). The encoder needs
+  # no session: PipeWire runs in the agent's user manager, which lingers.
+  networking.firewall.allowedTCPPorts = [ audioPort ];
 
   services.xserver.desktopManager.xfce = {
     enable = true;
@@ -205,6 +211,84 @@ in
         ${lib.getExe' pkgs.xfce4-session "xfce4-session"} &
       wait "$xvnc"
     '';
+  };
+
+  # The desktop's sound: PipeWire, with its PulseAudio server, in the
+  # agent's session, and a null sink, its only one and so its default, that
+  # Brave and every other program plays into. No microphone: the desktop
+  # has no source but the sink's monitor, and nothing reaches it from the
+  # user's browser.
+  services.pipewire = {
+    enable = true;
+    pulse.enable = true;
+    extraConfig.pipewire."90-lexe-cloud-sink"."context.objects" = [
+      {
+        factory = "adapter";
+        args = {
+          "factory.name" = "support.null-audio-sink";
+          "node.name" = "lexe-cloud";
+          "node.description" = "Your browser";
+          "media.class" = "Audio/Sink";
+          "audio.position" = [
+            "FL"
+            "FR"
+          ];
+        };
+      }
+    ];
+  };
+
+  # What plays into the default sink, to hostd, from the moment it
+  # connects: one encoder for each connection, as Opus at 48 kHz, stereo,
+  # in 20 ms frames, each packet in RTP behind its 16-bit length (RFC 4571).
+  # 96 kb/s is the middle of the 64 to 128 kb/s Opus recommends for stereo
+  # music. With DTX, which opusenc's default constrained VBR allows and CBR
+  # would not, silence sends a 3-byte packet every 400 ms. GStreamer and its
+  # plugins are in the desktop already, for Xfce's media player; the plugin
+  # path names only those the pipeline needs, so that the first run's scan
+  # is short.
+  systemd.sockets.lexe-cloud-audio = {
+    description = "lexe.cloud desktop sound (Opus on :${toString audioPort})";
+    wantedBy = [ "sockets.target" ];
+    listenStreams = [ (toString audioPort) ];
+    socketConfig = {
+      Accept = true;
+      NoDelay = true;
+    };
+  };
+  systemd.services."lexe-cloud-audio@" = {
+    description = "lexe.cloud desktop sound for one connection";
+    environment = {
+      PULSE_SERVER = "unix:/run/user/${toString uid}/pulse/native";
+      GST_PLUGIN_SYSTEM_PATH_1_0 = lib.makeSearchPath "lib/gstreamer-1.0" (
+        with pkgs.gst_all_1;
+        [
+          gstreamer.out
+          gst-plugins-base
+          gst-plugins-good
+        ]
+      );
+      GST_REGISTRY_1_0 = "/var/cache/lexe-cloud-audio/registry.bin";
+    };
+    serviceConfig = {
+      User = "agent";
+      Group = "agent";
+      StandardInput = "socket";
+      StandardOutput = "socket";
+      StandardError = "journal";
+      CacheDirectory = "lexe-cloud-audio";
+      # An encoder exits with an error once hostd hangs up; its instance
+      # need not linger as failed.
+      CollectMode = "inactive-or-failed";
+      ExecStart = lib.concatStringsSep " " [
+        (lib.getExe' pkgs.gst_all_1.gstreamer.bin "gst-launch-1.0")
+        "-q pulsesrc device=@DEFAULT_MONITOR@"
+        "! audio/x-raw,rate=48000,channels=2"
+        "! opusenc bitrate=96000 frame-size=20 dtx=true"
+        "! rtpopuspay dtx=true ! rtpstreampay"
+        "! fdsink fd=1 sync=false"
+      ];
+    };
   };
 
   environment.systemPackages = with pkgs; [

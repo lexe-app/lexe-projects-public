@@ -199,8 +199,9 @@ on `https://<host>:7443`:
   sent, its desktop stream included, never what or to whom. CPU times only
   grow, so a reader takes rates between two reports; the bytes sent grow
   too, from zero at each start of the container.
-- `POST /session` and `GET /tenants/<tenant_id>/desktop?session=<id>`: a
-  tenant's desktop, for its owner (see "Desktop sessions").
+- `POST /session`, `GET /tenants/<tenant_id>/desktop?session=<id>` and
+  `GET /tenants/<tenant_id>/audio?session=<id>`: a tenant's desktop and its
+  sound, for its owner (see "Desktop sessions").
 - `POST /keys/deposit/key`, `POST /keys/deposit` and `POST /keys/records`,
   for a user's client, and `POST /keys/release/begin` and `POST
   /keys/release`, for the control plane: the key service, on a host whose
@@ -248,8 +249,9 @@ first start, in `/var/lib/lexe-cloud/control-token`.
 Off a TEE, `--platform none` serves evidence that is fake on its face,
 tenants that exist only in memory (a data disk then opens only with the
 `H` that first provisioned it), one VNC server, `--fake-desktop`
-(default `127.0.0.1:5901`), as every tenant's desktop, and tenant
-services that are commands it runs itself (see "Tenant services"):
+(default `127.0.0.1:5901`), as every tenant's desktop, one sound encoder,
+`--fake-audio` (default `127.0.0.1:5902`), as every tenant's sound, and
+tenant services that are commands it runs itself (see "Tenant services"):
 
 ```sh
 cargo run -p lexe-cloud-hostd -- --platform none --listen 127.0.0.1:7443 \
@@ -374,8 +376,8 @@ tenants, private or link-local ranges (the VNet, IMDS) or Azure's wire
 server, no outbound mail (ports 25, 465 and 587), and DNS only through the
 host's resolver at its gateway, `10.231.<n>.1` (DNS over HTTPS looks like
 any other HTTPS, so it gets through). Its traffic is capped at the slot's
-`bandwidth`, 100 Mbit/s each way by default, except its desktop stream to
-hostd. `lexe-cloud/proto/egress-test.sh` probes all of it on a host.
+`bandwidth`, 100 Mbit/s each way by default, except its desktop's
+streams to hostd, its screen and its sound. `lexe-cloud/proto/egress-test.sh` probes all of it on a host.
 
 The `lexe-cloud` CLI (`client/`) provisions tenants without a browser.
 Every host command first fetches `/attest` with a fresh nonce over TLS
@@ -420,8 +422,9 @@ On the host, `lexe-cloud-tenant` reaches into a slot:
 `sudo lexe-cloud-tenant run slot1 --uid=agent -- id`,
 `lexe-cloud-tenant ip slot1`.
 
-Each tenant's Xvnc listens on port 5901, which only the host reaches;
-users open their desktop through hostd (see "Desktop sessions"). To debug
+Each tenant's Xvnc listens on port 5901, and its sound's encoder on port
+5902, which only the host reaches; users open their desktop and its sound
+through hostd (see "Desktop sessions"). To debug
 one with a VNC viewer: `lexe-cloud/ops/desktop-tunnel.sh slot1` (set
 `SSH_OPTS` for your keys), then `vncviewer localhost:5901`. Without the
 script, tunnel by hand (a slot at uid base `n * 65536` lives at
@@ -604,6 +607,23 @@ relay is untrusted and sees only ciphertext:
    hostd closes the socket, and the VNC connection behind it, once the
    client has sent nothing, not even a ping, for a minute; the relay pings
    every 30 seconds.
+4. `GET /tenants/<tenant_id>/audio?session=<id>` upgrades to a WebSocket
+   carrying the tenant's sound, under a session of its own, agreed as in
+   step 2: a second stream under one key would reuse its nonces. hostd
+   connects to the tenant's encoder (port 5902 at the slot's address), and
+   refuses one that doesn't answer before the upgrade, 502 `NoDesktop`, as
+   a desktop that isn't running is refused. The encoder sends what plays in
+   the desktop as Opus at 48 kHz, stereo, in 20 ms frames, each packet in
+   RTP behind its 16-bit length (RFC 4571); hostd seals what it reads, at
+   most 64 KiB to a message, and parses none of it. Nothing goes the other
+   way, and the desktop has no microphone: a binary message from the client
+   closes the socket (1008), and pings keep it open as the desktop's.
+
+The relay sees no content, but it sees the size and timing of every
+message. The screen's tell when the desktop changes. The sound's tell when
+it plays, and a little of what plays: through silence the encoder sends a
+3-byte packet every 400 ms (Opus's DTX) in place of one every 20 ms, and
+the size of each packet varies with what it carries.
 
 The clipboard travels inside the session with the rest of the VNC stream,
 as text: Xvnc handles it itself. The web client puts what the desktop

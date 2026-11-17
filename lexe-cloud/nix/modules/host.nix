@@ -93,7 +93,7 @@ let
       bandwidth = mkOption {
         type = types.ints.positive;
         default = 100;
-        description = "Ceiling on the slot's traffic each way, in Mbit/s; its desktop stream to hostd is exempt.";
+        description = "Ceiling on the slot's traffic each way, in Mbit/s; its desktop's streams to hostd are exempt.";
       };
     };
   };
@@ -270,8 +270,8 @@ in
           # are shaped, with cake's RTT for long paths so that single flows
           # fill it. Uploads arrive through it, where they can only be policed,
           # with 50 ms of burst; they arrive GSO-sized, so the policer's MTU is
-          # the largest GSO packet. The desktop stream to hostd is the user's
-          # own and exempt.
+          # the largest GSO packet. The desktop's streams to hostd, its screen
+          # (5901) and its sound (5902), are the user's own and exempt.
           postStart =
             let
               dev = "ve-${name}";
@@ -281,7 +281,7 @@ in
               tc qdisc replace dev ${dev} root cake bandwidth ${rate} rtt 300ms
               tc qdisc replace dev ${dev} clsact
               tc filter replace dev ${dev} ingress pref 1 protocol ip \
-                flower dst_ip ${gateway s} ip_proto tcp src_port 5901 action pass
+                flower dst_ip ${gateway s} ip_proto tcp src_port 5901-5902 action pass
               tc filter replace dev ${dev} ingress pref 2 matchall action police \
                 rate ${rate} burst ${toString (s.bandwidth * 6250)} mtu 64kb conform-exceed drop/ok
             '';

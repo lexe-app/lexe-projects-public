@@ -2,7 +2,8 @@
 //! over a WebSocket, every binary message sealed under the key of a session
 //! its owner agreed ([`session`](crate::session)). hostd ends the encryption
 //! rather than the tenant: it is in the measured image already, and the
-//! tenant's VNC server is reachable from the host alone.
+//! tenant's VNC server is reachable from the host alone. The desktop's sound
+//! ([`audio`](crate::audio)) goes the same way, one way.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -42,7 +43,7 @@ use crate::{
 const VNC_PORT: u16 = 5901;
 /// nixos-containers' config for each slot, which names its address.
 const CONTAINERS_CONF_DIR: &str = "/etc/nixos-containers";
-/// The most of the VNC stream one message carries.
+/// The most of a tenant's stream one message carries.
 const MAX_PAYLOAD: usize = 64 * 1024;
 /// The largest message the client may send: a pasted clipboard is the
 /// largest thing a VNC client sends.
@@ -67,29 +68,34 @@ pub enum Vnc {
     Fake(SocketAddr),
 }
 
+/// Which way a tenant's stream goes over its WebSocket.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Flow {
+    /// Both ways, as the desktop's: the client's messages go to the tenant.
+    Both,
+    /// From the tenant only, as its sound: any binary message from the
+    /// client closes the socket, as one that fails to open does.
+    ToClient,
+}
+
+/// The session that opens a tenant's stream.
 #[derive(Deserialize)]
-pub struct DesktopQuery {
-    session: SessionId,
+pub struct SessionQuery {
+    pub session: SessionId,
 }
 
 /// `GET /tenants/{tenant_id}/desktop?session=<id>`
 pub async fn desktop(
     State(state): State<RouterState>,
     LxPath(tenant_id): LxPath<TenantId>,
-    LxQuery(DesktopQuery { session }): LxQuery<DesktopQuery>,
+    LxQuery(SessionQuery { session }): LxQuery<SessionQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
     let upgrade =
         upgrade.map_err(|e| SessionError::BadRequest(e.body_text()))?;
 
     let key = state.sessions.open(&session, &tenant_id)?;
-    let slot = state
-        .tenants
-        .status(&tenant_id)
-        .await
-        .filter(|t| t.state == TenantState::Running)
-        .map(|t| t.slot)
-        .ok_or(SessionError::NotRunning(tenant_id))?;
+    let slot = running_slot(&state, &tenant_id).await?;
     let vnc = connect(state.vnc, &slot)
         .await
         .map_err(SessionError::NoDesktop)?;
@@ -97,7 +103,7 @@ pub async fn desktop(
     tracing::info!("Opening the desktop of tenant {tenant_id}");
     let response = upgrade.max_message_size(MAX_MESSAGE).on_upgrade(
         move |socket| async move {
-            match serve(socket, vnc, &key).await {
+            match serve(socket, vnc, &key, Flow::Both).await {
                 Ok(()) => tracing::info!("Closed the desktop of {tenant_id}"),
                 Err(e) =>
                     tracing::warn!("Closed the desktop of {tenant_id}: {e:#}"),
@@ -105,6 +111,20 @@ pub async fn desktop(
         },
     );
     Ok(response)
+}
+
+/// The slot of `tenant_id`, if it runs.
+pub async fn running_slot(
+    state: &RouterState,
+    tenant_id: &TenantId,
+) -> Result<String, SessionError> {
+    state
+        .tenants
+        .status(tenant_id)
+        .await
+        .filter(|t| t.state == TenantState::Running)
+        .map(|t| t.slot)
+        .ok_or(SessionError::NotRunning(*tenant_id))
 }
 
 /// Waits until the VNC server of the tenant in `slot` accepts connections,
@@ -130,49 +150,59 @@ pub async fn wait_for_desktop(vnc: Vnc, slot: &str) -> anyhow::Result<()> {
 
 /// Connects to the VNC server of the tenant in `slot`.
 async fn connect(vnc: Vnc, slot: &str) -> anyhow::Result<TcpStream> {
-    let addr = vnc_addr(vnc, slot).await?;
-    TcpStream::connect(addr)
+    connect_stream(vnc_addr(vnc, slot).await?).await
+}
+
+/// Connects to a tenant's stream at `addr` without Nagle's algorithm, so
+/// that small messages, a key or a click, go at once rather than wait on a
+/// delayed ACK.
+pub async fn connect_stream(addr: SocketAddr) -> anyhow::Result<TcpStream> {
+    let stream = TcpStream::connect(addr)
         .await
-        .with_context(|| format!("Failed to connect to {addr}"))
+        .with_context(|| format!("Failed to connect to {addr}"))?;
+    stream
+        .set_nodelay(true)
+        .context("Failed to set TCP_NODELAY")?;
+    Ok(stream)
 }
 
 /// Where the VNC server of the tenant in `slot` listens.
 async fn vnc_addr(vnc: Vnc, slot: &str) -> anyhow::Result<SocketAddr> {
-    let addr = match vnc {
-        Vnc::Containers => {
-            let path = format!("{CONTAINERS_CONF_DIR}/{slot}.conf");
-            let conf = tokio::fs::read_to_string(&path)
-                .await
-                .with_context(|| format!("Failed to read {path}"))?;
-            let ip = conf
-                .lines()
-                .find_map(|line| line.strip_prefix("LOCAL_ADDRESS="))
-                .with_context(|| format!("No LOCAL_ADDRESS in {path}"))?
-                .parse::<IpAddr>()
-                .with_context(|| {
-                    format!("Malformed LOCAL_ADDRESS in {path}")
-                })?;
-            SocketAddr::new(ip, VNC_PORT)
-        }
-        Vnc::Fake(addr) => addr,
-    };
-    Ok(addr)
+    match vnc {
+        Vnc::Containers =>
+            Ok(SocketAddr::new(container_ip(slot).await?, VNC_PORT)),
+        Vnc::Fake(addr) => Ok(addr),
+    }
 }
 
-/// Carries the desktop until either end closes, the client goes silent for
-/// [`SILENCE_TIMEOUT`], or a message fails to open, which closes the socket
-/// with a policy violation. Returning drops the socket and the VNC
-/// connection.
-async fn serve(
+/// The address of the container in `slot`.
+pub async fn container_ip(slot: &str) -> anyhow::Result<IpAddr> {
+    let path = format!("{CONTAINERS_CONF_DIR}/{slot}.conf");
+    let conf = tokio::fs::read_to_string(&path)
+        .await
+        .with_context(|| format!("Failed to read {path}"))?;
+    conf.lines()
+        .find_map(|line| line.strip_prefix("LOCAL_ADDRESS="))
+        .with_context(|| format!("No LOCAL_ADDRESS in {path}"))?
+        .parse::<IpAddr>()
+        .with_context(|| format!("Malformed LOCAL_ADDRESS in {path}"))
+}
+
+/// Carries a tenant's `stream` until either end closes, the client goes
+/// silent for [`SILENCE_TIMEOUT`], or a message fails to open, which closes
+/// the socket with a policy violation. Returning drops the socket and the
+/// stream.
+pub async fn serve(
     socket: WebSocket,
-    vnc: TcpStream,
+    stream: TcpStream,
     key: &SessionKey,
+    flow: Flow,
 ) -> anyhow::Result<()> {
     // A timer rather than a failed write, which a half-open connection
     // may block for many minutes before failing.
     let heard = Notify::new();
     tokio::select! {
-        result = pump(socket, vnc, key, &heard) => result,
+        result = pump(socket, stream, key, flow, &heard) => result,
         () = silence(&heard) =>
             bail!("Heard nothing for {}s", SILENCE_TIMEOUT.as_secs()),
     }
@@ -186,22 +216,27 @@ async fn silence(heard: &Notify) {
     {}
 }
 
-/// Carries the desktop, notifying `heard` of every message the client sends.
+/// Carries a tenant's stream, notifying `heard` of every message the client
+/// sends.
 async fn pump(
     mut socket: WebSocket,
-    mut vnc: TcpStream,
+    mut stream: TcpStream,
     key: &SessionKey,
+    flow: Flow,
     heard: &Notify,
 ) -> anyhow::Result<()> {
     let mut sealer = Sealer::new(key, Direction::HostToClient);
-    let mut opener = Opener::new(key, Direction::ClientToHost);
+    let mut opener = match flow {
+        Flow::Both => Some(Opener::new(key, Direction::ClientToHost)),
+        Flow::ToClient => None,
+    };
     let mut buf = vec![0u8; MAX_PAYLOAD];
     loop {
         tokio::select! {
-            read = vnc.read(&mut buf) => {
-                let len = read.context("Failed to read from VNC")?;
+            read = stream.read(&mut buf) => {
+                let len = read.context("Failed to read from the tenant")?;
                 if len == 0 {
-                    close(socket, close_code::NORMAL, "Desktop closed").await;
+                    close(socket, close_code::NORMAL, "Tenant closed").await;
                     return Ok(());
                 }
                 let message = sealer.seal(&buf[..len]);
@@ -216,13 +251,17 @@ async fn pump(
                 heard.notify_one();
                 match message {
                     Message::Binary(message) => {
-                        let Ok(payload) = opener.open(message.into()) else {
+                        let payload = opener
+                            .as_mut()
+                            .and_then(|opener| opener.open(message.into()).ok());
+                        let Some(payload) = payload else {
                             close(socket, close_code::POLICY, "Bad frame").await;
                             bail!("Bad frame");
                         };
-                        vnc.write_all(&payload)
+                        stream
+                            .write_all(&payload)
                             .await
-                            .context("Failed to write to VNC")?;
+                            .context("Failed to write to the tenant")?;
                     }
                     Message::Text(_) => {
                         close(socket, close_code::UNSUPPORTED, "Text").await;
@@ -246,7 +285,7 @@ async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use std::sync::Arc;
 
     use futures_util::{SinkExt, StreamExt};
@@ -267,6 +306,7 @@ mod test {
     use super::*;
     use crate::{
         api::{self, Release},
+        audio::Audio,
         load,
         platform::Platform,
         provision::ProvisionKeys,
@@ -279,15 +319,21 @@ mod test {
         tenants::Tenants,
     };
 
-    type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+    pub(crate) type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-    /// A fake host, served over plain HTTP, whose desktops echo.
-    struct FakeHost {
-        addr: SocketAddr,
+    /// What every fake encoder sends as each connection opens.
+    pub(crate) const SOUND: &[u8] = b"\x00\x0fan Opus packet";
+
+    /// A fake host, served over plain HTTP, whose desktops echo and whose
+    /// sound is [`SOUND`].
+    pub(crate) struct FakeHost {
+        pub addr: SocketAddr,
         /// The public key of its host key.
         host_key_pk: Vec<u8>,
         /// Notified as each connection to its VNC server ends.
         vnc_closed: Arc<Notify>,
+        /// Notified as each connection to its encoder ends.
+        pub audio_closed: Arc<Notify>,
     }
 
     /// A fake VNC server that echoes what it reads, and notifies `closed` as
@@ -311,7 +357,39 @@ mod test {
         addr
     }
 
-    async fn fake_host() -> FakeHost {
+    /// A fake encoder that sends [`SOUND`] as each connection opens, then
+    /// nothing, and notifies `closed` as each connection ends.
+    async fn sound_server(closed: Arc<Notify>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        LxTask::spawn("sound server", async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let closed = closed.clone();
+                LxTask::spawn("sound", async move {
+                    stream.write_all(SOUND).await.unwrap();
+                    // Until hostd hangs up.
+                    let _ = stream.read(&mut [0]).await;
+                    closed.notify_one();
+                })
+                .detach();
+            }
+        })
+        .detach();
+        addr
+    }
+
+    pub(crate) async fn fake_host() -> FakeHost {
+        let audio_closed = Arc::new(Notify::new());
+        let audio = Audio::Fake(sound_server(audio_closed.clone()).await);
+        fake_host_with(audio, audio_closed).await
+    }
+
+    /// A fake host whose sound is `audio`.
+    pub(crate) async fn fake_host_with(
+        audio: Audio,
+        audio_closed: Arc<Notify>,
+    ) -> FakeHost {
         let host_key = host_key();
         let host_key_pk = host_key.public_key().to_vec();
         let vnc_closed = Arc::new(Notify::new());
@@ -333,6 +411,7 @@ mod test {
             key_service: None,
             role: Arc::new(HostRole::default()),
             vnc: Vnc::Fake(echo_server(vnc_closed.clone()).await),
+            audio,
             load: Arc::new(load::test::fixture()),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -345,6 +424,7 @@ mod test {
             addr,
             host_key_pk,
             vnc_closed,
+            audio_closed,
         }
     }
 
@@ -356,30 +436,59 @@ mod test {
         client.post(url).json(body).send().await.unwrap()
     }
 
-    /// Provisions [`tenant`] with `root_secret(1)`, agrees a session as its
-    /// owner, and opens its desktop. Returns the client's socket, its
-    /// sealer and opener, and the desktop's URL.
-    async fn open_desktop(host: &FakeHost) -> (Client, Sealer, Opener, String) {
-        let addr = host.addr;
+    /// Provisions [`tenant`] with `root_secret(1)`.
+    pub(crate) async fn provision(host: &FakeHost) {
         let provision = ProvisionRequest::new(
             tenant(),
             InstanceId::from_array([2; 16]),
             DataDiskId::from_array([3; 16]),
             &root_secret(1),
         );
-        let response = post(format!("http://{addr}/provision"), &provision);
-        assert_eq!(response.await.status(), 200);
+        let url = format!("http://{}/provision", host.addr);
+        assert_eq!(post(url, &provision).await.status(), 200);
+    }
+
+    /// Agrees a session for [`tenant`] as its owner: its key and id.
+    pub(crate) async fn agree(host: &FakeHost) -> (SessionKey, SessionId) {
         let (request, secret) = client(&root_secret(1));
-        let response = post(format!("http://{addr}/session"), &request).await;
+        let url = format!("http://{}/session", host.addr);
+        let response = post(url, &request).await;
         assert_eq!(response.status(), 200);
         let response = response.json::<SessionResponse>().await.unwrap();
         let key = client_key(&host.host_key_pk, &request, &response, secret);
+        (key, response.session_id)
+    }
 
+    /// The URL of [`tenant`]'s `stream` (`desktop` or `audio`) for
+    /// `session_id`.
+    pub(crate) fn stream_url(
+        host: &FakeHost,
+        stream: &str,
+        session_id: &SessionId,
+    ) -> String {
+        let addr = host.addr;
         let tenant_id = tenant();
-        let session_id = response.session_id;
-        let url = format!(
-            "ws://{addr}/tenants/{tenant_id}/desktop?session={session_id}"
-        );
+        format!("ws://{addr}/tenants/{tenant_id}/{stream}?session={session_id}")
+    }
+
+    /// The status and [`ErrorResponse`] with which hostd refuses `url`.
+    pub(crate) async fn refused(url: &str) -> (u16, ErrorResponse) {
+        let err = tokio_tungstenite::connect_async(url).await.unwrap_err();
+        let tungstenite::Error::Http(response) = err else {
+            panic!("expected an HTTP error, got {err}");
+        };
+        let status = response.status().as_u16();
+        let body = response.into_body().unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// Provisions [`tenant`], agrees a session as its owner, and opens its
+    /// desktop. Returns the client's socket, its sealer and opener, and the
+    /// desktop's URL.
+    async fn open_desktop(host: &FakeHost) -> (Client, Sealer, Opener, String) {
+        provision(host).await;
+        let (key, session_id) = agree(host).await;
+        let url = stream_url(host, "desktop", &session_id);
         let (socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
         let sealer = Sealer::new(&key, Direction::ClientToHost);
         let opener = Opener::new(&key, Direction::HostToClient);
@@ -428,13 +537,8 @@ mod test {
         assert_eq!(frame.code, CloseCode::Policy);
 
         // The session opened once.
-        let err = tokio_tungstenite::connect_async(&url).await.unwrap_err();
-        let tungstenite::Error::Http(response) = err else {
-            panic!("expected an HTTP error, got {err}");
-        };
-        assert_eq!(response.status(), 403);
-        let body = response.into_body().unwrap();
-        let body = serde_json::from_slice::<ErrorResponse>(&body).unwrap();
+        let (status, body) = refused(&url).await;
+        assert_eq!(status, 403);
         assert_eq!(body.code, HostdErrorKind::NoSession.code());
         assert!(body.msg.contains("No such session"), "{}", body.msg);
     }
@@ -512,15 +616,9 @@ mod test {
     /// provisioned tenant's id.
     #[tokio::test]
     async fn only_the_owner_opens_a_desktop() {
-        let addr = fake_host().await.addr;
-        let provision = ProvisionRequest::new(
-            tenant(),
-            InstanceId::from_array([2; 16]),
-            DataDiskId::from_array([3; 16]),
-            &root_secret(1),
-        );
-        let response = post(format!("http://{addr}/provision"), &provision);
-        assert_eq!(response.await.status(), 200);
+        let host = fake_host().await;
+        let addr = host.addr;
+        provision(&host).await;
 
         let (request, _) = client(&root_secret(2));
         let response = post(format!("http://{addr}/session"), &request).await;

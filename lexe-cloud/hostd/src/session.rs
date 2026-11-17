@@ -67,6 +67,8 @@ pub enum SessionError {
     NotRunning(TenantId),
     #[error("Failed to reach the desktop")]
     NoDesktop(#[source] anyhow::Error),
+    #[error("Failed to reach the desktop's sound")]
+    NoSound(#[source] anyhow::Error),
 }
 
 /// Seals the messages one end sends, in order.
@@ -186,7 +188,7 @@ impl IntoResponse for SessionError {
             Self::NotOwner => HostdErrorKind::NotOwner,
             Self::NoSession => HostdErrorKind::NoSession,
             Self::NotRunning(_) => HostdErrorKind::NotRunning,
-            Self::NoDesktop(err) => {
+            Self::NoDesktop(err) | Self::NoSound(err) => {
                 tracing::warn!("{self}: {err:#}");
                 HostdErrorKind::NoDesktop
             }
