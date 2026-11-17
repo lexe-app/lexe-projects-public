@@ -283,6 +283,9 @@ pub enum HostdErrorKind {
     /// No such handoff nonce or takeover key: none was issued, or it expired
     /// or was used.
     NoHandoff = 228,
+    /// The key host is taking over from another, so it serves no client
+    /// until it has, or its takeover expires: retry in a minute.
+    TakingOver = 229,
 }
 
 /// An empty body: `{}`.
@@ -324,7 +327,7 @@ impl TenantService {
     /// The most of its config, serialized.
     pub const MAX_CONFIG_LEN: usize = 16 * 1024;
     /// The most of its name.
-    const MAX_NAME_LEN: usize = 32;
+    pub const MAX_NAME_LEN: usize = 32;
 
     /// The service `name`, as `lexe-cloud.tenantServices` names it, with
     /// `config`, which it reads as `$CREDENTIALS_DIRECTORY/config`.

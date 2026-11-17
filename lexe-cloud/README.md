@@ -755,9 +755,11 @@ A deposit:
    secret, signed over the transcript. The client checks that it holds what
    was sent. A deposit expires after `lexe-cloud.keyService.depositDays`
    (default 30): hostd then drops it, unreleased, and its client leaves it
-   again before that. With `lexe-cloud.keyService.maxDeposits` deposits (default 4,096),
-   a new owner's is refused, 503 `DepositsFull`, and none is dropped for
-   it.
+   again before that. With `lexe-cloud.keyService.maxDeposits` owners
+   (default 4,096), with a deposit or only records of one, a new owner's
+   deposit takes the place of the owner with only records whose latest is
+   oldest, or is refused, 503 `DepositsFull`, if every owner holds a
+   deposit, none of which is dropped for it.
 
 A release, which the control plane asks for:
 
@@ -813,7 +815,10 @@ request of the five below takes its control token.
 1. `POST /keys/takeover/begin` on the new host: a nonce to fetch the old
    host's document with, kept for a minute in place of any it had. The new
    host must hold nothing, here and at steps 3 and 5: no deposit, no
-   record and no link (409 `NotEmpty`).
+   record and no link (409 `NotEmpty`). From here until it has taken
+   over, or the nonce or key it keeps expires, it serves no client: a
+   deposit key, a deposit, records, a release and its links are 503
+   `TakingOver`.
 2. `POST /keys/handoff/begin` on the old host: a nonce to fetch the new
    host's document with, kept likewise.
 3. `POST /keys/takeover/key` on the new host, with `{ nonce, handoff_nonce,
@@ -838,10 +843,12 @@ request of the five below takes its control token.
    3. The attested certificate's key signed `takeover_pk` for both nonces
       and for the old host's own policy (403 `TargetUntrusted`), so that a
       deposit never comes under a policy its client did not check.
-   4. Under one lock, it seals what it holds to `takeover_pk`, signs a
-      *link* to the new host, and drops every deposit. From then on it
-      holds nothing and takes nothing: a deposit key, a deposit, a release
-      and each of these five routes are 409 `HandedOff`.
+   4. Under one lock, with the new host's release no older than the floor
+      as it now is, which then rises to it, as at a release, it seals what
+      it holds to `takeover_pk`, signs a *link* to the new host, and drops
+      every deposit. From then on it holds nothing and takes nothing: a
+      deposit key, a deposit, records, a release and each of these five
+      routes are 409 `HandedOff`.
 
    It answers `{ sealed, link }`.
 5. `POST /keys/takeover` on the new host, with `{ sealed, link }`. Its key
@@ -859,7 +866,9 @@ records, released }`: the deposit as its client sent it, with its
 many seconds ago each release within the owner's limit was sealed. Each
 of `hosts` is `{ host, released }`, the same for a VM's limit. The new
 host keeps each deposit until the `expires_at` it came with, so a handoff
-never renews one, and takes them all, whatever its `maxDeposits`. It
+never renews one, and takes them all, whatever its `maxDeposits`. A
+release that lowers `maxDeposits` below what the key host holds loses the
+deposits at that roll, as the new host refuses the state. The new host
 counts each release against its limits from when it was sealed, raises
 its floor to the old host's, part by part, and keeps `links` with the new
 link last, the latest 64. Deposit keys and release nonces that wait on

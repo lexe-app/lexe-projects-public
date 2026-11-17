@@ -63,8 +63,10 @@ in
         type = types.ints.positive;
         default = 4096;
         description = ''
-          The most deposits the key service holds at once. At the cap, a new
-          owner's deposit is refused; none is dropped for it.
+          The most owners the key service holds at once, with a deposit or
+          only records of one. At the cap, a new owner's deposit takes the
+          place of the owner with only records whose latest is oldest, and
+          is refused if every owner holds a deposit.
         '';
       };
       depositDays = mkOption {

@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use lexe_byte_array::ByteArray;
-use lexe_cloud_core::{measure::Sha256Digest, session::HostSig};
+use lexe_cloud_core::{
+    key_service::CertKey, measure::Sha256Digest, session::HostSig,
+};
 use lexe_sha256::sha256;
 use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
 use ring::{
@@ -85,9 +87,13 @@ impl HostKey {
             .expect("Fixed-length P-256 signatures are 64 bytes")
     }
 
-    /// The public key, an uncompressed SEC1 point, as clients check
-    /// signatures with it.
-    #[cfg(test)]
+    /// The public key, as clients check signatures with it.
+    pub fn cert_key(&self) -> CertKey {
+        CertKey::try_from_slice(self.public_key())
+            .expect("A P-256 key is an uncompressed point")
+    }
+
+    /// The public key, an uncompressed SEC1 point.
     pub fn public_key(&self) -> &[u8] {
         use ring::signature::KeyPair;
         self.key.public_key().as_ref()

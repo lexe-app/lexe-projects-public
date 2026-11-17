@@ -6,8 +6,8 @@ use std::sync::Arc;
 use axum::{
     Router,
     error_handling::HandleErrorLayer,
-    extract::State,
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    extract::{DefaultBodyLimit, FromRequestParts, State},
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION, request::Parts},
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post},
 };
@@ -91,6 +91,13 @@ pub struct RouterState {
 }
 
 pub fn router(state: RouterState) -> Router {
+    // A handoff's state is large: as large as the key service may hold.
+    let takeover = key_route(key_service::takeover);
+    let takeover = match &state.key_service {
+        Some(key_service) =>
+            takeover.layer(DefaultBodyLimit::max(key_service.takeover_limit())),
+        None => takeover,
+    };
     Router::new()
         .route("/attest", shed_load(get(attest), 1, ATTEST_QUEUE))
         .route("/health", get(health))
@@ -125,6 +132,18 @@ pub fn router(state: RouterState) -> Router {
         .route("/keys/records", key_route(key_service::records))
         .route("/keys/release/begin", key_route(key_service::release_begin))
         .route("/keys/release", key_route(key_service::release))
+        .route("/keys/handoff/begin", key_route(key_service::handoff_begin))
+        .route("/keys/handoff", key_route(key_service::handoff))
+        .route(
+            "/keys/takeover/begin",
+            key_route(key_service::takeover_begin),
+        )
+        .route("/keys/takeover/key", key_route(key_service::takeover_key))
+        .route("/keys/takeover", takeover)
+        .route(
+            "/keys/handoffs",
+            shed_load(get(key_service::handoffs), 1, KEY_SERVICE_QUEUE),
+        )
         .with_state(state)
 }
 
@@ -267,6 +286,21 @@ async fn load(
     state.load.read().map(LxJson).map_err(HostdApiError::Load)
 }
 
+/// A request with the control plane's bearer token, checked before its body
+/// is read.
+pub(crate) struct ControlPlane;
+
+impl FromRequestParts<RouterState> for ControlPlane {
+    type Rejection = HostdApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &RouterState,
+    ) -> Result<Self, Self::Rejection> {
+        check_control_token(state, &parts.headers).map(|()| Self)
+    }
+}
+
 /// Checks that the request has the control plane's bearer token.
 fn check_control_token(
     state: &RouterState,
@@ -398,9 +432,14 @@ impl IntoResponse for HostdApiError {
                         HostdErrorKind::ReleaseLimit,
                     TargetUntrusted(_) => HostdErrorKind::TargetUntrusted,
                     BlankDisk => HostdErrorKind::Conflict,
+                    HandedOff => HostdErrorKind::HandedOff,
+                    NotEmpty => HostdErrorKind::NotEmpty,
+                    NoHandoff => HostdErrorKind::NoHandoff,
+                    TakingOver => HostdErrorKind::TakingOver,
+                    Handoff(_) => HostdErrorKind::Rejection,
                 };
                 if kind == HostdErrorKind::TargetUntrusted {
-                    tracing::warn!("Refused a release: {err}");
+                    tracing::warn!("Refused a host: {err}");
                 }
                 (kind, err.to_string())
             }
@@ -421,8 +460,8 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
     use HostdErrorKind::*;
     let status = match kind {
         Rejection | UnknownService => StatusCode::BAD_REQUEST,
-        AtCapacity | NoFreeSlot | NoEvidence | ShuttingDown | DepositsFull =>
-            StatusCode::SERVICE_UNAVAILABLE,
+        AtCapacity | NoFreeSlot | NoEvidence | ShuttingDown | DepositsFull
+        | TakingOver => StatusCode::SERVICE_UNAVAILABLE,
         Unauthorized => StatusCode::UNAUTHORIZED,
         WrongRootSecret | NotOwner | NoSession | TargetUntrusted =>
             StatusCode::FORBIDDEN,
@@ -795,6 +834,183 @@ mod test {
         let (status, json) = send(&tenant_host, provision).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         refused(send(&tenant_host, deposit_key()).await, tenant);
+    }
+
+    /// A fake host with a key service, which takes [`CONTROL_TOKEN`] if
+    /// `control_enabled`, and holds at most `max_deposits`.
+    fn key_host_router(control_enabled: bool, max_deposits: usize) -> Router {
+        let host_key = session::test::host_key();
+        let key_service = KeyService::new(
+            host_key.clone(),
+            lexe_cloud_core::key_service::TargetPolicy::Fake,
+            semver::Version::new(0, 1, 2),
+            max_deposits,
+            Duration::from_secs(3600),
+        );
+        router(RouterState {
+            key_service: Some(Arc::new(key_service)),
+            ..fake_state(control_enabled, host_key)
+        })
+    }
+
+    /// Each of a handoff's five routes, with a well-formed body if it takes
+    /// one, and `token` as its bearer token.
+    fn handoff_requests(token: Option<&str>) -> [Request<Body>; 5] {
+        use lexe_cloud_core::key_service::{
+            CertKey, HandoffLink, HandoffRequest, KeyHostId, SealedHandoff,
+            TakeoverKeyRequest, TakeoverKeyResponse, TargetAttestation,
+        };
+
+        let nonce = Nonce::new([4; 32]);
+        let attestation = TargetAttestation {
+            doc: AttestationDoc {
+                version: AttestationDoc::VERSION,
+                release: semver::Version::new(0, 1, 2),
+                nonce,
+                tls_cert: Sha256Digest::new([8; 32]),
+                evidence: crate::platform::fake_evidence(),
+            },
+            tls_cert: Vec::new(),
+            collateral: None,
+            proof: None,
+            revocations: Vec::new(),
+        };
+        let key_request = TakeoverKeyRequest {
+            nonce,
+            handoff_nonce: nonce,
+            source: attestation.clone(),
+        };
+        let request = HandoffRequest {
+            nonce,
+            takeover_nonce: nonce,
+            target: attestation,
+            key: TakeoverKeyResponse {
+                takeover_pk: lexe_crypto::hpke::PublicKey::from_array([6; 32]),
+                sig: lexe_cloud_core::session::HostSig::new([7; 64]),
+            },
+        };
+        let sealed = SealedHandoff {
+            sealed: vec![0; 64],
+            link: HandoffLink {
+                from: CertKey::from_array([1; 65]),
+                to: KeyHostId {
+                    cert_key: CertKey::from_array([2; 65]),
+                    vm: Sha256Digest::new([3; 32]),
+                },
+                at: 9,
+                sig: lexe_cloud_core::session::HostSig::new([7; 64]),
+            },
+        };
+        let post = |uri: &str, body: Option<serde_json::Value>| {
+            let mut request = Request::post(uri);
+            if let Some(token) = token {
+                request =
+                    request.header("authorization", format!("Bearer {token}"));
+            }
+            let body = match body {
+                Some(json) => {
+                    request =
+                        request.header("content-type", "application/json");
+                    Body::from(json.to_string())
+                }
+                None => Body::empty(),
+            };
+            request.body(body).unwrap()
+        };
+        [
+            post("/keys/takeover/begin", None),
+            post("/keys/handoff/begin", None),
+            post("/keys/takeover/key", Some(to_json(&key_request))),
+            post("/keys/handoff", Some(to_json(&request))),
+            post("/keys/takeover", Some(to_json(&sealed))),
+        ]
+    }
+
+    /// A handoff's routes take the control plane's token, and a host without
+    /// one takes none of them. Refused, they leave the host's role as it was.
+    #[tokio::test]
+    async fn handoffs_take_the_control_token() {
+        let router = key_host_router(true, 4096);
+        for token in [None, Some("wrong")] {
+            for request in handoff_requests(token) {
+                let (status, json) = send(&router, request).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
+            }
+        }
+        let disabled = key_host_router(false, 4096);
+        for request in handoff_requests(Some(CONTROL_TOKEN)) {
+            let (status, json) = send(&disabled, request).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
+            let code = HostdErrorKind::ControlDisabled.code();
+            assert_eq!(json["code"], code, "{json}");
+        }
+
+        // It may still take a tenant.
+        let key = serde_json::json!({
+            "tenant_id": "01".repeat(16),
+            "instance_id": "02".repeat(16),
+            "data_disk_id": "03".repeat(16),
+            "nonce": "04".repeat(32),
+        });
+        let (status, json) =
+            send(&router, post_json("/provision/key", key)).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+    }
+
+    /// A tenant host refuses a handoff's routes, but lists its links. The
+    /// first step of a handoff, on either side, makes a key host, which then
+    /// refuses a provision key.
+    #[tokio::test]
+    async fn handoffs_are_for_key_hosts() {
+        let provision_key = || {
+            let key = serde_json::json!({
+                "tenant_id": "01".repeat(16),
+                "instance_id": "02".repeat(16),
+                "data_disk_id": "03".repeat(16),
+                "nonce": "04".repeat(32),
+            });
+            post_json("/provision/key", key)
+        };
+
+        let tenant_host = key_host_router(true, 4096);
+        let (status, json) = send(&tenant_host, provision_key()).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        for request in handoff_requests(Some(CONTROL_TOKEN)) {
+            let (status, json) = send(&tenant_host, request).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{json}");
+            let code = HostdErrorKind::TenantHost.code();
+            assert_eq!(json["code"], code, "{json}");
+        }
+        let handoffs = Request::get("/keys/handoffs").body(Body::empty());
+        let (status, json) = send(&tenant_host, handoffs.unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json, serde_json::json!({ "links": [] }));
+
+        let [takeover_begin, handoff_begin, ..] =
+            handoff_requests(Some(CONTROL_TOKEN));
+        for begin in [takeover_begin, handoff_begin] {
+            let key_host = key_host_router(true, 4096);
+            let (status, json) = send(&key_host, begin).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            let (status, json) = send(&key_host, provision_key()).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{json}");
+            assert_eq!(json["code"], HostdErrorKind::KeyHost.code(), "{json}");
+        }
+    }
+
+    /// A handoff's state is bounded by what the key service may hold.
+    #[tokio::test]
+    async fn takeovers_are_bounded() {
+        let router = key_host_router(true, 0);
+        let sealed = serde_json::json!({ "sealed": "A".repeat(1 << 20) });
+        let mut request = post_json("/keys/takeover", sealed);
+        let bearer = format!("Bearer {CONTROL_TOKEN}");
+        request
+            .headers_mut()
+            .insert("authorization", bearer.parse().unwrap());
+        let (status, json) = send(&router, request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert!(json["msg"].as_str().unwrap().contains("length limit"));
     }
 
     #[tokio::test]
