@@ -200,6 +200,11 @@ pub struct Desktop {
     pub state: DesktopState,
     /// Where it runs, while it wakes, is awake or goes to sleep.
     pub placement: Option<Placement>,
+    /// When the fleet puts it to sleep, in unix seconds, to move it to a
+    /// newer release, whatever keeps it awake: while it wakes or is awake on
+    /// an older one, if the fleet sets a deadline for that. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleeps_at: Option<u64>,
     /// Unix seconds.
     pub created_at: u64,
     /// Who provides it, if a sponsor does. The sponsor pays for it, and may
@@ -583,6 +588,9 @@ pub struct SponsoredDesktop {
     pub state: DesktopState,
     /// When it entered `state`, in unix seconds, while it is on a host.
     pub since: Option<u64>,
+    /// As in [`Desktop::sleeps_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleeps_at: Option<u64>,
     /// Its data disk's size, once its first wake has made it.
     pub disk_gb: Option<u32>,
     /// Everything it has sent, in bytes.

@@ -1371,6 +1371,7 @@ impl Servers {
                 hostd_url: Some("https://hostd".to_owned()),
                 host_ready: ready,
             }),
+            sleeps_at: None,
             created_at: 0,
             sponsored_by: None,
             unattended: false,
