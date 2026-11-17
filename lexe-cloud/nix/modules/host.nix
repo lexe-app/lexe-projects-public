@@ -488,11 +488,17 @@ in
     # Tenants' and hostd's memory holds their secrets. systemd-coredump
     # would write a crashed process's core to /var in the clear, and even
     # when it keeps no core, log its environment, command line and open
-    # files to the journal there; NixOS without it writes cores to each
+    # files to the journal; NixOS without it writes cores to each
     # process's working directory. So the kernel pipes cores to `false`.
     # The pattern is host-wide, so tenants' crashes go there too.
     systemd.coredump.enable = false;
     boot.kernel.sysctl."kernel.core_pattern" = "|${lib.getExe' pkgs.coreutils "false"}";
+
+    # Tenant services' logs and containers' consoles go to the host's
+    # journal, which would keep them on /var in the clear. So the journal
+    # stays in /run, and no log survives a reboot; the machine ID, new at
+    # each boot, already hid earlier boots' logs.
+    services.journald.storage = "volatile";
 
     # With `map` ownership, files tenant root creates are owned by host
     # root on disk, setuid ones included; keep them from host users.
