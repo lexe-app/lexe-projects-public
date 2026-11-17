@@ -9,6 +9,7 @@
 //! secret goes sealed to a key the attested host signed.
 
 use std::{
+    collections::btree_map::Entry,
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
@@ -97,19 +98,60 @@ impl Ctx {
 
     /// Wakes cloud home `home`, and provisions its host, reporting each
     /// step in the home's state. A home with no computer is made one first
-    /// if `make`, as for the user's use, and else left as it is.
-    pub(super) async fn wake(&self, home: HomeId, make: bool) {
-        let computerless =
-            self.read_account(|a| a.state.has_no_computer(&home));
-        if !self.is_cloud(home)
-            || (!make && computerless.unwrap_or(false))
-            || !self.lock().waking.insert(home)
-        {
+    /// if `make`, as for the user's use, and else left as it is; so is a
+    /// home whose session is open.
+    ///
+    /// A wake asked for while another runs joins it: unless that one woke
+    /// the home, one more runs after it, which makes a computer if any that
+    /// joined would.
+    pub(super) async fn wake(&self, home: HomeId, mut make: bool) {
+        let left = |make: bool| {
+            let computerless =
+                self.read_account(|a| a.state.has_no_computer(&home));
+            !make && computerless.unwrap_or(false)
+        };
+        if !self.is_cloud(home) || left(make) || !self.join_wake(home, make) {
             return;
         }
-        self.lock().failed_starts.remove(&home);
-        let woken = self.wake_cloud(home, make).await;
-        self.lock().waking.remove(&home);
+        loop {
+            self.lock().failed_starts.remove(&home);
+            let woken = self.wake_cloud(home, make).await;
+            let asked = self.lock().waking.remove(&home).flatten();
+            let done = matches!(woken, Ok(()) | Err(TaskError::Stopped));
+            self.end_wake(home, make, woken).await;
+
+            let again = asked.filter(|&asked| !done && !left(asked));
+            match again {
+                Some(again) if self.join_wake(home, again) => make = again,
+                _ => return,
+            }
+        }
+    }
+
+    /// Marks `home` waking, by this task: `false` if another wakes it
+    /// already, which this one joins, asking it to make a computer if
+    /// `make`.
+    fn join_wake(&self, home: HomeId, make: bool) -> bool {
+        match self.lock().waking.entry(home) {
+            Entry::Occupied(mut joined) => {
+                let asked = joined.get_mut();
+                *asked = Some(asked.unwrap_or(false) || make);
+                false
+            }
+            Entry::Vacant(waking) => {
+                waking.insert(None);
+                true
+            }
+        }
+    }
+
+    /// Shows how a wake of `home` ended, `woken`.
+    async fn end_wake(
+        &self,
+        home: HomeId,
+        make: bool,
+        woken: Result<(), TaskError>,
+    ) {
         match woken {
             Ok(()) => {
                 self.update_account(|account| {
@@ -172,7 +214,11 @@ impl Ctx {
         home: HomeId,
         make: bool,
     ) -> Result<(), TaskError> {
-        let step = |step| self.connection(home, HomeState::Waking { step });
+        // A home whose session is open is up, as one that started meanwhile.
+        if self.is_online(home) {
+            return Ok(());
+        }
+        let step = |step| self.wake_step(home, step);
 
         step(WakeStep::Placing);
         let token = self.token().await?;
@@ -199,6 +245,9 @@ impl Ctx {
         woken?;
         self.expect_start(home);
         let (desktop, placement) = self.placed().await?;
+        if self.is_online(home) {
+            return Ok(());
+        }
 
         step(WakeStep::Verifying);
         let attested = self.verify_host(&desktop).await?;
@@ -213,6 +262,18 @@ impl Ctx {
         step(WakeStep::Starting);
         self.connect(home);
         Ok(())
+    }
+
+    /// Shows `step` of a wake of `home`, unless its session is open, which
+    /// says more.
+    fn wake_step(&self, home: HomeId, step: WakeStep) {
+        self.update_account(|account| {
+            let shown = account.state.connections.get(&home);
+            if !matches!(shown, Some(HomeState::Online { .. })) {
+                let waking = HomeState::Waking { step };
+                account.state.connections.insert(home, waking);
+            }
+        });
     }
 
     /// Makes cloud home `home`, whose computer was deleted, a new one:

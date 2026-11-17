@@ -107,8 +107,9 @@ struct Shared {
     unlocked: Option<Unlocked>,
     /// The unlocked account's tasks, which end with it.
     tasks: Vec<Task>,
-    /// The cloud homes waking, each by one task.
-    waking: BTreeSet<HomeId>,
+    /// The cloud homes waking, each by one task, with whether a wake asked
+    /// for since makes a computer, if one was.
+    waking: BTreeMap<HomeId, Option<bool>>,
     /// The cloud homes this client woke, by when, in unix milliseconds,
     /// their `lexebot` should be up.
     starting: BTreeMap<HomeId, u64>,

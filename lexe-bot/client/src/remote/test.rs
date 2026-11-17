@@ -1760,7 +1760,24 @@ async fn lexebot(
         );
         (session, lexebot.received.clone())
     };
-    while let Some(SocketMessage::Binary(message)) = from_client.next().await {
+    loop {
+        // A home that leaves, as one that sleeps, hangs up.
+        let next = from_client.next();
+        let next = tokio::time::timeout(Duration::from_millis(10), next).await;
+        {
+            let mut servers = servers.lock().unwrap();
+            if !servers.lexebots.contains_key(&home) {
+                servers
+                    .relays
+                    .retain(|(_, tx)| !tx.same_receiver(&to_client));
+                return;
+            }
+        }
+        let message = match next {
+            Err(_) => continue,
+            Ok(Some(SocketMessage::Binary(message))) => message,
+            Ok(_) => return,
+        };
         let event = session.recv(&message).expect("A good session");
         match event {
             Some(HomeEvent::Authenticated { admitted: true, .. })
@@ -8029,6 +8046,105 @@ async fn a_failed_make_fails_its_wake() {
     client.dispatch(wake());
     provisioned(&platform, 1).await;
     assert_eq!(platform.servers().makes, 1);
+}
+
+/// A wake of a cloud home whose session is open changes nothing: lexe.bot
+/// isn't asked to wake it, and nothing is provisioned.
+#[tokio::test]
+async fn a_wake_of_an_online_home_changes_nothing() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+
+    let wakes = platform.servers().wakes;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let servers = platform.servers();
+    assert_eq!(servers.wakes, wakes);
+    assert!(servers.provisioned.is_empty());
+}
+
+/// A wake under way when the home's session opens, as a home up already,
+/// ends there. Once the home then sleeps, it shows asleep: not online, nor
+/// failed to start.
+#[tokio::test]
+async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wakes = platform.servers().wakes;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    servers_hold(&platform, "the wake", |s| s.wakes > wakes).await;
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+
+    // The wake's host is placed, and the wake finds the session open.
+    servers_hold(&platform, "placed", |s| s.placing == 0).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    platform.servers().lexebots.remove(&home);
+    watch
+        .until("asleep", state_is(home, HomeState::Asleep))
+        .await;
+    assert!(platform.servers().provisioned.is_empty());
+}
+
+/// A wake asked for while another runs joins it, and runs after it when
+/// that one fails.
+#[tokio::test]
+async fn a_wake_asked_during_one_that_fails_runs_after_it() {
+    let (client, platform, _watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+    let wakes = platform.servers().wakes;
+    platform.servers().refuse_provision = Some(ErrorResponse {
+        code: HostdErrorKind::NoFreeSlot.code(),
+        msg: "No free slot".to_owned(),
+        data: None,
+    });
+
+    client.dispatch(wake());
+    servers_hold(&platform, "the first wake", |s| s.wakes == wakes + 1).await;
+    client.dispatch(wake());
+    servers_hold(&platform, "the next wake", |s| s.wakes == wakes + 2).await;
+    platform.servers().refuse_provision = None;
+    provisioned(&platform, 1).await;
+}
+
+/// The cloud home's session is ready, as its `lexebot` is up.
+const ONLINE: HomeState = HomeState::Online {
+    computer: ComputerView::Ready,
+};
+
+/// Whether `home` shows `state`.
+fn state_is(home: HomeId, state: HomeState) -> impl Fn(&Watch) -> bool {
+    move |w| {
+        let found = w.homes.iter().find(|h| h.id == home.to_string());
+        found.is_some_and(|found| found.state == state)
+    }
+}
+
+/// Brings `home`'s `lexebot` up, unpaired, as a cloud home's is.
+fn lexebot_up(platform: &TestPlatform, client: &Client, home: HomeId) {
+    let writer = Writer::of(client);
+    platform.servers().lexebots.insert(
+        home,
+        FakeLexebot {
+            psk: writer.agent.derive_session_psk(&home),
+            config: HomeSessionConfig {
+                home,
+                account_pk: *writer.account_key.public_key(),
+                paired: None,
+            },
+            code: None,
+            received: Arc::default(),
+        },
+    );
 }
 
 /// A home hears `typing` once after each focus or send, however many the

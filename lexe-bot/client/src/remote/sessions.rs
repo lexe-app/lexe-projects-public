@@ -260,7 +260,7 @@ impl Ctx {
                 continue;
             }
             if self.lock().sessions.contains_key(&home.home)
-                || self.lock().waking.contains(&home.home)
+                || self.lock().waking.contains_key(&home.home)
             {
                 continue;
             }
@@ -337,8 +337,11 @@ impl Ctx {
     }
 
     /// Gives cloud home `home`, which this client just woke or provisioned,
-    /// [`Self::START_GRACE`] to start.
+    /// [`Self::START_GRACE`] to start, unless its session is open already.
     pub(super) fn expect_start(&self, home: HomeId) {
+        if self.is_online(home) {
+            return;
+        }
         let by = self.platform.now_ms() + Self::START_GRACE.as_millis() as u64;
         self.lock().starting.insert(home, by);
     }
@@ -352,7 +355,7 @@ impl Ctx {
     /// Shows `state` for `home`, whose session ended for good, unless a wake
     /// under way shows its steps.
     fn leave_session(&self, home: HomeId, state: HomeState) {
-        if !self.lock().waking.contains(&home) {
+        if !self.lock().waking.contains_key(&home) {
             self.show_idle(home, state);
         }
     }
@@ -430,8 +433,13 @@ impl Ctx {
                     };
                     return self.leave_session(home, state);
                 }
-                Ok(Ended::Closed { useful: true }) =>
-                    backoff = Duration::from_secs(1),
+                Ok(Ended::Closed { useful: true }) => {
+                    // The home started, if it was starting, and is reached
+                    // again, or found asleep.
+                    self.lock().starting.remove(&home);
+                    self.connection(home, HomeState::Connecting);
+                    backoff = Duration::from_secs(1);
+                }
                 Ok(Ended::Closed { useful: false }) => (),
                 Err(e) if !self.lock().failed_starts.contains(&home) =>
                     self.connection(home, HomeState::Failed { error: e.view() }),
