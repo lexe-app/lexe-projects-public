@@ -36,6 +36,7 @@ use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    account::Working,
     remote::{Ctx, TaskError, cloud::Attested},
     view::ErrorView,
 };
@@ -62,20 +63,27 @@ impl Ctx {
     };
     pub(super) const LAST_CHECK: &str = "unattended-check";
 
-    /// Checks the cloud home's deposit in a task of its own, unless a check
-    /// runs already.
+    /// Checks the cloud home's deposit in a task of its own; or, if a check
+    /// runs already, once more after it, as it may have read too early.
     pub(super) fn keep_deposit(&self) {
         let now = self.now_secs();
         let started = self.update_account(|account| {
             let check = &mut account.state.deposit_check;
             check.now = now;
-            !std::mem::replace(&mut check.working, true)
+            let idle = check.working.is_none();
+            check.working = Some(match idle {
+                true => Working::Once,
+                false => Working::Again,
+            });
+            idle
         });
         if started != Some(true) {
             return;
         }
         let ctx = self.clone();
-        self.spawn_task(Box::pin(async move { ctx.check_deposit().await }));
+        self.spawn_task(Box::pin(
+            async move { while ctx.check_deposit().await {} },
+        ));
     }
 
     /// Checks the deposit once a day while the account is unlocked, and
@@ -117,11 +125,11 @@ impl Ctx {
     }
 
     /// One check: shows what it found, and keeps when it ended and whether
-    /// it failed.
-    async fn check_deposit(&self) {
+    /// it failed. Returns whether another was asked for meanwhile.
+    async fn check_deposit(&self) -> bool {
         let failed = match self.try_check_deposit().await {
             Ok(()) => None,
-            Err(TaskError::Stopped) => return,
+            Err(TaskError::Stopped) => return false,
             Err(e) => Some(e.view()),
         };
         let at = self.now_secs();
@@ -130,12 +138,15 @@ impl Ctx {
             failed: failed.clone(),
         };
         let _ = self.keep_json(Self::LAST_CHECK, Some(&last)).await;
-        self.update_account(|account| {
+        let again = self.update_account(|account| {
             let check = &mut account.state.deposit_check;
             check.now = at;
-            check.working = false;
             check.failed = failed;
+            let again = check.working == Some(Working::Again);
+            check.working = again.then_some(Working::Once);
+            again
         });
+        again == Some(true)
     }
 
     /// Leaves the deposit, as `/app` and lexe.cloud's CLI do, if the user

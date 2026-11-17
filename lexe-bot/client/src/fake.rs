@@ -73,7 +73,7 @@ use serde_json::json;
 use ts_rs::TS;
 
 use crate::{
-    account::{AccountState, Credits, Purchase, RefusedWake},
+    account::{AccountState, Credits, Purchase, RefusedWake, Working},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     credit,
     email::check_email,
@@ -1288,7 +1288,7 @@ impl Ctx {
             return;
         };
         client.update_account(|account| {
-            account.state.deposit_check.working = true;
+            account.state.deposit_check.working = Some(Working::Once);
         });
         self.platform.sleep(Self::LATENCY).await;
         let now = self.platform.now_ms();
@@ -1297,7 +1297,7 @@ impl Ctx {
         client.update_account(|account| {
             let state = &mut account.state;
             let check = &mut state.deposit_check;
-            check.working = false;
+            check.working = None;
             check.now = now / 1000;
             check.failed = failed.then(Self::deposit_failed);
             if failed {

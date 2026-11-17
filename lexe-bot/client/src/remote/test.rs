@@ -167,6 +167,10 @@ struct Servers {
     /// times it was verified.
     deposits: u32,
     key_host_attests: u32,
+    /// Holds each deposit check as it ends, before it keeps when, and how
+    /// many reached that.
+    hold_check_ends: bool,
+    check_ends: u32,
     /// The desktop's polls left before its host is ready.
     placing: u32,
     provisioned: Vec<ProvisionRequest>,
@@ -2242,7 +2246,17 @@ impl Platform for TestPlatform {
         }
         let values = writes.iter().filter_map(|(_, value)| value.clone());
         self.written.lock().unwrap().extend(values);
-        self.native.store_all(writes)
+        if writes.iter().all(|(key, _)| key != Ctx::LAST_CHECK) {
+            return self.native.store_all(writes);
+        }
+        let (native, servers) = (self.native.clone(), self.servers.clone());
+        Box::pin(async move {
+            servers.lock().unwrap().check_ends += 1;
+            while servers.lock().unwrap().hold_check_ends {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            native.store_all(writes).await
+        })
     }
 
     fn keeps_secrets(&self) -> bool {
@@ -3368,20 +3382,7 @@ async fn keeps_the_cloud_homes_key() {
 /// for another connect or the daily check, which this device had just made.
 #[tokio::test]
 async fn deposits_once_the_first_wakes_disk_opens() {
-    let (client, platform) = client();
-    let day_away = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 24 * 60 * 60;
-    let last = json!({ "at": day_away, "failed": null }).to_string();
-    let key = Ctx::LAST_CHECK.to_owned();
-    platform.store(key, Some(last.into_bytes())).await.unwrap();
-    let mut watch = Watch::new(&client);
-    sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    watch.until("the cloud home", shows(home)).await;
-
+    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
     let never_opened = Some(DepositView::NotKept {
         reason: NotKeptReason::NeverOpened,
     });
@@ -3399,6 +3400,58 @@ async fn deposits_once_the_first_wakes_disk_opens() {
     platform.servers().attach_blank_disk();
     watch.until("kept", kept).await;
     assert_eq!(platform.servers().deposits, 1);
+}
+
+/// A check asked for while another runs follows it. So the first wake's
+/// disk, which opens as a check that read it never opened ends, gets the
+/// deposit without waiting for the daily check.
+#[tokio::test]
+async fn checks_again_when_asked_during_a_check() {
+    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+
+    // A check that finds the disk never opened, held as it ends.
+    let ends = {
+        let mut servers = platform.servers();
+        servers.hold_check_ends = true;
+        servers.check_ends
+    };
+    client.dispatch(unattended(true));
+    servers_hold(&platform, "a check's end", |s| s.check_ends > ends).await;
+
+    // The first wake's disk opens meanwhile, and the follower asks for a
+    // check right after it marks the disk.
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    platform.servers().attach_blank_disk();
+    until_disk_known(&platform).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    platform.servers().hold_check_ends = false;
+    watch.until("kept", kept).await;
+    assert_eq!(platform.servers().deposits, 1);
+}
+
+/// A signed-up device, its daily deposit check a day away, as if just made,
+/// and its cloud home, shown.
+async fn signed_up_after_a_check() -> (Client, Arc<TestPlatform>, Watch, HomeId)
+{
+    let (client, platform) = client();
+    let day_away = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 24 * 60 * 60;
+    let last = json!({ "at": day_away, "failed": null }).to_string();
+    let key = Ctx::LAST_CHECK.to_owned();
+    platform.store(key, Some(last.into_bytes())).await.unwrap();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    (client, platform, watch, home)
 }
 
 /// A check before the log takes the last check's record counts that record,
@@ -7533,6 +7586,17 @@ async fn knows_disk(platform: &TestPlatform) -> bool {
     platform.native.load(key).await.unwrap().is_some()
 }
 
+/// Waits until this device marked the fake host's data disk as seen open.
+async fn until_disk_known(platform: &TestPlatform) {
+    for _ in 0..500 {
+        if knows_disk(platform).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("The disk never marked as seen open");
+}
+
 /// A new account's first wake, provisioned before its disk is there, lets
 /// the blank disk that then attaches be formatted, and the device knows the
 /// disk only once its tenant runs.
@@ -7556,14 +7620,8 @@ async fn formats_a_new_homes_disk_once_it_attaches() {
     assert!(!knows_disk(&platform).await);
 
     platform.servers().attach_blank_disk();
-    for _ in 0..500 {
-        if knows_disk(&platform).await {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until_disk_known(&platform).await;
     assert_eq!(platform.servers().tenant, Some(TenantState::Running));
-    assert!(knows_disk(&platform).await);
 }
 
 /// A tenant that fails after its claim shows why, with its host's words,
@@ -7652,13 +7710,7 @@ async fn refuses_a_blank_disk_it_knew() {
     });
     provisioned(&platform, 1).await;
     platform.servers().attach_blank_disk();
-    for _ in 0..500 {
-        if knows_disk(&platform).await {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(knows_disk(&platform).await);
+    until_disk_known(&platform).await;
 
     platform.servers().disk = Some(DataDiskState::Blank);
     client.dispatch(Intent::Wake {

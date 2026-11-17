@@ -63,8 +63,8 @@ pub struct DepositCheck {
     /// The time the deposits' expiry is judged by, in unix seconds, which
     /// the device moves on as it checks.
     pub now: u64,
-    /// A check is under way.
-    pub working: bool,
+    /// The check under way, if any.
+    pub working: Option<Working>,
     /// The key host lexe.cloud offered at this device's last check, by its
     /// certificate key.
     pub offered: Option<Vec<u8>>,
@@ -72,6 +72,15 @@ pub struct DepositCheck {
     pub failed: Option<ErrorView>,
     /// This device never saw the cloud home's disk open.
     pub never_opened: bool,
+}
+
+/// A deposit check under way.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Working {
+    /// No other check was asked for since it started.
+    Once,
+    /// Another was asked for since it started, and follows it.
+    Again,
 }
 
 /// See the [module docs](self).
@@ -1326,7 +1335,7 @@ impl AccountState {
         let wish = self.unattended();
         let not_kept = |reason| DepositView::NotKept { reason };
         let deposit = match (pin, &check.failed) {
-            _ if check.working => DepositView::Working,
+            _ if check.working.is_some() => DepositView::Working,
             (Some((_, expires_at)), _) => DepositView::Kept { expires_at },
             _ if wish && check.never_opened =>
                 not_kept(NotKeptReason::NeverOpened),
