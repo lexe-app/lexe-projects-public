@@ -208,6 +208,11 @@ on `https://<host>:7443`:
   image names a release log for it, and else 404 `NoKeyService` (see "The
   key service"). A host that runs tenants takes and gives nothing there,
   and one that holds deposits provisions no tenant.
+- `POST /keys/handoff/begin` and `POST /keys/handoff` on a key host, and
+  `POST /keys/takeover/begin`, `POST /keys/takeover/key` and `POST
+  /keys/takeover` on the one that replaces it, each with the control
+  plane's token: the key service's move to a new host. `GET
+  /keys/handoffs`: the moves that led to this host.
 - `GET /health`: the release.
 
 Errors answer `{ code, msg }`, as lexe-api's `ErrorResponse` does, with
@@ -216,8 +221,8 @@ kinds keep their codes, and hostd's own start at 200.
 
 The control token is the control plane's. hostd reads it at start from
 `--control-token-file`, or else, on Azure, from the VM's user data, where
-the control plane puts it; without one, nothing may list or sleep tenants
-or read the load.
+the control plane puts it; without one, nothing may list or sleep tenants,
+read the load, or move the key service.
 
 The certificate is self-signed, made at start, and its key never leaves
 memory, so clients check the hash rather than a CA.
@@ -701,16 +706,17 @@ both answer signed.
 A host is a key host or a tenant host, never both, whatever the control
 plane asks (`hostd/src/role.rs`), so that an escape from a tenant's
 container never reaches a deposit. The first request that only one kind
-takes decides, until hostd restarts: a deposit key makes a key host, which
-then refuses `/provision/key`, `/provision` and `/provision/sealed`, 409
-`KeyHost`; a provision key or a provision makes a tenant host, whose key
-service then refuses `/keys/deposit/key`, `/keys/deposit`,
-`/keys/release/begin` and `/keys/release`, 409 `TenantHost`, though it
-answers `/keys/records`. A restart of hostd forgets the deposits with
-everything else it held, so a former key host may then take tenants, and
-an escape from one finds nothing. A former tenant host may then become a
-key host too, but an escaped tenant may have kept root on the VM through
-hostd's restart, so the fleet boots every key host new.
+takes decides, until hostd restarts: a deposit key, or the first step of a
+handoff on either side, makes a key host, which then refuses
+`/provision/key`, `/provision` and `/provision/sealed`, 409 `KeyHost`; a
+provision key or a provision makes a tenant host, whose key service then
+refuses `/keys/deposit/key`, `/keys/deposit`, `/keys/release/begin`,
+`/keys/release` and a handoff's routes, 409 `TenantHost`, though it
+answers `/keys/records` and `/keys/handoffs`. A restart of hostd forgets
+the deposits with everything else it held, so a former key host may then
+take tenants, and an escape from one finds nothing. A former tenant host
+may then become a key host too, but an escaped tenant may have kept root
+on the VM through hostd's restart, so the fleet boots every key host new.
 
 The log the key service trusts hosts by is in the image:
 `lexe-cloud.keyService.logPolicy`, a client's `policy.json`
@@ -797,18 +803,102 @@ deposit, as above, and its last 64 releases, each `{ at, release, host,
 tenant_id }` (`host` is the SHA-256 of the VM's AK certificate), signed
 over the nonce, the owner and that JSON.
 
+A handoff moves everything a key host holds to a new one, so that the
+fleet can replace its key host, as every release does, and keep the
+deposits. The old host verifies the new as it verifies a release's
+target, the new verifies the old, and the old then holds nothing: a move,
+never a copy. The control plane asks for it and carries it, and every
+request of the five below takes its control token.
+
+1. `POST /keys/takeover/begin` on the new host: a nonce to fetch the old
+   host's document with, kept for a minute in place of any it had. The new
+   host must hold nothing, here and at steps 3 and 5: no deposit, no
+   record and no link (409 `NotEmpty`).
+2. `POST /keys/handoff/begin` on the old host: a nonce to fetch the new
+   host's document with, kept likewise.
+3. `POST /keys/takeover/key` on the new host, with `{ nonce, handoff_nonce,
+   source: { doc, tls_cert, collateral, proof, revocations } }`: its own
+   nonce, which this request uses, whatever follows (404 `NoHandoff`), the
+   old host's nonce, and the old host's document for its own. It verifies
+   the old host as it would a release's target (403 `TargetUntrusted`),
+   but for the floor: a roll moves from an older release, so any release
+   in the log passes that is not debug and not revoked by `revocations`.
+   It answers `{ takeover_pk, sig }`: a fresh X25519 key, which it keeps
+   for a minute with the old host's certificate key, signed by its own
+   over the handoff transcript (see "Signatures"), which names both
+   nonces, the key and the policy the new host releases by.
+4. `POST /keys/handoff` on the old host, with `{ nonce, takeover_nonce,
+   target: { doc, tls_cert, collateral, proof, revocations }, key: {
+   takeover_pk, sig } }`. It checks, in this order:
+   1. The nonce is the one it issued, within the minute; this request uses
+      it, whatever follows (404 `NoHandoff`).
+   2. The new host, as a release's target (step 3.2 above): by the policy
+      and the floor, so on no older a release than its own, or than any it
+      has accepted (403 `TargetUntrusted`).
+   3. The attested certificate's key signed `takeover_pk` for both nonces
+      and for the old host's own policy (403 `TargetUntrusted`), so that a
+      deposit never comes under a policy its client did not check.
+   4. Under one lock, it seals what it holds to `takeover_pk`, signs a
+      *link* to the new host, and drops every deposit. From then on it
+      holds nothing and takes nothing: a deposit key, a deposit, a release
+      and each of these five routes are 409 `HandedOff`.
+
+   It answers `{ sealed, link }`.
+5. `POST /keys/takeover` on the new host, with `{ sealed, link }`. Its key
+   opens `sealed` until it has taken one, or its minute ends (404
+   `NoHandoff`). The certificate key it verified at step 3 must have
+   signed the state inside and the link, and the link must name the new
+   host's own certificate key (403 `TargetUntrusted`). It then holds what
+   the old host held, and answers `{ deposits }`, how many.
+
+`sealed` is HPKE's `enc || ct`, base64, sealed as a deposit is, with the
+handoff transcript as `info`: the old host's signature, then the JSON of
+`{ floor, links, owners, hosts }`. Each of `owners` is `{ owner, deposit,
+records, released }`: the deposit as its client sent it, with its
+`deposited_at` and `expires_at`, or `null`; the owner's records; and how
+many seconds ago each release within the owner's limit was sealed. Each
+of `hosts` is `{ host, released }`, the same for a VM's limit. The new
+host keeps each deposit until the `expires_at` it came with, so a handoff
+never renews one, and takes them all, whatever its `maxDeposits`. It
+counts each release against its limits from when it was sealed, raises
+its floor to the old host's, part by part, and keeps `links` with the new
+link last, the latest 64. Deposit keys and release nonces that wait on
+the old host are not moved.
+
+A link is `{ from, to: { cert_key, vm }, at, sig }`: the old host's
+certificate key, the new host's and its VM, and when, signed by the old
+host's certificate key. It says that the holder of `from` moved all it
+held to `to`, and holds nothing. `GET /keys/handoffs`, which any host with
+a key service answers, is `{ links }`: those it took over, oldest first,
+then its own once it has handed off.
+
+Every check comes before step 4.4, which can't be undone. After it the
+deposits exist only as sealed to the new host's key, which lives a minute,
+in memory: if step 5 fails for that long, they are lost, as when a key
+host is deleted, and each client deposits again when its user next opens
+it. A handoff is one message, of at most about 28 kB an owner (a service
+config of the largest size and 64 records), so 150 MB for 4,096 owners,
+and a few kB an owner in ordinary use.
+
 A client pins the key host that holds its deposit: its certificate key,
 new at every start of its hostd, so that it names the very process that
 holds the deposit, and its VM. A signed state or record counts for that
 deposit only from that key, and a withdrawal is done only once that key
 has signed the empty state. When the control plane offers another key
-host, as after a roll, a replacement or a lie, the client's copy there is
-an earlier copy, which lasts until it expires (unless the new key host is
-a later hostd on the same VM, whose start dropped it), and it deposits
-on the new one only if its user wants unattended wakes. `lexe-cloud keys
-deposit` prints the key host's identity, which `keys withdraw` and `keys
-records` take, and refuse any other; the web client shows each earlier
-copy until it expires (see `lexe-cloud/README.md`, "Unattended wakes").
+host, the client follows that host's links from its pin: the link from the
+pinned key, which that key must have signed, then the link from the key
+that one names, and so on (`core/src/key_service.rs`'s `follow`). If they
+end at the host the client has just verified, its deposit moved there and
+its pin moves too, leaving no copy behind: the pinned host signed that it
+holds nothing. If they don't, as after a replacement with no handoff, or a
+lie, the client's copy on the pinned host is an earlier copy, which lasts
+until it expires (unless the new key host is a later hostd on the same VM,
+whose start dropped it), and it deposits on the new one only if its user
+wants unattended wakes. `lexe-cloud keys deposit` prints the key host's
+identity, which `keys withdraw` and `keys records` take: they refuse a
+host the pin doesn't lead to, and print the identity to pin next when it
+moved. The web client shows each earlier copy until it expires (see
+`lexe-cloud/README.md`, "Unattended wakes").
 Both name a key host by its certificate key as the uncompressed P-256
 point in hex, `04…`, which a person can compare by eye: the CLI in full,
 the web client by its start. `--cert-key` also takes the key's SPKI.
@@ -827,8 +917,10 @@ so copies of a deposit on several key hosts multiply them; the pin and
 the expiry are what bound the copies. Deposits, records, the limits'
 counts, the floor and the keys and nonces issued are in hostd's memory
 only, and go when it stops; as the deposits go with them, a reset count
-releases nothing. A host secret is zeroized when its deposit is replaced,
-withdrawn, expires or is dropped. So are the buffers it is serialized into,
+releases nothing. A handoff moves the deposits with their records, counts
+and floor, so it resets no limit and leaves no copy. A host secret is
+zeroized when its deposit is replaced, withdrawn, handed off, expires or
+is dropped. So are the buffers it is serialized into,
 sealed from and opened into, in hostd and in the clients' halves alike: a
 secret serializes as hex through a buffer of its own, not a `String`, and
 the JSON around it is written once into a buffer sized for it, so that no
@@ -841,10 +933,14 @@ What the control plane can't do: read a deposit or learn `H`; replay,
 alter or swap a deposit or withdrawal; change the policy; release `H`
 except to a fresh, attested hostd, for the user's own desktop and data
 disk; have a disk formatted; put a tenant on a key host, or deposits on a
-host that has run one; or forge a record. What it can: refuse service; use
-up an owner's hourly limit; erase every deposit and record by deleting the
-key host, which every user's switch then shows; choose which attested host
-is the key host, and which host gets a release.
+host that has run one; forge a record or a link; or move the deposits
+except whole and once, to one attested key host that holds nothing, on no
+older a release and under the same policy, unread and uncopied on the
+way. What it can: refuse service; use up an owner's hourly limit; erase
+every deposit and record by deleting the key host, or by dropping a
+handoff it asked for, which every user's switch then shows; choose which
+attested host is the key host, which is the next, and which host gets a
+release.
 
 The choice of key host buys it nothing that a tenant's escape could use:
 hostd refuses a tenant on a key host, and a deposit on a host that has run
@@ -852,6 +948,17 @@ one, so no escape from a container, the control plane's own tenant's or a
 user's, reaches a deposit. What reaches every deposit on a key host is a
 flaw in the released image itself that hostd's own API exposes, as the
 control plane reaches it.
+
+The choice of the next key host is that choice again, made for every
+deposit at once and with nobody present: a handoff needs no client, where
+a new key host otherwise gets a deposit only as each user's client leaves
+one. It sharpens the one gap the role leaves. A host whose tenant escaped
+and kept root through hostd's restart passes as a new key host, and a
+handoff to it would give up every deposit together, with one link to show
+for it, where releases to that host are limited and recorded one by one.
+As the old host of a handoff it gets no secret, but the new host would
+take its word for records, counts and a floor. The fleet boots every key
+host new; hostd can't tell that it did.
 
 The choice of target buys it more. A tenant host where a tenant escaped its
 container is broken, and gets the key of each user released to it: one per
@@ -890,6 +997,9 @@ another, of the same key or the other.
 | certificate | `lexe.cloud deposit v1` | nonce, owner, deposit key, policy digest: the deposit transcript | a deposit key; also the deposit's HPKE `info` |
 | certificate | `lexe.cloud deposit state v1` | the deposit transcript, then the state's JSON | the answer to a deposit |
 | certificate | `lexe.cloud records v1` | nonce, owner, then the records' JSON | records |
+| certificate | `lexe.cloud handoff v1` | the old host's nonce, the new host's, takeover key, policy digest: the handoff transcript | a takeover key; also the handoff's HPKE `info` |
+| certificate | `lexe.cloud handoff state v1` | the handoff transcript, then the state's JSON | what a handoff moves, inside its sealed plaintext |
+| certificate | `lexe.cloud handoff link v1` | the old host's certificate key, the new host's, its VM, the time (8 bytes, big-endian) | a link |
 
 The policy digest is the SHA-256 of `lexe.cloud target policy v1`, a byte
 for the policy's kind, and, for a log, its every field but the floor, each
