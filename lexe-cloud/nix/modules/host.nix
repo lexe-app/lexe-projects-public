@@ -485,6 +485,15 @@ in
     # The kernel log is host-wide; keep it from tenant root.
     boot.kernel.sysctl."kernel.dmesg_restrict" = 1;
 
+    # Tenants' and hostd's memory holds their secrets. systemd-coredump
+    # would write a crashed process's core to /var in the clear, and even
+    # when it keeps no core, log its environment, command line and open
+    # files to the journal there; NixOS without it writes cores to each
+    # process's working directory. So the kernel pipes cores to `false`.
+    # The pattern is host-wide, so tenants' crashes go there too.
+    systemd.coredump.enable = false;
+    boot.kernel.sysctl."kernel.core_pattern" = "|${lib.getExe' pkgs.coreutils "false"}";
+
     # With `map` ownership, files tenant root creates are owned by host
     # root on disk, setuid ones included; keep them from host users.
     systemd.tmpfiles.rules = [ "d ${containersDir} 0700 root root -" ];

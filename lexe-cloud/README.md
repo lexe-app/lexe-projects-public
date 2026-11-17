@@ -159,7 +159,7 @@ What the image gives up against a host switched in place: tenants have no
 writable store, and waagent extensions (`az vm run-command`) are off. `/var`
 is neither encrypted nor measured, so it holds tenant data only as
 ciphertext: instance volumes are LUKS2 files whose keys exist only while
-their tenants run (see "Storage").
+their tenants run (see "Storage"), and the host dumps no cores.
 
 ## hostd
 
