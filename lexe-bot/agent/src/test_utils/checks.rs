@@ -76,9 +76,10 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     assert_eq!(stdout, format!("{sub}\nhello\npiped"));
     assert_eq!(status, ExitStatus::Code(0));
 
-    // A timeout kills it.
+    // A timeout kills it. It must print first, and a loaded machine can take
+    // hundreds of milliseconds to start the shell, so it has a second.
     let exec = Exec {
-        timeout: Some(Duration::from_millis(100)),
+        timeout: Some(Duration::from_secs(1)),
         ..sh("echo started; sleep 30")
     };
     let (stdout, _, status) = computer.exec(exec).await.unwrap().output().await;
