@@ -3,8 +3,9 @@
 //! verify` does, and [`seal_provision`] seals the user's host secret to the
 //! host it verified (`lexe_cloud_core::provision`). For the key service
 //! (`lexe_cloud_core::key_service`), [`seal_deposit`] and [`check_deposit`]
-//! leave the host secret with a key host it verified, or withdraw it, and
-//! [`sign_records`] and [`check_records`] read what the key host did with it.
+//! leave the host secret with a key host it verified, or withdraw it,
+//! [`sign_records`] and [`check_records`] read what the key host did with it,
+//! and [`follow`] finds where a handoff moved it.
 //! The browser gets everything it checks through the control plane's relay,
 //! which is untrusted: the document, the certificate the host presented to
 //! the relay, the Intel collateral, the policy, and hostd's keys and
@@ -21,9 +22,10 @@ use lexe_cloud_core::{
     hostd_api::{ProvisionRequest, TenantService},
     ids::{DataDiskId, InstanceId},
     key_service::{
-        Deposit, DepositError, DepositKeyRequest, DepositKeyResponse,
-        DepositResponse, DepositState, Records, RecordsError, RecordsRequest,
-        RecordsResponse, SealedDeposit, TargetPolicy,
+        self, CertKey, Deposit, DepositError, DepositKeyRequest,
+        DepositKeyResponse, DepositResponse, DepositState, Handoffs, KeyHostId,
+        Records, RecordsError, RecordsRequest, RecordsResponse, SealedDeposit,
+        TargetPolicy,
     },
     keys::RootSecret,
     log::Floor,
@@ -440,6 +442,34 @@ pub fn checked_records(
     Ok(response.check(&request, &host_pk)?)
 }
 
+/// Follows `handoffs_json`, a key host's `Handoffs`, from the key host a
+/// client pinned by `pinned_hex`, its [`Verified::cert_key`]. Returns the
+/// key host the links lead to as the last names it, `{ cert_key, vm }` as
+/// JSON, or `null` if they lead nowhere
+/// (`lexe_cloud_core::key_service::follow`). Throws if either is malformed.
+#[wasm_bindgen]
+pub fn follow(
+    pinned_hex: &str,
+    handoffs_json: &str,
+) -> Result<String, JsError> {
+    let reached = followed(pinned_hex, handoffs_json)?;
+    let reached =
+        serde_json::to_string(&reached).expect("KeyHostId serializes to JSON");
+    Ok(reached)
+}
+
+/// [`follow`], unserialized.
+pub fn followed(
+    pinned_hex: &str,
+    handoffs_json: &str,
+) -> Result<Option<KeyHostId>, Error> {
+    let pinned = pinned_hex
+        .parse::<CertKey>()
+        .map_err(|e| Error::Malformed("certificate key", e.to_string()))?;
+    let handoffs = parse::<Handoffs>("handoffs", handoffs_json)?;
+    Ok(key_service::follow(&pinned, &handoffs.links))
+}
+
 /// `deposit_json`'s deposit, of `root_secret`'s host secret, or `None` for
 /// a withdrawal.
 fn deposit(
@@ -515,7 +545,7 @@ mod test {
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
         ids::TenantId,
-        key_service::DepositKey,
+        key_service::{DepositKey, HandoffLink},
         log::LogPolicy,
         provision::{DataDiskState, ProvisionKey},
         release::ReleaseManifest,
@@ -527,7 +557,9 @@ mod test {
     };
     use ring::{
         rand::SystemRandom,
-        signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
+        signature::{
+            ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _,
+        },
     };
     use secrecy::ExposeSecret;
 
@@ -930,5 +962,45 @@ mod test {
         let (other_spki, _) = hostd_key();
         let err = checked_records(&request, &response, &other_spki);
         assert!(matches!(err, Err(Error::Records(RecordsError::BadSig))));
+    }
+
+    /// The web client follows a key host's links from its pin, by the
+    /// certificate key [`verify`] reports, to the host the last link names.
+    #[test]
+    fn follows_handoffs_from_the_pin() {
+        let hosts = [hostd_key().1, hostd_key().1, hostd_key().1];
+        let cert_key = |signer: &EcdsaKeyPair| {
+            CertKey::try_from_slice(signer.public_key().as_ref()).unwrap()
+        };
+        let link = |from: &EcdsaKeyPair, to: &EcdsaKeyPair| {
+            let to = KeyHostId {
+                cert_key: cert_key(to),
+                vm: Sha256Digest::new([3; 32]),
+            };
+            let message = HandoffLink::signed_message(&cert_key(from), &to, 9);
+            HandoffLink {
+                from: cert_key(from),
+                to,
+                at: 9,
+                sig: host_sign(from, &message),
+            }
+        };
+        let handoffs = Handoffs {
+            links: vec![link(&hosts[0], &hosts[1]), link(&hosts[1], &hosts[2])],
+        };
+        let handoffs = serde_json::to_string(&handoffs).unwrap();
+        let pin = cert_key(&hosts[0]).to_string();
+
+        let reached = followed(&pin, &handoffs).unwrap().unwrap();
+        assert_eq!(reached.cert_key, cert_key(&hosts[2]));
+        let json = follow(&pin, &handoffs).unwrap();
+        assert_eq!(json, serde_json::to_string(&reached).unwrap());
+        let none = r#"{"links": []}"#;
+        assert_eq!(followed(&pin, none).unwrap(), None);
+        assert_eq!(follow(&pin, none).unwrap(), "null");
+        let err = followed("04ab", &handoffs).unwrap_err();
+        assert!(matches!(err, Error::Malformed("certificate key", _)));
+        let err = followed(&pin, "[]").unwrap_err();
+        assert!(matches!(err, Error::Malformed("handoffs", _)));
     }
 }

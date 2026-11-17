@@ -27,8 +27,8 @@ use lexe_cloud_core::{
     },
     ids::TenantId,
     key_service::{
-        DepositKeyRequest, DepositKeyResponse, DepositResponse, RecordsRequest,
-        RecordsResponse, SealedDeposit,
+        DepositKeyRequest, DepositKeyResponse, DepositResponse, Handoffs,
+        RecordsRequest, RecordsResponse, SealedDeposit,
     },
     measure::Sha256Digest,
     release::VmPolicy,
@@ -208,6 +208,13 @@ impl HostClient {
     ) -> anyhow::Result<RecordsResponse> {
         let url = format!("{}/keys/records", self.url);
         send(self.client.post(url).json(request)).await
+    }
+
+    /// The handoffs that moved deposits to the host's key service, then its
+    /// own, once it has handed off.
+    pub async fn handoffs(&self) -> anyhow::Result<Handoffs> {
+        let url = format!("{}/keys/handoffs", self.url);
+        send(self.client.get(url)).await
     }
 
     /// Every tenant on the host, with the host's control-plane bearer token.

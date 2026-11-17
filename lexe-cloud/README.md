@@ -409,6 +409,7 @@ lexe-cloud keys deposit https://<key host>:7443 --manifest releases.json \
 lexe-cloud keys records https://<key host>:7443 --manifest releases.json \
   --root-secret-file r.hex [--cert-key <as deposit printed it>]
 lexe-cloud keys withdraw ...    # as records
+lexe-cloud keys handoffs https://<key host>:7443 --manifest releases.json
 ```
 
 A host switched in place matches no published release, and its PCR 9 covers
@@ -897,10 +898,11 @@ has signed the empty state. When the control plane offers another key
 host, the client follows that host's links from its pin: the link from the
 pinned key, which that key must have signed, then the link from the key
 that one names, and so on (`core/src/key_service.rs`'s `follow`). If they
-end at the host the client has just verified, its deposit moved there and
-its pin moves too, leaving no copy behind: the pinned host signed that it
-holds nothing. If they don't, as after a replacement with no handoff, or a
-lie, the client's copy on the pinned host is an earlier copy, which lasts
+end at the host the client has just verified, its certificate key and VM
+as the last link names them, its deposit moved there and its pin moves
+too, leaving no copy behind: the pinned host signed that it holds
+nothing. If they don't, as after a replacement with no handoff, or a lie,
+the client's copy on the pinned host is an earlier copy, which lasts
 until it expires (unless the new key host is a later hostd on the same VM,
 whose start dropped it), and it deposits on the new one only if its user
 wants unattended wakes. `lexe-cloud keys deposit` prints the key host's

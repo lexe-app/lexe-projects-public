@@ -10,12 +10,16 @@ use std::{
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::fetch::INTEL_PCS_URL;
 use lexe_cloud_client::{Collateral, HostClient};
 use lexe_cloud_core::{
     hostd_api::{ControlToken, ProvisionRequest, ProvisionWait, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
-    key_service::{Deposit, DepositKeyRequest, RecordsRequest, TargetPolicy},
+    key_service::{
+        self, CertKey, Deposit, DepositKeyRequest, KeyHostId, RecordsRequest,
+        TargetPolicy,
+    },
     keys::RootSecret,
     log::LogPolicy,
     release::{ReleaseManifest, VmPolicy},
@@ -69,6 +73,9 @@ enum KeysCommand {
     /// Print the deposit and the record of its releases, from the key host
     /// that holds it.
     Records(PinnedKeyHostArgs),
+    /// Print the links of the handoffs that moved deposits to a key host,
+    /// then its own, once it has handed off.
+    Handoffs(HostArgs),
 }
 
 /// A key host, and the user whose deposit it is.
@@ -88,8 +95,9 @@ struct PinnedKeyHostArgs {
     key_host: KeyHostArgs,
     /// Its certificate key, as `keys deposit` printed it, or its SPKI in
     /// hex: new at every start of its hostd, so it names the very process
-    /// that holds the deposit. Without it, the host is any key host, and a
-    /// deposit made elsewhere is beyond reach.
+    /// that holds the deposit, or handed it off to a host its links lead to.
+    /// Without it, the host is any key host, and a deposit made elsewhere is
+    /// beyond reach.
     #[arg(long)]
     cert_key: Option<String>,
 }
@@ -195,6 +203,7 @@ async fn main() -> ExitCode {
         Command::Keys(KeysCommand::Deposit(args)) => deposit(args).await,
         Command::Keys(KeysCommand::Withdraw(args)) => withdraw(args).await,
         Command::Keys(KeysCommand::Records(args)) => records(args).await,
+        Command::Keys(KeysCommand::Handoffs(args)) => handoffs(args).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -281,35 +290,66 @@ async fn deposit(args: DepositArgs) -> anyhow::Result<()> {
     leave(&args.key_host, None, &root_secret, deposit).await
 }
 
-/// Checks that `host` is the key host whose certificate key is `pinned`,
-/// hex, which holds the deposit: a signed answer counts from it alone.
-/// Without a pin, says what this client can't know.
-fn check_pinned(host: &HostClient, pinned: Option<&str>) -> anyhow::Result<()> {
+/// Checks that `host` holds the deposit: it is the key host whose
+/// certificate key is `pinned`, hex, or the one that host's handoffs moved
+/// the deposit to, which this says on stderr with the identity to pin
+/// next. A signed answer counts from that host alone. Without a pin, says
+/// what this client can't know.
+async fn check_pinned(
+    host: &HostClient,
+    pinned: Option<&str>,
+) -> anyhow::Result<()> {
     let Some(pinned) = pinned else {
         eprintln!("{NO_PIN}");
         return Ok(());
     };
     let pinned = parse_cert_key(pinned)?;
+    if host.host_pk() == pinned.as_slice() {
+        return Ok(());
+    }
+
+    let handoffs = host
+        .handoffs()
+        .await
+        .context("Failed to read the key host's handoffs")?;
+    let reached = key_service::follow(&pinned, &handoffs.links);
+    let here = |to: &KeyHostId| {
+        to.cert_key.as_slice() == host.host_pk() && host.vm() == Some(&to.vm)
+    };
     anyhow::ensure!(
-        host.host_pk() == pinned.as_slice(),
-        "This is not the key host that holds the deposit: its hostd \
-         restarted, which dropped the deposit, or this is another host. The \
-         deposit lasts until it expires, at the `expires_at` `keys deposit` \
-         printed."
+        reached.as_ref().is_some_and(here),
+        "This is not the key host that holds the deposit, nor one it handed \
+         off to: its hostd restarted, which dropped the deposit, or this is \
+         another host. The deposit lasts until it expires, at the \
+         `expires_at` `keys deposit` printed."
+    );
+    let identity = serde_json::json!({ "key_host": key_host_id(host) });
+    let identity = serde_json::to_string_pretty(&identity)?;
+    eprintln!(
+        "The deposit moved to this key host, by a handoff from the pinned \
+         one. Pin this one next:\n{identity}"
     );
     Ok(())
+}
+
+/// The key host's identity, as `keys deposit` prints it.
+fn key_host_id(host: &HostClient) -> serde_json::Value {
+    let cert_key = hex::encode(host.host_pk());
+    serde_json::json!({ "cert_key": cert_key, "vm": host.vm() })
 }
 
 /// A key host's certificate key, as `--cert-key` takes it: the uncompressed
 /// P-256 point, in hex, as `keys deposit` prints it and `/app` shows it, or
 /// the key's DER SPKI, which ends in it.
-fn parse_cert_key(cert_key: &str) -> anyhow::Result<Vec<u8>> {
+fn parse_cert_key(cert_key: &str) -> anyhow::Result<CertKey> {
     /// A P-256 key's SPKI, before its point.
     const SPKI_PREFIX: &str =
         "3059301306072a8648ce3d020106082a8648ce3d030107034200";
     let cert_key = cert_key.to_ascii_lowercase();
     let point = cert_key.strip_prefix(SPKI_PREFIX).unwrap_or(&cert_key);
-    hex::decode(point).context("--cert-key is not hex")
+    point
+        .parse::<CertKey>()
+        .context("--cert-key is not a P-256 point or SPKI, hex")
 }
 
 async fn withdraw(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
@@ -330,7 +370,7 @@ async fn leave(
 ) -> anyhow::Result<()> {
     let host = connect(&args.host).await?;
     if let Some(pinned) = pinned {
-        check_pinned(&host, pinned)?;
+        check_pinned(&host, pinned).await?;
     }
     let request = DepositKeyRequest {
         owner: root_secret.derive_user_pk(),
@@ -353,7 +393,7 @@ async fn leave(
     let answer = host.deposit(&sealed).await.context("Failed to deposit")?;
     let state = response.check_answer(&request, host_pk, &answer, deposit)?;
     print_json(&serde_json::json!({
-        "key_host": { "cert_key": hex::encode(host_pk), "vm": host.vm() },
+        "key_host": key_host_id(&host),
         "state": state,
     }))
 }
@@ -361,7 +401,7 @@ async fn leave(
 async fn records(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
     let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
     let host = connect(&args.key_host.host).await?;
-    check_pinned(&host, args.cert_key.as_deref())?;
+    check_pinned(&host, args.cert_key.as_deref()).await?;
     let user_key = root_secret.derive_user_key_pair();
     let request = RecordsRequest::sign(&user_key, *host.nonce());
     let response = host
@@ -369,6 +409,15 @@ async fn records(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
         .await
         .context("Failed to read the records")?;
     print_json(&response.check(&request, host.host_pk())?)
+}
+
+async fn handoffs(args: HostArgs) -> anyhow::Result<()> {
+    let host = connect(&args).await?;
+    let handoffs = host
+        .handoffs()
+        .await
+        .context("Failed to read the handoffs")?;
+    print_json(&handoffs)
 }
 
 /// Verifies the host, and says what it proved on stderr.
@@ -490,10 +539,11 @@ mod test {
             "3059301306072a8648ce3d020106082a8648ce3d030107034200{point}"
         );
         let parsed = parse_cert_key(&point).unwrap();
-        assert_eq!(parsed.len(), 65);
+        assert_eq!(parsed.to_string(), point);
         assert_eq!(parse_cert_key(&spki).unwrap(), parsed);
         assert_eq!(parse_cert_key(&point.to_uppercase()).unwrap(), parsed);
         assert!(parse_cert_key("no").is_err());
+        assert!(parse_cert_key("04ab").is_err());
     }
 
     /// `--wait` takes the API's names.
