@@ -11,8 +11,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::{
-    cli::Connection,
-    login::{Leaving, Locked},
+    cli::{self, Connection},
     start::MachineFiles,
     test_utils::backend::Route,
 };
@@ -117,18 +116,74 @@ async fn a_cloud_home_forgets_nothing() {
     assert_eq!(files(world.dir.path()), before);
 }
 
-/// Logout learns that the account was deleted as it reads the log with the
-/// agent key, which leaves nothing to retire.
+/// `lexebot logout` on a machine whose home hasn't learned that its
+/// account was deleted learns it as it reads the log, says so, asks for no
+/// password, retires nothing, and removes what lexebot keeps here as a
+/// logout does: the home's secrets, paired devices and replica, and its
+/// state directory. The command runs in a process of its own, whose output
+/// this reads, as a person would, and whose memory guard can't be undone.
 #[tokio::test(flavor = "multi_thread")]
-async fn logout_learns_the_account_was_deleted() {
+async fn logout_forgets_a_deleted_account() {
     let world = World::new(HomeKind::Machine).await;
-    let locked = Locked::take(world.dir.path(), VaultKind::Files).unwrap();
-    let leaving = Leaving::read(&locked).await.unwrap();
-    assert!(!leaving.deleted);
-
+    let dir = world.dir.path().to_owned();
+    let (running, _) = world.start(Vec::new()).await;
+    running.stop().await;
+    fs::write(dir.join(MachineFiles::PAIRED), "[]").unwrap();
+    let home_files = [
+        MachineFiles::SECRET,
+        MachineFiles::HOME_KEY,
+        MachineFiles::PAIRED,
+        MachineFiles::REPLICA,
+    ];
+    for name in home_files {
+        assert!(dir.join(name).exists(), "{name}");
+    }
     world.backend.delete_account();
-    let leaving = Leaving::read(&locked).await.unwrap();
-    assert!(leaving.deleted);
+
+    // Its own home directory, where it finds no service to remove.
+    let user_home = tempfile::tempdir().unwrap();
+    let (_, path) = module_path!().split_once("::").unwrap();
+    let test = format!("{path}::logout_in_a_process_of_its_own");
+    let mut logout =
+        std::process::Command::new(std::env::current_exe().unwrap());
+    logout
+        .args([test.as_str(), "--exact", "--ignored", "--nocapture"])
+        .env(LOGOUT_DIR, &dir)
+        .env("HOME", user_home.path())
+        .env_remove("XDG_CONFIG_HOME");
+    let output = tokio::task::spawn_blocking(move || logout.output())
+        .await
+        .unwrap()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    let (account, home) = (world.account.number, world.home);
+    let said = [
+        format!("Account {account} was deleted, which leaves nothing to"),
+        "retire; logout removes what lexebot keeps here.".to_owned(),
+        format!("Removed what lexebot kept for home {home}."),
+    ];
+    for line in said {
+        assert!(stdout.lines().any(|said| said == line), "{stdout}");
+    }
+    assert!(!dir.exists());
+}
+
+/// Where [`logout_in_a_process_of_its_own`] logs out.
+const LOGOUT_DIR: &str = "LEXEBOT_TEST_LOGOUT_DIR";
+
+/// `lexebot logout` on the state directory `LOGOUT_DIR` names, with files
+/// for a vault, for [`logout_forgets_a_deleted_account`].
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "logout_forgets_a_deleted_account runs it in a process of its own"]
+async fn logout_in_a_process_of_its_own() {
+    let Some(dir) = std::env::var_os(LOGOUT_DIR) else {
+        return;
+    };
+    cli::logout(Path::new(&dir), None, VaultKind::Files)
+        .await
+        .unwrap();
 }
 
 /// A home whose key `/v1/auth` refuses as one no account has, as a deleted
