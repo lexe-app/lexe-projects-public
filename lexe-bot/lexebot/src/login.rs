@@ -375,7 +375,19 @@ impl Leaving {
         let config = match find(locked)? {
             Found::Home(config) => config,
             Found::Unfinished(Unfinished { config, .. }) => config,
-            Found::Nothing => bail!("No home at {}", locked.dir().display()),
+            Found::Nothing => {
+                let dir = locked.dir();
+                let shown = dir.display();
+                // A home forgotten as its account was deleted leaves its
+                // service, which logout removes only with the home.
+                ensure!(
+                    !dir.join(MachineFiles::SERVICE).exists(),
+                    "No home at {shown}: its account was deleted, or its \
+                     files were removed; `lexebot uninstall` removes its \
+                     service"
+                );
+                bail!("No home at {shown}");
+            }
         };
         ensure_private(&config.backend_url)?;
         let kept = match locked.vault(config.home).load(&config) {
