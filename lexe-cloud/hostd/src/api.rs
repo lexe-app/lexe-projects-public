@@ -427,10 +427,11 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
         WrongRootSecret | NotOwner | NoSession | TargetUntrusted =>
             StatusCode::FORBIDDEN,
         ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey
-        | NoKeyService | NoDeposit | NoDepositKey | NoReleaseNonce =>
-            StatusCode::NOT_FOUND,
+        | NoKeyService | NoDeposit | NoDepositKey | NoReleaseNonce
+        | NoHandoff => StatusCode::NOT_FOUND,
         ReleaseLimit => StatusCode::TOO_MANY_REQUESTS,
-        Conflict | KeyHost | TenantHost => StatusCode::CONFLICT,
+        Conflict | KeyHost | TenantHost | HandedOff | NotEmpty =>
+            StatusCode::CONFLICT,
         TenantSlept => StatusCode::GONE,
         TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
         NoDesktop => StatusCode::BAD_GATEWAY,

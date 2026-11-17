@@ -21,7 +21,11 @@
 //!   WebSocket sealed under the session's key.
 //! - On a host with a key service ([`key_service`](crate::key_service)): `POST
 //!   /keys/deposit/key`, `POST /keys/deposit`, `POST /keys/records`, `POST
-//!   /keys/release/begin` and `POST /keys/release`.
+//!   /keys/release/begin` and `POST /keys/release`; with the control plane's
+//!   bearer token, a handoff's `POST /keys/handoff/begin` and `POST
+//!   /keys/handoff` on the old key host, and `POST /keys/takeover/begin`, `POST
+//!   /keys/takeover/key` and `POST /keys/takeover` on the new; and `GET
+//!   /keys/handoffs`.
 //!
 //! [`ProvisionKeyRequest`]: crate::provision::ProvisionKeyRequest
 //! [`ProvisionKeyResponse`]: crate::provision::ProvisionKeyResponse
@@ -270,6 +274,15 @@ pub enum HostdErrorKind {
     /// The host runs tenants, so its key service takes and gives nothing
     /// until hostd restarts.
     TenantHost = 225,
+    /// The key host handed all it held to another, so it holds nothing and
+    /// takes nothing.
+    HandedOff = 226,
+    /// The key host holds a deposit, a record or a link, so it takes over
+    /// from no other.
+    NotEmpty = 227,
+    /// No such handoff nonce or takeover key: none was issued, or it expired
+    /// or was used.
+    NoHandoff = 228,
 }
 
 /// An empty body: `{}`.
