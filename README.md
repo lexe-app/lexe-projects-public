@@ -15,3 +15,15 @@ This repo is a read-only mirror of the `public/` folder of Lexe's private
 projects repo, where Lexe's newer products start out. Much of what is here
 will move to [`lexe-app/lexe-public`](https://github.com/lexe-app/lexe-public),
 the public part of the Lexe monorepo, as each product matures.
+
+## License
+
+All files in this repository are licensed under the [PolyForm Noncommercial
+License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/),
+unless otherwise indicated.
+
+Lexe recognizes the value of open-source. To give back to the open-source
+community, Lexe commits to switching to the MIT license or other permissive
+open-source license once Lexe is in a financially stable position.
+
+© 2026 Lexe Corporation
