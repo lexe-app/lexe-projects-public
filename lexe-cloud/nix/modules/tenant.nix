@@ -170,8 +170,12 @@ in
           ~/Desktop/brave.desktop
       fi
 
+      # Xvnc sends a changing screen at most 20 times a second, not its
+      # default 60: scrolling, video and a dragged window change much of the
+      # screen every frame, so what they send grows with the frame rate.
       ${lib.getExe' pkgs.tigervnc "Xvnc"} :1 -geometry 1440x900 -depth 24 \
-        -SecurityTypes None -rfbport 5901 -AlwaysShared -SendPrimary=0 &
+        -SecurityTypes None -rfbport 5901 -AlwaysShared -SendPrimary=0 \
+        -FrameRate=20 &
       xvnc=$!
       for _ in $(seq 50); do
         ${lib.getExe pkgs.xdpyinfo} >/dev/null 2>&1 && break
