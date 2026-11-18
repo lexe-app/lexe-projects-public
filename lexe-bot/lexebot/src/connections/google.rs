@@ -15,7 +15,7 @@ use reqwest::{StatusCode, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{Access, OAuthError, OAuthProvider, Redeemed, Refreshed};
-use crate::backend::Backend;
+use crate::backend::{Backend, BackendError};
 
 pub mod calendar;
 pub mod gmail;
@@ -155,17 +155,33 @@ impl Google {
             .form(form)
             .send()
             .await
-            .map_err(|e| failed(format!("Couldn't reach Google: {e}")))?;
+            .map_err(Self::unreached)?;
         let status = response.status();
-        let body = Backend::body(response, Self::MAX_BODY)
-            .await
-            .map_err(|e| failed(format!("Google's answer failed: {e}")))?;
+        let body =
+            Backend::body(response, Self::MAX_BODY).await.map_err(|e| {
+                let why = match e {
+                    BackendError::TooLong { .. } =>
+                        "Google's answer is too long",
+                    _ => "Google's answer was cut off",
+                };
+                failed(why.to_owned())
+            })?;
         if status.is_success() {
             return serde_json::from_slice(&body).map_err(|e| {
                 failed(format!("Google's answer is malformed: {e}"))
             });
         }
         Err(Self::refusal(status, &body))
+    }
+
+    /// Why a request to Google got no answer. A `reqwest::Error`'s words
+    /// carry the request's URL, so these are words of its own.
+    fn unreached(e: reqwest::Error) -> OAuthError {
+        let why = match e.is_timeout() {
+            true => "Google didn't answer in time",
+            false => "Couldn't reach Google",
+        };
+        OAuthError::Failed(why.to_owned())
     }
 
     /// The error that `status` and `body`, an OAuth error's, say.
@@ -326,9 +342,7 @@ impl OAuthProvider for Google {
             .form(&form)
             .send()
             .await
-            .map_err(|e| {
-                OAuthError::Failed(format!("Couldn't reach Google: {e}"))
-            })?;
+            .map_err(Self::unreached)?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
