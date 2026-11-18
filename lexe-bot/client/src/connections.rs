@@ -3,8 +3,8 @@
 //! and the flow this device runs on it.
 
 use lexe_bot_core::{
-    ids::{ConnectFlowId, HomeId},
-    log::{self, Connection},
+    ids::{ConnectFlowId, ConnectionId, HomeId},
+    log::{self, Connection, Request},
     session::{ConnectOutcome, ConnectionsState, ToHome},
 };
 use lexe_crypto::rng::SysRng;
@@ -245,6 +245,49 @@ impl AccountState {
             state: flow.state.clone(),
         });
         HomeConnectView { can, flow }
+    }
+}
+
+impl AccountState {
+    // --- Account deletion --- //
+
+    /// The connections that deleting the account has disconnected first:
+    /// each not disconnected yet, on a home not retired.
+    pub fn live_connections(&self) -> Vec<(HomeId, ConnectionId)> {
+        self.model
+            .connections()
+            .filter(|c| !c.state.is_disconnected())
+            .filter(|c| self.model.home(&c.home).is_some_and(|h| !h.retired))
+            .map(|c| (c.home, c.id))
+            .collect()
+    }
+
+    /// Whether a disconnect of `connection` waits for its home's answer.
+    pub fn disconnect_asked(&self, connection: ConnectionId) -> bool {
+        self.unanswered().any(|asked| {
+            matches!(
+                asked.request,
+                Request::Disconnect { connection: c, .. } if *c == connection
+            )
+        })
+    }
+
+    /// Of `connections`, each the log doesn't show revoked: its address,
+    /// and where the user takes lexe.bot's access to it away, if known.
+    pub fn unrevoked(
+        &self,
+        connections: &[ConnectionId],
+    ) -> Vec<(String, Option<String>)> {
+        let revoked = log::ConnectionState::Disconnected { revoked: true };
+        connections
+            .iter()
+            .filter_map(|id| self.model.connection(id))
+            .filter(|c| c.state != revoked)
+            .map(|c| {
+                let at = helpers::revoke_at(c.provider, &c.address);
+                (c.address.clone(), at)
+            })
+            .collect()
     }
 }
 

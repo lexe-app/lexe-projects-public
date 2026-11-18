@@ -990,7 +990,7 @@ impl Ctx {
                 ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
             _ if self.scenario == Scenario::DeletePaymentPending =>
                 ErrorView::payment_pending(),
-            _ => return self.deleted(ErrorView::account_deleted_here()),
+            _ => return self.deleted(ErrorView::account_deleted_here(&[])),
         };
         deletion(Some(AccountDeletion::Refused { error }));
     }
@@ -4488,7 +4488,7 @@ mod test {
         ui.until("stretching", at(AccountDeletion::Stretching))
             .await;
         ui.until("deleting", at(AccountDeletion::Deleting)).await;
-        let deleted = signed_out(ErrorView::account_deleted_here());
+        let deleted = signed_out(ErrorView::account_deleted_here(&[]));
         ui.until("deleted", deleted).await;
 
         let pending = client(Scenario::DeletePaymentPending);

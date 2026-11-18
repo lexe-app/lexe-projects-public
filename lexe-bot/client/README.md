@@ -283,7 +283,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `unlock` | password | `session`: `ready`, or `locked` with an error |
 | `lock`, `sign_out` | | `session`: `locked`, or working on `sign_out`, then `signed_out` |
 | `change_password` | current, password | `ready`'s `changing_password`, then `password_changed` |
-| `delete_account` | password | `ready`'s `deletion`: `stretching`, then `deleting`; then `session`: `signed_out`, or `deletion`: `refused` with an error. Nothing while one is under way |
+| `delete_account` | password | `ready`'s `deletion`: `stretching`, then `disconnecting` while the homes disconnect the account's connections, then `deleting`; then `session`: `signed_out`, or `deletion`: `refused` with an error. Nothing while one is under way |
 | `dismiss_account_deletion` | | a `refused` `deletion`: null |
 | `set_email` | email | `ready`'s `email_change`: `sending`, then `awaiting_code`, or `refused` with an error. Nothing while one is under way |
 | `confirm_email` | code | from `awaiting_code`: `confirming`, then `email` set and `email_change` null, or `awaiting_code` with an error of kind `bad_code`, or `refused` |
@@ -356,9 +356,13 @@ nothing can be sent.
 it until lexe.bot has. A wrong password (`bad_login`), a payment under way, a
 rate limit or no answer leaves the account `ready`, its `deletion` `refused`
 saying why. Asking again after no answer is safe, as an account already
-deleted counts as done. Once it is deleted, the device forgets it as
-`sign_out` does, and shows `signed_out` with an error of kind
-`account_deleted`, "Your account was deleted.".
+deleted counts as done. Before that, once lexe.bot takes the password, each
+home is asked to disconnect each of its connections not yet disconnected,
+the cloud home woken if need be, for up to a minute: `disconnecting`. Once it
+is deleted, the device forgets it as `sign_out` does, and shows `signed_out`
+with an error of kind `account_deleted`, "Your account was deleted.", which
+then names each connection not revoked, as its home said or for want of an
+answer, with where to take lexe.bot's access away at its provider.
 An account deleted elsewhere is forgotten in the same way. Once deleted,
 lexe.bot refuses all of its requests, `/auth` included, and closes its
 sockets, and the first refusal that reaches the device ends the session. It

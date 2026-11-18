@@ -2836,7 +2836,7 @@ async fn deletes_the_account_with_its_password() {
 
     platform.servers().hold_delete = false;
     watch
-        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .until("deleted", forgotten(ErrorView::account_deleted_here(&[])))
         .await;
     assert_eq!(kept().await.unwrap(), None);
     assert_eq!(platform.servers().deleted_accounts.len(), 1);
@@ -2885,7 +2885,7 @@ async fn keeps_an_account_whose_deletion_was_refused() {
         password: Secret::new(PASSWORD),
     });
     watch
-        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .until("deleted", forgotten(ErrorView::account_deleted_here(&[])))
         .await;
 }
 
@@ -2913,7 +2913,7 @@ async fn takes_an_account_already_deleted_as_deleted() {
         password: Secret::new(PASSWORD),
     });
     watch
-        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .until("deleted", forgotten(ErrorView::account_deleted_here(&[])))
         .await;
 }
 
@@ -4288,7 +4288,7 @@ async fn keeps_passwords_and_the_code_nowhere() {
         password: Secret::new(RECOVERED),
     });
     watch
-        .until("deleted", forgotten(ErrorView::account_deleted_here()))
+        .until("deleted", forgotten(ErrorView::account_deleted_here(&[])))
         .await;
 
     // Every update sent, every request, and every value stored.
@@ -8485,6 +8485,98 @@ async fn asks_a_home_to_disconnect() {
         })
     };
     watch.until("disconnected", disconnected).await;
+}
+
+/// Deleting the account disconnects each live connection first, once the
+/// password is proven: a wrong one disconnects nothing. The notice names
+/// those not revoked, by its home's word or for want of an answer, with
+/// where to take their access away.
+#[tokio::test]
+async fn disconnects_before_deleting_the_account() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    lexebot_up(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+    let writer = Writer::of(&client);
+    let connection = |n: u8, provider, address: &str| Connection {
+        id: ConnectionId::from_array([n; 16]),
+        home: cloud,
+        provider,
+        address: address.to_owned(),
+        grants: vec![WireGrant::Mail],
+        state: WireConnectionState::Connected,
+    };
+    let connections = [
+        connection(1, WireProvider::Google, "a@example.com"),
+        connection(2, WireProvider::Microsoft, "b@outlook.com"),
+        connection(3, WireProvider::Google, "c@example.com"),
+    ];
+    for connection in connections.clone() {
+        let body = Body::Connection {
+            connection,
+            re: None,
+        };
+        writer.write(&mut platform.servers(), cloud.into(), body);
+    }
+    let shown = |w: &Watch| {
+        let home = w.homes.iter().find(|h| h.id == cloud.to_string());
+        home.map_or(0, |home| home.connections.len())
+    };
+    watch.until("the connections", |w| shown(w) == 3).await;
+
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new("not the password"),
+    });
+    let wrong = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
+    let refused = AccountDeletion::Refused { error: wrong };
+    watch
+        .until("wrong", |w| deletion(w) == Some(&refused))
+        .await;
+    assert_eq!(writer.read(&platform.servers()).pending(&cloud).count(), 0);
+    client.dispatch(Intent::DismissAccountDeletion);
+
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    });
+    let disconnecting = AccountDeletion::Disconnecting;
+    watch
+        .until("disconnecting", |w| deletion(w) == Some(&disconnecting))
+        .await;
+    let asked = |s: &Servers| writer.read(s).pending(&cloud).count() == 3;
+    servers_hold(&platform, "the disconnects", asked).await;
+    // The home revokes Google's first, can't revoke Microsoft's, and never
+    // answers for the third.
+    let model = writer.read(&platform.servers());
+    let pending = model.pending(&cloud).cloned().collect::<Vec<_>>();
+    for (answer, revoked) in pending.iter().zip([true, false]) {
+        let Request::Disconnect { connection: id, .. } = answer.request else {
+            panic!("A disconnect: {:?}", answer.request);
+        };
+        let found = connections.iter().find(|c| c.id == id).unwrap();
+        let body = Body::Connection {
+            connection: Connection {
+                state: WireConnectionState::Disconnected { revoked },
+                ..found.clone()
+            },
+            re: Some(answer.re),
+        };
+        writer.write(&mut platform.servers(), cloud.into(), body);
+    }
+
+    let at = |url: &str| Some(url.to_owned());
+    let unrevoked = [
+        (
+            "b@outlook.com".to_owned(),
+            at("https://account.live.com/consent/Manage"),
+        ),
+        (
+            "c@example.com".to_owned(),
+            at("https://myaccount.google.com/connections"),
+        ),
+    ];
+    let notice = ErrorView::account_deleted_here(&unrevoked);
+    assert!(notice.message.contains("from b@outlook.com at https://"));
+    watch.until("deleted", forgotten(notice)).await;
 }
 
 /// A sign-out whose clear failed leaves the account's replica and outbox

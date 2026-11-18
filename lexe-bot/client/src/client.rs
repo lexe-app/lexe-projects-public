@@ -372,7 +372,9 @@ impl State {
                     return Vec::new();
                 };
                 if let Some(
-                    AccountDeletion::Stretching | AccountDeletion::Deleting,
+                    AccountDeletion::Stretching
+                    | AccountDeletion::Disconnecting
+                    | AccountDeletion::Deleting,
                 ) = account.deletion
                 {
                     return Vec::new();

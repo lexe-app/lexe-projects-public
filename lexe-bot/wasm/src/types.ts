@@ -6,7 +6,7 @@
  * Where a `delete_account` is, tagged by its `kind`. Once it is done, the
  * session is `signed_out`.
  */
-export type AccountDeletion = { "kind": "stretching" } | { "kind": "deleting" } | { "kind": "refused", error: ErrorView, };
+export type AccountDeletion = { "kind": "stretching" } | { "kind": "disconnecting" } | { "kind": "deleting" } | { "kind": "refused", error: ErrorView, };
 
 /**
  * The unlocked account.

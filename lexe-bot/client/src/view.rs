@@ -158,6 +158,11 @@ pub struct AccountView {
 pub enum AccountDeletion {
     /// Stretching the password, which takes a few seconds on purpose.
     Stretching,
+    /// Once lexe.bot takes the password, having each home disconnect its
+    /// connections to the user's mail and calendar, for up to a minute.
+    /// Once the account is deleted, the notice names each that wasn't
+    /// revoked, with where to take its access away.
+    Disconnecting,
     /// Asking lexe.bot to delete the account.
     Deleting,
     /// Refused, or unanswered, so the account is as it was. Asking again
@@ -409,9 +414,27 @@ impl ErrorView {
         Self::new(ErrorKind::AccountDeleted, "This account was deleted.")
     }
 
-    /// Why the session ended: this device deleted its account.
-    pub(crate) fn account_deleted_here() -> Self {
-        Self::new(ErrorKind::AccountDeleted, "Your account was deleted.")
+    /// Why the session ended: this device deleted its account. Names each
+    /// connection `unrevoked`, by its address, with where the user takes
+    /// lexe.bot's access to it away, if known.
+    pub(crate) fn account_deleted_here(
+        unrevoked: &[(String, Option<String>)],
+    ) -> Self {
+        let mut message = "Your account was deleted.".to_owned();
+        if !unrevoked.is_empty() {
+            let places = unrevoked
+                .iter()
+                .map(|(address, at)| {
+                    let at = at.as_deref().unwrap_or("its provider");
+                    format!("from {address} at {at}")
+                })
+                .collect::<Vec<_>>()
+                .join(", and ");
+            message.push_str(&format!(
+                " Take lexe.bot's access away yourself, {places}."
+            ));
+        }
+        Self::new(ErrorKind::AccountDeleted, message)
     }
 
     /// A sign-in refused, by email if `by_email`, else by account number:

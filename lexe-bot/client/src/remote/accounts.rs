@@ -2,7 +2,7 @@
 //! password, and recovery. The password is stretched on the device, and the
 //! server sees neither it nor the seed.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use lexe_bot_core::{
     api::{
@@ -18,7 +18,7 @@ use lexe_bot_core::{
         AuthSecret, BotSeed, KdfParams, SealedSeed, StretchedPassword,
         UnlockKey,
     },
-    log::{Body, Home, HomeKind},
+    log::{Body, Home, HomeKind, Request},
 };
 use lexe_cloud_core::{
     api::{
@@ -32,7 +32,7 @@ use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    client::Session,
+    client::{Account, Session},
     email::check_email,
     intent::{Intent, Secret},
     keys::Keys,
@@ -146,6 +146,16 @@ impl Ctx {
     const SIGNUP_RETRY: Duration = match cfg!(test) {
         true => Duration::from_millis(10),
         false => Duration::from_secs(3),
+    };
+    /// How long deleting the account waits for the homes to disconnect its
+    /// connections, and how often it looks.
+    const DISCONNECT_WAIT: Duration = match cfg!(test) {
+        true => Duration::from_millis(500),
+        false => Duration::from_secs(60),
+    };
+    const DISCONNECT_POLL: Duration = match cfg!(test) {
+        true => Duration::from_millis(10),
+        false => Duration::from_secs(1),
     };
 
     pub(super) async fn account(&self, intent: Intent) {
@@ -1090,6 +1100,7 @@ impl Ctx {
         };
         let epoch = me.epoch;
         let ctx = self.with_me(Some(me));
+        let mut unrevoked = Vec::new();
         let deleted = async {
             // The account's kdf, as lexe.bot has it now: another device may
             // have changed the password.
@@ -1102,6 +1113,8 @@ impl Ctx {
             let stretched = ctx.stretch(password, start.kdf).await?;
 
             // A lock or a sign-out since stops it before it asks.
+            ctx.check_current()?;
+            unrevoked = ctx.disconnect_all(number, &stretched).await?;
             ctx.check_current()?;
             let deleting = Some(AccountDeletion::Deleting);
             ctx.update_account(|account| account.deletion = deleting);
@@ -1131,7 +1144,7 @@ impl Ctx {
         };
         match error {
             None => {
-                let notice = ErrorView::account_deleted_here();
+                let notice = ErrorView::account_deleted_here(&unrevoked);
                 self.forget_deleted(epoch, notice).await
             }
             Some(error) => {
@@ -1139,6 +1152,69 @@ impl Ctx {
                 ctx.update_account(|account| account.deletion = refused);
             }
         }
+    }
+
+    /// Has each home disconnect its connections to the user's mail and
+    /// calendar before the account is deleted, once lexe.bot takes the
+    /// password, which a wrong one would otherwise disconnect for nothing.
+    /// A cloud home asleep wakes for it. Waits up to
+    /// [`Self::DISCONNECT_WAIT`] for the answers, and returns those not
+    /// revoked, whose home didn't answer or couldn't revoke, for the
+    /// notice to name.
+    async fn disconnect_all(
+        &self,
+        number: AccountNumber,
+        stretched: &Stretched,
+    ) -> Result<Vec<(String, Option<String>)>, TaskError> {
+        let live = self.read_account(|a| a.state.live_connections())?;
+        if live.is_empty() {
+            return Ok(Vec::new());
+        }
+        let request = LoginFinishRequest::Account {
+            account: number,
+            auth_secret: stretched.auth(),
+        };
+        self.bot
+            .post::<_, LoginFinishResponse>("/login/finish", &request, None)
+            .await?;
+        self.check_current()?;
+
+        let now = self.platform.now_ms();
+        self.update_account(|account| {
+            account.deletion = Some(AccountDeletion::Disconnecting);
+            let state = &mut account.state;
+            for &(home, connection) in &live {
+                if state.disconnect_asked(connection) {
+                    continue;
+                }
+                let request = Request::Disconnect { home, connection };
+                let body = Body::Request { request, run: None };
+                // One that can't be written goes unanswered, and is named.
+                let _ = state.write(now, body, &account.keys);
+            }
+        });
+        self.outbox_changed();
+        let homes = live.iter().map(|(home, _)| *home).collect::<BTreeSet<_>>();
+        for home in homes {
+            let ctx = self.clone();
+            self.spawn_task(Box::pin(
+                async move { ctx.wake(home, false).await },
+            ));
+        }
+
+        let ids = live.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let answered = |account: &Account| {
+            ids.iter().all(|id| {
+                let connection = account.state.model.connection(id);
+                connection.is_some_and(|c| c.state.is_disconnected())
+            })
+        };
+        let mut waited = Duration::ZERO;
+        while !self.read_account(answered)? && waited < Self::DISCONNECT_WAIT {
+            self.platform.sleep(Self::DISCONNECT_POLL).await;
+            waited += Self::DISCONNECT_POLL;
+        }
+        self.read_account(|account| account.state.unrevoked(&ids))
     }
 
     // --- The account's email --- //
