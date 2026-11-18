@@ -10,6 +10,7 @@
 //! - [`seal`]: sealing records and blobs under the log key.
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.
+//! - [`vault`]: the secrets of a home's connections, sealed for the backend.
 
 pub mod api;
 pub mod ids;
@@ -17,3 +18,4 @@ pub mod keys;
 pub mod log;
 pub mod seal;
 pub mod session;
+pub mod vault;

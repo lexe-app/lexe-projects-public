@@ -7,7 +7,8 @@
 //! message from 32 random bytes, which lead the ciphertext. Records and
 //! blobs have associated data of their own, so neither opens as the other.
 //! A blob's data is its bytes; a record's is its writer's signature, then
-//! its JSON ([`SignedRecord`]).
+//! its JSON ([`SignedRecord`]). A home's vault ([`vault`](crate::vault)) is
+//! sealed the same way, under a key of its own.
 
 use std::iter;
 
@@ -38,14 +39,15 @@ pub struct TooLong {
     pub max: usize,
 }
 
-/// Why a sealed record or blob didn't open. Never quotes the plaintext.
+/// Why a sealed record, blob or vault didn't open. Never quotes the
+/// plaintext.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum OpenError {
     /// Longer than its kind may take, so refused unread.
     #[error("Too long to open")]
     TooLong,
     /// The wrong key or kind, or tampered with or truncated.
-    #[error("Does not open with the log key")]
+    #[error("Does not open with its key")]
     Decrypt,
     /// A frame no writer makes: a key holder's bug, or a forgery by one.
     #[error("Malformed padding")]
@@ -140,35 +142,53 @@ impl LogKey {
         data: &[u8],
         max: usize,
     ) -> Result<Vec<u8>, TooLong> {
-        let len = frame::sealed_len(data.len());
-        if len > max {
-            return Err(TooLong { len, max });
-        }
-        let frame_len = frame::len(data.len());
-        let sealed = self.0.encrypt(rng, &[aad], Some(frame_len), &|out| {
-            frame::write(out, data)
-        });
-        debug_assert_eq!(sealed.len(), len);
-        Ok(sealed)
+        seal(&self.0, rng, &[aad], data, max)
     }
 
-    /// Opens `sealed`, unless it is longer than `max`, which it refuses
-    /// unread.
     fn open(
         &self,
         aad: &[u8],
         sealed: &[u8],
         max: usize,
     ) -> Result<Vec<u8>, OpenError> {
-        if sealed.len() > max {
-            return Err(OpenError::TooLong);
-        }
-        let plaintext = self
-            .0
-            .decrypt(&[aad], sealed.to_vec())
-            .map_err(|_| OpenError::Decrypt)?;
-        frame::read(plaintext)
+        open(&self.0, &[aad], sealed, max)
     }
+}
+
+/// `data`, framed and sealed under `key` with `aad`, if it fits in `max`.
+pub(crate) fn seal<R: Crng>(
+    key: &AesMasterKey,
+    rng: &mut R,
+    aad: &[&[u8]],
+    data: &[u8],
+    max: usize,
+) -> Result<Vec<u8>, TooLong> {
+    let len = frame::sealed_len(data.len());
+    if len > max {
+        return Err(TooLong { len, max });
+    }
+    let frame_len = frame::len(data.len());
+    let sealed =
+        key.encrypt(rng, aad, Some(frame_len), &|out| frame::write(out, data));
+    debug_assert_eq!(sealed.len(), len);
+    Ok(sealed)
+}
+
+/// The data `sealed` holds under `key` with `aad`, unless it is longer than
+/// `max`, which it refuses unread.
+pub(crate) fn open(
+    key: &AesMasterKey,
+    aad: &[&[u8]],
+    sealed: &[u8],
+    max: usize,
+) -> Result<Vec<u8>, OpenError> {
+    if sealed.len() > max {
+        return Err(OpenError::TooLong);
+    }
+    let plaintext = key
+        .decrypt(aad, sealed.to_vec())
+        .map_err(|_| OpenError::Decrypt)?;
+    frame::read(plaintext)
 }
 
 /// The frame of a sealed plaintext: the data's length (4 bytes,

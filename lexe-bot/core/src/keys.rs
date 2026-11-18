@@ -17,6 +17,8 @@
 //!                ├─ "home key" || home    → HomeKey: signs the cloud home's
 //!                │                          records
 //!                ├─ "session psk" || home → SessionPsk
+//!                ├─ "vault key" || home   → VaultKey: seals the cloud
+//!                │                          home's vault (`vault.rs`)
 //!                └─ "cache secret"        → CacheSecret
 //! ```
 //!
@@ -486,7 +488,7 @@ impl AgentSecret {
         CacheSecret(Secret::new(self.derive(&[b"cache secret"])))
     }
 
-    fn derive(&self, info: &[&[u8]]) -> [u8; 32] {
+    pub(crate) fn derive(&self, info: &[&[u8]]) -> [u8; 32] {
         helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), info)
     }
 }
