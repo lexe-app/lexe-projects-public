@@ -189,7 +189,7 @@ impl Ctx {
             Ok(()) => {
                 self.update_account(|account| {
                     account.state.deletions.remove(&home);
-                    account.state.connections.remove(&home);
+                    account.state.home_states.remove(&home);
                 });
             }
             Err(TaskError::Stopped) => (),
@@ -372,7 +372,7 @@ impl Ctx {
                 return;
             }
         }
-        self.connection(home, state);
+        self.set_home_state(home, state);
     }
 
     /// Hands `command` to `home`'s session; `false` if there is none.
@@ -400,7 +400,7 @@ impl Ctx {
             // one whose start failed shows why, until its session opens.
             let failed = self.lock().failed_starts.contains(&home);
             if start_retry.is_none() && !self.is_starting(home) && !failed {
-                self.connection(home, HomeState::Connecting);
+                self.set_home_state(home, HomeState::Connecting);
             }
             let ended = self.session(home, &mut commands).await;
             self.update_account(|account| account.state.session_ended(home));
@@ -437,12 +437,15 @@ impl Ctx {
                     // The home started, if it was starting, and is reached
                     // again, or found asleep.
                     self.lock().starting.remove(&home);
-                    self.connection(home, HomeState::Connecting);
+                    self.set_home_state(home, HomeState::Connecting);
                     backoff = Duration::from_secs(1);
                 }
                 Ok(Ended::Closed { useful: false }) => (),
-                Err(e) if !self.lock().failed_starts.contains(&home) =>
-                    self.connection(home, HomeState::Failed { error: e.view() }),
+                Err(e) if !self.lock().failed_starts.contains(&home) => self
+                    .set_home_state(
+                        home,
+                        HomeState::Failed { error: e.view() },
+                    ),
                 Err(_) => (),
             }
             start_retry = None;
@@ -537,7 +540,7 @@ impl Ctx {
                             },
                         Err(_) => continue,
                     };
-                    self.connection(home, HomeState::Unpaired { pairing });
+                    self.set_home_state(home, HomeState::Unpaired { pairing });
                 }
                 Input::Stop => return Ok(Ended::Stopped),
             }
@@ -574,7 +577,7 @@ impl Ctx {
                 if self.is_cloud(home) {
                     self.keep_deposit();
                 }
-                self.connection(
+                self.set_home_state(
                     home,
                     HomeState::Online {
                         computer: ComputerView::Absent,
@@ -606,8 +609,9 @@ impl Ctx {
                     self.prune_live_later();
                 }
             }
-            ClientEvent::PairRequired => self.connection(home, unpaired(None)),
-            ClientEvent::PairFailed => self.connection(
+            ClientEvent::PairRequired =>
+                self.set_home_state(home, unpaired(None)),
+            ClientEvent::PairFailed => self.set_home_state(
                 home,
                 unpaired(Some("That code is wrong, or it expired")),
             ),

@@ -846,7 +846,7 @@ impl Ctx {
     /// Whether `home`'s session is open.
     fn is_online(&self, home: HomeId) -> bool {
         let online = self.read_account(|account| {
-            let state = account.state.connections.get(&home);
+            let state = account.state.home_states.get(&home);
             matches!(state, Some(HomeState::Online { .. }))
         });
         online.unwrap_or(false)

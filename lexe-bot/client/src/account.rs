@@ -1,6 +1,6 @@
 //! A signed-in account's state: the log's [`Model`], and what the client adds
 //! to it, which is this device's records not yet in the log, the turns that
-//! ended early, the homes' connections, and what their sessions stream. It
+//! ended early, the homes' states, and what their sessions stream. It
 //! does no I/O: the client feeds it records and session messages, and renders
 //! the views from it.
 
@@ -120,9 +120,9 @@ pub(crate) struct AccountState {
     pub live: Vec<LiveItem>,
     /// Each chat's run, as its home's session reports it.
     runs: BTreeMap<ChatId, RunState>,
-    /// Each home's connection, as the backend reports it, with the computer
-    /// an online home's session reports.
-    pub connections: BTreeMap<HomeId, HomeState>,
+    /// Each home's state: whether its session is open, as the backend
+    /// reports it, with the computer an online home's session reports.
+    pub home_states: BTreeMap<HomeId, HomeState>,
     pub open: Option<ChatId>,
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
@@ -292,7 +292,7 @@ impl AccountState {
             updated: BTreeMap::new(),
             live: Vec::new(),
             runs: BTreeMap::new(),
-            connections: BTreeMap::new(),
+            home_states: BTreeMap::new(),
             open: None,
             selected: None,
             credits: None,
@@ -521,7 +521,7 @@ impl AccountState {
                     None => self.sandboxes.remove(&home),
                 };
                 if let Some(HomeState::Online { computer: shown }) =
-                    self.connections.get_mut(&home)
+                    self.home_states.get_mut(&home)
                 {
                     *shown = helpers::computer_view(computer);
                 }
@@ -1076,7 +1076,7 @@ impl AccountState {
             Some(RefusedWake::At(at)) if spendable > at => {
                 self.refused_wake = None;
                 return self
-                    .connections
+                    .home_states
                     .iter_mut()
                     .filter(|(_, state)| {
                         matches!(
@@ -1484,7 +1484,7 @@ impl AccountState {
                     LogHomeKind::Machine => HomeKind::Machine,
                     LogHomeKind::Unknown => return None,
                 };
-                let state = match self.connections.get(&home.home) {
+                let state = match self.home_states.get(&home.home) {
                     Some(HomeState::Failed { error })
                         if error.kind == ErrorKind::NoCredit =>
                         HomeState::Failed {

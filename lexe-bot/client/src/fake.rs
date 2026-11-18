@@ -1207,7 +1207,7 @@ impl Ctx {
                     let failed = HomeState::Failed {
                         error: Self::start_failed(),
                     };
-                    state.connections.insert(cloud.id, failed);
+                    state.home_states.insert(cloud.id, failed);
                 }
             }
             Scenario::SignedOut
@@ -1472,7 +1472,7 @@ impl Ctx {
         }
         client.update_account(|account| {
             account.state.deletions.remove(&home);
-            account.state.connections.remove(&home);
+            account.state.home_states.remove(&home);
         });
     }
 
@@ -1804,7 +1804,7 @@ impl Ctx {
         // As the real client shows it: the wake is refused at once.
         if self.lock().spendable_micro() <= 0 {
             let step = WakeStep::Placing;
-            self.connection(home, HomeState::Waking { step });
+            self.set_home_state(home, HomeState::Waking { step });
             self.platform.sleep(Self::LATENCY).await;
             let credits = {
                 let mut world = self.lock();
@@ -1819,11 +1819,11 @@ impl Ctx {
                     self.read_credit(state, credits);
                 });
             }
-            return self.connection(home, HomeState::Failed { error });
+            return self.set_home_state(home, HomeState::Failed { error });
         }
         // As the real client shows it: the make is the wake's first step.
         if computerless {
-            self.connection(
+            self.set_home_state(
                 home,
                 HomeState::Waking {
                     step: WakeStep::Placing,
@@ -1852,13 +1852,13 @@ impl Ctx {
             (WakeStep::Starting, 2000),
         ];
         for (step, millis) in steps {
-            self.connection(home, HomeState::Waking { step });
+            self.set_home_state(home, HomeState::Waking { step });
             self.platform.sleep(Duration::from_millis(millis)).await;
         }
         if self.scenario == Scenario::CloudStartFailed {
             self.lock().home(home).waking = false;
             let error = Self::start_failed();
-            return self.connection(home, HomeState::Failed { error });
+            return self.set_home_state(home, HomeState::Failed { error });
         }
         {
             let mut world = self.lock();
@@ -1889,15 +1889,15 @@ impl Ctx {
             let error =
                 ErrorView::new(ErrorKind::Other, "A pairing code is 8 digits");
             let pairing = PairingState::NeedsCode { error: Some(error) };
-            return self.connection(home, HomeState::Unpaired { pairing });
+            return self.set_home_state(home, HomeState::Unpaired { pairing });
         }
         let pairing = PairingState::Checking;
-        self.connection(home, HomeState::Unpaired { pairing });
+        self.set_home_state(home, HomeState::Unpaired { pairing });
         self.platform.sleep(Duration::from_millis(800)).await;
         if digits != PAIRING_CODE.replace(' ', "") {
             let error = ErrorView::new(ErrorKind::Other, "That code is wrong");
             let pairing = PairingState::NeedsCode { error: Some(error) };
-            return self.connection(home, HomeState::Unpaired { pairing });
+            return self.set_home_state(home, HomeState::Unpaired { pairing });
         }
         self.open_session(home);
     }
@@ -1914,7 +1914,7 @@ impl Ctx {
                 let state = &mut account.state;
                 let computer = ComputerView::Absent;
                 state
-                    .connections
+                    .home_states
                     .insert(home, HomeState::Online { computer });
                 open = state
                     .open
@@ -1982,13 +1982,13 @@ impl Ctx {
     }
 
     /// Sets how `home` shows to the client.
-    fn connection(&self, home: HomeId, state: HomeState) {
+    fn set_home_state(&self, home: HomeId, state: HomeState) {
         // Holding the world keeps this in order with the records it hands
         // the client.
         let _world = self.lock();
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                account.state.connections.insert(home, state);
+                account.state.home_states.insert(home, state);
             });
         }
     }
@@ -3235,7 +3235,7 @@ impl World {
                 state.apply(i as u64 + 1, Some(record.clone()), None, false);
         }
         for home in self.homes.values() {
-            state.connections.insert(home.id, home.connection());
+            state.home_states.insert(home.id, home.home_state());
             if home.session {
                 state.on_message(home.id, home.status(), 0);
             }
@@ -3295,7 +3295,7 @@ impl FakeHome {
     }
 
     /// How it shows to a client that just signed in.
-    fn connection(&self) -> HomeState {
+    fn home_state(&self) -> HomeState {
         match (self.kind, self.session) {
             (_, true) => HomeState::Online {
                 computer: ComputerView::Absent,

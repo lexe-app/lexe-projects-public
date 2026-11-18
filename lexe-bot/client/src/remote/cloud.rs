@@ -268,10 +268,10 @@ impl Ctx {
     /// says more.
     fn wake_step(&self, home: HomeId, step: WakeStep) {
         self.update_account(|account| {
-            let shown = account.state.connections.get(&home);
+            let shown = account.state.home_states.get(&home);
             if !matches!(shown, Some(HomeState::Online { .. })) {
                 let waking = HomeState::Waking { step };
-                account.state.connections.insert(home, waking);
+                account.state.home_states.insert(home, waking);
             }
         });
     }
@@ -585,7 +585,7 @@ impl Ctx {
     /// session opens: nothing else that it shows replaces that.
     pub(super) fn fail_start(&self, home: HomeId, error: ErrorView) {
         self.lock().failed_starts.insert(home);
-        self.connection(home, HomeState::Failed { error });
+        self.set_home_state(home, HomeState::Failed { error });
     }
 
     // --- Helpers --- //
@@ -661,9 +661,9 @@ impl Ctx {
     }
 
     /// Sets how `home` shows.
-    pub(super) fn connection(&self, home: HomeId, state: HomeState) {
+    pub(super) fn set_home_state(&self, home: HomeId, state: HomeState) {
         self.update_account(|account| {
-            account.state.connections.insert(home, state);
+            account.state.home_states.insert(home, state);
         });
     }
 
