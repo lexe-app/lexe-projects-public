@@ -398,9 +398,9 @@ impl ErrorView {
         }
     }
 
-    /// A checkout refused, as a card subscription pays for the plan.
+    /// A checkout refused, as a Stripe subscription pays for the plan.
     pub(crate) fn card_subscription() -> Self {
-        let message = "Your plan already renews by card. Manage it on Stripe.";
+        let message = "Your plan already renews on Stripe. Manage it there.";
         Self::new(ErrorKind::Other, message)
     }
 
@@ -1010,7 +1010,7 @@ pub enum RenewsBy {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PayMethod {
-    /// By card, through Stripe.
+    /// Through Stripe, by card or by Link.
     Card,
     /// Given by Lexe.
     Comp,
