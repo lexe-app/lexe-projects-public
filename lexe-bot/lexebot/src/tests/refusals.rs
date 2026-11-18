@@ -51,6 +51,7 @@ async fn another_homes_routine_id_is_refused() {
         prompt: "Theirs".to_owned(),
         chat: None,
         enabled: true,
+        auto: false,
         deleted,
     };
     let (live, gone) = (theirs(false), theirs(true));

@@ -291,6 +291,7 @@ impl CreateRoutine {
             prompt: input.prompt,
             chat: input.chat,
             enabled: true,
+            auto: false,
             deleted: false,
         };
         self.0
@@ -677,6 +678,7 @@ mod test {
             prompt: String::new(),
             chat: None,
             enabled: true,
+            auto: false,
             deleted: false,
         }
     }

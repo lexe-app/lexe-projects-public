@@ -2872,6 +2872,7 @@ impl World {
                 prompt: prompt.to_owned(),
                 chat: None,
                 enabled,
+                auto: false,
                 deleted: false,
             };
             self.write(
@@ -2895,6 +2896,7 @@ impl World {
             prompt: "What's the date today?".to_owned(),
             chat: None,
             enabled: true,
+            auto: false,
             deleted: false,
         };
         let mut seed = Seeder::new(self, cloud, at);

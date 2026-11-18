@@ -475,6 +475,11 @@ pub struct Routine {
     /// The chat it posts to; `None` for a new chat each time.
     pub chat: Option<ChatId>,
     pub enabled: bool,
+    /// Its runs go ahead without asking, as in `auto` mode, whatever the
+    /// account's mode. Only a device's request sets it, never the agent.
+    /// An older writer's routine lacks it, and is `false`.
+    #[serde(default)]
+    pub auto: bool,
     pub deleted: bool,
 }
 
@@ -684,6 +689,7 @@ mod test {
             prompt: "Summarize my inbox".to_owned(),
             chat: None,
             enabled: true,
+            auto: true,
             deleted: false,
         }
     }
@@ -700,6 +706,7 @@ mod test {
             "prompt": "Summarize my inbox",
             "chat": null,
             "enabled": true,
+            "auto": true,
             "deleted": false,
         });
         json.as_object().unwrap().clone()
@@ -1153,6 +1160,21 @@ mod test {
             panic!("Not a result");
         };
         assert_eq!(output, [Part::Unknown]);
+    }
+
+    /// An older writer's records, which lack a field added since, parse
+    /// with its default.
+    #[test]
+    fn an_older_writers_fields_parse_as_defaults() {
+        let mut old = routine_json();
+        old.remove("auto");
+        let body = json!({ "kind": "routine", "routine": old, "re": null });
+        let body = serde_json::from_value::<Body>(body).unwrap();
+        let routine = Routine {
+            auto: false,
+            ..routine()
+        };
+        assert_eq!(body, Body::Routine { routine, re: None });
     }
 
     /// Pins every request.

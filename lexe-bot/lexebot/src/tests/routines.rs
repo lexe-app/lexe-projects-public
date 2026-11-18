@@ -18,6 +18,7 @@ fn routine(home: HomeId, schedule: Schedule, prompt: &str) -> Routine {
         prompt: prompt.to_owned(),
         chat: None,
         enabled: true,
+        auto: false,
         deleted: false,
     }
 }

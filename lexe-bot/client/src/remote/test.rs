@@ -1936,6 +1936,7 @@ impl Writer {
             prompt: "What's the date today?".to_owned(),
             chat: None,
             enabled: true,
+            auto: false,
             deleted: false,
         };
         let chat = ChatId::from_rng(&mut SysRng::new());
@@ -3552,6 +3553,7 @@ async fn says_what_becomes_of_a_missed_routine() {
         prompt: format!("Routine {id}"),
         chat: None,
         enabled,
+        auto: false,
         deleted: false,
     };
     let (past, ahead) = (1_000_000_000_000, 4_000_000_000_000);
@@ -3592,6 +3594,7 @@ async fn unattended_wakes_wake_a_routines_home() {
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
+        auto: false,
         deleted: false,
     };
     let body = Body::Routine { routine, re: None };
@@ -3664,6 +3667,7 @@ async fn a_routine_waits_for_a_device() {
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
+        auto: false,
         deleted: false,
     };
     let body = Body::Routine { routine, re: None };
@@ -7932,6 +7936,7 @@ async fn a_routine_waits_for_a_new_computer() {
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
+        auto: false,
         deleted: false,
     };
     let body = Body::Routine { routine, re: None };

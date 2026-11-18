@@ -43,7 +43,9 @@
 //!   can't be routed, or is routed to a retired home, is rejected.
 //! - A request's `run` is a home's, and names an enabled routine of that home
 //!   and an occurrence after the routine's last run, which it becomes
-//!   ([`Model::last_run`]). So each occurrence runs once.
+//!   ([`Model::last_run`]). So each occurrence runs once. The run goes ahead
+//!   without asking if the routine has `auto` set as the run is written
+//!   ([`PendingRequest::auto`]), whatever the routine says later.
 //! - A record whose `re` names a request pending at the writer, of a kind that
 //!   answers it (see [`log`](crate::log)), and about the record's chat if it
 //!   has one, answers it. Any other `re` answers nothing and is noted in
@@ -153,6 +155,9 @@ pub struct PendingRequest {
     pub request: Request,
     /// For a routine's run, the routine and the time it runs for.
     pub run: Option<RoutineRun>,
+    /// For a routine's run, whether the routine had `auto` set as the run
+    /// was written, so that its turn goes ahead without asking.
+    pub auto: bool,
     /// For a turn's request, the user node that names it in `from`, once
     /// written. A `regenerate` has none.
     pub user_node: Option<NodeId>,
@@ -566,9 +571,11 @@ impl Model {
         if writer.is_some_and(|writer| writer != home) {
             return Err(Rejection::NotItsHome);
         }
-        if let Some(run) = &run {
-            self.check_run(writer.ok_or(Rejection::NotHome)?, run)?;
-        }
+        let auto = match &run {
+            Some(run) =>
+                self.check_run(writer.ok_or(Rejection::NotHome)?, run)?.auto,
+            None => false,
+        };
         match self.homes.get(&home) {
             None => return Err(Rejection::UnknownHome),
             Some(home) if home.retired => return Err(Rejection::HomeRetired),
@@ -594,6 +601,7 @@ impl Model {
             home,
             request,
             run,
+            auto,
             user_node: self.user_nodes.get(&name).copied(),
         };
         let state = RequestState {
@@ -829,12 +837,12 @@ impl Model {
     }
 
     /// Checks that `run` is of an enabled routine of `home`, at an
-    /// occurrence after its last run.
+    /// occurrence after its last run, and returns the routine.
     fn check_run(
         &self,
         home: HomeId,
         run: &RoutineRun,
-    ) -> Result<(), Rejection> {
+    ) -> Result<&Routine, Rejection> {
         let routine = self
             .routine(&run.routine)
             .ok_or(Rejection::UnknownRoutine)?;
@@ -848,7 +856,7 @@ impl Model {
         if last.is_some_and(|last| run.at <= last) {
             return Err(Rejection::RanAlready);
         }
-        Ok(())
+        Ok(routine)
     }
 
     fn check_device(&self, writer: WriterId) -> Result<(), Rejection> {
@@ -1762,6 +1770,7 @@ mod test {
             prompt: String::new(),
             chat: None,
             enabled: true,
+            auto: false,
             deleted: false,
         }
     }
@@ -1992,6 +2001,36 @@ mod test {
         assert_eq!(log.model.last_run(&id), Some(101));
     }
 
+    /// A run goes ahead without asking if its routine had `auto` set as the
+    /// run was written, whatever the routine says later.
+    #[test]
+    fn a_run_is_auto_as_its_routine_was() {
+        let mut log = Log::new();
+        let routine = Routine {
+            auto: true,
+            ..routine_of(home())
+        };
+        let id = routine.id;
+        let routine_body = |routine| Body::Routine { routine, re: None };
+        let run = |c, at| Body::Request {
+            request: new_chat_on(home(), chat(c)),
+            run: Some(RoutineRun { routine: id, at }),
+        };
+
+        log.ok(home(), routine_body(routine.clone()));
+        log.ok(home(), run(1, 100));
+        let asked = Routine {
+            auto: false,
+            ..routine
+        };
+        log.ok(home(), routine_body(asked));
+        log.ok(home(), run(2, 200));
+        log.request(new_chat_on(home(), chat(3)));
+        let home = home();
+        let auto = log.model.pending(&home).map(|pending| pending.auto);
+        assert_eq!(auto.collect::<Vec<_>>(), [true, false, false]);
+    }
+
     /// A `new_chat` that its home refuses requests its chat no longer: a
     /// later request for the chat is for an unknown chat.
     #[test]
@@ -2170,6 +2209,7 @@ mod test {
                 prompt: String::new(),
                 chat: None,
                 enabled: true,
+                auto: false,
                 deleted: false,
             },
             re: None,
@@ -2415,6 +2455,7 @@ mod test {
             prompt: prompt.to_owned(),
             chat: None,
             enabled: true,
+            auto: false,
             deleted,
         };
         let request = log.request(Request::Routine(routine("a", false)));

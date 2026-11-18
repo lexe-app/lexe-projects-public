@@ -925,6 +925,7 @@ impl Account {
                     prompt,
                     chat: chat.transpose()?,
                     enabled,
+                    auto: false,
                     deleted: false,
                 })
             }
