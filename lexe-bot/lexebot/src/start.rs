@@ -432,6 +432,7 @@ mod test {
             home: HomeId::from_array([1; 16]),
             account: AccountNumber::new(1_234_567_890).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),
+            connect_url: None,
         }
     }
 

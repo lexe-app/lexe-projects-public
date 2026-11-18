@@ -46,6 +46,14 @@
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
 //! - `PUT /v1/home/busy`, agent: a [`HomeStartRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
+//! - `POST /v1/home/connect`, agent: [`HomeConnectRequest`] →
+//!   [`HomeConnectResponse`].
+//! - `GET /v1/home/connect/{state}`, agent: → [`ConnectReturn`], or nothing
+//!   (204) before the provider's redirect.
+//! - `GET /v1/connect/return`, public: a provider's redirect → a page.
+//! - `GET /v1/home/vault?home=<id>` ([`HomeQuery`]), agent: →
+//!   [`VaultResponse`].
+//! - `PUT /v1/home/vault`, agent: [`PutVaultRequest`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
 //! - `GET /v1/credits` ([`CreditsQuery`]), account: → [`CreditsResponse`].
 //! - `POST /v1/plan/checkout`, account: [`PlanCheckoutRequest`] → [`Payment`].
@@ -1009,6 +1017,10 @@ pub struct HomeStartResponse {
     pub provider: Provider,
     /// When its routines next want it, in unix seconds.
     pub alarm: Option<u64>,
+    /// What its connections sign in with.
+    // compat: Backends from before connections don't send it.
+    #[serde(default)]
+    pub connect: ConnectClients,
 }
 
 /// What a home is started with besides its agent secret, which the client
@@ -1028,6 +1040,13 @@ pub struct HomeConfig {
     /// the server gave it, a server working with a host could swap it, and
     /// then pass a machine home's check and forge approvals.
     pub account_pk: ed25519::PublicKey,
+    /// Fakes of the mail and calendar providers, in place of their real
+    /// endpoints, which are `lexebot`'s own: a server that named them could
+    /// redeem the user's codes. Only `dev` writes one, and a config without
+    /// one serializes, and so digests, as before it existed.
+    // compat: Configs from before connections lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_url: Option<String>,
 }
 
 /// What the server gives a home to call the model provider at
@@ -1225,9 +1244,87 @@ pub struct InvitedAccount {
     pub created_at: u64,
 }
 
+// --- Connections --- //
+
+/// The OAuth clients a home connects the user's mail and calendar with, as
+/// the backend is configured; a provider without one isn't offered.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectClients {
+    pub google: Option<GoogleClient>,
+    pub microsoft: Option<MicrosoftClient>,
+}
+
+/// Google's Web client. Every home is given its secret, so nothing rests on
+/// it but PKCE.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GoogleClient {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+/// Microsoft's public client, which has no secret.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MicrosoftClient {
+    pub client_id: String,
+}
+
+/// `POST /v1/home/connect`: a flow, whose provider's redirect will name it
+/// by `state`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeConnectRequest {
+    pub home: HomeId,
+    /// 32 random bytes, hex.
+    pub state: String,
+}
+
+/// When a flow ends, in unix seconds.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeConnectResponse {
+    pub expires_at: u64,
+}
+
+/// `GET /v1/home/connect/{state}`: what the provider's redirect brought,
+/// tagged by its `kind`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectReturn {
+    /// Redeems nothing without the home's verifier.
+    Code { code: String },
+    /// The provider's OAuth `error`, and its `error_description`.
+    Error {
+        error: String,
+        description: Option<String>,
+    },
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `GET /v1/home/vault`: the home's vault as last written.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct VaultResponse {
+    /// 0, with no vault, before the first write.
+    pub version: u64,
+    pub sealed: Option<SealedVault>,
+}
+
+/// `PUT /v1/home/vault`: the vault's next version, which `version` must
+/// be.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PutVaultRequest {
+    pub home: HomeId,
+    pub version: u64,
+    pub sealed: SealedVault,
+}
+
+/// A vault sealed under its home's vault key, base64 in JSON.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SealedVault(#[serde(with = "base64_or_bytes")] pub Vec<u8>);
+
 // --- Relay --- //
 
-/// `?home=<id>` on the relay's routes.
+/// `?home=<id>` on the relay's routes and the vault's.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomeQuery {
     pub home: HomeId,
@@ -1527,6 +1624,39 @@ impl fmt::Debug for InviteResponse {
 impl fmt::Debug for TokenMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TokenMessage").finish_non_exhaustive()
+    }
+}
+
+/// Redacts the secret.
+impl fmt::Debug for GoogleClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleClient")
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the state, with which the provider's redirect delivers a code.
+impl fmt::Debug for HomeConnectRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HomeConnectRequest")
+            .field("home", &self.home)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the code.
+impl fmt::Debug for ConnectReturn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Code { .. } => f.debug_struct("Code").finish_non_exhaustive(),
+            Self::Error { error, description } => f
+                .debug_struct("Error")
+                .field("error", error)
+                .field("description", description)
+                .finish(),
+            Self::Unknown => f.write_str("Unknown"),
+        }
     }
 }
 
@@ -1991,35 +2121,77 @@ mod test {
             default_model: ModelId::from("glm-5.3"),
         };
         assert!(!format!("{provider:?}").contains("sk-secret"));
+        // A config without `connect_url` is as it was before it existed.
+        let config = HomeConfig {
+            backend_url: "https://lexe.bot".to_owned(),
+            provider_url: "http://127.0.0.1:8080/v1".to_owned(),
+            home,
+            account: account(),
+            account_pk: pk(),
+            connect_url: None,
+        };
+        let config_json = json!({
+            "backend_url": "https://lexe.bot",
+            "provider_url": "http://127.0.0.1:8080/v1",
+            "home": "01".repeat(16),
+            "account": 1_234_567_890,
+            "account_pk": pk().to_string(),
+        });
+        assert_round_trips(&config, config_json.clone());
+        let mut dev_json = config_json;
+        dev_json["connect_url"] =
+            json!("http://localhost:8080/v1/fake/connect");
         assert_round_trips(
             &HomeConfig {
-                backend_url: "https://lexe.bot".to_owned(),
-                provider_url: "http://127.0.0.1:8080/v1".to_owned(),
-                home,
-                account: account(),
-                account_pk: pk(),
+                connect_url: Some(
+                    "http://localhost:8080/v1/fake/connect".to_owned(),
+                ),
+                ..config
             },
+            dev_json,
+        );
+        let connect = ConnectClients {
+            google: Some(GoogleClient {
+                client_id: "123.apps.googleusercontent.com".to_owned(),
+                client_secret: "GOCSPX-secret".to_owned(),
+            }),
+            microsoft: None,
+        };
+        assert!(!format!("{connect:?}").contains("GOCSPX-secret"));
+        let start = HomeStartResponse {
+            provider,
+            alarm: Some(NOW),
+            connect,
+        };
+        let provider_json = json!({
+            "key": "sk-secret",
+            "models": ["glm-5.3"],
+            "default_model": "glm-5.3",
+        });
+        assert_round_trips(
+            &start,
             json!({
-                "backend_url": "https://lexe.bot",
-                "provider_url": "http://127.0.0.1:8080/v1",
-                "home": "01".repeat(16),
-                "account": 1_234_567_890,
-                "account_pk": pk().to_string(),
+                "provider": provider_json,
+                "alarm": NOW,
+                "connect": {
+                    "google": {
+                        "client_id": "123.apps.googleusercontent.com",
+                        "client_secret": "GOCSPX-secret",
+                    },
+                    "microsoft": null,
+                },
             }),
         );
+        // From a backend before connections.
+        let older = json!({ "provider": provider_json, "alarm": null });
+        let older = serde_json::from_value::<HomeStartResponse>(older).unwrap();
+        assert_eq!(older.connect, ConnectClients::default());
+        let microsoft = MicrosoftClient {
+            client_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+        };
         assert_round_trips(
-            &HomeStartResponse {
-                provider,
-                alarm: Some(NOW),
-            },
-            json!({
-                "provider": {
-                    "key": "sk-secret",
-                    "models": ["glm-5.3"],
-                    "default_model": "glm-5.3",
-                },
-                "alarm": NOW,
-            }),
+            &microsoft,
+            json!({ "client_id": "00000000-0000-0000-0000-000000000000" }),
         );
         assert_round_trips(
             &ModelsResponse {
@@ -2075,6 +2247,70 @@ mod test {
         assert_round_trips(&token, json!({ "token": "secret" }));
         assert!(!format!("{token:?}").contains("secret"));
         assert_eq!(serde_json::to_value(Scope::Agent).unwrap(), json!("agent"));
+    }
+
+    #[test]
+    fn connection_json_snapshots() {
+        let home = HomeId::from_array([1; 16]);
+        let connect = HomeConnectRequest {
+            home,
+            state: "ab".repeat(32),
+        };
+        assert!(!format!("{connect:?}").contains(&"ab".repeat(32)));
+        assert_round_trips(
+            &connect,
+            json!({ "home": "01".repeat(16), "state": "ab".repeat(32) }),
+        );
+        assert_round_trips(
+            &HomeConnectResponse { expires_at: NOW },
+            json!({ "expires_at": NOW }),
+        );
+        let code = ConnectReturn::Code {
+            code: "4/0Ab-code".to_owned(),
+        };
+        assert!(!format!("{code:?}").contains("4/0Ab-code"));
+        assert_round_trips(
+            &code,
+            json!({ "kind": "code", "code": "4/0Ab-code" }),
+        );
+        assert_round_trips(
+            &ConnectReturn::Error {
+                error: "access_denied".to_owned(),
+                description: None,
+            },
+            json!({
+                "kind": "error",
+                "error": "access_denied",
+                "description": null,
+            }),
+        );
+        let later = json!({ "kind": "device_code", "user_code": "ABCD" });
+        let later = serde_json::from_value::<ConnectReturn>(later).unwrap();
+        assert_eq!(later, ConnectReturn::Unknown);
+
+        let sealed = SealedVault(vec![1, 2, 3]);
+        assert_round_trips(
+            &VaultResponse {
+                version: 2,
+                sealed: Some(sealed.clone()),
+            },
+            json!({ "version": 2, "sealed": "AQID" }),
+        );
+        assert_round_trips(
+            &VaultResponse {
+                version: 0,
+                sealed: None,
+            },
+            json!({ "version": 0, "sealed": null }),
+        );
+        assert_round_trips(
+            &PutVaultRequest {
+                home,
+                version: 3,
+                sealed,
+            },
+            json!({ "home": "01".repeat(16), "version": 3, "sealed": "AQID" }),
+        );
     }
 
     #[test]

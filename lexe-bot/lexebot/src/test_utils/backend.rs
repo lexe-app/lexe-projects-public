@@ -31,9 +31,9 @@ use axum::{
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
-        BotErrorKind, Empty, ErrorResponse, FlowResponse, HomeQuery,
-        HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart, LogEntry,
-        LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
+        BotErrorKind, ConnectClients, Empty, ErrorResponse, FlowResponse,
+        HomeQuery, HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart,
+        LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
         LoginStartRequest, LoginStartResponse, MailedCode, Offer, Provider,
         PutHomeRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
         SealedRecord, SignedPayload, SignedRequest, TokenMessage, UsageReport,
@@ -1034,6 +1034,7 @@ async fn home_start(
     let response = HomeStartResponse {
         provider: fake.provider.lock().unwrap().clone(),
         alarm: alarm.flatten(),
+        connect: ConnectClients::default(),
     };
     Json(response).into_response()
 }

@@ -303,6 +303,7 @@ pub async fn login(
             home,
             account,
             account_pk: *account_key.public_key(),
+            connect_url: None,
         },
         name: login.name.clone(),
         kept: false,

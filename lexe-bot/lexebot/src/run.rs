@@ -614,7 +614,10 @@ mod helpers {
 mod test {
     use std::io;
 
-    use lexe_bot_core::{api::Provider, ids::ModelId};
+    use lexe_bot_core::{
+        api::{ConnectClients, Provider},
+        ids::ModelId,
+    };
     use reqwest::StatusCode;
     use tokio::time;
 
@@ -657,6 +660,7 @@ mod test {
                 default_model: model,
             },
             alarm: None,
+            connect: ConnectClients::default(),
         }
     }
 

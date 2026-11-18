@@ -603,6 +603,7 @@ impl Ctx {
             home,
             account: account.number,
             account_pk: *keys.account.public_key(),
+            connect_url: None,
         })?;
         let config = serde_json::to_value(config).expect("Serializes");
         TenantService::new(Self::SERVICE.to_owned(), config)

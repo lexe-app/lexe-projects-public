@@ -99,6 +99,7 @@ impl Account {
             home,
             account: self.number,
             account_pk: *self.account_key().public_key(),
+            connect_url: None,
         }
     }
 

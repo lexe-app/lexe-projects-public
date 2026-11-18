@@ -390,6 +390,7 @@ mod test {
             home,
             account: AccountNumber::new(1_234_567_890).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),
+            connect_url: None,
         };
         files.store(&kept(), &config).unwrap();
         let loaded = files.load(&config).unwrap();
@@ -451,6 +452,7 @@ mod test {
             home: HomeId::from_rng(&mut SysRng::new()),
             account: AccountNumber::new(1_234_567_890).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),
+            connect_url: None,
         };
         let vouched = |dir: &Path| vouched(&config, dir).unwrap();
         assert_eq!(vouched(&a), vouched(&link));
