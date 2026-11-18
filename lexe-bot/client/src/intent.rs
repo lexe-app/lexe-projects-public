@@ -271,7 +271,8 @@ pub enum Intent {
         unattended: bool,
     },
     /// Asks `home` to create a routine, or to change routine `id`, which
-    /// stays on its home.
+    /// stays on its home. With `auto`, its runs go ahead without asking,
+    /// whatever the approval mode.
     SaveRoutine {
         id: Option<String>,
         home: String,
@@ -279,6 +280,7 @@ pub enum Intent {
         prompt: String,
         chat: Option<String>,
         enabled: bool,
+        auto: bool,
     },
     /// Asks its home to delete routine `id`.
     DeleteRoutine {

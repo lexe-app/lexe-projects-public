@@ -3626,6 +3626,7 @@ async fn saving_a_routine_wakes_its_home() {
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
+        auto: false,
     });
     servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
 }
@@ -7856,6 +7857,7 @@ async fn only_the_users_use_makes_a_computer() {
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
+        auto: false,
     });
     watch.until("saved", |w| w.routines.len() == 2).await;
     tokio::time::sleep(Duration::from_millis(300)).await;

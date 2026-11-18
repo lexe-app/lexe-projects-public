@@ -2847,8 +2847,9 @@ impl World {
         cloud.expect("Seeded").deleted = Some(DeletedDesktop { at, replaced });
     }
 
-    /// Unattended wakes off, and two routines on the cloud home, one on and
-    /// one off, that were to run once, an hour and two before `now`.
+    /// Unattended wakes off, and two routines on the cloud home that were to
+    /// run once, an hour and two before `now`: one on, whose runs go ahead
+    /// without asking, and one off.
     fn routine_missed(&mut self, now: u64) {
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
         let cloud = cloud.expect("Seeded").id;
@@ -2862,7 +2863,7 @@ impl World {
         };
         self.write(self.device, saved, Body::Settings(settings));
         let routines = [("Water the plants", 1, true), ("Call Mom", 2, false)];
-        for (prompt, hours, enabled) in routines {
+        for (prompt, hours, on) in routines {
             let routine = Routine {
                 id: self.next_id(),
                 home: cloud,
@@ -2871,8 +2872,8 @@ impl World {
                 },
                 prompt: prompt.to_owned(),
                 chat: None,
-                enabled,
-                auto: false,
+                enabled: on,
+                auto: on,
                 deleted: false,
             };
             self.write(
@@ -4592,6 +4593,7 @@ mod test {
             prompt: "Water the plants".to_owned(),
             chat: None,
             enabled: true,
+            auto: false,
         });
         ui.until("waits for a device", |m| {
             m.routines.first().is_some_and(|r| r.waits_for_device)
@@ -5791,6 +5793,7 @@ mod test {
             prompt: "Water the plants".to_owned(),
             chat: None,
             enabled: true,
+            auto: false,
         });
         ui.until("waits", |m| {
             m.routines.first().is_some_and(|r| r.waits_for_device)
@@ -5826,6 +5829,7 @@ mod test {
             prompt: "Water the plants".to_owned(),
             chat: None,
             enabled: true,
+            auto: false,
         });
         let woke = ui.until("woken", |m| !no_computer(m));
         let woke = tokio::time::timeout(Duration::from_secs(5), woke).await;
@@ -6164,6 +6168,7 @@ mod test {
             prompt: "Summarize the news".to_owned(),
             chat: None,
             enabled: true,
+            auto: true,
         });
         let routine = Mirror::snapshot(&client).routines.pop().unwrap();
         assert!(routine.pending);
@@ -6172,6 +6177,7 @@ mod test {
         })
         .await;
         assert_eq!(ui.mirror.routines[0].schedule, schedule);
+        assert!(ui.mirror.routines[0].auto);
 
         client.dispatch(Intent::DeleteRoutine { id: routine.id });
         assert_eq!(Mirror::snapshot(&client).routines, []);

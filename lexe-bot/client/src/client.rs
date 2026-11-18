@@ -898,6 +898,7 @@ impl Account {
                 prompt,
                 chat,
                 enabled,
+                auto,
             } => {
                 let home = state.known_home(&home)?;
                 let id = match id.map(|id| state.routine(&id)).transpose()? {
@@ -925,7 +926,7 @@ impl Account {
                     prompt,
                     chat: chat.transpose()?,
                     enabled,
-                    auto: false,
+                    auto,
                     deleted: false,
                 })
             }

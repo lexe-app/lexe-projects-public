@@ -1442,6 +1442,7 @@ impl AccountState {
             prompt: routine.prompt.clone(),
             chat: routine.chat.map(|chat| chat.to_string()),
             enabled: routine.enabled,
+            auto: routine.auto,
             pending,
             last_run: self.model.last_run(&routine.id),
             waiting: self.waiting(routine),

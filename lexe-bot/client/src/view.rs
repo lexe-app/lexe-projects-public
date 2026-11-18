@@ -323,6 +323,8 @@ pub struct RoutineView {
     /// The chat it posts to; `None` for a new chat each time.
     pub chat: Option<String>,
     pub enabled: bool,
+    /// Its runs go ahead without asking, whatever the approval mode.
+    pub auto: bool,
     /// Changed by this or another device, and not yet by its home.
     pub pending: bool,
     /// When it last ran, in unix milliseconds.
