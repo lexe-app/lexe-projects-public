@@ -13,7 +13,9 @@
 //!   as a cloud host does, can write as it.
 
 use std::{
-    cmp, env, fs, io, mem,
+    cmp, env,
+    ffi::OsString,
+    fs, io, mem,
     net::{IpAddr, SocketAddr},
     path::{self, Path, PathBuf},
     str::FromStr,
@@ -59,6 +61,9 @@ pub struct Start {
     pub limits: Limits,
     /// A machine home's lock, held while it runs.
     pub lock: Option<RunLock>,
+    /// The socket of the service manager that started it, if that listens
+    /// to it: systemd's `$NOTIFY_SOCKET`.
+    pub notify_socket: Option<OsString>,
 }
 
 /// The lock a `lexebot run` holds on its state directory, so that one daemon
@@ -129,18 +134,24 @@ impl Start {
         vault_kind: VaultKind,
     ) -> anyhow::Result<Self> {
         memory::guard()?;
-        if let Some(credentials) = env::var_os("CREDENTIALS_DIRECTORY") {
-            let tenant_addr = env::var("LEXE_CLOUD_TENANT_ADDR")
-                .context("A tenant service needs LEXE_CLOUD_TENANT_ADDR")?;
-            let port = env::var("LEXE_BOT_TOOL_SERVER_PORT").ok();
-            let port = helpers::tool_server_port(port.as_deref())?;
-            return Self::cloud(Path::new(&credentials), &tenant_addr, port);
-        }
-        let state_dir = match state_dir {
-            Some(dir) => dir,
-            None => default_state_dir()?,
+        let mut start = match env::var_os("CREDENTIALS_DIRECTORY") {
+            Some(credentials) => {
+                let tenant_addr = env::var("LEXE_CLOUD_TENANT_ADDR")
+                    .context("A tenant service needs LEXE_CLOUD_TENANT_ADDR")?;
+                let port = env::var("LEXE_BOT_TOOL_SERVER_PORT").ok();
+                let port = helpers::tool_server_port(port.as_deref())?;
+                Self::cloud(Path::new(&credentials), &tenant_addr, port)?
+            }
+            None => {
+                let state_dir = match state_dir {
+                    Some(dir) => dir,
+                    None => default_state_dir()?,
+                };
+                Self::machine(&state_dir, vault_kind)?
+            }
         };
-        Self::machine(&state_dir, vault_kind)
+        start.notify_socket = env::var_os("NOTIFY_SOCKET");
+        Ok(start)
     }
 
     /// A tenant service's start: `secret` and `config` in `credentials`, and
@@ -165,6 +176,7 @@ impl Start {
             place,
             limits: Limits::default(),
             lock: None,
+            notify_socket: None,
         })
     }
 
@@ -193,6 +205,7 @@ impl Start {
             place,
             limits: Limits::default(),
             lock: Some(lock),
+            notify_socket: None,
         })
     }
 }
@@ -247,8 +260,9 @@ impl MachineFiles {
     pub const RUN_LOCK: &str = "run.lock";
 }
 
-/// Removes from the process's environment what `lexebot` was given in
-/// confidence, so that no command the agent runs inherits it.
+/// Removes from the process's environment what `lexebot` was given for
+/// itself alone, its credentials and its service manager's socket, so that
+/// no command the agent runs inherits them.
 ///
 /// # Safety
 ///
@@ -256,7 +270,10 @@ impl MachineFiles {
 /// none runs yet.
 pub unsafe fn forget_env() {
     // SAFETY: The caller's.
-    unsafe { env::remove_var("CREDENTIALS_DIRECTORY") };
+    unsafe {
+        env::remove_var("CREDENTIALS_DIRECTORY");
+        env::remove_var("NOTIFY_SOCKET");
+    }
 }
 
 /// The config in machine home `state_dir`, which `lexebot login` wrote.

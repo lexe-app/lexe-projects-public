@@ -3,7 +3,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     convert::Infallible,
+    ffi::{OsStr, OsString},
     future::Future,
+    io,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -17,7 +19,7 @@ use lexe_bot_core::{
 };
 use lexe_hex::hex;
 use secrecy::ExposeSecret;
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{net::UnixDatagram, sync::watch, task::JoinHandle};
 
 use crate::{
     agent::{Site, Wiring},
@@ -95,6 +97,10 @@ impl Running {
     } else {
         Duration::from_secs(60)
     };
+    /// How long a home runs before its service manager, which waits ever
+    /// longer to restart a home that keeps failing, may restart it as soon
+    /// as at first.
+    const RESET_RESTARTS: Duration = Duration::from_secs(5 * 60);
 
     /// Runs the home until `stop` resolves, as on a signal, the log retires
     /// it, or the backend says its account was deleted, then stops cleanly.
@@ -102,11 +108,12 @@ impl Running {
     /// A machine home whose account was deleted then forgets its secrets and
     /// what it made.
     pub async fn run(
-        start: Start,
+        mut start: Start,
         wiring: &dyn Wiring,
         stop: impl Future<Output = anyhow::Result<()>>,
     ) -> anyhow::Result<()> {
         let (config, place) = (start.config.clone(), start.place.clone());
+        let notify_socket = start.notify_socket.take();
         tokio::pin!(stop);
         let running = tokio::select! {
             running = Self::start(start, wiring) => running,
@@ -132,6 +139,7 @@ impl Running {
                 false
             }
             () = running.home.backend.deleted() => true,
+            never = helpers::reset_restarts(notify_socket) => match never {},
         };
         running.stop().await;
         if deleted {
@@ -154,6 +162,8 @@ impl Running {
             place,
             limits,
             lock,
+            // For `run`, which tells the service manager how the home runs.
+            notify_socket: _,
         } = start;
         let id = config.home;
         let backend = Arc::new(Backend::new(
@@ -386,6 +396,27 @@ impl Running {
 
 mod helpers {
     use super::*;
+
+    /// Once the home has run for [`Running::RESET_RESTARTS`], tells the
+    /// service manager at `socket`, if any, to restart it as soon as at
+    /// first should it fail, then pends.
+    pub(super) async fn reset_restarts(socket: Option<OsString>) -> Infallible {
+        if let Some(socket) = socket {
+            tokio::time::sleep(Running::RESET_RESTARTS).await;
+            if let Err(e) = notify(&socket, "RESTART_RESET=1").await {
+                tracing::warn!("Failed to reset the restart delay: {e}");
+            }
+        }
+        future::pending().await
+    }
+
+    /// Tells the service manager at `socket` `state`, as `sd_notify(3)`
+    /// does.
+    async fn notify(socket: &OsStr, state: &str) -> io::Result<()> {
+        let datagram = UnixDatagram::unbound()?;
+        datagram.send_to(state.as_bytes(), socket).await?;
+        Ok(())
+    }
 
     /// Starts the home with `start`, a call of `home/start`. While the
     /// account has no credit left, it tries again after each of `backoff`'s
@@ -627,6 +658,30 @@ mod test {
             },
             alarm: None,
         }
+    }
+
+    /// The service manager hears `RESTART_RESET=1` once the home has run for
+    /// [`Running::RESET_RESTARTS`], and not before. The clock is tokio's,
+    /// paused.
+    #[tokio::test(start_paused = true)]
+    async fn a_home_running_well_resets_its_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("notify");
+        let manager = UnixDatagram::bind(&socket).unwrap();
+        let socket = Some(socket.into_os_string());
+        let _reset = Task::spawn(async {
+            match helpers::reset_restarts(socket).await {}
+        });
+
+        let mut said = [0; 32];
+        time::sleep(Running::RESET_RESTARTS - Duration::from_secs(1)).await;
+        assert!(manager.try_recv(&mut said).is_err());
+        let wait = Duration::from_secs(2);
+        let len = time::timeout(wait, manager.recv(&mut said))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&said[..len], b"RESTART_RESET=1");
     }
 
     /// While the account has no credit left, the start is tried again after
