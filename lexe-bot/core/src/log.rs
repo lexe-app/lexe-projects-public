@@ -13,7 +13,8 @@
 //! - A turn's requests (`new_chat`, `send`, `edit`, `regenerate`) are answered
 //!   by an `ack` when the turn ends. Until then the chat is running.
 //! - `set_head` is answered by a `head` record, `fork`, `rename` and
-//!   `set_model` by a `chat` record, `routine` by a `routine` record, and
+//!   `set_model` by a `chat` record, `routine` by a `routine` record,
+//!   `disconnect` by a `connection` record that says it is disconnected, and
 //!   `approve` by an approval node.
 //! - Any request may be answered by an `ack` that refuses it.
 //!
@@ -40,7 +41,8 @@ use serde_json::Value;
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::ids::{
-    BlobHash, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
+    BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
+    WriterId,
 };
 
 pub mod model;
@@ -133,6 +135,12 @@ pub enum Body {
     /// From a home: the opening prompt and tool declarations a new chat on
     /// it starts from, written whenever they change. The latest wins.
     Prompt(Prompt),
+    /// From the connection's home: a connection as it is now. The latest
+    /// for an id wins, and a disconnected one is final.
+    Connection {
+        connection: Connection,
+        re: Option<RecordRef>,
+    },
     /// From a device: what a key host of lexe.cloud's key service signed it
     /// holds of the cloud home's host secret, which lets lexe.cloud wake the
     /// cloud home with nobody present. The latest for a key host wins.
@@ -460,6 +468,11 @@ pub enum Request {
     },
     /// Creates, changes or deletes a routine: the routine as it should be.
     Routine(Routine),
+    /// Disconnects `connection`: its home revokes and forgets its token.
+    Disconnect {
+        home: HomeId,
+        connection: ConnectionId,
+    },
     /// A kind this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -503,6 +516,61 @@ pub enum Schedule {
     /// an IANA name such as `Europe/Berlin`.
     Cron { expr: String, tz: String },
     /// A schedule this version doesn't know, which never runs here.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A home's connection to the user's mail or calendar at a provider, which
+/// its home alone holds the token of. Nothing in it is secret.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Connection {
+    pub id: ConnectionId,
+    pub home: HomeId,
+    pub provider: ConnectionProvider,
+    /// The account's address, as the provider names it.
+    pub address: String,
+    pub grants: Vec<Grant>,
+    pub state: ConnectionState,
+}
+
+/// Where a connection is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionProvider {
+    Google,
+    Microsoft,
+    /// A provider this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a connection gives the agent.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    Mail,
+    Calendar,
+    /// A grant this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Whether a connection works, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectionState {
+    Connected,
+    /// The provider refused its token, as `why` says, until the user
+    /// connects it again.
+    Broken {
+        why: String,
+    },
+    /// Final. `revoked` if the provider revoked its token; otherwise its
+    /// home only forgot it.
+    Disconnected {
+        revoked: bool,
+    },
+    /// A state this version doesn't know.
     #[serde(other)]
     Unknown,
 }
@@ -566,7 +634,8 @@ impl SignedRecord {
 
 impl Request {
     /// The chat the request is about: for a fork, the new chat. A routine's
-    /// is about the routine, not the chat it posts to.
+    /// is about the routine, not the chat it posts to, and a disconnect is
+    /// about no chat.
     pub fn chat(&self) -> Option<ChatId> {
         match self {
             Self::NewChat { chat, .. }
@@ -578,14 +647,16 @@ impl Request {
             | Self::Rename { chat, .. }
             | Self::SetModel { chat, .. }
             | Self::Approve { chat, .. } => Some(*chat),
-            Self::Routine(_) | Self::Unknown => None,
+            Self::Routine(_) | Self::Disconnect { .. } | Self::Unknown => None,
         }
     }
 
     /// The home the request names, where it isn't the chat's.
     pub fn named_home(&self) -> Option<HomeId> {
         match self {
-            Self::NewChat { home, .. } | Self::Fork { home, .. } => Some(*home),
+            Self::NewChat { home, .. }
+            | Self::Fork { home, .. }
+            | Self::Disconnect { home, .. } => Some(*home),
             Self::Routine(routine) => Some(routine.home),
             _ => None,
         }
@@ -628,6 +699,13 @@ impl Request {
             what.as_slice(),
         ]
         .concat()
+    }
+}
+
+impl ConnectionState {
+    /// Whether it is `disconnected`, which is final.
+    pub fn is_disconnected(&self) -> bool {
+        matches!(self, Self::Disconnected { .. })
     }
 }
 
@@ -710,6 +788,23 @@ mod test {
             "deleted": false,
         });
         json.as_object().unwrap().clone()
+    }
+
+    fn connection_id() -> ConnectionId {
+        ConnectionId::from_array([13; 16])
+    }
+
+    fn connection() -> Connection {
+        Connection {
+            id: connection_id(),
+            home: home(),
+            provider: ConnectionProvider::Google,
+            address: "alice@gmail.com".to_owned(),
+            grants: vec![Grant::Mail, Grant::Calendar],
+            state: ConnectionState::Broken {
+                why: "Google refused its token".to_owned(),
+            },
+        }
     }
 
     /// `json` with `kind` added first.
@@ -931,6 +1026,27 @@ mod test {
                 }),
             ),
             (
+                Body::Connection {
+                    connection: connection(),
+                    re: Some(re()),
+                },
+                json!({
+                    "kind": "connection",
+                    "connection": {
+                        "id": "0d".repeat(16),
+                        "home": "03".repeat(16),
+                        "provider": "google",
+                        "address": "alice@gmail.com",
+                        "grants": ["mail", "calendar"],
+                        "state": {
+                            "kind": "broken",
+                            "why": "Google refused its token",
+                        },
+                    },
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
                 Body::Deposit(Deposit {
                     key_host: KeyHost {
                         cert_key: vec![4; 65],
@@ -1128,6 +1244,34 @@ mod test {
             future::<Outcome>(json!({ "kind": "paused", "until": 9 })),
             Outcome::Unknown,
         );
+        assert_eq!(
+            future::<ConnectionProvider>(json!("fastmail")),
+            ConnectionProvider::Unknown,
+        );
+        assert_eq!(future::<Grant>(json!("contacts")), Grant::Unknown);
+        assert_eq!(
+            future::<ConnectionState>(json!({ "kind": "paused", "until": 9 })),
+            ConnectionState::Unknown,
+        );
+        let later = json!({
+            "id": "0d".repeat(16),
+            "home": "03".repeat(16),
+            "provider": "fastmail",
+            "address": "alice@fastmail.com",
+            "grants": ["mail", "contacts"],
+            "state": { "kind": "paused", "until": 9 },
+            "label": "Personal",
+        });
+        assert_eq!(
+            future::<Connection>(later),
+            Connection {
+                provider: ConnectionProvider::Unknown,
+                address: "alice@fastmail.com".to_owned(),
+                grants: vec![Grant::Mail, Grant::Unknown],
+                state: ConnectionState::Unknown,
+                ..connection()
+            },
+        );
 
         // A whole record whose nested kinds are a later version's.
         let json = json!({
@@ -1305,6 +1449,17 @@ mod test {
                 Request::Routine(routine()),
                 tagged("routine", Value::Object(routine_json())),
             ),
+            (
+                Request::Disconnect {
+                    home: home(),
+                    connection: connection_id(),
+                },
+                json!({
+                    "kind": "disconnect",
+                    "home": "03".repeat(16),
+                    "connection": "0d".repeat(16),
+                }),
+            ),
         ];
         for (request, json) in cases {
             assert_round_trips(&request, json);
@@ -1340,6 +1495,12 @@ mod test {
         });
         assert_eq!(routine.chat(), None);
         assert_eq!(routine.named_home(), Some(home()));
+        let disconnect = Request::Disconnect {
+            home: home(),
+            connection: connection_id(),
+        };
+        assert_eq!(disconnect.chat(), None);
+        assert_eq!(disconnect.named_home(), Some(home()));
     }
 
     /// Pins what the account key signs to approve a call. Recomputed

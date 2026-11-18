@@ -2086,7 +2086,7 @@ impl Ctx {
                 let re = Some(re);
                 self.write(home, Body::Routine { routine, re });
             }
-            Request::Unknown => (),
+            Request::Disconnect { .. } | Request::Unknown => (),
         }
     }
 

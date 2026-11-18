@@ -22,8 +22,10 @@
 //!   rejected. A device may write any `request`, and a home only one of itself:
 //!   about its chat or routine, or for a new chat or fork on it.
 //! - A chat's `chat`, `node` and `head` records are its home's, and a routine's
-//!   are its home's: another writer's are rejected. A home is a writer some
-//!   `home` record named.
+//!   and a connection's are its home's: another writer's are rejected. A home
+//!   is a writer some `home` record named.
+//! - A connection's `disconnected` state is final: a later record for it is
+//!   rejected.
 //! - A home's key never changes: a `home` record that names another for a known
 //!   home is rejected.
 //! - Retiring a home is final. It cancels the home's pending requests, and
@@ -73,10 +75,10 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
 
 use crate::{
-    ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
+    ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
-        Body, Deposit, Home, Node, Payload, Prompt, Record, RecordRef, Request,
-        Routine, RoutineRun, Settings, SignedRecord,
+        Body, Connection, Deposit, Home, Node, Payload, Prompt, Record,
+        RecordRef, Request, Routine, RoutineRun, Settings, SignedRecord,
     },
 };
 
@@ -103,6 +105,7 @@ pub struct Model {
     /// The occurrence of each routine last run.
     last_runs: BTreeMap<RoutineId, u64>,
     prompts: BTreeMap<HomeId, Prompt>,
+    connections: BTreeMap<ConnectionId, Connection>,
     /// Every request routed, by its name.
     requests: BTreeMap<RecordRef, RequestState>,
     /// The pending requests, by sequence number.
@@ -256,6 +259,8 @@ pub enum Rejection {
     RoutineDisabled,
     #[error("The routine ran at or after this occurrence")]
     RanAlready,
+    #[error("The connection is disconnected")]
+    Disconnected,
 }
 
 /// Why a record's `re` answered nothing.
@@ -287,6 +292,10 @@ enum Answer {
     Head,
     Chat,
     Routine,
+    Connection {
+        connection: ConnectionId,
+        disconnected: bool,
+    },
     Approval {
         call: NodeId,
         allow: bool,
@@ -321,6 +330,7 @@ impl Model {
             routines: BTreeMap::new(),
             last_runs: BTreeMap::new(),
             prompts: BTreeMap::new(),
+            connections: BTreeMap::new(),
             requests: BTreeMap::new(),
             pending: BTreeMap::new(),
             user_nodes: BTreeMap::new(),
@@ -521,6 +531,27 @@ impl Model {
                 let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
                 self.prompts.insert(home, prompt);
                 None
+            }
+            Body::Connection { connection, re } => {
+                let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
+                if connection.home != home {
+                    return Err(Rejection::NotItsHome);
+                }
+                if let Some(old) = self.connections.get(&connection.id) {
+                    if old.home != home {
+                        return Err(Rejection::HomeChanged);
+                    }
+                    if old.state.is_disconnected() {
+                        return Err(Rejection::Disconnected);
+                    }
+                }
+                let answer = Answer::Connection {
+                    connection: connection.id,
+                    disconnected: connection.state.is_disconnected(),
+                };
+                let answered = self.answer(seq, home, re, None, answer);
+                self.connections.insert(connection.id, connection);
+                answered
             }
             Body::Unknown => None,
         };
@@ -824,6 +855,15 @@ impl Model {
             ) => true,
             (Answer::Routine, Request::Routine(_)) => true,
             (
+                Answer::Connection {
+                    connection,
+                    disconnected,
+                },
+                Request::Disconnect {
+                    connection: asked, ..
+                },
+            ) => connection == *asked && disconnected,
+            (
                 Answer::Approval { call, allow },
                 Request::Approve {
                     call: asked,
@@ -1001,6 +1041,16 @@ impl Model {
         self.prompts.get(home)
     }
 
+    /// A connection as its latest record says, disconnected or not.
+    pub fn connection(&self, id: &ConnectionId) -> Option<&Connection> {
+        self.connections.get(id)
+    }
+
+    /// Every connection, disconnected ones included.
+    pub fn connections(&self) -> impl Iterator<Item = &Connection> {
+        self.connections.values()
+    }
+
     /// `home`'s pending requests, in log order: its work.
     pub fn pending(
         &self,
@@ -1077,7 +1127,8 @@ mod test {
     use crate::{
         keys::AgentSecret,
         log::{
-            Gate, HeldDeposit, HomeKind, KeyHost, Mode, Outcome, Part, Schedule,
+            ConnectionProvider, ConnectionState, Gate, Grant, HeldDeposit,
+            HomeKind, KeyHost, Mode, Outcome, Part, Schedule,
         },
     };
 
@@ -1468,12 +1519,13 @@ mod test {
         let writers = model.writers().collect::<Vec<_>>();
         format!(
             "{:?}\n{:?}\n{chats:#?}\n{nodes:?}\n{pending:#?}\n{:?}\n{:?}\n\
-             {:?}\n{writers:?}",
+             {:?}\n{:?}\n{writers:?}",
             model.homes().collect::<Vec<_>>(),
             model.settings(),
             model.routines().collect::<Vec<_>>(),
             model.last_runs,
             model.prompts,
+            model.connections,
         )
     }
 
@@ -1759,6 +1811,80 @@ mod test {
         log.ok(device(), Body::Home(retired.clone()));
         assert_eq!(log.model.home(&home()), Some(&retired));
         assert_eq!(retired.pk, pk);
+    }
+
+    /// Connection `id` of `home`, in `state`, answering `re`.
+    fn connection_body(
+        home: HomeId,
+        id: u8,
+        state: ConnectionState,
+        re: Option<RecordRef>,
+    ) -> Body {
+        let connection = Connection {
+            id: ConnectionId::from_array([id; 16]),
+            home,
+            provider: ConnectionProvider::Google,
+            address: "alice@gmail.com".to_owned(),
+            grants: vec![Grant::Mail],
+            state,
+        };
+        Body::Connection { connection, re }
+    }
+
+    /// A connection's records are its home's alone, and the latest wins. A
+    /// `disconnect` is answered by the record that says it is disconnected,
+    /// after which nothing changes it.
+    #[test]
+    fn a_connections_life() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let id = ConnectionId::from_array([1; 16]);
+        let connected = || ConnectionState::Connected;
+        let mine = |state, re| connection_body(home(), 1, state, re);
+
+        let rejection = log.rejects(device(), mine(connected(), None));
+        assert_eq!(rejection, Rejection::NotHome);
+        let rejection = log.rejects(other_home(), mine(connected(), None));
+        assert_eq!(rejection, Rejection::NotItsHome);
+
+        log.ok(home(), mine(connected(), None));
+        let broken = ConnectionState::Broken {
+            why: "Google refused its token".to_owned(),
+        };
+        log.ok(home(), mine(broken.clone(), None));
+        assert_eq!(log.model.connection(&id).unwrap().state, broken);
+        let theirs = connection_body(other_home(), 1, connected(), None);
+        let rejection = log.rejects(other_home(), theirs);
+        assert_eq!(rejection, Rejection::HomeChanged);
+
+        // Only a record that disconnects the connection answers its
+        // `disconnect`.
+        let disconnect = log.request(Request::Disconnect {
+            home: home(),
+            connection: id,
+        });
+        assert_eq!(pending(&log.model, home()), [disconnect]);
+        let gone = ConnectionState::Disconnected { revoked: true };
+        let strays = [
+            mine(connected(), Some(disconnect)),
+            connection_body(home(), 2, gone.clone(), Some(disconnect)),
+        ];
+        for stray in strays {
+            log.ok(home(), stray);
+            assert_eq!(pending(&log.model, home()), [disconnect]);
+            let (_, why) = log.model.stray_answers().last().unwrap();
+            assert_eq!(*why, StrayAnswer::WrongKind);
+        }
+        log.ok(home(), mine(gone.clone(), Some(disconnect)));
+        assert_eq!(pending(&log.model, home()), []);
+        assert_eq!(log.model.connection(&id).unwrap().state, gone);
+
+        // Disconnected is final.
+        for state in [connected(), gone] {
+            let rejection = log.rejects(home(), mine(state, None));
+            assert_eq!(rejection, Rejection::Disconnected);
+        }
+        assert_eq!(log.model.connections().count(), 2);
     }
 
     /// Routine 1 of `home`, which runs once at 0.
@@ -2654,7 +2780,7 @@ mod test {
             writer: stranger(),
             n,
         });
-        let requests = (chats.clone(), homes.clone(), nodes.clone(), 0u8..5)
+        let requests = (chats.clone(), homes.clone(), nodes.clone(), 0u8..6)
             .prop_map(|(chat, home, node, kind)| match kind {
                 0 => new_chat_on(home, chat),
                 1 => send(chat),
@@ -2667,6 +2793,10 @@ mod test {
                     home,
                     from_chat: chat,
                     head: None,
+                },
+                4 => Request::Disconnect {
+                    home,
+                    connection: ConnectionId::from_array([1; 16]),
                 },
                 _ => Request::Unknown,
             });
@@ -2692,6 +2822,19 @@ mod test {
                     re,
                     ..node(id, chat, parent, payload)
                 })
+            });
+        let connection_states = prop_oneof![
+            Just(ConnectionState::Connected),
+            Just(ConnectionState::Disconnected { revoked: false }),
+        ];
+        let connections = (
+            homes.clone(),
+            1u8..3,
+            connection_states,
+            prop::option::of(res.clone()),
+        )
+            .prop_map(|(home, id, state, re)| {
+                connection_body(home, id, state, re)
             });
         let other_homes = prop_oneof![Just(other_home()), Just(third_home()),];
         prop_oneof![
@@ -2723,6 +2866,7 @@ mod test {
                     re
                 }),
             res.prop_map(ack),
+            connections,
             Just(Body::Unknown),
         ]
     }

@@ -238,6 +238,7 @@ pub(crate) fn describe(body: &Body) -> String {
             Request::SetModel { .. } => "the chat's model",
             Request::Approve { .. } => "the approval",
             Request::Routine(_) => "the routine",
+            Request::Disconnect { .. } => "the disconnection",
             Request::Unknown => "the request",
         },
         Body::Delete { .. } => "the deletion",

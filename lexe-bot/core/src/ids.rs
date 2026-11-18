@@ -45,6 +45,11 @@ pub struct WriterId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 #[derive(Serialize, Deserialize)]
 pub struct RoutineId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
+/// A connection to the user's mail or calendar, which its home draws.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct ConnectionId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
+
 /// A sealed blob's name: the SHA-256 of its ciphertext, which the server
 /// checks.
 /// Serialized as a 64-character hex string.
@@ -160,7 +165,7 @@ macro_rules! impl_from_rng {
     };
 }
 
-impl_from_rng!(HomeId, ChatId, NodeId, WriterId, RoutineId);
+impl_from_rng!(HomeId, ChatId, NodeId, WriterId, RoutineId, ConnectionId);
 
 // --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
 
@@ -169,6 +174,7 @@ lexe_byte_array::impl_byte_array!(ChatId, 16);
 lexe_byte_array::impl_byte_array!(NodeId, 16);
 lexe_byte_array::impl_byte_array!(WriterId, 16);
 lexe_byte_array::impl_byte_array!(RoutineId, 16);
+lexe_byte_array::impl_byte_array!(ConnectionId, 16);
 lexe_byte_array::impl_byte_array!(BlobHash, 32);
 
 lexe_byte_array::impl_fromstr_fromhex!(HomeId, 16);
@@ -176,6 +182,7 @@ lexe_byte_array::impl_fromstr_fromhex!(ChatId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(NodeId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(WriterId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(RoutineId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(ConnectionId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(BlobHash, 32);
 
 lexe_byte_array::impl_debug_display_as_hex!(HomeId);
@@ -183,6 +190,7 @@ lexe_byte_array::impl_debug_display_as_hex!(ChatId);
 lexe_byte_array::impl_debug_display_as_hex!(NodeId);
 lexe_byte_array::impl_debug_display_as_hex!(WriterId);
 lexe_byte_array::impl_debug_display_as_hex!(RoutineId);
+lexe_byte_array::impl_debug_display_as_hex!(ConnectionId);
 lexe_byte_array::impl_debug_display_as_hex!(BlobHash);
 
 #[cfg(test)]

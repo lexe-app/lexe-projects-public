@@ -2,8 +2,8 @@
 //! backend. No I/O and no async runtime, so that it builds for wasm32.
 //!
 //! - [`api`]: the backend's HTTP API models and its signed requests.
-//! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines
-//!   and blobs.
+//! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
+//!   connections and blobs.
 //! - [`keys`]: the password, the seeds, every key derived from them, and a
 //!   home's key.
 //! - [`log`]: the signed records of an account's log, and the model they build.
