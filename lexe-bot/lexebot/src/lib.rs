@@ -8,7 +8,9 @@
 //! the log, and keeps the routines (`schedule`). It streams the turns to
 //! the clients that watch them, through the backend's relay (`relay`) or
 //! a machine's local socket (`local`), in agent sessions (`hub`). Every
-//! model request passes through its inference tap (`tap`).
+//! model request passes through its inference tap (`tap`). It connects the
+//! user's mail and calendar, keeping their tokens in a vault at the backend
+//! (`connections`).
 //!
 //! It keeps nothing the log doesn't have, except a machine home's paired
 //! devices (`pairing`) and a replica of the log's ciphertext, as a cache.

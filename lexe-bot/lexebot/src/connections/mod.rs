@@ -1,26 +1,148 @@
-//! A home's connections to the user's mail and calendar (SPEC section 13),
-//! through each provider's OAuth ([`OAuthProvider`]).
+//! A home's connections to the user's mail and calendar (SPEC section 13):
+//! the tokens the agent's tools call the providers with
+//! ([`ConnectionSource`]), and the vault that keeps the tokens at the
+//! backend, sealed, as the cloud home has no disk of its own.
+//!
+//! The log says which connections exist, and the vault holds their secrets.
+//! The home writes its vault only while it holds one that opened. One it
+//! can't read, for a format it doesn't know or because it doesn't open, it
+//! never overwrites: it connects nothing, and answers each `disconnect`
+//! unrevoked, until the log shows none of its connections left, when it
+//! starts a new vault at the next version, over the old.
 
 pub mod google;
 
 use std::{
+    collections::BTreeMap,
     fmt,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use lexe_bot_core::{
-    api::{ConnectClients, HomeConfig},
-    log::{ConnectionProvider, Grant},
+    api::{
+        BotErrorKind, ConnectClients, HomeConfig, PutVaultRequest, SealedVault,
+        VaultResponse,
+    },
+    ids::{ConnectionId, HomeId},
+    log::{
+        Body, Connection, ConnectionProvider, ConnectionState, Grant, Outcome,
+        RecordRef,
+    },
+    seal::TooLong,
+    session::ConnectionsState,
+    vault::{OAuthEntry, Vault, VaultEntry, VaultError, VaultKey},
 };
+use lexe_crypto::rng::SysRng;
 use secrecy::{ExposeSecret, Secret};
+use tokio::sync::watch;
 
 use self::google::Google;
+use crate::{
+    backend::{Backend, BackendError, Backoff, Unreachable},
+    log::{AppendError, HomeLog},
+    plan::Answers,
+    secrets::Secrets,
+};
+
+/// What the agent's tools reach the user's mail and calendar through: the
+/// home's connections, and a live access token for each.
+#[async_trait]
+pub trait ConnectionSource: Send + Sync {
+    /// The home's connections that the log doesn't show disconnected.
+    fn connections(&self) -> Vec<Connection>;
+
+    /// A live access token for `connection`, refreshed if it has less than
+    /// a minute left. One refresh runs at a time for a connection.
+    async fn access_token(
+        &self,
+        connection: &ConnectionId,
+    ) -> Result<AccessToken, TokenError>;
+
+    /// Forgets `connection`'s access token, which the provider refused, so
+    /// that the next is refreshed.
+    fn invalidate(&self, connection: &ConnectionId);
+
+    /// Where `provider`'s API for `grant` is: its real host, or a fake's
+    /// under the config's `connect_url`. `None` for a provider this home
+    /// doesn't connect.
+    fn api_base(
+        &self,
+        provider: ConnectionProvider,
+        grant: Grant,
+    ) -> Option<String>;
+
+    /// The connection for `grant`: the one at `account`, an address, or else
+    /// the only one that grants it.
+    fn resolve(
+        &self,
+        grant: Grant,
+        account: Option<&str>,
+    ) -> Result<Connection, ResolveError> {
+        let granting = self
+            .connections()
+            .into_iter()
+            .filter(|connection| connection.grants.contains(&grant))
+            .collect::<Vec<_>>();
+        let addresses = || {
+            let addresses = granting.iter().map(|c| c.address.clone());
+            addresses.collect::<Vec<_>>()
+        };
+        if granting.is_empty() {
+            return Err(ResolveError::NotConnected);
+        }
+        let found = match account {
+            Some(account) => granting.iter().find(|connection| {
+                connection.address.eq_ignore_ascii_case(account.trim())
+            }),
+            None if granting.len() == 1 => granting.first(),
+            None =>
+                return Err(ResolveError::Ambiguous {
+                    addresses: addresses(),
+                }),
+        };
+        found.cloned().ok_or_else(|| ResolveError::NoSuchAccount {
+            addresses: addresses(),
+        })
+    }
+}
 
 /// A provider's access token, which is secret.
 #[derive(Clone)]
 pub struct AccessToken(Secret<String>);
+
+/// Why [`ConnectionSource::resolve`] found no connection.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ResolveError {
+    /// None grants it: the agent may offer to connect one.
+    #[error("No connection grants this; offer to connect one")]
+    NotConnected,
+    /// None at the account named; these grant it.
+    #[error("No connection at that address; these grant it: {addresses:?}")]
+    NoSuchAccount { addresses: Vec<String> },
+    /// Several grant it, and no account was named.
+    #[error("Several connections grant this; name one of {addresses:?}")]
+    Ambiguous { addresses: Vec<String> },
+}
+
+/// Why there is no access token.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum TokenError {
+    /// The log shows no such connection of this home, or shows it
+    /// disconnected.
+    #[error("No such connection")]
+    NotConnected,
+    /// The provider refused its token, until the user connects it again.
+    #[error("{why}")]
+    Broken { why: String },
+    /// The home can't use it now, as `why` says.
+    #[error("{why}")]
+    Unavailable { why: String },
+    /// Reaching the provider failed; a later try may succeed.
+    #[error("{why}")]
+    Failed { why: String },
+}
 
 /// A provider's OAuth, as a home's connections use it.
 #[async_trait]
@@ -97,6 +219,52 @@ pub enum OAuthError {
     Failed(String),
 }
 
+/// A home's connections.
+pub struct Connections {
+    home: HomeId,
+    log: Arc<HomeLog>,
+    backend: Arc<Backend>,
+    secrets: Arc<Secrets>,
+    key: VaultKey,
+    /// The providers it connects: those the backend gave a client for that
+    /// this version implements.
+    providers: Vec<Arc<dyn OAuthProvider>>,
+    /// Held across a write, so that writes go one at a time.
+    vault: tokio::sync::Mutex<VaultState>,
+    /// What its clients are told.
+    state: watch::Sender<ConnectionsState>,
+    /// The access tokens, which stay in memory.
+    tokens: Mutex<BTreeMap<ConnectionId, Access>>,
+    /// Each connection's refresh, one at a time.
+    refreshes: Mutex<BTreeMap<ConnectionId, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// The vault, as the home holds it.
+enum VaultState {
+    /// Not read yet.
+    Unread,
+    /// This home keeps none, as `why` says.
+    Absent { why: String },
+    /// Opened as version `version`, which the next write follows.
+    Open { version: u64, vault: Vault },
+    /// Version `version` can't be read, as `why` says, so it is never
+    /// overwritten.
+    Unreadable { version: u64, why: String },
+}
+
+/// Why a write of the vault failed.
+#[derive(Debug, thiserror::Error)]
+enum WriteError {
+    #[error("This home's connections are unavailable")]
+    Unavailable,
+    #[error("The vault is full: {0}")]
+    TooLong(#[from] TooLong),
+    #[error("Saving the vault failed: {0}")]
+    Backend(#[from] BackendError),
+    #[error("Saving the vault kept conflicting with another write")]
+    Conflicts,
+}
+
 impl AccessToken {
     pub fn new(token: String) -> Self {
         Self(Secret::new(token))
@@ -115,12 +283,20 @@ impl fmt::Debug for AccessToken {
 }
 
 impl Access {
+    /// How long before it expires a token is refreshed.
+    const MARGIN: Duration = Duration::from_secs(60);
+
     /// `token`, which expires in `expires_in` seconds.
     pub fn new(token: String, expires_in: u64) -> Self {
         Self {
             token: AccessToken::new(token),
             expires_at: Instant::now() + Duration::from_secs(expires_in),
         }
+    }
+
+    /// Whether it has at least [`Self::MARGIN`] left.
+    fn is_live(&self) -> bool {
+        Instant::now() + Self::MARGIN < self.expires_at
     }
 }
 
@@ -149,4 +325,588 @@ pub fn providers(
         }
     }
     providers
+}
+
+impl Connections {
+    /// How many times a write of the vault reads it again after another
+    /// write came first.
+    const WRITE_TRIES: usize = 3;
+
+    /// The connections of home `home`, which keeps its vault at the backend
+    /// unless `absent` says why it keeps none.
+    pub(crate) fn new(
+        home: HomeId,
+        absent: Option<String>,
+        log: Arc<HomeLog>,
+        backend: Arc<Backend>,
+        secrets: Arc<Secrets>,
+        key: VaultKey,
+        providers: Vec<Arc<dyn OAuthProvider>>,
+    ) -> Self {
+        let vault = match absent {
+            Some(why) => VaultState::Absent { why },
+            None => VaultState::Unread,
+        };
+        let state = watch::channel(Self::shown(&vault, &providers)).0;
+        Self {
+            home,
+            log,
+            backend,
+            secrets,
+            key,
+            providers,
+            vault: tokio::sync::Mutex::new(vault),
+            state,
+            tokens: Mutex::new(BTreeMap::new()),
+            refreshes: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// What clients are told, as it changes.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<ConnectionsState> {
+        self.state.subscribe()
+    }
+
+    /// Reads the vault and squares it with the log: revokes and drops each
+    /// entry the log doesn't show, or shows disconnected, then writes
+    /// `disconnected` for each live connection of a known provider whose
+    /// entry the vault lacks. A model behind the log would drop live
+    /// connections, so this runs once, after the start's catch-up. Tries
+    /// the backend until it answers.
+    pub(crate) async fn start(&self) {
+        let mut held = self.vault.lock().await;
+        if !matches!(*held, VaultState::Unread) {
+            return;
+        }
+        let read = self.read().await;
+        *held = match read {
+            Ok(read) => self.open(read),
+            Err(e) => VaultState::Absent {
+                why: format!("lexe.bot's server keeps no vault: {e}"),
+            },
+        };
+
+        // Google revokes per account, so an entry whose account another
+        // entry still holds isn't revoked.
+        let (pruned, unheld) = match &mut *held {
+            VaultState::Open { vault, .. } => {
+                let pruned =
+                    self.log.read(|model| vault.prune(model, &self.home));
+                let unheld = pruned.iter().filter(|entry| {
+                    let (provider, subject) = (entry.provider, &entry.subject);
+                    let mut held = helpers::entries(vault);
+                    !held.any(|e| helpers::is_account(e, provider, subject))
+                });
+                (!pruned.is_empty(), unheld.cloned().collect::<Vec<_>>())
+            }
+            _ => (false, Vec::new()),
+        };
+        for entry in &unheld {
+            self.revoke(entry).await;
+        }
+        if pruned {
+            let prune = |vault: &mut Vault| {
+                self.log.read(|model| {
+                    let _ = vault.prune(model, &self.home);
+                });
+            };
+            if let Err(e) = self.write(&mut held, prune).await {
+                tracing::warn!("Failed to save the pruned vault: {e}");
+            }
+        }
+        if let VaultState::Open { vault, .. } = &*held {
+            let lost = self.log.read(|model| {
+                let mine = model.connections().filter(|connection| {
+                    connection.home == self.home
+                        && !connection.state.is_disconnected()
+                        && connection.provider != ConnectionProvider::Unknown
+                });
+                let lost = mine.filter(|connection| {
+                    !helpers::entries(vault)
+                        .any(|e| e.connection == connection.id)
+                });
+                lost.cloned().collect::<Vec<_>>()
+            });
+            let bodies = lost
+                .into_iter()
+                .map(|connection| {
+                    helpers::disconnected(connection, false, None)
+                })
+                .collect::<Vec<_>>();
+            if let Err(e) = self.log.append(bodies).await {
+                tracing::warn!("Failed to disconnect lost connections: {e}");
+            }
+        }
+        self.restart_if_none_left(&mut held);
+        self.show(&held);
+    }
+
+    /// Answers request `re`, a `disconnect` of connection `id`: revokes its
+    /// token if the vault has it and the provider can, drops it from the
+    /// vault, and writes it `disconnected`. Waits for the vault's first
+    /// read.
+    pub(crate) async fn disconnect(
+        &self,
+        re: RecordRef,
+        id: ConnectionId,
+    ) -> Result<Answers, AppendError> {
+        let connection = self.log.read(|model| model.connection(&id).cloned());
+        let connection = match connection {
+            Some(connection) if connection.home != self.home =>
+                return Ok(Answers::refused([re], "Another home's connection")),
+            Some(connection) if connection.state.is_disconnected() =>
+                return Ok(Answers::refused([re], "Already disconnected")),
+            Some(connection) => connection,
+            None => return Ok(Answers::refused([re], "No such connection")),
+        };
+        // Waits until `start` has read the vault.
+        let mut held = loop {
+            let held = self.vault.lock().await;
+            if !matches!(*held, VaultState::Unread) {
+                break held;
+            }
+            drop(held);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+
+        let entry = match &*held {
+            VaultState::Open { vault, .. } => helpers::entries(vault)
+                .find(|e| e.connection == id)
+                .cloned(),
+            _ => None,
+        };
+        let mut revoked = false;
+        if let Some(entry) = &entry {
+            revoked = self.revoke(entry).await;
+            let drop_entry = |vault: &mut Vault| {
+                vault.entries.retain(|entry| {
+                    !matches!(entry, VaultEntry::OAuth(e) if e.connection == id)
+                });
+            };
+            if let Err(e) = self.write(&mut held, drop_entry).await {
+                // The next start drops it, as the log shows it disconnected.
+                tracing::warn!("Failed to drop a connection's token: {e}");
+            }
+        }
+        self.tokens.lock().unwrap().remove(&id);
+
+        let body = helpers::disconnected(connection, revoked, Some(re));
+        self.log.append(vec![body]).await?;
+        self.restart_if_none_left(&mut held);
+        self.show(&held);
+        Ok(Answers {
+            bodies: Vec::new(),
+            answered: vec![(re, Outcome::Done)],
+        })
+    }
+
+    /// The provider `provider`, if this home connects it.
+    fn provider(
+        &self,
+        provider: ConnectionProvider,
+    ) -> Option<&Arc<dyn OAuthProvider>> {
+        self.providers.iter().find(|p| p.provider() == provider)
+    }
+
+    /// Reads the vault, trying again while the backend fails for a while.
+    /// Fails if the backend keeps none.
+    async fn read(&self) -> Result<VaultResponse, BackendError> {
+        let mut backoff = Backoff::new();
+        let mut unreachable = Unreachable::new("the vault", &self.backend);
+        loop {
+            match self.backend.vault(self.home).await {
+                Err(e) if e.is_transient() => {
+                    unreachable.failed(&e);
+                    backoff.wait().await;
+                }
+                read => return read,
+            }
+        }
+    }
+
+    /// The vault `read` holds, learning its tokens as secrets.
+    fn open(&self, read: VaultResponse) -> VaultState {
+        let VaultResponse { version, sealed } = read;
+        let opened = match sealed {
+            None if version == 0 => Ok(Vault::default()),
+            None => Err(VaultError::Malformed),
+            Some(SealedVault(sealed)) => self.key.open(version, &sealed),
+        };
+        match opened {
+            Ok(vault) => {
+                for entry in helpers::entries(&vault) {
+                    self.secrets.add(&entry.refresh_token);
+                }
+                VaultState::Open { version, vault }
+            }
+            Err(e) => {
+                tracing::warn!("This home's vault doesn't open: {e}");
+                let why = match e {
+                    VaultError::Format(_) =>
+                        "This home's connections were saved by a newer \
+                         lexebot: update it to use them",
+                    VaultError::Open(_) | VaultError::Malformed =>
+                        "This home's connections don't open",
+                };
+                VaultState::Unreadable {
+                    version,
+                    why: why.to_owned(),
+                }
+            }
+        }
+    }
+
+    /// Writes `change` of the vault as its next version. If another write
+    /// came first, reads the vault again and applies `change` to it, at
+    /// most [`Self::WRITE_TRIES`] times, so `change` must be idempotent.
+    async fn write(
+        &self,
+        held: &mut VaultState,
+        change: impl Fn(&mut Vault),
+    ) -> Result<(), WriteError> {
+        for _ in 0..Self::WRITE_TRIES {
+            let VaultState::Open { version, vault } = &*held else {
+                return Err(WriteError::Unavailable);
+            };
+            let mut next = vault.clone();
+            change(&mut next);
+            let version = version + 1;
+            let sealed = self.key.seal(&mut SysRng::new(), version, &next)?;
+            let put = PutVaultRequest {
+                home: self.home,
+                version,
+                sealed: SealedVault(sealed),
+            };
+            match self.backend.put_vault(&put).await {
+                Ok(()) => {
+                    *held = VaultState::Open {
+                        version,
+                        vault: next,
+                    };
+                    return Ok(());
+                }
+                Err(e) if e.kind() == Some(BotErrorKind::Conflict) => {
+                    let read = self.backend.vault(self.home).await?;
+                    *held = self.open(read);
+                    self.show(held);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(WriteError::Conflicts)
+    }
+
+    /// Revokes `entry`'s grant, if its provider is one this home connects,
+    /// returning whether it did.
+    async fn revoke(&self, entry: &OAuthEntry) -> bool {
+        let Some(provider) = self.provider(entry.provider) else {
+            return false;
+        };
+        match provider.revoke(&entry.refresh_token).await {
+            Ok(()) => true,
+            Err(e) => {
+                let id = entry.connection;
+                tracing::warn!("Failed to revoke connection {id}'s token: {e}");
+                false
+            }
+        }
+    }
+
+    /// Starts a new vault over an unreadable one once the log shows none of
+    /// the home's connections left.
+    fn restart_if_none_left(&self, held: &mut VaultState) {
+        let VaultState::Unreadable { version, .. } = *held else {
+            return;
+        };
+        let left = self.log.read(|model| {
+            model.connections().any(|connection| {
+                connection.home == self.home
+                    && !connection.state.is_disconnected()
+            })
+        });
+        if !left {
+            tracing::info!("No connection is left; starting a new vault");
+            *held = VaultState::Open {
+                version,
+                vault: Vault::default(),
+            };
+        }
+    }
+
+    /// Tells the clients what `held` lets the home do.
+    fn show(&self, held: &VaultState) {
+        let state = Self::shown(held, &self.providers);
+        self.state.send_if_modified(|shown| {
+            let changed = *shown != state;
+            *shown = state;
+            changed
+        });
+    }
+
+    fn shown(
+        held: &VaultState,
+        providers: &[Arc<dyn OAuthProvider>],
+    ) -> ConnectionsState {
+        let why = match held {
+            VaultState::Open { .. } => {
+                let providers = providers.iter().map(|p| p.provider());
+                return ConnectionsState::Ready {
+                    providers: providers.collect(),
+                };
+            }
+            VaultState::Unread => "Connections are starting",
+            VaultState::Absent { why } | VaultState::Unreadable { why, .. } =>
+                why,
+        };
+        ConnectionsState::Unavailable {
+            why: why.to_owned(),
+        }
+    }
+
+    /// Writes connection `id` broken, as `why` says, unless the log shows
+    /// it disconnected meanwhile.
+    async fn break_connection(&self, id: &ConnectionId, why: &str) {
+        self.tokens.lock().unwrap().remove(id);
+        let connection = self.log.read(|model| model.connection(id).cloned());
+        let Some(connection) = connection else { return };
+        if connection.state.is_disconnected() {
+            return;
+        }
+        let body = Body::Connection {
+            connection: Connection {
+                state: ConnectionState::Broken {
+                    why: why.to_owned(),
+                },
+                ..connection
+            },
+            re: None,
+        };
+        if let Err(e) = self.log.append(vec![body]).await {
+            tracing::warn!("Failed to write connection {id} broken: {e}");
+        }
+    }
+
+    /// Refreshes connection `id`'s access token, at `provider`.
+    async fn refresh(
+        &self,
+        id: &ConnectionId,
+        provider: &Arc<dyn OAuthProvider>,
+    ) -> Result<Access, TokenError> {
+        let refresh_token = {
+            let held = self.vault.lock().await;
+            let entry = match &*held {
+                VaultState::Open { vault, .. } =>
+                    helpers::entries(vault).find(|e| e.connection == *id),
+                VaultState::Unread =>
+                    return Err(TokenError::Unavailable {
+                        why: "Connections are starting; try again soon"
+                            .to_owned(),
+                    }),
+                VaultState::Absent { why }
+                | VaultState::Unreadable { why, .. } =>
+                    return Err(TokenError::Unavailable { why: why.clone() }),
+            };
+            let entry = entry.ok_or_else(|| TokenError::Unavailable {
+                why: "This home lost the connection's token".to_owned(),
+            })?;
+            entry.refresh_token.clone()
+        };
+        let refreshed = match provider.refresh(&refresh_token).await {
+            Ok(refreshed) => refreshed,
+            Err(OAuthError::Refused(why)) => {
+                self.break_connection(id, &why).await;
+                return Err(TokenError::Broken { why });
+            }
+            Err(OAuthError::Failed(why)) =>
+                return Err(TokenError::Failed { why }),
+        };
+        self.secrets.add(refreshed.access.token.expose());
+        if let Some(rotated) = refreshed.refresh_token
+            && rotated != refresh_token
+        {
+            self.secrets.add(&rotated);
+            let mut held = self.vault.lock().await;
+            let rotate = |vault: &mut Vault| {
+                for entry in &mut vault.entries {
+                    if let VaultEntry::OAuth(entry) = entry
+                        && entry.connection == *id
+                    {
+                        entry.refresh_token = rotated.clone();
+                    }
+                }
+            };
+            if let Err(e) = self.write(&mut held, &rotate).await {
+                tracing::warn!("Failed to save a replaced refresh token: {e}");
+                // The old token may be dead, so the next refresh sends the
+                // new one, which the next write saves.
+                if let VaultState::Open { vault, .. } = &mut *held {
+                    rotate(vault);
+                }
+            }
+        }
+        Ok(refreshed.access)
+    }
+}
+
+#[async_trait]
+impl ConnectionSource for Connections {
+    fn connections(&self) -> Vec<Connection> {
+        self.log.read(|model| {
+            let mine = model.connections().filter(|connection| {
+                connection.home == self.home
+                    && !connection.state.is_disconnected()
+            });
+            mine.cloned().collect()
+        })
+    }
+
+    async fn access_token(
+        &self,
+        id: &ConnectionId,
+    ) -> Result<AccessToken, TokenError> {
+        let connection = self.log.read(|model| model.connection(id).cloned());
+        let connection = connection
+            .filter(|connection| connection.home == self.home)
+            .ok_or(TokenError::NotConnected)?;
+        match &connection.state {
+            ConnectionState::Connected => (),
+            ConnectionState::Broken { why } =>
+                return Err(TokenError::Broken { why: why.clone() }),
+            ConnectionState::Disconnected { .. } =>
+                return Err(TokenError::NotConnected),
+            ConnectionState::Unknown =>
+                return Err(TokenError::Unavailable {
+                    why: "A newer lexebot set this connection's state"
+                        .to_owned(),
+                }),
+        }
+        let provider = self.provider(connection.provider).ok_or_else(|| {
+            TokenError::Unavailable {
+                why: "This home can't reach the connection's provider"
+                    .to_owned(),
+            }
+        })?;
+        let cached = |tokens: &BTreeMap<ConnectionId, Access>| {
+            let access = tokens.get(id).filter(|access| access.is_live())?;
+            Some(access.token.clone())
+        };
+        if let Some(token) = cached(&self.tokens.lock().unwrap()) {
+            return Ok(token);
+        }
+
+        let refresh = self
+            .refreshes
+            .lock()
+            .unwrap()
+            .entry(*id)
+            .or_default()
+            .clone();
+        let _refreshing = refresh.lock().await;
+        if let Some(token) = cached(&self.tokens.lock().unwrap()) {
+            return Ok(token);
+        }
+        let access = self.refresh(id, provider).await?;
+        let token = access.token.clone();
+        self.tokens.lock().unwrap().insert(*id, access);
+        Ok(token)
+    }
+
+    fn invalidate(&self, id: &ConnectionId) {
+        self.tokens.lock().unwrap().remove(id);
+    }
+
+    fn api_base(
+        &self,
+        provider: ConnectionProvider,
+        grant: Grant,
+    ) -> Option<String> {
+        let base = self.provider(provider)?.api_base(grant)?;
+        Some(base.to_owned())
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// The OAuth entries of `vault`.
+    pub(super) fn entries(vault: &Vault) -> impl Iterator<Item = &OAuthEntry> {
+        vault.entries.iter().filter_map(|entry| match entry {
+            VaultEntry::OAuth(entry) => Some(entry),
+            VaultEntry::Unknown(_) => None,
+        })
+    }
+
+    /// Whether `entry` is of the account `subject` at `provider`.
+    pub(super) fn is_account(
+        entry: &OAuthEntry,
+        provider: ConnectionProvider,
+        subject: &str,
+    ) -> bool {
+        entry.provider == provider && entry.subject == subject
+    }
+
+    /// `connection`, disconnected, answering `re` if any.
+    pub(super) fn disconnected(
+        connection: Connection,
+        revoked: bool,
+        re: Option<RecordRef>,
+    ) -> Body {
+        let connection = Connection {
+            state: ConnectionState::Disconnected { revoked },
+            ..connection
+        };
+        Body::Connection { connection, re }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+    use crate::test_utils::connections::FakeConnections;
+
+    fn connection(address: &str, grants: &[Grant]) -> Connection {
+        Connection {
+            id: ConnectionId::from_rng(&mut SysRng::new()),
+            home: HomeId::from_array([1; 16]),
+            provider: ConnectionProvider::Google,
+            address: address.to_owned(),
+            grants: grants.to_vec(),
+            state: ConnectionState::Connected,
+        }
+    }
+
+    /// A grant resolves to the connection at the account named, in any
+    /// case, or else to the only one with the grant.
+    #[test]
+    fn resolve_finds_the_connection_for_a_grant() {
+        let connections = FakeConnections::new("http://127.0.0.1:1");
+        assert_eq!(
+            connections.resolve(Grant::Mail, None),
+            Err(ResolveError::NotConnected),
+        );
+        let ada = connection("ada@example.com", &[Grant::Mail]);
+        connections.add(ada.clone(), Ok("ada".to_owned()));
+        let bob =
+            connection("bob@example.com", &[Grant::Mail, Grant::Calendar]);
+        connections.add(bob.clone(), Ok("bob".to_owned()));
+
+        assert_eq!(connections.resolve(Grant::Calendar, None), Ok(bob.clone()));
+        assert_eq!(
+            connections.resolve(Grant::Mail, Some(" Ada@Example.com ")),
+            Ok(ada),
+        );
+        let addresses = vec!["ada@example.com".to_owned(), bob.address.clone()];
+        assert_eq!(
+            connections.resolve(Grant::Mail, None),
+            Err(ResolveError::Ambiguous {
+                addresses: addresses.clone(),
+            }),
+        );
+        assert_eq!(
+            connections.resolve(Grant::Mail, Some("eve@example.com")),
+            Err(ResolveError::NoSuchAccount { addresses }),
+        );
+    }
 }

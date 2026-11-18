@@ -1,8 +1,8 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
-//! a home uses: auth, the log, `home/start`, the alarm, usage and the
-//! relay's two ends; and those `lexebot login` uses: the password's two steps
-//! and `PUT /v1/homes`. It checks signatures and tokens but not scopes, and
-//! keeps one account.
+//! a home uses: auth, the log, `home/start`, the alarm, usage, the relay's
+//! two ends and the vault; and those `lexebot login` uses: the password's
+//! two steps and `PUT /v1/homes`. It checks signatures and tokens but not
+//! scopes, and keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
 //! killed between two of its records, and then drop them unapplied, and
@@ -35,8 +35,9 @@ use lexe_bot_core::{
         HomeQuery, HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart,
         LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
         LoginStartRequest, LoginStartResponse, MailedCode, Offer, Provider,
-        PutHomeRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
-        SealedRecord, SignedPayload, SignedRequest, TokenMessage, UsageReport,
+        PutHomeRequest, PutVaultRequest, ReadQuery, ReadResponse, RelayEvent,
+        RelayMessage, SealedRecord, SignedPayload, SignedRequest, TokenMessage,
+        UsageReport, VaultResponse,
     },
     ids::{AccountNumber, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
@@ -133,6 +134,10 @@ struct Fake {
     /// Whether the password's two steps answer for any account number with
     /// the password's account, as a backend with that bug would.
     mix_up_accounts: AtomicBool,
+    /// The OAuth clients `home/start` gives.
+    connect: Mutex<ConnectClients>,
+    /// How many writes of a vault to refuse, as a failing server would.
+    refuse_vault_puts: AtomicUsize,
 }
 
 /// What the backend keeps of an account's password.
@@ -164,6 +169,8 @@ struct Inner {
     /// Each client's end of the relay: its home, and its socket.
     clients: BTreeMap<u32, (HomeId, mpsc::UnboundedSender<Option<Vec<u8>>>)>,
     next_conn: u32,
+    /// Each home's vault, as last written.
+    vaults: BTreeMap<HomeId, VaultResponse>,
 }
 
 /// A code mailed to sign in, which redeems once, within its tries.
@@ -227,6 +234,8 @@ impl FakeBackend {
             refuse_puts: AtomicUsize::new(0),
             lack_deletes: AtomicBool::new(false),
             mix_up_accounts: AtomicBool::new(false),
+            connect: Mutex::new(ConnectClients::default()),
+            refuse_vault_puts: AtomicUsize::new(0),
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
@@ -244,6 +253,7 @@ impl FakeBackend {
             .route("/v1/home/busy", put(busy))
             .route("/v1/relay/home", get(relay_home))
             .route("/v1/relay/client", get(relay_client))
+            .route("/v1/home/vault", get(vault).put(put_vault))
             .with_state(state.clone())
             .layer(middleware::from_fn_with_state(state.clone(), gone));
         let listener = TcpListener::bind(addr).await.expect("Binds");
@@ -517,11 +527,44 @@ impl FakeBackend {
     pub fn token(&self) -> String {
         self.state.mint_token()
     }
+
+    /// Gives `clients` from `home/start`.
+    pub fn set_connect(&self, clients: ConnectClients) {
+        *self.state.connect.lock().unwrap() = clients;
+    }
+
+    /// `home`'s vault, as last written.
+    pub fn vault(&self, home: &HomeId) -> VaultResponse {
+        self.state.inner.lock().unwrap().vault(home)
+    }
+
+    /// Refuses the next `puts` writes of a vault, as a failing server
+    /// would.
+    pub fn refuse_vault_puts(&self, puts: usize) {
+        self.state.refuse_vault_puts.store(puts, Ordering::SeqCst);
+    }
+
+    /// Replaces `home`'s vault with `vault`, as another writer, or a server
+    /// rolling it back, would.
+    pub fn set_vault(&self, home: HomeId, vault: VaultResponse) {
+        self.state.inner.lock().unwrap().vaults.insert(home, vault);
+    }
 }
 
 impl Drop for FakeBackend {
     fn drop(&mut self) {
         self.server.abort();
+    }
+}
+
+impl Inner {
+    /// `home`'s vault: version 0, with none sealed, before the first write.
+    fn vault(&self, home: &HomeId) -> VaultResponse {
+        let vault = self.vaults.get(home).cloned();
+        vault.unwrap_or(VaultResponse {
+            version: 0,
+            sealed: None,
+        })
     }
 }
 
@@ -1034,7 +1077,7 @@ async fn home_start(
     let response = HomeStartResponse {
         provider: fake.provider.lock().unwrap().clone(),
         alarm: alarm.flatten(),
-        connect: ConnectClients::default(),
+        connect: fake.connect.lock().unwrap().clone(),
     };
     Json(response).into_response()
 }
@@ -1079,6 +1122,41 @@ async fn usage(
         return unauthorized();
     }
     fake.inner.lock().unwrap().usage.push(report);
+    Json(Empty {}).into_response()
+}
+
+async fn vault(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Query(HomeQuery { home }): Query<HomeQuery>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    Json(fake.inner.lock().unwrap().vault(&home)).into_response()
+}
+
+/// Keeps the vault's next version, and only that.
+async fn put_vault(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<PutVaultRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    if take(&fake.refuse_vault_puts) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    }
+    let mut inner = fake.inner.lock().unwrap();
+    if request.version != inner.vault(&request.home).version + 1 {
+        return error(StatusCode::CONFLICT, BotErrorKind::Conflict);
+    }
+    let vault = VaultResponse {
+        version: request.version,
+        sealed: Some(request.sealed),
+    };
+    inner.vaults.insert(request.home, vault);
     Json(Empty {}).into_response()
 }
 

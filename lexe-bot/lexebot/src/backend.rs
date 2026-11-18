@@ -18,14 +18,15 @@ use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthRequest,
         AuthResponse, BotErrorKind, ErrorCode, ErrorResponse, FlowResponse,
-        HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart,
+        HomeQuery, HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart,
         LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, PutHomeRequest, ReadQuery,
-        ReadResponse, SealedRecord, SignedPayload, SignedRequest, TokenMessage,
-        UsageReport,
+        LoginStartRequest, LoginStartResponse, PutHomeRequest, PutVaultRequest,
+        ReadQuery, ReadResponse, SealedRecord, SignedPayload, SignedRequest,
+        TokenMessage, UsageReport, VaultResponse,
     },
     ids::HomeId,
     seal::MAX_RECORD_LEN,
+    vault::MAX_VAULT_LEN,
 };
 use lexe_crypto::ed25519;
 use reqwest::{Method, StatusCode};
@@ -222,6 +223,9 @@ impl Backend {
     /// The most a relay message may take: its header, and one Noise
     /// message, which is at most 65,535 bytes.
     pub const MAX_RELAY_MESSAGE: usize = 5 + 65_535;
+    /// The most a vault's response may take: a sealed vault of at most
+    /// `MAX_VAULT_LEN` bytes, in base64, and its version.
+    const MAX_VAULT_BODY: usize = MAX_VAULT_LEN.div_ceil(3) * 4 + 256;
     /// The most any other response may take.
     const MAX_BODY: usize = 64 * 1024;
 
@@ -415,6 +419,28 @@ impl Backend {
         let body = HomeStartRequest { home };
         let _: serde_json::Value = self
             .call(Method::PUT, "/v1/home/busy", &body, Self::MAX_BODY)
+            .await?;
+        Ok(())
+    }
+
+    /// The home's vault, as last written.
+    pub async fn vault(
+        &self,
+        home: HomeId,
+    ) -> Result<VaultResponse, BackendError> {
+        let query = HomeQuery { home };
+        let max = Self::MAX_VAULT_BODY;
+        self.call(Method::GET, "/v1/home/vault", &query, max).await
+    }
+
+    /// Writes the home's vault's next version; 409 `Conflict` if another
+    /// write came first.
+    pub async fn put_vault(
+        &self,
+        body: &PutVaultRequest,
+    ) -> Result<(), BackendError> {
+        let _: serde_json::Value = self
+            .call(Method::PUT, "/v1/home/vault", body, Self::MAX_BODY)
             .await?;
         Ok(())
     }

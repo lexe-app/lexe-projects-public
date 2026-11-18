@@ -1,7 +1,7 @@
 //! What the home tells its clients, through every session: the computer and
-//! each chat's run, and the items still being made, which a client that
-//! starts watching mid-run gets so far. None of it lasts; the log has
-//! everything that must.
+//! each chat's run, the items still being made, which a client that starts
+//! watching mid-run gets so far, and what it can connect. None of it lasts;
+//! the log has everything that must.
 //!
 //! Each client has a queue of its own. A delta that finds it full is
 //! dropped, as the finished item makes up for it. Any other message that
@@ -20,7 +20,8 @@ use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{Outcome, RecordRef},
     session::{
-        ComputerState, DeltaField, Run, RunState, SandboxState, ToClient,
+        ComputerState, ConnectionsState, DeltaField, Run, RunState,
+        SandboxState, ToClient,
     },
 };
 use tokio::sync::mpsc;
@@ -60,6 +61,8 @@ struct HubState {
     /// the request is in the log, by when it may be answered, so it may ask
     /// after an answer already sent.
     answered: VecDeque<(RecordRef, Outcome)>,
+    /// What the home can connect.
+    connections: ConnectionsState,
 }
 
 struct Client {
@@ -104,6 +107,9 @@ impl Hub {
             sandbox,
             log: None,
             answered: VecDeque::new(),
+            connections: ConnectionsState::Unavailable {
+                why: "Connections are starting".to_owned(),
+            },
         };
         Self {
             state: Mutex::new(state),
@@ -112,18 +118,23 @@ impl Hub {
     }
 
     /// Adds a client whose messages go to `tx`, with its id, and tells it
-    /// the status.
+    /// the status and what the home can connect.
     pub fn connect(&self, tx: mpsc::Sender<(ClientId, Outbound)>) -> ClientId {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut state = self.state.lock().unwrap();
-        let status = state.status();
+        let connections = ToClient::Connections {
+            state: state.connections.clone(),
+        };
         let client = Client {
             id,
             tx,
             watching: None,
             submitted: BTreeSet::new(),
         };
-        if client.send(status) {
+        let fine = [state.status(), connections]
+            .into_iter()
+            .all(|message| client.send(message));
+        if fine {
             state.clients.insert(id, client);
         }
         id
@@ -298,6 +309,18 @@ impl Hub {
         }
     }
 
+    /// The home can now connect as `connections` says.
+    pub fn set_connections(&self, connections: ConnectionsState) {
+        let mut state = self.state.lock().unwrap();
+        if state.connections != connections {
+            state.connections = connections.clone();
+            let message = ToClient::Connections { state: connections };
+            state
+                .clients
+                .retain(|_, client| client.send(message.clone()));
+        }
+    }
+
     /// Request `re` was answered with `outcome`.
     pub fn answered(&self, re: RecordRef, outcome: &Outcome) {
         let mut state = self.state.lock().unwrap();
@@ -433,8 +456,14 @@ mod test {
             runs,
             sandbox: Some(SandboxState::InForce),
         };
+        let connections = ToClient::Connections {
+            state: ConnectionsState::Unavailable {
+                why: "Connections are starting".to_owned(),
+            },
+        };
         let expected = [
             status(vec![run(RunState::Thinking)]),
+            connections,
             ToClient::Run(run(RunState::Thinking)),
             delta(DeltaField::Reasoning, "Hm"),
             delta(DeltaField::Text, "Hello"),
@@ -479,21 +508,22 @@ mod test {
         let hub = Hub::new(ComputerState::Ready, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
-        let (tx, mut rx) = mpsc::channel(2);
+        let (tx, mut rx) = mpsc::channel(3);
         let client = hub.connect(tx);
         hub.watch(client, Some(chat));
         hub.begin(chat, item);
         for _ in 0..3 {
             hub.delta(chat, item, DeltaField::Text, "a");
         }
-        // The status and one delta; the rest were dropped.
-        assert_eq!(recv_all(&mut rx).len(), 2);
+        // The status, the connections and one delta; the rest were dropped.
+        assert_eq!(recv_all(&mut rx).len(), 3);
         assert!(!rx.is_closed());
 
-        hub.delta(chat, item, DeltaField::Text, "a");
-        hub.delta(chat, item, DeltaField::Text, "a");
+        for _ in 0..3 {
+            hub.delta(chat, item, DeltaField::Text, "a");
+        }
         hub.finish(chat, item);
-        assert_eq!(recv_all(&mut rx).len(), 2);
+        assert_eq!(recv_all(&mut rx).len(), 3);
         assert!(rx.is_closed());
     }
 }

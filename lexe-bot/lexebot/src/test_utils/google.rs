@@ -80,6 +80,8 @@ struct Inner {
     granted: BTreeMap<String, BTreeSet<String>>,
     /// How long access tokens last, in seconds, if not Google's hour.
     expires_in: Option<u64>,
+    /// How many more refreshes replace the refresh token.
+    replacing: usize,
     refreshes: usize,
     revocations: usize,
 }
@@ -155,6 +157,12 @@ impl FakeGoogle {
     /// Gives access tokens that last `secs` seconds.
     pub fn set_expires_in(&self, secs: u64) {
         self.state.inner.lock().unwrap().expires_in = Some(secs);
+    }
+
+    /// Replaces the refresh token at each of the next `refreshes`
+    /// refreshes, ending the old one, as Microsoft does.
+    pub fn replace_refresh_tokens(&self, refreshes: usize) {
+        self.state.inner.lock().unwrap().replacing = refreshes;
     }
 
     /// Ends every grant of the account `subject`, as its user would in
@@ -368,13 +376,18 @@ async fn token(
             let access_token = inner.mint("ya29.", &subject);
             let granted = inner.granted.get(&subject).into_iter().flatten();
             let scope = granted.cloned().collect::<Vec<_>>().join(" ");
-            Json(json!({
+            let mut tokens = json!({
                 "access_token": access_token,
                 "expires_in": expires_in,
                 "scope": scope,
                 "token_type": "Bearer",
-            }))
-            .into_response()
+            });
+            if inner.replacing > 0 {
+                inner.replacing -= 1;
+                inner.tokens.remove(refresh_token);
+                tokens["refresh_token"] = json!(inner.mint("1//", &subject));
+            }
+            Json(tokens).into_response()
         }
         _ => oauth_error(
             StatusCode::BAD_REQUEST,

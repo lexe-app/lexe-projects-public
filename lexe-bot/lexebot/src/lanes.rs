@@ -1,9 +1,9 @@
 //! The home's work: each request pending at it, answered once.
 //!
 //! Requests go to *lanes*, one per chat and one for the requests about no
-//! chat (routines), which run concurrently. A chat's lane takes the next
-//! step [`plan`] decides from the log, then decides again, so that it
-//! needs nothing but the log. A lane with nothing pending ends.
+//! chat (routines and disconnects), which run concurrently. A chat's lane
+//! takes the next step [`plan`] decides from the log, then decides again,
+//! so that it needs nothing but the log. A lane with nothing pending ends.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -20,7 +20,7 @@ use lexe_bot_agent::harness::{
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{Body, Node, Outcome, Payload, RecordRef},
+    log::{Body, Node, Outcome, Payload, RecordRef, Request},
     session::{ComputerState, DeltaField, RunState},
 };
 use lexe_crypto::rng::SysRng;
@@ -88,19 +88,28 @@ pub async fn dispatch(home: Arc<Home>) {
     while tasks.join_next().await.is_some() {}
 }
 
-/// Answers the routine requests until none is pending.
+/// Answers the requests about no chat until none is pending.
 async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     while !home.stopping() && home.log.halted().is_none() {
         let next = home.log.read(|model| {
-            let pending = model
+            model
                 .pending(&home.id())
-                .find(|pending| pending.request.chat().is_none())?;
-            Some(schedule::answer(model, home.id(), pending))
+                .find(|pending| pending.request.chat().is_none())
+                .cloned()
         });
-        let Some(answers) = next else { break };
-        let requests = answers.requests().collect();
-        let result = home.answer(answers).await;
-        settle(home, requests, result).await?;
+        let Some(pending) = next else { break };
+        let answers = match pending.request {
+            Request::Disconnect { connection, .. } =>
+                home.connections.disconnect(pending.re, connection).await,
+            _ => Ok(home
+                .log
+                .read(|model| schedule::answer(model, home.id(), &pending))),
+        };
+        let result = match answers {
+            Ok(answers) => home.answer(answers).await,
+            Err(error) => Err(error),
+        };
+        settle(home, vec![pending.re], result).await?;
     }
     Ok(())
 }

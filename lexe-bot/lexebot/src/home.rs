@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     agent::Agent,
     backend::Backend,
+    connections::Connections,
     hub::{ClientId, Hub},
     in_use::InUse,
     lanes::LaneKey,
@@ -50,6 +51,8 @@ pub struct Home {
     pub pairing: Option<Mutex<Pairing>>,
     /// What the home holds in confidence.
     pub secrets: Arc<Secrets>,
+    /// Its connections to the user's mail and calendar.
+    pub connections: Arc<Connections>,
     /// Why a machine home's sandbox is off, if it is: every call that runs
     /// a program then asks for approval, whatever the mode.
     pub sandbox_off: Option<String>,

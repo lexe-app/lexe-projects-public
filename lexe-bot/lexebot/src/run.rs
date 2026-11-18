@@ -16,6 +16,7 @@ use lexe_bot_core::{
     api::{BotErrorKind, HomeConfig, HomeStartResponse, UsageReport},
     ids::{HomeId, WriterId},
     log::Body,
+    vault::VaultKey,
 };
 use lexe_hex::hex;
 use secrecy::ExposeSecret;
@@ -26,6 +27,7 @@ use crate::{
     backend::{
         self, Backend, BackendError, Backoff, StartFunding, Unreachable,
     },
+    connections::{self, Connections},
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -260,12 +262,36 @@ impl Running {
             *secret.derive_session_psk(&id).expose_secret(),
             *secret.derive_cache_secret().expose_secret(),
         ];
+        let google_secret = started
+            .connect
+            .google
+            .as_ref()
+            .map(|client| client.client_secret.clone());
         let secrets = derived
             .iter()
             .map(|secret| hex::encode(secret))
             .chain([home_key_hex, started.provider.key.clone()])
+            .chain(google_secret)
             .chain(paired);
         let secrets = Arc::new(Secrets::new(secrets.collect::<Vec<_>>()));
+
+        // A machine home would keep its vault on its own disk, not built yet.
+        let absent = match &place {
+            Place::Machine { .. } => Some(
+                "Only lexe.bot's cloud home connects mail and calendar for now"
+                    .to_owned(),
+            ),
+            Place::Cloud { .. } => None,
+        };
+        let connections = Arc::new(Connections::new(
+            id,
+            absent,
+            log.clone(),
+            backend.clone(),
+            secrets.clone(),
+            VaultKey::derive(&secret, &id),
+            connections::providers(&config, &started.connect),
+        ));
 
         let connect = wiring.connect(&config.provider_url);
         let cache = secret.derive_cache_secret();
@@ -307,6 +333,7 @@ impl Running {
             prompt,
             pairing,
             secrets,
+            connections,
             sandbox_off,
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
@@ -335,6 +362,12 @@ impl Running {
         serving.push(Task::spawn(helpers::watch_log(home.clone())));
         serving.push(Task::spawn(helpers::watch_requests(home.clone())));
         serving.push(Task::spawn(helpers::report_busy(home.clone())));
+        serving.push(Task::spawn(helpers::watch_connections(home.clone())));
+        // Squaring the vault needs the log caught up, as it was at open.
+        serving.push(Task::spawn({
+            let home = home.clone();
+            async move { home.connections.start().await }
+        }));
         if let Some(socket) = socket {
             serving.push(Task::spawn(local::serve(home.clone(), socket)));
         }
@@ -594,6 +627,19 @@ mod helpers {
         loop {
             interval.tick().await;
             home.hub.set_computer(home.computer.state());
+        }
+    }
+
+    /// Tells the clients what their connections let them do, as it
+    /// changes.
+    pub(super) async fn watch_connections(home: Arc<Home>) {
+        let mut state = home.connections.subscribe();
+        loop {
+            let shown = state.borrow_and_update().clone();
+            home.hub.set_connections(shown);
+            if state.changed().await.is_err() {
+                return;
+            }
         }
     }
 

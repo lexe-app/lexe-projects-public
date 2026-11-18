@@ -3,6 +3,7 @@
 
 mod approvals;
 mod chats;
+mod connections;
 mod credit;
 mod deleted;
 mod forged;

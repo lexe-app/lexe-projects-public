@@ -1,9 +1,10 @@
 //! Stand-ins for tests, and for running `lexebot` alone: a fake backend, a
-//! fake of Google's OAuth, an account with a device that writes as a user
-//! would, and the wiring that gives a home the agent crate's scripted
-//! harness and in-memory computer.
+//! fake of Google's OAuth, connections a test sets, an account with a device
+//! that writes as a user would, and the wiring that gives a home the agent
+//! crate's scripted harness and in-memory computer.
 
 pub mod backend;
+pub mod connections;
 pub mod google;
 
 use std::{env, fs, path::Path, sync::Arc};
@@ -46,6 +47,8 @@ pub struct Account {
     pub number: AccountNumber,
     /// The config's, which no provider listens at unless a test sets it.
     pub provider_url: String,
+    /// The config's: where the fakes of the OAuth providers are, if any.
+    pub connect_url: Option<String>,
     seed: BotSeed,
 }
 
@@ -54,6 +57,7 @@ impl Account {
         Self {
             number: AccountNumber::new(1_234_567_890).expect("10 digits"),
             provider_url: "http://127.0.0.1:1/v1".to_owned(),
+            connect_url: None,
             seed: BotSeed::new(Secret::new([1; 32])),
         }
     }
@@ -101,7 +105,7 @@ impl Account {
             home,
             account: self.number,
             account_pk: *self.account_key().public_key(),
-            connect_url: None,
+            connect_url: self.connect_url.clone(),
         }
     }
 
