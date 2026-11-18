@@ -92,7 +92,8 @@ pub trait ConnectionSource: Send + Sync {
     fn unavailable(&self) -> Option<String>;
 
     /// The connection for `grant`: the one at `account`, an address, or else
-    /// the only one that grants it.
+    /// the only working one that grants it. A broken connection grants
+    /// nothing until it is connected again.
     fn resolve(
         &self,
         grant: Grant,
@@ -102,27 +103,49 @@ pub trait ConnectionSource: Send + Sync {
             .connections()
             .into_iter()
             .filter(|connection| connection.grants.contains(&grant))
+            .filter(|connection| {
+                matches!(
+                    connection.state,
+                    ConnectionState::Connected | ConnectionState::Broken { .. }
+                )
+            })
+            .collect::<Vec<_>>();
+        let working = granting
+            .iter()
+            .filter(|connection| connection.state == ConnectionState::Connected)
             .collect::<Vec<_>>();
         let addresses = || {
-            let addresses = granting.iter().map(|c| c.address.clone());
+            let addresses = working.iter().map(|c| c.address.clone());
             addresses.collect::<Vec<_>>()
         };
-        if granting.is_empty() {
-            return Err(ResolveError::NotConnected);
-        }
+
         let found = match account {
             Some(account) => granting.iter().find(|connection| {
                 connection.address.eq_ignore_ascii_case(account.trim())
             }),
-            None if granting.len() == 1 => granting.first(),
-            None =>
-                return Err(ResolveError::Ambiguous {
-                    addresses: addresses(),
-                }),
+            None => match working[..] {
+                [] => None,
+                [only] => Some(only),
+                _ =>
+                    return Err(ResolveError::Ambiguous {
+                        addresses: addresses(),
+                    }),
+            },
         };
-        found.cloned().ok_or_else(|| ResolveError::NoSuchAccount {
-            addresses: addresses(),
-        })
+        let broken = |connection: &Connection| ResolveError::Broken {
+            address: connection.address.clone(),
+        };
+        match found {
+            Some(found) if found.state == ConnectionState::Connected =>
+                Ok(found.clone()),
+            Some(found) => Err(broken(found)),
+            None if !working.is_empty() => Err(ResolveError::NoSuchAccount {
+                addresses: addresses(),
+            }),
+            // None works, so a broken one, if any, is the one to connect again.
+            None =>
+                Err(granting.first().map_or(ResolveError::NotConnected, broken)),
+        }
     }
 }
 
@@ -142,6 +165,9 @@ pub enum ResolveError {
     /// Several grant it, and no account was named.
     #[error("Several connections grant this; name one of {addresses:?}")]
     Ambiguous { addresses: Vec<String> },
+    /// The one at the account named, or the only one, is broken.
+    #[error("The connection to {address} is broken; offer to connect it again")]
+    Broken { address: String },
 }
 
 /// Why there is no access token.
@@ -1092,6 +1118,45 @@ mod test {
         assert_eq!(
             connections.resolve(Grant::Mail, Some("eve@example.com")),
             Err(ResolveError::NoSuchAccount { addresses }),
+        );
+    }
+
+    /// A broken connection grants nothing: the working one resolves, and
+    /// one named, or the only one, says it is broken.
+    #[test]
+    fn a_broken_connection_grants_nothing() {
+        let connections = FakeConnections::new("http://127.0.0.1:1");
+        let broken = Connection {
+            state: ConnectionState::Broken {
+                why: "Refused".to_owned(),
+            },
+            ..connection("ada@example.com", &[Grant::Mail])
+        };
+        connections.add(broken, Ok("ada".to_owned()));
+        let ada_broken = ResolveError::Broken {
+            address: "ada@example.com".to_owned(),
+        };
+        assert_eq!(
+            connections.resolve(Grant::Mail, None),
+            Err(ada_broken.clone()),
+        );
+        assert_eq!(
+            connections.resolve(Grant::Mail, Some("eve@example.com")),
+            Err(ada_broken.clone()),
+        );
+
+        let bob = connection("bob@example.com", &[Grant::Mail]);
+        connections.add(bob.clone(), Ok("bob".to_owned()));
+        assert_eq!(connections.resolve(Grant::Mail, None), Ok(bob));
+        assert_eq!(
+            connections.resolve(Grant::Mail, Some("ada@example.com")),
+            Err(ada_broken),
+        );
+        assert_eq!(
+            connections.resolve(Grant::Mail, Some("eve@example.com")),
+            Err(ResolveError::NoSuchAccount {
+                addresses: vec!["bob@example.com".to_owned()],
+            }),
         );
     }
 }

@@ -467,6 +467,29 @@ async fn without_a_connection_a_tool_says_to_offer_one() {
     assert_eq!(listed, json!({ "connections": [], "unavailable": machine }));
 }
 
+/// A tool whose only connection for its grant is broken says so, and to
+/// offer one, without calling the provider.
+#[tokio::test]
+async fn a_broken_connection_is_not_called() {
+    let world = World::new().await;
+    world.google.grant(&ada(), MAIL);
+    let broken = Connection {
+        state: ConnectionState::Broken {
+            why: "Refused".to_owned(),
+        },
+        ..connection(&ada(), &[Grant::Mail])
+    };
+    let token = world.google.access_token(&ada());
+    world.connections.add(broken, Ok(token));
+
+    let why = world.run("search_mail", json!({})).await.unwrap_err();
+    let expected = "The connection to ada@example.com is broken, so it \
+                    grants the user's mail no more: offer one with \
+                    offer_connection, which connects it again";
+    assert_eq!(why, expected);
+    assert!(world.google.calls().is_empty());
+}
+
 /// With two connections that grant it, a call names its account.
 #[tokio::test]
 async fn two_connections_need_an_account() {

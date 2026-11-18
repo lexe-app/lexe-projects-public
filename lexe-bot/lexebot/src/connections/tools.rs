@@ -219,6 +219,11 @@ impl Reach {
                      offer_connection"
                 ),
             },
+            ResolveError::Broken { address } => format!(
+                "The connection to {address} is broken, so it grants the \
+                 user's {kind} no more: offer one with offer_connection, \
+                 which connects it again"
+            ),
             e => e.to_string(),
         })
     }
