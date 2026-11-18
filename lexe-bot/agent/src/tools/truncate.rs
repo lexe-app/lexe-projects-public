@@ -3,15 +3,16 @@
 //! the byte limit, whose end is kept.
 
 /// The most lines of output a model reads at once.
-pub(super) const MAX_LINES: usize = 2000;
+pub const MAX_LINES: usize = 2000;
 /// The most bytes of output a model reads at once.
-pub(super) const MAX_BYTES: usize = 50 * 1024;
-/// The most characters of one matching line `search` shows.
-pub(super) const MAX_LINE_CHARS: usize = 500;
+pub const MAX_BYTES: usize = 50 * 1024;
+/// The most characters of one line a tool shows, such as a line `search`
+/// matched.
+pub const MAX_LINE_CHARS: usize = 500;
 
 /// What was kept of some text, and what was cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Truncation {
+pub struct Truncation {
     pub content: String,
     /// Which limit cut it, if one did.
     pub cut_by: Option<Limit>,
@@ -26,7 +27,7 @@ pub(super) struct Truncation {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) enum Limit {
+pub enum Limit {
     Lines,
     Bytes,
 }
@@ -56,11 +57,7 @@ fn untouched(content: &str, total_lines: usize) -> Truncation {
 }
 
 /// The first lines of `content` that fit, as for a file.
-pub(super) fn head(
-    content: &str,
-    max_lines: usize,
-    max_bytes: usize,
-) -> Truncation {
+pub fn head(content: &str, max_lines: usize, max_bytes: usize) -> Truncation {
     let lines = lines(content);
     let total_lines = lines.len();
     if total_lines <= max_lines && content.len() <= max_bytes {
@@ -148,7 +145,7 @@ pub(super) fn tail(
 
 /// `line`, cut to `max_chars` characters and marked so if it was, and
 /// whether it was.
-pub(super) fn line(line: &str, max_chars: usize) -> (String, bool) {
+pub fn line(line: &str, max_chars: usize) -> (String, bool) {
     match line.char_indices().nth(max_chars) {
         Some((end, _)) => {
             let kept = &line[..end];

@@ -24,7 +24,7 @@ pub mod list;
 pub mod read;
 pub mod search;
 pub mod shell;
-mod truncate;
+pub mod truncate;
 pub mod write;
 
 /// A tool the model can call.
