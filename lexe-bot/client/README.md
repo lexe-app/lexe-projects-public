@@ -169,7 +169,8 @@ those of the real client.
   `1234 5678`.
 - The agent answers a message with reasoning, a markdown reply, a shell
   command and its output, and a call to write a file that waits for approval.
-  The turn goes on once the call is answered.
+  The turn goes on once the call is answered, or once a message moves past
+  it: the call then ends not approved, and the message gets a short reply.
 - A message with "quick" in it gets a short reply, "long" a long one, and
   "fail" a turn that fails.
 - `stop` stops a turn, including one waiting for an approval.
@@ -203,8 +204,11 @@ those of the real client.
   other fails as one that doesn't parse would. Disconnecting ends the
   wallet's renewal of the plan.
 - A message with "mail" or "calendar" in it gets an `offer` card, which waits
-  for the user, unless a connection of the home grants it already. "Cloud"
-  connects Google and Microsoft, and "Work laptop" nothing. A flow opens a
+  for the user, unless a `connected` connection of the home grants it
+  already; a `broken` one grants nothing until connected again. "Cloud"
+  connects Google and Microsoft, and "Work laptop" nothing, `unavailable`
+  with "Only lexe.bot's cloud home connects mail and calendar for now". Each
+  why is a home's own sentence, which has no final full stop. A flow opens a
   link on `.invalid` and connects 3 s later, as if the user came back from
   the provider, for `user@example.com` at Google or `user@outlook.com` at
   Microsoft, unless a `connection_*` scenario ends it otherwise; the offers
@@ -274,11 +278,11 @@ takes by name, through the same reducers and views as the real client:
 | `invoice_expires` | signed in, where each invoice expires unpaid 3 s after it shows |
 | `connections_none` | signed in, with the cloud home awake and nothing connected to it: its `connect.can` offers Google and Microsoft |
 | `mail_connected` | signed in, with the cloud home awake and the user's mail at Google connected to it |
-| `connection_broken` | signed in, with the cloud home awake and the user's mail and calendar at Microsoft connected to it, `broken`: Microsoft refused its token |
+| `connection_broken` | signed in, with the cloud home awake and the user's mail and calendar at Google connected to it, `broken` with "Google refused the grant: connect the account again": an offer of either waits, and connecting Google again repairs it |
 | `connection_flow_open` | signed in, with the cloud home awake and a flow open on it that connects the user's mail at Google, which nobody finishes |
-| `connections_unavailable` | signed in, with the cloud home awake and its connections `unavailable`, as its vault doesn't open: `connect` fails at once |
+| `connections_unavailable` | signed in, with the cloud home awake and its connections `unavailable` with "This home's connections don't open", as its vault doesn't open: `connect` fails at once |
 | `offer_waiting` | signed in, with the cloud home awake and a chat on it, "Acme's invoice", waiting at the agent's offer to connect the user's mail |
-| `connection_fails` | signed in, with the cloud home awake, where each flow that connects mail or calendar `failed` 3 s after it opens, as the user said no at the provider |
+| `connection_fails` | signed in, with the cloud home awake, where each flow that connects mail or calendar `failed` 3 s after it opens with "You said no at Google, so nothing was connected", or at Microsoft for a Microsoft flow |
 | `connection_expires` | signed in, with the cloud home awake, where nobody finishes a flow that connects mail or calendar: `expired` 3 s after it opens |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
