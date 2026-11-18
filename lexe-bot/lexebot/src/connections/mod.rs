@@ -50,10 +50,7 @@ use lexe_bot_core::{
 };
 use lexe_crypto::rng::SysRng;
 use secrecy::{ExposeSecret, Secret};
-use tokio::{
-    sync::{broadcast, watch},
-    task::AbortHandle,
-};
+use tokio::{sync::watch, task::AbortHandle};
 
 use self::google::Google;
 use crate::{
@@ -295,8 +292,6 @@ pub struct Connections {
     refreshes: Mutex<BTreeMap<ConnectionId, Arc<tokio::sync::Mutex<()>>>>,
     /// The open flows, to cancel.
     flows: Mutex<BTreeMap<ConnectFlowId, AbortHandle>>,
-    /// Each connection a flow made, once the log shows it.
-    connected: broadcast::Sender<Connection>,
 }
 
 /// The vault, as the home holds it.
@@ -455,19 +450,12 @@ impl Connections {
             tokens: Mutex::new(BTreeMap::new()),
             refreshes: Mutex::new(BTreeMap::new()),
             flows: Mutex::new(BTreeMap::new()),
-            connected: broadcast::channel(16).0,
         }
     }
 
     /// What clients are told, as it changes.
     pub(crate) fn subscribe(&self) -> watch::Receiver<ConnectionsState> {
         self.state.subscribe()
-    }
-
-    /// Each connection a flow makes, once the log shows it, as for the
-    /// chats that wait for one.
-    pub fn subscribe_connected(&self) -> broadcast::Receiver<Connection> {
-        self.connected.subscribe()
     }
 
     /// Reads the vault and squares it with the log: revokes and drops each
@@ -691,14 +679,13 @@ impl Connections {
             state: ConnectionState::Connected,
         };
         let body = Body::Connection {
-            connection: connection.clone(),
+            connection,
             re: None,
         };
         self.log
             .append(vec![body])
             .await
             .map_err(|e| format!("Saving the connection failed: {e}"))?;
-        let _ = self.connected.send(connection);
         Ok(id)
     }
 

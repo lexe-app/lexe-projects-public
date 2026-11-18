@@ -276,8 +276,16 @@ fn each_gate_follows_its_input() {
     let with_bob =
         json!({ "account": "ada@example.com", "attendees": "bob@example.com" });
     let unnamed = json!({ "attendees": ["ada@example.com"] });
+    let mail = json!({ "kind": "mail" });
     let cases = [
         ("list_connections", json!({}), None, None),
+        ("offer_connection", mail, ask, ask),
+        (
+            "offer_connection",
+            json!({ "kind": "contacts" }),
+            None,
+            None,
+        ),
         ("search_mail", json!({}), None, None),
         ("read_mail", json!({ "id": "m1" }), None, None),
         ("draft_mail", json!({}), ask, None),
@@ -520,6 +528,55 @@ async fn a_missing_scope_says_which_grant() {
     let why = world.run("list_calendars", json!({})).await.unwrap_err();
     assert!(why.contains("doesn't grant its calendar"), "{why}");
     assert!(world.run("search_mail", json!({})).await.is_ok());
+}
+
+/// An offer asks, by its card, unless a working connection grants its kind
+/// already, or the home connects nothing: then the result says so.
+#[tokio::test]
+async fn an_offer_asks_unless_connected() {
+    let world = World::new().await;
+    let offer = world.tool("offer_connection");
+    let (mail, calendar) =
+        (json!({ "kind": "mail" }), json!({ "kind": "calendar" }));
+    assert_eq!(offer.gate(Mode::Auto, &mail), Some(Gate::Approval));
+    let why = world
+        .run("offer_connection", mail.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(why, "Nothing grants the user's mail yet");
+
+    let ada = world.connect(&ada(), &[Grant::Mail], MAIL);
+    assert_eq!(offer.gate(Mode::Ask, &mail), None);
+    let connected = world.run("offer_connection", mail.clone()).await.unwrap();
+    assert_eq!(
+        connected,
+        json!({ "connected": "ada@example.com", "grants": "mail" })
+    );
+    assert_eq!(offer.gate(Mode::Ask, &calendar), Some(Gate::Approval));
+
+    // A broken connection is connected again by the card.
+    let broken = Connection {
+        state: ConnectionState::Broken {
+            why: "Refused".to_owned(),
+        },
+        ..ada
+    };
+    let world = World::new().await;
+    world.connections.add(broken, Ok("ya29.x".to_owned()));
+    assert_eq!(
+        world.tool("offer_connection").gate(Mode::Auto, &mail),
+        Some(Gate::Approval)
+    );
+
+    let machine =
+        "Only lexe.bot's cloud home connects mail and calendar for now";
+    world.connections.set_unavailable(machine);
+    assert_eq!(world.tool("offer_connection").gate(Mode::Auto, &mail), None);
+    let why = world.run("offer_connection", mail).await.unwrap_err();
+    assert_eq!(
+        why,
+        format!("Nothing connects the user's mail on this home: {machine}")
+    );
 }
 
 // --- Mail --- //

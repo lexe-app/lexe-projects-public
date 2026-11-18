@@ -25,7 +25,10 @@ use lexe_bot_agent::{
     computer::{Computer, Exec, ExitStatus},
     harness::{Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink},
     provider::Request as ProviderRequest,
-    test_utils::{ExecOutput, MemoryComputer, ScriptedHarness, Step},
+    test_utils::{
+        ExecOutput, MemoryComputer, ScriptedHarness, Step,
+        endpoint::ScriptedEndpoint,
+    },
 };
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
@@ -44,7 +47,9 @@ use crate::{
     hub::{ClientId, Hub, Outbound},
     run::Running,
     start::{AnotherRuns, Start, TOOL_SERVER_PORT},
-    test_utils::{self, Account, Device, TestWiring, backend::FakeBackend},
+    test_utils::{
+        self, Account, Device, EndpointWiring, TestWiring, backend::FakeBackend,
+    },
     vault::VaultKind,
 };
 
@@ -137,6 +142,18 @@ impl World {
 
     async fn start_with(&self, harness: Arc<dyn Agent>) -> Running {
         let wiring = self.wiring(harness);
+        Running::start(self.start_config().await, &wiring)
+            .await
+            .unwrap()
+    }
+
+    /// Starts the home with the agent crate's own harness, whose model is
+    /// `endpoint`.
+    async fn start_agent(&self, endpoint: &ScriptedEndpoint) -> Running {
+        let wiring = EndpointWiring {
+            url: endpoint.url().to_owned(),
+            computer: self.computer.clone(),
+        };
         Running::start(self.start_config().await, &wiring)
             .await
             .unwrap()

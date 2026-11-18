@@ -16,7 +16,7 @@ use anyhow::bail;
 use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId},
     log::{
-        Body, Mode, Node, Outcome, RecordRef, Request,
+        Mode, Node, Outcome, RecordRef, Request,
         model::{Chat, Model},
     },
     session::{ToClient, ToHome},
@@ -350,9 +350,8 @@ impl Conn {
                 if !ours {
                     return error("Not a request of this home".to_owned());
                 }
-                let body = Body::Request { request, run: None };
-                let re = match home.log.append(vec![body]).await {
-                    Ok(refs) => refs[0],
+                let re = match home.request(request).await {
+                    Ok(re) => re,
                     Err(e) => return error(e.to_string()),
                 };
                 home.hub.submitted(self.client, re);

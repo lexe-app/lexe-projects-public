@@ -11,13 +11,15 @@ use std::{env, fs, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
+    agent::AgentHarness,
     computer::Computer,
     harness::Turn,
     provider::{
         self, Event, Provider, ProviderError, Response, ResponseStream, Stop,
+        openai::OpenAi,
     },
     test_utils::ScriptedHarness,
-    tools::Tool,
+    tools::{self, Tool},
 };
 use lexe_bot_core::{
     api::{self, HomeConfig, SealedRecord},
@@ -36,7 +38,7 @@ use secrecy::{ExposeSecret, Secret};
 
 use self::backend::{FakeBackend, Password};
 use crate::{
-    agent::{Agent, Site, Wiring},
+    agent::{self, Agent, Site, Wiring},
     sandbox::{Sandbox, Walls},
     start::MachineFiles,
     tap::{Connect, Tap},
@@ -178,6 +180,21 @@ impl Device {
         Self::with_signer(account, WriterId::from(home), signer)
     }
 
+    /// A writer of the account's log as home `home`, of kind `kind`, after
+    /// the home's records that `backend` has.
+    pub fn as_home_after(
+        account: &Account,
+        home: HomeId,
+        kind: HomeKind,
+        backend: &FakeBackend,
+    ) -> Self {
+        let mut device = Self::as_home(account, home, kind);
+        let written = records(backend, account).into_iter();
+        let mine = written.filter(|record| record.writer == device.writer);
+        device.n = mine.map(|record| record.n + 1).max().unwrap_or(0);
+        device
+    }
+
     /// A writer of the account's log as `writer`, signing with `signer`.
     pub fn with_signer(
         account: &Account,
@@ -313,13 +330,8 @@ impl Wiring for TestWiring {
         Arc::new(|_| Arc::new(FixedProvider))
     }
 
-    /// No sandbox: the test's computer is its own.
     async fn walls(&self, _: &Path) -> Walls {
-        Walls {
-            protected: Vec::new(),
-            sandbox: Sandbox::Off("A test's wiring".to_owned()),
-            env: Vec::new(),
-        }
+        no_walls()
     }
 
     fn harness(
@@ -333,6 +345,49 @@ impl Wiring for TestWiring {
 
     fn computer(&self, _: &Site) -> Arc<dyn Computer> {
         self.computer.clone()
+    }
+}
+
+/// Gives a home the agent crate's own harness, with the home's tools,
+/// whose model is the endpoint at `url`, and a computer of the test's.
+pub struct EndpointWiring {
+    pub url: String,
+    pub computer: Arc<dyn Computer>,
+}
+
+#[async_trait]
+impl Wiring for EndpointWiring {
+    fn connect(&self, _: &str) -> Connect {
+        Arc::new(|_| Arc::new(FixedProvider))
+    }
+
+    async fn walls(&self, _: &Path) -> Walls {
+        no_walls()
+    }
+
+    fn harness(
+        &self,
+        _: Arc<Tap>,
+        tools: Vec<Arc<dyn Tool>>,
+        _: &Site,
+    ) -> Arc<dyn Agent> {
+        let provider = Arc::new(OpenAi::new(&self.url, None));
+        let tools = tools::builtin().into_iter().chain(tools).collect();
+        let models = agent::models(&[]);
+        Arc::new(AgentHarness::new(provider, tools, models))
+    }
+
+    fn computer(&self, _: &Site) -> Arc<dyn Computer> {
+        self.computer.clone()
+    }
+}
+
+/// No sandbox: a test's computer is its own.
+fn no_walls() -> Walls {
+    Walls {
+        protected: Vec::new(),
+        sandbox: Sandbox::Off("A test's wiring".to_owned()),
+        env: Vec::new(),
     }
 }
 

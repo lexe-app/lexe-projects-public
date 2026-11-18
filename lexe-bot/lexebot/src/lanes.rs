@@ -30,6 +30,7 @@ use tokio::{
 };
 
 use crate::{
+    connections::tools,
     home::Home,
     log::AppendError,
     plan::{self, Answers, Plan, Rules, TurnPlan},
@@ -178,7 +179,10 @@ impl ChatLane {
             let requests = next.requests();
             let result = match next {
                 Plan::Done => break,
-                Plan::Wait { suspended } => self.wait(suspended).await,
+                Plan::Wait { suspended } => match self.offer_approval() {
+                    Some(approve) => self.home.request(approve).await.map(drop),
+                    None => self.wait(suspended).await,
+                },
                 Plan::Answer(answers) => self.home.answer(answers).await,
                 Plan::Turn(turn) => self.run_turn(*turn).await,
             };
@@ -186,6 +190,15 @@ impl ChatLane {
         }
         self.home.hub.set_run(self.chat, RunState::Idle, None);
         Ok(())
+    }
+
+    /// The approval the home writes for the chat, if it waits at an offer
+    /// of a connection that the log now shows.
+    fn offer_approval(&self) -> Option<Request> {
+        let home = self.home.id();
+        let chat = self.chat;
+        let approval = |model: &_| tools::offer_approval(model, &home, chat);
+        self.home.log.read(approval)
     }
 
     /// Waits for the log to change. A stop ends the turn that waits for an

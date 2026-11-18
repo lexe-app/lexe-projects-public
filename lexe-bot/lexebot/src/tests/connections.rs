@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future;
+use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
     api::{ConnectClients, SealedVault, VaultResponse},
     ids::{ConnectFlowId, ConnectionId},
@@ -402,6 +403,100 @@ async fn a_failed_flow_says_why() {
     running.stop().await;
 }
 
+// --- Offers --- //
+
+/// The path of a chat whose model offers a connection for mail.
+const OFFERED: [&str; 3] =
+    ["user: Read my mail", "assistant: ", "call o1 (gated)"];
+
+/// The model's replies: an offer of a connection for mail, then `after`.
+fn offering(after: &str) -> [Reply; 2] {
+    let offer = [("o1", "offer_connection", "{\"kind\": \"mail\"}")];
+    [Reply::calls("", &offer), Reply::text(after)]
+}
+
+/// `OFFERED`, then `rest`.
+fn offered<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+    OFFERED.iter().chain(rest).copied().collect()
+}
+
+/// A chat waiting at an offer goes on once a flow connects what it
+/// offers: the home approves the call itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_goes_on_once_connected() {
+    let (mut world, google) = world().await;
+    let endpoint = ScriptedEndpoint::start(offering("Connected")).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::ready(&running).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Read my mail");
+    world.path_is(chat, &OFFERED).await;
+
+    google.consent(give(ada()));
+    connected(client.connect(&[Grant::Mail]).await);
+    let result =
+        "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
+    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    world.path_is(chat, &expected).await;
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
+/// An offer the user declines ends with the call denied; one a message
+/// moves past ends with the call not run.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_declined_or_passed_by() {
+    let (mut world, _google) = world().await;
+    let replies = offering("Fine").into_iter().chain(offering("Sure"));
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+
+    let declined = chat_id();
+    world.new_chat(declined, "Read my mail");
+    world.path_is(declined, &OFFERED).await;
+    let call = head(&world.model(), &declined).unwrap();
+    world.approve(declined, call, false);
+    let denied = "error o1: Denied by the user.";
+    let expected = offered(&["denied", denied, "assistant: Fine"]);
+    world.path_is(declined, &expected).await;
+
+    let passed = chat_id();
+    world.new_chat(passed, "Read my mail");
+    world.path_is(passed, &OFFERED).await;
+    world.send(passed, "Not now");
+    let not_run = "error o1: Not run: the user sent a message instead of \
+                   approving it.";
+    let expected = offered(&[not_run, "user: Not now", "assistant: Sure"]);
+    world.path_is(passed, &expected).await;
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
+/// A home that restarts while a chat waits at an offer goes on from the
+/// log, once it shows the connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_goes_on_after_a_restart() {
+    let (mut world, google) = world().await;
+    let endpoint = ScriptedEndpoint::start(offering("Connected")).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Read my mail");
+    world.path_is(chat, &OFFERED).await;
+    running.stop().await;
+
+    // Connected while the home was down, as by another of its runs.
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    let running = world.start_agent(&endpoint).await;
+    let result =
+        "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
+    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    world.path_is(chat, &expected).await;
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
 // --- Helpers --- //
 
 /// A cloud home's world, whose backend gives Google's client, and whose
@@ -633,9 +728,11 @@ impl World {
         (entry, record)
     }
 
-    /// Writes `bodies` as the home, which hasn't started yet.
+    /// Writes `bodies` as the home, which doesn't run.
     fn write_as_home(&self, bodies: Vec<Body>) {
-        let mut home = Device::as_home(&self.account, self.home, self.kind);
+        let (account, backend) = (&self.account, &self.backend);
+        let mut home =
+            Device::as_home_after(account, self.home, self.kind, backend);
         for body in bodies {
             home.write(&self.backend, body);
         }

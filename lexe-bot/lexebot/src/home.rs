@@ -12,7 +12,7 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId},
     keys::SessionPsk,
     log::{
-        Mode, Prompt, RecordRef,
+        Body, Mode, Prompt, RecordRef, Request,
         model::{Model, PendingRequest},
     },
     session::ToHome,
@@ -77,6 +77,15 @@ impl Home {
         if let Some(lane) = self.lanes.lock().unwrap().get(&Some(chat)) {
             let _ = lane.send(());
         }
+    }
+
+    /// Writes `request` as the home's own, as its CLI does.
+    pub async fn request(
+        &self,
+        request: Request,
+    ) -> Result<RecordRef, AppendError> {
+        let body = Body::Request { request, run: None };
+        Ok(self.log.append(vec![body]).await?[0])
     }
 
     /// Writes `answers`, and tells the clients that submitted them.

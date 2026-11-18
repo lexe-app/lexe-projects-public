@@ -15,7 +15,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use lexe_bot_agent::tools::{Exposure, Tool, ToolContext, ToolError, truncate};
-use lexe_bot_core::log::{Connection, ConnectionProvider, Gate, Grant, Mode};
+use lexe_bot_core::{
+    ids::{ChatId, HomeId},
+    log::{
+        Connection, ConnectionProvider, ConnectionState, Gate, Grant, Mode,
+        Payload, Request, model::Model,
+    },
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
@@ -37,6 +43,7 @@ pub fn tools(source: Arc<dyn ConnectionSource>) -> Vec<Arc<dyn Tool>> {
     let reach = Arc::new(Reach::new(source));
     vec![
         Arc::new(ListConnections(reach.clone())),
+        Arc::new(OfferConnection(reach.clone())),
         Arc::new(SearchMail(reach.clone())),
         Arc::new(ReadMail(reach.clone())),
         Arc::new(DraftMail(reach.clone())),
@@ -57,6 +64,7 @@ struct Reach {
 }
 
 struct ListConnections(Arc<Reach>);
+struct OfferConnection(Arc<Reach>);
 struct SearchMail(Arc<Reach>);
 struct ReadMail(Arc<Reach>);
 struct DraftMail(Arc<Reach>);
@@ -66,6 +74,11 @@ struct ListEvents(Arc<Reach>);
 struct CreateEvent(Arc<Reach>);
 struct UpdateEvent(Arc<Reach>);
 struct DeleteEvent(Arc<Reach>);
+
+#[derive(Deserialize)]
+struct OfferInput {
+    kind: Grant,
+}
 
 #[derive(Deserialize)]
 struct AccountInput {
@@ -291,6 +304,134 @@ impl Tool for ListConnections {
     ) -> Result<String, ToolError> {
         Ok(self.list())
     }
+}
+
+impl OfferConnection {
+    const NAME: &str = "offer_connection";
+
+    /// What `input` offers to connect, if it is something to connect.
+    fn kind(input: &str) -> Option<Grant> {
+        let input = serde_json::from_str::<OfferInput>(input).ok()?;
+        (input.kind != Grant::Unknown).then_some(input.kind)
+    }
+
+    /// The home's working connection that grants `kind`, if any.
+    fn granting(&self, kind: Grant) -> Option<Connection> {
+        self.0.source.connections().into_iter().find(|connection| {
+            connection.state == ConnectionState::Connected
+                && connection.grants.contains(&kind)
+        })
+    }
+
+    /// Says what grants the kind `input` asks for, once approved, or at
+    /// once if something did already.
+    fn offer(&self, input: Value) -> Result<String, String> {
+        let input = helpers::input::<OfferInput>(input)?;
+        let kind = helpers::kind(input.kind);
+        if input.kind == Grant::Unknown {
+            return Err("`kind` is mail or calendar".to_owned());
+        }
+        if let Some(connection) = self.granting(input.kind) {
+            let address = connection.address;
+            return Ok(
+                json!({ "connected": address, "grants": kind }).to_string()
+            );
+        }
+        Err(match self.0.source.unavailable() {
+            Some(why) => format!(
+                "Nothing connects the user's {kind} on this home: {why}"
+            ),
+            None => format!("Nothing grants the user's {kind} yet"),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for OfferConnection {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn description(&self) -> &str {
+        "Offer the user to connect their mail or calendar, when a task needs \
+         one that isn't connected. The user sees a card to connect it, or to \
+         decline. If they connect it, the result says which account it is; \
+         if they decline, they chose not to for now, so don't offer again \
+         unless they ask."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "enum": ["mail", "calendar"] },
+            },
+            "required": ["kind"],
+        })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("Offer the user to connect their mail or calendar")
+    }
+
+    /// The card asks in every mode, unless something grants the kind
+    /// already, or the home connects nothing, which the result says.
+    fn gate(&self, _: Mode, input: &Value) -> Option<Gate> {
+        let kind = Self::kind(&input.to_string())?;
+        let open = self.granting(kind).is_none()
+            && self.0.source.unavailable().is_none();
+        open.then_some(Gate::Approval)
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.offer(input).map_err(ToolError::Failed)
+    }
+}
+
+/// The approval home `home` writes for `chat`, as its own request, if the
+/// chat waits at an `offer_connection` call for a kind that one of the
+/// home's working connections now grants: step 5 of the SPEC's flow. It
+/// follows from the log alone, so a home that restarts while a chat waits
+/// still writes it.
+pub(crate) fn offer_approval(
+    model: &Model,
+    home: &HomeId,
+    chat: ChatId,
+) -> Option<Request> {
+    let path = model.path(&chat);
+    let head = path.last()?;
+    let Payload::ToolCall {
+        name,
+        input,
+        gate: Some(Gate::Approval),
+        ..
+    } = &head.payload
+    else {
+        return None;
+    };
+    if name != OfferConnection::NAME {
+        return None;
+    }
+    let kind = OfferConnection::kind(input)?;
+    let granted = model.connections().any(|connection| {
+        connection.home == *home
+            && connection.state == ConnectionState::Connected
+            && connection.grants.contains(&kind)
+    });
+    granted.then_some(Request::Approve {
+        chat,
+        call: head.id,
+        allow: true,
+        sig: None,
+    })
 }
 
 // --- Mail --- //
