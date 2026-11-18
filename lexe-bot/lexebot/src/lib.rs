@@ -16,6 +16,7 @@
 pub mod agent;
 mod backend;
 pub mod cli;
+pub mod connections;
 mod cron;
 mod home;
 mod hub;

@@ -585,7 +585,7 @@ impl Backend {
 
     /// `response`'s body, unless it is longer than `max` bytes, which is
     /// refused as soon as it shows.
-    async fn body(
+    pub(crate) async fn body(
         mut response: reqwest::Response,
         max: usize,
     ) -> Result<Vec<u8>, BackendError> {

@@ -1,8 +1,10 @@
-//! Stand-ins for tests, and for running `lexebot` alone: a fake backend, an
-//! account with a device that writes as a user would, and the wiring that
-//! gives a home the agent crate's scripted harness and in-memory computer.
+//! Stand-ins for tests, and for running `lexebot` alone: a fake backend, a
+//! fake of Google's OAuth, an account with a device that writes as a user
+//! would, and the wiring that gives a home the agent crate's scripted
+//! harness and in-memory computer.
 
 pub mod backend;
+pub mod google;
 
 use std::{env, fs, path::Path, sync::Arc};
 

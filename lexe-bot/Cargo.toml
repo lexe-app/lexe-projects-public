@@ -16,6 +16,7 @@ axum = { version = "0.8", default-features = false, features = [
     "query",
     "tokio",
 ] }
+base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 # The TD quote's collateral, which the relay serves for a cloud home's host.
 dcap-qvl = { version = "0.7.1", default-features = false, features = [
