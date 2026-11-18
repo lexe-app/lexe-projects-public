@@ -21,6 +21,9 @@ pub mod flow;
 pub mod google;
 pub mod mail;
 
+mod html;
+mod mime;
+
 use std::{
     collections::BTreeMap,
     fmt,

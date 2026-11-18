@@ -34,7 +34,6 @@ pub struct MailQuery {
     pub text: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
-    /// Words that must each be in the subject.
     pub subject: Option<String>,
     pub after: Option<Timestamp>,
     pub before: Option<Timestamp>,

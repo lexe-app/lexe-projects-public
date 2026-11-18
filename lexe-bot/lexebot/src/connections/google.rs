@@ -1,6 +1,7 @@
 //! Google as a connection's provider: OAuth's authorization code with PKCE
 //! (S256), as a Web client whose secret every home is given, so that nothing
-//! rests on the secret but PKCE; and where Gmail's and Calendar's APIs are.
+//! rests on the secret but PKCE; where Gmail's and Calendar's APIs are; and
+//! the mailbox and the calendar over them ([`gmail`], [`calendar`]).
 
 use std::time::Duration;
 
@@ -15,6 +16,11 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{Access, OAuthError, OAuthProvider, Redeemed, Refreshed};
 use crate::backend::Backend;
+
+pub mod calendar;
+pub mod gmail;
+
+mod api;
 
 /// Google, for one home.
 pub struct Google {
