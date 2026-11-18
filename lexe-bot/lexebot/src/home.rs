@@ -191,6 +191,8 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
+            | ToHome::Connect { .. }
+            | ToHome::ConnectCancel { .. }
             | ToHome::Unknown => (),
         }
     }

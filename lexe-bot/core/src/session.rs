@@ -46,8 +46,9 @@ use snow::{
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use crate::{
-    ids::{ChatId, HomeId, NodeId},
+    ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId},
     keys::SessionPsk,
+    log::{ConnectionProvider, Grant},
 };
 
 /// The most of a message one WebSocket message carries.
@@ -91,6 +92,14 @@ pub enum ToHome {
         #[serde(with = "hexstr_or_bytes")]
         confirm: [u8; 32],
     },
+    /// Start connecting the user's mail or calendar at `provider`.
+    Connect {
+        flow: ConnectFlowId,
+        provider: ConnectionProvider,
+        grants: Vec<Grant>,
+    },
+    /// Forget the flow.
+    ConnectCancel { flow: ConnectFlowId },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -137,6 +146,21 @@ pub enum ToClient {
     Paired,
     /// The code was wrong, expired or used up. Sent by [`HomeSession`].
     PairFailed,
+    /// What the home can connect, sent on connect and on change.
+    Connections { state: ConnectionsState },
+    /// Open `url` in the device's browser, until `expires_at`, in unix
+    /// seconds. Whoever has it could sign in with an account of their own
+    /// in the user's place, so it goes nowhere else.
+    ConnectOpen {
+        flow: ConnectFlowId,
+        url: String,
+        expires_at: u64,
+    },
+    /// How the flow ended.
+    ConnectEnded {
+        flow: ConnectFlowId,
+        outcome: ConnectOutcome,
+    },
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
     Unknown,
@@ -193,6 +217,38 @@ pub enum RunState {
     /// The computer is starting for a tool call.
     Waking,
     /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a home can connect, tagged by its `state`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ConnectionsState {
+    /// It connects these, as its backend configured it.
+    Ready { providers: Vec<ConnectionProvider> },
+    /// Neither connects nor uses a connection, as `why` says.
+    Unavailable { why: String },
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How a flow that connects the user's mail or calendar ended, tagged by
+/// its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectOutcome {
+    /// The log has the connection's record.
+    Connected {
+        connection: ConnectionId,
+    },
+    /// As `why` says, for the user.
+    Failed {
+        why: String,
+    },
+    Expired,
+    /// An outcome this version doesn't know.
     #[serde(other)]
     Unknown,
 }
@@ -320,7 +376,7 @@ impl ClientSession {
         Ok(event)
     }
 
-    /// Queues `message`: one of `watch`, `focus`, `typing` or `stop`.
+    /// Queues `message`, of any kind but those the session sends itself.
     pub fn send(&mut self, message: &ToHome) -> Result<(), SessionError> {
         let ClientState::Open { channel, .. } = &mut self.state else {
             return Err(SessionError::Unexpected);
@@ -329,7 +385,10 @@ impl ClientSession {
             ToHome::Watch { .. }
             | ToHome::Focus { .. }
             | ToHome::Typing { .. }
-            | ToHome::Stop { .. } => channel.send(message, &mut self.outgoing),
+            | ToHome::Stop { .. }
+            | ToHome::Connect { .. }
+            | ToHome::ConnectCancel { .. } =>
+                channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
@@ -1281,10 +1340,19 @@ mod test {
             chat: Some(ChatId::from_array([2; 16])),
         };
         client.send(&watch).unwrap();
+        let connect = ToHome::Connect {
+            flow: ConnectFlowId::from_array([7; 16]),
+            provider: ConnectionProvider::Google,
+            grants: vec![Grant::Calendar],
+        };
+        client.send(&connect).unwrap();
         let (client_events, home_events) =
             pump(&mut client, &mut home).unwrap();
         assert_eq!(client_events, [ClientEvent::Message(status())]);
-        assert_eq!(home_events, [HomeEvent::Message(watch)]);
+        assert_eq!(
+            home_events,
+            [HomeEvent::Message(watch), HomeEvent::Message(connect)],
+        );
 
         // Each end sends its own auth and pairing messages, and nobody
         // else's.
@@ -1781,6 +1849,19 @@ mod test {
             "text": "",
         });
         channel.send(&later_delta, &mut home.outgoing).unwrap();
+        let later_connections = json!({
+            "kind": "connections",
+            "state": { "state": "paused", "until": 9 },
+        });
+        channel
+            .send(&later_connections, &mut home.outgoing)
+            .unwrap();
+        let later_end = json!({
+            "kind": "connect_ended",
+            "flow": "07".repeat(16),
+            "outcome": { "kind": "needs_admin", "tenant": "contoso" },
+        });
+        channel.send(&later_end, &mut home.outgoing).unwrap();
         let (events, _) = pump(&mut client, &mut home).unwrap();
         assert_eq!(
             events,
@@ -1799,6 +1880,13 @@ mod test {
                     item: NodeId::from_array([3; 16]),
                     field: DeltaField::Unknown,
                     text: String::new(),
+                }),
+                ClientEvent::Message(ToClient::Connections {
+                    state: ConnectionsState::Unknown,
+                }),
+                ClientEvent::Message(ToClient::ConnectEnded {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    outcome: ConnectOutcome::Unknown,
                 }),
             ]
         );
@@ -1866,6 +1954,25 @@ mod test {
             (
                 ToHome::PairConfirm { confirm: [6; 32] },
                 json!({ "kind": "pair_confirm", "confirm": "06".repeat(32) }),
+            ),
+            (
+                ToHome::Connect {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    provider: ConnectionProvider::Microsoft,
+                    grants: vec![Grant::Mail, Grant::Calendar],
+                },
+                json!({
+                    "kind": "connect",
+                    "flow": "07".repeat(16),
+                    "provider": "microsoft",
+                    "grants": ["mail", "calendar"],
+                }),
+            ),
+            (
+                ToHome::ConnectCancel {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                },
+                json!({ "kind": "connect_cancel", "flow": "07".repeat(16) }),
             ),
         ];
         for (message, json) in to_home {
@@ -1956,6 +2063,82 @@ mod test {
             ),
             (ToClient::Paired, json!({ "kind": "paired" })),
             (ToClient::PairFailed, json!({ "kind": "pair_failed" })),
+            (
+                ToClient::Connections {
+                    state: ConnectionsState::Ready {
+                        providers: vec![ConnectionProvider::Google],
+                    },
+                },
+                json!({
+                    "kind": "connections",
+                    "state": { "state": "ready", "providers": ["google"] },
+                }),
+            ),
+            (
+                ToClient::Connections {
+                    state: ConnectionsState::Unavailable {
+                        why: "Update lexebot".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "connections",
+                    "state": { "state": "unavailable", "why": "Update lexebot" },
+                }),
+            ),
+            (
+                ToClient::ConnectOpen {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    url: "https://accounts.google.com/o/oauth2/v2/auth?x=1"
+                        .to_owned(),
+                    expires_at: 1_700_000_600,
+                },
+                json!({
+                    "kind": "connect_open",
+                    "flow": "07".repeat(16),
+                    "url": "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+                    "expires_at": 1_700_000_600,
+                }),
+            ),
+            (
+                ToClient::ConnectEnded {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    outcome: ConnectOutcome::Connected {
+                        connection: ConnectionId::from_array([8; 16]),
+                    },
+                },
+                json!({
+                    "kind": "connect_ended",
+                    "flow": "07".repeat(16),
+                    "outcome": {
+                        "kind": "connected",
+                        "connection": "08".repeat(16),
+                    },
+                }),
+            ),
+            (
+                ToClient::ConnectEnded {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    outcome: ConnectOutcome::Failed {
+                        why: "You said no at Google".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "connect_ended",
+                    "flow": "07".repeat(16),
+                    "outcome": { "kind": "failed", "why": "You said no at Google" },
+                }),
+            ),
+            (
+                ToClient::ConnectEnded {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    outcome: ConnectOutcome::Expired,
+                },
+                json!({
+                    "kind": "connect_ended",
+                    "flow": "07".repeat(16),
+                    "outcome": { "kind": "expired" },
+                }),
+            ),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);

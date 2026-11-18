@@ -592,6 +592,9 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
+            | ToClient::Connections { .. }
+            | ToClient::ConnectOpen { .. }
+            | ToClient::ConnectEnded { .. }
             | ToClient::Unknown => (),
         }
     }
