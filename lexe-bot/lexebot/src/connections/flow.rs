@@ -17,7 +17,12 @@ use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_hex::hex;
 use lexe_sha256::sha256;
 
-use crate::{backend::Unreachable, home::Home, hub::ClientId, time};
+use crate::{
+    backend::{BackendError, Unreachable},
+    home::Home,
+    hub::ClientId,
+    time,
+};
 
 /// How many flows may be open at once, as many as the backend keeps.
 const MAX_FLOWS: usize = 4;
@@ -119,7 +124,13 @@ async fn connect(
         Ok(registered) => registered.expires_at,
         Err(e) => {
             tracing::warn!("Failed to open a connect flow: {e}");
-            return failed("Couldn't reach lexe.bot's server; try again");
+            return failed(match e {
+                e if e.kind() == Some(BotErrorKind::AtCapacity) =>
+                    "lexe.bot's server is busy: try again in a few minutes",
+                BackendError::Api { .. } =>
+                    "lexe.bot's server refused the sign-in",
+                _ => "Couldn't reach lexe.bot's server; try again",
+            });
         }
     };
     let url = provider.authorize_url(&grants, &state, &challenge);

@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::future;
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
-    api::{ConnectClients, SealedVault, VaultResponse},
+    api::{BotErrorKind, ConnectClients, SealedVault, VaultResponse},
     ids::{ConnectFlowId, ConnectionId},
     log::{Connection, ConnectionProvider, ConnectionState, Grant},
     session::{ConnectOutcome, ConnectionsState, ToHome},
     vault::{OAuthEntry, Vault, VaultEntry, VaultKey},
 };
-use reqwest::Url;
+use reqwest::{StatusCode, Url};
 use serde_json::json;
 
 use super::*;
@@ -371,8 +371,9 @@ async fn the_same_account_keeps_its_connection() {
     running.stop().await;
 }
 
-/// A flow that fails says why and connects nothing: the user said no, or
-/// left a grant's scope unticked. One whose time runs out expires.
+/// A flow that fails says why and connects nothing: the user said no, left
+/// a grant's scope unticked, or lexe.bot's server refused it. One whose
+/// time runs out expires.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_flow_says_why() {
     let (world, google) = world().await;
@@ -397,6 +398,26 @@ async fn a_failed_flow_says_why() {
     let (flow, _) = client.open(&[Grant::Mail]).await;
     world.backend.expire_flows();
     assert_eq!(client.ended(flow).await, ConnectOutcome::Expired);
+
+    // The server refused it: busy, or for good.
+    let refusals = [
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            BotErrorKind::AtCapacity,
+            "lexe.bot's server is busy: try again in a few minutes",
+        ),
+        (
+            StatusCode::CONFLICT,
+            BotErrorKind::Conflict,
+            "lexe.bot's server refused the sign-in",
+        ),
+    ];
+    for (status, kind, why) in refusals {
+        world.backend.refuse_flow(status, kind);
+        let flow = client.begin(&[Grant::Mail]);
+        let why = why.to_owned();
+        assert_eq!(client.ended(flow).await, ConnectOutcome::Failed { why });
+    }
 
     assert_eq!(world.model().connections().count(), 0);
     assert_eq!(world.vault().0, 0);

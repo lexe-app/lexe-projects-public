@@ -140,6 +140,8 @@ struct Fake {
     connect: Mutex<ConnectClients>,
     /// How many writes of a vault to refuse, as a failing server would.
     refuse_vault_puts: AtomicUsize,
+    /// How to refuse the next flow opened, if at all.
+    refuse_flow: Mutex<Option<(StatusCode, BotErrorKind)>>,
 }
 
 /// What the backend keeps of an account's password.
@@ -248,6 +250,7 @@ impl FakeBackend {
             mix_up_accounts: AtomicBool::new(false),
             connect: Mutex::new(ConnectClients::default()),
             refuse_vault_puts: AtomicUsize::new(0),
+            refuse_flow: Mutex::new(None),
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
@@ -545,6 +548,11 @@ impl FakeBackend {
     /// Gives `clients` from `home/start`.
     pub fn set_connect(&self, clients: ConnectClients) {
         *self.state.connect.lock().unwrap() = clients;
+    }
+
+    /// Refuses the next connect flow opened with `status` and `kind`.
+    pub fn refuse_flow(&self, status: StatusCode, kind: BotErrorKind) {
+        *self.state.refuse_flow.lock().unwrap() = Some((status, kind));
     }
 
     /// How many connect flows are open.
@@ -1158,12 +1166,21 @@ async fn open_flow(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
+    if let Some((status, kind)) = fake.refuse_flow.lock().unwrap().take() {
+        return error(status, kind);
+    }
     let now = time::now_secs();
     let mut inner = fake.inner.lock().unwrap();
     inner.flows.retain(|_, flow| flow.expires_at > now);
-    let open = inner.flows.values().filter(|f| f.home == request.home);
-    if open.count() >= 4 {
-        return error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited);
+    if inner.flows.contains_key(&request.state) {
+        return error(StatusCode::CONFLICT, BotErrorKind::Conflict);
+    }
+    // A home's fifth flow forgets its oldest.
+    let home = inner.flows.iter().filter(|(_, f)| f.home == request.home);
+    let oldest = home.clone().min_by_key(|(_, f)| f.expires_at);
+    let oldest = oldest.map(|(state, _)| state.clone());
+    if let Some(oldest) = oldest.filter(|_| home.count() >= 4) {
+        inner.flows.remove(&oldest);
     }
     let flow = Flow {
         home: request.home,
