@@ -22,6 +22,21 @@ in
     "${proxyAddress}/32"
   ];
 
+  # Every home on the host signs in from its address, which lexe.bot's
+  # backend allows only so many sign-ins a minute, one per start. So a home
+  # that keeps failing is restarted ever later: 2 s at first (host.nix), then
+  # about twice as long each time, up to 5 minutes. It is never given up on,
+  # as one that fails while lexe.bot is down must come back by itself, and
+  # `lexebot run` resets the delay to 2 s once it has run for a while.
+  systemd.services."lexe-cloud-service-lexe-bot@" = {
+    startLimitIntervalSec = 0;
+    serviceConfig = {
+      RestartSteps = 7;
+      RestartMaxDelaySec = "5min";
+      NotifyAccess = "main";
+    };
+  };
+
   systemd.services.lexe-bot-provider-proxy = {
     description = "lexe.bot's provider proxy (tinfoil-proxy)";
     wantedBy = [ "multi-user.target" ];
