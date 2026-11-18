@@ -1309,7 +1309,7 @@ pub struct VaultResponse {
 }
 
 /// `PUT /v1/home/vault`: the vault's next version, which `version` must
-/// be.
+/// be, else [`BotErrorKind::Conflict`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PutVaultRequest {
     pub home: HomeId,
@@ -1494,6 +1494,9 @@ pub enum BotErrorKind {
     BadCode = 119,
     /// Another account took the address since its code was mailed.
     EmailTaken = 120,
+    /// A write raced another: its version isn't the next. Read again, then
+    /// retry.
+    Conflict = 121,
 }
 
 /// An empty body: `{}`.
@@ -1516,7 +1519,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 32] = [
+    const ALL: [Self; 33] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1549,6 +1552,7 @@ impl BotErrorKind {
         Self::AccountDeleted,
         Self::BadCode,
         Self::EmailTaken,
+        Self::Conflict,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -2774,6 +2778,7 @@ mod test {
         assert_eq!(error.data, Some(ErrorData::default()));
         assert_eq!(BotErrorKind::InvoicesUnpaid.code(), 117);
         assert_eq!(BotErrorKind::AccountDeleted.code(), 118);
+        assert_eq!(BotErrorKind::Conflict.code(), 121);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
