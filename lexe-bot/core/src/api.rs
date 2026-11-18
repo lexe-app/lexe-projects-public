@@ -48,8 +48,9 @@
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `POST /v1/home/connect`, agent: [`HomeConnectRequest`] →
 //!   [`HomeConnectResponse`].
-//! - `GET /v1/home/connect/{state}`, agent: → [`ConnectReturn`], or nothing
-//!   (204) before the provider's redirect.
+//! - `GET /v1/home/connect?home=<id>&state=<hex>` ([`HomeConnectQuery`]),
+//!   agent: → [`ConnectReturn`], or nothing (204) before the provider's
+//!   redirect.
 //! - `GET /v1/connect/return`, public: a provider's redirect → a page.
 //! - `GET /v1/home/vault?home=<id>` ([`HomeQuery`]), agent: →
 //!   [`VaultResponse`].
@@ -1283,8 +1284,16 @@ pub struct HomeConnectResponse {
     pub expires_at: u64,
 }
 
-/// `GET /v1/home/connect/{state}`: what the provider's redirect brought,
-/// tagged by its `kind`.
+/// `?home=<id>&state=<hex>`: the flow whose return a home asks for. The
+/// state is in the query, not the path, as request logs keep paths.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeConnectQuery {
+    pub home: HomeId,
+    pub state: String,
+}
+
+/// `GET /v1/home/connect`: what the provider's redirect brought, tagged by
+/// its `kind`.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectReturn {
@@ -1644,6 +1653,15 @@ impl fmt::Debug for GoogleClient {
 impl fmt::Debug for HomeConnectRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HomeConnectRequest")
+            .field("home", &self.home)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the state, as [`HomeConnectRequest`]'s `Debug` does.
+impl fmt::Debug for HomeConnectQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HomeConnectQuery")
             .field("home", &self.home)
             .finish_non_exhaustive()
     }
@@ -2268,6 +2286,15 @@ mod test {
         assert_round_trips(
             &HomeConnectResponse { expires_at: NOW },
             json!({ "expires_at": NOW }),
+        );
+        let poll = HomeConnectQuery {
+            home,
+            state: "ab".repeat(32),
+        };
+        assert!(!format!("{poll:?}").contains(&"ab".repeat(32)));
+        assert_round_trips(
+            &poll,
+            json!({ "home": "01".repeat(16), "state": "ab".repeat(32) }),
         );
         let code = ConnectReturn::Code {
             code: "4/0Ab-code".to_owned(),
