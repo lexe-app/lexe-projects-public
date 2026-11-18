@@ -153,7 +153,7 @@ pub enum ToClient {
     /// in the user's place, so it goes nowhere else.
     ConnectOpen {
         flow: ConnectFlowId,
-        url: String,
+        url: ConnectUrl,
         expires_at: u64,
     },
     /// How the flow ended.
@@ -233,6 +233,13 @@ pub enum ConnectionsState {
     #[serde(other)]
     Unknown,
 }
+
+/// A connect flow's sign-in link. Whoever has it could sign in with an
+/// account of their own in the user's place, so its `Debug` shows none of
+/// it.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConnectUrl(String);
 
 /// How a flow that connects the user's mail or calendar ended, tagged by
 /// its `kind`.
@@ -842,6 +849,25 @@ impl HomeSession {
             }
             HomeState::Closed => Err(SessionError::Closed),
         }
+    }
+}
+
+// --- Connect link --- //
+
+impl ConnectUrl {
+    pub fn new(url: String) -> Self {
+        Self(url)
+    }
+
+    /// The link to open in the device's browser.
+    pub fn display(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ConnectUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConnectUrl(..)")
     }
 }
 
@@ -2088,8 +2114,10 @@ mod test {
             (
                 ToClient::ConnectOpen {
                     flow: ConnectFlowId::from_array([7; 16]),
-                    url: "https://accounts.google.com/o/oauth2/v2/auth?x=1"
-                        .to_owned(),
+                    url: ConnectUrl::new(
+                        "https://accounts.google.com/o/oauth2/v2/auth?x=1"
+                            .to_owned(),
+                    ),
                     expires_at: 1_700_000_600,
                 },
                 json!({
@@ -2147,6 +2175,20 @@ mod test {
                 message
             );
         }
+    }
+
+    /// A `connect_open`'s `Debug` shows no part of its link.
+    #[test]
+    fn a_connect_link_is_not_in_debug() {
+        let url = "https://accounts.google.com/o/oauth2/v2/auth?state=5ec2e7";
+        let open = ToClient::ConnectOpen {
+            flow: ConnectFlowId::from_array([7; 16]),
+            url: ConnectUrl::new(url.to_owned()),
+            expires_at: 1_700_000_600,
+        };
+        let debug = format!("{open:?}");
+        assert!(!debug.contains("5ec2e7"), "{debug}");
+        assert!(!debug.contains("accounts.google.com"), "{debug}");
     }
 
     /// Pins the handshake: its two messages and its hash, for ephemeral keys
