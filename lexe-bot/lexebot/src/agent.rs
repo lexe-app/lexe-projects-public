@@ -24,7 +24,7 @@ use lexe_bot_agent::{
     },
     harness::{Harness, SinkError, Turn, TurnSink},
     provider::{Request, openai::OpenAi},
-    tools::{self, Tool, ToolContext, ToolError},
+    tools::{self, Exposure, Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
     api,
@@ -300,6 +300,10 @@ impl Tool for AlwaysAsk {
         self.0.gate(mode, input).or(Some(Gate::Approval))
     }
 
+    fn exposure(&self) -> Exposure {
+        self.0.exposure()
+    }
+
     fn runs_programs(&self) -> bool {
         self.0.runs_programs()
     }
@@ -402,6 +406,10 @@ impl Tool for GuardedSearch {
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         self.search.gate(mode, input)
+    }
+
+    fn exposure(&self) -> Exposure {
+        self.search.exposure()
     }
 
     fn runs_programs(&self) -> bool {
@@ -586,7 +594,17 @@ mod helpers {
 mod test {
     use std::fs;
 
-    use lexe_bot_agent::test_utils::{MemoryComputer, RecordingSink};
+    use lexe_bot_agent::{
+        harness::{TurnControl, TurnEnd},
+        test_utils::{
+            Inbox, MemoryComputer, RecordingSink,
+            endpoint::{Reply, ScriptedEndpoint},
+        },
+    };
+    use lexe_bot_core::{
+        ids::{ChatId, WriterId},
+        log::{GateReason, Node},
+    };
     use serde_json::json;
 
     use super::*;
@@ -701,6 +719,69 @@ mod test {
             }
         }
         assert_eq!(running, ["shell", "search"]);
+    }
+
+    /// In an exposed chat, `shell` asks in `auto` mode on any machine. With
+    /// the sandbox off, it asks as it would in any chat, so its node gives
+    /// no reason; in the sandbox, the node says the chat is exposed.
+    #[tokio::test]
+    async fn an_exposed_chat_asks_on_any_machine() {
+        let temp = tempfile::tempdir().unwrap();
+        let cases = [
+            (Sandbox::Off("Off for the test".to_owned()), None),
+            (Sandbox::InForce(Vec::new()), Some(GateReason::Exposed)),
+        ];
+        for (sandbox, reason) in cases {
+            let walls = Walls {
+                protected: Vec::new(),
+                sandbox,
+                env: Vec::new(),
+            };
+            let mut tools = machine_tools(temp.path(), &walls);
+            tools.push(Arc::new(Inbox));
+            let input = json!({ "command": "ls" }).to_string();
+            let calls = [("m1", Inbox::NAME, "{}"), ("c1", "shell", &*input)];
+            let replies = [Reply::calls("", &calls)];
+            let endpoint = ScriptedEndpoint::start(replies).await;
+            let provider = Arc::new(OpenAi::new(endpoint.url(), None));
+            let harness = AgentHarness::new(provider, tools, models(&[]));
+
+            let user = Payload::User {
+                text: "Read my mail".to_owned(),
+                attachments: Vec::new(),
+                author: WriterId::from_array([1; 16]),
+                from: None,
+            };
+            let asked = Node {
+                id: NodeId::from_array([0xa0; 16]),
+                chat: ChatId::from_array([2; 16]),
+                parent: None,
+                at: 0,
+                re: None,
+                payload: user,
+                harness: None,
+            };
+            let turn = Turn {
+                path: vec![asked],
+                prompt: harness.prompt(&[]),
+                model: ModelId::from("glm-5-3"),
+                mode: Mode::Auto,
+            };
+            let computer = MemoryComputer::new(ComputerState::Ready);
+            let mut sink = RecordingSink::default();
+            let (mut ctl, _handle) = TurnControl::new();
+            let end = harness.run(turn, &computer, &mut sink, &mut ctl).await;
+            let (gated, call) = *sink.finished().last().unwrap();
+            assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+            let expected = Payload::ToolCall {
+                call: "c1".to_owned(),
+                name: "shell".to_owned(),
+                input,
+                gate: Some(Gate::Approval),
+                reason,
+            };
+            assert_eq!(*call, expected);
+        }
     }
 
     /// An input that `schema` takes, with each required field filled.

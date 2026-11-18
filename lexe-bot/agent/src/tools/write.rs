@@ -5,7 +5,9 @@ use lexe_bot_core::log::{Gate, Mode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::tools::{Tool, ToolContext, ToolError, args, changes, path};
+use crate::tools::{
+    Exposure, Tool, ToolContext, ToolError, args, changes, path,
+};
 
 pub struct WriteTool;
 
@@ -46,6 +48,10 @@ impl Tool for WriteTool {
 
     fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
         changes(mode)
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
     }
 
     fn snippet(&self) -> Option<&str> {

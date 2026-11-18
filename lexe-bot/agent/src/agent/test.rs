@@ -29,7 +29,7 @@ use crate::{
     harness::{Approval, SinkError, Steer, TurnHandle},
     provider::{ResponseStream, openai::OpenAi},
     test_utils::{
-        ExecOutput, MemoryComputer, RecordingSink, SinkEvent,
+        ExecOutput, Inbox, MemoryComputer, RecordingSink, SinkEvent,
         endpoint::{Reply, ScriptedEndpoint},
     },
 };
@@ -73,6 +73,11 @@ fn user(text: &str) -> Payload {
 
 /// `path` with a user node of `text`, under id `byte…byte`, after it.
 fn asked_after(path: &[Node], byte: u8, text: &str) -> Vec<Node> {
+    appended(path, byte, user(text))
+}
+
+/// `path` with a node of `payload`, under id `byte…byte`, after it.
+fn appended(path: &[Node], byte: u8, payload: Payload) -> Vec<Node> {
     let mut path = path.to_vec();
     path.push(Node {
         id: NodeId::from_array([byte; 16]),
@@ -80,7 +85,7 @@ fn asked_after(path: &[Node], byte: u8, text: &str) -> Vec<Node> {
         parent: path.last().map(|node| node.id),
         at: 0,
         re: None,
-        payload: user(text),
+        payload,
         harness: None,
     });
     path
@@ -139,6 +144,10 @@ fn read(path: &str) -> String {
     json!({ "path": path }).to_string()
 }
 
+fn write(path: &str, content: &str) -> String {
+    json!({ "path": path, "content": content }).to_string()
+}
+
 /// What `sink` stored after `path`.
 fn payloads(sink: &RecordingSink) -> Vec<Payload> {
     sink.finished()
@@ -177,6 +186,17 @@ fn call(id: &str, name: &str, input: &str, gate: Option<Gate>) -> Payload {
         input: input.to_owned(),
         gate,
         reason: None,
+    }
+}
+
+/// A call gated as it is only in an exposed chat.
+fn exposed_call(id: &str, name: &str, input: &str) -> Payload {
+    Payload::ToolCall {
+        call: id.to_owned(),
+        name: name.to_owned(),
+        input: input.to_owned(),
+        gate: Some(Gate::Approval),
+        reason: Some(GateReason::Exposed),
     }
 }
 
@@ -667,6 +687,10 @@ impl Tool for Hang {
         None
     }
 
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
+    }
+
     async fn run(
         &self,
         _: Value,
@@ -1118,7 +1142,7 @@ fn the_prompt_lists_the_tools_and_their_rules() {
 }
 
 /// A tool whose calls wait for a signed approval if `signed`, and can't
-/// be cancelled once they run.
+/// be cancelled once they run. In an exposed chat, they ask.
 struct Pay {
     signed: bool,
     started: AtomicBool,
@@ -1151,6 +1175,10 @@ impl Tool for Pay {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         self.signed.then_some(Gate::SignedApproval)
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Asks
     }
 
     fn cancellable(&self) -> bool {
@@ -1188,6 +1216,10 @@ impl Tool for Says {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
     }
 
     async fn run(
@@ -1278,6 +1310,210 @@ async fn a_signed_gate_needs_a_signature() {
             }
         }
     }
+}
+
+// --- Exposed chats --- //
+
+/// The tools here, and one whose results expose the chat.
+fn exposing_tools() -> Vec<Arc<dyn Tool>> {
+    let mut tools = tools::builtin();
+    tools.push(Arc::new(Inbox));
+    tools
+}
+
+/// A chat whose turn in `auto` mode read mail, then answered: its path,
+/// and the sink of the turn.
+async fn read_mail() -> (Vec<Node>, RecordingSink) {
+    let calls = [("m1", Inbox::NAME, "{}")];
+    let replies = [Reply::calls("", &calls), Reply::text("Read")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, exposing_tools(), None);
+    let asked = asked("Read my mail");
+    let turn = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    (sink.path(&asked), sink)
+}
+
+/// The node of `call`, `(id, name, input)`, as a turn from `path` in `mode`
+/// stores it once the model makes it. The harness has `tools`, and its
+/// nodes' ids follow `sink`'s.
+async fn stored_call(
+    tools: Vec<Arc<dyn Tool>>,
+    path: Vec<Node>,
+    sink: &RecordingSink,
+    mode: Mode,
+    call: (&str, &str, &str),
+) -> Payload {
+    let replies = [Reply::calls("", &[call]), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, tools, None);
+    let next = turn(&harness, path, mode);
+    let after = RecordingSink::after(sink);
+    let (end, after, _) =
+        run(&harness, next, &computer(), after, nothing).await;
+    end.unwrap();
+    payloads(&after)[1].clone()
+}
+
+/// Once a chat is exposed, within the response that exposed it as well,
+/// `shell` asks in `auto` mode, and its node says why. It waits there
+/// through a restart, and runs once approved. A file write still follows
+/// the mode.
+#[tokio::test]
+async fn an_exposed_chat_asks_before_running_a_program() {
+    let calls = [
+        ("m1", Inbox::NAME, "{}"),
+        ("w1", "write", &*write("b.txt", "B")),
+        ("c1", "shell", &*shell("echo a")),
+    ];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let harness = harness_with(&endpoint, exposing_tools(), None);
+    let computer = computer();
+    let asked = asked("Read my mail");
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    let gated = sink.finished().last().unwrap().0;
+    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("m1", Inbox::NAME, "{}", None),
+            result("m1", Inbox::MAIL, false),
+            call("w1", "write", &write("b.txt", "B"), None),
+            result("w1", "Successfully wrote to b.txt", false),
+            exposed_call("c1", "shell", &shell("echo a")),
+        ]
+    );
+    assert!(computer.execs().is_empty());
+    let path = sink.path(&asked);
+
+    // Restarted without an approval, it still waits.
+    let again = turn(&harness, path.clone(), Mode::Auto);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, again, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+    assert!(after.finished().is_empty());
+
+    let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+    let harness = harness_with(&endpoint, exposing_tools(), None);
+    let approval = Approval {
+        node: NodeId::from_array([0xf2; 16]),
+        call: gated,
+        allow: true,
+        sig: None,
+    };
+    let approve = |handle: TurnHandle| {
+        assert!(handle.approve(approval.clone()));
+        async {}
+    };
+    let next = turn(&harness, path, Mode::Auto);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, next, &computer, after, approve).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(payloads(&after)[1], result("c1", "echo a", false));
+}
+
+/// In an exposed chat, a call that waits in any chat keeps its gate, a
+/// signed one as well, and its node gives no reason: `shell` in `ask`
+/// mode, and a signed payment. An unsigned one, which waits only there,
+/// says why.
+#[tokio::test]
+async fn an_exposed_chat_keeps_a_gate_of_the_mode_or_the_tool() {
+    let (read, sink) = read_mail().await;
+    let path = asked_after(&read, 0xb0, "Do it");
+
+    let echo = shell("echo a");
+    let tools = exposing_tools();
+    let made = ("c1", "shell", &*echo);
+    let stored = stored_call(tools, path.clone(), &sink, Mode::Ask, made);
+    let gate = Some(Gate::Approval);
+    assert_eq!(stored.await, call("c1", "shell", &echo, gate));
+
+    for signed in [true, false] {
+        let mut tools = exposing_tools();
+        tools.push(Pay::new(signed));
+        let made = ("p1", "pay", "{}");
+        let stored = stored_call(tools, path.clone(), &sink, Mode::Auto, made);
+        let expected = match signed {
+            true => call("p1", "pay", "{}", Some(Gate::SignedApproval)),
+            false => exposed_call("p1", "pay", "{}"),
+        };
+        assert_eq!(stored.await, expected);
+    }
+}
+
+/// Exposure is the path's. A summary leaves the result before it on the
+/// path, and a fork after the result holds it, so both are exposed. A rewind
+/// or an edit to before the result, or a fork there, isn't.
+#[tokio::test]
+async fn exposure_is_the_paths() {
+    let (read, sink) = read_mail().await;
+    let summary = Payload::Summary {
+        text: "The user's mail was read.".to_owned(),
+    };
+    let summarized = appended(&read, 0xb0, summary);
+    let summarized = asked_after(&summarized, 0xb1, "Do it");
+    // A fork's nodes are another chat's, after the parent's.
+    let fork = |path: &[Node], byte| {
+        let mut path = asked_after(path, byte, "Do it");
+        path.last_mut().unwrap().chat = ChatId::from_array([3; 16]);
+        path
+    };
+    let cases = [
+        (summarized, true),
+        (fork(&read, 0xb2), true),
+        (fork(&read[..1], 0xb3), false),
+        // Rewound to the user's message, then asked again.
+        (asked_after(&read[..1], 0xb4, "Do it"), false),
+        // The user's message, edited: a node beside it.
+        (asked_after(&[], 0xb5, "Do it"), false),
+    ];
+
+    let echo = shell("echo a");
+    for (path, exposed) in cases {
+        let made = ("c1", "shell", &*echo);
+        let stored =
+            stored_call(exposing_tools(), path, &sink, Mode::Auto, made);
+        let expected = match exposed {
+            true => exposed_call("c1", "shell", &echo),
+            false => call("c1", "shell", &echo, None),
+        };
+        assert_eq!(stored.await, expected);
+    }
+}
+
+/// A result of a tool this harness doesn't know, such as a later version's,
+/// exposes the chat; but not the error that answers a call of a tool there
+/// is none of.
+#[tokio::test]
+async fn an_unknown_tools_result_exposes_unless_an_error() {
+    let (read, sink) = read_mail().await;
+    let path = asked_after(&read, 0xb0, "Do it");
+    let echo = shell("echo a");
+    let made = ("c1", "shell", &*echo);
+    let stored = stored_call(tools::builtin(), path, &sink, Mode::Auto, made);
+    assert_eq!(stored.await, exposed_call("c1", "shell", &echo));
+
+    let calls = [("x1", "bash", &*echo), ("c1", "shell", &*echo)];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let turn = turn(&harness, asked("Do it"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&sink)[1..5],
+        [
+            call("x1", "bash", &echo, None),
+            result("x1", "Tool bash not found", true),
+            call("c1", "shell", &echo, None),
+            result("c1", "echo a", false),
+        ]
+    );
 }
 
 /// Two calls of a response with one id are two calls. Each runs once, in

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     computer::{ComputerError, EntryKind},
-    tools::{Tool, ToolContext, ToolError, args, path, truncate},
+    tools::{Exposure, Tool, ToolContext, ToolError, args, path, truncate},
 };
 
 /// How many entries are shown unless the model asks for more.
@@ -53,6 +53,10 @@ impl Tool for ListTool {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
     }
 
     fn snippet(&self) -> Option<&str> {

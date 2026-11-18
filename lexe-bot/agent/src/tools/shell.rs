@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::{
     computer::{Exec, ExecEvent, ExitStatus},
     tools::{
-        Tool, ToolContext, ToolError, args, changes,
+        Exposure, Tool, ToolContext, ToolError, args, changes,
         truncate::{self, Limit},
     },
 };
@@ -61,6 +61,10 @@ impl Tool for ShellTool {
 
     fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
         changes(mode)
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Asks
     }
 
     fn runs_programs(&self) -> bool {

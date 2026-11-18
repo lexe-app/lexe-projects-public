@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::tools::{Tool, ToolContext, ToolError, args, changes, path, read};
+use crate::tools::{
+    Exposure, Tool, ToolContext, ToolError, args, changes, path, read,
+};
 
 pub struct EditTool;
 
@@ -85,6 +87,10 @@ impl Tool for EditTool {
 
     fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
         changes(mode)
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
     }
 
     fn snippet(&self) -> Option<&str> {

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::tools::{
-    Tool, ToolContext, ToolError, args, path,
+    Exposure, Tool, ToolContext, ToolError, args, path,
     truncate::{self, Limit},
 };
 
@@ -61,6 +61,10 @@ impl Tool for ReadTool {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
     }
 
     fn snippet(&self) -> Option<&str> {

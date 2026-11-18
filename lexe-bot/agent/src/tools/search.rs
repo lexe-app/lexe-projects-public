@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     computer::{Exec, ExecEvent, ExitStatus},
-    tools::{self, Tool, ToolContext, ToolError, args, truncate},
+    tools::{self, Exposure, Tool, ToolContext, ToolError, args, truncate},
 };
 
 /// How many matches are shown unless the model asks for more.
@@ -89,6 +89,10 @@ impl Tool for SearchTool {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
     }
 
     fn runs_programs(&self) -> bool {

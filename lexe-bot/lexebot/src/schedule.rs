@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, str::FromStr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
-use lexe_bot_agent::tools::{Tool, ToolContext, ToolError};
+use lexe_bot_agent::tools::{Exposure, Tool, ToolContext, ToolError};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
@@ -367,6 +367,10 @@ impl Tool for CreateRoutine {
         helpers::gate_in_ask(mode)
     }
 
+    fn exposure(&self) -> Exposure {
+        Exposure::Asks
+    }
+
     /// A stop waits for it, as its append can't be dropped halfway.
     fn cancellable(&self) -> bool {
         false
@@ -434,6 +438,10 @@ impl Tool for ListRoutines {
         None
     }
 
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
+    }
+
     async fn run(
         &self,
         _: Value,
@@ -483,6 +491,10 @@ impl Tool for DeleteRoutine {
 
     fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
         helpers::gate_in_ask(mode)
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
     }
 
     /// A stop waits for it, as its append can't be dropped halfway.

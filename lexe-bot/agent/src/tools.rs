@@ -42,6 +42,10 @@ pub trait Tool: Send + Sync {
     /// What a call with `input` waits for before it runs, in `mode`.
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate>;
 
+    /// Its part in exposed chats, with no default, so that no tool is left
+    /// out.
+    fn exposure(&self) -> Exposure;
+
     /// A line on it for the system prompt's list of tools, if it is listed.
     fn snippet(&self) -> Option<&str> {
         None
@@ -71,6 +75,20 @@ pub trait Tool: Send + Sync {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError>;
+}
+
+/// A tool's part in exposed chats: those whose path holds text a stranger
+/// wrote, such as mail, which may tell the model to do what the user
+/// didn't ask.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Exposure {
+    /// Its results expose the chat.
+    Exposes,
+    /// In an exposed chat, its calls ask for approval in every mode, as it
+    /// runs a program or schedules a run.
+    Asks,
+    /// Neither: its calls follow the mode.
+    Neither,
 }
 
 /// What a running call acts through.
@@ -241,6 +259,11 @@ mod test {
             let changes = ["shell", "edit", "write"].contains(&tool.name());
             let runs = ["shell", "search"].contains(&tool.name());
             assert_eq!(tool.runs_programs(), runs, "{}", tool.name());
+            let exposure = match tool.name() {
+                "shell" => Exposure::Asks,
+                _ => Exposure::Neither,
+            };
+            assert_eq!(tool.exposure(), exposure, "{}", tool.name());
             let input = json!({});
             assert_eq!(tool.gate(Mode::Auto, &input), None);
             for mode in [Mode::Ask, Mode::Unknown] {
