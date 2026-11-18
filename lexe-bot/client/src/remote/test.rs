@@ -6205,6 +6205,7 @@ async fn wakes_and_provisions_the_cloud_home() {
             "home": home,
             "account": number,
             "account_pk": keys.1,
+            "connect_url": "http://bot.test/v1/fake/connect",
         })
     );
 }

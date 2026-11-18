@@ -597,13 +597,17 @@ impl Ctx {
         home: HomeId,
     ) -> Result<TenantService, TaskError> {
         let account = self.lock().account.clone().ok_or(TaskError::Stopped)?;
+        // Only dev's backend serves fakes of the providers.
+        let backend_url = &self.config.backend_url;
+        let connect_url = (self.config.environment == Environment::Dev)
+            .then(|| format!("{backend_url}/v1/fake/connect"));
         let config = self.with_keys(|keys| HomeConfig {
-            backend_url: self.config.backend_url.clone(),
+            backend_url: backend_url.clone(),
             provider_url: self.config.cloud_provider_url.clone(),
             home,
             account: account.number,
             account_pk: *keys.account.public_key(),
-            connect_url: None,
+            connect_url,
         })?;
         let config = serde_json::to_value(config).expect("Serializes");
         TenantService::new(Self::SERVICE.to_owned(), config)
