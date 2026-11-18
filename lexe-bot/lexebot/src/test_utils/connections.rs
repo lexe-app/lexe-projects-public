@@ -15,9 +15,12 @@ pub struct FakeConnections {
     /// Where every provider's API is.
     api_base: String,
     connections: Mutex<Vec<Connection>>,
-    tokens: Mutex<BTreeMap<ConnectionId, Result<String, TokenError>>>,
+    /// Each connection's access tokens: the first, until invalidated.
+    tokens: Mutex<BTreeMap<ConnectionId, Vec<Result<String, TokenError>>>>,
     /// The connections whose token was invalidated, in order.
     invalidated: Mutex<Vec<ConnectionId>>,
+    /// Why the home connects nothing, if it doesn't.
+    unavailable: Mutex<Option<String>>,
 }
 
 impl FakeConnections {
@@ -27,7 +30,13 @@ impl FakeConnections {
             connections: Mutex::new(Vec::new()),
             tokens: Mutex::new(BTreeMap::new()),
             invalidated: Mutex::new(Vec::new()),
+            unavailable: Mutex::new(None),
         }
+    }
+
+    /// Has the home connect nothing, as `why` says.
+    pub fn set_unavailable(&self, why: &str) {
+        *self.unavailable.lock().unwrap() = Some(why.to_owned());
     }
 
     /// Adds `connection`, whose access token is `token`.
@@ -36,8 +45,18 @@ impl FakeConnections {
         connection: Connection,
         token: Result<String, TokenError>,
     ) {
-        self.tokens.lock().unwrap().insert(connection.id, token);
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(connection.id, vec![token]);
         self.connections.lock().unwrap().push(connection);
+    }
+
+    /// Has `connection`'s token be `token` once its current one is
+    /// invalidated.
+    pub fn then(&self, connection: &ConnectionId, token: String) {
+        let mut tokens = self.tokens.lock().unwrap();
+        tokens.entry(*connection).or_default().push(Ok(token));
     }
 
     /// The connections whose token was invalidated, in order.
@@ -59,15 +78,26 @@ impl ConnectionSource for FakeConnections {
         connection: &ConnectionId,
     ) -> Result<AccessToken, TokenError> {
         let tokens = self.tokens.lock().unwrap();
-        let token = tokens.get(connection).ok_or(TokenError::NotConnected)?;
+        let token = tokens.get(connection).and_then(|tokens| tokens.first());
+        let token = token.ok_or(TokenError::NotConnected)?;
         token.clone().map(AccessToken::new)
     }
 
     fn invalidate(&self, connection: &ConnectionId) {
+        let mut tokens = self.tokens.lock().unwrap();
+        if let Some(tokens) = tokens.get_mut(connection)
+            && tokens.len() > 1
+        {
+            let _ = tokens.remove(0);
+        }
         self.invalidated.lock().unwrap().push(*connection);
     }
 
     fn api_base(&self, _: ConnectionProvider, _: Grant) -> Option<String> {
         Some(self.api_base.clone())
+    }
+
+    fn unavailable(&self) -> Option<String> {
+        self.unavailable.lock().unwrap().clone()
     }
 }

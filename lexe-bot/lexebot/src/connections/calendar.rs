@@ -1,5 +1,7 @@
 //! A calendar, as the agent's calendar tools see one at any provider.
 
+use std::fmt;
+
 use async_trait::async_trait;
 use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
@@ -149,6 +151,28 @@ pub struct EventChange {
     pub attendees: Option<Vec<Address>>,
     /// The account's own answer.
     pub response: Option<Response>,
+}
+
+impl EventTime {
+    /// `text`: a date, such as `2026-11-20`, or an RFC 3339 time with an
+    /// offset.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text.len() == 10 {
+            true => text.parse::<Date>().map(Self::Day).map_err(|_| {
+                format!("{text:?} isn't a date, such as 2026-11-20")
+            }),
+            false => Moment::parse(text).map(Self::At),
+        }
+    }
+}
+
+impl fmt::Display for EventTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Day(date) => write!(f, "{date}"),
+            Self::At(at) => write!(f, "{at}"),
+        }
+    }
 }
 
 impl Event {

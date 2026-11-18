@@ -27,7 +27,7 @@ use crate::{
     backend::{
         self, Backend, BackendError, Backoff, StartFunding, Unreachable,
     },
-    connections::{self, Connections},
+    connections::{self, ConnectionSource, Connections},
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -306,7 +306,11 @@ impl Running {
             secrets.clone(),
             Arc::new(funding),
         ));
-        let tools = schedule::tools(log.clone(), id);
+        let source = connections.clone() as Arc<dyn ConnectionSource>;
+        let tools = schedule::tools(log.clone(), id)
+            .into_iter()
+            .chain(connections::tools::tools(source))
+            .collect();
         let site = match &place {
             Place::Machine { state_dir, .. } =>
                 Site::Machine(wiring.walls(state_dir).await),

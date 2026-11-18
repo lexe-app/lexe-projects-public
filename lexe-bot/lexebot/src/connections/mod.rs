@@ -20,6 +20,7 @@ pub mod calendar;
 pub mod flow;
 pub mod google;
 pub mod mail;
+pub mod tools;
 
 mod html;
 mod mime;
@@ -88,6 +89,10 @@ pub trait ConnectionSource: Send + Sync {
         provider: ConnectionProvider,
         grant: Grant,
     ) -> Option<String>;
+
+    /// Why the home connects nothing now, if it doesn't: a machine home, or
+    /// one whose vault is unavailable.
+    fn unavailable(&self) -> Option<String>;
 
     /// The connection for `grant`: the one at `account`, an address, or else
     /// the only one that grants it.
@@ -1011,6 +1016,10 @@ impl ConnectionSource for Connections {
     ) -> Option<String> {
         let base = self.provider(provider)?.api_base(grant)?;
         Some(base.to_owned())
+    }
+
+    fn unavailable(&self) -> Option<String> {
+        self.closed()
     }
 }
 
