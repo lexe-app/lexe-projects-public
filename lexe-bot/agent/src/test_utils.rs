@@ -162,6 +162,7 @@ impl ScriptedHarness {
             name: "shell".to_owned(),
             input: serde_json::to_string(&input).expect("Serializes"),
             gate,
+            reason: None,
         };
         out.finish(node, payload, None).await?;
         match gate {
@@ -725,6 +726,7 @@ mod test {
             name: "shell".to_owned(),
             input: "{\"argv\":[\"echo\",\"hi\"]}".to_owned(),
             gate,
+            reason: None,
         };
         vec![path_node(0xa0, user), path_node(0xa1, call)]
     }

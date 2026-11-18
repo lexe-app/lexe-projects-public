@@ -176,6 +176,7 @@ fn call(id: &str, name: &str, input: &str, gate: Option<Gate>) -> Payload {
         name: name.to_owned(),
         input: input.to_owned(),
         gate,
+        reason: None,
     }
 }
 

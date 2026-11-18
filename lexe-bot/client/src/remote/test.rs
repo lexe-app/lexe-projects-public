@@ -1975,6 +1975,7 @@ impl Writer {
             name: "shell".to_owned(),
             input: r#"{"command":"date"}"#.to_owned(),
             gate: Some(Gate::Approval),
+            reason: None,
         };
         let mut id = None;
         for payload in [user, call] {

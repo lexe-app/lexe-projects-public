@@ -238,6 +238,7 @@ mod test {
             name: "write".to_owned(),
             input: format!("{{\"data\": \"{a}\"}}"),
             gate: None,
+            reason: None,
         };
         secrets.scrub_payload(&mut call);
         assert!(matches!(

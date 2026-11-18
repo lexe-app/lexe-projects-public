@@ -305,6 +305,10 @@ pub enum Payload {
         input: String,
         /// Set if the call waits for an approval node.
         gate: Option<Gate>,
+        /// Why it waits, if neither the mode nor the tool has it wait.
+        // compat: Calls from before reasons lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<GateReason>,
     },
     /// The user's answer to the gated tool call `call`, its parent.
     Approval {
@@ -339,6 +343,19 @@ pub enum Gate {
     /// ([`Request::approval_message`]).
     SignedApproval,
     /// A gate this version doesn't know, which no approval opens.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a tool call waits for an approval that neither the mode nor the
+/// tool has it wait for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateReason {
+    /// The chat is exposed: its path holds text a stranger wrote, such as
+    /// mail, and the call runs a program or schedules a run.
+    Exposed,
+    /// A reason this version doesn't know.
     #[serde(other)]
     Unknown,
 }
@@ -1144,6 +1161,7 @@ mod test {
                     name: "pay".to_owned(),
                     input: "{\"sats\": 1000}".to_owned(),
                     gate: Some(Gate::SignedApproval),
+                    reason: None,
                 },
                 json!({
                     "kind": "tool_call",
@@ -1151,6 +1169,23 @@ mod test {
                     "name": "pay",
                     "input": "{\"sats\": 1000}",
                     "gate": "signed_approval",
+                }),
+            ),
+            (
+                Payload::ToolCall {
+                    call: "call_2".to_owned(),
+                    name: "shell".to_owned(),
+                    input: "{\"command\": \"ls\"}".to_owned(),
+                    gate: Some(Gate::Approval),
+                    reason: Some(GateReason::Exposed),
+                },
+                json!({
+                    "kind": "tool_call",
+                    "call": "call_2",
+                    "name": "shell",
+                    "input": "{\"command\": \"ls\"}",
+                    "gate": "approval",
+                    "reason": "exposed",
                 }),
             ),
             (
@@ -1237,6 +1272,10 @@ mod test {
         assert_eq!(future::<Mode>(json!("yolo")), Mode::Unknown);
         assert_eq!(future::<Gate>(json!("biometric")), Gate::Unknown);
         assert_eq!(
+            future::<GateReason>(json!("forwarded")),
+            GateReason::Unknown
+        );
+        assert_eq!(
             future::<Schedule>(json!({ "kind": "sunrise", "lat": 52 })),
             Schedule::Unknown,
         );
@@ -1319,6 +1358,32 @@ mod test {
             ..routine()
         };
         assert_eq!(body, Body::Routine { routine, re: None });
+
+        let old = json!({
+            "kind": "tool_call",
+            "call": "call_1",
+            "name": "shell",
+            "input": "{}",
+            "gate": "approval",
+        });
+        let payload = serde_json::from_value::<Payload>(old).unwrap();
+        assert!(matches!(payload, Payload::ToolCall { reason: None, .. }));
+    }
+
+    /// A reader ignores the fields of a payload that it doesn't know, so one
+    /// from before a tool call's `reason` takes a call that has one.
+    #[test]
+    fn a_newer_writers_fields_are_ignored() {
+        let call = Payload::ToolCall {
+            call: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: Some(Gate::Approval),
+            reason: Some(GateReason::Exposed),
+        };
+        let mut later = serde_json::to_value(&call).unwrap();
+        later["origin"] = json!({ "kind": "mail", "from": "a@example.com" });
+        assert_eq!(serde_json::from_value::<Payload>(later).unwrap(), call);
     }
 
     /// Pins every request.

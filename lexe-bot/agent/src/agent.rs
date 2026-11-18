@@ -729,6 +729,7 @@ impl Run<'_> {
             name: call.name.clone(),
             input: call.arguments.text(),
             gate,
+            reason: None,
         };
         self.finish(item, payload, None).await?;
         Ok(item)

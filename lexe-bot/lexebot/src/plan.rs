@@ -766,6 +766,7 @@ mod test {
                 name: "pay".to_owned(),
                 input: "{\"sats\": 1000}".to_owned(),
                 gate,
+                reason: None,
             },
             harness: None,
         }

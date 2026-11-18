@@ -44,6 +44,7 @@ impl Harness for Pays {
                     name: Self::NAME.to_owned(),
                     input: Self::INPUT.to_owned(),
                     gate: Some(Gate::SignedApproval),
+                    reason: None,
                 };
                 out.finish(call, payload, None).await?;
                 Ok(TurnEnd::Approval { call })

@@ -589,6 +589,7 @@ mod test {
             name: "read".to_owned(),
             input: call(id).arguments.text(),
             gate,
+            reason: None,
         }
     }
 

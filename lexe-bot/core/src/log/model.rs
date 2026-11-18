@@ -1288,6 +1288,7 @@ mod test {
             name: "pay".to_owned(),
             input: "{}".to_owned(),
             gate,
+            reason: None,
         }
     }
 

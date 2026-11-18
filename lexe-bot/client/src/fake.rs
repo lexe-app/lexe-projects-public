@@ -2388,6 +2388,7 @@ impl Ctx {
             name: name.to_owned(),
             input,
             gate,
+            reason: None,
         };
         self.node(home, chat, id, payload, None);
         Ok(call)
@@ -3467,6 +3468,7 @@ impl<'a> Seeder<'a> {
             name: name.to_owned(),
             input: input.to_owned(),
             gate,
+            reason: None,
         });
         self.call = Some(id);
         call

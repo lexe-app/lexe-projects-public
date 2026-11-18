@@ -119,6 +119,7 @@ impl Renderer<'_> {
                 name,
                 input,
                 gate,
+                ..
             } => return self.tool_call(node, rest, call, name, input, *gate),
             Payload::Summary { text } => BlockContent::Summary {
                 node: node.id.to_string(),
@@ -959,6 +960,7 @@ mod test {
             name: "write".to_owned(),
             input: "{}".to_owned(),
             gate: Some(Gate::Approval),
+            reason: None,
         };
         let approve = |n: u8| Request::Approve {
             chat: chat(),
