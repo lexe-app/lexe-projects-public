@@ -350,6 +350,25 @@ fn each_tool_classifies_itself() {
     );
 }
 
+/// The prompt holds the guidelines once, and doesn't change with what is
+/// connected.
+#[tokio::test]
+async fn the_prompt_is_the_same_connected_or_not() {
+    let world = World::new().await;
+    let (harness, _endpoint) = world.harness(Vec::new()).await;
+    let unconnected = harness.prompt(&[]);
+    world.connect(&ada(), &[Grant::Mail, Grant::Calendar], MAIL);
+    let (harness, _endpoint) = world.harness(Vec::new()).await;
+    let connected = harness.prompt(&[]);
+    assert_eq!(connected.system, unconnected.system);
+    assert_eq!(connected.tools, unconnected.tools);
+    for rule in GUIDELINES {
+        assert_eq!(connected.system.matches(rule).count(), 1, "{rule}");
+    }
+    let names = ["offer_connection", "search_mail", "delete_event"];
+    assert!(names.iter().all(|name| connected.system.contains(name)));
+}
+
 /// After a result of `read_mail`, `list_calendars` or `update_event`, the
 /// chat is exposed: `shell` asks in `auto`, saying why.
 #[tokio::test]
@@ -1285,9 +1304,7 @@ async fn an_all_day_event_uses_dates() {
         (&json!("2026-11-20"), &json!("2026-11-21"), &json!(true))
     );
 
-    let trip = |start: &str, end: &str| {
-        json!({ "title": "Trip", "start": start, "end": end, "all_day": true })
-    };
+    let trip = |start: &str, end: &str| json!({ "title": "Trip", "start": start, "end": end, "all_day": true });
     let mixed = trip("2026-11-20", "2026-11-21T00:00:00Z");
     assert!(world.run("create_event", mixed).await.is_err());
     let backwards = trip("2026-11-21", "2026-11-20");
