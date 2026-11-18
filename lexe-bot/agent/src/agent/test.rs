@@ -1650,6 +1650,114 @@ async fn calls_with_one_id_run_once_each() {
     assert_eq!(computer.execs().len(), 1);
 }
 
+/// A tool that records an effect once it has done its work, then fails
+/// if its input says to.
+struct Sends;
+
+#[async_trait]
+impl Tool for Sends {
+    fn name(&self) -> &str {
+        "send"
+    }
+
+    fn description(&self) -> &str {
+        "Sends a note"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    fn exposure(&self) -> Exposure {
+        Exposure::Neither
+    }
+
+    fn cancellable(&self) -> bool {
+        false
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        let detail = json!({ "to": input["to"] });
+        cx.effect("Sent a note".to_owned(), detail);
+        match input["fail"].as_bool() {
+            Some(true) =>
+                Err(ToolError::Failed("Sent, then failed".to_owned())),
+            _ => Ok("Sent".to_owned()),
+        }
+    }
+}
+
+/// A call's effects follow its result, whether it failed or not, and the
+/// model is sent nothing of them. The turn goes on after one, and from one
+/// when restarted there.
+#[tokio::test]
+async fn effects_follow_their_calls_results() {
+    let send = |to: &str, fail: bool| json!({ "to": to, "fail": fail });
+    let (a, b) = (send("a", false).to_string(), send("b", true).to_string());
+    let calls = [("c1", "send", &*a), ("c2", "send", &*b)];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let tools = vec![Arc::new(Sends) as Arc<dyn Tool>];
+    let harness = harness_with(&endpoint, tools.clone(), None);
+    let computer = computer();
+    let asked = asked("Send");
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let effect = |to: &str| Payload::Effect {
+        what: "Sent a note".to_owned(),
+        detail: json!({ "to": to }),
+    };
+    assert_eq!(
+        payloads(&sink),
+        [
+            assistant(""),
+            call("c1", "send", &a, None),
+            result("c1", "Sent", false),
+            effect("a"),
+            call("c2", "send", &b, None),
+            result("c2", "Sent, then failed", true),
+            effect("b"),
+            assistant("Done"),
+        ]
+    );
+    assert_eq!(
+        messages(&endpoint, 1)[1..],
+        [
+            calling("", &calls),
+            tool_message("c1", "Sent"),
+            tool_message("c2", "Sent, then failed"),
+        ]
+    );
+
+    // Restarted after the first call's effect, it runs the second.
+    let cut = sink.path(&asked)[..5].to_vec();
+    let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+    let harness = harness_with(&endpoint, tools, None);
+    let again = turn(&harness, cut, Mode::Auto);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, again, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&after),
+        [
+            call("c2", "send", &b, None),
+            result("c2", "Sent, then failed", true),
+            effect("b"),
+            assistant("Done"),
+        ]
+    );
+}
+
 /// Whether `node` seals into a record, as a home writes it.
 fn seals(node: &Node) -> bool {
     let agent = AgentSecret::new(Secret::new([7; 32]));

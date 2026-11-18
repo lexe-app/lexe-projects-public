@@ -96,6 +96,9 @@ pub struct ToolContext<'a> {
     computer: &'a dyn Computer,
     out: &'a mut dyn TurnSink,
     item: NodeId,
+    /// What the call did that can't be taken back, as `(what, detail)`, in
+    /// order.
+    effects: Vec<(String, Value)>,
 }
 
 /// Why a call failed.
@@ -120,6 +123,7 @@ impl<'a> ToolContext<'a> {
             computer,
             out,
             item,
+            effects: Vec::new(),
         }
     }
 
@@ -139,6 +143,20 @@ impl<'a> ToolContext<'a> {
     /// Streams more of the call's output to whoever watches the chat.
     pub fn output(&mut self, text: &str) {
         self.out.delta(self.item, DeltaField::ToolOutput, text);
+    }
+
+    /// Records something the call did that can't be taken back, such as a
+    /// mail sent, which the harness stores as an `effect` node after the
+    /// call's result. A tool records it once the other side has done it,
+    /// not before. `what` is a short sentence in the past tense, which a
+    /// UI shows as it is.
+    pub fn effect(&mut self, what: String, detail: Value) {
+        self.effects.push((what, detail));
+    }
+
+    /// The effects the call recorded, in order.
+    pub(crate) fn into_effects(self) -> Vec<(String, Value)> {
+        self.effects
     }
 }
 

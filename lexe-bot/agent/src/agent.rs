@@ -502,7 +502,8 @@ impl Run<'_> {
         }
     }
 
-    /// Runs `call`, whose node is stored, and stores its result.
+    /// Runs `call`, whose node is stored, and stores its result, then the
+    /// effects it recorded.
     async fn run_call(
         &mut self,
         call: &Call,
@@ -510,19 +511,21 @@ impl Run<'_> {
         input: Value,
     ) -> Result<Option<TurnEnd>, HarnessError> {
         let item = self.out.begin();
-        let outcome = {
+        let (outcome, effects) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item);
             let run = tool.run(input, &mut cx);
-            match tool.cancellable() {
+            let outcome = match tool.cancellable() {
                 true => self.ctl.until_stopped(run).await,
                 // A stop waits for it, and ends the turn after it.
                 false => Some(run.await),
-            }
+            };
+            (outcome, cx.into_effects())
         };
         let (text, ended) = match outcome {
             None => {
                 self.result(Some(item), call, reason::STOPPED, Ended::Halted)
                     .await?;
+                self.effects(effects).await?;
                 return self.stop().await.map(Some);
             }
             Some(Ok(text)) => (text, Ended::Ran),
@@ -535,13 +538,28 @@ impl Run<'_> {
                     Ended::Halted,
                 )
                 .await?;
+                self.effects(effects).await?;
                 self.close(reason::UNAVAILABLE).await?;
                 return Err(ComputerError::Unavailable.into());
             }
             Some(Err(ToolError::Computer(e))) => (e.to_string(), Ended::Failed),
         };
         self.result(Some(item), call, &text, ended).await?;
+        self.effects(effects).await?;
         Ok(None)
+    }
+
+    /// Stores `effects`, a call's, after its result, in order.
+    async fn effects(
+        &mut self,
+        effects: Vec<(String, Value)>,
+    ) -> Result<(), HarnessError> {
+        for (what, detail) in effects {
+            let item = self.out.begin();
+            self.finish(item, Payload::Effect { what, detail }, None)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Stores `call`, the response's `index`th, and a result of `why`,
