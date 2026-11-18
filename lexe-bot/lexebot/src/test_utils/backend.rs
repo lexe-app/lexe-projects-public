@@ -1,8 +1,9 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
 //! a home uses: auth, the log, `home/start`, the alarm, usage, the relay's
-//! two ends and the vault; and those `lexebot login` uses: the password's
-//! two steps and `PUT /v1/homes`. It checks signatures and tokens but not
-//! scopes, and keeps one account.
+//! two ends, the connect flows and the vault; the providers' return route;
+//! and those `lexebot login` uses: the password's two steps and
+//! `PUT /v1/homes`. It checks signatures and tokens but not scopes, and
+//! keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
 //! killed between two of its records, and then drop them unapplied, and
@@ -31,13 +32,14 @@ use axum::{
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
-        BotErrorKind, ConnectClients, Empty, ErrorResponse, FlowResponse,
-        HomeQuery, HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart,
-        LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, MailedCode, Offer, Provider,
-        PutHomeRequest, PutVaultRequest, ReadQuery, ReadResponse, RelayEvent,
-        RelayMessage, SealedRecord, SignedPayload, SignedRequest, TokenMessage,
-        UsageReport, VaultResponse,
+        BotErrorKind, ConnectClients, ConnectReturn, Empty, ErrorResponse,
+        FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
+        HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
+        Offer, Provider, PutHomeRequest, PutVaultRequest, ReadQuery,
+        ReadResponse, RelayEvent, RelayMessage, SealedRecord, SignedPayload,
+        SignedRequest, TokenMessage, UsageReport, VaultResponse,
     },
     ids::{AccountNumber, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
@@ -169,8 +171,18 @@ struct Inner {
     /// Each client's end of the relay: its home, and its socket.
     clients: BTreeMap<u32, (HomeId, mpsc::UnboundedSender<Option<Vec<u8>>>)>,
     next_conn: u32,
+    /// The open connect flows, by state.
+    flows: BTreeMap<String, Flow>,
     /// Each home's vault, as last written.
     vaults: BTreeMap<HomeId, VaultResponse>,
+}
+
+/// An open connect flow.
+struct Flow {
+    home: HomeId,
+    expires_at: u64,
+    /// What the provider's redirect brought, once it came.
+    returned: Option<ConnectReturn>,
 }
 
 /// A code mailed to sign in, which redeems once, within its tries.
@@ -253,6 +265,8 @@ impl FakeBackend {
             .route("/v1/home/busy", put(busy))
             .route("/v1/relay/home", get(relay_home))
             .route("/v1/relay/client", get(relay_client))
+            .route("/v1/home/connect", post(open_flow).get(flow_return))
+            .route("/v1/connect/return", get(connect_return))
             .route("/v1/home/vault", get(vault).put(put_vault))
             .with_state(state.clone())
             .layer(middleware::from_fn_with_state(state.clone(), gone));
@@ -531,6 +545,16 @@ impl FakeBackend {
     /// Gives `clients` from `home/start`.
     pub fn set_connect(&self, clients: ConnectClients) {
         *self.state.connect.lock().unwrap() = clients;
+    }
+
+    /// How many connect flows are open.
+    pub fn open_flows(&self) -> usize {
+        self.state.inner.lock().unwrap().flows.len()
+    }
+
+    /// Ends every open connect flow, as their 10 minutes passing would.
+    pub fn expire_flows(&self) {
+        self.state.inner.lock().unwrap().flows.clear();
     }
 
     /// `home`'s vault, as last written.
@@ -1123,6 +1147,87 @@ async fn usage(
     }
     fake.inner.lock().unwrap().usage.push(report);
     Json(Empty {}).into_response()
+}
+
+/// Opens a flow for 10 minutes, at most 4 at once for a home.
+async fn open_flow(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<HomeConnectRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    let now = time::now_secs();
+    let mut inner = fake.inner.lock().unwrap();
+    inner.flows.retain(|_, flow| flow.expires_at > now);
+    let open = inner.flows.values().filter(|f| f.home == request.home);
+    if open.count() >= 4 {
+        return error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited);
+    }
+    let flow = Flow {
+        home: request.home,
+        expires_at: now + 600,
+        returned: None,
+    };
+    let expires_at = flow.expires_at;
+    inner.flows.insert(request.state, flow);
+    Json(HomeConnectResponse { expires_at }).into_response()
+}
+
+/// A flow's return, to the home that opened it: 204 until the provider's
+/// redirect came, and 404 for no open flow.
+async fn flow_return(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Query(query): Query<HomeConnectQuery>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    let inner = fake.inner.lock().unwrap();
+    let open = inner.flows.get(&query.state).filter(|flow| {
+        flow.home == query.home && flow.expires_at > time::now_secs()
+    });
+    match open {
+        None => error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
+        Some(Flow { returned: None, .. }) =>
+            StatusCode::NO_CONTENT.into_response(),
+        Some(Flow {
+            returned: Some(returned),
+            ..
+        }) => Json(returned.clone()).into_response(),
+    }
+}
+
+/// The providers' redirect: keeps the code, or the error, of an open flow,
+/// and answers the same page whatever it took.
+async fn connect_return(
+    State(fake): State<Arc<Fake>>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    let returned = match (query.get("code"), query.get("error")) {
+        (Some(code), _) => Some(ConnectReturn::Code { code: code.clone() }),
+        (None, Some(error)) => Some(ConnectReturn::Error {
+            error: error.clone(),
+            description: query.get("error_description").cloned(),
+        }),
+        (None, None) => None,
+    };
+    let mut inner = fake.inner.lock().unwrap();
+    let flow = query
+        .get("state")
+        .and_then(|state| inner.flows.get_mut(state));
+    if let Some(flow) = flow
+        && flow.returned.is_none()
+    {
+        flow.returned = returned;
+    }
+    let headers = [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ];
+    (headers, "Go back to lexe.bot.").into_response()
 }
 
 async fn vault(

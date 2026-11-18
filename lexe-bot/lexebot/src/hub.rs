@@ -1,7 +1,7 @@
 //! What the home tells its clients, through every session: the computer and
 //! each chat's run, the items still being made, which a client that starts
-//! watching mid-run gets so far, and what it can connect. None of it lasts;
-//! the log has everything that must.
+//! watching mid-run gets so far, and what it can connect and how each
+//! connect flow ended. None of it lasts; the log has everything that must.
 //!
 //! Each client has a queue of its own. A delta that finds it full is
 //! dropped, as the finished item makes up for it. Any other message that
@@ -17,11 +17,11 @@ use std::{
 };
 
 use lexe_bot_core::{
-    ids::{ChatId, NodeId},
+    ids::{ChatId, ConnectFlowId, NodeId},
     log::{Outcome, RecordRef},
     session::{
-        ComputerState, ConnectionsState, DeltaField, Run, RunState,
-        SandboxState, ToClient,
+        ComputerState, ConnectOutcome, ConnectionsState, DeltaField, Run,
+        RunState, SandboxState, ToClient,
     },
 };
 use tokio::sync::mpsc;
@@ -63,6 +63,9 @@ struct HubState {
     answered: VecDeque<(RecordRef, Outcome)>,
     /// What the home can connect.
     connections: ConnectionsState,
+    /// How the latest connect flows ended, which a client that comes back
+    /// gets: its device may have left it for the provider's page.
+    ended: VecDeque<(ConnectFlowId, ConnectOutcome)>,
 }
 
 struct Client {
@@ -97,6 +100,8 @@ impl Hub {
     const CUT_MARK: &str = "…";
     /// How many answers it remembers.
     const RECENT_ANSWERS: usize = 256;
+    /// How many flows' ends it remembers.
+    const RECENT_ENDS: usize = 16;
 
     pub fn new(computer: ComputerState, sandbox: Option<SandboxState>) -> Self {
         let state = HubState {
@@ -110,6 +115,7 @@ impl Hub {
             connections: ConnectionsState::Unavailable {
                 why: "Connections are starting".to_owned(),
             },
+            ended: VecDeque::new(),
         };
         Self {
             state: Mutex::new(state),
@@ -118,13 +124,18 @@ impl Hub {
     }
 
     /// Adds a client whose messages go to `tx`, with its id, and tells it
-    /// the status and what the home can connect.
+    /// the status, what the home can connect, and how its latest connect
+    /// flows ended.
     pub fn connect(&self, tx: mpsc::Sender<(ClientId, Outbound)>) -> ClientId {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut state = self.state.lock().unwrap();
         let connections = ToClient::Connections {
             state: state.connections.clone(),
         };
+        let ended = state.ended.iter().map(|(flow, outcome)| {
+            let (flow, outcome) = (*flow, outcome.clone());
+            ToClient::ConnectEnded { flow, outcome }
+        });
         let client = Client {
             id,
             tx,
@@ -133,6 +144,7 @@ impl Hub {
         };
         let fine = [state.status(), connections]
             .into_iter()
+            .chain(ended)
             .all(|message| client.send(message));
         if fine {
             state.clients.insert(id, client);
@@ -309,6 +321,20 @@ impl Hub {
         }
     }
 
+    /// Tells `client` alone `message`, returning whether it was there to
+    /// take it.
+    pub fn send_to(&self, client: ClientId, message: ToClient) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(to) = state.clients.get(&client) else {
+            return false;
+        };
+        let sent = to.send(message);
+        if !sent {
+            state.clients.remove(&client);
+        }
+        sent
+    }
+
     /// The home can now connect as `connections` says.
     pub fn set_connections(&self, connections: ConnectionsState) {
         let mut state = self.state.lock().unwrap();
@@ -319,6 +345,20 @@ impl Hub {
                 .clients
                 .retain(|_, client| client.send(message.clone()));
         }
+    }
+
+    /// Connect flow `flow` ended with `outcome`, which every client hears:
+    /// only the device that started it knows its id.
+    pub fn connect_ended(&self, flow: ConnectFlowId, outcome: ConnectOutcome) {
+        let mut state = self.state.lock().unwrap();
+        if state.ended.len() == Self::RECENT_ENDS {
+            state.ended.pop_front();
+        }
+        state.ended.push_back((flow, outcome.clone()));
+        let message = ToClient::ConnectEnded { flow, outcome };
+        state
+            .clients
+            .retain(|_, client| client.send(message.clone()));
     }
 
     /// Request `re` was answered with `outcome`.

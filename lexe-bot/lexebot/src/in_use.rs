@@ -10,13 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Whether the home is in use: a turn runs, or a person acted within
-/// [`Self::PERSON_WINDOW`]. A turn waiting at a gate for its approval
-/// doesn't run, and nobody may be there to give it.
+/// Whether the home is in use: a turn runs, a connect flow is open, or a
+/// person acted within [`Self::PERSON_WINDOW`]. A turn waiting at a gate for
+/// its approval doesn't run, and nobody may be there to give it.
 #[derive(Default)]
 pub struct InUse {
-    /// How many turns run now.
-    turns: AtomicUsize,
+    /// How many turns run, and connect flows are open, now.
+    busy: AtomicUsize,
     /// When a person last acted: a session's focus, typing or stop, or a
     /// request a device wrote.
     person_at: Mutex<Option<Instant>>,
@@ -24,8 +24,8 @@ pub struct InUse {
     reported_at: Mutex<Option<Instant>>,
 }
 
-/// A running turn, until dropped.
-pub struct RunningTurn<'a>(&'a InUse);
+/// A running turn or an open flow, until dropped.
+pub struct Busy<'a>(&'a InUse);
 
 impl InUse {
     /// How long after a person's latest act the home stays in use.
@@ -40,9 +40,18 @@ impl InUse {
     }
 
     /// Notes a turn that runs until the guard drops.
-    pub fn turn(&self) -> RunningTurn<'_> {
-        self.turns.fetch_add(1, Ordering::Relaxed);
-        RunningTurn(self)
+    pub fn turn(&self) -> Busy<'_> {
+        self.busy()
+    }
+
+    /// Notes a connect flow open until the guard drops.
+    pub fn flow(&self) -> Busy<'_> {
+        self.busy()
+    }
+
+    fn busy(&self) -> Busy<'_> {
+        self.busy.fetch_add(1, Ordering::Relaxed);
+        Busy(self)
     }
 
     /// Whether a report is due at `now`: the home is in use, and hasn't
@@ -66,16 +75,16 @@ impl InUse {
     /// Whether the home is in use at `now`.
     pub fn at(&self, now: Instant) -> bool {
         let person_at = *self.person_at.lock().unwrap();
-        self.turns.load(Ordering::Relaxed) > 0
+        self.busy.load(Ordering::Relaxed) > 0
             || person_at.is_some_and(|at| {
                 now.saturating_duration_since(at) < Self::PERSON_WINDOW
             })
     }
 }
 
-impl Drop for RunningTurn<'_> {
+impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        self.0.turns.fetch_sub(1, Ordering::Relaxed);
+        self.0.busy.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -84,17 +93,17 @@ mod test {
     use super::*;
 
     #[test]
-    fn in_use_while_a_turn_runs_and_after_a_person_acts() {
+    fn in_use_while_a_turn_runs_or_a_flow_is_open_and_after_a_person_acts() {
         let in_use = InUse::default();
         let t = Instant::now();
         assert!(!in_use.at(t));
 
         let turn = in_use.turn();
-        let other = in_use.turn();
+        let flow = in_use.flow();
         assert!(in_use.at(t + Duration::from_secs(86_400)));
         drop(turn);
         assert!(in_use.at(t));
-        drop(other);
+        drop(flow);
         assert!(!in_use.at(t));
 
         // A late note doesn't move the latest act back.

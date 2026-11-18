@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     agent::Agent,
     backend::Backend,
-    connections::Connections,
+    connections::{Connections, flow},
     hub::{ClientId, Hub},
     in_use::InUse,
     lanes::LaneKey,
@@ -180,7 +180,11 @@ impl Home {
         // itself, as a `watch` when it reconnects.
         let acted = matches!(
             message,
-            ToHome::Focus { .. } | ToHome::Typing { .. } | ToHome::Stop { .. }
+            ToHome::Focus { .. }
+                | ToHome::Typing { .. }
+                | ToHome::Stop { .. }
+                | ToHome::Connect { .. }
+                | ToHome::ConnectCancel { .. }
         );
         if acted {
             self.in_use.person_acted(Instant::now());
@@ -189,13 +193,17 @@ impl Home {
             ToHome::Watch { chat } => self.hub.watch(client, chat),
             ToHome::Typing { chat } => self.prefill(chat),
             ToHome::Stop { chat } => self.stop(chat),
+            ToHome::Connect {
+                flow,
+                provider,
+                grants,
+            } => flow::begin(self, client, flow, provider, grants),
+            ToHome::ConnectCancel { flow } => self.connections.cancel(&flow),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
-            | ToHome::Connect { .. }
-            | ToHome::ConnectCancel { .. }
             | ToHome::Unknown => (),
         }
     }

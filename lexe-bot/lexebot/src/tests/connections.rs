@@ -1,26 +1,28 @@
-//! Google's connections: the vault, squared with the log at each start;
-//! disconnecting; and access tokens, against the fake backend and the fake
-//! of Google's OAuth.
+//! Connecting Google: the vault, squared with the log at each start;
+//! disconnecting; access tokens; and the flow, against the fake backend and
+//! the fake of Google's OAuth.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future;
 use lexe_bot_core::{
     api::{ConnectClients, SealedVault, VaultResponse},
-    ids::ConnectionId,
+    ids::{ConnectFlowId, ConnectionId},
     log::{Connection, ConnectionProvider, ConnectionState, Grant},
-    session::ConnectionsState,
+    session::{ConnectOutcome, ConnectionsState, ToHome},
     vault::{OAuthEntry, Vault, VaultEntry, VaultKey},
 };
+use reqwest::Url;
 use serde_json::json;
 
 use super::*;
 use crate::{
     connections::{ConnectionSource, TokenError},
-    test_utils::google::{FakeGoogle, GoogleAccount},
+    test_utils::google::{Consent, FakeGoogle, GoogleAccount},
 };
 
 const MAIL: &str = "https://www.googleapis.com/auth/gmail.readonly";
+const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
 
 // --- The vault --- //
 
@@ -95,8 +97,10 @@ async fn an_unreadable_vault_waits_for_no_connection_left() {
     let (running, _) = world.start(Vec::new()).await;
     let mut client = Client::new(&running);
     let why = "This home's connections don't open".to_owned();
-    let unavailable = ConnectionsState::Unavailable { why };
+    let unavailable = ConnectionsState::Unavailable { why: why.clone() };
     client.connections(unavailable).await;
+    let flow = client.begin(&[Grant::Mail]);
+    assert_eq!(client.ended(flow).await, ConnectOutcome::Failed { why });
 
     let re = world.disconnect(ada.connection);
     world.answered(re).await;
@@ -108,6 +112,12 @@ async fn an_unreadable_vault_waits_for_no_connection_left() {
     assert_eq!(google.revocations(), 0);
     client.connections(ready()).await;
     assert_eq!(world.backend.vault(&world.home), unreadable);
+
+    google.consent(give(bob()));
+    connected(client.connect(&[Grant::Mail]).await);
+    let (version, vault) = world.vault();
+    assert_eq!(version, 2);
+    assert_eq!(entries(&vault)[0].subject, bob().subject);
     running.stop().await;
 }
 
@@ -239,6 +249,159 @@ async fn a_machine_home_connects_nothing() {
     running.stop().await;
 }
 
+// --- The flow --- //
+
+/// A flow asks Google for the grants' scopes, offline, with PKCE, to
+/// redirect to the backend. The home redeems the code, keeps the token in
+/// its vault, sealed, then writes the connection; and every token is one of
+/// its secrets.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_connects_google() {
+    let (world, google) = world().await;
+    google.consent(give(ada()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+
+    let (flow, url) = client.open(&[Grant::Mail, Grant::Calendar]).await;
+    let url = Url::parse(&url).unwrap();
+    let authorize = format!("{}/google/o/oauth2/v2/auth", google.url);
+    assert_eq!(url.as_str().split('?').next(), Some(authorize.as_str()));
+    let query = url.query_pairs().into_owned().collect::<BTreeMap<_, _>>();
+    let redirect_uri = format!("{}/v1/connect/return", world.backend.url);
+    assert_eq!(query["client_id"], google.client.client_id);
+    assert_eq!(query["redirect_uri"], redirect_uri);
+    assert_eq!(query["response_type"], "code");
+    assert_eq!(query["access_type"], "offline");
+    assert_eq!(query["include_granted_scopes"], "true");
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["state"].len(), 64);
+    let scopes = query["scope"].split(' ').collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from([
+        "openid",
+        "email",
+        MAIL,
+        "https://www.googleapis.com/auth/gmail.compose",
+        CALENDAR,
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    ]);
+    assert_eq!(scopes, expected);
+
+    browse(url.as_str()).await;
+    let id = connected(client.ended(flow).await);
+    let connection = world.connection(id, |_| true).await;
+    assert_eq!(connection.home, world.home);
+    assert_eq!(connection.provider, ConnectionProvider::Google);
+    assert_eq!(connection.address, "ada@example.com");
+    assert_eq!(connection.grants, [Grant::Mail, Grant::Calendar]);
+    assert_eq!(connection.state, ConnectionState::Connected);
+
+    let (version, vault) = world.vault();
+    assert_eq!(version, 1);
+    let [entry] = entries(&vault)[..] else {
+        panic!("Not one entry")
+    };
+    assert_eq!(entry.connection, id);
+    assert_eq!(entry.subject, ada().subject);
+    assert!(entry.scopes.iter().any(|scope| scope == CALENDAR));
+    assert!(google.is_live(&entry.refresh_token));
+
+    // The code's access token serves, unrefreshed.
+    let connections = &running.home.connections;
+    let token = connections.access_token(&id).await.unwrap();
+    assert_eq!(google.refreshes(), 0);
+    let secrets = [
+        entry.refresh_token.as_str(),
+        token.expose(),
+        google.client.client_secret.as_str(),
+    ];
+    for secret in secrets {
+        assert_eq!(running.home.secrets.scrub(secret), "[secret]");
+    }
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
+/// Connecting an account the home has again keeps its connection, with the
+/// new token and the grants it covers, which Google's add to the old; and
+/// mends it if broken. A disconnected one stays so, and the account
+/// connects anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_account_keeps_its_connection() {
+    let (mut world, google) = world().await;
+    google.consent(give(ada()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let first = world.vault().1;
+    let again = connected(client.connect(&[Grant::Calendar]).await);
+    assert_eq!(again, id);
+    let both = [Grant::Mail, Grant::Calendar];
+    world
+        .until("both grants", |model| {
+            (model.connection(&id)?.grants == both).then_some(())
+        })
+        .await;
+    let (version, vault) = world.vault();
+    assert_eq!(version, 2);
+    let [entry] = entries(&vault)[..] else {
+        panic!("Not one entry")
+    };
+    assert_eq!(entry.connection, id);
+    assert_ne!(entry.refresh_token, entries(&first)[0].refresh_token);
+
+    // Broken, it is mended, with the grants of its new token.
+    google.revoke_account(&ada().subject);
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    assert!(connections.access_token(&id).await.is_err());
+    world.connection(id, is_broken).await;
+    assert_eq!(connected(client.connect(&[Grant::Mail]).await), id);
+    let connected_now =
+        |state: &ConnectionState| *state == ConnectionState::Connected;
+    let mended = world.connection(id, connected_now).await;
+    assert_eq!(mended.grants, [Grant::Mail]);
+
+    let re = world.disconnect(id);
+    world.answered(re).await;
+    let anew = connected(client.connect(&[Grant::Mail]).await);
+    assert_ne!(anew, id);
+    assert_clean(&world.model(), &world.home);
+    running.stop().await;
+}
+
+/// A flow that fails says why and connects nothing: the user said no, or
+/// left a grant's scope unticked. One whose time runs out expires.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_flow_says_why() {
+    let (world, google) = world().await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+
+    google.consent(Consent::Deny);
+    let why = "You said no at Google, so nothing was connected".to_owned();
+    let outcome = client.connect(&[Grant::Mail]).await;
+    assert_eq!(outcome, ConnectOutcome::Failed { why });
+
+    google.consent(Consent::Give {
+        account: ada(),
+        unticked: vec![CALENDAR.to_owned()],
+    });
+    let outcome = client.connect(&[Grant::Mail, Grant::Calendar]).await;
+    let ConnectOutcome::Failed { why } = outcome else {
+        panic!("Not failed: {outcome:?}")
+    };
+    assert!(why.contains("your calendar was left unticked"), "{why}");
+
+    let (flow, _) = client.open(&[Grant::Mail]).await;
+    world.backend.expire_flows();
+    assert_eq!(client.ended(flow).await, ConnectOutcome::Expired);
+
+    assert_eq!(world.model().connections().count(), 0);
+    assert_eq!(world.vault().0, 0);
+    running.stop().await;
+}
+
 // --- Helpers --- //
 
 /// A cloud home's world, whose backend gives Google's client, and whose
@@ -268,6 +431,14 @@ fn bob() -> GoogleAccount {
     GoogleAccount::new("1002", "bob@example.com")
 }
 
+/// Signs in as `account`, ticking every scope.
+fn give(account: GoogleAccount) -> Consent {
+    Consent::Give {
+        account,
+        unticked: Vec::new(),
+    }
+}
+
 fn ready() -> ConnectionsState {
     ConnectionsState::Ready {
         providers: vec![ConnectionProvider::Google],
@@ -282,24 +453,50 @@ fn vault_of(entries: &[&OAuthEntry]) -> Vault {
     }
 }
 
+/// The OAuth entries of `vault`.
+fn entries(vault: &Vault) -> Vec<&OAuthEntry> {
+    let entries = vault.entries.iter().filter_map(|entry| match entry {
+        VaultEntry::OAuth(entry) => Some(entry),
+        VaultEntry::Unknown(_) => None,
+    });
+    entries.collect()
+}
+
 fn is_broken(state: &ConnectionState) -> bool {
     matches!(state, ConnectionState::Broken { .. })
 }
 
+fn connected(outcome: ConnectOutcome) -> ConnectionId {
+    match outcome {
+        ConnectOutcome::Connected { connection } => connection,
+        outcome => panic!("Not connected: {outcome:?}"),
+    }
+}
+
+/// Follows `url`, Google's, to the backend's return route, as a browser
+/// would.
+async fn browse(url: &str) {
+    let redirect = FakeGoogle::sign_in(url).await;
+    let page = reqwest::get(redirect).await.unwrap();
+    assert!(page.status().is_success());
+}
+
 /// A device in the home's session.
-struct Client {
+struct Client<'a> {
+    running: &'a Running,
+    id: ClientId,
     rx: mpsc::Receiver<(ClientId, Outbound)>,
 }
 
-impl Client {
-    fn new(running: &Running) -> Self {
+impl<'a> Client<'a> {
+    fn new(running: &'a Running) -> Self {
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
-        running.home.hub.connect(tx);
-        Self { rx }
+        let id = running.home.hub.connect(tx);
+        Self { running, id, rx }
     }
 
     /// A client, once the home can connect Google.
-    async fn ready(running: &Running) -> Self {
+    async fn ready(running: &'a Running) -> Self {
         let mut client = Self::new(running);
         client.connections(ready()).await;
         client
@@ -335,6 +532,48 @@ impl Client {
             _ => None,
         })
         .await;
+    }
+
+    /// Starts a flow for `grants` at Google.
+    fn begin(&self, grants: &[Grant]) -> ConnectFlowId {
+        let flow = ConnectFlowId::from_rng(&mut SysRng::new());
+        let connect = ToHome::Connect {
+            flow,
+            provider: ConnectionProvider::Google,
+            grants: grants.to_vec(),
+        };
+        self.running.home.take(self.id, connect);
+        flow
+    }
+
+    /// Starts a flow for `grants`, and waits for its URL.
+    async fn open(&mut self, grants: &[Grant]) -> (ConnectFlowId, String) {
+        let flow = self.begin(grants);
+        let url = self
+            .until("the flow's URL", |message| match message {
+                ToClient::ConnectOpen { flow: f, url, .. } if f == flow =>
+                    Some(url.display().to_owned()),
+                _ => None,
+            })
+            .await;
+        (flow, url)
+    }
+
+    async fn ended(&mut self, flow: ConnectFlowId) -> ConnectOutcome {
+        self.until("the flow's end", |message| match message {
+            ToClient::ConnectEnded { flow: f, outcome } if f == flow =>
+                Some(outcome),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Runs a flow for `grants` through Google's fake, as the browser
+    /// would, to its end.
+    async fn connect(&mut self, grants: &[Grant]) -> ConnectOutcome {
+        let (flow, url) = self.open(grants).await;
+        browse(&url).await;
+        self.ended(flow).await
     }
 }
 

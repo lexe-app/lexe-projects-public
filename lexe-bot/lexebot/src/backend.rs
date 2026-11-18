@@ -17,12 +17,13 @@ use futures_util::SinkExt;
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthRequest,
-        AuthResponse, BotErrorKind, ErrorCode, ErrorResponse, FlowResponse,
-        HomeQuery, HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart,
-        LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, PutHomeRequest, PutVaultRequest,
-        ReadQuery, ReadResponse, SealedRecord, SignedPayload, SignedRequest,
-        TokenMessage, UsageReport, VaultResponse,
+        AuthResponse, BotErrorKind, ConnectReturn, ErrorCode, ErrorResponse,
+        FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
+        HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+        PutHomeRequest, PutVaultRequest, ReadQuery, ReadResponse, SealedRecord,
+        SignedPayload, SignedRequest, TokenMessage, UsageReport, VaultResponse,
     },
     ids::HomeId,
     seal::MAX_RECORD_LEN,
@@ -423,6 +424,40 @@ impl Backend {
         Ok(())
     }
 
+    /// Opens a connect flow at the backend, which the provider's redirect
+    /// will name by `state`.
+    pub async fn home_connect(
+        &self,
+        home: HomeId,
+        state: &str,
+    ) -> Result<HomeConnectResponse, BackendError> {
+        let body = HomeConnectRequest {
+            home,
+            state: state.to_owned(),
+        };
+        self.call(Method::POST, "/v1/home/connect", &body, Self::MAX_BODY)
+            .await
+    }
+
+    /// What the provider's redirect brought for the flow of `state`, once
+    /// it came. An error doesn't quote the URL, whose query has the state.
+    pub async fn connect_return(
+        &self,
+        home: HomeId,
+        state: &str,
+    ) -> Result<Option<ConnectReturn>, BackendError> {
+        let query = HomeConnectQuery {
+            home,
+            state: state.to_owned(),
+        };
+        let path = "/v1/home/connect";
+        let polled = self.call(Method::GET, path, &query, Self::MAX_BODY).await;
+        polled.map_err(|e| match e {
+            BackendError::Http(e) => BackendError::Http(e.without_url()),
+            e => e,
+        })
+    }
+
     /// The home's vault, as last written.
     pub async fn vault(
         &self,
@@ -585,12 +620,15 @@ impl Backend {
     }
 
     /// `response`'s JSON, if it succeeded and its body is at most `max`
-    /// bytes, or the error it carries.
+    /// bytes, or the error it carries. A 204 reads as `null`.
     async fn parse<R: DeserializeOwned>(
         response: reqwest::Response,
         max: usize,
     ) -> Result<R, BackendError> {
         let status = response.status();
+        if status == StatusCode::NO_CONTENT {
+            return Ok(serde_json::from_slice(b"null")?);
+        }
         if status.is_success() {
             let body = Self::body(response, max).await?;
             return Ok(serde_json::from_slice(&body)?);
