@@ -1,10 +1,15 @@
-//! A fake of Google's OAuth, in process, after Google's "Using OAuth 2.0
-//! for Web Server Applications" and its OpenID Connect page: authorization,
-//! which redirects at once as the test's consent says; the token endpoint,
-//! for a code with PKCE (S256) and for a refresh token, with the client's
-//! secret checked strictly; and revocation, which ends every grant of the
-//! account's at once. Its routes are under `/google`, Google's paths after
-//! it, as a config's `connect_url` puts them.
+//! A fake of Google, in process: its OAuth, after Google's "Using OAuth 2.0
+//! for Web Server Applications" and its OpenID Connect page, and the part
+//! of Gmail ([`gmail`]) and Calendar ([`calendar`]) that `lexebot` calls.
+//! Authorization redirects at once as the test's consent says; the token
+//! endpoint takes a code with PKCE (S256) or a refresh token, with the
+//! client's secret checked strictly; revocation ends every grant of the
+//! account's at once. Gmail and Calendar check the bearer token and its
+//! scopes, answering Google's own 401 and 403, and fail the next write as
+//! a test says ([`WriteFailure`]). Its routes are under `/google`, Google's
+//! paths after it, as a config's `connect_url` puts them.
+
+#![allow(clippy::result_large_err)] // A handler's error is its answer
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,8 +19,9 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    extract::{Query, State},
-    http::{StatusCode, header},
+    extract::{Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -26,10 +32,14 @@ use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_hex::hex;
 use lexe_sha256::sha256;
 use reqwest::Url;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 
+use self::{calendar::FakeCalendar, gmail::FakeMailbox};
 use crate::time;
+
+pub mod calendar;
+pub mod gmail;
 
 /// The fake, serving until dropped.
 pub struct FakeGoogle {
@@ -47,6 +57,17 @@ pub struct GoogleAccount {
     /// Its id, the ID token's `sub`, which never changes.
     pub subject: String,
     pub address: String,
+}
+
+/// How the fake answers a write to Gmail or Calendar that fails.
+#[derive(Clone, Copy, Debug)]
+pub enum WriteFailure {
+    /// Refuses it with `status`, doing nothing.
+    Refuse(StatusCode),
+    /// Does it, and answers a 200 whose body isn't JSON.
+    Garbled,
+    /// Does it, and answers a 503, as a server failing after the fact.
+    Failing,
 }
 
 /// What the user does at Google's consent screen.
@@ -84,6 +105,16 @@ struct Inner {
     replacing: usize,
     refreshes: usize,
     revocations: usize,
+    /// Each account's address, by subject.
+    addresses: BTreeMap<String, String>,
+    /// Each account's mail, by subject.
+    mailboxes: BTreeMap<String, FakeMailbox>,
+    /// Each account's calendars, by subject.
+    calendars: BTreeMap<String, FakeCalendar>,
+    /// Each call to Gmail or Calendar: its method and path.
+    calls: Vec<String>,
+    /// How the next write to Gmail or Calendar fails, if it does.
+    failing_write: Option<WriteFailure>,
 }
 
 /// A code, and what it was given for.
@@ -114,6 +145,11 @@ impl FakeGoogle {
             .route("/google/o/oauth2/v2/auth", get(authorize))
             .route("/google/token", post(token))
             .route("/google/revoke", post(revoke))
+            .merge(
+                gmail::routes()
+                    .merge(calendar::routes())
+                    .layer(middleware::from_fn_with_state(state.clone(), fail)),
+            )
             .with_state(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.expect("Serves");
@@ -144,9 +180,17 @@ impl FakeGoogle {
     pub fn grant(&self, account: &GoogleAccount, scopes: &[&str]) -> String {
         let mut inner = self.state.inner.lock().unwrap();
         let subject = &account.subject;
+        inner
+            .addresses
+            .insert(subject.clone(), account.address.clone());
         let granted = inner.granted.entry(subject.clone()).or_default();
         granted.extend(scopes.iter().map(|scope| scope.to_string()));
         inner.mint("1//", subject)
+    }
+
+    /// Has the next write to Gmail or Calendar fail as `failure` says.
+    pub fn fail_next_write(&self, failure: WriteFailure) {
+        self.state.inner.lock().unwrap().failing_write = Some(failure);
     }
 
     /// Has the next authorizations do as `consent` says.
@@ -185,6 +229,22 @@ impl FakeGoogle {
     pub fn revocations(&self) -> usize {
         self.state.inner.lock().unwrap().revocations
     }
+
+    /// A new access token for `account`, as a refresh would give.
+    pub fn access_token(&self, account: &GoogleAccount) -> String {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner.mint("ya29.", &account.subject)
+    }
+
+    /// Ends `token`, as when it expires.
+    pub fn expire(&self, token: &str) {
+        self.state.inner.lock().unwrap().tokens.remove(token);
+    }
+
+    /// Each call to Gmail or Calendar so far: its method and path.
+    pub fn calls(&self) -> Vec<String> {
+        self.state.inner.lock().unwrap().calls.clone()
+    }
 }
 
 impl GoogleAccount {
@@ -217,6 +277,117 @@ impl Inner {
         self.tokens.retain(|_, of| of != subject);
         self.granted.remove(subject);
     }
+}
+
+/// The account whose access token `headers` bear, if it grants one of
+/// `scopes`, which a call needs; else Google's 401 or 403. Records the call.
+fn bearer(
+    fake: &Fake,
+    headers: &HeaderMap,
+    call: String,
+    scopes: &[&str],
+) -> Result<String, Response> {
+    let mut inner = fake.inner.lock().unwrap();
+    inner.calls.push(call);
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|token| token.starts_with("ya29."));
+    let subject = token.and_then(|token| inner.tokens.get(token));
+    let Some(subject) = subject.cloned() else {
+        let error = json!({
+            "code": 401,
+            "message": "Invalid Credentials",
+            "errors": [{
+                "domain": "global",
+                "reason": "authError",
+                "message": "Invalid Credentials",
+                "locationType": "header",
+                "location": "Authorization",
+            }],
+        });
+        let body = Json(json!({ "error": error }));
+        return Err((StatusCode::UNAUTHORIZED, body).into_response());
+    };
+    let granted = inner.granted.get(&subject);
+    let full =
+        |scope: &&str| format!("https://www.googleapis.com/auth/{scope}");
+    let mut needed = scopes.iter().map(full);
+    if !needed.any(|scope| granted.is_some_and(|g| g.contains(&scope))) {
+        let error = json!({
+            "code": 403,
+            "message": "Request had insufficient authentication scopes.",
+            "errors": [{
+                "message": "Insufficient Permission",
+                "domain": "global",
+                "reason": "insufficientPermissions",
+            }],
+            "status": "PERMISSION_DENIED",
+            "details": [{
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+                "domain": "googleapis.com",
+            }],
+        });
+        let body = Json(json!({ "error": error }));
+        return Err((StatusCode::FORBIDDEN, body).into_response());
+    }
+    Ok(subject)
+}
+
+/// Fails a write to Gmail or Calendar as the test set, if it set one.
+async fn fail(
+    State(fake): State<Arc<Fake>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() == Method::GET {
+        return next.run(request).await;
+    }
+    let failure = fake.inner.lock().unwrap().failing_write.take();
+    match failure {
+        None => next.run(request).await,
+        Some(WriteFailure::Refuse(status)) => {
+            let why = "Precondition check failed.";
+            api_error(status, "failedPrecondition", why)
+        }
+        Some(WriteFailure::Garbled) => {
+            next.run(request).await;
+            (StatusCode::OK, "<html>Done</html>").into_response()
+        }
+        Some(WriteFailure::Failing) => {
+            next.run(request).await;
+            let why = "Backend Error";
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "backendError", why)
+        }
+    }
+}
+
+/// Google's error for a call with `status`, as its API pages show one.
+fn api_error(status: StatusCode, reason: &str, message: &str) -> Response {
+    let reason =
+        json!({ "domain": "global", "reason": reason, "message": message });
+    let error = json!({
+        "code": status.as_u16(),
+        "message": message,
+        "errors": [reason],
+    });
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+/// A new id, as Google draws one: lowercase hex.
+fn new_id() -> String {
+    hex::encode(&SysRng::new().gen_bytes::<8>())
+}
+
+/// The pairs of `query`, a URL's query, in order.
+fn pairs(query: Option<&str>) -> Vec<(String, String)> {
+    let url = format!("http://fake/?{}", query.unwrap_or_default());
+    let url = Url::parse(&url).expect("A query parses");
+    url.query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
 }
 
 /// An OAuth error, as Google's token endpoint answers it.
@@ -347,6 +518,8 @@ async fn token(
             }
 
             let subject = &code.account.subject;
+            let address = code.account.address.clone();
+            inner.addresses.insert(subject.clone(), address);
             inner.granted.insert(subject.clone(), code.scopes.clone());
             let refresh_token = inner.mint("1//", subject);
             let access_token = inner.mint("ya29.", subject);
@@ -430,7 +603,7 @@ fn id_token(fake: &Fake, account: &GoogleAccount) -> String {
         "iat": now,
         "exp": now + 3600,
     });
-    let encode = |value: serde_json::Value| {
+    let encode = |value: Value| {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).unwrap())
     };
     let signature = URL_SAFE_NO_PAD.encode(b"fake");
