@@ -135,7 +135,16 @@ call: string, name: string,
 /**
  * The call's arguments, as JSON text.
  */
-input: string, state: ApprovalState, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
+input: string, state: ApprovalState, } | { "kind": "offer", 
+/**
+ * The call's node, which "Not now"'s `approve`, with `allow` false,
+ * names.
+ */
+call: string, home: string, 
+/**
+ * What it offers to connect: the call's `kind`.
+ */
+grant: Grant, state: OfferState, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
 /**
  * JSON text.
  */
@@ -279,15 +288,66 @@ max_replica_bytes: number, };
 export type ConnectBy = { "kind": "lexe" } | { "kind": "nwc", wallet: NwcWallet | null, } | { "kind": "pasted" };
 
 /**
+ * A flow this device runs that connects the user's mail or calendar.
+ */
+export type ConnectFlowView = { provider: ConnectionProvider, grants: Array<Grant>, 
+/**
+ * As a wallet's flow: `starting` while the home makes the provider's
+ * sign-in, `open` with its `link`, which the UI opens in the device's
+ * browser, then `connected`, `expired` or `failed`, as the home says.
+ */
+state: ConnectState, };
+
+/**
  * Where a flow that connects a wallet stands, tagged by its `kind`. A
  * pasted string goes from `starting` to `connected` or `failed`.
  */
-export type ConnectState = { "kind": "starting" } | { "kind": "open", link: string, expires_at: number, } | { "kind": "completing" } | { "kind": "connected" } | { "kind": "rejected", why: string | null, } | { "kind": "expired" } | { "kind": "failed", error: ErrorView, };
+export type ConnectState = { "kind": "starting" } | { "kind": "open", link: Secret, expires_at: number, } | { "kind": "completing" } | { "kind": "connected" } | { "kind": "rejected", why: string | null, } | { "kind": "expired" } | { "kind": "failed", error: ErrorView, };
 
 /**
  * A flow that connects a wallet.
  */
 export type ConnectView = { by: ConnectBy, state: ConnectState, };
+
+/**
+ * What a home can connect, tagged by its `kind`.
+ */
+export type ConnectableView = { "kind": "ready", providers: Array<ConnectionProvider>, } | { "kind": "unavailable", why: string, };
+
+/**
+ * Where a connection is.
+ */
+export type ConnectionProvider = "google" | "microsoft" | "unknown";
+
+/**
+ * Whether a connection works, tagged by its `kind`.
+ */
+export type ConnectionState = { "kind": "connected" } | { "kind": "broken", why: string, } | { "kind": "disconnected", revoked: boolean, } | { "kind": "unknown" };
+
+/**
+ * A home's connection to the user's mail or calendar at a provider.
+ */
+export type ConnectionView = { 
+/**
+ * `disconnect` names it.
+ */
+id: string, provider: ConnectionProvider, 
+/**
+ * The account's address, as the provider names it.
+ */
+address: string, grants: Array<Grant>, state: ConnectionState, 
+/**
+ * The other homes connected to the same account, by name. Google
+ * revokes per account, so disconnecting a Google connection ends
+ * theirs too.
+ */
+also_on: Array<string>, 
+/**
+ * Where the user takes lexe.bot's access away at the provider, as they
+ * must for a connection disconnected but not revoked; `None` for a
+ * provider this version doesn't know.
+ */
+revoke_at: string | null, };
 
 /**
  * A line of the credit history.
@@ -485,6 +545,25 @@ message: string, };
  */
 export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires";
 
+/**
+ * What a connection gives the agent.
+ */
+export type Grant = "mail" | "calendar";
+
+/**
+ * What a home can connect, and the flow this device runs on it.
+ */
+export type HomeConnectView = { 
+/**
+ * What it can connect, as its session last said; `None` before it
+ * said, as while it sleeps. `connect` wakes it all the same.
+ */
+can: ConnectableView | null, 
+/**
+ * The flow this device runs on it, until `dismiss_connection`.
+ */
+flow: ConnectFlowView | null, };
+
 export type HomeKind = "cloud" | "machine";
 
 /**
@@ -520,7 +599,17 @@ sandbox: SandboxView | null,
  * For a cloud home on a new computer, when the one before was deleted,
  * in unix seconds: its files from before then are gone.
  */
-files_gone_before: number | null, };
+files_gone_before: number | null, 
+/**
+ * Its connections to the user's mail and calendar, as the log says,
+ * by address. Of the disconnected, only the last shows, so that the
+ * user sees it went, and only while no other is to its account.
+ */
+connections: Array<ConnectionView>, 
+/**
+ * What it can connect, and the flow this device runs on it.
+ */
+connect: HomeConnectView, };
 
 /**
  * A span of text, tagged by its `kind`.
@@ -562,7 +651,7 @@ code: Secret, } | { "kind": "cancel_email_change" } | { "kind": "remove_email" }
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, };
 
 /**
  * An item of a list.
@@ -649,6 +738,11 @@ export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", err
  * by one.
  */
 export type NwcWallet = "alby" | "alby_go" | "coinos" | "other" | "primal" | "zeus";
+
+/**
+ * Where an offer of a connection is, tagged by its `kind`.
+ */
+export type OfferState = { "kind": "waiting" } | { "kind": "connected", address: string, } | { "kind": "declined" } | { "kind": "moved_on" };
 
 /**
  * What lexe.bot offers: its plan, and top-ups of credit. Each amount is in
@@ -854,8 +948,9 @@ export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", exp
 
 /**
  * A secret of the user's: a password, a recovery code, a code mailed to
- * them, a pairing code or a wallet's connection string. The core exposes it
- * only where it is used, and its `Debug` shows nothing of it.
+ * them, a pairing code, a wallet's connection string, or a link that
+ * whoever opens it could use in the user's place. The core exposes it only
+ * where it is used, and its `Debug` shows nothing of it.
  */
 export type Secret = string;
 

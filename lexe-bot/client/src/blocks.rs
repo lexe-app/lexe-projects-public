@@ -17,10 +17,11 @@ use lexe_bot_core::{
 
 use crate::{
     account::{AccountState, LiveItem, MarkdownField},
+    connections,
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OutputPart, ToolStatus, TurnOutcome,
+        OfferState, OutputPart, ToolStatus, TurnOutcome,
     },
 };
 
@@ -171,6 +172,13 @@ impl Renderer<'_> {
                 _ => None,
             });
 
+        if name == connections::helpers::OFFER_CONNECTION
+            && let Some(offer) =
+                self.offer(node, input, allowed, result.is_some(), gate)
+        {
+            return self.push(node.id.to_string(), Some(node.at), offer);
+        }
+
         let status = match (allowed, result, gate) {
             (Some(false), ..) => ToolStatus::Denied,
             (_, Some((_, true)), _) => ToolStatus::Failed,
@@ -221,6 +229,45 @@ impl Renderer<'_> {
                 state,
             },
         );
+    }
+
+    /// An `offer_connection` call's card, from its `input`, whether its
+    /// approval `allowed` it, and whether it has a result: none if its input
+    /// names no grant this version knows, or if it went ahead though its
+    /// home has no connection that grants it.
+    fn offer(
+        &self,
+        node: &Node,
+        input: &str,
+        allowed: Option<bool>,
+        has_result: bool,
+        gate: Option<Gate>,
+    ) -> Option<BlockContent> {
+        let grant = connections::helpers::offered(input)?;
+        let home = self.state.chat_home(&self.chat)?;
+        let connected = || {
+            let address = self.state.granting(home, grant)?.address.clone();
+            Some(OfferState::Connected { address })
+        };
+        // An offer goes ahead without waiting while a connection grants
+        // what it offers already. One that waits has a result without an
+        // approval only once a message moves past it.
+        let state = match (allowed, has_result, gate) {
+            (Some(false), ..) => OfferState::Declined,
+            (Some(true), ..) | (None, _, None) => connected()?,
+            (None, true, Some(_)) => OfferState::MovedOn,
+            (None, false, Some(_)) =>
+                match self.state.answering(&self.chat, node.id) {
+                    Some(false) => OfferState::Declined,
+                    _ => OfferState::Waiting,
+                },
+        };
+        Some(BlockContent::Offer {
+            call: node.id.to_string(),
+            home: home.to_string(),
+            grant: connections::helpers::grant_view(grant)?,
+            state,
+        })
     }
 
     /// The blocks of an item the chat's home streams.
@@ -440,8 +487,11 @@ mod test {
         api::{
             CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
         },
-        ids::{HomeId, ModelId, WriterId},
-        log::{Body, Home, HomeKind, Outcome, Record, SignedRecord},
+        ids::{ConnectionId, HomeId, ModelId, WriterId},
+        log::{
+            Body, Connection, ConnectionProvider, ConnectionState, Grant, Home,
+            HomeKind, Outcome, Record, SignedRecord,
+        },
         session::{DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;
@@ -451,7 +501,7 @@ mod test {
     use super::*;
     use crate::{
         keys::Keys,
-        view::{ErrorKind, ErrorView, RunView, TurnOutcome},
+        view::{self, ErrorKind, ErrorView, RunView, TurnOutcome},
     };
 
     fn device() -> WriterId {
@@ -476,6 +526,14 @@ mod test {
 
     fn home_key() -> ed25519::KeyPair {
         ed25519::KeyPair::from_seed(&[0xa1; 32])
+    }
+
+    fn other_home() -> HomeId {
+        HomeId::from_array([0xa2; 16])
+    }
+
+    fn other_home_key() -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[0xa2; 32])
     }
 
     fn chat() -> ChatId {
@@ -533,9 +591,10 @@ mod test {
         fn append(&mut self, record: Record) -> RecordRef {
             self.seq += 1;
             let re = record.as_ref();
-            let key = match record.writer == home().into() {
-                true => home_key(),
-                false => account_key(),
+            let key = match HomeId::from_array(record.writer.to_array()) {
+                h if h == home() => home_key(),
+                h if h == other_home() => other_home_key(),
+                _ => account_key(),
             };
             let signed = Some(SignedRecord::sign(&key, record));
             self.state.apply(self.seq, signed, None, false).unwrap();
@@ -653,6 +712,206 @@ mod test {
             },
         );
         log
+    }
+
+    /// `home`'s connection `n` to `address` at `provider`, granting `grants`.
+    fn connection(
+        home: HomeId,
+        n: u8,
+        provider: ConnectionProvider,
+        address: &str,
+        grants: Vec<Grant>,
+    ) -> Connection {
+        Connection {
+            id: ConnectionId::from_array([n; 16]),
+            home,
+            provider,
+            address: address.to_owned(),
+            grants,
+            state: ConnectionState::Connected,
+        }
+    }
+
+    impl Log {
+        /// Writes `connection`, as its home.
+        fn connect(&mut self, connection: Connection) {
+            let home = connection.home;
+            let body = Body::Connection {
+                connection,
+                re: None,
+            };
+            self.write(home.into(), body);
+        }
+
+        /// Writes an `offer_connection` call, `node`, offering `kind`.
+        fn offer(&mut self, node: NodeId, kind: &str, gate: Option<Gate>) {
+            let payload = Payload::ToolCall {
+                call: format!("call_{node}"),
+                name: "offer_connection".to_owned(),
+                input: format!(r#"{{"kind":"{kind}"}}"#),
+                gate,
+                reason: None,
+            };
+            self.node(node, payload, None);
+        }
+
+        /// The block of the call `node`, as an offer's state if it is one.
+        fn offer_state(&mut self, node: NodeId) -> Option<OfferState> {
+            let key = node.to_string();
+            let block = self.blocks().into_iter().find(|b| b.key == key);
+            match block.map(|block| block.content) {
+                Some(BlockContent::Offer { home: h, state, .. })
+                    if h == home().to_string() =>
+                    Some(state),
+                _ => None,
+            }
+        }
+    }
+
+    /// An `offer_connection` call shows as a card, not as an approval: it
+    /// waits until its home approves it, as a connection now grants its
+    /// kind; "Not now" declines it, at once while the answer is on its way;
+    /// a message moves past it. One that went ahead unasked shows what
+    /// grants its kind, or else is a plain call, as is one whose kind this
+    /// version doesn't know.
+    #[test]
+    fn an_offer_shows_as_a_card() {
+        let mut log = started();
+        let address = "user@example.com";
+        log.offer(id(3), "mail", Some(Gate::Approval));
+        assert_eq!(log.offer_state(id(3)), Some(OfferState::Waiting));
+        assert!(!log.keys().contains(&approval_key(id(3))));
+        let blocks = log.blocks();
+        let card = blocks.iter().find(|b| b.key == id(3).to_string());
+        let Some(BlockContent::Offer { call, grant, .. }) =
+            card.map(|b| &b.content)
+        else {
+            panic!("A card");
+        };
+        assert_eq!((call, *grant), (&id(3).to_string(), view::Grant::Mail));
+
+        let google = ConnectionProvider::Google;
+        log.connect(connection(home(), 1, google, address, vec![Grant::Mail]));
+        let approve = Request::Approve {
+            chat: chat(),
+            call: id(3),
+            allow: true,
+            sig: None,
+        };
+        let body = Body::Request {
+            request: approve,
+            run: None,
+        };
+        let re = log.write(home().into(), body);
+        let approval = Payload::Approval {
+            call: id(3),
+            allow: true,
+            sig: None,
+        };
+        log.node(id(4), approval, Some(re));
+        let connected = OfferState::Connected {
+            address: address.to_owned(),
+        };
+        assert_eq!(log.offer_state(id(3)), Some(connected.clone()));
+
+        log.offer(id(5), "calendar", Some(Gate::Approval));
+        let not_now = Request::Approve {
+            chat: chat(),
+            call: id(5),
+            allow: false,
+            sig: None,
+        };
+        let body = Body::Request {
+            request: not_now,
+            run: None,
+        };
+        log.state.write(0, body, &keys()).unwrap();
+        assert_eq!(log.offer_state(id(5)), Some(OfferState::Declined));
+
+        let mut log = started();
+        log.offer(id(3), "calendar", Some(Gate::Approval));
+        let result = Payload::ToolResult {
+            call: format!("call_{}", id(3)),
+            output: Vec::new(),
+            is_error: true,
+        };
+        log.node(id(4), result, None);
+        assert_eq!(log.offer_state(id(3)), Some(OfferState::MovedOn));
+
+        log.connect(connection(home(), 1, google, address, vec![Grant::Mail]));
+        log.offer(id(5), "mail", None);
+        assert_eq!(log.offer_state(id(5)), Some(connected));
+        for (node, kind) in [(id(6), "calendar"), (id(7), "contacts")] {
+            log.offer(node, kind, None);
+            assert_eq!(log.offer_state(node), None);
+            let blocks = log.blocks();
+            let plain = blocks.iter().find(|b| b.key == node.to_string());
+            let plain = plain.map(|block| &block.content);
+            assert!(matches!(plain, Some(BlockContent::ToolCall { .. })));
+        }
+    }
+
+    /// A home's connections show by address, and of the disconnected only
+    /// the last, while no other is to its account. A Google connection
+    /// names the other homes connected to the same account, as Google
+    /// revokes per account.
+    #[test]
+    fn shows_each_homes_connections() {
+        let mut log = Log::new();
+        log.write(
+            other_device(),
+            Body::Home(Home {
+                home: other_home(),
+                home_kind: HomeKind::Machine,
+                name: "Laptop".to_owned(),
+                pk: *other_home_key().public_key(),
+                retired: false,
+            }),
+        );
+        let (google, microsoft) =
+            (ConnectionProvider::Google, ConnectionProvider::Microsoft);
+        let mail = || vec![Grant::Mail, Grant::Unknown];
+        log.connect(connection(home(), 1, google, "b@example.com", mail()));
+        log.connect(connection(home(), 2, microsoft, "a@work.example", mail()));
+        let theirs =
+            connection(other_home(), 3, google, "B@example.com", mail());
+        log.connect(theirs);
+        let shown = |log: &Log| log.state.connection_views(home());
+        let views = shown(&log);
+        let addresses = views.iter().map(|v| v.address.as_str());
+        assert_eq!(
+            addresses.collect::<Vec<_>>(),
+            ["a@work.example", "b@example.com"]
+        );
+        assert_eq!(views[0].also_on, Vec::<String>::new());
+        assert_eq!(views[1].also_on, ["Laptop"]);
+        assert_eq!(views[1].grants, [view::Grant::Mail]);
+        let work = Some("https://myapps.microsoft.com".to_owned());
+        assert_eq!(views[0].revoke_at, work);
+
+        // Disconnected, Microsoft's shows until the account connects again.
+        let gone = |n: u8, provider| Connection {
+            state: ConnectionState::Disconnected { revoked: false },
+            ..connection(home(), n, provider, "a@work.example", mail())
+        };
+        log.connect(gone(2, microsoft));
+        let disconnected =
+            view::ConnectionState::Disconnected { revoked: false };
+        assert_eq!(shown(&log)[0].state, disconnected);
+        log.connect(connection(home(), 4, microsoft, "a@work.example", mail()));
+        let views = shown(&log);
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[0].id, ConnectionId::from_array([4; 16]).to_string());
+
+        // Only the last disconnected shows.
+        log.connect(gone(4, microsoft));
+        log.connect(Connection {
+            state: ConnectionState::Disconnected { revoked: true },
+            ..connection(home(), 1, google, "b@example.com", mail())
+        });
+        let views = shown(&log);
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].address, "b@example.com");
     }
 
     /// A chat's whole life: asked for and shown at once, created and

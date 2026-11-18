@@ -262,10 +262,12 @@ as on a dev server.
 ## Intents
 
 A password, a recovery code, a mailed code, a pairing code and a pasted
-connection string are each a `Secret`, as is the code that `recovery_code` shows: a string in
-JSON and in the bindings, whose `Debug` shows nothing of it. The core reads
-one only where it must: the password's stretch, the code's parse, the
-pairing, and the request that connects a pasted wallet.
+connection string are each a `Secret`, as are the code that `recovery_code`
+shows and the link of a flow that connects a wallet, or mail or calendar,
+which whoever opens it could use in the user's place: a string in JSON and
+in the bindings, whose `Debug` shows nothing of it. The core keeps a link in
+memory alone, and reads a secret only where it must: the password's stretch,
+the code's parse, the pairing, and the request that connects a pasted wallet.
 
 | `kind` | Fields | What comes of it |
 |---|---|---|
@@ -306,6 +308,9 @@ pairing, and the request that connects a pasted wallet.
 | `set_settings` | model or null, mode, unattended | `settings`; turning `unattended` on wakes, as `focus` does, each cloud home with a routine on, which leaves no alarm while it is off |
 | `save_routine` | id or null for a new one, home, schedule, prompt, chat or null, enabled, `auto`: whether its runs go ahead without asking, whatever the approval mode | `routines`: pending, then written by its home; while unattended wakes are on, one that is on wakes its cloud home as `focus` does, so that it leaves its alarm |
 | `delete_routine` | id | `routines` |
+| `connect` | home, provider (`google` or `microsoft`, of the home's `connect.can`), grants (`mail`, `calendar` or both) | the home's `connect.flow`: `starting`, then `open` with the provider's sign-in page as `link`, which the UI opens in the device's browser, then `connected`, `failed` with why, or `expired`; in the place of the flow there, which stops. A cloud home asleep wakes for it, and is sent it once up. Fails at once while the home's connections are `unavailable`, or for a provider it doesn't offer |
+| `dismiss_connection` | home | the home's `connect.flow` null, and the flow, if it runs, stopped |
+| `disconnect` | home, connection | the home's connection `disconnected`, `revoked` or not, once the home revoked and forgot its token; wakes a cloud home as `focus` does |
 | `open_credits` | | `credit_history`: loading, then its first page |
 | `more_credits` | | `credit_history`: its next page, if `more` |
 | `refresh_credits` | | `credit_history`: its first page again |
@@ -466,7 +471,7 @@ replacing the one connected. Only the server's word connects a wallet:
 | `chats` | every chat, newest first: title, when it changed, `run`, as `chat` has it, and pending |
 | `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not), pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |
-| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; for a cloud home whose computer was deleted, `no_computer` in place of asleep, with `deleted_at` and `next`: `with_plan` while the plan isn't active, and else `when_used`, by the plan, not by what is left to spend; and once it has a new computer, `files_gone_before`, when the one before was deleted, or null. Times are unix seconds. For a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `lexebot` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks`. None while a device that started without a copy of the log first catches up with it |
+| `homes` | each home: kind, name, selected, and asleep, waking, offline, connecting, unpaired, online with its computer, or failed; for a cloud home whose computer was deleted, `no_computer` in place of asleep, with `deleted_at` and `next`: `with_plan` while the plan isn't active, and else `when_used`, by the plan, not by what is left to spend; and once it has a new computer, `files_gone_before`, when the one before was deleted, or null. Times are unix seconds. For a machine home, `deletion`: what deleting it does, in words, and how far a deletion is, and `sandbox` once its `lexebot` says: `in_force`, or `off` with `why` and the tools that then ask every time, `asks`. Its `connections` to the user's mail and calendar, by address: `id`, `provider` (`google`, `microsoft` or `unknown`), `address`, `grants`, `state` (`connected`, `broken` with `why`, `disconnected` with `revoked`, or `unknown`), `also_on`, the other homes connected to the same Google account, which a disconnect ends too, by name, and `revoke_at`, where the user takes lexe.bot's access away at the provider, as they must for one disconnected but not revoked. Of the disconnected, only the home's last shows, while no other is to its account. Its `connect`: `can`, what it can connect as its session last said, `ready` with `providers` or `unavailable` with `why`, or null before it said, as while asleep; and `flow`, the flow this device runs on it, `provider`, `grants` and `state`, as a wallet's `connect.state`, with `expired` leaving the offer as it was, or null. None while a device that started without a copy of the log first catches up with it |
 | `credits` | the credit, `balance_micro` in USD micro-dollars and `balance` in words; `out_of_credit` while the account can spend nothing, and `why_out`: `no_plan`, `lapsed`, `broken`, `used_up` (the week's allowance and the credit spent) or `unknown`; the `plan` or null: `name`, `state` (`active`, `lapsed`, `broken` or `unknown`), `paid_until`, `renews_by` (`card`, `wallet`, or null where it lapses then), `method` (`card`, `comp`, `dev`, `invoice`, `wallet` or `other`), while active its `allowance` (`percent_used`, `used_up`, `resets_at`), and while lapsed its `comeback` (`months`, `price`, `paid_until`, `breaks_at`); the connected `wallet` or null: `kind` (`lexe`, `nwc` or `other`), `name`, `connected_at`, `expires_at`, and its `standing`: `ready`, `retrying` with `why` the plan's renewal failed and `at` when it is tried again, `revoked` with `why` or `expired`, either until connected again, or `unknown`, a standing this version doesn't know, of which a UI says nothing; the flow this device follows that connects a wallet, `connect`, or null: `by` (`lexe`, `nwc` with the `wallet` picked, null for a flow another page started, or `pasted`) and its `state`: `starting`, `open` with its `link` and `expires_at`, `completing`, `connected`, `rejected` with `why`, `expired`, or `failed` with an error; what the user `can` do, `plan`: `start`, `come_back`, `add_card` or `manage`, and how, of the offer's methods, now: `plan_by`, `card` unless managed at Stripe and `wallet` while the connected one is `ready` or `retrying` but doesn't renew the active plan already, and `top_up_by`, none without an active plan, and `wallet` only while it is `ready` or `retrying`; and `connect_wallet`, as the offer takes a wallet, for the plan or a top-up, whether or not one is connected; and the `offer`: `plan_price`, and a top-up's least, suggested and most, each in cents and in words; the `payment` this device started, or the one under way that it waits on, or null: its `purpose` (`plan` or `top_up`), `method`, `price` in dollars, the plan's `months`, what a top-up `buys` in credits, its cost in `sats` over Lightning once the server says, and its `state`: `starting`, `ready` with the page's `url` and `expires_at`, `charging`, `unconfirmed` with `cant_check`, `invoice` with the `invoice` to pay, its `sats` and `expires_at`, `paid` with the plan's new `paid_until` (null for a top-up, or a card saved alone), `failed` with an error, or `expired`; and the Customer Portal's page, `portal`, or null: `starting`, `ready` with its `url`, or `failed` with an error. Times are unix seconds. Null until read: with the homes, every 30 s while `ready`, and at once when `sync` goes `live`, the history opens, a turn ends `no_credit` or a wake is refused for it. A failed read shows no error, and keeps the last credit |
 | `credit_history` | null until `open_credits`; then `credits` as of the first page or the account since, whichever is newer, the entries read so far, newest first (kind `payment`, `top_up`, `adjustment`, `compute`, `models` or `other`; `at` in unix seconds, for a day's sum its latest charge; `day` for a day's sum; `micro`, the whole of what was added or used, and `amount`, the same in words with its sign, but null for a `payment` for the plan; `paid`, what a payment or top-up paid, in dollars; a plan payment's `period`, `from` and `to`; for a day's sum, `from`: `allowance`, `credits`, or `both` with the part the credit paid, in words without a sign; an adjustment's `note`), `more`, `loading`, and the last read's `error` |
 | `models` | the models a user may choose: id, name, and which is the default |
@@ -478,8 +483,14 @@ replacing the one connected. Only the server's word connects a wallet:
 
 A block is a `user` message, a `pending_send`, an `assistant` reply, the
 `reasoning` before it, a `tool_call` with its status and output, an `approval`,
-a `summary`, an `effect`, or a `turn_end` that stopped, failed, or ran out
-of credit (`no_credit`).
+an `offer`, a `summary`, an `effect`, or a `turn_end` that stopped, failed,
+or ran out of credit (`no_credit`).
+An `offer` is an `offer_connection` call, shown as a card in place of the
+call and its approval: its `call`, the `home` whose `connect` it shows,
+the `grant` offered, and its `state`: `waiting`, `connected` with the
+`address` that grants it, `declined`, or `moved_on`, once a message took
+the turn past it. Its "Not now" is `approve` of its `call` with `allow`
+false.
 An answered approval's `at` is when it was answered, and its `by` names the
 device that answered, if that was this one.
 

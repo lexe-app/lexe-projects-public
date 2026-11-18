@@ -5231,7 +5231,7 @@ mod test {
                 matches!(
                     state(m),
                     Some(ConnectState::Open { link, .. })
-                        if link.starts_with("nostr+walletauth://")
+                        if link.expose().starts_with("nostr+walletauth://")
                 )
             })
             .await;

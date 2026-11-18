@@ -490,6 +490,9 @@ impl Ctx {
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), commands);
         let mut useful = false;
+        // The start of the flow this device runs on the home, as sent when
+        // the session opened.
+        let mut flow_sent = None;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
@@ -508,7 +511,19 @@ impl Ctx {
                         ))
                     })?;
                     if let Some(event) = event {
+                        let opened = matches!(
+                            event,
+                            ClientEvent::Open | ClientEvent::Paired
+                        );
                         self.on_event(home, &mut session, event);
+                        // A flow started while the home was out of reach.
+                        if opened
+                            && let Ok(Some(start)) = self
+                                .read_account(|a| a.state.home_flow_start(home))
+                        {
+                            let _ = session.send(&start);
+                            flow_sent = Some(start);
+                        }
                     }
                 }
                 Input::Socket(message) => match close_refusal(&message) {
@@ -521,11 +536,15 @@ impl Ctx {
                     _ => (),
                 },
                 Input::Closed => return Ok(Ended::Closed { useful }),
-                Input::Command(Command::Send(message)) => {
-                    // A message the session doesn't take now is dropped: it
-                    // matters only to the session it was meant for.
+                // A message the session doesn't take now is dropped: it
+                // matters only to the session it was meant for. A flow's
+                // start that went as the session opened goes once.
+                Input::Command(Command::Send(message))
+                    if flow_sent.as_ref() != Some(&message) =>
+                {
                     let _ = session.send(&message);
                 }
+                Input::Command(Command::Send(_)) => (),
                 Input::Command(Command::Pair(code)) => {
                     let paired =
                         session.pair(&mut SysRng::new(), code.expose());

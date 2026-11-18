@@ -13,14 +13,17 @@ use lexe_bot_core::{
         Payment, Period, PlanCheckoutRequest, PlanStatus, TopUpRequest,
         WalletStatus,
     },
-    ids::{ChatId, HomeId, NodeId, RoutineId, WriterId},
+    ids::{ChatId, ConnectionId, HomeId, NodeId, RoutineId, WriterId},
     log::{
         Body, Deposit, Home, HomeKind as LogHomeKind, Mode, Node, Outcome,
         Payload, Record, RecordRef, Request, Routine, Schedule, Settings,
         SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
-    session::{ComputerState, DeltaField, RunState, SandboxState, ToClient},
+    session::{
+        ComputerState, ConnectionsState, DeltaField, RunState, SandboxState,
+        ToClient,
+    },
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -28,7 +31,9 @@ use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    connections::ConnectFlow,
     credit,
+    intent::Secret,
     keys::Keys,
     markdown::{MarkdownStream, MdBlock},
     view::{
@@ -139,6 +144,13 @@ pub(crate) struct AccountState {
     pub connecting: Option<Connecting>,
     /// How many flows this device started, which names the last.
     connects: u64,
+    /// What each home can connect, as its session last said.
+    pub connectable: BTreeMap<HomeId, ConnectionsState>,
+    /// The flow this device runs on each home that connects the user's mail
+    /// or calendar, until dismissed.
+    pub connect_flows: BTreeMap<HomeId, ConnectFlow>,
+    /// The connection each home disconnected last.
+    pub last_disconnected: BTreeMap<HomeId, ConnectionId>,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
     /// A turn ended for want of credit, so the credit is to be read again.
@@ -301,6 +313,9 @@ impl AccountState {
             portal: None,
             connecting: None,
             connects: 0,
+            connectable: BTreeMap::new(),
+            connect_flows: BTreeMap::new(),
+            last_disconnected: BTreeMap::new(),
             credit_history: None,
             credit_spent: false,
             deposit_check: DepositCheck::default(),
@@ -402,6 +417,12 @@ impl AccountState {
                     && answered.as_ref().is_some_and(mine) =>
             {
                 self.my_approvals.insert(node.id);
+            }
+            Body::Connection { connection, .. }
+                if connection.state.is_disconnected() =>
+            {
+                self.last_disconnected
+                    .insert(connection.home, connection.id);
             }
             _ => (),
         }
@@ -588,13 +609,23 @@ impl AccountState {
                 }
                 self.runs.insert(run.chat, run.state);
             }
+            ToClient::Connections { state } => {
+                self.connectable.insert(home, state);
+            }
+            ToClient::ConnectOpen {
+                flow,
+                url,
+                expires_at,
+            } => {
+                let link = Secret::new(url.display());
+                self.home_flow_opened(home, flow, link, expires_at);
+            }
+            ToClient::ConnectEnded { flow, outcome } =>
+                self.home_flow_ended(home, flow, outcome),
             ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
-            | ToClient::Connections { .. }
-            | ToClient::ConnectOpen { .. }
-            | ToClient::ConnectEnded { .. }
             | ToClient::Unknown => (),
         }
     }
@@ -625,6 +656,7 @@ impl AccountState {
 
     /// Forgets what `home`'s session said, once it ends.
     pub fn session_ended(&mut self, home: HomeId) {
+        self.connectable.remove(&home);
         let chats = self.model.chats().filter(|chat| chat.home == home);
         for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
             self.runs.remove(&chat);
@@ -884,6 +916,21 @@ impl AccountState {
         match self.model.home(&id) {
             Some(home) if !home.retired => Ok(id),
             _ => Err(ErrorView::new(ErrorKind::Other, "No such home")),
+        }
+    }
+
+    /// `home`'s connection `connection`, unless disconnected.
+    pub fn known_connection(
+        &self,
+        home: &str,
+        connection: &str,
+    ) -> Result<(HomeId, ConnectionId), ErrorView> {
+        let home = self.known_home(home)?;
+        let id = helpers::parse_id::<ConnectionId>(connection)?;
+        match self.model.connection(&id) {
+            Some(c) if c.home == home && !c.state.is_disconnected() =>
+                Ok((home, id)),
+            _ => Err(ErrorView::new(ErrorKind::Other, "No such connection")),
         }
     }
 
@@ -1152,6 +1199,7 @@ impl AccountState {
             return false;
         };
         connecting.flow_id = Some(flow_id);
+        let link = Secret::new(link);
         connecting.state = ConnectState::Open { link, expires_at };
         true
     }
@@ -1521,6 +1569,8 @@ impl AccountState {
                     deletion,
                     sandbox: sandbox.map(helpers::sandbox_view),
                     files_gone_before,
+                    connections: self.connection_views(home.home),
+                    connect: self.home_connect_view(home.home),
                 })
             })
             .collect()

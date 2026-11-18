@@ -1,0 +1,374 @@
+//! The user's mail and calendar, connected to its homes: each home's
+//! connections, as the log says; what it can connect, as its session says;
+//! and the flow this device runs on it.
+
+use lexe_bot_core::{
+    ids::{ConnectFlowId, HomeId},
+    log::{self, Connection},
+    session::{ConnectOutcome, ConnectionsState, ToHome},
+};
+use lexe_crypto::rng::SysRng;
+
+use crate::{
+    account::AccountState,
+    client::Effect,
+    intent::Secret,
+    view::{
+        ConnectFlowView, ConnectState, ConnectableView, ConnectionProvider,
+        ConnectionState, ConnectionView, ErrorKind, ErrorView, Grant,
+        HomeConnectView,
+    },
+};
+
+/// A flow this device runs that connects the user's mail or calendar to a
+/// home.
+pub(crate) struct ConnectFlow {
+    pub id: ConnectFlowId,
+    pub provider: log::ConnectionProvider,
+    pub grants: Vec<log::Grant>,
+    pub state: ConnectState,
+}
+
+impl ConnectFlow {
+    /// Whether its home runs it still, as far as this device knows.
+    fn running(&self) -> bool {
+        matches!(
+            self.state,
+            ConnectState::Starting | ConnectState::Open { .. }
+        )
+    }
+}
+
+impl AccountState {
+    // --- Intents --- //
+
+    /// Starts connecting `grants` at `provider` on `home`, in the place of
+    /// the flow there, which it stops. A cloud home asleep wakes for it, and
+    /// is sent the flow once its session opens.
+    pub fn connect_home(
+        &mut self,
+        home: HomeId,
+        provider: ConnectionProvider,
+        grants: Vec<Grant>,
+    ) -> Result<Vec<Effect>, ErrorView> {
+        let other = |message: &str| ErrorView::new(ErrorKind::Other, message);
+        let provider = helpers::wire_provider(provider)
+            .ok_or_else(|| other("Choose where to connect"))?;
+        if grants.is_empty() {
+            return Err(other("Choose what to connect"));
+        }
+        match self.connectable.get(&home) {
+            Some(ConnectionsState::Unavailable { why }) =>
+                return Err(other(why.as_str())),
+            Some(ConnectionsState::Ready { providers })
+                if !providers.contains(&provider) =>
+                return Err(other("This home can't connect that provider")),
+            _ => (),
+        }
+
+        let mut effects = self.dismiss_home_flow(home);
+        let flow = ConnectFlow {
+            id: ConnectFlowId::from_rng(&mut SysRng::new()),
+            provider,
+            grants: grants.into_iter().map(helpers::wire_grant).collect(),
+            state: ConnectState::Starting,
+        };
+        let message = helpers::start(&flow);
+        self.connect_flows.insert(home, flow);
+        effects.push(Effect::Session { home, message });
+        effects.push(Effect::Ready { home, make: true });
+        Ok(effects)
+    }
+
+    /// Forgets the flow this device runs on `home`, which stops it.
+    pub fn dismiss_home_flow(&mut self, home: HomeId) -> Vec<Effect> {
+        match self.connect_flows.remove(&home) {
+            Some(flow) if flow.running() => {
+                let message = ToHome::ConnectCancel { flow: flow.id };
+                vec![Effect::Session { home, message }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    // --- Session messages --- //
+
+    /// The message that starts the flow this device runs on `home`, while
+    /// it starts: a session that opens sends it, in case the home was out
+    /// of reach when it started.
+    pub fn home_flow_start(&self, home: HomeId) -> Option<ToHome> {
+        let flow = self.connect_flows.get(&home)?;
+        (flow.state == ConnectState::Starting).then(|| helpers::start(flow))
+    }
+
+    /// Flow `flow` on `home` opened at `link`, if this device runs it and it
+    /// was starting.
+    pub fn home_flow_opened(
+        &mut self,
+        home: HomeId,
+        flow: ConnectFlowId,
+        link: Secret,
+        expires_at: u64,
+    ) {
+        if let Some(shown) = self.home_flow_mut(home, flow)
+            && shown.state == ConnectState::Starting
+        {
+            shown.state = ConnectState::Open { link, expires_at };
+        }
+    }
+
+    /// Flow `flow` on `home` ended as `outcome`, if this device runs it.
+    pub fn home_flow_ended(
+        &mut self,
+        home: HomeId,
+        flow: ConnectFlowId,
+        outcome: ConnectOutcome,
+    ) {
+        if let Some(shown) = self.home_flow_mut(home, flow)
+            && shown.running()
+        {
+            shown.state = helpers::ended(outcome);
+        }
+    }
+
+    fn home_flow_mut(
+        &mut self,
+        home: HomeId,
+        flow: ConnectFlowId,
+    ) -> Option<&mut ConnectFlow> {
+        self.connect_flows
+            .get_mut(&home)
+            .filter(|shown| shown.id == flow)
+    }
+
+    // --- Views --- //
+
+    /// A connection of `home` that grants `grant`: one not disconnected, if
+    /// any.
+    pub fn granting(
+        &self,
+        home: HomeId,
+        grant: log::Grant,
+    ) -> Option<&Connection> {
+        let granting = || {
+            self.model
+                .connections()
+                .filter(move |c| c.home == home && c.grants.contains(&grant))
+        };
+        let live = granting().find(|c| !c.state.is_disconnected());
+        live.or_else(|| granting().next())
+    }
+
+    /// `home`'s connections, by address: each not disconnected, and the one
+    /// it disconnected last, while none of the others is to its account.
+    pub fn connection_views(&self, home: HomeId) -> Vec<ConnectionView> {
+        let live = self
+            .model
+            .connections()
+            .filter(|c| c.home == home && !c.state.is_disconnected())
+            .collect::<Vec<_>>();
+        let gone = self
+            .last_disconnected
+            .get(&home)
+            .and_then(|id| self.model.connection(id))
+            .filter(|gone| {
+                !live.iter().any(|c| helpers::same_account(c, gone))
+            });
+        let mut views = live
+            .iter()
+            .copied()
+            .chain(gone)
+            .map(|connection| self.connection_view(connection))
+            .collect::<Vec<_>>();
+        views.sort_by(|a, b| a.address.cmp(&b.address));
+        views
+    }
+
+    fn connection_view(&self, connection: &Connection) -> ConnectionView {
+        // Google revokes per account, so a disconnect ends the other homes'
+        // connections to the same account too.
+        let also_on = match connection.provider {
+            log::ConnectionProvider::Google => self
+                .model
+                .connections()
+                .filter(|other| {
+                    other.home != connection.home
+                        && !other.state.is_disconnected()
+                        && helpers::same_account(other, connection)
+                })
+                .filter_map(|other| self.model.home(&other.home))
+                .filter(|home| !home.retired)
+                .map(|home| home.name.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        ConnectionView {
+            id: connection.id.to_string(),
+            provider: helpers::provider_view(connection.provider),
+            address: connection.address.clone(),
+            grants: connection
+                .grants
+                .iter()
+                .filter_map(|grant| helpers::grant_view(*grant))
+                .collect(),
+            state: helpers::state_view(&connection.state),
+            also_on,
+            revoke_at: helpers::revoke_at(
+                connection.provider,
+                &connection.address,
+            ),
+        }
+    }
+
+    /// What `home` can connect, and the flow this device runs on it.
+    pub fn home_connect_view(&self, home: HomeId) -> HomeConnectView {
+        let can = self.connectable.get(&home).and_then(|state| match state {
+            ConnectionsState::Ready { providers } =>
+                Some(ConnectableView::Ready {
+                    providers: providers
+                        .iter()
+                        .map(|provider| helpers::provider_view(*provider))
+                        .filter(|p| *p != ConnectionProvider::Unknown)
+                        .collect(),
+                }),
+            ConnectionsState::Unavailable { why } =>
+                Some(ConnectableView::Unavailable { why: why.clone() }),
+            ConnectionsState::Unknown => None,
+        });
+        let flow = self.connect_flows.get(&home).map(|flow| ConnectFlowView {
+            provider: helpers::provider_view(flow.provider),
+            grants: flow
+                .grants
+                .iter()
+                .filter_map(|grant| helpers::grant_view(*grant))
+                .collect(),
+            state: flow.state.clone(),
+        });
+        HomeConnectView { can, flow }
+    }
+}
+
+pub(crate) mod helpers {
+    use serde::Deserialize;
+
+    use super::*;
+
+    /// The tool by which the agent offers to connect the user's mail or
+    /// calendar, which shows as a card.
+    pub(crate) const OFFER_CONNECTION: &str = "offer_connection";
+
+    /// What an `offer_connection` call's `input` offers to connect.
+    pub(crate) fn offered(input: &str) -> Option<log::Grant> {
+        #[derive(Deserialize)]
+        struct Input {
+            kind: log::Grant,
+        }
+        serde_json::from_str::<Input>(input)
+            .ok()
+            .map(|input| input.kind)
+    }
+
+    /// Whether `a` and `b` are to the same account, as far as the log says.
+    pub(super) fn same_account(a: &Connection, b: &Connection) -> bool {
+        a.provider == b.provider && a.address.eq_ignore_ascii_case(&b.address)
+    }
+
+    /// The message that starts `flow`.
+    pub(super) fn start(flow: &ConnectFlow) -> ToHome {
+        ToHome::Connect {
+            flow: flow.id,
+            provider: flow.provider,
+            grants: flow.grants.clone(),
+        }
+    }
+
+    /// How a flow that ended as `outcome` shows.
+    pub(super) fn ended(outcome: ConnectOutcome) -> ConnectState {
+        let failed = |why: &str| ConnectState::Failed {
+            error: ErrorView::new(ErrorKind::Other, why),
+        };
+        match outcome {
+            ConnectOutcome::Connected { .. } => ConnectState::Connected,
+            ConnectOutcome::Failed { why } => failed(&why),
+            ConnectOutcome::Expired => ConnectState::Expired,
+            ConnectOutcome::Unknown =>
+                failed("The flow ended in a way this version doesn't know"),
+        }
+    }
+
+    /// Where the user takes lexe.bot's access to `address` away at
+    /// `provider`.
+    pub(super) fn revoke_at(
+        provider: log::ConnectionProvider,
+        address: &str,
+    ) -> Option<String> {
+        // The log doesn't say whether a Microsoft account is personal or a
+        // work or school one, which take access away in different places,
+        // so Microsoft's own mail domains are taken for personal ones.
+        let personal = || {
+            let domain = address.rsplit_once('@').map_or("", |(_, d)| d);
+            let label = domain.split('.').next().unwrap_or_default();
+            ["hotmail", "live", "msn", "outlook", "passport"]
+                .iter()
+                .any(|own| label.eq_ignore_ascii_case(own))
+        };
+        let url = match provider {
+            log::ConnectionProvider::Google =>
+                "https://myaccount.google.com/connections",
+            log::ConnectionProvider::Microsoft if personal() =>
+                "https://account.live.com/consent/Manage",
+            log::ConnectionProvider::Microsoft =>
+                "https://myapps.microsoft.com",
+            log::ConnectionProvider::Unknown => return None,
+        };
+        Some(url.to_owned())
+    }
+
+    pub(super) fn provider_view(
+        provider: log::ConnectionProvider,
+    ) -> ConnectionProvider {
+        match provider {
+            log::ConnectionProvider::Google => ConnectionProvider::Google,
+            log::ConnectionProvider::Microsoft => ConnectionProvider::Microsoft,
+            log::ConnectionProvider::Unknown => ConnectionProvider::Unknown,
+        }
+    }
+
+    pub(super) fn wire_provider(
+        provider: ConnectionProvider,
+    ) -> Option<log::ConnectionProvider> {
+        match provider {
+            ConnectionProvider::Google => Some(log::ConnectionProvider::Google),
+            ConnectionProvider::Microsoft =>
+                Some(log::ConnectionProvider::Microsoft),
+            ConnectionProvider::Unknown => None,
+        }
+    }
+
+    /// A grant this version knows.
+    pub(crate) fn grant_view(grant: log::Grant) -> Option<Grant> {
+        match grant {
+            log::Grant::Mail => Some(Grant::Mail),
+            log::Grant::Calendar => Some(Grant::Calendar),
+            log::Grant::Unknown => None,
+        }
+    }
+
+    pub(super) fn wire_grant(grant: Grant) -> log::Grant {
+        match grant {
+            Grant::Mail => log::Grant::Mail,
+            Grant::Calendar => log::Grant::Calendar,
+        }
+    }
+
+    pub(super) fn state_view(state: &log::ConnectionState) -> ConnectionState {
+        match state {
+            log::ConnectionState::Connected => ConnectionState::Connected,
+            log::ConnectionState::Broken { why } =>
+                ConnectionState::Broken { why: why.clone() },
+            log::ConnectionState::Disconnected { revoked } =>
+                ConnectionState::Disconnected { revoked: *revoked },
+            log::ConnectionState::Unknown => ConnectionState::Unknown,
+        }
+    }
+}

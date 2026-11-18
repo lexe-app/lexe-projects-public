@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::view::{ApprovalMode, NwcWallet, PayMethod, ScheduleView};
+use crate::view::{
+    ApprovalMode, ConnectionProvider, Grant, NwcWallet, PayMethod, ScheduleView,
+};
 
 /// Something the user did, tagged by its `kind`. Ids are those the views
 /// give: hex strings. An intent that makes no sense now, such as a send
@@ -286,12 +288,33 @@ pub enum Intent {
     DeleteRoutine {
         id: String,
     },
+
+    // --- Connections --- //
+    /// Starts connecting the user's mail or calendar, `grants`, at
+    /// `provider` on `home`, in the place of the flow there, which it stops.
+    /// The home's `connect` shows the flow; a cloud home asleep wakes for it.
+    Connect {
+        home: String,
+        provider: ConnectionProvider,
+        grants: Vec<Grant>,
+    },
+    /// Forgets the flow that `home`'s `connect` shows, which stops it.
+    DismissConnection {
+        home: String,
+    },
+    /// Asks `home` to disconnect `connection`: to revoke its token at the
+    /// provider, and forget it.
+    Disconnect {
+        home: String,
+        connection: String,
+    },
 }
 
 /// A secret of the user's: a password, a recovery code, a code mailed to
-/// them, a pairing code or a wallet's connection string. The core exposes it
-/// only where it is used, and its `Debug` shows nothing of it.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+/// them, a pairing code, a wallet's connection string, or a link that
+/// whoever opens it could use in the user's place. The core exposes it only
+/// where it is used, and its `Debug` shows nothing of it.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(transparent)]
 pub struct Secret(String);

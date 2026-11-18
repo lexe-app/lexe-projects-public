@@ -618,6 +618,19 @@ pub enum BlockContent {
         input: String,
         state: ApprovalState,
     },
+    /// The agent offers to connect the user's mail or calendar, by an
+    /// `offer_connection` call, which a connection answers: a card with a
+    /// button for each provider `home`'s `connect` can connect, and "Not
+    /// now". A button sends `connect`; the home's `connect` shows its flow.
+    Offer {
+        /// The call's node, which "Not now"'s `approve`, with `allow` false,
+        /// names.
+        call: String,
+        home: String,
+        /// What it offers to connect: the call's `kind`.
+        grant: Grant,
+        state: OfferState,
+    },
     /// Compaction: stands for everything before it.
     Summary {
         node: String,
@@ -711,6 +724,23 @@ pub enum ApprovalState {
     },
 }
 
+/// Where an offer of a connection is, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OfferState {
+    /// It waits for the user, and the turn for it: its home's `connect`
+    /// shows what it can connect, and the flow this device runs.
+    Waiting,
+    /// A connection to `address` grants it, so the turn went on.
+    Connected { address: String },
+    /// The user said "Not now".
+    Declined,
+    /// The user sent a message instead, which the turn took.
+    MovedOn,
+}
+
 /// How a turn ended early, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -750,6 +780,114 @@ pub struct HomeView {
     /// For a cloud home on a new computer, when the one before was deleted,
     /// in unix seconds: its files from before then are gone.
     pub files_gone_before: Option<u64>,
+    /// Its connections to the user's mail and calendar, as the log says,
+    /// by address. Of the disconnected, only the last shows, so that the
+    /// user sees it went, and only while no other is to its account.
+    pub connections: Vec<ConnectionView>,
+    /// What it can connect, and the flow this device runs on it.
+    pub connect: HomeConnectView,
+}
+
+/// A home's connection to the user's mail or calendar at a provider.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConnectionView {
+    /// `disconnect` names it.
+    pub id: String,
+    pub provider: ConnectionProvider,
+    /// The account's address, as the provider names it.
+    pub address: String,
+    pub grants: Vec<Grant>,
+    pub state: ConnectionState,
+    /// The other homes connected to the same account, by name. Google
+    /// revokes per account, so disconnecting a Google connection ends
+    /// theirs too.
+    pub also_on: Vec<String>,
+    /// Where the user takes lexe.bot's access away at the provider, as they
+    /// must for a connection disconnected but not revoked; `None` for a
+    /// provider this version doesn't know.
+    pub revoke_at: Option<String>,
+}
+
+/// Where a connection is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionProvider {
+    Google,
+    Microsoft,
+    /// A provider this version doesn't know.
+    Unknown,
+}
+
+/// What a connection gives the agent.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    Mail,
+    Calendar,
+}
+
+/// Whether a connection works, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectionState {
+    Connected,
+    /// The provider refused its token, as `why` says, until the user
+    /// connects again.
+    Broken {
+        why: String,
+    },
+    /// Final. Unless `revoked`, its home only forgot its token, which the
+    /// user takes away at `revoke_at`.
+    Disconnected {
+        revoked: bool,
+    },
+    /// A state this version doesn't know.
+    Unknown,
+}
+
+/// What a home can connect, and the flow this device runs on it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct HomeConnectView {
+    /// What it can connect, as its session last said; `None` before it
+    /// said, as while it sleeps. `connect` wakes it all the same.
+    pub can: Option<ConnectableView>,
+    /// The flow this device runs on it, until `dismiss_connection`.
+    pub flow: Option<ConnectFlowView>,
+}
+
+/// What a home can connect, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectableView {
+    /// It connects each of `providers`, with either grant.
+    Ready { providers: Vec<ConnectionProvider> },
+    /// It connects nothing, nor uses its connections, as `why` says.
+    Unavailable { why: String },
+}
+
+/// A flow this device runs that connects the user's mail or calendar.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConnectFlowView {
+    pub provider: ConnectionProvider,
+    pub grants: Vec<Grant>,
+    /// As a wallet's flow: `starting` while the home makes the provider's
+    /// sign-in, `open` with its `link`, which the UI opens in the device's
+    /// browser, then `connected`, `expired` or `failed`, as the home says.
+    pub state: ConnectState,
 }
 
 /// Whether a machine home runs the agent's programs in a sandbox, tagged by
@@ -1137,9 +1275,10 @@ pub enum ConnectState {
     Starting,
     /// Waiting for the user to approve it in their wallet: the UI opens
     /// `link`, or shows it as a QR code for their phone, until
-    /// `expires_at`, in unix seconds by this device's clock.
+    /// `expires_at`, in unix seconds by this device's clock. Whoever has the
+    /// link could take the flow in the user's place.
     Open {
-        link: String,
+        link: Secret,
         expires_at: u64,
     },
     /// The wallet's page returned its approval, which the server checks.

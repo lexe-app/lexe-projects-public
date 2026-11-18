@@ -35,21 +35,24 @@ use lexe_bot_core::{
         WalletStanding as WireStanding, WalletStatus,
     },
     ids::{
-        AccountNumber, ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId,
+        AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
+        NodeId, RoutineId, WriterId,
     },
     keys::{
         AgentSecret, AuthSecret, BotSeed, HomeKey, KdfParams, SealedSeed,
         SessionPsk,
     },
     log::{
-        Body, Gate, Home, HomeKind, Node, Outcome, Payload, Record, RecordRef,
-        Request, Routine, RoutineRun, Schedule,
+        Body, Connection, ConnectionProvider as WireProvider,
+        ConnectionState as WireConnectionState, Gate, Grant as WireGrant, Home,
+        HomeKind, Node, Outcome, Payload, Record, RecordRef, Request, Routine,
+        RoutineRun, Schedule,
         model::{Model, PendingRequest},
     },
     seal::LogKey,
     session::{
-        ComputerState, HomeEvent, HomeSession, HomeSessionConfig, PairingCode,
-        ToClient, ToHome,
+        ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState, HomeEvent,
+        HomeSession, HomeSessionConfig, PairingCode, ToClient, ToHome,
     },
 };
 use lexe_byte_array::ByteArray;
@@ -111,8 +114,9 @@ use crate::{
     view::{
         AccountDeletion, ApprovalMode, Block, BlockContent, ChatSummary,
         CodeTask, ComputerView, ConnectBy, ConnectState, ConnectView,
-        CreditKind, DeletionState, DepositView, EmailChange, ErrorKind,
-        ErrorView, HomeState, MissedView, NextComputer, NotKeptReason,
+        ConnectableView, ConnectionProvider, ConnectionState, CreditKind,
+        DeletionState, DepositView, EmailChange, ErrorKind, ErrorView, Grant,
+        HomeConnectView, HomeState, MissedView, NextComputer, NotKeptReason,
         NwcWallet, PairingState, PayMethod, PaymentState, PlanAction,
         PortalView, RenewsBy, RunView, ScheduleView, SessionStep, SessionTask,
         SessionView, SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
@@ -300,6 +304,8 @@ struct FakeLexebot {
     code: Option<PairingCode>,
     /// What its sessions received.
     received: Arc<Mutex<Vec<ToHome>>>,
+    /// What its sessions are to send, each once.
+    sends: Arc<Mutex<Vec<ToClient>>>,
 }
 
 struct FakeAccount {
@@ -1735,7 +1741,7 @@ async fn lexebot(
         return;
     };
     let token = serde_json::from_str::<TokenMessage>(&first).unwrap().token;
-    let (mut session, received) = {
+    let (mut session, received, sends) = {
         let mut servers = servers.lock().unwrap();
         let Some(Bearer::Bot(account)) = servers.tokens.get(&token).cloned()
         else {
@@ -1758,7 +1764,7 @@ async fn lexebot(
             &lexebot.psk,
             lexebot.config.clone(),
         );
-        (session, lexebot.received.clone())
+        (session, lexebot.received.clone(), lexebot.sends.clone())
     };
     loop {
         // A home that leaves, as one that sleeps, hangs up.
@@ -1773,8 +1779,23 @@ async fn lexebot(
                 return;
             }
         }
+        // What it is to send, once its session admits the device.
+        {
+            let mut sends = sends.lock().unwrap();
+            while let Some(message) = sends.first() {
+                if session.send(message).is_err() {
+                    break;
+                }
+                sends.remove(0);
+            }
+        }
         let message = match next {
-            Err(_) => continue,
+            Err(_) => {
+                for message in session.outgoing() {
+                    let _ = to_client.try_send(SocketMessage::Binary(message));
+                }
+                continue;
+            }
             Ok(Some(SocketMessage::Binary(message))) => message,
             Ok(_) => return,
         };
@@ -3087,6 +3108,7 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
             },
             code: None,
             received: Arc::default(),
+            sends: Arc::default(),
         },
     );
     servers_hold(&platform, "a relay", |s| !s.relays.is_empty()).await;
@@ -3973,7 +3995,7 @@ async fn connects_by_lexe_connect() {
     let ConnectState::Open { link, expires_at } = connect.state else {
         unreachable!("Open");
     };
-    assert_eq!(link, "https://connect.invalid/lexe/flow-1");
+    assert_eq!(link.expose(), "https://connect.invalid/lexe/flow-1");
     assert!(expires_at > platform.now_ms() / 1000);
 
     servers_hold(&platform, "a read", |s| s.flows["flow-1"].reads > 0).await;
@@ -4129,7 +4151,7 @@ async fn follows_one_flow_at_a_time() {
     watch
         .until("the second", |w| {
             let link = match connect(w).map(|c| &c.state) {
-                Some(ConnectState::Open { link, .. }) => link.as_str(),
+                Some(ConnectState::Open { link, .. }) => link.expose(),
                 _ => "",
             };
             link.starts_with("nostr+walletauth://")
@@ -6279,6 +6301,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
             },
             code: None,
             received: Arc::new(Mutex::new(Vec::new())),
+            sends: Arc::default(),
         },
     );
     drop(watch);
@@ -6398,6 +6421,7 @@ async fn waits_for_a_woken_home_to_start() {
             },
             code: None,
             received: Arc::new(Mutex::new(Vec::new())),
+            sends: Arc::default(),
         },
     );
     let connected = std::time::Instant::now();
@@ -6468,6 +6492,7 @@ async fn opens_sessions_and_pairs() {
                     },
                     code,
                     received: received.clone(),
+                    sends: Arc::default(),
                 },
             );
         }
@@ -7222,6 +7247,7 @@ async fn reaches_only_the_homes_the_log_names() {
                 },
                 code: None,
                 received: Arc::default(),
+                sends: Arc::default(),
             },
         );
     }
@@ -8151,6 +8177,7 @@ fn lexebot_up(platform: &TestPlatform, client: &Client, home: HomeId) {
             },
             code: None,
             received: Arc::default(),
+            sends: Arc::default(),
         },
     );
 }
@@ -8188,6 +8215,7 @@ async fn sends_typing_once_per_focus_or_send() {
             },
             code: None,
             received: received.clone(),
+            sends: Arc::default(),
         },
     );
     let online = |w: &Watch| {
@@ -8224,6 +8252,239 @@ async fn sends_typing_once_per_focus_or_send() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(*received.lock().unwrap(), expected);
+}
+
+/// Brings `home`'s `lexebot` up; returns what its sessions receive, and
+/// what they are to send.
+#[allow(clippy::type_complexity)]
+fn lexebot_heard(
+    platform: &TestPlatform,
+    client: &Client,
+    home: HomeId,
+) -> (Arc<Mutex<Vec<ToHome>>>, Arc<Mutex<Vec<ToClient>>>) {
+    lexebot_up(platform, client, home);
+    let servers = platform.servers();
+    let lexebot = &servers.lexebots[&home];
+    (lexebot.received.clone(), lexebot.sends.clone())
+}
+
+/// Whether `home` shows online.
+fn online(home: HomeId) -> impl Fn(&Watch) -> bool {
+    move |w| {
+        let shown = w.homes.iter().find(|h| h.id == home.to_string());
+        matches!(shown.map(|h| &h.state), Some(HomeState::Online { .. }))
+    }
+}
+
+/// What `home` can connect, and the flow this device runs on it.
+fn home_connect(w: &Watch, home: HomeId) -> Option<&HomeConnectView> {
+    let shown = w.homes.iter().find(|h| h.id == home.to_string());
+    shown.map(|home| &home.connect)
+}
+
+/// Waits until `received` holds `len` messages that connect; returns them.
+async fn connect_messages(
+    received: &Mutex<Vec<ToHome>>,
+    len: usize,
+) -> Vec<ToHome> {
+    let connecting = || {
+        let received = received.lock().unwrap();
+        let connecting = received.iter().filter(|message| {
+            matches!(
+                message,
+                ToHome::Connect { .. } | ToHome::ConnectCancel { .. }
+            )
+        });
+        connecting.cloned().collect::<Vec<_>>()
+    };
+    for _ in 0..500 {
+        if connecting().len() >= len {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    connecting()
+}
+
+/// A flow is this device's own: a home's messages about another change
+/// nothing. One asked for while its home is out of reach starts once the
+/// home's session opens; it opens with a link that no `Debug` shows, and
+/// ends as the home says. Dismissed while it runs, it is cancelled.
+#[tokio::test]
+async fn connects_a_home_by_its_own_flow() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let connect = || Intent::Connect {
+        home: cloud.to_string(),
+        provider: ConnectionProvider::Google,
+        grants: vec![Grant::Mail],
+    };
+    let flow = |w: &Watch| {
+        let flow = home_connect(w, cloud)?.flow.as_ref()?;
+        Some(flow.state.clone())
+    };
+
+    client.dispatch(connect());
+    let starting = Some(ConnectState::Starting);
+    watch.until("starting", |w| flow(w) == starting).await;
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+    let started = connect_messages(&received, 1).await;
+    let [
+        ToHome::Connect {
+            flow: id,
+            provider: WireProvider::Google,
+            grants,
+        },
+    ] = started.as_slice()
+    else {
+        panic!("One flow: {started:?}");
+    };
+    assert_eq!(*grants, [WireGrant::Mail]);
+
+    let url = "https://accounts.google.invalid/authorize?state=1";
+    let other = ConnectFlowId::from_array([7; 16]);
+    let ready = ConnectionsState::Ready {
+        providers: vec![WireProvider::Google],
+    };
+    let failed = ConnectOutcome::Failed {
+        why: "Not this device's".to_owned(),
+    };
+    let connected = ConnectOutcome::Connected {
+        connection: ConnectionId::from_array([1; 16]),
+    };
+    sends.lock().unwrap().extend([
+        ToClient::Connections { state: ready },
+        ToClient::ConnectOpen {
+            flow: other,
+            url: ConnectUrl::new("https://other.invalid/".to_owned()),
+            expires_at: 1,
+        },
+        ToClient::ConnectEnded {
+            flow: other,
+            outcome: failed.clone(),
+        },
+        ToClient::ConnectOpen {
+            flow: *id,
+            url: ConnectUrl::new(url.to_owned()),
+            expires_at: 2,
+        },
+    ]);
+    let open = |w: &Watch| matches!(flow(w), Some(ConnectState::Open { .. }));
+    watch.until("open", open).await;
+    let Some(ConnectState::Open { link, expires_at }) = flow(&watch) else {
+        unreachable!("Open");
+    };
+    assert_eq!((link.expose(), expires_at), (url, 2));
+    let can = home_connect(&watch, cloud).and_then(|c| c.can.clone());
+    let providers = vec![ConnectionProvider::Google];
+    assert_eq!(can, Some(ConnectableView::Ready { providers }));
+    let shown = format!("{:?}", watch.homes);
+    assert!(!shown.contains(url), "{shown}");
+
+    sends.lock().unwrap().extend([
+        ToClient::ConnectEnded {
+            flow: other,
+            outcome: connected.clone(),
+        },
+        ToClient::ConnectEnded {
+            flow: *id,
+            outcome: connected,
+        },
+    ]);
+    let done = Some(ConnectState::Connected);
+    watch.until("connected", |w| flow(w) == done).await;
+
+    // Dismissed once ended, a flow needs no cancel; while it runs, it does.
+    let dismiss = || Intent::DismissConnection {
+        home: cloud.to_string(),
+    };
+    client.dispatch(dismiss());
+    watch.until("dismissed", |w| flow(w).is_none()).await;
+    client.dispatch(connect());
+    client.dispatch(dismiss());
+    let messages = connect_messages(&received, 3).await;
+    let [
+        _,
+        ToHome::Connect { flow: second, .. },
+        ToHome::ConnectCancel { flow },
+    ] = messages.as_slice()
+    else {
+        panic!("A flow, then its cancel: {messages:?}");
+    };
+    assert_eq!(second, flow);
+    assert_ne!(second, id);
+}
+
+/// `disconnect` names a live connection of the home, and asks the home to
+/// disconnect it in the log.
+#[tokio::test]
+async fn asks_a_home_to_disconnect() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let connection = Connection {
+        id: ConnectionId::from_array([1; 16]),
+        home: cloud,
+        provider: WireProvider::Microsoft,
+        address: "user@outlook.com".to_owned(),
+        grants: vec![WireGrant::Calendar, WireGrant::Unknown],
+        state: WireConnectionState::Connected,
+    };
+    let body = Body::Connection {
+        connection: connection.clone(),
+        re: None,
+    };
+    writer.write(&mut platform.servers(), cloud.into(), body);
+    let shown = |w: &Watch| {
+        let home = w.homes.iter().find(|h| h.id == cloud.to_string());
+        home.map(|home| home.connections.clone())
+            .unwrap_or_default()
+    };
+    watch
+        .until("the connection", |w| !shown(w).is_empty())
+        .await;
+    let [view] = shown(&watch).try_into().unwrap();
+    assert_eq!(view.grants, [Grant::Calendar]);
+    let personal = "https://account.live.com/consent/Manage";
+    assert_eq!(view.revoke_at.as_deref(), Some(personal));
+
+    client.dispatch(Intent::Disconnect {
+        home: cloud.to_string(),
+        connection: ConnectionId::from_array([2; 16]).to_string(),
+    });
+    client.dispatch(Intent::Disconnect {
+        home: cloud.to_string(),
+        connection: view.id.clone(),
+    });
+    let asked = |s: &Servers| writer.read(s).pending(&cloud).count() == 1;
+    servers_hold(&platform, "the disconnect", asked).await;
+    let model = writer.read(&platform.servers());
+    let pending = model.pending(&cloud).next().unwrap();
+    let disconnect = Request::Disconnect {
+        home: cloud,
+        connection: connection.id,
+    };
+    assert_eq!(pending.request, disconnect);
+    watch.until("the error", |w| w.errors.len() == 1).await;
+    assert_eq!(watch.errors[0].message, "No such connection");
+
+    // Disconnected but not revoked, it shows, as the last disconnected.
+    let gone = WireConnectionState::Disconnected { revoked: false };
+    let body = Body::Connection {
+        connection: Connection {
+            state: gone,
+            ..connection
+        },
+        re: Some(pending.re),
+    };
+    writer.write(&mut platform.servers(), cloud.into(), body);
+    let disconnected = |w: &Watch| {
+        shown(w).first().is_some_and(|view| {
+            view.state == ConnectionState::Disconnected { revoked: false }
+        })
+    };
+    watch.until("disconnected", disconnected).await;
 }
 
 /// A sign-out whose clear failed leaves the account's replica and outbox
