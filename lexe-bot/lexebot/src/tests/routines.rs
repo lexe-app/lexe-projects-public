@@ -30,6 +30,11 @@ fn daily_at_nine() -> Schedule {
     }
 }
 
+/// The mode of each turn `harness` ran, in order.
+fn modes(harness: &ScriptedHarness) -> Vec<Mode> {
+    harness.turns().into_iter().map(|turn| turn.mode).collect()
+}
+
 /// The chat whose first message is `text`.
 fn chat_starting(model: &Model, text: &str) -> Option<ChatId> {
     let first = format!("user: {text}");
@@ -244,5 +249,93 @@ async fn a_woken_home_fires_what_came_due() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     running.stop().await;
     assert_eq!(world.backend.log().len(), records);
+    assert_clean(&world.model(), &home);
+}
+
+/// The turn that answers an `auto` routine's run goes ahead as in `auto`
+/// mode, whatever the account's mode. Every other turn asks as the account
+/// does: the user's message after it in its chat, a regeneration of its
+/// reply, and a chat of the user's.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_auto_routines_run_goes_ahead_unasked() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let scripts = ["Ran", "Asked", "Again", "Elsewhere"]
+        .map(|reply| vec![say(reply)])
+        .into();
+    let (running, scripted) = world.start(scripts).await;
+
+    let at = time::now_ms() + 300;
+    let auto = Routine {
+        auto: true,
+        ..routine(home, Schedule::At { at }, "Unasked")
+    };
+    let re = world.request(Request::Routine(auto));
+    world.answered(re).await;
+    let chat = world
+        .until("the run's chat", |model| chat_starting(model, "Unasked"))
+        .await;
+    world
+        .until("the run's end", |model| {
+            (!model.running(&chat)).then_some(())
+        })
+        .await;
+
+    let re = world.send(chat, "And now?");
+    world.answered(re).await;
+    let node = user_node(&world.model(), &chat, "Unasked").unwrap();
+    let re = world.request(Request::Regenerate { chat, node });
+    world.answered(re).await;
+    let re = world.new_chat(chat_id(), "Elsewhere");
+    world.answered(re).await;
+
+    let asked = [Mode::Auto, Mode::Ask, Mode::Ask, Mode::Ask];
+    assert_eq!(modes(&scripted), asked);
+    running.stop().await;
+}
+
+/// A run keeps the mode it started with: at its gate, for a call that
+/// `auto` still asks for, as a payment over the budget; after its routine
+/// no longer has `auto`; and after the home restarts.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_auto_run_keeps_its_mode() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let (running, before) = world.start(vec![vec![gated("c1", "pay")]]).await;
+
+    let at = time::now_ms() + 300;
+    let auto = Routine {
+        auto: true,
+        ..routine(home, Schedule::At { at }, "Pay the rent")
+    };
+    let re = world.request(Request::Routine(auto.clone()));
+    world.answered(re).await;
+    let (chat, call) = world
+        .until("the run at its gate", |model| {
+            let chat = chat_starting(model, "Pay the rent")?;
+            Some((chat, model.awaited(&chat)?.id))
+        })
+        .await;
+
+    // The user turns `auto` off, and the home restarts.
+    let asked = Routine {
+        auto: false,
+        ..auto
+    };
+    let re = world.request(Request::Routine(asked));
+    world.answered(re).await;
+    running.stop().await;
+    let (running, after) = world.start(vec![vec![say("Paid")]]).await;
+
+    // The approval continues the run, which still goes ahead unasked.
+    world.approve(chat, call, true);
+    world
+        .until("the run's end", |model| {
+            (!model.running(&chat)).then_some(())
+        })
+        .await;
+    assert_eq!(modes(&before), [Mode::Auto]);
+    assert_eq!(modes(&after), [Mode::Auto]);
+    running.stop().await;
     assert_clean(&world.model(), &home);
 }

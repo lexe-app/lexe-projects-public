@@ -243,7 +243,9 @@ impl ChatLane {
             in_flight: None,
             streams: HashMap::new(),
         };
-        let turn = home.log.read(|model| home.turn(model, &chat));
+        let turn = home
+            .log
+            .read(|model| home.turn(model, &chat, Some(&opener)));
         let rules = Rules::of(&home);
         let mut refused = BTreeSet::new();
         // A change being answered, polled beside the turn, so that neither

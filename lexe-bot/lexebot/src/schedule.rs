@@ -1,6 +1,8 @@
 //! Routines: prompts a home runs on a schedule. A routine lives in the log
 //! as its latest `routine` record, from a device's `routine` request or
-//! from the agent's own tools.
+//! from the agent's own tools. Only a device's request sets `auto`, which
+//! lets the routine's runs go ahead without asking. The tools never set it,
+//! so that an agent that must ask can't make itself a routine that needn't.
 //!
 //! The home runs an occurrence of a routine by writing the routine's
 //! request as its own, with `run` naming the occurrence, and answers it as
@@ -267,6 +269,22 @@ impl Routines {
 impl CreateRoutine {
     /// Creates the routine `input` asks for.
     async fn create(&self, input: Value) -> Result<String, String> {
+        let routine = Self::routine(self.0.home, input)?;
+        self.0
+            .log
+            .read(|model| helpers::check(model, self.0.home, &routine))?;
+        let next = next_fire(&routine, time::now_ms());
+        let id = routine.id;
+        self.0.write(routine).await?;
+        let next = next
+            .and_then(|at| Timestamp::from_millisecond(at as i64).ok())
+            .map_or("never".to_owned(), |at| at.to_string());
+        Ok(format!("Created routine {id}; it next runs at {next}"))
+    }
+
+    /// The routine on `home` that `input` asks for. Its runs ask as the
+    /// settings say, whatever `input` carries.
+    fn routine(home: HomeId, input: Value) -> Result<Routine, String> {
         let input = helpers::input::<CreateInput>(input)?;
         let schedule = match (input.cron, input.at) {
             (Some(expr), None) => Schedule::Cron {
@@ -284,26 +302,16 @@ impl CreateRoutine {
             }
             _ => return Err("Give either `cron` or `at`".to_owned()),
         };
-        let routine = Routine {
+        Ok(Routine {
             id: RoutineId::from_rng(&mut SysRng::new()),
-            home: self.0.home,
+            home,
             schedule,
             prompt: input.prompt,
             chat: input.chat,
             enabled: true,
             auto: false,
             deleted: false,
-        };
-        self.0
-            .log
-            .read(|model| helpers::check(model, self.0.home, &routine))?;
-        let next = next_fire(&routine, time::now_ms());
-        let id = routine.id;
-        self.0.write(routine).await?;
-        let next = next
-            .and_then(|at| Timestamp::from_millisecond(at as i64).ok())
-            .map_or("never".to_owned(), |at| at.to_string());
-        Ok(format!("Created routine {id}; it next runs at {next}"))
+        })
     }
 }
 
@@ -392,6 +400,7 @@ impl ListRoutines {
                         "prompt": routine.prompt,
                         "chat": routine.chat,
                         "enabled": routine.enabled,
+                        "auto": routine.auto,
                         "last_run": model.last_run(&routine.id).and_then(shown),
                         "next": next_fire(routine, after).and_then(shown),
                     })
@@ -409,7 +418,8 @@ impl Tool for ListRoutines {
     }
 
     fn description(&self) -> &str {
-        "List the routines scheduled here, with when each next runs."
+        "List the routines scheduled here, with when each next runs and \
+         whether the user lets it run without asking (`auto`)."
     }
 
     fn schema(&self) -> Value {
@@ -667,6 +677,7 @@ mod helpers {
 #[cfg(test)]
 mod test {
     use lexe_byte_array::ByteArray;
+    use proptest::prelude::*;
 
     use super::*;
 
@@ -766,5 +777,62 @@ mod test {
                 alarm: None,
             }
         );
+    }
+
+    /// A field name for a tool's input: one that names something about
+    /// approvals or routines, or any.
+    fn field() -> impl Strategy<Value = String> {
+        let named = vec![
+            "auto", "mode", "enabled", "deleted", "id", "home", "routine",
+            "settings", "run",
+        ];
+        prop_oneof![
+            prop::sample::select(named).prop_map(str::to_owned),
+            "[a-z_]{1,8}",
+        ]
+    }
+
+    /// Any JSON value, nested a few levels.
+    fn any_json() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            any::<i64>().prop_map(Value::from),
+            prop_oneof![Just("auto".to_owned()), "[a-z]{0,6}"]
+                .prop_map(Value::from),
+        ];
+        leaf.prop_recursive(3, 16, 4, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..4)
+                    .prop_map(Value::from),
+                prop::collection::btree_map(field(), inner, 0..4)
+                    .prop_map(|map| Value::Object(map.into_iter().collect())),
+            ]
+        })
+    }
+
+    proptest! {
+        /// No input to `create_routine`, whatever fields it carries besides
+        /// its own, makes a routine whose runs go ahead without asking.
+        #[test]
+        fn no_tool_input_makes_a_routine_auto(
+            cron in any::<bool>(),
+            extra in prop::collection::btree_map(field(), any_json(), 0..6),
+        ) {
+            let mut input = json!({ "prompt": "Pay the rent" });
+            match cron {
+                true => input["cron"] = json!("0 9 * * *"),
+                false => input["at"] = json!("2026-11-14T09:00:00Z"),
+            }
+            let own = ["prompt", "cron", "tz", "at", "chat"];
+            for (field, value) in extra {
+                if !own.contains(&field.as_str()) {
+                    input[field] = value;
+                }
+            }
+            let home = HomeId::from_array([0; 16]);
+            let routine = CreateRoutine::routine(home, input).unwrap();
+            prop_assert!(!routine.auto);
+        }
     }
 }

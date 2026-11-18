@@ -11,7 +11,10 @@ use lexe_bot_core::{
     api::HomeConfig,
     ids::{ChatId, HomeId},
     keys::SessionPsk,
-    log::{Mode, Prompt, RecordRef, model::Model},
+    log::{
+        Mode, Prompt, RecordRef,
+        model::{Model, PendingRequest},
+    },
     session::ToHome,
 };
 use tokio::sync::{mpsc, watch};
@@ -112,15 +115,26 @@ impl Home {
         let _ = shutdown.wait_for(|stopping| *stopping).await;
     }
 
-    /// What a turn of `chat` runs from now.
-    pub fn turn(&self, model: &Model, chat: &ChatId) -> Turn {
+    /// What a turn of `chat` runs from now: the open turn of `opener`, or
+    /// with `None` the next.
+    pub fn turn(
+        &self,
+        model: &Model,
+        chat: &ChatId,
+        opener: Option<&PendingRequest>,
+    ) -> Turn {
         let path = model.path(chat).into_iter().cloned().collect();
         let settings = model.settings();
         let wanted = model
             .chat(chat)
             .and_then(|chat| chat.model.as_ref())
             .or_else(|| settings.and_then(|settings| settings.model.as_ref()));
-        let mode = Self::mode(model);
+        // The run of a routine with `auto` goes ahead without asking, and
+        // any other turn asks as the settings say.
+        let mode = match opener.is_some_and(|opener| opener.auto) {
+            true => Mode::Auto,
+            false => Self::mode(model),
+        };
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt).clone();
         Turn {
             path,
@@ -135,7 +149,7 @@ impl Home {
     pub fn prefill(self: &Arc<Self>, chat: ChatId) {
         let request = self.log.read(|model| {
             model.chat(&chat)?;
-            self.harness.request(&self.turn(model, &chat))
+            self.harness.request(&self.turn(model, &chat, None))
         });
         let Some(request) = request else { return };
         let tap = self.tap.clone();
