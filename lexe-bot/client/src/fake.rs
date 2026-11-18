@@ -30,6 +30,11 @@
 //! - A flow that connects a wallet is approved a few seconds after it opens,
 //!   and a pasted `nostr+walletconnect` string connects. The wallet pays each
 //!   charge at once.
+//! - A message that names mail or calendar gets an offer to connect it, which
+//!   waits for the user. A flow that connects mail or calendar opens, then
+//!   connects a few seconds later, as if the user came back from the provider,
+//!   and the offers waiting for it go on. A `disconnect` is answered at once:
+//!   Google's revoked, Microsoft's not.
 //! - A [`Scenario`] starts it in a state that these flows don't reach.
 
 use std::{
@@ -47,17 +52,21 @@ use lexe_bot_core::{
         PaymentState, Period, PlanState, PlanStatus, WalletKind,
         WalletStanding, WalletStatus,
     },
-    ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
+    ids::{
+        AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
+        NodeId, WriterId,
+    },
     keys::{BotSeed, HomeKey},
     log::{
-        Body, Deposit, Gate, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node,
-        Outcome, Part, Payload, Record, RecordRef, Request, Routine,
-        RoutineRun, Schedule, Settings, SignedRecord, Usage,
+        Body, Connection, ConnectionProvider, ConnectionState, Deposit, Gate,
+        Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node, Outcome, Part,
+        Payload, Record, RecordRef, Request, Routine, RoutineRun, Schedule,
+        Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     session::{
-        ComputerState, DeltaField, Run, RunState, SandboxState, ToClient,
-        ToHome,
+        ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
+        DeltaField, Run, RunState, SandboxState, ToClient, ToHome,
     },
 };
 use lexe_byte_array::ByteArray;
@@ -75,6 +84,10 @@ use ts_rs::TS;
 use crate::{
     account::{AccountState, Credits, Purchase, RefusedWake, Working},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
+    connections::{
+        ConnectFlow,
+        helpers::{OFFER_CONNECTION, offered},
+    },
     credit,
     email::check_email,
     intent::{Intent, Secret},
@@ -262,6 +275,33 @@ pub enum Scenario {
     /// Signed in, where each invoice expires unpaid a few seconds after it
     /// shows.
     InvoiceExpires,
+    /// Signed in, with the cloud home awake and nothing connected to it, so
+    /// that it offers each provider.
+    ConnectionsNone,
+    /// Signed in, with the cloud home awake and the user's mail at Google
+    /// connected to it.
+    MailConnected,
+    /// Signed in, with the cloud home awake and the user's mail and
+    /// calendar at Microsoft connected to it, broken: Microsoft refused its
+    /// token.
+    ConnectionBroken,
+    /// Signed in, with the cloud home awake and a flow open on it that
+    /// connects the user's mail at Google, which nobody finishes.
+    ConnectionFlowOpen,
+    /// Signed in, with the cloud home awake and its connections
+    /// unavailable, as its vault doesn't open.
+    ConnectionsUnavailable,
+    /// Signed in, with the cloud home awake and a chat on it waiting at the
+    /// agent's offer to connect the user's mail.
+    OfferWaiting,
+    /// Signed in, with the cloud home awake, where each flow that connects
+    /// the user's mail or calendar fails a few seconds after it opens, as
+    /// the user said no at the provider.
+    ConnectionFails,
+    /// Signed in, with the cloud home awake, where nobody finishes a flow
+    /// that connects the user's mail or calendar, so each expires a few
+    /// seconds after it opens.
+    ConnectionExpires,
 }
 
 impl FromStr for Scenario {
@@ -399,6 +439,44 @@ impl Client {
                 world.deposit(now, EARLIER_KEY_HOST, 9 * day);
                 world.deposit(now, KEY_HOST, 29 * day);
             }
+            Scenario::ConnectionsNone
+            | Scenario::ConnectionFails
+            | Scenario::ConnectionExpires => {
+                world.wake_cloud();
+            }
+            Scenario::MailConnected => {
+                let cloud = world.wake_cloud();
+                let google = ConnectionProvider::Google;
+                let state = ConnectionState::Connected;
+                let mail = vec![Grant::Mail];
+                world.connect(cloud, now - day * 1000, google, mail, state);
+            }
+            Scenario::ConnectionBroken => {
+                let cloud = world.wake_cloud();
+                let microsoft = ConnectionProvider::Microsoft;
+                let why =
+                    "Microsoft refused its token. Connect it again.".to_owned();
+                let state = ConnectionState::Broken { why };
+                let both = vec![Grant::Mail, Grant::Calendar];
+                world.connect(cloud, now - day * 1000, microsoft, both, state);
+            }
+            Scenario::ConnectionFlowOpen => {
+                let cloud = world.wake_cloud();
+                let flow = world.next_id();
+                world.home(cloud).flow = Some(flow);
+            }
+            Scenario::ConnectionsUnavailable => {
+                let cloud = world.wake_cloud();
+                let why = "This home can't open its vault, so it connects \
+                           nothing"
+                    .to_owned();
+                let unavailable = ConnectionsState::Unavailable { why };
+                world.home(cloud).connectable = unavailable;
+            }
+            Scenario::OfferWaiting => {
+                let cloud = world.wake_cloud();
+                world.offer_waits(cloud, now);
+            }
             Scenario::SandboxInForce | Scenario::SandboxOff => {
                 let laptops = world.homes.values_mut();
                 let laptops = laptops.filter(|h| h.kind == HomeKind::Machine);
@@ -529,6 +607,11 @@ struct FakeHome {
     runs: BTreeMap<ChatId, RunState>,
     /// What it streamed of each item not yet in the log.
     streamed: BTreeMap<NodeId, (ChatId, Vec<(DeltaField, String)>)>,
+    /// What it can connect, which its session says.
+    connectable: ConnectionsState,
+    /// The flow it runs for this device, which connects the user's mail or
+    /// calendar.
+    flow: Option<ConnectFlowId>,
 }
 
 /// `stop` interrupted the turn.
@@ -974,7 +1057,9 @@ impl Ctx {
     }
 
     /// Deletes the account, unless the password is [`WRONG_PASSWORD`], or
-    /// in [`Scenario::DeletePaymentPending`].
+    /// in [`Scenario::DeletePaymentPending`]. First, given the password,
+    /// each home disconnects its connections, and the notice names those
+    /// not revoked.
     async fn delete_account(&self, password: Secret) {
         let Some(client) = self.client.upgrade() else {
             return;
@@ -983,6 +1068,25 @@ impl Ctx {
             client.update_account(|account| account.deletion = deletion);
         };
         self.platform.sleep(Duration::from_millis(1500)).await;
+        let wrong = password.expose() == WRONG_PASSWORD;
+        let live = client.read(|state| match state.session.account() {
+            Some(account) => account.state.live_connections(),
+            None => Vec::new(),
+        });
+        let mut unrevoked = Vec::new();
+        if !wrong && !live.is_empty() {
+            deletion(Some(AccountDeletion::Disconnecting));
+            self.platform.sleep(Duration::from_millis(1500)).await;
+            // Each home disconnects its own, as asked.
+            for &(home, connection) in &live {
+                self.disconnect(home, None, connection);
+            }
+            let ids = live.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+            unrevoked = client.read(|state| match state.session.account() {
+                Some(account) => account.state.unrevoked(&ids),
+                None => Vec::new(),
+            });
+        }
         deletion(Some(AccountDeletion::Deleting));
         self.platform.sleep(Self::LATENCY).await;
         let error = match password.expose() {
@@ -990,7 +1094,10 @@ impl Ctx {
                 ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
             _ if self.scenario == Scenario::DeletePaymentPending =>
                 ErrorView::payment_pending(),
-            _ => return self.deleted(ErrorView::account_deleted_here(&[])),
+            _ => {
+                let notice = ErrorView::account_deleted_here(&unrevoked);
+                return self.deleted(notice);
+            }
         };
         deletion(Some(AccountDeletion::Refused { error }));
     }
@@ -1161,7 +1268,15 @@ impl Ctx {
             | Scenario::WalletChargeSlow
             | Scenario::WalletChargeFails
             | Scenario::InvoicePaid
-            | Scenario::InvoiceExpires => {
+            | Scenario::InvoiceExpires
+            | Scenario::ConnectionsNone
+            | Scenario::MailConnected
+            | Scenario::ConnectionBroken
+            | Scenario::ConnectionFlowOpen
+            | Scenario::ConnectionsUnavailable
+            | Scenario::OfferWaiting
+            | Scenario::ConnectionFails
+            | Scenario::ConnectionExpires => {
                 let world = self.lock();
                 let mut account = self.scenario_account(&world);
                 account.email_change = world.new_email.clone().map(|email| {
@@ -1254,7 +1369,32 @@ impl Ctx {
             | Scenario::WalletChargeSlow
             | Scenario::WalletChargeFails
             | Scenario::InvoicePaid
-            | Scenario::InvoiceExpires => (),
+            | Scenario::InvoiceExpires
+            | Scenario::ConnectionsNone
+            | Scenario::MailConnected
+            | Scenario::ConnectionBroken
+            | Scenario::ConnectionsUnavailable
+            | Scenario::OfferWaiting
+            | Scenario::ConnectionFails
+            | Scenario::ConnectionExpires => (),
+            Scenario::ConnectionFlowOpen => {
+                let flows = world.homes.values();
+                let flows =
+                    flows.filter_map(|home| Some((home.id, home.flow?)));
+                let now = self.platform.now_ms() / 1000;
+                for (home, id) in flows {
+                    let provider = ConnectionProvider::Google;
+                    let link = Secret::new(Self::flow_url(id, provider));
+                    let expires_at = now + Self::FLOW_SECS;
+                    let flow = ConnectFlow {
+                        id,
+                        provider,
+                        grants: vec![Grant::Mail],
+                        state: ConnectState::Open { link, expires_at },
+                    };
+                    state.connect_flows.insert(home, flow);
+                }
+            }
             Scenario::DepositFailed => {
                 // So the cloud home's last alarm found no copy of its key.
                 state.deposit_check.failed = Some(Self::deposit_failed());
@@ -1902,29 +2042,45 @@ impl Ctx {
         self.open_session(home);
     }
 
-    /// Opens this device's session with `home`: it is online, and watches
-    /// the open chat.
+    /// Opens this device's session with `home`: it is online, says what it
+    /// can connect, watches the open chat, and starts the flow this device
+    /// started while it was out of reach.
     fn open_session(&self, home: HomeId) {
         let mut world = self.lock();
         world.home(home).session = true;
         let status = world.home(home).status();
-        let open = self.client.upgrade().and_then(|client| {
-            let mut open = None;
-            client.update_account(|account| {
-                let state = &mut account.state;
-                let computer = ComputerView::Absent;
-                state
-                    .home_states
-                    .insert(home, HomeState::Online { computer });
-                open = state
-                    .open
-                    .filter(|chat| state.chat_home(chat) == Some(home));
-            });
-            open
-        });
+        let connections = world.home(home).connections();
+        let (open, start) = self
+            .client
+            .upgrade()
+            .and_then(|client| {
+                let mut opened = None;
+                client.update_account(|account| {
+                    let state = &mut account.state;
+                    let computer = ComputerView::Absent;
+                    state
+                        .home_states
+                        .insert(home, HomeState::Online { computer });
+                    let open = state
+                        .open
+                        .filter(|chat| state.chat_home(chat) == Some(home));
+                    opened = Some((open, state.home_flow_start(home)));
+                });
+                opened
+            })
+            .unwrap_or_default();
         self.send(&mut world, home, status);
+        self.send(&mut world, home, connections);
         if let Some(chat) = open {
             self.watch(&mut world, home, Some(chat));
+        }
+        if let Some(ToHome::Connect {
+            flow,
+            provider,
+            grants,
+        }) = start
+        {
+            self.start_flow(&mut world, home, flow, provider, grants);
         }
     }
 
@@ -1950,6 +2106,13 @@ impl Ctx {
                     self.end_turn(home, chat, Outcome::Stopped);
                 }
             }
+            ToHome::Connect {
+                flow,
+                provider,
+                grants,
+            } => self.start_flow(&mut world, home, flow, provider, grants),
+            ToHome::ConnectCancel { flow } if fake.flow == Some(flow) =>
+                fake.flow = None,
             _ => (),
         }
     }
@@ -1991,6 +2154,171 @@ impl Ctx {
                 account.state.home_states.insert(home, state);
             });
         }
+    }
+}
+
+// --- Connections --- //
+
+impl Ctx {
+    /// Starts flow `flow` on `home`, in the place of the one it ran.
+    fn start_flow(
+        &self,
+        world: &mut World,
+        home: HomeId,
+        flow: ConnectFlowId,
+        provider: ConnectionProvider,
+        grants: Vec<Grant>,
+    ) {
+        world.home(home).flow = Some(flow);
+        let ctx = self.clone();
+        self.platform.spawn(Box::pin(async move {
+            ctx.run_flow(home, flow, provider, grants).await
+        }));
+    }
+
+    /// Runs flow `flow` as the home does: it opens a while later, then
+    /// ends a few seconds after, as if the user came back from the
+    /// provider: connected, unless the scenario has it fail or expire.
+    async fn run_flow(
+        &self,
+        home: HomeId,
+        flow: ConnectFlowId,
+        provider: ConnectionProvider,
+        grants: Vec<Grant>,
+    ) {
+        let current = |world: &mut World| world.home(home).flow == Some(flow);
+        self.platform.sleep(Self::LATENCY).await;
+        {
+            let mut world = self.lock();
+            if !current(&mut world) {
+                return;
+            }
+            let url = Self::flow_url(flow, provider);
+            let expires_at = self.platform.now_ms() / 1000 + Self::FLOW_SECS;
+            let open = ToClient::ConnectOpen {
+                flow,
+                url: ConnectUrl::new(url),
+                expires_at,
+            };
+            self.send(&mut world, home, open);
+        }
+
+        self.platform
+            .sleep(Duration::from_secs(Self::SETTLE_SECS))
+            .await;
+        if !current(&mut self.lock()) {
+            return;
+        }
+        let outcome = match self.scenario {
+            Scenario::ConnectionFails => ConnectOutcome::Failed {
+                why: "You said no at the provider, so nothing was connected."
+                    .to_owned(),
+            },
+            Scenario::ConnectionExpires => ConnectOutcome::Expired,
+            _ => ConnectOutcome::Connected {
+                connection: self.connected(home, provider, grants),
+            },
+        };
+        let mut world = self.lock();
+        world.home(home).flow = None;
+        self.send(&mut world, home, ToClient::ConnectEnded { flow, outcome });
+    }
+
+    /// The provider's sign-in page for `flow`, which resolves to nothing:
+    /// `.invalid` never does.
+    fn flow_url(flow: ConnectFlowId, provider: ConnectionProvider) -> String {
+        let host = match provider {
+            ConnectionProvider::Microsoft => "login.microsoftonline.invalid",
+            _ => "accounts.google.invalid",
+        };
+        format!("https://{host}/authorize?state=fake-{flow}")
+    }
+
+    /// Connects `grants` at `provider` to `home`, as the home does once the
+    /// user came back: a connection to the same account keeps its id, and
+    /// gains the grants. Then each of the home's chats waiting at an offer
+    /// of what it now grants goes on.
+    fn connected(
+        &self,
+        home: HomeId,
+        provider: ConnectionProvider,
+        grants: Vec<Grant>,
+    ) -> ConnectionId {
+        let mut world = self.lock();
+        let address = World::address(provider);
+        let model = &world.home(home).model;
+        let same = model.connections().find(|c| {
+            c.home == home
+                && c.provider == provider
+                && c.address == address
+                && !c.state.is_disconnected()
+        });
+        let mut connection = same.cloned().unwrap_or_else(|| Connection {
+            id: ConnectionId::from_rng(&mut SysRng::new()),
+            home,
+            provider,
+            address: address.to_owned(),
+            grants: Vec::new(),
+            state: ConnectionState::Connected,
+        });
+        for grant in grants {
+            if !connection.grants.contains(&grant) {
+                connection.grants.push(grant);
+            }
+        }
+        connection.state = ConnectionState::Connected;
+        let id = connection.id;
+        let granted = connection.grants.clone();
+        let body = Body::Connection {
+            connection,
+            re: None,
+        };
+        self.write_locked(&mut world, home.into(), body);
+
+        let model = &world.home(home).model;
+        let offers = model
+            .chats()
+            .filter(|chat| chat.home == home)
+            .filter_map(|chat| Some((chat.id, model.awaited(&chat.id)?)))
+            .filter(|(_, call)| match &call.payload {
+                Payload::ToolCall { name, input, .. } =>
+                    name == OFFER_CONNECTION
+                        && offered(input).is_some_and(|g| granted.contains(&g)),
+                _ => false,
+            })
+            .map(|(chat, call)| (chat, call.id))
+            .collect::<Vec<_>>();
+        for (chat, call) in offers {
+            let request = Request::Approve {
+                chat,
+                call,
+                allow: true,
+                sig: None,
+            };
+            let body = Body::Request { request, run: None };
+            self.write_locked(&mut world, home.into(), body);
+        }
+        drop(world);
+        self.poke();
+        id
+    }
+
+    /// Disconnects `connection`, as `home` does, answering `re`: Google
+    /// revokes its token, and Microsoft revokes no single app's.
+    fn disconnect(
+        &self,
+        home: HomeId,
+        re: Option<RecordRef>,
+        connection: ConnectionId,
+    ) {
+        let found =
+            self.with_model(home, |m| m.connection(&connection).cloned());
+        let Some(mut connection) = found.filter(|c| c.home == home) else {
+            return;
+        };
+        let revoked = connection.provider == ConnectionProvider::Google;
+        connection.state = ConnectionState::Disconnected { revoked };
+        self.write(home, Body::Connection { connection, re });
     }
 }
 
@@ -2086,7 +2414,9 @@ impl Ctx {
                 let re = Some(re);
                 self.write(home, Body::Routine { routine, re });
             }
-            Request::Disconnect { .. } | Request::Unknown => (),
+            Request::Disconnect { connection, .. } =>
+                self.disconnect(home, Some(re), connection),
+            Request::Unknown => (),
         }
     }
 
@@ -2207,6 +2537,8 @@ impl Ctx {
             self.say(home, chat, script::QUICK_REPLY).await
         } else if text.contains("long") {
             self.say(home, chat, &script::long_reply()).await
+        } else if let Some(kind) = script::wants(text) {
+            self.offer(home, chat, kind).await
         } else {
             self.look_at_notes(home, chat).await
         };
@@ -2239,6 +2571,41 @@ impl Ctx {
             message: message.to_owned(),
         };
         Ok(Some(outcome))
+    }
+
+    /// Offers to connect the user's `kind`, which waits for the user, unless
+    /// a connection grants it already: the call then goes ahead, and says
+    /// so.
+    async fn offer(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        kind: Grant,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let granted = self.with_model(home, |model| {
+            model.connections().any(|c| {
+                c.home == home
+                    && !c.state.is_disconnected()
+                    && c.grants.contains(&kind)
+            })
+        });
+        let input = json!({ "kind": kind }).to_string();
+        if !granted {
+            self.assistant(home, chat, None, script::OFFER_REPLY)
+                .await?;
+            let gate = Some(Gate::Approval);
+            self.tool_call(home, chat, OFFER_CONNECTION, &input, gate)
+                .await?;
+            return Ok(None);
+        }
+        let call = self
+            .tool_call(home, chat, OFFER_CONNECTION, &input, None)
+            .await?;
+        self.tool_result(home, chat, &call, script::ALREADY_CONNECTED, false)
+            .await?;
+        self.assistant(home, chat, None, script::CONNECTED_REPLY)
+            .await?;
+        Ok(Some(Outcome::Done))
     }
 
     /// A reply, a shell command, and a call that waits for approval.
@@ -2278,12 +2645,12 @@ impl Ctx {
             let head = model.chat(&chat).and_then(|chat| chat.head);
             let node = model.node(&call).map(|entry| &entry.node.payload);
             match (head == Some(call), node) {
-                (true, Some(Payload::ToolCall { call, .. })) =>
-                    Some(call.clone()),
+                (true, Some(Payload::ToolCall { call, name, .. })) =>
+                    Some((call.clone(), name == OFFER_CONNECTION)),
                 _ => None,
             }
         });
-        let Some(provider_call) = waiting else {
+        let Some((provider_call, offer)) = waiting else {
             let message = "This call no longer waits for an answer".to_owned();
             let outcome = Outcome::Failed { message };
             return self.write(home, Body::Ack { re, outcome });
@@ -2297,9 +2664,14 @@ impl Ctx {
             Some(re),
         );
 
-        let (output, is_error, reply) = match allow {
-            true => (script::WROTE, false, script::SAVED_REPLY),
-            false => ("The user denied this call.", true, script::DENIED_REPLY),
+        let (output, is_error, reply) = match (offer, allow) {
+            (false, true) => (script::WROTE, false, script::SAVED_REPLY),
+            (false, false) =>
+                ("The user denied this call.", true, script::DENIED_REPLY),
+            (true, true) =>
+                (script::ALREADY_CONNECTED, false, script::CONNECTED_REPLY),
+            (true, false) =>
+                ("The user said not now.", true, script::NOT_NOW_REPLY),
         };
         self.run(home, chat, RunState::Tool);
         let replied = async {
@@ -2928,6 +3300,60 @@ impl World {
         });
     }
 
+    /// The cloud home, awake, with its session open and its computer ready.
+    fn wake_cloud(&mut self) -> HomeId {
+        let cloud = self.homes.values_mut().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded");
+        cloud.awake = true;
+        cloud.session = true;
+        cloud.computer = ComputerState::Ready;
+        cloud.id
+    }
+
+    /// The user's account at `provider`, as the fake's homes connect it.
+    fn address(provider: ConnectionProvider) -> &'static str {
+        match provider {
+            ConnectionProvider::Microsoft => "user@outlook.com",
+            _ => EMAIL,
+        }
+    }
+
+    /// Connects `grants` at `provider` to `home`, at `at` in unix
+    /// milliseconds, as `state`.
+    fn connect(
+        &mut self,
+        home: HomeId,
+        at: u64,
+        provider: ConnectionProvider,
+        grants: Vec<Grant>,
+        state: ConnectionState,
+    ) {
+        let connection = Connection {
+            id: self.next_id(),
+            home,
+            provider,
+            address: Self::address(provider).to_owned(),
+            grants,
+            state,
+        };
+        let body = Body::Connection {
+            connection,
+            re: None,
+        };
+        self.write(home.into(), at, body);
+    }
+
+    /// A chat on `home`, from a few minutes before `now`, waiting at the
+    /// agent's offer to connect the user's mail.
+    fn offer_waits(&mut self, home: HomeId, now: u64) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::OFFER_ASK, "Acme's invoice");
+        seed.assistant(None, script::OFFER_REPLY);
+        let input = json!({ "kind": Grant::Mail }).to_string();
+        seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval));
+    }
+
     /// Takes cards alone, as a server without Lightning does, such as
     /// staging: no wallet may be connected.
     fn cards_only(&mut self) {
@@ -3238,6 +3664,7 @@ impl World {
             state.home_states.insert(home.id, home.home_state());
             if home.session {
                 state.on_message(home.id, home.status(), 0);
+                state.on_message(home.id, home.connections(), 0);
             }
         }
         let deleted = self
@@ -3291,6 +3718,19 @@ impl FakeHome {
             },
             runs: BTreeMap::new(),
             streamed: BTreeMap::new(),
+            connectable: match kind {
+                HomeKind::Cloud => ConnectionsState::Ready {
+                    providers: vec![
+                        ConnectionProvider::Google,
+                        ConnectionProvider::Microsoft,
+                    ],
+                },
+                _ => ConnectionsState::Unavailable {
+                    why: "Only the cloud home connects mail and calendar"
+                        .to_owned(),
+                },
+            },
+            flow: None,
         }
     }
 
@@ -3304,6 +3744,13 @@ impl FakeHome {
             (_, false) => HomeState::Unpaired {
                 pairing: PairingState::NeedsCode { error: None },
             },
+        }
+    }
+
+    /// What its session says it can connect.
+    fn connections(&self) -> ToClient {
+        ToClient::Connections {
+            state: self.connectable.clone(),
         }
     }
 
@@ -3534,6 +3981,7 @@ impl<'a> Seeder<'a> {
 
 /// What the fake agent says and does.
 mod script {
+    use lexe_bot_core::log::Grant;
     use serde_json::json;
 
     use crate::view::ModelView;
@@ -3580,6 +4028,20 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
         "Saved to `~/notes/summary.md`. Ask me any time to change it.";
 
     pub(super) const DENIED_REPLY: &str = "Okay, I won't write the file.";
+
+    pub(super) const OFFER_ASK: &str =
+        "Find the invoice Acme mailed me last week";
+
+    pub(super) const OFFER_REPLY: &str = "I can't see your mail yet. \
+                                          Connect it, and I'll look.";
+
+    pub(super) const ALREADY_CONNECTED: &str = "Connected.";
+
+    pub(super) const CONNECTED_REPLY: &str = "Thanks, it's connected. (The \
+                                              fake agent reads none of it.)";
+
+    pub(super) const NOT_NOW_REPLY: &str =
+        "Alright, I'll do without it. Tell me when you'd like to connect it.";
 
     pub(super) const QUICK_REPLY: &str = "Sure! Here is a quick answer, with \
                                          a [link](https://lexe.app) and some \
@@ -3653,6 +4115,18 @@ There are 7 files. I'd sort them like this:
 - Next week: the wallet's first screens
 
 I'll email this to the team.";
+
+    /// What a message asks the agent to read: the user's mail or calendar,
+    /// if it names it.
+    pub(super) fn wants(text: &str) -> Option<Grant> {
+        if text.contains("mail") {
+            Some(Grant::Mail)
+        } else if text.contains("calendar") {
+            Some(Grant::Calendar)
+        } else {
+            None
+        }
+    }
 
     /// The models the fake offers.
     pub(super) fn models() -> Vec<ModelView> {
@@ -3800,13 +4274,14 @@ mod test {
         update::Update,
         view::{
             AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
-            ChatSummary, ChatView, ConnectBy, ConnectState, CreditEntryView,
-            CreditHistoryView, CreditKind, CreditsView, DeletionState,
-            DepositView, DrawnFrom, ErrorView, HomeView, MissedView, ModelView,
-            NotKeptReason, NwcWallet, PayMethod, PaymentState, PaymentView,
-            PlanAction, PlanState, PortalView, RenewsBy, RoutineView, RunView,
-            SandboxView, ScheduleView, SessionView, SettingsView, ToolStatus,
-            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
+            ChatSummary, ChatView, ConnectBy, ConnectState, ConnectableView,
+            CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
+            DeletionState, DepositView, DrawnFrom, ErrorView, HomeView,
+            MissedView, ModelView, NotKeptReason, NwcWallet, OfferState,
+            PayMethod, PaymentState, PaymentView, PlanAction, PlanState,
+            PortalView, RenewsBy, RoutineView, RunView, SandboxView,
+            ScheduleView, SessionView, SettingsView, ToolStatus, TurnOutcome,
+            WaitingView, WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -3914,13 +4389,18 @@ mod test {
                 let update = next.await.unwrap_or_else(|_| panic!("No {what}"));
                 self.apply(update.expect("The client lives"));
                 // The rest of the change's updates, sent with it.
-                let waker = task::Waker::noop();
-                let mut cx = task::Context::from_waker(waker);
-                while let task::Poll::Ready(Some(update)) =
-                    self.updates.poll_next_unpin(&mut cx)
-                {
-                    self.apply(update);
-                }
+                self.drain();
+            }
+        }
+
+        /// Applies the updates sent so far.
+        fn drain(&mut self) {
+            let waker = task::Waker::noop();
+            let mut cx = task::Context::from_waker(waker);
+            while let task::Poll::Ready(Some(update)) =
+                self.updates.poll_next_unpin(&mut cx)
+            {
+                self.apply(update);
             }
         }
 
@@ -4505,6 +4985,224 @@ mod test {
         ui.until("deleted elsewhere", deleted).await;
     }
 
+    /// The cloud home's connections and the flow this device runs on it.
+    fn cloud_connect(mirror: &Mirror) -> Option<&HomeView> {
+        mirror.homes.iter().find(|home| home.name == "Cloud")
+    }
+
+    fn flow_state(mirror: &Mirror) -> Option<ConnectState> {
+        let flow = cloud_connect(mirror)?.connect.flow.as_ref()?;
+        Some(flow.state.clone())
+    }
+
+    fn offer_state(mirror: &Mirror) -> Option<OfferState> {
+        mirror.blocks.iter().find_map(|block| match &block.content {
+            BlockContent::Offer { state, .. } => Some(state.clone()),
+            _ => None,
+        })
+    }
+
+    /// Opens the chat waiting at the agent's offer, in
+    /// [`Scenario::OfferWaiting`]; returns the cloud home's id.
+    async fn open_offer(client: &Client, ui: &mut Ui) -> String {
+        ui.until("ready", ready).await;
+        let chat = ui.mirror.chats.iter().find(|c| c.title == "Acme's invoice");
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let waiting = Some(OfferState::Waiting);
+        ui.until("the offer", |m| offer_state(m) == waiting).await;
+        cloud_connect(&ui.mirror).expect("Seeded").id.clone()
+    }
+
+    /// An offer waits for the user. A provider's button starts a flow,
+    /// which opens, then connects, and the offer goes on. Settings shows
+    /// the connection; disconnected, it shows it went, revoked.
+    #[tokio::test(start_paused = true)]
+    async fn connects_mail_from_an_offer() {
+        let client = client(Scenario::OfferWaiting);
+        let mut ui = Ui::new(&client);
+        let cloud = open_offer(&client, &mut ui).await;
+        let providers = vec![
+            view::ConnectionProvider::Google,
+            view::ConnectionProvider::Microsoft,
+        ];
+        let can = cloud_connect(&ui.mirror).and_then(|h| h.connect.can.clone());
+        assert_eq!(can, Some(ConnectableView::Ready { providers }));
+
+        client.dispatch(Intent::Connect {
+            home: cloud.clone(),
+            provider: view::ConnectionProvider::Google,
+            grants: vec![view::Grant::Mail],
+        });
+        let google = "https://accounts.google.invalid/";
+        let open = |m: &Mirror| match flow_state(m) {
+            Some(ConnectState::Open { link, .. }) =>
+                link.expose().starts_with(google),
+            _ => false,
+        };
+        ui.until("open", open).await;
+        let connected = Some(ConnectState::Connected);
+        ui.until("connected", |m| flow_state(m) == connected).await;
+        let address = EMAIL.to_owned();
+        let on = Some(OfferState::Connected { address });
+        ui.until("the offer on", |m| offer_state(m) == on).await;
+        let reply =
+            |m: &Mirror| has(m, |block| finished_with(block, "it's connected"));
+        ui.until("the reply", reply).await;
+
+        let home = cloud_connect(&ui.mirror).expect("Seeded");
+        let [connection] = home.connections.as_slice() else {
+            panic!("One connection: {:?}", home.connections);
+        };
+        assert_eq!(connection.provider, view::ConnectionProvider::Google);
+        assert_eq!(connection.address, EMAIL);
+        assert_eq!(connection.grants, [view::Grant::Mail]);
+        assert_eq!(connection.state, view::ConnectionState::Connected);
+        let google = "https://myaccount.google.com/connections";
+        assert_eq!(connection.revoke_at.as_deref(), Some(google));
+        let id = connection.id.clone();
+
+        client.dispatch(Intent::DismissConnection {
+            home: cloud.clone(),
+        });
+        ui.until("dismissed", |m| flow_state(m).is_none()).await;
+        client.dispatch(Intent::Disconnect {
+            home: cloud,
+            connection: id,
+        });
+        let gone = view::ConnectionState::Disconnected { revoked: true };
+        let went = |m: &Mirror| {
+            let connections = cloud_connect(m).map(|h| &h.connections);
+            connections.is_some_and(|c| c.len() == 1 && c[0].state == gone)
+        };
+        ui.until("disconnected", went).await;
+    }
+
+    /// "Not now" declines an offer, and the turn goes on without it.
+    #[tokio::test(start_paused = true)]
+    async fn declines_an_offer() {
+        let client = client(Scenario::OfferWaiting);
+        let mut ui = Ui::new(&client);
+        open_offer(&client, &mut ui).await;
+        let call = ui.mirror.blocks.iter().find_map(|b| match &b.content {
+            BlockContent::Offer { call, .. } => Some(call.clone()),
+            _ => None,
+        });
+        client.dispatch(Intent::Approve {
+            chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),
+            call: call.expect("An offer"),
+            allow: false,
+        });
+        let declined = Some(OfferState::Declined);
+        ui.until("declined", |m| offer_state(m) == declined).await;
+        let reply =
+            |m: &Mirror| has(m, |block| finished_with(block, "do without it"));
+        ui.until("the reply", reply).await;
+    }
+
+    /// Each scenario of connections starts, and connects, as it says.
+    #[tokio::test(start_paused = true)]
+    async fn connects_as_each_scenario_says() {
+        let connect = |client: &Client, ui: &Ui| {
+            let cloud = cloud_connect(&ui.mirror).expect("Seeded");
+            client.dispatch(Intent::Connect {
+                home: cloud.id.clone(),
+                provider: view::ConnectionProvider::Microsoft,
+                grants: vec![view::Grant::Calendar],
+            });
+        };
+
+        let unavailable = client(Scenario::ConnectionsUnavailable);
+        let mut ui = Ui::new(&unavailable);
+        ui.until("ready", ready).await;
+        let can = cloud_connect(&ui.mirror).and_then(|h| h.connect.can.clone());
+        assert!(matches!(can, Some(ConnectableView::Unavailable { .. })));
+        connect(&unavailable, &ui);
+        ui.drain();
+        assert_eq!(ui.errors.len(), 1, "{:?}", ui.errors);
+        assert!(flow_state(&ui.mirror).is_none());
+
+        for (scenario, ended) in [
+            (Scenario::ConnectionFails, "failed"),
+            (Scenario::ConnectionExpires, "expired"),
+        ] {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            connect(&client, &ui);
+            let done = |m: &Mirror| match flow_state(m) {
+                Some(ConnectState::Failed { error }) =>
+                    ended == "failed" && error.message.contains("said no"),
+                Some(ConnectState::Expired) => ended == "expired",
+                _ => false,
+            };
+            ui.until(ended, done).await;
+        }
+
+        let open = client(Scenario::ConnectionFlowOpen);
+        let mut ui = Ui::new(&open);
+        ui.until("ready", ready).await;
+        assert!(matches!(
+            flow_state(&ui.mirror),
+            Some(ConnectState::Open { .. })
+        ));
+        let cloud = cloud_connect(&ui.mirror).expect("Seeded").id.clone();
+        open.dispatch(Intent::DismissConnection { home: cloud });
+        ui.until("dismissed", |m| flow_state(m).is_none()).await;
+
+        let broken = client(Scenario::ConnectionBroken);
+        let mut ui = Ui::new(&broken);
+        ui.until("ready", ready).await;
+        let home = cloud_connect(&ui.mirror).expect("Seeded");
+        let [connection] = home.connections.as_slice() else {
+            panic!("One connection: {:?}", home.connections);
+        };
+        assert!(matches!(
+            connection.state,
+            view::ConnectionState::Broken { .. }
+        ));
+        let live = "https://account.live.com/consent/Manage";
+        assert_eq!(connection.revoke_at.as_deref(), Some(live));
+    }
+
+    /// Deleting the account disconnects its connections first, and the
+    /// notice names each not revoked, with where to take its access away.
+    #[tokio::test(start_paused = true)]
+    async fn disconnects_before_deleting_the_account() {
+        let deleted = |m: &Mirror| match &m.session {
+            Some(SessionView::SignedOut { error: Some(e), .. }) =>
+                Some(e.message.clone()),
+            _ => None,
+        };
+        let deletion = |m: &Mirror| match &m.session {
+            Some(SessionView::Ready { account }) => account.deletion.clone(),
+            _ => None,
+        };
+        for (scenario, named) in [
+            (Scenario::MailConnected, None),
+            (Scenario::ConnectionBroken, Some("user@outlook.com")),
+        ] {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+            client.dispatch(Intent::DeleteAccount {
+                password: Secret::new("any password"),
+            });
+            let disconnecting = Some(AccountDeletion::Disconnecting);
+            ui.until("disconnecting", |m| deletion(m) == disconnecting)
+                .await;
+            ui.until("deleted", |m| deleted(m).is_some()).await;
+            let notice = deleted(&ui.mirror).expect("Deleted");
+            match named {
+                None => assert_eq!(notice, "Your account was deleted."),
+                Some(address) => {
+                    assert!(notice.contains(address), "{notice}");
+                    assert!(notice.contains("account.live.com"), "{notice}");
+                }
+            }
+        }
+    }
+
     /// A machine home deletes once the user types its name, after saying
     /// what it does; the cloud home can't be deleted. Where the server
     /// fails, the home stays, saying why, and asking again tries again.
@@ -4793,6 +5491,14 @@ mod test {
             ("wallet_charge_fails", Scenario::WalletChargeFails),
             ("invoice_paid", Scenario::InvoicePaid),
             ("invoice_expires", Scenario::InvoiceExpires),
+            ("connections_none", Scenario::ConnectionsNone),
+            ("mail_connected", Scenario::MailConnected),
+            ("connection_broken", Scenario::ConnectionBroken),
+            ("connection_flow_open", Scenario::ConnectionFlowOpen),
+            ("connections_unavailable", Scenario::ConnectionsUnavailable),
+            ("offer_waiting", Scenario::OfferWaiting),
+            ("connection_fails", Scenario::ConnectionFails),
+            ("connection_expires", Scenario::ConnectionExpires),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

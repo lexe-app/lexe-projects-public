@@ -199,6 +199,15 @@ those of the real client.
   connects it too. A pasted `nostr+walletconnect` string connects, and any
   other fails as one that doesn't parse would. Disconnecting ends the
   wallet's renewal of the plan.
+- A message with "mail" or "calendar" in it gets an `offer` card, which waits
+  for the user, unless a connection of the home grants it already. "Cloud"
+  connects Google and Microsoft, and "Work laptop" nothing. A flow opens a
+  link on `.invalid` and connects 3 s later, as if the user came back from
+  the provider, for `user@example.com` at Google or `user@outlook.com` at
+  Microsoft, unless a `connection_*` scenario ends it otherwise; the offers
+  waiting for what it grants go on. A `disconnect` is answered at once:
+  Google's revoked, Microsoft's not. Deleting the account disconnects its
+  connections first, and names those not revoked.
 
 It starts as its scenario (`FakeScenario`, `fake::Scenario`) says, which it
 takes by name, through the same reducers and views as the real client:
@@ -254,6 +263,14 @@ takes by name, through the same reducers and views as the real client:
 | `wallet_charge_fails` | signed in, with no plan and a Lexe wallet connected, which refuses each charge 3 s after it is asked: `charging`, then `failed` with the wallet's words |
 | `invoice_paid` | signed in, where each invoice is paid 3 s after it shows |
 | `invoice_expires` | signed in, where each invoice expires unpaid 3 s after it shows |
+| `connections_none` | signed in, with the cloud home awake and nothing connected to it: its `connect.can` offers Google and Microsoft |
+| `mail_connected` | signed in, with the cloud home awake and the user's mail at Google connected to it |
+| `connection_broken` | signed in, with the cloud home awake and the user's mail and calendar at Microsoft connected to it, `broken`: Microsoft refused its token |
+| `connection_flow_open` | signed in, with the cloud home awake and a flow open on it that connects the user's mail at Google, which nobody finishes |
+| `connections_unavailable` | signed in, with the cloud home awake and its connections `unavailable`, as its vault doesn't open: `connect` fails at once |
+| `offer_waiting` | signed in, with the cloud home awake and a chat on it, "Acme's invoice", waiting at the agent's offer to connect the user's mail |
+| `connection_fails` | signed in, with the cloud home awake, where each flow that connects mail or calendar `failed` 3 s after it opens, as the user said no at the provider |
+| `connection_expires` | signed in, with the cloud home awake, where nobody finishes a flow that connects mail or calendar: `expired` 3 s after it opens |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,
