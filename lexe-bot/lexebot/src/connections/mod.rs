@@ -1,7 +1,9 @@
 //! A home's connections to the user's mail and calendar (SPEC section 13):
 //! the flows that make them ([`flow`]), the tokens the agent's tools call
-//! the providers with ([`ConnectionSource`]), and the vault that keeps the
-//! tokens at the backend, sealed, as the cloud home has no disk of its own.
+//! the providers with ([`ConnectionSource`]), the mailbox and the calendar
+//! those tools see at any provider ([`mail`], [`calendar`]), and the vault
+//! that keeps the tokens at the backend, sealed, as the cloud home has no
+//! disk of its own.
 //!
 //! The log says which connections exist, and the vault holds their secrets.
 //! The home writes its vault only while it holds one that opened. One it
@@ -14,8 +16,10 @@
 //! crash between the two leaves an entry that the log doesn't show, which
 //! the next start revokes and drops.
 
+pub mod calendar;
 pub mod flow;
 pub mod google;
+pub mod mail;
 
 use std::{
     collections::BTreeMap,
@@ -25,6 +29,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use jiff::{Timestamp, fmt::temporal::Pieces, tz::Offset};
 use lexe_bot_core::{
     api::{
         BotErrorKind, ConnectClients, HomeConfig, PutVaultRequest, SealedVault,
@@ -150,6 +155,41 @@ pub enum TokenError {
     /// Reaching the provider failed; a later try may succeed.
     #[error("{why}")]
     Failed { why: String },
+}
+
+/// Why a call to a provider's API failed, in words for the model, which
+/// carry nothing of the request.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ApiError {
+    /// There is no access token.
+    #[error(transparent)]
+    Token(#[from] TokenError),
+    /// The provider refused, and would again until something changes.
+    #[error("{0}")]
+    Refused(String),
+    /// The provider is busy or failing; a later try may succeed.
+    #[error("{0}")]
+    Later(String),
+}
+
+/// What became of a write sent to a provider. One that never left, or
+/// that the provider refused, is an [`ApiError`] instead: nothing happened.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Wrote<T> {
+    /// It happened, and the provider answered `T`.
+    Done(T),
+    /// It happened, but the provider's answer couldn't be read.
+    Unread,
+    /// It left, but no whole answer came back, so it may have happened.
+    Unanswered,
+}
+
+/// A moment, with the offset it is told in: an RFC 3339 time, as the tools
+/// take and give them.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Moment {
+    pub at: Timestamp,
+    pub offset: Offset,
 }
 
 /// A provider's OAuth, as a home's connections use it.
@@ -291,6 +331,41 @@ impl AccessToken {
 impl fmt::Debug for AccessToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AccessToken(..)")
+    }
+}
+
+impl Moment {
+    /// `text`, an RFC 3339 time with an offset.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let at = text.parse::<Timestamp>().map_err(|_| {
+            format!(
+                "{text:?} isn't an RFC 3339 time with an offset, such as \
+                 2026-11-20T09:00:00+01:00"
+            )
+        })?;
+        let pieces = Pieces::parse(text).ok();
+        let offset = pieces.and_then(|pieces| pieces.to_numeric_offset());
+        Ok(Self {
+            at,
+            offset: offset.unwrap_or(Offset::UTC),
+        })
+    }
+}
+
+impl fmt::Display for Moment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.at.display_with_offset(self.offset))
+    }
+}
+
+impl<T> Wrote<T> {
+    /// `f` of what the provider answered.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Wrote<U> {
+        match self {
+            Self::Done(done) => Wrote::Done(f(done)),
+            Self::Unread => Wrote::Unread,
+            Self::Unanswered => Wrote::Unanswered,
+        }
     }
 }
 
