@@ -599,7 +599,6 @@ impl Servers {
             .ok_or_else(|| refused(401, BotErrorKind::BadLogin, "Bad login"))?;
         Ok(json!(LoginFinishResponse {
             sealed_seed: account.sealed_seed.clone(),
-            sealed_wallet_seed: None,
         }))
     }
 

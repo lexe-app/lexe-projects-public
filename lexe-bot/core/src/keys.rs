@@ -3,7 +3,7 @@
 //! ```text
 //! password ── Argon2id(KdfParams) → StretchedPassword
 //!             ├─ "auth"   → AuthSecret: proves the user to the server
-//!             └─ "unlock" → UnlockKey: opens the sealed seeds
+//!             └─ "unlock" → UnlockKey: opens the sealed seed
 //!
 //! BotSeed S ─┬─ "account key"            → the account key pair
 //!            └─ "lexe.cloud root secret" → R, lexe.cloud's RootSecret,
@@ -110,7 +110,7 @@ pub struct StretchedPassword(Secret<[u8; 32]>);
 /// SHA-256. Serialized as a 64-character hex string.
 pub struct AuthSecret(Secret<[u8; 32]>);
 
-/// Seals and opens the account's seeds, which the server keeps sealed.
+/// Seals and opens the account's seed, which the server keeps sealed.
 pub struct UnlockKey(AesMasterKey);
 
 /// A seed sealed under an [`UnlockKey`] by `lexe_crypto::aes`. Serialized
@@ -302,7 +302,6 @@ impl AuthSecret {
 
 impl UnlockKey {
     const SEED_AAD: &[u8] = b"lexe.bot/sealed-seed/v1";
-    const WALLET_SEED_AAD: &[u8] = b"lexe.bot/sealed-wallet-seed/v1";
 
     pub fn seal_seed<R: Crng>(
         &self,
@@ -317,21 +316,6 @@ impl UnlockKey {
         sealed: &SealedSeed,
     ) -> Result<BotSeed, WrongPassword> {
         self.open(Self::SEED_AAD, sealed).map(BotSeed)
-    }
-
-    pub fn seal_wallet_seed<R: Crng>(
-        &self,
-        rng: &mut R,
-        seed: &WalletSeed,
-    ) -> SealedSeed {
-        self.seal(rng, Self::WALLET_SEED_AAD, seed.0.expose_secret())
-    }
-
-    pub fn open_wallet_seed(
-        &self,
-        sealed: &SealedSeed,
-    ) -> Result<WalletSeed, WrongPassword> {
-        self.open(Self::WALLET_SEED_AAD, sealed).map(WalletSeed)
     }
 
     fn seal<R: Crng>(
@@ -367,10 +351,6 @@ impl UnlockKey {
 /// The account's seed `S`: 32 random bytes from which every other key
 /// derives. Only the user's devices hold it, and only while unlocked.
 pub struct BotSeed(Secret<[u8; 32]>);
-
-/// An embedded Lexe wallet's seed: 32 bytes, sealed beside [`BotSeed`] under
-/// the same password and deriving nothing here.
-pub struct WalletSeed(Secret<[u8; 32]>);
 
 /// [`BotSeed`] written out for the user: the seed and the first 3 bytes of
 /// its SHA-256, in Crockford base32 and in groups of four, e.g.
@@ -451,12 +431,6 @@ impl RecoveryCode {
     /// The seed and its 3-byte checksum: 280 bits, exactly 56 base32
     /// symbols.
     const BYTES: usize = 35;
-}
-
-impl WalletSeed {
-    pub fn new(bytes: Secret<[u8; 32]>) -> Self {
-        Self(bytes)
-    }
 }
 
 impl ExposeSecret<String> for RecoveryCode {
@@ -572,14 +546,7 @@ macro_rules! impl_expose_secret {
     };
 }
 
-impl_expose_secret!(
-    AgentSecret,
-    AuthSecret,
-    BotSeed,
-    CacheSecret,
-    SessionPsk,
-    WalletSeed
-);
+impl_expose_secret!(AgentSecret, AuthSecret, BotSeed, CacheSecret, SessionPsk);
 
 /// The seed.
 impl ExposeSecret<[u8; 32]> for HomeKey {
@@ -651,8 +618,7 @@ impl_debug_redacted!(
     RecoveryCode,
     SessionPsk,
     StretchedPassword,
-    UnlockKey,
-    WalletSeed
+    UnlockKey
 );
 
 /// Crockford's base32: digits and capitals without I, L, O and U, read
@@ -932,20 +898,14 @@ mod test {
         };
         let key = unlock("correct horse");
         let seed = bot_seed(7);
-        let wallet_seed = WalletSeed::new(Secret::new([8; 32]));
 
         let sealed = key.seal_seed(&mut rng, &seed);
         assert_eq!(sealed.0.len(), 1 + 32 + 32 + 16);
         let opened = key.open_seed(&sealed).unwrap();
         assert_eq!(opened.expose_secret(), seed.expose_secret());
-        let sealed_wallet = key.seal_wallet_seed(&mut rng, &wallet_seed);
-        let opened = key.open_wallet_seed(&sealed_wallet).unwrap();
-        assert_eq!(opened.expose_secret(), wallet_seed.expose_secret());
 
-        // Another password, or the other kind of seed.
+        // Another password.
         unlock("correct horsf").open_seed(&sealed).unwrap_err();
-        key.open_wallet_seed(&sealed).unwrap_err();
-        key.open_seed(&sealed_wallet).unwrap_err();
 
         // Tampered or truncated.
         let mut tampered = sealed.clone();
@@ -959,11 +919,11 @@ mod test {
         assert_eq!(json, serde_json::json!(hex::encode(&sealed.0)));
     }
 
-    /// Pins the sealed seeds' scheme and associated data: a seed and a
-    /// wallet seed, sealed once outside this code under the unlock key of
-    /// "correct horse" and `test_kdf()`, must open forever. They were
-    /// sealed with Python's `argon2-cffi`, `hmac` and `cryptography`, as
-    /// `lexe_crypto::aes` does it.
+    /// Pins the sealed seed's scheme and associated data: a seed, sealed
+    /// once outside this code under the unlock key of "correct horse" and
+    /// `test_kdf()`, must open forever. It was sealed with Python's
+    /// `argon2-cffi`, `hmac` and `cryptography`, as `lexe_crypto::aes` does
+    /// it.
     #[test]
     fn sealed_seed_snapshots() {
         let key =
@@ -979,17 +939,6 @@ mod test {
         );
         let opened = key.open_seed(&sealed).unwrap();
         assert_eq!(opened.expose_secret(), &[7; 32]);
-
-        let sealed_wallet = SealedSeed(
-            hex::decode(
-                "0022222222222222222222222222222222222222222222222222222222222222\
-                227feeea68154954dd81784bf1fb43db83a222613fc060fdede00933b4992925\
-                b6d812be1cb860309255289aa6b2253698",
-            )
-            .unwrap(),
-        );
-        let opened = key.open_wallet_seed(&sealed_wallet).unwrap();
-        assert_eq!(opened.expose_secret(), &[8; 32]);
     }
 
     /// Pins the seed's derivations. A change here would orphan every

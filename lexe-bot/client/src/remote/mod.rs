@@ -12,7 +12,7 @@
 //!
 //! What the device keeps, through the platform: its own identity and the
 //! account's seed as secrets, the latter only where the platform keeps
-//! secrets safely, and the account's sealed seeds, so that it can unlock
+//! secrets safely, and the account's sealed seed, so that it can unlock
 //! offline.
 
 use std::{
@@ -169,7 +169,6 @@ struct StoredAccount {
     email: Option<String>,
     kdf: KdfParams,
     sealed_seed: SealedSeed,
-    sealed_wallet_seed: Option<SealedSeed>,
 }
 
 /// An error as the device keeps it, apart from [`ErrorView`], which changes

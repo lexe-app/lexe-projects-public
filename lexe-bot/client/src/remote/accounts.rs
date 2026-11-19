@@ -351,7 +351,6 @@ impl Ctx {
                 email,
                 kdf: unfinished.kdf,
                 sealed_seed: unfinished.sealed_seed,
-                sealed_wallet_seed: None,
             };
             self.keep(epoch, &account, &keys).await?;
             self.keep_sign_up(None).await?;
@@ -608,7 +607,6 @@ impl Ctx {
                 email: None,
                 kdf: start.kdf,
                 sealed_seed: sealed.sealed_seed,
-                sealed_wallet_seed: sealed.sealed_wallet_seed,
             };
             self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys))
@@ -812,7 +810,6 @@ impl Ctx {
             email: found.email,
             kdf: kdf.clone(),
             sealed_seed: sealed.sealed_seed,
-            sealed_wallet_seed: sealed.sealed_wallet_seed,
         };
         self.keep(epoch, &account, &keys).await?;
         Ok((account, keys))
@@ -913,13 +910,10 @@ impl Ctx {
             let sealed_seed =
                 stretched.unlock().seal_seed(&mut SysRng::new(), &keys.seed);
 
-            // A wallet's seed was sealed under the forgotten password, so its
-            // own recovery phrase restores it.
             let request = SetPasswordRequest {
                 kdf: kdf.clone(),
                 auth_secret: stretched.auth(),
                 sealed_seed: sealed_seed.clone(),
-                sealed_wallet_seed: None,
             };
             self.bot
                 .put::<_, Empty>("/account/password", &request, Some(&token))
@@ -929,7 +923,6 @@ impl Ctx {
                 email: found.email,
                 kdf,
                 sealed_seed,
-                sealed_wallet_seed: None,
             };
             self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys))
@@ -1072,25 +1065,14 @@ impl Ctx {
                 .unlock()
                 .open_seed(&account.sealed_seed)
                 .map_err(|_| wrong())?;
-            let wallet_seed = account
-                .sealed_wallet_seed
-                .as_ref()
-                .map(|sealed| old.unlock().open_wallet_seed(sealed))
-                .transpose()
-                .map_err(|_| wrong())?;
 
             let kdf = KdfParams::from_rng(&mut SysRng::new());
             let new = self.stretch(password, kdf.clone()).await?;
-            let rng = &mut SysRng::new();
-            let sealed_seed = new.unlock().seal_seed(rng, &seed);
-            let sealed_wallet_seed = wallet_seed.map(|wallet_seed| {
-                new.unlock().seal_wallet_seed(rng, &wallet_seed)
-            });
+            let sealed_seed = new.unlock().seal_seed(&mut SysRng::new(), &seed);
             let request = SetPasswordRequest {
                 kdf: kdf.clone(),
                 auth_secret: new.auth(),
                 sealed_seed: sealed_seed.clone(),
-                sealed_wallet_seed: sealed_wallet_seed.clone(),
             };
             let token = ctx.token().await?;
             ctx.bot
@@ -1101,7 +1083,6 @@ impl Ctx {
             let account = StoredAccount {
                 kdf,
                 sealed_seed,
-                sealed_wallet_seed,
                 ..account
             };
             self.keep_account(&account).await?;

@@ -1046,7 +1046,6 @@ async fn login_finish(
     }
     let response = LoginFinishResponse {
         sealed_seed: password.sealed_seed,
-        sealed_wallet_seed: None,
     };
     Json(response).into_response()
 }

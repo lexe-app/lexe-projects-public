@@ -327,12 +327,10 @@ pub enum LoginFinishRequest {
     },
 }
 
-/// The account's seeds, sealed under the password's unlock key.
+/// The account's seed, sealed under the password's unlock key.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LoginFinishResponse {
     pub sealed_seed: SealedSeed,
-    /// An embedded wallet's, if the account has one.
-    pub sealed_wallet_seed: Option<SealedSeed>,
 }
 
 /// `POST /v1/auth`'s response.
@@ -353,7 +351,6 @@ pub struct SetPasswordRequest {
     pub kdf: KdfParams,
     pub auth_secret: AuthSecret,
     pub sealed_seed: SealedSeed,
-    pub sealed_wallet_seed: Option<SealedSeed>,
 }
 
 /// `POST /v1/account/delete`: deletes the account, at once and for good.
@@ -2082,9 +2079,8 @@ mod test {
         assert_round_trips(
             &LoginFinishResponse {
                 sealed_seed: SealedSeed(vec![1]),
-                sealed_wallet_seed: None,
             },
-            json!({ "sealed_seed": "01", "sealed_wallet_seed": null }),
+            json!({ "sealed_seed": "01" }),
         );
 
         let auth = AuthResponse {
