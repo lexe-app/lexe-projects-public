@@ -31,7 +31,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use super::{
-    ConnectionSource, Moment, ResolveError, Wrote,
+    ApiError, ConnectionSource, Moment, ResolveError, TokenError, Wrote,
     calendar::{
         Attendee, Calendar, Event, EventChange, EventQuery, EventTime,
         NewEvent, Response,
@@ -249,11 +249,8 @@ impl Reach {
                      offer_connection"
                 ),
             },
-            ResolveError::Broken { address } => format!(
-                "The connection to {address} is broken, so it grants the \
-                 user's {kind} no more: offer one with offer_connection, \
-                 which connects it again"
-            ),
+            ResolveError::Broken { address } =>
+                helpers::broken(grant, &address),
             e => e.to_string(),
         })
     }
@@ -513,7 +510,10 @@ impl SearchMail {
             folder: input.folder,
             limit,
         };
-        let mails = mailbox.search(&query).await.map_err(|e| e.to_string())?;
+        let mails = mailbox
+            .search(&query)
+            .await
+            .map_err(helpers::failed(Grant::Mail, &address))?;
         let mut found = json!({
             "account": address,
             "mails": mails.iter().map(frame::summary).collect::<Vec<_>>(),
@@ -617,7 +617,10 @@ impl ReadMail {
     async fn read(&self, input: Value) -> Result<String, String> {
         let input = helpers::input::<ReadInput>(input)?;
         let (address, mailbox) = self.0.mailbox(input.account.as_deref())?;
-        let mail = mailbox.read(&input.id).await.map_err(|e| e.to_string())?;
+        let mail = mailbox
+            .read(&input.id)
+            .await
+            .map_err(helpers::failed(Grant::Mail, &address))?;
         let mut read = frame::mail(&mail);
         read["account"] = json!(address);
         Ok(read.to_string())
@@ -694,8 +697,9 @@ impl SaveAttachment {
             self.0.mailbox(account).map_err(ToolError::Failed)?;
         let computer = cx.computer().await?;
         let fetched = mailbox.attachment(&input.id, position, MAX_WRITE).await;
-        let (attachment, data) = fetched
-            .map_err(|error| ToolError::Failed(Self::why(error, position)))?;
+        let (attachment, data) = fetched.map_err(|error| {
+            ToolError::Failed(Self::why(error, position, &address))
+        })?;
 
         // A mail could have the agent replace a file it later runs or trusts,
         // so nothing is saved over one. However, `Computer` has no write that
@@ -721,10 +725,12 @@ impl SaveAttachment {
         Ok(saved.to_string())
     }
 
-    /// The words for `error`, of attachment `position`.
-    fn why(error: AttachmentError, position: usize) -> String {
+    /// The words for `error`, of attachment `position` of a mail at
+    /// `address`.
+    fn why(error: AttachmentError, position: usize, address: &str) -> String {
         match error {
-            AttachmentError::Api(error) => error.to_string(),
+            AttachmentError::Api(error) =>
+                helpers::failed(Grant::Mail, address)(error),
             AttachmentError::NoSuch { count: 0 } =>
                 "The mail has no attachments".to_owned(),
             AttachmentError::NoSuch { count } => format!(
@@ -811,7 +817,10 @@ impl DraftMail {
         let input = helpers::input::<MailInput>(input)?;
         let (address, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = helpers::outgoing(input)?;
-        let drafted = mailbox.draft(&mail).await.map_err(|e| e.to_string())?;
+        let drafted = mailbox
+            .draft(&mail)
+            .await
+            .map_err(helpers::failed(Grant::Mail, &address))?;
         match drafted {
             Wrote::Done(id) =>
                 Ok(json!({ "account": address, "draft": id }).to_string()),
@@ -878,7 +887,10 @@ impl SendMail {
         let input = helpers::input::<MailInput>(input)?;
         let (address, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = helpers::outgoing(input)?;
-        let sent = mailbox.send(&mail).await.map_err(|e| e.to_string())?;
+        let sent = mailbox
+            .send(&mail)
+            .await
+            .map_err(helpers::failed(Grant::Mail, &address))?;
         let list = |list: &[Address]| {
             list.iter().map(Address::to_string).collect::<Vec<_>>()
         };
@@ -961,8 +973,10 @@ impl ListCalendars {
     async fn list(&self, input: Value) -> Result<String, String> {
         let input = helpers::input::<AccountInput>(input)?;
         let (address, calendar) = self.0.calendar(input.account.as_deref())?;
-        let calendars =
-            calendar.calendars().await.map_err(|e| e.to_string())?;
+        let calendars = calendar
+            .calendars()
+            .await
+            .map_err(helpers::failed(Grant::Calendar, &address))?;
         let calendars = calendars.iter().map(|calendar| {
             json!({
                 "id": calendar.id,
@@ -1041,8 +1055,10 @@ impl ListEvents {
             // One more than shown, to tell whether there are more.
             limit: Self::MAX_EVENTS + 1,
         };
-        let events =
-            calendar.events(&query).await.map_err(|e| e.to_string())?;
+        let events = calendar
+            .events(&query)
+            .await
+            .map_err(helpers::failed(Grant::Calendar, &address))?;
         let shown = events.iter().take(Self::MAX_EVENTS).map(frame::event);
         let mut listed = json!({
             "account": address,
@@ -1150,7 +1166,8 @@ impl CreateEvent {
         };
         let on = input.calendar.as_deref();
         let created = calendar.create(on, &event, others).await;
-        let created = created.map_err(|e| e.to_string())?;
+        let created =
+            created.map_err(helpers::failed(Grant::Calendar, &address))?;
 
         // What the call gave, and the event's id: the provider's answer may
         // name the attendees as the user's contacts or directory do.
@@ -1314,7 +1331,7 @@ impl UpdateEvent {
         let event = calendar
             .event(on, &input.id)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(helpers::failed(Grant::Calendar, &address))?;
         let invites =
             change.attendees.iter().flatten().any(|attendee| {
                 !attendee.address().eq_ignore_ascii_case(&address)
@@ -1323,7 +1340,8 @@ impl UpdateEvent {
         helpers::check_others(others, input.with_others, &address)?;
 
         let changed = calendar.update(on, &input.id, &change, others).await;
-        let changed = changed.map_err(|e| e.to_string())?;
+        let changed =
+            changed.map_err(helpers::failed(Grant::Calendar, &address))?;
         if others {
             let answer = EventChange {
                 response: change.response,
@@ -1457,12 +1475,13 @@ impl DeleteEvent {
         let event = calendar
             .event(on, &input.id)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(helpers::failed(Grant::Calendar, &address))?;
         let others = event.reaches_others(&address);
         helpers::check_others(others, input.with_others, &address)?;
 
         let deleted = calendar.delete(on, &input.id, others).await;
-        let deleted = deleted.map_err(|e| e.to_string())?;
+        let deleted =
+            deleted.map_err(helpers::failed(Grant::Calendar, &address))?;
         if others {
             let id = Some(event.id.as_str());
             let detail = helpers::change(&address, on, &event, id, "deleted");
@@ -1936,6 +1955,30 @@ mod helpers {
             ),
         };
         why.map_or(Ok(()), |why| Err(why.to_owned()))
+    }
+
+    /// What a tool says of a failed call to `address`'s connection for
+    /// `grant`. A token the provider refused has broken the connection, so
+    /// it says so, as of a connection broken before the call.
+    pub(super) fn failed(
+        grant: Grant,
+        address: &str,
+    ) -> impl Fn(ApiError) -> String + '_ {
+        move |e| match e {
+            ApiError::Token(TokenError::Broken { .. }) =>
+                broken(grant, address),
+            e => e.to_string(),
+        }
+    }
+
+    /// What a tool says of `address`'s broken connection for `grant`.
+    pub(super) fn broken(grant: Grant, address: &str) -> String {
+        let kind = kind(grant);
+        format!(
+            "The connection to {address} is broken, so it grants the user's \
+             {kind} no more: offer one with offer_connection, which connects \
+             it again"
+        )
     }
 
     /// The words for what `grant` gives.

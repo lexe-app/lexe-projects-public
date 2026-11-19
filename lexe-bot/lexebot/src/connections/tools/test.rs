@@ -514,6 +514,27 @@ async fn a_broken_connection_is_not_called() {
     assert!(world.google.calls().is_empty());
 }
 
+/// A call whose token the provider refuses for good, which breaks the
+/// connection, says it is broken, as a call after it does.
+#[tokio::test]
+async fn a_refused_token_says_the_connection_is_broken() {
+    let world = World::new().await;
+    let refused = TokenError::Broken {
+        why: "Google refused the grant: connect the account again".to_owned(),
+    };
+    let connected = connection(&ada(), &[Grant::Mail]);
+    world.connections.add(connected, Err(refused));
+
+    let input = json!({ "id": "m1", "attachment": 1, "path": "plan.pdf" });
+    let expected = "The connection to ada@example.com is broken, so it \
+                    grants the user's mail no more: offer one with \
+                    offer_connection, which connects it again";
+    for name in ["search_mail", "save_attachment"] {
+        let why = world.run(name, input.clone()).await.unwrap_err();
+        assert_eq!(why, expected, "{name}");
+    }
+}
+
 /// With two connections that grant it, a call names its account.
 #[tokio::test]
 async fn two_connections_need_an_account() {
