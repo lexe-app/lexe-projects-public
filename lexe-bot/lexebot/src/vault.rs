@@ -385,6 +385,7 @@ mod test {
             dir: dir.path().to_owned(),
         };
         let config = HomeConfig {
+            config_version: 0,
             backend_url: "https://lexe.bot".to_owned(),
             provider_url: "https://inference.example/v1".to_owned(),
             home,
@@ -447,6 +448,7 @@ mod test {
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&a, &link).unwrap();
         let config = HomeConfig {
+            config_version: 0,
             backend_url: "https://lexe.bot".to_owned(),
             provider_url: "https://inference.example/v1".to_owned(),
             home: HomeId::from_rng(&mut SysRng::new()),

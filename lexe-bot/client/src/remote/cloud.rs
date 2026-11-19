@@ -651,6 +651,7 @@ impl Ctx {
         let connect_url = (self.config.environment == Environment::Dev)
             .then(|| format!("{backend_url}/v1/fake/connect"));
         let config = self.with_keys(|keys| HomeConfig {
+            config_version: HomeConfig::VERSION,
             backend_url: backend_url.clone(),
             provider_url: self.config.cloud_provider_url.clone(),
             home,

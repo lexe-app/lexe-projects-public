@@ -18,8 +18,9 @@
 
 use std::time::Duration;
 
-use lexe_bot_core::log::{
-    Body, Deposit as DepositRecord, HeldDeposit, HomeKind, KeyHost,
+use lexe_bot_core::{
+    api::HomeConfig,
+    log::{Body, Deposit as DepositRecord, HeldDeposit, HomeKind, KeyHost},
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
@@ -155,8 +156,9 @@ impl Ctx {
 
     /// Leaves the deposit, as `/app` and lexe.cloud's CLI do, if the user
     /// wants unattended wakes and the key host offered now holds no copy
-    /// of ours, or one past half its life or of another config; or takes it
-    /// back if the user doesn't.
+    /// of ours, or one past half its life or of another config, unless a
+    /// later build laid that config out; or takes it back if the user
+    /// doesn't.
     async fn try_check_deposit(&self) -> Result<(), TaskError> {
         let now = self.now_secs();
         let (wish, home, pin) = self.read_account(|account| {
@@ -242,11 +244,21 @@ impl Ctx {
             }
             return Ok(());
         }
+        // This build would replace a later build's config with one of an
+        // older layout, so a later build's deposit stays while the key host
+        // holds it.
+        let pinned = pin.and_then(|pin| pin.held);
+        let later = pinned
+            .as_ref()
+            .is_some_and(|p| p.config_version > HomeConfig::VERSION);
+        if later && held.is_some() {
+            return Ok(());
+        }
         let service = self.home_service(home)?;
         let config = serde_json::to_vec(service.config()).expect("JSON");
         let config_digest =
             Sha256Digest::new(sha256::digest(&config).to_array());
-        let kept = pin.and_then(|pin| pin.held).filter(|kept| {
+        let kept = pinned.filter(|kept| {
             kept.config_digest == config_digest
                 && kept.instance_id == desktop.instance_id
                 && kept.data_disk_id == desktop.data_disk_id
@@ -278,6 +290,7 @@ impl Ctx {
             instance_id: state.instance_id,
             data_disk_id: state.data_disk_id,
             config_digest,
+            config_version: HomeConfig::VERSION,
             deposited_at_secs: state.deposited_at,
             expires_at_secs: state.expires_at,
         };

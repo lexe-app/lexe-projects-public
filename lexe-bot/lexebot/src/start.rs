@@ -443,6 +443,7 @@ mod test {
 
     fn config() -> HomeConfig {
         HomeConfig {
+            config_version: 0,
             backend_url: "https://lexe.bot".to_owned(),
             provider_url: "https://inference.example/v1".to_owned(),
             home: HomeId::from_array([1; 16]),

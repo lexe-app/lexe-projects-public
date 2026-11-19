@@ -1105,6 +1105,12 @@ pub struct HomeStartResponse {
 /// that `lexebot login` writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomeConfig {
+    /// The [`Self::VERSION`] of the client that wrote a cloud home's
+    /// config; 0 in a machine home's, which is never deposited.
+    // compat: Configs from before versions lack it, and are 0, which
+    // serializes, and so digests, as before it existed.
+    #[serde(default, skip_serializing_if = "HomeConfig::unversioned")]
+    pub config_version: u32,
     pub backend_url: String,
     /// The provider's OpenAI-style chat completions endpoint: on a
     /// lexe.cloud host, the image's `tinfoil-proxy`. Every turn's plaintext
@@ -1123,6 +1129,17 @@ pub struct HomeConfig {
     // compat: Configs from before connections lack it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_url: Option<String>,
+}
+
+impl HomeConfig {
+    /// How this build's clients lay a cloud home's config out, which a
+    /// release raises whenever it changes that.
+    pub const VERSION: u32 = 1;
+
+    /// A `config_version` of 0 serializes as absent, as before versions.
+    pub(crate) fn unversioned(version: &u32) -> bool {
+        *version == 0
+    }
 }
 
 /// What the server gives a home to call the model provider at
@@ -2375,8 +2392,10 @@ mod test {
             default_model: ModelId::from("glm-5.3"),
         };
         assert!(!format!("{provider:?}").contains("sk-secret"));
-        // A config without `connect_url` is as it was before it existed.
+        // A config without `connect_url`, or a version, is as it was before
+        // they existed.
         let config = HomeConfig {
+            config_version: 0,
             backend_url: "https://lexe.bot".to_owned(),
             provider_url: "http://127.0.0.1:8080/v1".to_owned(),
             home,
@@ -2392,6 +2411,15 @@ mod test {
             "account_pk": pk().to_string(),
         });
         assert_round_trips(&config, config_json.clone());
+        let mut versioned = config_json.clone();
+        versioned["config_version"] = json!(HomeConfig::VERSION);
+        assert_round_trips(
+            &HomeConfig {
+                config_version: HomeConfig::VERSION,
+                ..config.clone()
+            },
+            versioned,
+        );
         let mut dev_json = config_json;
         dev_json["connect_url"] =
             json!("http://localhost:8080/v1/fake/connect");

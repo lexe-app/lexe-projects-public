@@ -13,6 +13,8 @@ use ts_rs::TS;
 pub struct Config {
     pub environment: Environment,
     /// lexe.bot's backend, e.g. `https://lexe.bot`, without a trailing slash.
+    /// A deployment has one, which its web and app clients both take from
+    /// here, so that the cloud home's config they write is the same.
     pub backend_url: String,
     /// lexe.cloud's, whose relay reaches the cloud home's host.
     pub cloud_url: String,
@@ -95,21 +97,6 @@ impl Config {
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
-
-    /// [`Self::staging`], with lexe.bot's backend at `backend_url`: a web
-    /// client's is the origin that served its page, which is all that the
-    /// page's CSP lets it reach. A home this client provisions is told the
-    /// same URL, so it reaches the backend its user's page came from.
-    pub fn staging_at(
-        backend_url: String,
-        device_name: String,
-        software: Software,
-    ) -> Self {
-        Self {
-            backend_url,
-            ..Self::staging(device_name, software)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -118,21 +105,10 @@ mod test {
 
     #[test]
     fn staging_pins_a_release_log() {
-        let app = || Software::this_build(Software::APP, "ios");
-        let config = Config::staging("Phone".to_owned(), app());
+        let app = Software::this_build(Software::APP, "ios");
+        let config = Config::staging("Phone".to_owned(), app);
         let log = config.release_log.clone().unwrap();
         assert_eq!(log.log_name, "staging.lexe.cloud/releases");
         assert!(!log.allow_debug);
-
-        let origin = "https://staging.example".to_owned();
-        let at = Config::staging_at(origin.clone(), "Phone".to_owned(), app());
-        assert_eq!(at.backend_url, origin);
-        assert_eq!(
-            Config {
-                backend_url: config.backend_url.clone(),
-                ..at
-            },
-            config
-        );
     }
 }

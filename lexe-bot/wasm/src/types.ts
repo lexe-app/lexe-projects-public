@@ -252,6 +252,8 @@ export type ComputerView = "absent" | "starting" | "ready" | "failed";
 export type Config = { environment: Environment, 
 /**
  * lexe.bot's backend, e.g. `https://lexe.bot`, without a trailing slash.
+ * A deployment has one, which its web and app clients both take from
+ * here, so that the cloud home's config they write is the same.
  */
 backend_url: string, 
 /**

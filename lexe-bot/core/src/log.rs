@@ -42,9 +42,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Map, Value};
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::ids::{
-    BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
-    WriterId,
+use crate::{
+    api::HomeConfig,
+    ids::{
+        BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
+        WriterId,
+    },
 };
 
 pub mod model;
@@ -197,6 +200,12 @@ pub struct HeldDeposit {
     /// tell a deposit of another config than it provisions with. Not
     /// secret.
     pub config_digest: Sha256Digest,
+    /// That config's [`config_version`](HomeConfig::config_version): a
+    /// device leaves a deposit of a higher version than its build's alone.
+    // compat: Records from before versions lack it, and are 0, which
+    // serializes as before it existed.
+    #[serde(default, skip_serializing_if = "HomeConfig::unversioned")]
+    pub config_version: u32,
     /// When the key host took it, in unix seconds as lexe.cloud gives it.
     /// The log's other times are in milliseconds.
     #[serde(rename = "deposited_at")]
@@ -1159,6 +1168,7 @@ mod test {
                         instance_id: InstanceId::from_array([6; 16]),
                         data_disk_id: DataDiskId::from_array([7; 16]),
                         config_digest: Sha256Digest::new([8; 32]),
+                        config_version: 1,
                         deposited_at_secs: 1_000,
                         expires_at_secs: 2_000,
                     }),
@@ -1173,6 +1183,7 @@ mod test {
                         "instance_id": "06".repeat(16),
                         "data_disk_id": "07".repeat(16),
                         "config_digest": "08".repeat(32),
+                        "config_version": 1,
                         "deposited_at": 1_000,
                         "expires_at": 2_000,
                     },
@@ -1199,9 +1210,9 @@ mod test {
         }
     }
 
-    /// A `deposit` record an older release wrote reads the same and writes
-    /// back byte for byte, its times still lexe.cloud's unix seconds under
-    /// `deposited_at` and `expires_at`.
+    /// A `deposit` record an older release wrote reads the same, of config
+    /// version 0, and writes back byte for byte, its times still
+    /// lexe.cloud's unix seconds under `deposited_at` and `expires_at`.
     #[test]
     fn a_deposit_an_older_release_wrote_reads_the_same() {
         let instance_id = "06".repeat(16);
@@ -1214,6 +1225,7 @@ mod test {
              \"deposited_at\":1700000000,\"expires_at\":1702592000}}"
         );
         let held = serde_json::from_str::<HeldDeposit>(&json).unwrap();
+        assert_eq!(held.config_version, 0);
         assert_eq!(held.deposited_at_secs, 1_700_000_000);
         assert_eq!(held.expires_at_secs, 1_702_592_000);
         assert_eq!(serde_json::to_string(&held).unwrap(), json);

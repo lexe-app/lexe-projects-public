@@ -299,6 +299,8 @@ pub async fn login(
     let home = HomeId::from_rng(&mut rng);
     let mut unfinished = Unfinished {
         config: HomeConfig {
+            // Only a cloud home's config is deposited.
+            config_version: 0,
             backend_url: login.backend_url.clone(),
             provider_url: login.provider_url.clone(),
             home,

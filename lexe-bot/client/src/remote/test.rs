@@ -23,15 +23,16 @@ use lexe_bot_core::{
         ConnectStarted, ConnectState as FlowState, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeleteAccountRequest,
         DeletedDesktop, EmailRequest, ErrorData, ErrorResponse, FlowResponse,
-        HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
-        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
-        NwcWallet as WireNwcWallet, Offer, PayMethod as WirePayMethod, Payment,
-        PaymentPurpose, PaymentState as WireState, Period, PlanCheckoutRequest,
-        PlanState, PlanStatus, PortalResponse, PutDesktopRequest,
-        PutHomeRequest, ReadResponse, SealedRecord, SetPasswordRequest,
-        SignedPayload, SignedRequest, SignupCodeRequest, SignupResponse,
-        TokenMessage, TopUpRequest, WalletKind as WireWalletKind,
+        HomeConfig, HomeStatus, LiveStart, LogEntry, LoginCodeRequest,
+        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        LoginStartResponse, MailedCode, NwcCompleteRequest, NwcPasteRequest,
+        NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
+        PayMethod as WirePayMethod, Payment, PaymentPurpose,
+        PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
+        PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
+        ReadResponse, SealedRecord, SetPasswordRequest, SignedPayload,
+        SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
+        TopUpRequest, WalletKind as WireWalletKind,
         WalletStanding as WireStanding, WalletStatus,
     },
     ids::{
@@ -44,9 +45,10 @@ use lexe_bot_core::{
     },
     log::{
         Body, Connection, ConnectionProvider as WireProvider,
-        ConnectionState as WireConnectionState, Gate, Grant as WireGrant, Home,
-        HomeKind, Node, Outcome, Payload, REPLICA_VERSION, Record, RecordRef,
-        Request, Routine, RoutineRun, Schedule, Settings,
+        ConnectionState as WireConnectionState, Deposit, Gate,
+        Grant as WireGrant, HeldDeposit, Home, HomeKind, Node, Outcome,
+        Payload, REPLICA_VERSION, Record, RecordRef, Request, Routine,
+        RoutineRun, Schedule, Settings,
         model::{Model, PendingRequest},
     },
     seal::LogKey,
@@ -4369,6 +4371,122 @@ async fn deposits_again_for_another_config() {
     assert_eq!(platform.servers().deposits, 2);
 }
 
+/// A device leaves a deposit whose config a later build laid out while the
+/// key host holds it, though its config digests otherwise.
+#[tokio::test]
+async fn leaves_a_later_builds_deposit() {
+    let (client, platform, _watch, pin) = deposited().await;
+    let later = HeldDeposit {
+        config_digest: Sha256Digest::new([7; 32]),
+        config_version: HomeConfig::VERSION + 1,
+        ..pin.held.clone().unwrap()
+    };
+    pin_elsewhere(&client, &platform, &pin, later.clone()).await;
+    checked_again(&platform).await;
+    assert_eq!(platform.servers().deposits, 1);
+    let model = Writer::of(&client).read(&platform.servers());
+    assert_eq!(model.deposits().last().unwrap().held, Some(later));
+}
+
+/// A device replaces a deposit an older build left of the same config,
+/// which, laid out before versions, digests otherwise.
+#[tokio::test]
+async fn replaces_a_deposit_from_before_versions() {
+    let (client, platform, _watch, pin) = deposited().await;
+    let (_, config) = platform.servers().key_host.held.clone().unwrap();
+    let config = serde_json::from_value::<HomeConfig>(config.unwrap());
+    let config = HomeConfig {
+        config_version: 0,
+        ..config.unwrap()
+    };
+    let config = serde_json::to_vec(&config).unwrap();
+    let held = pin.held.clone().unwrap();
+    let older = HeldDeposit {
+        config_digest: Sha256Digest::new(sha256::digest(&config).to_array()),
+        config_version: 0,
+        ..held.clone()
+    };
+    pin_elsewhere(&client, &platform, &pin, older).await;
+    let writer = Writer::of(&client);
+    servers_hold(&platform, "the deposit again", |s| {
+        let model = writer.read(s);
+        let pin = model.deposits().last().unwrap().held.as_ref().unwrap();
+        pin.config_digest == held.config_digest
+            && pin.config_version == HomeConfig::VERSION
+    })
+    .await;
+    assert_eq!(platform.servers().deposits, 2);
+}
+
+/// A device leaves a deposit of its own version and config be, though
+/// another device left it.
+#[tokio::test]
+async fn leaves_a_deposit_of_its_version_and_config() {
+    let (client, platform, _watch, pin) = deposited().await;
+    let held = pin.held.clone().unwrap();
+    pin_elsewhere(&client, &platform, &pin, held.clone()).await;
+    checked_again(&platform).await;
+    assert_eq!(platform.servers().deposits, 1);
+    let model = Writer::of(&client).read(&platform.servers());
+    let last = model.deposits().last().unwrap();
+    assert_eq!(last.held, Some(held));
+}
+
+/// A device signed up with unattended wakes on, and its pin of the cloud
+/// home's deposit once the log holds it.
+async fn deposited() -> (Client, Arc<TestPlatform>, Watch, Deposit) {
+    let (client, platform, mut watch) = signed_up().await;
+    saw_the_disk_open(&platform).await;
+    client.dispatch(unattended(true));
+    watch.until("kept", kept).await;
+    let writer = Writer::of(&client);
+    let pin = |s: &Servers| writer.read(s).deposits().last().cloned();
+    servers_hold(&platform, "the pin", |s| pin(s).is_some()).await;
+    let pin = pin(&platform.servers()).unwrap();
+    (client, platform, watch, pin)
+}
+
+/// Pins `held` on `pin`'s key host as another device, and waits until
+/// `client` reads it.
+async fn pin_elsewhere(
+    client: &Client,
+    platform: &TestPlatform,
+    pin: &Deposit,
+    held: HeldDeposit,
+) {
+    let body = Body::Deposit(Deposit {
+        key_host: pin.key_host.clone(),
+        held: Some(held.clone()),
+    });
+    let writer = Writer::of(client);
+    writer.write(&mut platform.servers(), Writer::device(), body);
+    for _ in 0..1000 {
+        let read = client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            let deposits = account.state.model.deposits();
+            deposits
+                .last()
+                .is_some_and(|d| d.held.as_ref() == Some(&held))
+        });
+        if read {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("The client never read the pin");
+}
+
+/// Waits until a check that began after this call has ended. Checks run
+/// one at a time and each attests the key host, so by the third attestation
+/// from now, the second check has ended.
+async fn checked_again(platform: &TestPlatform) {
+    let attests = platform.servers().key_host_attests;
+    servers_hold(platform, "a later check", |s| {
+        s.key_host_attests >= attests + 3
+    })
+    .await;
+}
+
 /// The account's credit shows as the server says it, in micro-dollars, and
 /// follows it. A failed read keeps the last balance.
 #[tokio::test]
@@ -6713,6 +6831,7 @@ async fn wakes_and_provisions_the_cloud_home() {
     assert_eq!(
         service["config"],
         json!({
+            "config_version": HomeConfig::VERSION,
             "backend_url": "http://bot.test",
             "provider_url": "http://127.0.0.1:8080/v1",
             "home": home,

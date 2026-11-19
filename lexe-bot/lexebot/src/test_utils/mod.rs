@@ -103,6 +103,7 @@ impl Account {
     /// The config a client writes for `home`.
     pub fn config(&self, backend_url: &str, home: HomeId) -> HomeConfig {
         HomeConfig {
+            config_version: HomeConfig::VERSION,
             backend_url: backend_url.to_owned(),
             provider_url: self.provider_url.clone(),
             home,

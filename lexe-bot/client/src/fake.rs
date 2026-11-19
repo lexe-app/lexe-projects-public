@@ -51,9 +51,9 @@ use lexe_bot_core::{
     api::{
         AlarmOutcome, Allowance, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
-        DeletedDesktop, NwcWallet, Offer, PayMethod, Payment, PaymentPurpose,
-        PaymentState, Period, PlanState, PlanStatus, WalletKind,
-        WalletStanding, WalletStatus,
+        DeletedDesktop, HomeConfig, NwcWallet, Offer, PayMethod, Payment,
+        PaymentPurpose, PaymentState, Period, PlanState, PlanStatus,
+        WalletKind, WalletStanding, WalletStatus,
     },
     ids::{
         AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
@@ -3449,6 +3449,7 @@ impl World {
             instance_id: InstanceId::from_array([1; 16]),
             data_disk_id: DataDiskId::from_array([2; 16]),
             config_digest: Sha256Digest::new([3; 32]),
+            config_version: HomeConfig::VERSION,
             deposited_at_secs: at,
             expires_at_secs: at + 30 * 24 * 60 * 60,
         }

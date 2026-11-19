@@ -2647,6 +2647,7 @@ mod test {
                     instance_id: InstanceId::from_array([1; 16]),
                     data_disk_id: DataDiskId::from_array([2; 16]),
                     config_digest: Sha256Digest::new([3; 32]),
+                    config_version: 1,
                     deposited_at_secs: 0,
                     expires_at_secs: expires_at,
                 }),

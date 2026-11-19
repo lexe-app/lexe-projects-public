@@ -26,14 +26,12 @@ pub struct Subscription {
 
 #[wasm_bindgen]
 impl Client {
-    /// A client of staging's servers, with lexe.bot's backend at
-    /// `backend_url`: the origin that served the page, `location.origin`.
-    /// `device_name` tells the user's devices apart, e.g. "Firefox on Linux".
+    /// A client of staging's servers. `device_name` tells the user's devices
+    /// apart, e.g. "Firefox on Linux".
     #[cfg(target_arch = "wasm32")]
-    pub fn staging(backend_url: String, device_name: String) -> Client {
+    pub fn staging(device_name: String) -> Client {
         use lexe_bot_client::config::Config;
-        let config = Config::staging_at(backend_url, device_name, web());
-        Self::with_config(config)
+        Self::with_config(Config::staging(device_name, web()))
     }
 
     /// A client of a dev stack: lexe.bot's backend and lexe.cloud's at these
