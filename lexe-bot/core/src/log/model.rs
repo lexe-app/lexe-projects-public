@@ -2640,8 +2640,8 @@ mod test {
                     instance_id: InstanceId::from_array([1; 16]),
                     data_disk_id: DataDiskId::from_array([2; 16]),
                     config_digest: Sha256Digest::new([3; 32]),
-                    deposited_at: 0,
-                    expires_at,
+                    deposited_at_secs: 0,
+                    expires_at_secs: expires_at,
                 }),
             })
         };
@@ -2649,7 +2649,7 @@ mod test {
             let deposits = model.deposits().iter();
             let held =
                 deposits.map(|d| (d.key_host.cert_key[0], d.held.clone()));
-            held.map(|(key, held)| (key, held.map(|h| h.expires_at)))
+            held.map(|(key, held)| (key, held.map(|h| h.expires_at_secs)))
                 .collect::<Vec<_>>()
         };
 

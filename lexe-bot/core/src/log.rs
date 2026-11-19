@@ -187,10 +187,13 @@ pub struct HeldDeposit {
     /// tell a deposit of another config than it provisions with. Not
     /// secret.
     pub config_digest: Sha256Digest,
-    /// When the key host took it, in unix seconds.
-    pub deposited_at: u64,
+    /// When the key host took it, in unix seconds as lexe.cloud gives it.
+    /// The log's other times are in milliseconds.
+    #[serde(rename = "deposited_at")]
+    pub deposited_at_secs: u64,
     /// When the key host drops it, unreleased, in unix seconds.
-    pub expires_at: u64,
+    #[serde(rename = "expires_at")]
+    pub expires_at_secs: u64,
 }
 
 /// A home: one `lexebot`.
@@ -1073,8 +1076,8 @@ mod test {
                         instance_id: InstanceId::from_array([6; 16]),
                         data_disk_id: DataDiskId::from_array([7; 16]),
                         config_digest: Sha256Digest::new([8; 32]),
-                        deposited_at: 1_000,
-                        expires_at: 2_000,
+                        deposited_at_secs: 1_000,
+                        expires_at_secs: 2_000,
                     }),
                 }),
                 json!({
@@ -1111,6 +1114,26 @@ mod test {
             let body = serde_json::from_value::<Body>(json).unwrap();
             assert_eq!(body, Body::Unknown);
         }
+    }
+
+    /// A `deposit` record an older release wrote reads the same and writes
+    /// back byte for byte, its times still lexe.cloud's unix seconds under
+    /// `deposited_at` and `expires_at`.
+    #[test]
+    fn a_deposit_an_older_release_wrote_reads_the_same() {
+        let instance_id = "06".repeat(16);
+        let data_disk_id = "07".repeat(16);
+        let config_digest = "08".repeat(32);
+        let json = format!(
+            "{{\"instance_id\":\"{instance_id}\",\
+             \"data_disk_id\":\"{data_disk_id}\",\
+             \"config_digest\":\"{config_digest}\",\
+             \"deposited_at\":1700000000,\"expires_at\":1702592000}}"
+        );
+        let held = serde_json::from_str::<HeldDeposit>(&json).unwrap();
+        assert_eq!(held.deposited_at_secs, 1_700_000_000);
+        assert_eq!(held.expires_at_secs, 1_702_592_000);
+        assert_eq!(serde_json::to_string(&held).unwrap(), json);
     }
 
     /// Pins every payload.

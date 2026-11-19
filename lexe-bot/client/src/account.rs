@@ -1364,7 +1364,7 @@ impl AccountState {
         let check = &self.deposit_check;
         let live = self.model.deposits().iter().filter_map(|deposit| {
             let held = deposit.held.as_ref()?;
-            let expires_at = held.expires_at;
+            let expires_at = held.expires_at_secs;
             (expires_at > check.now).then_some((deposit, expires_at))
         });
         let mut live = live.collect::<Vec<_>>();

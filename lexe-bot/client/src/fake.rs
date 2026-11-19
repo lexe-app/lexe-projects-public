@@ -3372,7 +3372,7 @@ impl World {
     fn deposit(&mut self, now: u64, cert_key: [u8; 65], lasts: u64) {
         let at = now / 1000;
         let held = HeldDeposit {
-            expires_at: at + lasts,
+            expires_at_secs: at + lasts,
             ..Self::held(at)
         };
         let body = Body::Deposit(Deposit {
@@ -3389,8 +3389,8 @@ impl World {
             instance_id: InstanceId::from_array([1; 16]),
             data_disk_id: DataDiskId::from_array([2; 16]),
             config_digest: Sha256Digest::new([3; 32]),
-            deposited_at: at,
-            expires_at: at + 30 * 24 * 60 * 60,
+            deposited_at_secs: at,
+            expires_at_secs: at + 30 * 24 * 60 * 60,
         }
     }
 

@@ -117,7 +117,9 @@ impl Ctx {
             let then = account.state.deposit_check.now;
             let deposits = account.state.model.deposits().iter();
             let mut held = deposits.filter_map(|deposit| deposit.held.as_ref());
-            held.any(|held| then < held.expires_at && held.expires_at <= now)
+            held.any(|held| {
+                then < held.expires_at_secs && held.expires_at_secs <= now
+            })
         });
         if expired.is_ok_and(|expired| expired) {
             self.update_account(|account| {
@@ -166,7 +168,10 @@ impl Ctx {
             // check until then would leave the deposit again.
             let deposits = state.deposits();
             let pin = deposits.into_iter().rev().find(|deposit| {
-                deposit.held.as_ref().is_some_and(|h| h.expires_at > now)
+                deposit
+                    .held
+                    .as_ref()
+                    .is_some_and(|h| h.expires_at_secs > now)
             });
             (state.unattended(), home.map(|h| h.home), pin.cloned())
         })?;
@@ -273,8 +278,8 @@ impl Ctx {
             instance_id: state.instance_id,
             data_disk_id: state.data_disk_id,
             config_digest,
-            deposited_at: state.deposited_at,
-            expires_at: state.expires_at,
+            deposited_at_secs: state.deposited_at,
+            expires_at_secs: state.expires_at,
         };
         self.record_deposit(here, Some(held))
     }
