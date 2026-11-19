@@ -37,10 +37,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account::Working,
     remote::{
-        Ctx, TaskError,
+        Ctx, KeptError, TaskError,
         cloud::{Attested, Desktop},
     },
-    view::ErrorView,
 };
 
 /// What this device keeps of its last check.
@@ -48,7 +47,7 @@ use crate::{
 struct LastCheck {
     /// When it ended, in unix seconds.
     at: u64,
-    failed: Option<ErrorView>,
+    failed: Option<KeptError>,
 }
 
 impl Ctx {
@@ -94,7 +93,8 @@ impl Ctx {
         let last = self.load_json::<LastCheck>(Self::LAST_CHECK).await;
         let last = last.ok().flatten().unwrap_or_default();
         self.update_account(|account| {
-            account.state.deposit_check.failed = last.failed;
+            account.state.deposit_check.failed =
+                last.failed.as_ref().map(KeptError::view);
         });
         let mut checked_at = last.at;
         while self.check_current().is_ok() {
@@ -139,7 +139,7 @@ impl Ctx {
         let at = self.now_secs();
         let last = LastCheck {
             at,
-            failed: failed.clone(),
+            failed: failed.as_ref().map(KeptError::of),
         };
         let _ = self.keep_json(Self::LAST_CHECK, Some(&last)).await;
         let again = self.update_account(|account| {

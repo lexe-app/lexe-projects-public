@@ -41,7 +41,7 @@ use crate::{
     account::{Mark, Verdict},
     client::Account,
     platform::{Kept, KeptData, Socket, SocketMessage},
-    remote::{Ctx, TaskError},
+    remote::{Ctx, KeptError, TaskError},
     view::{ErrorKind, ErrorView, SyncState},
 };
 
@@ -192,7 +192,8 @@ impl Ctx {
             .await;
         }
         if let Some(error) = refused {
-            self.keep_json(Self::REFUSED, Some(&error)).await?;
+            let kept = KeptError::of(&error);
+            self.keep_json(Self::REFUSED, Some(&kept)).await?;
         }
         account.state.first_sync = after == 0;
         account.state.mark = mark.filter(|mark| mark.seq > after);
@@ -241,10 +242,10 @@ impl Ctx {
         else {
             return;
         };
-        match self.load_json::<ErrorView>(Self::REFUSED).await {
+        match self.load_json::<KeptError>(Self::REFUSED).await {
             Ok(None) => (),
-            Ok(Some(error)) =>
-                return self.set_sync(SyncState::Refused { error }),
+            Ok(Some(kept)) =>
+                return self.set_sync(SyncState::Refused { error: kept.view() }),
             Err(e) => return self.error(e),
         }
         let mut sync = Sync { log_key, sent: 0 };
@@ -258,8 +259,9 @@ impl Ctx {
             match self.connect_log(&mut sync, &mut inputs).await {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
                 Ok(Ended::Refused(error)) => {
+                    let kept = KeptError::of(&error);
                     if let Err(e) =
-                        self.keep_json(Self::REFUSED, Some(&error)).await
+                        self.keep_json(Self::REFUSED, Some(&kept)).await
                     {
                         self.error(e);
                     }

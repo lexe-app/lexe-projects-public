@@ -98,7 +98,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{runtime::Handle, time::timeout_at};
 
-use super::{Ctx, StoredAccount, payments::KeptTopUp};
+use super::{Ctx, KeptError, StoredAccount, payments::KeptTopUp};
 use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
@@ -7101,6 +7101,41 @@ async fn stays_refused_across_a_restart() {
     watch.until("refused again", refused).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(platform.servers().logs[&number].len(), 1);
+}
+
+/// A refusal that a later build kept, of a kind this one doesn't know,
+/// loads as `other`: the log stays refused, and nothing stops.
+#[tokio::test]
+async fn reads_a_refusal_a_later_build_kept() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    drop(client);
+
+    let refused = json!({ "kind": "a_later_kind", "message": "Refused" });
+    let refused = serde_json::to_vec(&refused).unwrap();
+    let native = &platform.native;
+    native.store("refused".into(), Some(refused)).await.unwrap();
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let error = ErrorView::new(ErrorKind::Other, "Refused");
+    let refused = SyncState::Refused { error };
+    watch.until("refused", |w| w.sync() == Some(&refused)).await;
+}
+
+/// A kept error is written as an error view is, and reads back the same,
+/// but for a kind this build doesn't know, which reads as `other`.
+#[test]
+fn keeps_an_error_apart_from_its_view() {
+    let error = ErrorView::new(ErrorKind::NoCredit, "Out of credit");
+    let kept = serde_json::to_value(KeptError::of(&error)).unwrap();
+    assert_eq!(kept, serde_json::to_value(&error).unwrap());
+    let kept = serde_json::from_value::<KeptError>(kept).unwrap();
+    assert_eq!(kept.view(), error);
+
+    let later = json!({ "kind": "a_later_kind", "message": "Later" });
+    let later = serde_json::from_value::<KeptError>(later).unwrap();
+    assert_eq!(later.view(), ErrorView::new(ErrorKind::Other, "Later"));
 }
 
 /// What this device wrote while the server took no appends survives a

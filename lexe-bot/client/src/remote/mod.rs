@@ -169,6 +169,30 @@ struct StoredAccount {
     sealed_wallet_seed: Option<SealedSeed>,
 }
 
+/// An error as the device keeps it, apart from [`ErrorView`], which changes
+/// with the views. Its kind is kept as written, so that one that a later
+/// build wrote, which this one doesn't know, loads as `other`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct KeptError {
+    kind: String,
+    message: String,
+}
+
+impl KeptError {
+    fn of(error: &ErrorView) -> Self {
+        let kind = serde_json::to_value(error.kind).expect("Kinds serialize");
+        Self {
+            kind: kind.as_str().unwrap_or_default().to_owned(),
+            message: error.message.clone(),
+        }
+    }
+
+    fn view(&self) -> ErrorView {
+        let kind = serde_json::from_value(self.kind.as_str().into());
+        ErrorView::new(kind.unwrap_or(ErrorKind::Other), self.message.clone())
+    }
+}
+
 /// An unlocked account, as the tasks working for it hold it: its own keys,
 /// and the epoch that names it, so that no task reaches another's.
 #[derive(Clone)]
