@@ -718,13 +718,22 @@ mod test {
             ..Fence::default()
         };
         let computer = LocalComputer::fenced(home.clone(), fence);
+        let (next, swapped) = (home.join("next"), home.join("swapped"));
+        let name = Path::new("swapped");
+
+        // Unswapped, the plain file is read, and the link refused.
+        fs::write(&swapped, "plain").unwrap();
+        assert_eq!(computer.read(name, None).await.unwrap(), b"plain");
+        symlink(&key, &next).unwrap();
+        fs::rename(&next, &swapped).unwrap();
+        assert!(denied(computer.read(name, None).await));
+        assert!(denied(computer.write(name, b"written").await));
 
         // Renames `swapped` to a plain file, then to a link to the key.
         let stop = Arc::new(AtomicBool::new(false));
         let swapper = thread::spawn({
-            let (stop, home, key) = (stop.clone(), home.clone(), key.clone());
+            let (stop, key) = (stop.clone(), key.clone());
             move || {
-                let (next, swapped) = (home.join("next"), home.join("swapped"));
                 while !stop.load(Ordering::Relaxed) {
                     fs::write(&next, "plain").unwrap();
                     fs::rename(&next, &swapped).unwrap();
@@ -734,22 +743,16 @@ mod test {
             }
         });
 
-        let (mut read, mut refused) = (0, 0);
-        let swapped = Path::new("swapped");
+        // Which the calls meet depends on how the threads run, but none
+        // reads or writes the key.
         for _ in 0..500 {
-            match computer.read(swapped, None).await {
-                Ok(data) => {
-                    assert_ne!(data, b"the key");
-                    read += 1;
-                }
-                Err(ComputerError::PermissionDenied(_)) => refused += 1,
-                Err(_) => (),
+            if let Ok(data) = computer.read(name, None).await {
+                assert_ne!(data, b"the key");
             }
-            let _ = computer.write(swapped, b"written").await;
+            let _ = computer.write(name, b"written").await;
         }
         stop.store(true, Ordering::Relaxed);
         swapper.join().unwrap();
         assert_eq!(fs::read_to_string(&key).unwrap(), "the key");
-        assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
     }
 }
