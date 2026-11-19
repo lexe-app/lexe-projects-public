@@ -198,6 +198,13 @@ pub enum HarnessError {
     /// entries.
     #[error("Invalid turn: {0}")]
     Invalid(String),
+    /// The path has an entry of a later version of this harness, which this
+    /// one can't read.
+    #[error(
+        "A newer lexebot has continued this chat, which this one can't read. \
+         Update lexebot to go on."
+    )]
+    Newer,
 }
 
 impl TurnControl {

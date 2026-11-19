@@ -41,9 +41,10 @@ pub(super) struct Item {
     pub entry: Option<Entry>,
 }
 
-/// This harness's own entry on a node, as JSON.
+/// This harness's own entry on a node, as JSON. A field this version
+/// doesn't know is a later harness's, and is ignored, so a later field that
+/// an older harness can't do without comes with a higher [`Version`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     /// The format's version, which tells this harness's entries from
     /// others'.
@@ -118,12 +119,17 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+impl Version {
+    /// The version this harness reads and writes.
+    const CURRENT: u8 = 1;
+}
+
 impl TryFrom<u8> for Version {
     type Error = String;
 
     fn try_from(v: u8) -> Result<Self, String> {
         match v {
-            1 => Ok(Self),
+            Self::CURRENT => Ok(Self),
             _ => Err(format!("Unknown version {v}")),
         }
     }
@@ -131,11 +137,29 @@ impl TryFrom<u8> for Version {
 
 impl From<Version> for u8 {
     fn from(_: Version) -> Self {
-        1
+        Version::CURRENT
     }
 }
 
 impl Entry {
+    /// Node `id`'s entry, from its JSON. One of a higher version is a later
+    /// harness's, which this one can't run from.
+    fn read(id: NodeId, json: &str) -> Result<Self, HarnessError> {
+        serde_json::from_str(json).map_err(|e| {
+            #[derive(Deserialize)]
+            struct Versioned {
+                v: u8,
+            }
+            match serde_json::from_str::<Versioned>(json) {
+                Ok(Versioned { v }) if v > Version::CURRENT =>
+                    HarnessError::Newer,
+                _ => HarnessError::Invalid(format!(
+                    "Node {id} has another harness's entry: {e}"
+                )),
+            }
+        })
+    }
+
     /// A result's entry, which halts its response's calls.
     pub(super) fn halt() -> Self {
         Self {
@@ -218,14 +242,8 @@ pub(super) fn items(path: &[Node]) -> Result<Vec<Item>, HarnessError> {
             let entry = node
                 .harness
                 .as_deref()
-                .map(serde_json::from_str::<Entry>)
-                .transpose()
-                .map_err(|e| {
-                    let id = node.id;
-                    HarnessError::Invalid(format!(
-                        "Node {id} has another harness's entry: {e}"
-                    ))
-                })?;
+                .map(|json| Entry::read(node.id, json))
+                .transpose()?;
             Ok(Item {
                 id: node.id,
                 payload: node.payload.clone(),
@@ -677,6 +695,23 @@ mod test {
         assert_eq!(arguments, &Arguments::Json(json!({ "path": "a" })));
         assert!(serde_json::from_str::<Entry>(r#"{"v":2}"#).is_err());
         assert!(serde_json::from_str::<Entry>(r#"{"scripted":true}"#).is_err());
+    }
+
+    /// A later harness's entry reads without the fields this version
+    /// doesn't know, at any depth; one of a higher version is named as a
+    /// newer harness's, and another harness's isn't read.
+    #[test]
+    fn a_later_harnesss_entries_are_read_or_named() {
+        let id = NodeId::from_array([1; 16]);
+        let a = r#"{"id":"a","name":"read","text":"{\"path\":\"a\"}","x":1}"#;
+        let later = format!(r#"{{"v":1,"calls":[{a}],"plan":{{"x":1}}}}"#);
+        let entry = Entry::read(id, &later).unwrap();
+        assert_eq!(entry, calls(&["a"]).unwrap());
+
+        let newer = Entry::read(id, r#"{"v":2,"plan":{"x":1}}"#);
+        assert!(matches!(newer, Err(HarnessError::Newer)));
+        let other = Entry::read(id, r#"{"scripted":true}"#);
+        assert!(matches!(other, Err(HarnessError::Invalid(_))));
     }
 
     /// The model reads a response's results before a user message that

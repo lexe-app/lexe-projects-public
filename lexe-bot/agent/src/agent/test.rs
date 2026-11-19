@@ -1312,6 +1312,44 @@ async fn a_signed_gate_needs_a_signature() {
     }
 }
 
+/// A path that a later version of this harness wrote to runs, without
+/// its entries' fields that this version doesn't know. One whose entries
+/// are of a higher version fails the turn, saying to update lexebot.
+#[tokio::test]
+async fn a_later_harnesss_path_runs_or_asks_for_an_update() {
+    let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let called =
+        json!({ "id": "c1", "name": "read", "text": read("a.txt"), "x": 1 });
+    let entry = json!({ "v": 1, "calls": [called], "plan": { "x": 1 } });
+    let reading = answer("Reading", None, None);
+    let mut path = appended(&asked("Read a"), 0xb0, reading);
+    path.last_mut().unwrap().harness = Some(entry.to_string());
+    let later = turn(&harness, path.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, later, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&sink),
+        [
+            call("c1", "read", &read("a.txt"), None),
+            result("c1", "A", false),
+            assistant("Done"),
+        ]
+    );
+
+    let newer = r#"{"v":2,"plan":{"x":1}}"#.to_owned();
+    path.last_mut().unwrap().harness = Some(newer);
+    let newer = turn(&harness, path, Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, newer, &computer, sink, nothing).await;
+    let error = end.unwrap_err();
+    assert!(matches!(error, HarnessError::Newer));
+    assert!(error.to_string().contains("Update lexebot"), "{error}");
+    assert!(sink.finished().is_empty());
+}
+
 // --- Exposed chats --- //
 
 /// The tools here, and one whose results expose the chat.
