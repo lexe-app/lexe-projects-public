@@ -25,7 +25,10 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use super::*;
 use crate::test_utils::{
     connections::FakeConnections,
-    google::{FakeGoogle, GoogleAccount, WriteFailure, gmail::FakeMail},
+    google::{
+        FakeGoogle, GoogleAccount, WriteFailure,
+        gmail::{FakeAttachment, FakeMail},
+    },
 };
 
 const MAIL: &[&str] = &[
@@ -724,11 +727,9 @@ async fn a_read_takes_the_text_or_the_html() {
     let mut both =
         FakeMail::new("m1", "bob@example.com", "Both", "The text part");
     both.html = Some("<p>The <b>HTML</b> part</p>".to_owned());
-    both.attachments.push((
-        "plan.pdf".to_owned(),
-        "application/pdf".to_owned(),
-        52_100,
-    ));
+    let plan = vec![0; 52_100];
+    let plan = FakeAttachment::new("plan.pdf", "application/pdf", &plan);
+    both.attachments.push(plan);
     let mut html = FakeMail::new("m2", "bob@example.com", "HTML", "");
     html.text = None;
     html.html = Some("<div>Line one<br>Line &amp; two</div>".to_owned());

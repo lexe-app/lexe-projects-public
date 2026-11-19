@@ -9,6 +9,9 @@
 //!   whose answer is a Message, of MessageParts:
 //!   <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages>
 //!   <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments>
+//! - `GET /gmail/v1/users/me/messages/{id}/attachments/{attachmentId}`, an
+//!   attachment's content where its part doesn't hold it:
+//!   <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get>
 //! - `POST /gmail/v1/users/me/drafts`: <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create>
 //! - `POST /gmail/v1/users/me/messages/send`: <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send>
 //!
@@ -33,7 +36,8 @@ use super::api::Api;
 use crate::connections::{
     ApiError, ConnectionSource, Moment, Wrote, html,
     mail::{
-        Address, Attachment, Mail, MailQuery, MailSummary, Mailbox, Outgoing,
+        Address, Attachment, AttachmentError, Mail, MailQuery, MailSummary,
+        Mailbox, Outgoing,
     },
     mime::{self, Replied},
 };
@@ -88,11 +92,14 @@ struct Part {
 }
 
 #[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PartBody {
     #[serde(default)]
     size: u64,
-    /// The content, in base64url, unless it is an attachment's.
+    /// The content, in base64url, unless it is apart.
     data: Option<String>,
+    /// Where the content is, if apart, as an attachment's usually is.
+    attachment_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +111,8 @@ struct Header {
 impl Gmail {
     /// How many mails a search reads at once.
     const READS: usize = 5;
+    /// Room in an attachment's answer for what isn't its content.
+    const ANSWER_ROOM: usize = 64 << 10;
     /// The headers a search shows.
     const SUMMARY: &[&str] = &["Date", "From", "To", "Subject"];
     /// The headers a reply takes from the mail it answers.
@@ -207,16 +216,55 @@ impl Mailbox for Gmail {
                 .map(|html| html::text(&html))
                 .unwrap_or_default(),
         };
-        let mut attachments = Vec::new();
-        if let Some(payload) = payload {
-            helpers::attachments(payload, &mut attachments);
-        }
+        let attachments = payload.into_iter().flat_map(helpers::attachments);
         Ok(Mail {
             summary: helpers::summary(&message),
             cc: helpers::header(&message, "Cc").to_owned(),
             text,
-            attachments,
+            attachments: attachments.map(helpers::attachment).collect(),
         })
+    }
+
+    async fn attachment(
+        &self,
+        id: &str,
+        position: usize,
+        max: u64,
+    ) -> Result<(Attachment, Vec<u8>), AttachmentError> {
+        let message = self.message(id, "full", &[]).await?;
+        let parts = message.payload.iter().flat_map(helpers::attachments);
+        let parts = parts.collect::<Vec<_>>();
+        let count = parts.len();
+        let part = position.checked_sub(1).and_then(|at| parts.get(at));
+        let part = part.ok_or(AttachmentError::NoSuch { count })?;
+        let check = |size: u64| match size > max {
+            true => Err(AttachmentError::TooLarge { size }),
+            false => Ok(()),
+        };
+        check(part.body.size)?;
+
+        // The content, from the part, or else from where it is apart.
+        let data = match (&part.body.data, &part.body.attachment_id) {
+            (Some(data), _) => helpers::decoded_base64(data),
+            (None, Some(attachment)) => {
+                let path = ["messages", id, "attachments", attachment];
+                let path = helpers::path(&path);
+                // The content in base64, and the rest of the answer.
+                let base64 = max.div_ceil(3).saturating_mul(4);
+                let max_body = usize::try_from(base64)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(Self::ANSWER_ROOM);
+                let body = self.api.get_up_to::<PartBody>(&path, &[], max_body);
+                let data = body.await?.data.unwrap_or_default();
+                helpers::decoded_base64(&data)
+            }
+            (None, None) => Some(Vec::new()),
+        };
+        let data = data.ok_or_else(|| {
+            ApiError::Refused("Google's answer wasn't understood".to_owned())
+        })?;
+        check(u64::try_from(data.len()).unwrap_or(u64::MAX))?;
+        Ok((helpers::attachment(part), data))
     }
 
     async fn draft(&self, mail: &Outgoing) -> Result<Wrote<String>, ApiError> {
@@ -342,25 +390,31 @@ mod helpers {
             && part.mime_type.eq_ignore_ascii_case(mime_type)
             && let Some(data) = &part.body.data
         {
-            let bytes =
-                URL_SAFE_NO_PAD.decode(data.trim_end_matches('=')).ok()?;
+            let bytes = decoded_base64(data)?;
             return Some(decoded(&bytes, &charset(part)));
         }
         part.parts.iter().find_map(|part| text(part, mime_type))
     }
 
-    /// The attachments in `part`, in order.
-    pub(super) fn attachments(part: &Part, out: &mut Vec<Attachment>) {
-        if !part.filename.is_empty() {
-            out.push(Attachment {
-                name: part.filename.clone(),
-                media_type: part.mime_type.clone(),
-                size: part.body.size,
-            });
+    /// The parts in `part` that are attachments, in order.
+    pub(super) fn attachments(part: &Part) -> Vec<&Part> {
+        let own = Some(part).filter(|part| !part.filename.is_empty());
+        let inner = part.parts.iter().flat_map(attachments);
+        own.into_iter().chain(inner).collect()
+    }
+
+    /// What a read lists of `part`, an attachment.
+    pub(super) fn attachment(part: &Part) -> Attachment {
+        Attachment {
+            name: part.filename.clone(),
+            media_type: part.mime_type.clone(),
+            size: part.body.size,
         }
-        for part in &part.parts {
-            attachments(part, out);
-        }
+    }
+
+    /// `data`, Gmail's base64url, padded or not, decoded.
+    pub(super) fn decoded_base64(data: &str) -> Option<Vec<u8>> {
+        URL_SAFE_NO_PAD.decode(data.trim_end_matches('=')).ok()
     }
 
     /// The charset that `part`'s `Content-Type` names, lowercase.
@@ -390,7 +444,78 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use lexe_bot_core::{
+        ids::{ConnectionId, HomeId},
+        log::{ConnectionProvider, ConnectionState},
+    };
+    use lexe_byte_array::ByteArray;
+
     use super::*;
+    use crate::test_utils::{
+        connections::FakeConnections,
+        google::{
+            FakeGoogle, GoogleAccount,
+            gmail::{FakeMail, INVOICE_CSV, INVOICE_PDF},
+        },
+    };
+
+    /// Ada's Gmail, at a fake Google whose mailbox holds `mails`.
+    async fn ada(mails: Vec<FakeMail>) -> (FakeGoogle, Gmail) {
+        let google = FakeGoogle::start().await;
+        let ada = GoogleAccount::new("100", "ada@example.com");
+        google.grant(&ada, &["https://www.googleapis.com/auth/gmail.readonly"]);
+        for mail in mails {
+            google.add_mail(&ada, mail);
+        }
+        let api = format!("{}/google", google.url);
+        let connections = Arc::new(FakeConnections::new(&api));
+        let connection = Connection {
+            id: ConnectionId::from_array([1; 16]),
+            home: HomeId::from_array([1; 16]),
+            provider: ConnectionProvider::Google,
+            address: ada.address.clone(),
+            grants: vec![Grant::Mail],
+            state: ConnectionState::Connected,
+        };
+        connections.add(connection.clone(), Ok(google.access_token(&ada)));
+        let http = reqwest::Client::new();
+        let gmail = Gmail::new(connections, connection, http).unwrap();
+        (google, gmail)
+    }
+
+    /// An attachment is fetched by its place in a read's list, from its part
+    /// or from apart, byte for byte; one past the list, or larger than
+    /// asked, isn't.
+    #[tokio::test]
+    async fn an_attachment_is_fetched_by_position() {
+        let (google, gmail) = ada(vec![FakeMail::invoice("m1")]).await;
+        let read = gmail.read("m1").await.unwrap();
+        let max = 1 << 20;
+        for (position, content) in [(1, INVOICE_PDF), (2, INVOICE_CSV)] {
+            let (attachment, data) =
+                gmail.attachment("m1", position, max).await.unwrap();
+            assert_eq!(attachment, read.attachments[position - 1]);
+            assert_eq!(data, content);
+        }
+        // The PDF's content is apart, the CSV's in its part.
+        let apart = || {
+            let calls = google.calls().into_iter();
+            calls.filter(|call| call.contains("/attachments/")).count()
+        };
+        assert_eq!(apart(), 1);
+
+        for position in [0, 3] {
+            let none = gmail.attachment("m1", position, max).await;
+            assert_eq!(none, Err(AttachmentError::NoSuch { count: 2 }));
+        }
+        let size = u64::try_from(INVOICE_PDF.len()).unwrap();
+        let large = gmail.attachment("m1", 1, size - 1).await;
+        assert_eq!(large, Err(AttachmentError::TooLarge { size }));
+        assert_eq!(apart(), 1);
+        let unknown = gmail.attachment("nope", 1, max).await;
+        let nothing = ApiError::Refused("Google has nothing by that id".into());
+        assert_eq!(unknown, Err(AttachmentError::Api(nothing)));
+    }
 
     #[test]
     fn a_search_quotes_every_word_the_model_gave() {

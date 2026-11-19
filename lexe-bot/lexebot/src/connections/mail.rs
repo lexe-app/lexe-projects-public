@@ -20,6 +20,16 @@ pub trait Mailbox: Send + Sync {
     /// Mail `id`, without its attachments' content.
     async fn read(&self, id: &str) -> Result<Mail, ApiError>;
 
+    /// Attachment `position` of mail `id`, counted from 1 in the order of
+    /// [`Mail::attachments`], and its content as it came. One larger than
+    /// `max` bytes is refused before it is fetched.
+    async fn attachment(
+        &self,
+        id: &str,
+        position: usize,
+        max: u64,
+    ) -> Result<(Attachment, Vec<u8>), AttachmentError>;
+
     /// Saves `mail` as a draft, whose id the provider answers.
     async fn draft(&self, mail: &Outgoing) -> Result<Wrote<String>, ApiError>;
 
@@ -72,13 +82,27 @@ pub struct Mail {
     pub attachments: Vec<Attachment>,
 }
 
-/// An attachment, which the tools describe but never fetch.
+/// An attachment, as a read lists it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Attachment {
     pub name: String,
     pub media_type: String,
     /// In bytes.
     pub size: u64,
+}
+
+/// Why [`Mailbox::attachment`] fetched nothing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AttachmentError {
+    Api(ApiError),
+    /// The mail has `count` attachments, none at the position asked.
+    NoSuch {
+        count: usize,
+    },
+    /// It is `size` bytes, more than the most asked for.
+    TooLarge {
+        size: u64,
+    },
 }
 
 /// A mail to draft or send, checked so that no field can add a header.
@@ -99,6 +123,12 @@ pub struct Outgoing {
 pub struct Address {
     name: Option<String>,
     address: String,
+}
+
+impl From<ApiError> for AttachmentError {
+    fn from(error: ApiError) -> Self {
+        Self::Api(error)
+    }
 }
 
 impl Outgoing {

@@ -61,8 +61,8 @@ struct Reason {
 }
 
 impl Api {
-    /// The most an answer may take: a mail read in full, without its
-    /// attachments, which Gmail sends apart.
+    /// The most an answer may take, unless a call says: a mail read in
+    /// full, without its attachments, which Gmail sends apart.
     const MAX_BODY: usize = 8 << 20;
     /// The most a call may take, which a stop of a call that can't be
     /// cancelled waits for.
@@ -103,7 +103,17 @@ impl Api {
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<T, ApiError> {
-        match self.call(Method::GET, path, query, None).await? {
+        self.get_up_to(path, query, Self::MAX_BODY).await
+    }
+
+    /// GETs `path` with `query`, whose answer may take `max_body` bytes.
+    pub(super) async fn get_up_to<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+        max_body: usize,
+    ) -> Result<T, ApiError> {
+        match self.call(Method::GET, path, query, None, max_body).await? {
             Reply::Body(body) => serde_json::from_slice(&body).map_err(|_| {
                 ApiError::Refused(
                     "Google's answer wasn't understood".to_owned(),
@@ -124,7 +134,9 @@ impl Api {
         query: &[(&str, &str)],
         body: &Value,
     ) -> Result<Wrote<T>, ApiError> {
-        Ok(match self.call(method, path, query, Some(body)).await? {
+        let max = Self::MAX_BODY;
+        let reply = self.call(method, path, query, Some(body), max).await?;
+        Ok(match reply {
             Reply::Body(body) =>
                 serde_json::from_slice(&body).map_or(Wrote::Unread, Wrote::Done),
             Reply::Unread => Wrote::Unread,
@@ -138,21 +150,25 @@ impl Api {
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<Wrote<()>, ApiError> {
-        Ok(match self.call(Method::DELETE, path, query, None).await? {
+        let max = Self::MAX_BODY;
+        let reply = self.call(Method::DELETE, path, query, None, max).await?;
+        Ok(match reply {
             Reply::Body(_) | Reply::Unread => Wrote::Done(()),
             Reply::Unanswered(_) => Wrote::Unanswered,
         })
     }
 
-    /// Calls `path`, each of whose segments is encoded. A 401 forgets the
-    /// token and tries once more with a fresh one. An error is a call that
-    /// never left, or that Google refused, so nothing happened.
+    /// Calls `path`, each of whose segments is encoded, for an answer of at
+    /// most `max_body` bytes. A 401 forgets the token and tries once more
+    /// with a fresh one. An error is a call that never left, or that Google
+    /// refused, so nothing happened.
     async fn call(
         &self,
         method: Method,
         path: &[&str],
         query: &[(&str, &str)],
         body: Option<&Value>,
+        max_body: usize,
     ) -> Result<Reply, ApiError> {
         let mut url = self.base.clone();
         url.path_segments_mut()
@@ -195,7 +211,7 @@ impl Api {
                 let why = "Google is failing for now; try again later";
                 return Ok(Reply::Unanswered(why));
             }
-            let body = match Backend::body(response, Self::MAX_BODY).await {
+            let body = match Backend::body(response, max_body).await {
                 Ok(body) => body,
                 Err(BackendError::TooLong { .. }) if status.is_success() =>
                     return Ok(Reply::Unread),

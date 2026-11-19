@@ -1,6 +1,7 @@
 //! The fake's Gmail: an in-memory mailbox for each account, which a search,
-//! a read, a draft and a send reach as `lexebot` calls them, after the
-//! reference pages that `connections::google::gmail` lists.
+//! a read, an attachment's fetch, a draft and a send reach as `lexebot`
+//! calls them, after the reference pages that `connections::google::gmail`
+//! lists.
 
 use axum::extract::{Path, RawQuery};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
@@ -12,6 +13,14 @@ use super::*;
 const READ: &[&str] = &["gmail.readonly", "gmail.modify"];
 const COMPOSE: &[&str] = &["gmail.compose", "gmail.modify"];
 const SEND: &[&str] = &["gmail.send", "gmail.compose", "gmail.modify"];
+
+/// [`FakeMail::invoice`]'s attachments: a PDF, with bytes that aren't text,
+/// and a CSV.
+pub const INVOICE_PDF: &[u8] = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n\
+    1 0 obj << /Length 4 >> stream\n\x00\x01\xfe\xff\nendstream endobj\n\
+    trailer << >>\n%%EOF\n";
+pub const INVOICE_CSV: &[u8] =
+    b"item,amount\r\nHosting,40.00\r\nSupport,2.00\r\n";
 
 /// An account's mail.
 #[derive(Default)]
@@ -36,10 +45,20 @@ pub struct FakeMail {
     pub references: String,
     pub text: Option<String>,
     pub html: Option<String>,
-    /// Each attachment's name, type and size.
-    pub attachments: Vec<(String, String, u64)>,
+    pub attachments: Vec<FakeAttachment>,
     /// Its labels, such as `INBOX` and `UNREAD`.
     pub labels: Vec<String>,
+}
+
+/// An attachment of a mail.
+#[derive(Clone, Debug)]
+pub struct FakeAttachment {
+    pub name: String,
+    pub media_type: String,
+    pub data: Vec<u8>,
+    /// Whether a read gives its content in its part, as Gmail may a small
+    /// one's, rather than apart, for `attachments.get`.
+    pub inline: bool,
 }
 
 /// A mail written by a draft or a send: the thread it joins, and the
@@ -95,6 +114,23 @@ impl FakeMail {
             attachments: Vec::new(),
             labels: vec!["INBOX".to_owned(), "UNREAD".to_owned()],
         }
+    }
+
+    /// A bill with two attachments: [`INVOICE_PDF`], whose content is
+    /// apart, and [`INVOICE_CSV`], whose content is in its part.
+    pub fn invoice(id: &str) -> Self {
+        let from = "Billing <billing@shop.example>";
+        let mut mail = Self::new(id, from, "Invoice 42", "Attached.");
+        let pdf = FakeAttachment::new(
+            "invoice-42.pdf",
+            "application/pdf",
+            INVOICE_PDF,
+        );
+        let mut csv =
+            FakeAttachment::new("invoice-42.csv", "text/csv", INVOICE_CSV);
+        csv.inline = true;
+        mail.attachments = vec![pdf, csv];
+        mail
     }
 
     /// Whether it matches every term of `q`, a search's, as Gmail's search
@@ -220,16 +256,27 @@ impl FakeMail {
                 Some(part(mime_type, content.as_ref()?))
             })
             .collect::<Vec<_>>();
-        let attachments =
-            self.attachments.iter().map(|(name, mime_type, size)| {
-                json!({
-                    "partId": "",
-                    "mimeType": mime_type,
-                    "filename": name,
-                    "headers": [{ "name": "Content-Type", "value": mime_type }],
-                    "body": { "attachmentId": new_id(), "size": size },
-                })
-            });
+        let attachments = self.attachments.iter().enumerate();
+        let attachments = attachments.map(|(at, attachment)| {
+            let (data, size) = (&attachment.data, attachment.data.len());
+            let body = match attachment.inline {
+                true => json!({ "size": size, "data": URL_SAFE.encode(data) }),
+                // Gmail draws a new id at each read, and so does the fake,
+                // but the fake's starts with the attachment's index.
+                false => json!({
+                    "attachmentId": format!("{at}-{}", new_id()),
+                    "size": size,
+                }),
+            };
+            let mime_type = &attachment.media_type;
+            json!({
+                "partId": "",
+                "mimeType": mime_type,
+                "filename": attachment.name,
+                "headers": [{ "name": "Content-Type", "value": mime_type }],
+                "body": body,
+            })
+        });
         let alternative = json!({
             "partId": "",
             "mimeType": "multipart/alternative",
@@ -245,6 +292,18 @@ impl FakeMail {
             "body": { "size": 0 },
             "parts": parts.collect::<Vec<_>>(),
         })
+    }
+}
+
+impl FakeAttachment {
+    /// One whose content a read gives apart.
+    pub fn new(name: &str, media_type: &str, data: &[u8]) -> Self {
+        Self {
+            name: name.to_owned(),
+            media_type: media_type.to_owned(),
+            data: data.to_vec(),
+            inline: false,
+        }
     }
 }
 
@@ -272,6 +331,10 @@ pub(super) fn routes() -> Router<Arc<Fake>> {
     Router::new()
         .route(&format!("{users}/messages"), get(list))
         .route(&format!("{users}/messages/{{id}}"), get(message))
+        .route(
+            &format!("{users}/messages/{{id}}/attachments/{{attachment}}"),
+            get(attachment),
+        )
         .route(&format!("{users}/messages/send"), post(send))
         .route(&format!("{users}/drafts"), post(draft))
 }
@@ -360,11 +423,31 @@ async fn message(
     });
     match found {
         Ok(Some(message)) => Json(message).into_response(),
-        Ok(None) => api_error(
-            StatusCode::NOT_FOUND,
-            "notFound",
-            "Requested entity was not found.",
-        ),
+        Ok(None) => not_found(),
+        Err(response) => response,
+    }
+}
+
+/// `users.messages.attachments.get`: the content of an attachment apart,
+/// by the id a read gave it.
+async fn attachment(
+    State(fake): State<Arc<Fake>>,
+    Path((_user, id, attachment)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let at = attachment
+        .split_once('-')
+        .and_then(|(at, _)| at.parse::<usize>().ok());
+    let call = format!("GET messages/{id}/attachments/{attachment}");
+    let found = mailbox(&fake, &headers, call, READ, |mailbox| {
+        let mail = mailbox.mails.iter().find(|mail| mail.id == id)?;
+        let attachment = mail.attachments.get(at?)?;
+        let data = &attachment.data;
+        Some(json!({ "size": data.len(), "data": URL_SAFE.encode(data) }))
+    });
+    match found {
+        Ok(Some(body)) => Json(body).into_response(),
+        Ok(None) => not_found(),
         Err(response) => response,
     }
 }
@@ -420,6 +503,12 @@ async fn draft(
         Ok(None) => invalid_raw(),
         Err(response) => response,
     }
+}
+
+/// Gmail's answer to an id it doesn't have.
+fn not_found() -> Response {
+    let why = "Requested entity was not found.";
+    api_error(StatusCode::NOT_FOUND, "notFound", why)
 }
 
 /// Gmail's answer to a message it can't read.
