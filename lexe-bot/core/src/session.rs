@@ -1,7 +1,8 @@
 //! The agent session: a client's end-to-end encrypted channel to a home,
 //! through the backend's relay or a machine home's local socket. It carries
-//! what need not last (streamed tokens, run states, hints); everything that
-//! must last goes through the log.
+//! what need not last (streamed tokens, run states, hints, the files on the
+//! home's computer, read live); everything that must last goes through the
+//! log.
 //!
 //! 1. Handshake: `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, the client initiating,
 //!    with the home's [`SessionPsk`] and the prologue `lexe.bot/session/v1`
@@ -32,7 +33,7 @@ use lexe_crypto::{
     ed25519, hmac,
     rng::{Crng, RngExt},
 };
-use lexe_serde::hexstr_or_bytes;
+use lexe_serde::{base64_or_bytes, hexstr_or_bytes};
 use lexe_std::array;
 use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -55,6 +56,10 @@ use crate::{
 pub const PIECE_LEN: usize = 65_000;
 /// The most a message may take, in pieces.
 pub const MAX_MESSAGE_LEN: usize = 4 * 1024 * 1024;
+/// The largest file a `file` message carries: its base64 fits in a message.
+pub const MAX_FILE_LEN: u64 = 2 * 1024 * 1024;
+/// The most entries a `files` message lists.
+pub const MAX_FILE_ENTRIES: usize = 1000;
 
 // --- Messages --- //
 
@@ -100,6 +105,14 @@ pub enum ToHome {
     },
     /// Forget the flow.
     ConnectCancel { flow: ConnectFlowId },
+    /// List the folder at `path` on the computer, which resolves as the
+    /// agent's tools resolve theirs: a relative path against the agent's
+    /// working directory, and `""` to that directory. The answer, `files`,
+    /// echoes `request`.
+    ListFiles { request: u64, path: String },
+    /// Read the file at `path`, resolved as for `list_files`. The answer,
+    /// `file`, echoes `request`.
+    ReadFile { request: u64, path: String },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -161,6 +174,11 @@ pub enum ToClient {
         flow: ConnectFlowId,
         outcome: ConnectOutcome,
     },
+    /// The answer to `list_files` `request`, to the client that asked
+    /// alone.
+    Files { request: u64, outcome: FilesOutcome },
+    /// The answer to `read_file` `request`, to the client that asked alone.
+    File { request: u64, outcome: FileOutcome },
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
     Unknown,
@@ -255,6 +273,68 @@ pub enum ConnectOutcome {
         why: String,
     },
     Expired,
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of a `list_files`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FilesOutcome {
+    /// The folder at `path`, as it resolved, holds `entries`: folders
+    /// first, then by name, at most [`MAX_FILE_ENTRIES`]. `more` says it
+    /// holds others besides.
+    Listed {
+        path: String,
+        entries: Vec<FileEntry>,
+        more: bool,
+    },
+    /// As `why` says, for the user.
+    Failed { why: String },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// An entry of a folder on the computer.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub kind: FileKind,
+    /// In bytes, for a file alone.
+    pub size: Option<u64>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    File,
+    Dir,
+    /// A link, a socket or a device, which a client doesn't open.
+    Other,
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of a `read_file`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileOutcome {
+    /// The file at `path`, as it resolved: its `size` bytes, `data`, base64
+    /// in JSON.
+    Read {
+        path: String,
+        size: u64,
+        #[serde(with = "base64_or_bytes")]
+        data: Vec<u8>,
+    },
+    /// The file is `size` bytes, over the `limit` a message carries,
+    /// [`MAX_FILE_LEN`].
+    TooLarge { size: u64, limit: u64 },
+    /// As `why` says, for the user.
+    Failed { why: String },
     /// An outcome this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -394,7 +474,9 @@ impl ClientSession {
             | ToHome::Typing { .. }
             | ToHome::Stop { .. }
             | ToHome::Connect { .. }
-            | ToHome::ConnectCancel { .. } =>
+            | ToHome::ConnectCancel { .. }
+            | ToHome::ListFiles { .. }
+            | ToHome::ReadFile { .. } =>
                 channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
@@ -1888,6 +1970,23 @@ mod test {
             "outcome": { "kind": "needs_admin", "tenant": "contoso" },
         });
         channel.send(&later_end, &mut home.outgoing).unwrap();
+        let later_files = json!({
+            "kind": "files",
+            "request": 1,
+            "outcome": {
+                "kind": "listed",
+                "path": "notes",
+                "entries": [{ "name": "pipe", "kind": "fifo", "size": null }],
+                "more": false,
+            },
+        });
+        channel.send(&later_files, &mut home.outgoing).unwrap();
+        let later_file = json!({
+            "kind": "file",
+            "request": 2,
+            "outcome": { "kind": "locked", "by": "vim" },
+        });
+        channel.send(&later_file, &mut home.outgoing).unwrap();
         let (events, _) = pump(&mut client, &mut home).unwrap();
         assert_eq!(
             events,
@@ -1913,6 +2012,22 @@ mod test {
                 ClientEvent::Message(ToClient::ConnectEnded {
                     flow: ConnectFlowId::from_array([7; 16]),
                     outcome: ConnectOutcome::Unknown,
+                }),
+                ClientEvent::Message(ToClient::Files {
+                    request: 1,
+                    outcome: FilesOutcome::Listed {
+                        path: "notes".to_owned(),
+                        entries: vec![FileEntry {
+                            name: "pipe".to_owned(),
+                            kind: FileKind::Unknown,
+                            size: None,
+                        }],
+                        more: false,
+                    },
+                }),
+                ClientEvent::Message(ToClient::File {
+                    request: 2,
+                    outcome: FileOutcome::Unknown,
                 }),
             ]
         );
@@ -1999,6 +2114,24 @@ mod test {
                     flow: ConnectFlowId::from_array([7; 16]),
                 },
                 json!({ "kind": "connect_cancel", "flow": "07".repeat(16) }),
+            ),
+            (
+                ToHome::ListFiles {
+                    request: 9,
+                    path: String::new(),
+                },
+                json!({ "kind": "list_files", "request": 9, "path": "" }),
+            ),
+            (
+                ToHome::ReadFile {
+                    request: 10,
+                    path: "companies/acme/brief.md".to_owned(),
+                },
+                json!({
+                    "kind": "read_file",
+                    "request": 10,
+                    "path": "companies/acme/brief.md",
+                }),
             ),
         ];
         for (message, json) in to_home {
@@ -2167,6 +2300,110 @@ mod test {
                     "outcome": { "kind": "expired" },
                 }),
             ),
+            (
+                ToClient::Files {
+                    request: 9,
+                    outcome: FilesOutcome::Listed {
+                        path: "companies".to_owned(),
+                        entries: vec![
+                            FileEntry {
+                                name: "acme".to_owned(),
+                                kind: FileKind::Dir,
+                                size: None,
+                            },
+                            FileEntry {
+                                name: "notes.txt".to_owned(),
+                                kind: FileKind::File,
+                                size: Some(12),
+                            },
+                            FileEntry {
+                                name: "latest".to_owned(),
+                                kind: FileKind::Other,
+                                size: None,
+                            },
+                        ],
+                        more: true,
+                    },
+                },
+                json!({
+                    "kind": "files",
+                    "request": 9,
+                    "outcome": {
+                        "kind": "listed",
+                        "path": "companies",
+                        "entries": [
+                            { "name": "acme", "kind": "dir", "size": null },
+                            { "name": "notes.txt", "kind": "file", "size": 12 },
+                            { "name": "latest", "kind": "other", "size": null },
+                        ],
+                        "more": true,
+                    },
+                }),
+            ),
+            (
+                ToClient::Files {
+                    request: 9,
+                    outcome: FilesOutcome::Failed {
+                        why: "No such folder.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "files",
+                    "request": 9,
+                    "outcome": { "kind": "failed", "why": "No such folder." },
+                }),
+            ),
+            (
+                ToClient::File {
+                    request: 10,
+                    outcome: FileOutcome::Read {
+                        path: "notes.txt".to_owned(),
+                        size: 2,
+                        data: b"hi".to_vec(),
+                    },
+                },
+                json!({
+                    "kind": "file",
+                    "request": 10,
+                    "outcome": {
+                        "kind": "read",
+                        "path": "notes.txt",
+                        "size": 2,
+                        "data": "aGk=",
+                    },
+                }),
+            ),
+            (
+                ToClient::File {
+                    request: 10,
+                    outcome: FileOutcome::TooLarge {
+                        size: 3_000_000,
+                        limit: MAX_FILE_LEN,
+                    },
+                },
+                json!({
+                    "kind": "file",
+                    "request": 10,
+                    "outcome": {
+                        "kind": "too_large",
+                        "size": 3_000_000,
+                        "limit": 2_097_152,
+                    },
+                }),
+            ),
+            (
+                ToClient::File {
+                    request: 10,
+                    outcome: FileOutcome::Failed {
+                        why: "No such file.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "file",
+                    "request": 10,
+                    "outcome": { "kind": "failed", "why": "No such file." },
+                }),
+            ),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -2175,6 +2412,23 @@ mod test {
                 message
             );
         }
+    }
+
+    /// A file of [`MAX_FILE_LEN`] bytes, at a long path, fits in a message.
+    #[test]
+    fn the_largest_file_fits_in_a_message() {
+        let file = ToClient::File {
+            request: u64::MAX,
+            outcome: FileOutcome::Read {
+                path: "a".repeat(4096),
+                size: MAX_FILE_LEN,
+                data: vec![0xff; MAX_FILE_LEN as usize],
+            },
+        };
+        let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
+        home.send(&file).unwrap();
+        let (events, _) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(events, [ClientEvent::Message(file)]);
     }
 
     /// A `connect_open`'s `Debug` shows no part of its link.

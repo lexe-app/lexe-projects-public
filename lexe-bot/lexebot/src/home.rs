@@ -213,6 +213,8 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
+            | ToHome::ListFiles { .. }
+            | ToHome::ReadFile { .. }
             | ToHome::Unknown => (),
         }
     }

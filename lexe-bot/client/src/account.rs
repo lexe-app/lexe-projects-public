@@ -626,6 +626,8 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
+            | ToClient::Files { .. }
+            | ToClient::File { .. }
             | ToClient::Unknown => (),
         }
     }
