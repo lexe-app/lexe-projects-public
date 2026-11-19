@@ -2095,8 +2095,8 @@ impl Writer {
     }
 
     /// Appends a record as this account's other device, signed by a key that
-    /// isn't the account's.
-    fn forge(&self, servers: &mut Servers) {
+    /// isn't the account's, and says its seq.
+    fn forge(&self, servers: &mut Servers) -> u64 {
         let n = self.read(servers).next_n(&Self::device());
         let record = Record {
             v: Record::VERSION,
@@ -2113,7 +2113,7 @@ impl Writer {
                 .seal_record(&mut SysRng::new(), &forger, &record);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let sealed = SealedRecord(sealed.unwrap());
-        servers.push(self.account, vec![sealed], now.as_secs());
+        servers.push(self.account, vec![sealed], now.as_secs())
     }
 
     /// Answers `home`'s pending requests as the home would: a new chat or
@@ -7228,7 +7228,12 @@ async fn rebuilds_a_replica_a_newer_build_stamped() {
     });
     assert_eq!(texts.collect::<Vec<_>>(), ["Sent", "Unsent"]);
     assert_eq!(model.rejected(), []);
-    assert_eq!(platform.native.last_log().await.unwrap().unwrap().seq, 3);
+    // The server holds the record before this device takes it from the log.
+    poll_until("replica rebuilt", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == 3)
+    })
+    .await;
     let stamp = platform.native.load("replica".into()).await.unwrap();
     let stamp = serde_json::from_slice::<Value>(&stamp.unwrap()).unwrap();
     assert_eq!(stamp["version"], REPLICA_VERSION);
@@ -7974,7 +7979,7 @@ async fn keeps_only_the_hash_of_what_nobody_signed() {
     let number = *platform.servers().accounts.keys().next().unwrap();
     log_holds(&platform, number, 1).await;
     let writer = Writer::of(&client);
-    writer.forge(&mut platform.servers());
+    let seq = writer.forge(&mut platform.servers());
     let forged = |count| {
         move |w: &Watch| match &w.session {
             Some(SessionView::Ready { account }) =>
@@ -7983,6 +7988,13 @@ async fn keeps_only_the_hash_of_what_nobody_signed() {
         }
     };
     watch.until("one forged", forged(1)).await;
+    // The view counts a record as the client takes it, before the replica
+    // keeps it.
+    poll_until("forged kept", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == seq)
+    })
+    .await;
     let last = platform.native.last_log().await.unwrap().unwrap();
     assert!(matches!(
         last.data,
