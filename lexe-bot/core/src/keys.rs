@@ -58,6 +58,9 @@ use crate::{ids::HomeId, seal::LogKey};
 /// gives new passwords.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct KdfParams {
+    /// The function: Argon2id when absent, as for every password so far.
+    #[serde(default, skip_serializing_if = "KdfAlg::is_argon2id")]
+    pub alg: KdfAlg,
     /// 16 random bytes, drawn whenever the password is set. Hex.
     #[serde(with = "hexstr_or_bytes")]
     pub salt: [u8; 16],
@@ -69,6 +72,18 @@ pub struct KdfParams {
     pub p: u32,
 }
 
+/// What stretches a password.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KdfAlg {
+    /// Argon2id, version 0x13.
+    #[default]
+    Argon2id,
+    /// A later release's, which this version can't stretch with.
+    #[serde(other)]
+    Unknown,
+}
+
 /// [`KdfParams`] that a client refuses to stretch a password with.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InvalidKdf {
@@ -78,6 +93,13 @@ pub enum InvalidKdf {
     TooWeak,
     #[error("The password's parameters are too costly")]
     TooCostly,
+    /// A later release's function, which stretching with Argon2id instead
+    /// would make look like a wrong password.
+    #[error(
+        "This password was set by a newer lexe.bot: update this app to \
+         sign in"
+    )]
+    UnknownAlg,
 }
 
 /// A password stretched by Argon2id, from which the auth secret and the
@@ -180,6 +202,7 @@ impl KdfParams {
     /// lexe.bot's costs, with a fresh salt.
     pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
         Self {
+            alg: KdfAlg::Argon2id,
             salt: rng.gen_bytes(),
             m: Self::M,
             t: Self::T,
@@ -187,9 +210,13 @@ impl KdfParams {
         }
     }
 
-    /// Checks that no cost is below the floor or far above lexe.bot's, as a
-    /// client must before it stretches a password.
+    /// Checks that the function is one this version knows, and that no
+    /// cost is below the floor or far above lexe.bot's, as a client must
+    /// before it stretches a password.
     pub fn check(&self) -> Result<(), InvalidKdf> {
+        if self.alg != KdfAlg::Argon2id {
+            return Err(InvalidKdf::UnknownAlg);
+        }
         if self.m < Self::MIN_M || self.t < Self::MIN_T || self.p < Self::MIN_P
         {
             return Err(InvalidKdf::TooWeak);
@@ -199,6 +226,12 @@ impl KdfParams {
             return Err(InvalidKdf::TooCostly);
         }
         Ok(())
+    }
+}
+
+impl KdfAlg {
+    fn is_argon2id(&self) -> bool {
+        *self == Self::Argon2id
     }
 }
 
@@ -715,6 +748,7 @@ mod test {
     /// Cheap enough for tests; [`KdfParams::check`] refuses them.
     fn test_kdf() -> KdfParams {
         KdfParams {
+            alg: KdfAlg::Argon2id,
             salt: [1; 16],
             m: 64,
             t: 1,
@@ -781,6 +815,7 @@ mod test {
         let floor = (KdfParams::MIN_M, KdfParams::MIN_T, KdfParams::MIN_P);
         assert_eq!(floor, (64 * 1024, 3, 1));
         let first_release = KdfParams {
+            alg: KdfAlg::Argon2id,
             salt: [1; 16],
             m: 64 * 1024,
             t: 3,
@@ -796,6 +831,37 @@ mod test {
             ..first_release
         };
         raised.check().unwrap();
+    }
+
+    /// A later release may stretch new passwords with another function,
+    /// which it names in `alg`. This one refuses such parameters in words
+    /// that say to update, where stretching with Argon2id instead would
+    /// call the right password wrong.
+    #[test]
+    fn a_later_kdf_function_asks_for_an_update() {
+        let later = serde_json::json!({
+            "alg": "argon3",
+            "salt": "01".repeat(16),
+            "m": 64 * 1024,
+            "t": 3,
+            "p": 1,
+        });
+        let kdf = serde_json::from_value::<KdfParams>(later).unwrap();
+        assert_eq!(kdf.alg, KdfAlg::Unknown);
+        assert_eq!(kdf.check(), Err(InvalidKdf::UnknownAlg));
+        let err = StretchedPassword::new("correct horse", &kdf).unwrap_err();
+        assert!(err.to_string().contains("update this app"), "{err}");
+
+        // Argon2id may be named too, though this version writes it absent.
+        let named = serde_json::json!({
+            "alg": "argon2id",
+            "salt": "01".repeat(16),
+            "m": 64,
+            "t": 1,
+            "p": 1,
+        });
+        let kdf = serde_json::from_value::<KdfParams>(named).unwrap();
+        assert_eq!(kdf, test_kdf());
     }
 
     #[test]

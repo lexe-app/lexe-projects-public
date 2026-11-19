@@ -1734,7 +1734,7 @@ mod test {
     use serde_json::json;
 
     use super::*;
-    use crate::keys::BotSeed;
+    use crate::keys::{BotSeed, KdfAlg};
 
     const NOW: u64 = 1_700_000_000;
 
@@ -1760,6 +1760,7 @@ mod test {
             issued_at: NOW,
             agent_pk: ed25519::PublicKey::new([2; 32]),
             kdf: KdfParams {
+                alg: KdfAlg::Argon2id,
                 salt: [3; 16],
                 m: 65536,
                 t: 3,
