@@ -21,6 +21,10 @@ mod protocol;
 pub mod remote;
 pub mod server;
 
+/// The most bytes one [`Computer::write`] takes. The tool server carries
+/// them in one frame, in base64, a third larger than they are.
+pub const MAX_WRITE: u64 = 32 << 20;
+
 /// The machine the agent's tools act on.
 #[async_trait]
 pub trait Computer: Send + Sync {
@@ -41,8 +45,8 @@ pub trait Computer: Send + Sync {
         range: Option<Range<u64>>,
     ) -> Result<Vec<u8>, ComputerError>;
 
-    /// Writes `data` to `path`, replacing the file, and creating it and its
-    /// parent directories if missing.
+    /// Writes `data`, at most [`MAX_WRITE`] bytes, to `path`, replacing the
+    /// file, and creating it and its parent directories if missing.
     async fn write(
         &self,
         path: &Path,

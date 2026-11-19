@@ -26,11 +26,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::computer::{
-    ComputerError, DirEntry, EntryKind, Exec, ExecEvent, ExitStatus,
+    ComputerError, DirEntry, EntryKind, Exec, ExecEvent, ExitStatus, MAX_WRITE,
 };
 
 /// The longest frame: a read's data, base64, with room to spare.
 const MAX_FRAME: usize = 64 << 20;
+// A write's data, in base64, fits in a frame, with a megabyte for its path.
+const _: () =
+    assert!(MAX_WRITE.div_ceil(3) * 4 + (1 << 20) <= MAX_FRAME as u64);
 
 /// How often the server says it is there while a call runs.
 pub(super) const HEARTBEAT: Duration = if cfg!(test) {

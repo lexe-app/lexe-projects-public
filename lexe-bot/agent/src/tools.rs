@@ -201,7 +201,7 @@ fn args<T: DeserializeOwned>(input: Value) -> Result<T, ToolError> {
 
 /// A path as the model meant it: `~` is the home directory, against which
 /// the computer resolves a relative path, and a leading `@` is dropped.
-fn path(path: &str) -> PathBuf {
+pub fn path(path: &str) -> PathBuf {
     let path = path.strip_prefix('@').unwrap_or(path);
     match path.strip_prefix('~') {
         Some("") => PathBuf::new(),
