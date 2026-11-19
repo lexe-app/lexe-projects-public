@@ -50,7 +50,7 @@ pub enum SessionView {
     /// A new account's recovery code, shown once. The UI asks the user to
     /// write it down, then sends `recovery_code_saved`.
     RecoveryCode {
-        /// The account number, as `1234 567 890`.
+        /// The account number, as `1234 567 894`.
         account: String,
         /// The code, in groups of four letters and digits.
         code: Secret,
@@ -74,7 +74,7 @@ pub enum SessionView {
     },
     /// Signed in, but locked until `unlock` with the password.
     Locked {
-        /// The account number, as `1234 567 890`.
+        /// The account number, as `1234 567 894`.
         account: String,
         /// Why the last unlock failed.
         error: Option<ErrorView>,
@@ -146,7 +146,7 @@ pub enum SessionStep {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct AccountView {
-    /// The account number, as `1234 567 890`.
+    /// The account number, as `1234 567 894`.
     pub number: String,
     pub email: Option<String>,
     /// A `change_password` is under way. A `password_changed` update says
@@ -532,7 +532,7 @@ pub enum ErrorKind {
     /// A new password breaks the rules: too short, too long, or too weak.
     Password,
     /// What a sign-in names is neither a 10-digit account number nor an
-    /// email.
+    /// email, or is a number whose check digit shows a typo.
     AccountNumber,
     /// Not a recovery code, or one that no account has.
     RecoveryCode,

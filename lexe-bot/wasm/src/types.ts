@@ -13,7 +13,7 @@ export type AccountDeletion = { "kind": "stretching" } | { "kind": "disconnectin
  */
 export type AccountView = { 
 /**
- * The account number, as `1234 567 890`.
+ * The account number, as `1234 567 894`.
  */
 number: string, email: string | null, 
 /**
@@ -1076,7 +1076,7 @@ steps: Array<SessionStep>, } | { "kind": "awaiting_code", task: CodeTask, email:
  */
 error: ErrorView | null, } | { "kind": "recovery_code", 
 /**
- * The account number, as `1234 567 890`.
+ * The account number, as `1234 567 894`.
  */
 account: string, 
 /**
@@ -1093,7 +1093,7 @@ email: string | null, } | { "kind": "ready", account: AccountView, } | { "kind":
  */
 unreadable: boolean, } | { "kind": "locked", 
 /**
- * The account number, as `1234 567 890`.
+ * The account number, as `1234 567 894`.
  */
 account: string, 
 /**

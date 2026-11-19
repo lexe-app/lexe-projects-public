@@ -4363,9 +4363,9 @@ mod helpers {
     pub(super) fn account_number(
         account: &str,
     ) -> Result<AccountNumber, ErrorView> {
-        let message = "Not a 10-digit account number";
-        let error = || ErrorView::new(ErrorKind::AccountNumber, message);
-        account.parse().map_err(|_| error())
+        account.parse::<AccountNumber>().map_err(|e| {
+            ErrorView::new(ErrorKind::AccountNumber, e.to_string())
+        })
     }
 
     /// `email` as the fake's server keeps it, trimmed and lowercased, or an

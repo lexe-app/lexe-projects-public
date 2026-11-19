@@ -6443,6 +6443,29 @@ async fn checks_an_email_before_sending_it() {
     assert!(urls.iter().all(|url| !url.contains("/v1/account/email")));
 }
 
+/// A number whose check digit shows a typo fails on the device, before any
+/// request, with words that say so.
+#[tokio::test]
+async fn checks_a_number_before_sending_it() {
+    let typo = Some(ErrorView::new(
+        ErrorKind::AccountNumber,
+        "That isn't a lexe.bot account number: check it for a typo",
+    ));
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    let requests = platform.servers().requests;
+    // 1234 567 894 with its last two digits swapped.
+    client.dispatch(sign_in_as("1234 567 849", PASSWORD));
+    watch
+        .until("no sign-in", |w| match &w.session {
+            Some(SessionView::SignedOut { error, .. }) => *error == typo,
+            _ => false,
+        })
+        .await;
+    assert_eq!(platform.servers().requests, requests);
+}
+
 /// An address that the device takes but lexe.bot refuses shows under the
 /// field it was typed in: at sign-up, as a sign-in's name, and as the
 /// account's.

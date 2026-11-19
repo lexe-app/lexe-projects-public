@@ -1437,10 +1437,10 @@ impl Ctx {
 }
 
 fn parse_number(account: &str) -> Result<AccountNumber, TaskError> {
-    account.parse().map_err(|_| {
+    account.parse::<AccountNumber>().map_err(|e| {
         TaskError::Other(ErrorView::new(
             ErrorKind::AccountNumber,
-            "Not a 10-digit account number",
+            e.to_string(),
         ))
     })
 }
