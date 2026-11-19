@@ -1144,6 +1144,21 @@ pub struct ModelInfo {
     pub id: ModelId,
     /// What a UI shows for it, e.g. `GLM 5.3`.
     pub name: String,
+    /// What its provider lists it at, if the server knows.
+    // compat: Servers before list prices send none.
+    #[serde(default)]
+    pub list_price: Option<ModelPrice>,
+}
+
+/// A model's list price at its provider, in USD micro-dollars per million
+/// tokens: for comparing models, not what a turn is charged, which adds
+/// lexerouter's premium and lexe.bot's share.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModelPrice {
+    pub input_micro: u64,
+    pub output_micro: u64,
+    /// Input the provider read from its cache, if it prices that apart.
+    pub cached_input_micro: Option<u64>,
 }
 
 /// `PUT /v1/home/alarm`: wake this home at `at`, with nobody present.
@@ -2155,6 +2170,36 @@ mod test {
         }
     }
 
+    /// A client from before list prices reads models that carry them, and a
+    /// client now reads a server's from before as having none.
+    #[test]
+    fn list_prices_meet_older_software() {
+        /// [`ModelInfo`] as clients before list prices read it.
+        #[derive(Deserialize)]
+        struct Before {
+            id: ModelId,
+            name: String,
+        }
+
+        let priced = ModelInfo {
+            id: ModelId::from("glm-5.3"),
+            name: "GLM 5.3".to_owned(),
+            list_price: Some(ModelPrice {
+                input_micro: 1_800_000,
+                output_micro: 5_750_000,
+                cached_input_micro: Some(450_000),
+            }),
+        };
+        let priced = serde_json::to_value(&priced).unwrap();
+        let before = serde_json::from_value::<Before>(priced).unwrap();
+        assert_eq!(before.id, ModelId::from("glm-5.3"));
+        assert_eq!(before.name, "GLM 5.3");
+
+        let older = json!({ "id": "glm-5.3", "name": "GLM 5.3" });
+        let older = serde_json::from_value::<ModelInfo>(older).unwrap();
+        assert_eq!(older.list_price, None);
+    }
+
     #[test]
     fn mailed_code_json_snapshots() {
         assert_round_trips(
@@ -2354,11 +2399,24 @@ mod test {
                 models: vec![ModelInfo {
                     id: ModelId::from("glm-5.3"),
                     name: "GLM 5.3".to_owned(),
+                    list_price: Some(ModelPrice {
+                        input_micro: 1_800_000,
+                        output_micro: 5_750_000,
+                        cached_input_micro: None,
+                    }),
                 }],
                 default: ModelId::from("glm-5.3"),
             },
             json!({
-                "models": [{ "id": "glm-5.3", "name": "GLM 5.3" }],
+                "models": [{
+                    "id": "glm-5.3",
+                    "name": "GLM 5.3",
+                    "list_price": {
+                        "input_micro": 1_800_000,
+                        "output_micro": 5_750_000,
+                        "cached_input_micro": null,
+                    },
+                }],
                 "default": "glm-5.3",
             }),
         );
