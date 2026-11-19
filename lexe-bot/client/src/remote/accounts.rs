@@ -30,6 +30,7 @@ use lexe_cloud_core::{
 use lexe_crypto::rng::SysRng;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
+use serde_json::Map;
 
 use crate::{
     client::{Account, Session},
@@ -548,10 +549,11 @@ impl Ctx {
     pub(super) fn cloud_home_record(keys: &Keys, home: HomeId) -> Body {
         Body::Home(Home {
             home,
-            home_kind: HomeKind::Cloud,
+            home_kind: HomeKind::Cloud.into(),
             name: Self::CLOUD_HOME_NAME.to_owned(),
             pk: *keys.agent.derive_home_key(&home).public_key(),
             retired: false,
+            rest: Map::new(),
         })
     }
 

@@ -35,6 +35,7 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use secrecy::{ExposeSecret, Secret};
+use serde_json::Map;
 
 use self::backend::{FakeBackend, Password};
 use crate::{
@@ -251,10 +252,11 @@ impl Device {
     ) {
         let body = Body::Home(Home {
             home,
-            home_kind,
+            home_kind: home_kind.into(),
             name: name.to_owned(),
             pk: *home_key(&self.agent, &home, home_kind).public_key(),
             retired: false,
+            rest: Map::new(),
         });
         self.write(backend, body);
     }

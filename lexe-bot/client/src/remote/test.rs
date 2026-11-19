@@ -46,7 +46,7 @@ use lexe_bot_core::{
         Body, Connection, ConnectionProvider as WireProvider,
         ConnectionState as WireConnectionState, Gate, Grant as WireGrant, Home,
         HomeKind, Node, Outcome, Payload, REPLICA_VERSION, Record, RecordRef,
-        Request, Routine, RoutineRun, Schedule,
+        Request, Routine, RoutineRun, Schedule, Settings,
         model::{Model, PendingRequest},
     },
     seal::LogKey,
@@ -95,7 +95,7 @@ use ring::{
 };
 use secrecy::ExposeSecret;
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::{runtime::Handle, time::timeout_at};
 
 use super::{Ctx, KeptError, StoredAccount, payments::KeptTopUp};
@@ -2031,12 +2031,13 @@ impl Writer {
         let routine = Routine {
             id: RoutineId::from_array([1; 16]),
             home,
-            schedule: Schedule::At { at },
+            schedule: Schedule::At { at }.into(),
             prompt: "What's the date today?".to_owned(),
             chat: None,
             enabled: true,
             auto: false,
             deleted: false,
+            rest: Map::new(),
         };
         let chat = ChatId::from_rng(&mut SysRng::new());
         let text = routine.prompt.clone();
@@ -3621,10 +3622,11 @@ fn machine_home(
     let home = HomeId::from_rng(&mut SysRng::new());
     let body = Body::Home(Home {
         home,
-        home_kind: HomeKind::Machine,
+        home_kind: HomeKind::Machine.into(),
         name: name.to_owned(),
         pk: *HomeKey::from_rng(&mut SysRng::new()).public_key(),
         retired,
+        rest: Map::new(),
     });
     let mut servers = platform.servers();
     writer.write(&mut servers, Writer::device(), body);
@@ -3634,6 +3636,160 @@ fn machine_home(
     };
     servers.homes.insert(home, put);
     home
+}
+
+// --- Copies of what a later device wrote --- //
+
+/// A setting the user changes leaves the rest of the latest settings, which
+/// a later device wrote, as it was read: fields this version doesn't know,
+/// and a mode it shows as `ask`, until the user picks another.
+#[tokio::test]
+async fn a_setting_changed_keeps_what_a_later_device_wrote() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let writer = Writer::of(&client);
+    let mut later = json!({
+        "model": "glm-5.3",
+        "mode": "yolo",
+        "unattended": false,
+        "wallet_budget": { "per_day_sat": 10, "per_week_sat": 50 },
+        "theme": "dark",
+    });
+    let settings = serde_json::from_value::<Settings>(later.clone()).unwrap();
+    let body = Body::Settings(settings);
+    writer.write(&mut platform.servers(), Writer::device(), body);
+    let model_is = |model: &'static str| {
+        move |w: &Watch| {
+            let settings = w.settings.as_ref();
+            settings.is_some_and(|s| s.model.as_deref() == Some(model))
+        }
+    };
+    watch.until("the later settings", model_is("glm-5.3")).await;
+    let written = |servers: &Servers| {
+        let settings = writer.read(servers).settings().cloned();
+        serde_json::to_value(settings).unwrap()
+    };
+
+    let set = |model: &str, mode| Intent::SetSettings {
+        model: Some(model.to_owned()),
+        mode,
+        unattended: false,
+    };
+    client.dispatch(set("kimi-k2.5", ApprovalMode::Ask));
+    let kimi = |s: &Servers| written(s)["model"] == "kimi-k2.5";
+    servers_hold(&platform, "the new model", kimi).await;
+    later["model"] = json!("kimi-k2.5");
+    assert_eq!(written(&platform.servers()), later);
+
+    client.dispatch(set("kimi-k2.5", ApprovalMode::Auto));
+    let auto = |s: &Servers| written(s)["mode"] == "auto";
+    servers_hold(&platform, "auto", auto).await;
+    later["mode"] = json!("auto");
+    assert_eq!(written(&platform.servers()), later);
+}
+
+/// A routine the user edits keeps what a later device wrote of it and the
+/// user didn't change, as it was read: a field this version doesn't know,
+/// and a schedule with one.
+#[tokio::test]
+async fn an_edited_routine_keeps_what_a_later_device_wrote() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    // The routine is the cloud home's, which writes it once the log has it.
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    log_holds(&platform, number, 1).await;
+    let id = RoutineId::from_array([1; 16]);
+    let mut later = json!({
+        "id": id,
+        "home": home,
+        "schedule": {
+            "kind": "cron",
+            "expr": "0 9 * * *",
+            "tz": "UTC",
+            "jitter": 5,
+        },
+        "prompt": "Water the plants",
+        "chat": null,
+        "enabled": true,
+        "auto": false,
+        "deleted": false,
+        "color": "teal",
+    });
+    let routine = serde_json::from_value::<Routine>(later.clone()).unwrap();
+    let body = Body::Routine { routine, re: None };
+    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
+    watch.until("the routine", |w| !w.routines.is_empty()).await;
+
+    client.dispatch(Intent::SaveRoutine {
+        id: Some(id.to_string()),
+        home: home.to_string(),
+        schedule: ScheduleView::Cron {
+            expr: "0 9 * * *".to_owned(),
+            tz: "UTC".to_owned(),
+        },
+        prompt: "Water the ferns".to_owned(),
+        chat: None,
+        enabled: true,
+        auto: false,
+    });
+    let writer = Writer::of(&client);
+    let asked = |servers: &Servers| {
+        let model = writer.read(servers);
+        let asked =
+            model
+                .pending(&home)
+                .find_map(|pending| match &pending.request {
+                    Request::Routine(routine) => Some(routine.clone()),
+                    _ => None,
+                });
+        asked.map(|routine| serde_json::to_value(routine).unwrap())
+    };
+    servers_hold(&platform, "the edit", |s| asked(s).is_some()).await;
+    later["prompt"] = json!("Water the ferns");
+    assert_eq!(asked(&platform.servers()), Some(later));
+}
+
+/// A machine home that a later device wrote with a field this version
+/// doesn't know is retired with it.
+#[tokio::test]
+async fn a_deleted_home_keeps_what_a_later_device_wrote() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let writer = Writer::of(&client);
+    let laptop = HomeId::from_rng(&mut SysRng::new());
+    let mut later = json!({
+        "home": laptop,
+        "home_kind": "machine",
+        "name": "Laptop",
+        "pk": HomeKey::from_rng(&mut SysRng::new()).public_key(),
+        "retired": false,
+        "color": "teal",
+    });
+    let home = serde_json::from_value::<Home>(later.clone()).unwrap();
+    {
+        let mut servers = platform.servers();
+        writer.write(&mut servers, Writer::device(), Body::Home(home));
+        let put = PutHomeRequest {
+            kind: HomeKind::Machine,
+            name: "Laptop".to_owned(),
+        };
+        servers.homes.insert(laptop, put);
+    }
+    watch.until("the laptop", shows(laptop)).await;
+
+    client.dispatch(Intent::DeleteHome {
+        home: laptop.to_string(),
+        name: "Laptop".to_owned(),
+    });
+    watch.until("gone", |w| !shows(laptop)(w)).await;
+    let model = writer.read(&platform.servers());
+    let retired = serde_json::to_value(model.home(&laptop).unwrap());
+    later["retired"] = json!(true);
+    assert_eq!(retired.unwrap(), later);
 }
 
 // --- Unattended wakes --- //
@@ -3947,12 +4103,13 @@ async fn says_what_becomes_of_a_missed_routine() {
     let once = |id, at, enabled| Routine {
         id: RoutineId::from_array([id; 16]),
         home,
-        schedule: Schedule::At { at },
+        schedule: Schedule::At { at }.into(),
         prompt: format!("Routine {id}"),
         chat: None,
         enabled,
         auto: false,
         deleted: false,
+        rest: Map::new(),
     };
     let (past, ahead) = (1_000_000_000_000, 4_000_000_000_000);
     let routines = [
@@ -3988,12 +4145,14 @@ async fn unattended_wakes_wake_a_routines_home() {
         home,
         schedule: Schedule::At {
             at: 4_000_000_000_000,
-        },
+        }
+        .into(),
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
         auto: false,
         deleted: false,
+        rest: Map::new(),
     };
     let body = Body::Routine { routine, re: None };
     Writer::of(&client).write(&mut platform.servers(), home.into(), body);
@@ -4062,12 +4221,13 @@ async fn a_routine_waits_for_a_device() {
     let routine = Routine {
         id: RoutineId::from_array([1; 16]),
         home,
-        schedule: Schedule::At { at: 0 },
+        schedule: Schedule::At { at: 0 }.into(),
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
         auto: false,
         deleted: false,
+        rest: Map::new(),
     };
     let body = Body::Routine { routine, re: None };
     Writer::of(&client).write(&mut platform.servers(), home.into(), body);
@@ -6847,10 +7007,11 @@ async fn opens_sessions_and_pairs() {
     let machine = HomeId::from_rng(&mut SysRng::new());
     let home = Home {
         home: machine,
-        home_kind: HomeKind::Machine,
+        home_kind: HomeKind::Machine.into(),
         name: "Laptop".to_owned(),
         pk: *HomeKey::from_rng(&mut SysRng::new()).public_key(),
         retired: false,
+        rest: Map::new(),
     };
     let writer = Writer::of(&client);
     writer.write(&mut platform.servers(), Writer::device(), Body::Home(home));
@@ -8832,12 +8993,14 @@ async fn a_routine_waits_for_a_new_computer() {
         home,
         schedule: Schedule::At {
             at: 4_000_000_000_000,
-        },
+        }
+        .into(),
         prompt: "Water the plants".to_owned(),
         chat: None,
         enabled: true,
         auto: false,
         deleted: false,
+        rest: Map::new(),
     };
     let body = Body::Routine { routine, re: None };
     Writer::of(&client).write(&mut platform.servers(), home.into(), body);

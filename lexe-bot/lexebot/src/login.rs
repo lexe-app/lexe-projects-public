@@ -42,6 +42,7 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use reqwest::StatusCode;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+use serde_json::Map;
 
 use crate::{
     backend::{self, Backend, BackendError},
@@ -428,9 +429,9 @@ impl Leaving {
         let record = helpers::named(config, &secret).await?;
         if let Some(home) = &record {
             ensure!(
-                home.home_kind == HomeKind::Machine,
+                *home.home_kind == HomeKind::Machine,
                 "Home {id} is a {:?} home, which this machine is not",
-                home.home_kind,
+                *home.home_kind,
             );
             ensure!(
                 home.pk == *kept.home_key.public_key(),
@@ -717,10 +718,11 @@ mod helpers {
         let home = config.home;
         let record = Home {
             home,
-            home_kind: HomeKind::Machine,
+            home_kind: HomeKind::Machine.into(),
             name: name.clone(),
             pk: *kept.home_key.public_key(),
             retired: false,
+            rest: Map::new(),
         };
         let log_key = kept.secret.derive_log_key();
         let sealed =

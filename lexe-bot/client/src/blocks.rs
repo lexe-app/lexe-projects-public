@@ -500,6 +500,7 @@ mod test {
     use lexe_byte_array::ByteArray;
     use lexe_crypto::ed25519;
     use lexe_sha256::sha256;
+    use serde_json::Map;
 
     use super::*;
     use crate::{
@@ -568,10 +569,11 @@ mod test {
                 other_device(),
                 Body::Home(Home {
                     home: home(),
-                    home_kind: HomeKind::Cloud,
+                    home_kind: HomeKind::Cloud.into(),
                     name: "Cloud".to_owned(),
                     pk: *home_key().public_key(),
                     retired: false,
+                    rest: Map::new(),
                 }),
             );
             log
@@ -866,10 +868,11 @@ mod test {
             other_device(),
             Body::Home(Home {
                 home: other_home(),
-                home_kind: HomeKind::Machine,
+                home_kind: HomeKind::Machine.into(),
                 name: "Laptop".to_owned(),
                 pk: *other_home_key().public_key(),
                 retired: false,
+                rest: Map::new(),
             }),
         );
         let (google, microsoft) =

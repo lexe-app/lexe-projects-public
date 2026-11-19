@@ -162,7 +162,7 @@ impl Ctx {
         let (wish, home, pin) = self.read_account(|account| {
             let state = &account.state;
             let home = state.model.homes().find(|home| {
-                home.home_kind == HomeKind::Cloud && !home.retired
+                *home.home_kind == HomeKind::Cloud && !home.retired
             });
             // A check's own record counts before the log takes it, or each
             // check until then would leave the deposit again.

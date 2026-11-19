@@ -742,6 +742,7 @@ mod bench {
         version::Software,
     };
     use lexe_crypto::{ed25519, rng::SysRng};
+    use serde_json::Map;
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::{console_log, wasm_bindgen_test};
 
@@ -974,10 +975,11 @@ mod bench {
         };
         let body = Body::Home(Home {
             home,
-            home_kind: HomeKind::Cloud,
+            home_kind: HomeKind::Cloud.into(),
             name: "Cloud".to_owned(),
             pk: *home_key.public_key(),
             retired: false,
+            rest: Map::new(),
         });
         seal(device(), 0, body, &keys.account);
 

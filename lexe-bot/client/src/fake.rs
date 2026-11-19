@@ -80,7 +80,7 @@ use lexe_cloud_core::{
 use lexe_crypto::{ed25519, rng::SysRng};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, json};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
@@ -1556,7 +1556,7 @@ impl Ctx {
                 continue;
             }
             for routine in model.routines().filter(|r| r.enabled) {
-                let Schedule::At { at } = routine.schedule else {
+                let Schedule::At { at } = *routine.schedule else {
                     continue;
                 };
                 let last_run = model.last_run(&routine.id);
@@ -3119,9 +3119,10 @@ impl World {
             at,
             Body::Settings(Settings {
                 model: None,
-                mode: Mode::Ask,
+                mode: Mode::Ask.into(),
                 unattended: true,
                 wallet_budget: None,
+                rest: Map::new(),
             }),
         );
 
@@ -3218,10 +3219,11 @@ impl World {
             at,
             Body::Home(Home {
                 home,
-                home_kind: kind,
+                home_kind: kind.into(),
                 name: name.to_owned(),
                 pk,
                 retired: false,
+                rest: Map::new(),
             }),
         );
     }
@@ -3277,9 +3279,10 @@ impl World {
         let saved = now - 24 * hour;
         let settings = Settings {
             model: None,
-            mode: Mode::Ask,
+            mode: Mode::Ask.into(),
             unattended: false,
             wallet_budget: None,
+            rest: Map::new(),
         };
         self.write(self.device, saved, Body::Settings(settings));
         let routines = [("Water the plants", 1, true), ("Call Mom", 2, false)];
@@ -3289,12 +3292,14 @@ impl World {
                 home: cloud,
                 schedule: Schedule::At {
                     at: now - hours * hour,
-                },
+                }
+                .into(),
                 prompt: prompt.to_owned(),
                 chat: None,
                 enabled: on,
                 auto: on,
                 deleted: false,
+                rest: Map::new(),
             };
             self.write(
                 cloud.into(),
@@ -3313,12 +3318,13 @@ impl World {
         let routine = Routine {
             id: self.next_id(),
             home: cloud,
-            schedule: Schedule::At { at },
+            schedule: Schedule::At { at }.into(),
             prompt: "What's the date today?".to_owned(),
             chat: None,
             enabled: true,
             auto: false,
             deleted: false,
+            rest: Map::new(),
         };
         let mut seed = Seeder::new(self, cloud, at);
         seed.routine_run(routine, at, "Today's date");

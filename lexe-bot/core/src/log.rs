@@ -28,6 +28,8 @@
 //! whoever holds the agent secret but not the account key, as a host does,
 //! can write as the cloud home and as nobody else.
 
+use std::ops::Deref;
+
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
     ids::{DataDiskId, InstanceId},
@@ -36,8 +38,8 @@ use lexe_cloud_core::{
 use lexe_crypto::ed25519;
 use lexe_serde::hexstr_or_bytes;
 use lexe_sha256::sha256;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde_json::{Map, Value};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::ids::{
@@ -209,7 +211,7 @@ pub struct HeldDeposit {
 pub struct Home {
     pub home: HomeId,
     /// `home_kind` because the body's own tag is `kind`.
-    pub home_kind: HomeKind,
+    pub home_kind: Lossless<HomeKind>,
     /// Shown to the user, e.g. "Cloud" or "Max's MacBook".
     pub name: String,
     /// The home's key ([`HomeKey`](crate::keys::HomeKey)), which signs its
@@ -218,6 +220,9 @@ pub struct Home {
     /// Retiring a home is final. It cancels the home's pending requests,
     /// and its later records, and requests to it, are rejected.
     pub retired: bool,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// Where a home runs.
@@ -239,12 +244,15 @@ pub struct Settings {
     /// The model a chat starts on unless its request names another; `None`
     /// for the provider's default.
     pub model: Option<ModelId>,
-    pub mode: Mode,
+    pub mode: Lossless<Mode>,
     /// Whether homes may work with nobody present: routines, and waking
     /// the cloud home for them.
     pub unattended: bool,
     /// Without one, the agent may not pay.
-    pub wallet_budget: Option<WalletBudget>,
+    pub wallet_budget: Option<Lossless<WalletBudget>>,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// Which tool calls wait for the user's approval.
@@ -381,6 +389,9 @@ pub struct BlobRef {
     pub media_type: String,
     /// The plaintext's length in bytes.
     pub size: u64,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// A model's token counts for one response.
@@ -511,7 +522,7 @@ pub enum Request {
 pub struct Routine {
     pub id: RoutineId,
     pub home: HomeId,
-    pub schedule: Schedule,
+    pub schedule: Lossless<Schedule>,
     pub prompt: String,
     /// The chat it posts to; `None` for a new chat each time.
     pub chat: Option<ChatId>,
@@ -522,6 +533,9 @@ pub struct Routine {
     #[serde(default)]
     pub auto: bool,
     pub deleted: bool,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// An occurrence of a routine, which a home's request runs. A run whose
@@ -610,6 +624,16 @@ pub struct Prompt {
     pub system: String,
     /// The tools' declarations, as the provider takes them.
     pub tools: Vec<Value>,
+}
+
+/// A value that a copy writes back as it was read. It holds `T` as this
+/// version reads it, and the JSON it was read from if `T` would write back
+/// something else, as for a kind or a field this version doesn't know.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Lossless<T> {
+    value: T,
+    /// What it was read from, unless `T` writes that back itself.
+    read: Option<Value>,
 }
 
 impl Record {
@@ -737,6 +761,46 @@ impl ConnectionState {
     }
 }
 
+impl<T> From<T> for Lossless<T> {
+    fn from(value: T) -> Self {
+        Self { value, read: None }
+    }
+}
+
+impl<T> Deref for Lossless<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: Serialize> Serialize for Lossless<T> {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match &self.read {
+            Some(read) => read.serialize(serializer),
+            None => self.value.serialize(serializer),
+        }
+    }
+}
+
+impl<'de, T: Serialize + de::DeserializeOwned> Deserialize<'de>
+    for Lossless<T>
+{
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let read = Value::deserialize(deserializer)?;
+        let value = T::deserialize(&read).map_err(de::Error::custom)?;
+        let same = serde_json::to_value(&value).is_ok_and(|v| v == read);
+        let read = (!same).then_some(read);
+        Ok(Self { value, read })
+    }
+}
+
 #[cfg(test)]
 mod test {
     use serde_json::json;
@@ -772,6 +836,7 @@ mod test {
             name: Some("cat.png".to_owned()),
             media_type: "image/png".to_owned(),
             size: 7,
+            rest: Map::new(),
         }
     }
 
@@ -791,12 +856,14 @@ mod test {
             schedule: Schedule::Cron {
                 expr: "0 9 * * *".to_owned(),
                 tz: "Europe/Berlin".to_owned(),
-            },
+            }
+            .into(),
             prompt: "Summarize my inbox".to_owned(),
             chat: None,
             enabled: true,
             auto: true,
             deleted: false,
+            rest: Map::new(),
         }
     }
 
@@ -896,10 +963,11 @@ mod test {
             (
                 Body::Home(Home {
                     home: home(),
-                    home_kind: HomeKind::Machine,
+                    home_kind: HomeKind::Machine.into(),
                     name: "Max's MacBook".to_owned(),
                     pk: ed25519::PublicKey::new([12; 32]),
                     retired: false,
+                    rest: Map::new(),
                 }),
                 json!({
                     "kind": "home",
@@ -913,11 +981,15 @@ mod test {
             (
                 Body::Settings(Settings {
                     model: Some(ModelId::from("glm-5.3")),
-                    mode: Mode::Ask,
+                    mode: Mode::Ask.into(),
                     unattended: true,
-                    wallet_budget: Some(WalletBudget {
-                        per_day_sat: 10_000,
-                    }),
+                    wallet_budget: Some(
+                        WalletBudget {
+                            per_day_sat: 10_000,
+                        }
+                        .into(),
+                    ),
+                    rest: Map::new(),
                 }),
                 json!({
                     "kind": "settings",
@@ -1290,6 +1362,60 @@ mod test {
         for (outcome, json) in outcomes {
             assert_round_trips(&outcome, json);
         }
+    }
+
+    /// A copy of a record that a later writer extended, with fields and
+    /// kinds this version doesn't know, writes back what it read, while
+    /// this version reads those kinds as unknown.
+    #[test]
+    fn copies_keep_what_a_later_writer_added() {
+        fn copy<T: Serialize + de::DeserializeOwned>(later: &Value) -> T {
+            let read = serde_json::from_value::<T>(later.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&read).unwrap(), *later);
+            read
+        }
+
+        let mut later = json!({
+            "home": "03".repeat(16),
+            "home_kind": "satellite",
+            "name": "Orbit",
+            "pk": "0c".repeat(32),
+            "retired": false,
+            "color": "teal",
+        });
+        assert_eq!(*copy::<Home>(&later).home_kind, HomeKind::Unknown);
+        // In a record's body, beside the body's own tag.
+        later["kind"] = json!("home");
+        copy::<Body>(&later);
+
+        let later = json!({
+            "model": null,
+            "mode": "yolo",
+            "unattended": true,
+            "wallet_budget": { "per_day_sat": 10, "per_week_sat": 50 },
+            "theme": "dark",
+        });
+        let settings = copy::<Settings>(&later);
+        assert_eq!(*settings.mode, Mode::Unknown);
+        let budget = settings.wallet_budget.as_deref();
+        assert_eq!(budget, Some(&WalletBudget { per_day_sat: 10 }));
+
+        let mut later = blob_json();
+        later["thumbnail"] = json!({ "hash": "07".repeat(32) });
+        copy::<BlobRef>(&later);
+
+        let mut later = Value::Object(routine_json());
+        later["schedule"] = json!({ "kind": "sunrise", "lat": 52 });
+        later["color"] = json!("teal");
+        assert_eq!(*copy::<Routine>(&later).schedule, Schedule::Unknown);
+        // A kind this version knows, with a field it doesn't.
+        later["schedule"] = json!({
+            "kind": "cron",
+            "expr": "0 9 * * *",
+            "tz": "UTC",
+            "jitter": 5,
+        });
+        copy::<Routine>(&later);
     }
 
     /// A newer writer's kinds, nested anywhere, parse as unknown, so that

@@ -4,6 +4,7 @@
 mod approvals;
 mod chats;
 mod connections;
+mod copies;
 mod credit;
 mod deleted;
 mod files;

@@ -522,10 +522,11 @@ mod test {
         for home in [home(), other_home] {
             let record = Home {
                 home,
-                home_kind: HomeKind::Cloud,
+                home_kind: HomeKind::Cloud.into(),
                 name: "Cloud".to_owned(),
                 pk: *home_key(home).public_key(),
                 retired: false,
+                rest: Map::new(),
             };
             apply(&account, device, Body::Home(record));
         }

@@ -6,6 +6,7 @@ use lexe_bot_core::{
         Body, HomeKind, Mode, Outcome, Routine, RoutineRun, Schedule, Settings,
     },
 };
+use serde_json::Map;
 
 use super::*;
 use crate::{schedule, time};
@@ -14,12 +15,13 @@ fn routine(home: HomeId, schedule: Schedule, prompt: &str) -> Routine {
     Routine {
         id: RoutineId::from_rng(&mut SysRng::new()),
         home,
-        schedule,
+        schedule: schedule.into(),
         prompt: prompt.to_owned(),
         chat: None,
         enabled: true,
         auto: false,
         deleted: false,
+        rest: Map::new(),
     }
 }
 
@@ -143,9 +145,10 @@ async fn unattended_off() {
     let settings = |unattended| {
         Body::Settings(Settings {
             model: None,
-            mode: Mode::Ask,
+            mode: Mode::Ask.into(),
             unattended,
             wallet_budget: None,
+            rest: Map::new(),
         })
     };
     world.device.write(&world.backend, settings(false));

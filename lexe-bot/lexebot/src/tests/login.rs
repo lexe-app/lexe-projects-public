@@ -8,6 +8,7 @@ use lexe_bot_core::{
     log::{Body, Home},
 };
 use secrecy::{ExposeSecret, SecretString};
+use serde_json::json;
 
 use super::*;
 use crate::{
@@ -62,7 +63,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     let home = config.home;
     let model = test_utils::model(&backend, &account);
     let named = model.home(&home).unwrap().clone();
-    assert_eq!(named.home_kind, HomeKind::Machine);
+    assert_eq!(*named.home_kind, HomeKind::Machine);
     assert_eq!(named.name, "Test machine");
     assert!(!named.retired);
     let start = Start::machine(&dir, VaultKind::Files).unwrap();
@@ -180,6 +181,42 @@ async fn logout_retires_only_this_machine() {
     assert!(!dir.exists());
     assert_eq!(backend.log().len(), records);
     assert!(backend.homes().contains_key(&config.home));
+}
+
+/// Logout retires this machine's home whole, as a later device last wrote
+/// it: with a field this version doesn't know.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_keeps_what_a_later_device_wrote() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    let locked = lock(&dir);
+    let config = login::login(
+        &locked,
+        &options(&backend),
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap();
+    let home = |backend: &FakeBackend| {
+        let model = test_utils::model(backend, &account);
+        serde_json::to_value(model.home(&config.home).unwrap()).unwrap()
+    };
+    let mut later = home(&backend);
+    later["color"] = json!("teal");
+    let body = Body::Home(serde_json::from_value(later.clone()).unwrap());
+    Device::new(&account).write(&backend, body);
+
+    let leaving = Leaving::read(&locked).await.unwrap();
+    let retiring = leaving.check(&password).await.unwrap();
+    assert!(retiring.retire().await.unwrap());
+    later["retired"] = json!(true);
+    assert_eq!(home(&backend), later);
 }
 
 /// Logout finishes no unfinished login: it retires what the log may name,

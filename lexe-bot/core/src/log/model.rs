@@ -1122,6 +1122,7 @@ mod test {
     use lexe_crypto::{ed25519, rng::FastRng};
     use proptest::prelude::*;
     use secrecy::Secret;
+    use serde_json::Map;
 
     use super::*;
     use crate::{
@@ -1186,10 +1187,11 @@ mod test {
     fn home_record(home: HomeId) -> Home {
         Home {
             home,
-            home_kind: HomeKind::Cloud,
+            home_kind: HomeKind::Cloud.into(),
             name: "Cloud".to_owned(),
             pk: *home_key(home).public_key(),
             retired: false,
+            rest: Map::new(),
         }
     }
 
@@ -1893,12 +1895,13 @@ mod test {
         Routine {
             id: RoutineId::from_array([1; 16]),
             home,
-            schedule: Schedule::At { at: 0 },
+            schedule: Schedule::At { at: 0 }.into(),
             prompt: String::new(),
             chat: None,
             enabled: true,
             auto: false,
             deleted: false,
+            rest: Map::new(),
         }
     }
 
@@ -1949,7 +1952,7 @@ mod test {
         let mut log = Log::new();
         let laptop = other_home();
         let machine = Home {
-            home_kind: HomeKind::Machine,
+            home_kind: HomeKind::Machine.into(),
             ..home_record(laptop)
         };
         log.ok(device(), Body::Home(machine));
@@ -1972,9 +1975,10 @@ mod test {
             request_body(Request::Routine(routine_of(laptop))),
             Body::Settings(Settings {
                 model: None,
-                mode: Mode::Auto,
+                mode: Mode::Auto.into(),
                 unattended: true,
                 wallet_budget: None,
+                rest: Map::new(),
             }),
             home_body(third_home(), false),
             home_body(laptop, true),
@@ -2332,12 +2336,13 @@ mod test {
             routine: Routine {
                 id: RoutineId::from_array([1; 16]),
                 home,
-                schedule: Schedule::At { at: 0 },
+                schedule: Schedule::At { at: 0 }.into(),
                 prompt: String::new(),
                 chat: None,
                 enabled: true,
                 auto: false,
                 deleted: false,
+                rest: Map::new(),
             },
             re: None,
         };
@@ -2347,9 +2352,10 @@ mod test {
         });
         let settings = Body::Settings(Settings {
             model: None,
-            mode: Mode::Ask,
+            mode: Mode::Ask.into(),
             unattended: false,
             wallet_budget: None,
+            rest: Map::new(),
         });
         let cases = vec![
             // Kinds only devices write, from a home.
@@ -2578,12 +2584,13 @@ mod test {
         let routine = |prompt: &str, deleted| Routine {
             id: RoutineId::from_array([1; 16]),
             home: home(),
-            schedule: Schedule::At { at: 0 },
+            schedule: Schedule::At { at: 0 }.into(),
             prompt: prompt.to_owned(),
             chat: None,
             enabled: true,
             auto: false,
             deleted,
+            rest: Map::new(),
         };
         let request = log.request(Request::Routine(routine("a", false)));
         assert_eq!(pending(&log.model, home()), [request]);

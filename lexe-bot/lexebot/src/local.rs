@@ -49,6 +49,7 @@ pub enum FromCli {
 /// What only the local socket takes, tagged by its `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub enum LocalRequest {
     /// Appends `request` to the log as the home's own. It must be of this
     /// home, as the log requires of a home's request.

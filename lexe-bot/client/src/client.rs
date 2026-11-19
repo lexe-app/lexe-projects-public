@@ -22,11 +22,12 @@ use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
-        Routine, Schedule, Settings,
+        Routine, Schedule,
     },
     session::ToHome,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
+use serde_json::Map;
 
 use crate::{
     account::{AccountState, Paying, Purchase},
@@ -891,7 +892,7 @@ impl Account {
             }
             Intent::Wake { home } => {
                 let home = state.known_home(&home)?;
-                let kind = state.home(&home).map(|home| home.home_kind);
+                let kind = state.home(&home).map(|home| *home.home_kind);
                 if kind != Some(LogHomeKind::Cloud) {
                     let error = "Only the cloud home wakes";
                     return Err(ErrorView::new(ErrorKind::Other, error));
@@ -907,16 +908,12 @@ impl Account {
                 mode,
                 unattended,
             } => {
-                let settings = state.model.settings();
-                let settings = Settings {
-                    model: model.map(ModelId),
-                    mode: match mode {
-                        ApprovalMode::Ask => Mode::Ask,
-                        ApprovalMode::Auto => Mode::Auto,
-                    },
-                    unattended,
-                    wallet_budget: settings.and_then(|s| s.wallet_budget),
+                let mode = match mode {
+                    ApprovalMode::Ask => Mode::Ask,
+                    ApprovalMode::Auto => Mode::Auto,
                 };
+                let settings =
+                    state.new_settings(model.map(ModelId), mode, unattended);
                 let changed = state.unattended() != unattended;
                 let record =
                     state.write(now, Body::Settings(settings), &self.keys)?;
@@ -942,14 +939,11 @@ impl Account {
                 auto,
             } => {
                 let home = state.known_home(&home)?;
-                let id = match id.map(|id| state.routine(&id)).transpose()? {
-                    Some(routine) if routine.home != home => {
-                        let error = "A routine stays on its home";
-                        return Err(ErrorView::new(ErrorKind::Other, error));
-                    }
-                    Some(routine) => routine.id,
-                    None => RoutineId::from_rng(&mut SysRng::new()),
-                };
+                let old = id.map(|id| state.routine(&id)).transpose()?;
+                if old.as_ref().is_some_and(|old| old.home != home) {
+                    let error = "A routine stays on its home";
+                    return Err(ErrorView::new(ErrorKind::Other, error));
+                }
                 let schedule = match schedule {
                     ScheduleView::At { at } => Schedule::At { at },
                     ScheduleView::Cron { expr, tz } =>
@@ -960,16 +954,36 @@ impl Account {
                     }
                 };
                 let chat = chat.map(|chat| state.known_chat(&chat));
-                Request::Routine(Routine {
-                    id,
-                    home,
-                    schedule,
-                    prompt,
-                    chat: chat.transpose()?,
-                    enabled,
-                    auto,
-                    deleted: false,
-                })
+                let chat = chat.transpose()?;
+                let routine = match old {
+                    // An edit writes back what the user didn't change as it
+                    // was read: a schedule left as shown, and fields this
+                    // version doesn't know.
+                    Some(old) => Routine {
+                        schedule: match *old.schedule == schedule {
+                            true => old.schedule.clone(),
+                            false => schedule.into(),
+                        },
+                        prompt,
+                        chat,
+                        enabled,
+                        auto,
+                        deleted: false,
+                        ..old
+                    },
+                    None => Routine {
+                        id: RoutineId::from_rng(&mut SysRng::new()),
+                        home,
+                        schedule: schedule.into(),
+                        prompt,
+                        chat,
+                        enabled,
+                        auto,
+                        deleted: false,
+                        rest: Map::new(),
+                    },
+                };
+                Request::Routine(routine)
             }
             Intent::DeleteRoutine { id } => Request::Routine(Routine {
                 deleted: true,

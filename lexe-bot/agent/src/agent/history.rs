@@ -583,6 +583,7 @@ mod test {
         log::Usage,
     };
     use lexe_byte_array::ByteArray;
+    use serde_json::Map;
 
     use super::*;
 
@@ -897,6 +898,7 @@ mod test {
             name: Some("cat.png".to_owned()),
             media_type: "image/png".to_owned(),
             size: 5,
+            rest: Map::new(),
         };
         assert_eq!(
             user_text("Look", &[blob]),

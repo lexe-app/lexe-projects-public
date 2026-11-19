@@ -7,6 +7,7 @@ use lexe_bot_core::{
         Body, HomeKind, Outcome, Record, Routine, Schedule, model::Rejection,
     },
 };
+use serde_json::Map;
 
 use super::*;
 use crate::test_utils::Device;
@@ -47,12 +48,13 @@ async fn another_homes_routine_id_is_refused() {
     let theirs = |deleted| Routine {
         id: RoutineId::from_rng(&mut SysRng::new()),
         home: other,
-        schedule: schedule.clone(),
+        schedule: schedule.clone().into(),
         prompt: "Theirs".to_owned(),
         chat: None,
         enabled: true,
         auto: false,
         deleted,
+        rest: Map::new(),
     };
     let (live, gone) = (theirs(false), theirs(true));
     for routine in [&live, &gone] {

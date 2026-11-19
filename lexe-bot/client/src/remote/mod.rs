@@ -944,8 +944,9 @@ impl Ctx {
 
     /// Whether `home` is a cloud home.
     fn is_cloud(&self, home: HomeId) -> bool {
-        let kind = self
-            .read_account(|account| Some(account.state.home(&home)?.home_kind));
+        let kind = self.read_account(|account| {
+            Some(*account.state.home(&home)?.home_kind)
+        });
         kind.ok().flatten() == Some(HomeKind::Cloud)
     }
 

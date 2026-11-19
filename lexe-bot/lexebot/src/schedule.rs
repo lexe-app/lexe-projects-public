@@ -26,7 +26,7 @@ use lexe_bot_core::{
 };
 use lexe_crypto::rng::SysRng;
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
 
 use crate::{
@@ -73,7 +73,7 @@ fn counts_after(
     last_run: Option<u64>,
     changed: Option<u64>,
 ) -> u64 {
-    match routine.schedule {
+    match *routine.schedule {
         Schedule::At { .. } => last_run.unwrap_or(0),
         _ => last_run.max(changed).unwrap_or(0),
     }
@@ -305,12 +305,13 @@ impl CreateRoutine {
         Ok(Routine {
             id: RoutineId::from_rng(&mut SysRng::new()),
             home,
-            schedule,
+            schedule: schedule.into(),
             prompt: input.prompt,
             chat: input.chat,
             enabled: true,
             auto: false,
             deleted: false,
+            rest: Map::new(),
         })
     }
 }
@@ -527,7 +528,7 @@ mod helpers {
         if routine.deleted {
             return Ok(());
         }
-        match &routine.schedule {
+        match &*routine.schedule {
             Schedule::At { .. } => (),
             Schedule::Cron { expr, tz } => {
                 Cron::from_str(expr).map_err(|e| e.to_string())?;
@@ -618,7 +619,7 @@ mod helpers {
         if !routine.enabled || routine.deleted {
             return None;
         }
-        match &routine.schedule {
+        match &*routine.schedule {
             Schedule::At { at } => {
                 let fits = if later { *at > from } else { *at <= from };
                 fits.then_some(*at)
@@ -697,12 +698,13 @@ mod test {
         Routine {
             id: RoutineId::from_array([byte; 16]),
             home: HomeId::from_array([0; 16]),
-            schedule,
+            schedule: schedule.into(),
             prompt: String::new(),
             chat: None,
             enabled: true,
             auto: false,
             deleted: false,
+            rest: Map::new(),
         }
     }
 

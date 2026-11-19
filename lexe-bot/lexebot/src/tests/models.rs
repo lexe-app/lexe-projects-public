@@ -5,6 +5,7 @@ use lexe_bot_core::{
     ids::{ModelId, WriterId},
     log::{Body, HomeKind, Mode, Record, Request, Settings},
 };
+use serde_json::Map;
 
 use super::*;
 
@@ -16,9 +17,10 @@ const KIMI: &str = "kimi-k3";
 fn settings(model: Option<&str>) -> Body {
     Body::Settings(Settings {
         model: model.map(ModelId::from),
-        mode: Mode::Ask,
+        mode: Mode::Ask.into(),
         unattended: false,
         wallet_budget: None,
+        rest: Map::new(),
     })
 }
 

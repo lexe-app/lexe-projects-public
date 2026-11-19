@@ -13,7 +13,7 @@ use lexe_bot_core::{
         Payment, Period, PlanCheckoutRequest, PlanStatus, TopUpRequest,
         WalletStatus,
     },
-    ids::{ChatId, ConnectionId, HomeId, NodeId, RoutineId, WriterId},
+    ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
         Body, Deposit, Home, HomeKind as LogHomeKind, Mode, Node, Outcome,
         Payload, Record, RecordRef, Request, Routine, Schedule, Settings,
@@ -30,6 +30,7 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
+use serde_json::Map;
 
 use crate::{
     connections::ConnectFlow,
@@ -818,7 +819,7 @@ impl AccountState {
             .or_else(|| {
                 homes
                     .iter()
-                    .find(|home| home.home_kind == LogHomeKind::Cloud)
+                    .find(|home| *home.home_kind == LogHomeKind::Cloud)
                     .or(homes.first())
                     .map(|home| home.home)
             })
@@ -865,7 +866,7 @@ impl AccountState {
     /// `now` without a run. With unattended wakes off, no home runs a
     /// routine, though it runs once they are on, however late.
     fn missed(&self, routine: &Routine, now: u64) -> Option<MissedView> {
-        let Schedule::At { at } = routine.schedule else {
+        let Schedule::At { at } = *routine.schedule else {
             return None;
         };
         let last_run = self.model.last_run(&routine.id);
@@ -937,7 +938,7 @@ impl AccountState {
         let found = found
             .filter(|found| !found.retired || self.deletions.contains_key(&id));
         let found = found.ok_or_else(|| refuse("No such home"))?;
-        if found.home_kind != LogHomeKind::Machine {
+        if *found.home_kind != LogHomeKind::Machine {
             return Err(refuse(
                 "The cloud home can't be deleted: it stays with the \
                  account's desktop",
@@ -1115,6 +1116,39 @@ impl AccountState {
             _ => None,
         });
         written.or(self.model.settings())
+    }
+
+    /// The `settings` record that sets `model`, `mode` and `unattended`. It
+    /// is the latest with those changed, so that the rest, and what this
+    /// version doesn't know, is written back as it was read.
+    pub fn new_settings(
+        &self,
+        model: Option<ModelId>,
+        mode: Mode,
+        unattended: bool,
+    ) -> Settings {
+        let Some(latest) = self.settings() else {
+            return Settings {
+                model,
+                mode: mode.into(),
+                unattended,
+                wallet_budget: None,
+                rest: Map::new(),
+            };
+        };
+        // A mode this version doesn't know shows as `ask`, so if the user
+        // leaves it so, it stays as it was read.
+        let shown = helpers::approval_mode(*latest.mode);
+        let mode = match shown == helpers::approval_mode(mode) {
+            true => latest.mode.clone(),
+            false => mode.into(),
+        };
+        Settings {
+            model,
+            mode,
+            unattended,
+            ..latest.clone()
+        }
     }
 
     /// The deposits, with this device's records that the log doesn't have
@@ -1413,10 +1447,7 @@ impl AccountState {
         };
         SettingsView {
             model: settings.model.as_ref().map(|model| model.0.clone()),
-            mode: match settings.mode {
-                Mode::Auto => ApprovalMode::Auto,
-                Mode::Ask | Mode::Unknown => ApprovalMode::Ask,
-            },
+            mode: helpers::approval_mode(*settings.mode),
             unattended: settings.unattended,
             deposit,
             earlier_deposits,
@@ -1549,7 +1580,7 @@ impl AccountState {
         let view = |(routine, pending): (&Routine, bool)| RoutineView {
             id: routine.id.to_string(),
             home: routine.home.to_string(),
-            schedule: match &routine.schedule {
+            schedule: match &*routine.schedule {
                 Schedule::At { at } => ScheduleView::At { at: *at },
                 Schedule::Cron { expr, tz } => ScheduleView::Cron {
                     expr: expr.clone(),
@@ -1593,7 +1624,7 @@ impl AccountState {
                 !home.retired || self.deletions.contains_key(&home.home)
             })
             .filter_map(|home| {
-                let kind = match home.home_kind {
+                let kind = match *home.home_kind {
                     LogHomeKind::Cloud => HomeKind::Cloud,
                     LogHomeKind::Machine => HomeKind::Machine,
                     LogHomeKind::Unknown => return None,
@@ -2195,6 +2226,14 @@ mod helpers {
         match line.char_indices().nth(PENDING_TITLE_LEN) {
             Some((end, _)) => format!("{}…", &line[..end]),
             None => line.to_owned(),
+        }
+    }
+
+    /// How the settings show `mode`: one this version doesn't know as `ask`.
+    pub(super) fn approval_mode(mode: Mode) -> ApprovalMode {
+        match mode {
+            Mode::Auto => ApprovalMode::Auto,
+            Mode::Ask | Mode::Unknown => ApprovalMode::Ask,
         }
     }
 

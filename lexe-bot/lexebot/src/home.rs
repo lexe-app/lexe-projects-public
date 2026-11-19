@@ -113,7 +113,7 @@ impl Home {
 
     /// The mode the account's settings give: `ask` unless they say `auto`.
     pub fn mode(model: &Model) -> Mode {
-        match model.settings().map(|settings| settings.mode) {
+        match model.settings().map(|settings| *settings.mode) {
             Some(Mode::Auto) => Mode::Auto,
             _ => Mode::Ask,
         }
