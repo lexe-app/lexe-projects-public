@@ -31,8 +31,8 @@ use futures_util::{
 };
 use lexe_bot_core::{
     api::{
-        AuthRequest, AuthResponse, BotErrorKind, ErrorResponse, HomeStatus,
-        ModelsResponse, SignedPayload, SignedRequest,
+        AuthRequest, AuthResponse, BotErrorKind, HomeStatus, ModelsResponse,
+        SignedPayload, SignedRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
@@ -47,10 +47,10 @@ use crate::{
     config::Config,
     intent::Intent,
     keys::{Device, Keys},
-    platform::{BoxFuture, Lease, Platform, PlatformError, SocketMessage},
+    platform::{BoxFuture, Lease, Platform, PlatformError},
     remote::{
         accounts::{AwaitingCode, EmailFlow},
-        http::{ApiError, Http, Server},
+        http::{ApiError, Http},
         outbox::Keep,
         sessions::Command,
     },
@@ -140,6 +140,8 @@ enum Job {
     Release,
     /// lexe.bot said that the unlocked account the epoch names was deleted.
     Gone(u64),
+    /// lexe.bot said that this client is too old, in these words.
+    UpdateRequired(String),
 }
 
 /// Tells the task that runs the account's intents that the unlocked account
@@ -149,6 +151,11 @@ struct Gone {
     epoch: u64,
     jobs: UnboundedSender<Job>,
 }
+
+/// Tells the task that runs the intents that lexe.bot said this client is
+/// too old.
+#[derive(Clone)]
+struct Outdated(Arc<Mutex<Shared>>);
 
 /// What the device keeps of its account: enough to unlock it offline.
 #[derive(Clone, Serialize, Deserialize)]
@@ -228,6 +235,9 @@ impl Backend for Remote {
                         let notice = ErrorView::account_deleted();
                         ctx.forget_deleted(epoch, notice).await
                     }
+                    // Nothing more runs until the client starts again.
+                    Job::UpdateRequired(message) =>
+                        return ctx.update_required(message).await,
                 }
             }
         }));
@@ -364,16 +374,13 @@ impl Remote {
         let cloud_url = &self.config.cloud_url;
         Ctx {
             client: Arc::downgrade(inner),
-            bot: Http::new(
+            bot: Http::bot(
                 platform.clone(),
                 format!("{backend_url}/v1"),
-                Server::Bot,
+                &self.config.software,
+                Outdated(self.shared.clone()),
             ),
-            cloud: Http::new(
-                platform.clone(),
-                format!("{cloud_url}/api/v1"),
-                Server::Cloud,
-            ),
+            cloud: Http::cloud(platform.clone(), format!("{cloud_url}/api/v1")),
             platform,
             config: self.config.clone(),
             shared: self.shared.clone(),
@@ -456,6 +463,17 @@ impl Ctx {
         self.end_session().await;
         self.lock().lease = None;
         self.set_session(Session::OpenElsewhere { error: None });
+    }
+
+    /// Stops all this client does, as lexe.bot said it is too old, and
+    /// shows lexe.bot's `message` until the client is started again. What
+    /// the account wrote stays stored, and the lease goes, to a newer
+    /// client on this device that asks for it.
+    async fn update_required(&self, message: String) {
+        self.flush_outbox().await;
+        self.end_session().await;
+        self.lock().lease = None;
+        self.set_session(Session::UpdateRequired { message });
     }
 
     // --- Storage --- //
@@ -982,18 +1000,19 @@ fn fresh(token: &Token, now: u64) -> bool {
     token.expires_at > now + 60
 }
 
-/// The kind of lexe.bot's refusal, if `message` closes a socket with one: a
-/// 1008, with its `{ code, msg }` as the reason.
-fn close_refusal(message: &SocketMessage) -> Option<BotErrorKind> {
-    let SocketMessage::Close { code: 1008, reason } = message else {
-        return None;
-    };
-    serde_json::from_str::<ErrorResponse>(reason).ok()?.kind()
-}
-
 impl Gone {
     fn tell(&self) {
         let _ = self.jobs.unbounded_send(Job::Gone(self.epoch));
+    }
+}
+
+impl Outdated {
+    fn tell(&self, message: &str) {
+        let shared = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(intents) = &shared.intents {
+            let job = Job::UpdateRequired(message.to_owned());
+            let _ = intents.unbounded_send(job);
+        }
     }
 }
 

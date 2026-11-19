@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 # --- LEXE --- #
 
 lexe-bot-client = { path = "../client", features = ["fake"] }
+lexe-bot-core = { path = "../core" }
 
 # --- WORKSPACE --- #
 

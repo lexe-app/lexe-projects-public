@@ -202,6 +202,11 @@ pub(crate) enum Session {
     Failed {
         error: ErrorView,
     },
+    /// lexe.bot said this client is too old, in `message`'s words, so it
+    /// does nothing more.
+    UpdateRequired {
+        message: String,
+    },
 }
 
 /// A signed-in, unlocked account.
@@ -349,9 +354,13 @@ impl Inner {
 impl State {
     /// Applies `intent`, at `now` in unix milliseconds.
     fn dispatch(&mut self, intent: Intent, now: u64) -> Vec<Effect> {
-        if let Session::Starting = self.session {
-            self.held.push(intent);
-            return Vec::new();
+        match self.session {
+            Session::Starting => {
+                self.held.push(intent);
+                return Vec::new();
+            }
+            Session::UpdateRequired { .. } => return Vec::new(),
+            _ => (),
         }
         match intent {
             Intent::SignUp { .. }
@@ -537,6 +546,10 @@ impl State {
                 account: number.to_string(),
                 error: error.clone(),
             },
+            Session::UpdateRequired { message } =>
+                SessionView::UpdateRequired {
+                    message: message.clone(),
+                },
         };
         let Session::Ready(account) = &mut self.session else {
             return Views {
@@ -577,7 +590,8 @@ impl Session {
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::AwaitingCode { .. }
-            | Self::Locked { .. } => None,
+            | Self::Locked { .. }
+            | Self::UpdateRequired { .. } => None,
         }
     }
 
@@ -592,7 +606,8 @@ impl Session {
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::AwaitingCode { .. }
-            | Self::Locked { .. } => None,
+            | Self::Locked { .. }
+            | Self::UpdateRequired { .. } => None,
         }
     }
 
@@ -608,7 +623,8 @@ impl Session {
             | Self::SignedOut { .. }
             | Self::Working { .. }
             | Self::AwaitingCode { .. }
-            | Self::Locked { .. } => None,
+            | Self::Locked { .. }
+            | Self::UpdateRequired { .. } => None,
         }
     }
 }

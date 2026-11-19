@@ -74,6 +74,11 @@ pub enum SessionView {
         /// Why the last unlock failed.
         error: Option<ErrorView>,
     },
+    /// lexe.bot's servers no longer take this version of the client, so it
+    /// does nothing more, and the UI asks the user to update it, in
+    /// `message`, the servers' words. Restarting it, or reloading the page,
+    /// tries again. What the device keeps stays.
+    UpdateRequired { message: String },
 }
 
 /// What a mailed code is for, while the session is `awaiting_code`.

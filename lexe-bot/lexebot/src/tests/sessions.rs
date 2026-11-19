@@ -13,6 +13,7 @@ use lexe_bot_core::{
         ClientEvent, ClientSession, PairingCode, RunState, SandboxState,
         ToClient, ToHome,
     },
+    version::Software,
 };
 use lexe_crypto::{ed25519, rng::RngExt};
 use tokio::net::TcpStream;
@@ -49,6 +50,7 @@ impl RelayClient {
             &home,
             world.account.account_key(),
             device_key,
+            Software::this_build(Software::WEB, "web"),
         );
         let mut client = Self { socket, session };
         client.flush().await;

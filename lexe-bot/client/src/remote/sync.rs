@@ -33,7 +33,7 @@ use crate::{
     account::Verdict,
     client::Account,
     platform::{Kept, KeptData, Socket, SocketMessage},
-    remote::{Ctx, TaskError, close_refusal},
+    remote::{Ctx, TaskError},
     view::{ErrorKind, ErrorView, SyncState},
 };
 
@@ -301,7 +301,7 @@ impl Ctx {
         let start = LiveStart {
             token,
             after: seq,
-            client: None,
+            client: Some(self.config.software.clone()),
         };
         let start = serde_json::to_string(&start).expect("Serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(start));
@@ -319,12 +319,18 @@ impl Ctx {
             self.send_outbox(sync).await?;
             match inputs.next().await {
                 Some(Input::Socket(messages)) => {
-                    let deleted = messages.iter().any(|message| {
-                        close_refusal(message)
-                            == Some(BotErrorKind::AccountDeleted)
+                    // Told to whom it concerns, which stops this.
+                    let refused = messages.iter().any(|message| {
+                        let refusal = self.bot.close_refusal(message);
+                        matches!(
+                            refusal,
+                            Some(
+                                BotErrorKind::AccountDeleted
+                                    | BotErrorKind::UpdateRequired
+                            )
+                        )
                     });
-                    if deleted {
-                        self.bot.account_deleted();
+                    if refused {
                         return Ok(Ended::Stopped);
                     }
                     useful = true;
@@ -645,6 +651,7 @@ mod bench {
     use lexe_bot_core::{
         ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
         log::{Body, Home, HomeKind, Node, Payload, Record},
+        version::Software,
     };
     use lexe_crypto::{ed25519, rng::SysRng};
     use wasm_bindgen::{JsCast, JsValue};
@@ -826,6 +833,7 @@ mod bench {
                 "http://cloud.test".to_owned(),
                 "http://provider.test".to_owned(),
                 "Bench".to_owned(),
+                Software::this_build(Software::APP, "test"),
             )),
             shared: Arc::default(),
         };

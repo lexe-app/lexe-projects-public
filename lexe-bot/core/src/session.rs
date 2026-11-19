@@ -407,6 +407,7 @@ enum ClientState {
         handshake: Box<HandshakeState>,
         account_key: Box<ed25519::KeyPair>,
         device_key: Box<ed25519::KeyPair>,
+        client: Software,
     },
     Open {
         channel: Channel,
@@ -438,13 +439,15 @@ pub enum ClientEvent {
 
 impl ClientSession {
     /// Starts a session with `home`: queues the first handshake message.
-    /// `device_key` is the install's own key pair.
+    /// `device_key` is the install's own key pair, and `client` what the
+    /// client says it is.
     pub fn new<R: Crng>(
         rng: &mut R,
         psk: &SessionPsk,
         home: &HomeId,
         account_key: ed25519::KeyPair,
         device_key: ed25519::KeyPair,
+        client: Software,
     ) -> Self {
         let mut handshake = noise::handshake(rng, psk, home, Role::Client);
         let mut message = vec![0u8; noise::HANDSHAKE_LEN];
@@ -455,6 +458,7 @@ impl ClientSession {
             handshake: Box::new(handshake),
             account_key: Box::new(account_key),
             device_key: Box::new(device_key),
+            client,
         };
         Self {
             home: *home,
@@ -537,6 +541,7 @@ impl ClientSession {
                 mut handshake,
                 account_key,
                 device_key,
+                client,
             } => {
                 let mut payload = vec![0u8; message.len()];
                 handshake
@@ -548,7 +553,7 @@ impl ClientSession {
                     device_pk: *device_key.public_key(),
                     account_sig: account_key.sign_raw(&signed),
                     device_sig: device_key.sign_raw(&signed),
-                    client: None,
+                    client: Some(client),
                 };
                 channel.send(&auth, out)?;
                 let state = ClientState::Open {
@@ -1329,6 +1334,7 @@ mod test {
             &home_id(),
             account_key(0),
             device_key(device),
+            app(),
         )
     }
 
@@ -1448,6 +1454,10 @@ mod test {
         "lexebot/0.1.0 (linux)".parse().unwrap()
     }
 
+    fn app() -> Software {
+        Software::this_build(Software::APP, "ios")
+    }
+
     #[test]
     fn a_session_opens_and_carries_messages() {
         let mut rng = FastRng::from_u64(1);
@@ -1461,7 +1471,7 @@ mod test {
             [HomeEvent::Authenticated {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
-                client: None,
+                client: Some(app()),
             }]
         );
         assert_eq!(home.device_pk(), Some(device_key(1).public_key()));
@@ -1549,6 +1559,7 @@ mod test {
                 &home_in_prologue,
                 account_key(0),
                 device_key(1),
+                app(),
             );
             let mut home = new_home(&mut rng, None);
             let first = client.outgoing().pop().unwrap();
@@ -1568,6 +1579,7 @@ mod test {
             &home_id(),
             account_key(1),
             device_key(1),
+            app(),
         );
         let mut home = new_home(&mut rng, None);
         assert_eq!(
@@ -1671,7 +1683,7 @@ mod test {
             [HomeEvent::Authenticated {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
-                client: None,
+                client: Some(app()),
             }]
         );
 
@@ -1688,7 +1700,7 @@ mod test {
             [HomeEvent::Authenticated {
                 device_pk: *device_key(2).public_key(),
                 admitted: false,
-                client: None,
+                client: Some(app()),
             }]
         );
         assert_eq!(home.send(&status()), Err(SessionError::Unexpected));

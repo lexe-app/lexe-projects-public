@@ -276,6 +276,12 @@ cloud_provider_url: string,
  */
 device_name: string, 
 /**
+ * What this client says it is to lexe.bot's backend and to homes: this
+ * build's version, with the name and platform its frontend gives, as
+ * `app/0.1.0 (ios)`.
+ */
+software: string, 
+/**
  * The most that this device's copy of the log may take, in bytes,
  * past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
  * test sets it.
@@ -1082,7 +1088,7 @@ account: string,
 /**
  * Why the last unlock failed.
  */
-error: ErrorView | null, };
+error: ErrorView | null, } | { "kind": "update_required", message: string, };
 
 /**
  * The account's settings, which its homes follow.

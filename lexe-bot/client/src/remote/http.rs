@@ -3,12 +3,15 @@
 
 use std::{fmt, sync::Arc};
 
-use lexe_bot_core::api::{BotErrorKind, ErrorData, ErrorResponse};
+use lexe_bot_core::{
+    api::{BotErrorKind, ErrorData, ErrorResponse},
+    version::{self, Software},
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    platform::{HttpRequest, Method, Platform},
-    remote::Gone,
+    platform::{HttpRequest, Method, Platform, SocketMessage},
+    remote::{Gone, Outdated},
     view::{ErrorKind, ErrorView},
 };
 
@@ -19,6 +22,11 @@ pub(crate) struct Http {
     /// Without a trailing slash, e.g. `https://lexe.bot/v1`.
     base: String,
     server: Server,
+    /// lexe.bot's alone: what this client says it is, in each request's
+    /// `Lexe-Bot-Client` header, and who is told when lexe.bot says it is
+    /// too old. lexe.cloud hears neither, as a browser would have to ask
+    /// its leave to send the header.
+    bot: Option<(String, Outdated)>,
     /// Told when lexe.bot refuses an unlocked account's request because the
     /// account was deleted.
     gone: Option<Gone>,
@@ -69,15 +77,30 @@ impl Http {
     /// The longest answer taken from an API, unless a route says otherwise.
     pub const MAX_RESPONSE: usize = 1024 * 1024;
 
-    pub fn new(
+    /// lexe.bot's API, under `base`, which hears that this client is
+    /// `software`: `outdated` is told if lexe.bot says it is too old.
+    pub fn bot(
         platform: Arc<dyn Platform>,
         base: String,
-        server: Server,
+        software: &Software,
+        outdated: Outdated,
     ) -> Self {
         Self {
             platform,
             base,
-            server,
+            server: Server::Bot,
+            bot: Some((software.to_string(), outdated)),
+            gone: None,
+        }
+    }
+
+    /// lexe.cloud's API, under `base`.
+    pub fn cloud(platform: Arc<dyn Platform>, base: String) -> Self {
+        Self {
+            platform,
+            base,
+            server: Server::Cloud,
+            bot: None,
             gone: None,
         }
     }
@@ -91,10 +114,35 @@ impl Http {
         }
     }
 
-    /// Tells this API's `gone` that the account was deleted.
-    pub fn account_deleted(&self) {
-        if let Some(gone) = &self.gone {
-            gone.tell();
+    /// The kind of lexe.bot's refusal, if `message` closes one of its
+    /// sockets with one: a 1008, with its `{ code, msg }` as the reason.
+    /// Tells whom the refusal concerns, as a refused request does.
+    pub fn close_refusal(
+        &self,
+        message: &SocketMessage,
+    ) -> Option<BotErrorKind> {
+        self.bot.as_ref()?;
+        let SocketMessage::Close { code: 1008, reason } = message else {
+            return None;
+        };
+        let error = serde_json::from_str::<ErrorResponse>(reason).ok()?;
+        self.tell(&error);
+        error.kind()
+    }
+
+    /// Tells whom lexe.bot's refusal `error` concerns: this API's `gone`, if
+    /// the account was deleted, and the client, if it is too old.
+    fn tell(&self, error: &ErrorResponse) {
+        let Some((_, outdated)) = &self.bot else {
+            return;
+        };
+        match error.kind() {
+            Some(BotErrorKind::AccountDeleted) =>
+                if let Some(gone) = &self.gone {
+                    gone.tell();
+                },
+            Some(BotErrorKind::UpdateRequired) => outdated.tell(&error.msg),
+            _ => (),
         }
     }
 
@@ -163,6 +211,9 @@ impl Http {
         if let Some(token) = token {
             headers.push(("authorization".into(), format!("Bearer {token}")));
         }
+        if let Some((software, _)) = &self.bot {
+            headers.push((version::HEADER.into(), software.clone()));
+        }
         let request = HttpRequest {
             method,
             url: format!("{}{path}", self.base),
@@ -189,10 +240,7 @@ impl Http {
             msg: String::from_utf8_lossy(&response.body).into_owned(),
             data: None,
         });
-        let deleted = BotErrorKind::AccountDeleted.code();
-        if self.server == Server::Bot && error.code == deleted {
-            self.account_deleted();
-        }
+        self.tell(&error);
         Err(ApiError::Refused {
             server: self.server,
             status: response.status,

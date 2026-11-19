@@ -32,7 +32,8 @@ impl Client {
     #[cfg(target_arch = "wasm32")]
     pub fn staging(backend_url: String, device_name: String) -> Client {
         use lexe_bot_client::config::Config;
-        Self::with_config(Config::staging_at(backend_url, device_name))
+        let config = Config::staging_at(backend_url, device_name, web());
+        Self::with_config(config)
     }
 
     /// A client of a dev stack: lexe.bot's backend and lexe.cloud's at these
@@ -45,8 +46,13 @@ impl Client {
         device_name: String,
     ) -> Client {
         use lexe_bot_client::config::Config;
-        let config =
-            Config::dev(backend_url, cloud_url, provider_url, device_name);
+        let config = Config::dev(
+            backend_url,
+            cloud_url,
+            provider_url,
+            device_name,
+            web(),
+        );
         Self::with_config(config)
     }
 
@@ -190,6 +196,13 @@ pub fn qr_code(data: &str) -> JsValue {
         }
         None => JsValue::NULL,
     }
+}
+
+/// What the web client says it is.
+#[cfg(target_arch = "wasm32")]
+fn web() -> lexe_bot_core::version::Software {
+    use lexe_bot_core::version::Software;
+    Software::this_build(Software::WEB, "web")
 }
 
 #[wasm_bindgen]

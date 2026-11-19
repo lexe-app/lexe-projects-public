@@ -24,6 +24,7 @@ use lexe_bot_core::{
         ComputerState, ConnectionsState, DeltaField, RunState, SandboxState,
         ToClient,
     },
+    version::Software,
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -166,6 +167,8 @@ pub(crate) struct AccountState {
     pub deleted_desktops: BTreeMap<HomeId, DeletedDesktop>,
     /// Each machine home's sandbox, as its `lexebot` last said.
     pub sandboxes: BTreeMap<HomeId, SandboxState>,
+    /// What each home's `lexebot` is, as it last said. No view shows it.
+    pub lexebots: BTreeMap<HomeId, Software>,
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until the account may spend more.
     pub refused_wake: Option<RefusedWake>,
@@ -327,6 +330,7 @@ impl AccountState {
             deleted_desktops: BTreeMap::new(),
             refused_wake: None,
             sandboxes: BTreeMap::new(),
+            lexebots: BTreeMap::new(),
             deletions: BTreeMap::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
@@ -540,11 +544,15 @@ impl AccountState {
                 computer,
                 runs,
                 sandbox,
-                ..
+                lexebot,
             } => {
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
                     None => self.sandboxes.remove(&home),
+                };
+                match lexebot {
+                    Some(lexebot) => self.lexebots.insert(home, lexebot),
+                    None => self.lexebots.remove(&home),
                 };
                 if let Some(HomeState::Online { computer: shown }) =
                     self.home_states.get_mut(&home)

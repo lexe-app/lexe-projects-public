@@ -1968,6 +1968,7 @@ dependencies = [
  "futures-util",
  "js-sys",
  "lexe-bot-client",
+ "lexe-bot-core",
  "serde_json",
  "ts-rs",
  "wasm-bindgen",

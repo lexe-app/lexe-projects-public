@@ -1,6 +1,7 @@
 //! What a client is built for: everything that differs by deployment and
 //! that no server may choose for it.
 
+use lexe_bot_core::version::Software;
 use lexe_cloud_core::log::LogPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -27,6 +28,11 @@ pub struct Config {
     /// This device's name, for the user to tell their devices apart, e.g.
     /// "Phone" or "Firefox on Linux".
     pub device_name: String,
+    /// What this client says it is to lexe.bot's backend and to homes: this
+    /// build's version, with the name and platform its frontend gives, as
+    /// `app/0.1.0 (ios)`.
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub software: Software,
     /// The most that this device's copy of the log may take, in bytes,
     /// past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
     /// test sets it.
@@ -59,6 +65,7 @@ impl Config {
         cloud_url: String,
         cloud_provider_url: String,
         device_name: String,
+        software: Software,
     ) -> Self {
         Self {
             environment: Environment::Dev,
@@ -67,12 +74,13 @@ impl Config {
             release_log: None,
             cloud_provider_url,
             device_name,
+            software,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
 
     /// Staging's, on staging.lexe.cloud.
-    pub fn staging(device_name: String) -> Self {
+    pub fn staging(device_name: String, software: Software) -> Self {
         let release_log = include_str!("config/staging-release-log.json");
         Self {
             environment: Environment::Staging,
@@ -83,6 +91,7 @@ impl Config {
             ),
             cloud_provider_url: "http://127.0.0.1:7445/v1".to_owned(),
             device_name,
+            software,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
@@ -91,10 +100,14 @@ impl Config {
     /// client's is the origin that served its page, which is all that the
     /// page's CSP lets it reach. A home this client provisions is told the
     /// same URL, so it reaches the backend its user's page came from.
-    pub fn staging_at(backend_url: String, device_name: String) -> Self {
+    pub fn staging_at(
+        backend_url: String,
+        device_name: String,
+        software: Software,
+    ) -> Self {
         Self {
             backend_url,
-            ..Self::staging(device_name)
+            ..Self::staging(device_name, software)
         }
     }
 }
@@ -105,13 +118,14 @@ mod test {
 
     #[test]
     fn staging_pins_a_release_log() {
-        let config = Config::staging("Phone".to_owned());
+        let app = || Software::this_build(Software::APP, "ios");
+        let config = Config::staging("Phone".to_owned(), app());
         let log = config.release_log.clone().unwrap();
         assert_eq!(log.log_name, "staging.lexe.cloud/releases");
         assert!(!log.allow_debug);
 
         let origin = "https://staging.example".to_owned();
-        let at = Config::staging_at(origin.clone(), "Phone".to_owned());
+        let at = Config::staging_at(origin.clone(), "Phone".to_owned(), app());
         assert_eq!(at.backend_url, origin);
         assert_eq!(
             Config {

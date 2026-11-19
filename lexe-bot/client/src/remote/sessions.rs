@@ -26,7 +26,7 @@ use crate::{
     files,
     intent::Secret,
     platform::{Socket, SocketMessage},
-    remote::{Ctx, TaskError, close_refusal},
+    remote::{Ctx, TaskError},
     view::{
         ComputerView, DeletionState, ErrorKind, ErrorView, HomeState,
         PairingState, SyncState, WakeStep,
@@ -471,7 +471,7 @@ impl Ctx {
         let Socket { tx, rx } = connected.await?;
         let first = serde_json::to_string(&TokenMessage {
             token,
-            client: None,
+            client: Some(self.config.software.clone()),
         })
         .expect("A token serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(first));
@@ -481,7 +481,9 @@ impl Ctx {
         let mut session = self.with_keys(|keys| {
             let psk = keys.agent.derive_session_psk(&home);
             let account = keys.seed.derive_account_key_pair();
-            ClientSession::new(&mut SysRng::new(), &psk, &home, account, device)
+            let software = self.config.software.clone();
+            let rng = &mut SysRng::new();
+            ClientSession::new(rng, &psk, &home, account, device, software)
         })?;
         let send = |session: &mut ClientSession| {
             for message in session.outgoing() {
@@ -544,15 +546,17 @@ impl Ctx {
                         }
                     }
                 }
-                Input::Socket(message) => match close_refusal(&message) {
-                    Some(BotErrorKind::NotConnected) =>
-                        return Ok(Ended::NotConnected),
-                    Some(BotErrorKind::AccountDeleted) => {
-                        self.bot.account_deleted();
-                        return Ok(Ended::Stopped);
-                    }
-                    _ => (),
-                },
+                // Told to whom it concerns, which stops this.
+                Input::Socket(message) =>
+                    match self.bot.close_refusal(&message) {
+                        Some(BotErrorKind::NotConnected) =>
+                            return Ok(Ended::NotConnected),
+                        Some(
+                            BotErrorKind::AccountDeleted
+                            | BotErrorKind::UpdateRequired,
+                        ) => return Ok(Ended::Stopped),
+                        _ => (),
+                    },
                 Input::Closed => return Ok(Ended::Closed { useful }),
                 // A message the session doesn't take now is dropped: it
                 // matters only to the session it was meant for. A flow's

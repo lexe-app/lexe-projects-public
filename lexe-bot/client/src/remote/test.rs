@@ -54,6 +54,7 @@ use lexe_bot_core::{
         ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState, HomeEvent,
         HomeSession, HomeSessionConfig, PairingCode, ToClient, ToHome,
     },
+    version::{self, Software},
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
@@ -152,6 +153,12 @@ struct Servers {
     deleted_accounts: BTreeSet<AccountNumber>,
     /// Refuses the requests under this path as for a deleted account.
     gone_on: Option<&'static str>,
+    /// Refuses the requests under this path with this status and error.
+    refuse_on: Option<(&'static str, u16, ErrorResponse)>,
+    /// What each request, socket and relay session said the client is: by
+    /// URL, with each socket's by its route, and each session's `Auth` as
+    /// `auth`.
+    clients: Vec<(String, Option<Software>)>,
     /// Holds changes of the password, and deletions of the account, until
     /// cleared.
     hold_password: bool,
@@ -482,6 +489,17 @@ impl Servers {
                 let _ = socket.try_send(deleted_close());
             }
         }
+    }
+
+    /// The refusal [`Self::refuse_on`] sets, if `url` is under its route.
+    fn refusal(&self, url: &str) -> Option<HttpResponse> {
+        let (route, status, error) = self.refuse_on.as_ref()?;
+        let path = url.split_once("://").unwrap().1;
+        let path = &path[path.find('/').unwrap()..];
+        path.starts_with(route).then(|| HttpResponse {
+            status: *status,
+            body: serde_json::to_vec(error).unwrap(),
+        })
     }
 
     /// `number`'s account, unless it was deleted.
@@ -1737,6 +1755,24 @@ fn deleted_close() -> SocketMessage {
     close_refused(BotErrorKind::AccountDeleted, DELETED)
 }
 
+/// lexe.bot's words to an app older than it takes.
+const TOO_OLD: &str = "This version of lexe.bot is too old: update it to go on";
+
+/// The close of a socket of an app older than lexe.bot takes.
+fn too_old_close() -> SocketMessage {
+    close_refused(BotErrorKind::UpdateRequired, TOO_OLD)
+}
+
+/// A refusal with a code this version doesn't know, as a later release of
+/// lexe.bot's may send.
+fn unknown_refusal() -> ErrorResponse {
+    ErrorResponse {
+        code: 199,
+        msg: "Its words".to_owned(),
+        data: None,
+    }
+}
+
 fn bot_account(
     bearer: Option<Bearer>,
 ) -> Result<AccountNumber, (u16, ErrorResponse)> {
@@ -1768,9 +1804,11 @@ async fn lexebot(
     let Some(SocketMessage::Text(first)) = from_client.next().await else {
         return;
     };
-    let token = serde_json::from_str::<TokenMessage>(&first).unwrap().token;
+    let first = serde_json::from_str::<TokenMessage>(&first).unwrap();
     let (mut session, received, sends) = {
         let mut servers = servers.lock().unwrap();
+        servers.clients.push(("/v1/relay".to_owned(), first.client));
+        let token = first.token;
         let Some(Bearer::Bot(account)) = servers.tokens.get(&token).cloned()
         else {
             panic!("Not a token");
@@ -1831,6 +1869,10 @@ async fn lexebot(
             Ok(_) => return,
         };
         let event = session.recv(&message).expect("A good session");
+        if let Some(HomeEvent::Authenticated { client, .. }) = &event {
+            let client = ("auth".to_owned(), client.clone());
+            servers.lock().unwrap().clients.push(client);
+        }
         match event {
             Some(HomeEvent::Authenticated { admitted: true, .. })
             | Some(HomeEvent::Paired { .. }) => {
@@ -1880,6 +1922,9 @@ async fn live_log(
     };
     let start = serde_json::from_str::<LiveStart>(&first).unwrap();
     let mut servers = servers.lock().unwrap();
+    servers
+        .clients
+        .push(("/v1/log/live".to_owned(), start.client));
     let Some(Bearer::Bot(account)) = servers.tokens.get(&start.token).cloned()
     else {
         return;
@@ -2220,7 +2265,15 @@ impl Platform for TestPlatform {
             servers.requests += 1;
             servers.urls.push(request.url.clone());
             servers.bodies.extend(request.body.clone());
-            let response = servers.handle(&request, now);
+            let client = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == version::HEADER)
+                .map(|(_, value)| value.parse::<Software>().unwrap());
+            servers.clients.push((request.url.clone(), client));
+            let response = servers
+                .refusal(url)
+                .unwrap_or_else(|| servers.handle(&request, now));
             if request.url.ends_with("/v1/signup") && servers.lose_signup_answer
             {
                 servers.lose_signup_answer = false;
@@ -2506,6 +2559,7 @@ fn config() -> Config {
         "http://cloud.test".to_owned(),
         "http://127.0.0.1:8080/v1".to_owned(),
         "Test".to_owned(),
+        Software::this_build(Software::APP, "test"),
     )
 }
 
@@ -3127,8 +3181,157 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
 
     // A relay session's.
     let (client, platform, mut watch) = signed_up().await;
+    relay_to_lexebot(&client, &platform).await;
+    for (_, socket) in &mut platform.servers().relays {
+        let _ = socket.try_send(deleted_close());
+    }
+    watch
+        .until("closed relay", forgotten(ErrorView::account_deleted()))
+        .await;
+}
+
+/// Each request to lexe.bot, each of its sockets' first message, and each
+/// session's `Auth` say what the client is. No request to lexe.cloud does.
+#[tokio::test]
+async fn names_itself_to_lexe_bot_alone() {
+    let (client, platform, _watch) = signed_up().await;
+    servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
+    // A wake asks lexe.cloud for the cloud home's desktop.
     let home = *platform.servers().homes.keys().next().unwrap();
-    let writer = Writer::of(&client);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    relay_to_lexebot(&client, &platform).await;
+    let authed = |s: &Servers| s.clients.iter().any(|(at, _)| at == "auth");
+    servers_hold(&platform, "the session's auth", authed).await;
+
+    // Sockets and sessions are lexe.bot's, and named by route.
+    let this = Some(config().software);
+    let servers = platform.servers();
+    let mut to_cloud = 0;
+    for (at, client) in &servers.clients {
+        let cloud =
+            at.starts_with("http") && !at.starts_with("http://bot.test");
+        to_cloud += u32::from(cloud);
+        let expected = if cloud { None } else { this.clone() };
+        assert_eq!(*client, expected, "{at}");
+    }
+    assert!(to_cloud > 0);
+    for at in ["/v1/log/live", "/v1/relay", "auth"] {
+        assert!(servers.clients.iter().any(|(said, _)| said == at), "{at}");
+    }
+}
+
+/// Told by lexe.bot that it is too old, by a route's refusal or a socket's
+/// close, the client stops: it shows lexe.bot's words in place of the
+/// account, and asks nothing more, whatever the user does. Started again,
+/// it opens the account the device kept.
+#[tokio::test]
+async fn stops_once_told_to_update() {
+    // A route's refusal.
+    let (client, platform, mut watch) = signed_up().await;
+    let too_old = ErrorResponse::new(BotErrorKind::UpdateRequired, TOO_OLD);
+    platform.servers().refuse_on = Some(("/v1/credits", 426, too_old));
+    client.dispatch(Intent::OpenCredits);
+    stays_stopped(&client, &platform, &mut watch).await;
+
+    // The live log's close.
+    let (client, platform, mut watch) = signed_up().await;
+    servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
+    for (_, socket) in &mut platform.servers().live {
+        let _ = socket.try_send(too_old_close());
+    }
+    stays_stopped(&client, &platform, &mut watch).await;
+
+    // A relay session's.
+    let (client, platform, mut watch) = signed_up().await;
+    relay_to_lexebot(&client, &platform).await;
+    for (_, socket) in &mut platform.servers().relays {
+        let _ = socket.try_send(too_old_close());
+    }
+    stays_stopped(&client, &platform, &mut watch).await;
+
+    drop(watch);
+    drop(client);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready again", Watch::ready).await;
+}
+
+/// Waits until the client shows that it must be updated, then checks that
+/// it asks nothing more for an hour of the test's clock, though the user
+/// acts.
+async fn stays_stopped(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+) {
+    let told = |w: &Watch| match &w.session {
+        Some(SessionView::UpdateRequired { message }) => message == TOO_OLD,
+        _ => false,
+    };
+    watch.until("told to update", told).await;
+
+    tokio::time::pause();
+    let asked = platform.servers().requests;
+    client.dispatch(Intent::OpenCredits);
+    client.dispatch(Intent::Lock);
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    assert_eq!(platform.servers().requests, asked);
+    tokio::time::resume();
+}
+
+/// A refusal with a code this version doesn't know shows lexe.bot's words,
+/// and is retried as any refusal of its status is: a charge of the wallet
+/// is asked again only after a 5xx, and the log is read again after either.
+#[tokio::test]
+async fn takes_an_unknown_code_by_its_status() {
+    let words = ErrorView::new(ErrorKind::Other, "Its words");
+    let unconfirmed = PaymentState::Unconfirmed { cant_check: false };
+    let failed = PaymentState::Failed {
+        error: words.clone(),
+    };
+    for (status, asks, shown) in [(409, 1, failed), (503, 3, unconfirmed)] {
+        let plan = Some(active_plan(true));
+        let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
+        let refusal = ("/v1/topups", status, unknown_refusal());
+        platform.servers().refuse_on = Some(refusal);
+        top_up_by_wallet(&client);
+        watch.until("refused", |w| payment(w) == Some(&shown)).await;
+        let servers = platform.servers();
+        let topups = servers.urls.iter().filter(|u| u.ends_with("/v1/topups"));
+        assert_eq!(topups.count(), asks, "{status}");
+        assert_eq!(servers.charges, 0);
+    }
+
+    for status in [409, 503] {
+        let (_client, platform, mut watch) = signed_up().await;
+        servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
+        {
+            let mut servers = platform.servers();
+            let refusal = ("/v1/log/read", status, unknown_refusal());
+            servers.refuse_on = Some(refusal);
+            // Closed, so the sync reads the log as it connects again.
+            servers.live.clear();
+        }
+        let offline = |w: &Watch| match w.sync() {
+            Some(SyncState::Offline { error }) => *error == words,
+            _ => false,
+        };
+        watch.until("offline", offline).await;
+
+        platform.servers().refuse_on = None;
+        let live = |w: &Watch| matches!(w.sync(), Some(SyncState::Live));
+        watch.until("live again", live).await;
+    }
+}
+
+/// Connects the cloud home's `lexebot`, and waits until the client reaches
+/// it through the relay.
+async fn relay_to_lexebot(client: &Client, platform: &TestPlatform) {
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(client);
     platform.servers().lexebots.insert(
         home,
         FakeLexebot {
@@ -3143,13 +3346,7 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
             sends: Arc::default(),
         },
     );
-    servers_hold(&platform, "a relay", |s| !s.relays.is_empty()).await;
-    for (_, socket) in &mut platform.servers().relays {
-        let _ = socket.try_send(deleted_close());
-    }
-    watch
-        .until("closed relay", forgotten(ErrorView::account_deleted()))
-        .await;
+    servers_hold(platform, "a relay", |s| !s.relays.is_empty()).await;
 }
 
 /// A machine home deletes from the log, then from the server, and leaves
