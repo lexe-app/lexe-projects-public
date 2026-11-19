@@ -211,6 +211,9 @@ impl Renderer<'_> {
                 let by = self.state.device_name.clone().filter(|_| mine);
                 (ApprovalState::Answered { allow, by }, Some(answer.at))
             }
+            // A call that ended unanswered, as when a message moved past
+            // it, asks nothing any more.
+            None if result.is_some() => return,
             None => match self.state.answering(&self.chat, node.id) {
                 Some(allow) => (ApprovalState::Answering { allow }, None),
                 None => {
@@ -1272,6 +1275,40 @@ mod test {
         };
         assert_eq!(by(&mut log, id(4)), Some(None));
         assert_eq!(by(&mut log, id(6)), Some(Some("Phone".to_owned())));
+    }
+
+    /// A message moved past a gated call: the home ended it with an error
+    /// and no answer, so it shows as failed and asks for none.
+    #[test]
+    fn a_call_moved_past_asks_nothing() {
+        let mut log = started();
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: Some(Gate::Approval),
+            reason: None,
+        };
+        log.node(id(3), call, None);
+        assert!(log.keys().contains(&approval_key(id(3))));
+
+        let result = Payload::ToolResult {
+            call: "call_3".to_owned(),
+            output: Vec::new(),
+            is_error: true,
+        };
+        log.node(id(4), result, None);
+        assert!(!log.keys().contains(&approval_key(id(3))));
+        let failed = log.blocks().into_iter().any(|block| {
+            matches!(
+                block.content,
+                BlockContent::ToolCall {
+                    status: ToolStatus::Failed,
+                    ..
+                }
+            )
+        });
+        assert!(failed);
     }
 
     /// A session speaks only for its own home's chats, and what it streams
