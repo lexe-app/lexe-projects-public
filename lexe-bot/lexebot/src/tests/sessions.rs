@@ -510,7 +510,7 @@ async fn the_cli_sends_to_a_chat_being_made() {
     for re in submitted {
         world.answered(re).await;
     }
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 

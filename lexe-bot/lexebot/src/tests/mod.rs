@@ -213,6 +213,21 @@ impl World {
         }
     }
 
+    /// Waits until nothing is left pending, as a turn's acks follow its
+    /// last node, then checks that every record took and nothing was
+    /// answered twice.
+    async fn assert_clean(&self) {
+        let home = self.home;
+        self.until("nothing pending", |model| {
+            model.pending(&home).next().is_none().then_some(())
+        })
+        .await;
+        let model = self.model();
+        assert_eq!(model.rejected(), []);
+        assert_eq!(model.stray_answers(), []);
+        assert_eq!(model.skips(), []);
+    }
+
     /// Waits until request `re` is answered.
     async fn answered(&self, re: RecordRef) {
         let home = self.home;
@@ -307,14 +322,6 @@ impl Watcher {
         }
         items
     }
-}
-
-/// Every record took, nothing answered twice, and nothing left pending.
-fn assert_clean(model: &Model, home: &HomeId) {
-    assert_eq!(model.rejected(), []);
-    assert_eq!(model.stray_answers(), []);
-    assert_eq!(model.skips(), []);
-    assert_eq!(model.pending(home).count(), 0);
 }
 
 /// `chat`'s path, each node described.

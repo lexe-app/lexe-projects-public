@@ -49,7 +49,7 @@ async fn a_real_model_reads_a_file() {
     for node in &path {
         println!("{}", describe(node));
     }
-    assert_clean(&log, &world.home);
+    world.assert_clean().await;
     let read = |node: &&Node| {
         matches!(
             &node.payload,

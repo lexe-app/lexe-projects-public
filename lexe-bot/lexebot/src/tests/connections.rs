@@ -52,7 +52,7 @@ async fn a_disconnect_revokes_the_token() {
     let connections = &running.home.connections;
     let error = connections.access_token(&ada.connection).await;
     assert_eq!(error.unwrap_err(), TokenError::NotConnected);
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -318,7 +318,7 @@ async fn a_flow_connects_google() {
     for secret in secrets {
         assert_eq!(running.home.secrets.scrub(secret), "[secret]");
     }
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -367,7 +367,7 @@ async fn the_same_account_keeps_its_connection() {
     world.answered(re).await;
     let anew = connected(client.connect(&[Grant::Mail]).await);
     assert_ne!(anew, id);
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -459,7 +459,7 @@ async fn an_offer_goes_on_once_connected() {
         "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
     let expected = offered(&["allowed", result, "assistant: Connected"]);
     world.path_is(chat, &expected).await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -489,7 +489,7 @@ async fn an_offer_declined_or_passed_by() {
                    approving it.";
     let expected = offered(&[not_run, "user: Not now", "assistant: Sure"]);
     world.path_is(passed, &expected).await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -514,7 +514,7 @@ async fn an_offer_goes_on_after_a_restart() {
         "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
     let expected = offered(&["allowed", result, "assistant: Connected"]);
     world.path_is(chat, &expected).await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 

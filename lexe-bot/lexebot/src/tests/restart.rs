@@ -159,7 +159,7 @@ async fn run(kill: Option<usize>) -> Run {
         }
     }
     world.answered(new).await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     first.abort();
     if let Some(running) = second {
         running.stop().await;
@@ -296,7 +296,7 @@ async fn a_clean_stop_leaves_the_turn_open() {
         "assistant: Two files",
     ];
     world.path_is(c, &expected).await;
-    assert_clean(&world.model(), &home);
+    world.assert_clean().await;
     running.stop().await;
 }
 

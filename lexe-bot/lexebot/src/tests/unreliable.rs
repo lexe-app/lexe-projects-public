@@ -32,7 +32,7 @@ async fn a_stalled_live_log() {
             ],
         )
         .await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -47,7 +47,7 @@ async fn a_lost_response() {
     let new = world.new_chat(c, "hi");
     world.answered(new).await;
     world.path_is(c, &["user: hi", "assistant: Hi"]).await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -329,6 +329,6 @@ async fn a_backend_that_refuses_appends() {
     let expected =
         ["user: one", "assistant: One", "user: two", "assistant: Two"];
     world.path_is(c, &expected).await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }

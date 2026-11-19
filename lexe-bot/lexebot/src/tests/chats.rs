@@ -271,7 +271,7 @@ async fn a_chats_life() {
     assert_eq!(turns.last().unwrap().model, ModelId::from("kimi-k3"));
     assert_eq!(turns[0].model, ModelId::from("glm-5.3"));
 
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -318,7 +318,7 @@ async fn two_chats_at_once() {
         )
         .await;
 
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -417,7 +417,7 @@ async fn a_message_moves_on_from_a_gate() {
         *re == late && matches!(outcome, Outcome::Failed { .. })
     });
     assert!(refused);
-    assert_clean(&model, &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -486,7 +486,7 @@ async fn a_message_never_lands_under_an_open_call() {
         ]
     );
     assert!(world.computer.execs().is_empty());
-    assert_clean(&model, &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -640,7 +640,7 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
         )
     });
     assert!(stopped);
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -762,7 +762,7 @@ async fn requests_while_an_append_is_held() {
         )
     });
     assert!(stopped);
-    assert_clean(&model, &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -827,6 +827,6 @@ async fn changes_during_a_turn_and_other_chats_messages() {
         })
     };
     assert!(refused(edit) && refused(regenerate));
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }

@@ -166,7 +166,7 @@ async fn a_message_too_long_for_its_node_is_refused() {
             ],
         )
         .await;
-    assert_clean(&world.model(), &world.home);
+    world.assert_clean().await;
     running.stop().await;
 }
 

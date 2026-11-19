@@ -111,8 +111,7 @@ async fn a_routine_fires_and_leaves_its_alarm() {
         .await;
     running.stop().await;
     assert_eq!(world.backend.alarm(&home), Some(Some(next)));
-    let model = world.model();
-    assert_clean(&model, &home);
+    world.assert_clean().await;
     let refused = test_utils::records(&world.backend, &world.account)
         .into_iter()
         .any(|record| {
@@ -249,7 +248,7 @@ async fn a_woken_home_fires_what_came_due() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     running.stop().await;
     assert_eq!(world.backend.log().len(), records);
-    assert_clean(&world.model(), &home);
+    world.assert_clean().await;
 }
 
 /// The turn that answers an `auto` routine's run goes ahead as in `auto`
@@ -337,5 +336,5 @@ async fn an_auto_run_keeps_its_mode() {
     assert_eq!(modes(&before), [Mode::Auto]);
     assert_eq!(modes(&after), [Mode::Auto]);
     running.stop().await;
-    assert_clean(&world.model(), &home);
+    world.assert_clean().await;
 }
