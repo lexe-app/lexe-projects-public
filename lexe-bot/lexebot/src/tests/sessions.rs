@@ -30,13 +30,16 @@ use crate::{
 };
 
 /// A client of the home through the relay, as a device of the account.
-struct RelayClient {
+pub(super) struct RelayClient {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     session: ClientSession,
 }
 
 impl RelayClient {
-    async fn connect(world: &World, device_key: ed25519::KeyPair) -> Self {
+    pub(super) async fn connect(
+        world: &World,
+        device_key: ed25519::KeyPair,
+    ) -> Self {
         let home = world.home;
         let socket = Self::open(world).await;
         let psk = world.account.agent_secret().derive_session_psk(&home);
@@ -80,7 +83,7 @@ impl RelayClient {
     }
 
     /// The session's next event.
-    async fn event(&mut self) -> ClientEvent {
+    pub(super) async fn event(&mut self) -> ClientEvent {
         let next = async {
             loop {
                 let message = self.socket.next().await.unwrap().unwrap();
@@ -100,7 +103,10 @@ impl RelayClient {
     }
 
     /// The next message from the home that `pick` takes.
-    async fn message<T>(&mut self, pick: impl Fn(&ToClient) -> Option<T>) -> T {
+    pub(super) async fn message<T>(
+        &mut self,
+        pick: impl Fn(&ToClient) -> Option<T>,
+    ) -> T {
         loop {
             if let ClientEvent::Message(message) = self.event().await
                 && let Some(picked) = pick(&message)
@@ -110,7 +116,7 @@ impl RelayClient {
         }
     }
 
-    async fn send(&mut self, message: ToHome) {
+    pub(super) async fn send(&mut self, message: ToHome) {
         self.session.send(&message).unwrap();
         self.flush().await;
     }
@@ -121,7 +127,7 @@ impl RelayClient {
     }
 }
 
-fn device_key() -> ed25519::KeyPair {
+pub(super) fn device_key() -> ed25519::KeyPair {
     ed25519::KeyPair::from_seed(&device_seed())
 }
 

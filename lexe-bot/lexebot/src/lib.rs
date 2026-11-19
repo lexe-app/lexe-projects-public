@@ -20,6 +20,7 @@ mod backend;
 pub mod cli;
 pub mod connections;
 mod cron;
+mod files;
 mod home;
 mod hub;
 mod in_use;

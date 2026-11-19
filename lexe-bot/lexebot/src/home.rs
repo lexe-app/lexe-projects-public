@@ -23,6 +23,7 @@ use crate::{
     agent::Agent,
     backend::Backend,
     connections::{Connections, flow},
+    files::{self, InFlight},
     hub::{ClientId, Hub},
     in_use::InUse,
     lanes::LaneKey,
@@ -63,6 +64,8 @@ pub struct Home {
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
     /// Whether the home is in use, which a cloud home reports.
     pub in_use: InUse,
+    /// The clients' requests for files in flight.
+    pub files: InFlight,
     /// Set once the home starts to stop.
     pub shutdown: watch::Sender<bool>,
 }
@@ -194,6 +197,8 @@ impl Home {
                 | ToHome::Stop { .. }
                 | ToHome::Connect { .. }
                 | ToHome::ConnectCancel { .. }
+                | ToHome::ListFiles { .. }
+                | ToHome::ReadFile { .. }
         );
         if acted {
             self.in_use.person_acted(Instant::now());
@@ -208,13 +213,15 @@ impl Home {
                 grants,
             } => flow::begin(self, client, flow, provider, grants),
             ToHome::ConnectCancel { flow } => self.connections.cancel(&flow),
+            ToHome::ListFiles { request, path } =>
+                files::list(self, client, request, path),
+            ToHome::ReadFile { request, path } =>
+                files::read(self, client, request, path),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
-            | ToHome::ListFiles { .. }
-            | ToHome::ReadFile { .. }
             | ToHome::Unknown => (),
         }
     }

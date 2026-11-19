@@ -28,6 +28,7 @@ use crate::{
         self, Backend, BackendError, Backoff, StartFunding, Unreachable,
     },
     connections::{self, ConnectionSource, Connections},
+    files::InFlight,
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -342,6 +343,7 @@ impl Running {
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
             in_use: InUse::default(),
+            files: InFlight::default(),
             shutdown: watch::channel(false).0,
         });
 

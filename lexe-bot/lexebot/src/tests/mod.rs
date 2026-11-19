@@ -6,6 +6,7 @@ mod chats;
 mod connections;
 mod credit;
 mod deleted;
+mod files;
 mod forged;
 mod in_use;
 mod login;
