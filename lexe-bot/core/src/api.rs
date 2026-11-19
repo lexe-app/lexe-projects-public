@@ -1221,8 +1221,8 @@ pub struct FeedStatus {
     pub feed: String,
     /// Its last entry charged.
     pub after: i64,
-    /// How many of its entries named no account here, so were charged to
-    /// no one.
+    /// How many of its entries were charged to no one, as they named no
+    /// account here, or a kind of usage the backend doesn't know.
     pub unowned: u64,
     /// What those entries charged lexe.bot: USD micro-dollars.
     pub unowned_micro: i64,
