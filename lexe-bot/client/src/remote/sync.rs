@@ -6,6 +6,12 @@
 //! is shorter than the replica, or differs from it, is refused for good.
 //! Only the model reads what a record says, once it checked its signature.
 //!
+//! The replica is a cache, stamped with its reader's [`REPLICA_VERSION`]. A
+//! reader that finds another stamp drops it, and reads the log again from
+//! the start, keeping what the server can't give back: the old replica's
+//! last entry, which the server must still hold, and up to which this
+//! device's records count as checked. The outbox is kept apart, so it stays.
+//!
 //! A refusal lasts: the device keeps why, and what made it refuse never
 //! enters the replica, so that a restart comes back up refused.
 //!
@@ -24,13 +30,15 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, BotErrorKind, LiveMessage, LiveStart,
         LogEntry, ReadResponse, SealedRecord,
     },
+    log::REPLICA_VERSION,
     seal::{self, LogKey},
 };
 use lexe_byte_array::ByteArray;
 use lexe_sha256::sha256;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    account::Verdict,
+    account::{Mark, Verdict},
     client::Account,
     platform::{Kept, KeptData, Socket, SocketMessage},
     remote::{Ctx, TaskError},
@@ -68,6 +76,15 @@ enum Took {
     /// Not on: they show that this device's records aren't as it wrote
     /// them.
     Refused(ErrorView),
+}
+
+/// What the device keeps of its replica besides the entries.
+#[derive(Serialize, Deserialize)]
+struct Stamp {
+    /// The [`REPLICA_VERSION`] of the reader that laid it out.
+    version: u32,
+    /// The last entry of the replica it replaced, if it was rebuilt.
+    mark: Option<Mark>,
 }
 
 /// What a sync task keeps across connections.
@@ -108,6 +125,11 @@ impl Ctx {
     const SLICE_MS: u64 = 10;
     /// Where the device keeps why the log is refused.
     const REFUSED: &str = "refused";
+    /// Where the device keeps the replica's [`Stamp`].
+    const REPLICA: &str = "replica";
+    /// Why a log is refused that doesn't hold what the device read.
+    const SHORTER: &str = "The server's log is shorter than this device's copy";
+    const DIFFERS: &str = "The server's log differs from this device's copy";
 
     /// The unlocked account with its replica read, and the outbox the device
     /// kept.
@@ -115,6 +137,7 @@ impl Ctx {
         &self,
         mut account: Box<Account>,
     ) -> Result<Box<Account>, TaskError> {
+        let mark = self.stamp_replica().await?;
         let keys = account.keys.clone();
         let log_key = &keys.log;
         match self.load_outbox(log_key).await {
@@ -172,7 +195,42 @@ impl Ctx {
             self.keep_json(Self::REFUSED, Some(&error)).await?;
         }
         account.state.first_sync = after == 0;
+        account.state.mark = mark.filter(|mark| mark.seq > after);
         Ok(account)
+    }
+
+    /// Drops the replica if a reader of another [`REPLICA_VERSION`] laid it
+    /// out, so that the log is read again from the start, unless the log is
+    /// refused. The mark that the rebuilt replica must reach, if any.
+    async fn stamp_replica(&self) -> Result<Option<Mark>, TaskError> {
+        // compat: Replicas from before stamps are version 1's.
+        let stamp = self.load_json::<Stamp>(Self::REPLICA).await?;
+        let stamp = stamp.unwrap_or(Stamp {
+            version: 1,
+            mark: None,
+        });
+        if stamp.version == REPLICA_VERSION {
+            return Ok(stamp.mark);
+        }
+        if self.platform.load(Self::REFUSED.into()).await?.is_some() {
+            return Ok(None);
+        }
+
+        // The mark is kept before the replica goes, so that a rebuild cut
+        // short keeps it. A replica this build can't read, as a newer build
+        // may lay out, gives none.
+        let last = self.platform.last_log().await.ok().flatten();
+        let last = last.map(|last| helpers::mark(&last));
+        let mark = stamp.mark.into_iter().chain(last).max_by_key(|m| m.seq);
+        let kept = Stamp { mark, ..stamp };
+        self.keep_json(Self::REPLICA, Some(&kept)).await?;
+        self.platform.clear_log().await?;
+        let stamp = Stamp {
+            version: REPLICA_VERSION,
+            mark,
+        };
+        self.keep_json(Self::REPLICA, Some(&stamp)).await?;
+        Ok(mark)
     }
 
     /// Keeps the replica in step with the server's log, and appends the
@@ -241,10 +299,14 @@ impl Ctx {
             return Ok(Ended::Refused(error));
         }
 
-        // The server's log must hold the replica's last entry, unchanged.
+        // The server's log must hold the replica's last entry, unchanged, or
+        // while the replica is rebuilt, the last of the one it replaced.
         let last = self.platform.last_log().await?;
         let mut seq = last.as_ref().map_or(0, |last| last.seq);
-        let path = format!("/log/read?after={}&limit=1", seq.saturating_sub(1));
+        let mark = self.read_account(|account| account.state.mark)?;
+        let anchor = mark.or_else(|| last.as_ref().map(helpers::mark));
+        let after = anchor.map_or(0, |anchor| anchor.seq.saturating_sub(1));
+        let path = format!("/log/read?after={after}&limit=1");
         let read = self
             .bot
             .get_at_most::<ReadResponse>(
@@ -253,18 +315,14 @@ impl Ctx {
                 Self::MAX_ENTRY_LEN,
             )
             .await?;
-        if read.latest < seq {
-            let error = "The server's log is shorter than this device's copy";
-            return Ok(Ended::Refused(helpers::refused(error)));
-        }
-        let same = |kept: &Kept| {
-            read.records
-                .first()
-                .is_some_and(|entry| helpers::same(kept, entry))
-        };
-        if last.as_ref().is_some_and(|last| !same(last)) {
-            let error = "The server's log differs from this device's copy";
-            return Ok(Ended::Refused(helpers::refused(error)));
+        if let Some(anchor) = anchor {
+            if read.latest < anchor.seq {
+                return Ok(Ended::Refused(helpers::refused(Self::SHORTER)));
+            }
+            let first = read.records.first();
+            if !first.is_some_and(|entry| helpers::matches(&anchor, entry)) {
+                return Ok(Ended::Refused(helpers::refused(Self::DIFFERS)));
+            }
         }
 
         // Caught up a page at a time, at the pace the device takes them; the
@@ -373,6 +431,17 @@ impl Ctx {
         if let Some(error) = self.too_big(bytes.sum()) {
             return Ok(Took::Refused(error));
         }
+        // A rebuild reads the old replica's last entry again, which the
+        // server must not have changed since it was checked.
+        let mark = self.read_account(|account| account.state.mark)?;
+        let changed = |entry: &LogEntry| {
+            mark.is_some_and(|mark| {
+                entry.seq == mark.seq && !helpers::matches(&mark, entry)
+            })
+        };
+        if entries.iter().any(changed) {
+            return Ok(Took::Refused(helpers::refused(Self::DIFFERS)));
+        }
 
         // Opened, applied, then kept, a slice at a time.
         let mut opened = Vec::with_capacity(entries.len());
@@ -395,10 +464,16 @@ impl Ctx {
                     if refused.is_some() {
                         return;
                     }
+                    // Up to the mark, as from the replica, this device's
+                    // records were checked when they were fresh.
                     let state = &mut account.state;
-                    match state.apply(seq, signed, Some(hash), true) {
+                    let fresh = state.mark.is_none_or(|mark| seq > mark.seq);
+                    match state.apply(seq, signed, Some(hash), fresh) {
                         Ok(verdict) => verdicts.push((verdict, hash)),
                         Err(error) => refused = Some(error),
+                    }
+                    if state.mark.is_some_and(|mark| seq >= mark.seq) {
+                        state.mark = None;
                     }
                 });
                 credit_spent |= std::mem::take(&mut account.state.credit_spent);
@@ -553,14 +628,25 @@ mod helpers {
         sha256::digest(sealed).to_array()
     }
 
-    /// Whether the server's `entry` is the one the replica keeps as `kept`.
-    pub(super) fn same(kept: &Kept, entry: &LogEntry) -> bool {
-        let data = match &kept.data {
-            KeptData::Signed(sealed) => *sealed == entry.data.0,
+    /// The replica's entry `kept`, as a reader checks it.
+    pub(super) fn mark(kept: &Kept) -> Mark {
+        let hash = match &kept.data {
+            KeptData::Signed(sealed) => self::hash(sealed),
             KeptData::Unsigned { hash, .. } | KeptData::Uncounted { hash } =>
-                *hash == self::hash(&entry.data.0),
+                *hash,
         };
-        kept.seq == entry.seq && kept.at == entry.at && data
+        Mark {
+            seq: kept.seq,
+            at: kept.at,
+            hash,
+        }
+    }
+
+    /// Whether the server's `entry` is the one `mark` notes.
+    pub(super) fn matches(mark: &Mark, entry: &LogEntry) -> bool {
+        mark.seq == entry.seq
+            && mark.at == entry.at
+            && mark.hash == self::hash(&entry.data.0)
     }
 
     /// The log entries in the live socket's `messages`, its control

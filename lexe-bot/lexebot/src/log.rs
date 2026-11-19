@@ -30,7 +30,7 @@ use lexe_bot_core::{
     ids::{ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
-        Body, Record, RecordRef, SignedRecord,
+        Body, REPLICA_VERSION, Record, RecordRef, SignedRecord,
         model::{Model, NotApplied, Rejection},
     },
     seal::{LogKey, TooLong},
@@ -109,6 +109,9 @@ struct Seen {
     /// The last record read: its sequence number and its ciphertext's
     /// hash, which a read again must match.
     last: Option<(u64, [u8; 32])>,
+    /// The same of the replica's last record before it was rebuilt, which
+    /// the log must still hold.
+    mark: Option<(u64, [u8; 32])>,
     unauthentic: Unauthentic,
 }
 
@@ -121,25 +124,29 @@ pub struct Unauthentic {
 }
 
 impl Seen {
-    fn new(account_pk: ed25519::PublicKey) -> Self {
+    fn new(
+        account_pk: ed25519::PublicKey,
+        mark: Option<(u64, [u8; 32])>,
+    ) -> Self {
         Self {
             model: Model::new(account_pk),
             moves: BTreeMap::new(),
             changed: BTreeMap::new(),
             last: None,
+            mark,
             unauthentic: Unauthentic::default(),
         }
     }
 
     /// Whether the record at `seq`, whose ciphertext's hash is `hash`, is
     /// the model's next. A record read again must be the last one read, or
-    /// the backend changed it, which is returned.
+    /// the mark, or the backend changed it, which is returned.
     fn next(&self, seq: u64, hash: [u8; 32]) -> Result<bool, String> {
-        match self.last {
-            Some((last, theirs)) if seq == last && hash != theirs =>
-                Err(format!("The backend changed record {seq}")),
-            _ => Ok(seq == self.model.seq() + 1),
+        let mut read = self.last.into_iter().chain(self.mark);
+        if read.any(|(read, theirs)| seq == read && hash != theirs) {
+            return Err(format!("The backend changed record {seq}"));
         }
+        Ok(seq == self.model.seq() + 1)
     }
 }
 
@@ -227,7 +234,10 @@ impl HomeLog {
             signer,
             key,
             backend,
-            seen: RwLock::new(Seen::new(account_pk)),
+            seen: RwLock::new(Seen::new(
+                account_pk,
+                replica.as_ref().and_then(|replica| replica.mark),
+            )),
             applied: watch::channel(0).0,
             writes,
             writer: Mutex::new(Some(writer)),
@@ -733,6 +743,11 @@ impl HomeLog {
                 self.apply(entry.seq, &entry.data.0, true);
             }
             if self.halted().is_some() || last >= read.latest {
+                // A rebuilt replica's log must reach the old one's end too.
+                let mark = self.seen.read().unwrap().mark;
+                if mark.is_some_and(|(seq, _)| read.latest < seq) {
+                    self.halt(Self::SHORTER_LOG);
+                }
                 self.note_broken(None);
                 return Ok(());
             }
@@ -904,7 +919,8 @@ impl Drop for Stuck<'_> {
 
 /// The log's ciphertext in a file, so that a restarting machine home reads
 /// only what is new. As a cache, it drops whatever doesn't read cleanly,
-/// to be read again.
+/// to be read again, and the whole of one that a reader of another
+/// [`REPLICA_VERSION`] laid out.
 pub struct Replica {
     /// Opened to append.
     file: File,
@@ -912,6 +928,9 @@ pub struct Replica {
     len: u64,
     /// The entries read when it was opened, until taken.
     entries: Vec<(u64, Kept)>,
+    /// The last entry of the replica this one replaced, if it was rebuilt:
+    /// its sequence number and its ciphertext's hash.
+    mark: Option<(u64, [u8; 32])>,
 }
 
 /// What the replica keeps of a record.
@@ -925,19 +944,110 @@ pub enum Kept {
     Hash([u8; 32]),
 }
 
+impl Kept {
+    /// The hash of the record's ciphertext.
+    fn hash(&self) -> [u8; 32] {
+        match self {
+            Self::Record(data) => sha256::digest(data).to_array(),
+            Self::Hash(hash) => *hash,
+        }
+    }
+}
+
 impl Replica {
     /// Each entry's header: its sequence number and its length, big-endian.
     const HEADER_LEN: usize = 8 + 4;
     /// Set in an entry's length if it is a hash alone.
     const HASH_ONLY: u32 = 1 << 31;
 
+    /// What starts a stamped replica. A reader from before stamps takes it
+    /// for an entry out of order, so drops the file and reads the log again.
+    const MAGIC: [u8; 8] = *b"lexe-bot";
+    /// The stamp: [`Self::MAGIC`], the [`REPLICA_VERSION`] of the reader
+    /// that laid the replica out, then the mark, its sequence number (0 for
+    /// none) and hash, big-endian.
+    const STAMP_LEN: usize = 8 + 4 + 8 + 32;
+
     /// Opens the replica at `path`, keeping its entries from sequence
-    /// number 1 on, up to the first that doesn't follow or is torn.
+    /// number 1 on, up to the first that doesn't follow or is torn. One
+    /// that a reader of another [`REPLICA_VERSION`] laid out is dropped,
+    /// keeping its last entry as the mark.
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut data = Vec::new();
         if let Ok(mut file) = File::open(path) {
             file.read_to_end(&mut data)?;
         }
+        // compat: Replicas from before stamps are version 1's.
+        let (version, mut mark, mut start) = match Self::stamp(&data) {
+            Some((version, mark)) => (version, mark, Self::STAMP_LEN),
+            None => (1, None, 0),
+        };
+        if data.is_empty() || version != REPLICA_VERSION {
+            // Of a layout this build knows, the last entry is the mark.
+            if version < REPLICA_VERSION {
+                let (entries, _) = Self::entries(&data[start..]);
+                let last =
+                    entries.last().map(|(seq, kept)| (*seq, kept.hash()));
+                mark = mark.into_iter().chain(last).max_by_key(|(seq, _)| *seq);
+            }
+            data = Self::restamp(path, mark)?;
+            start = Self::STAMP_LEN;
+        }
+        let (entries, read) = Self::entries(&data[start..]);
+
+        let file =
+            helpers::private(OpenOptions::new().create(true).append(true))
+                .open(path)?;
+        let len = (start + read) as u64;
+        file.set_len(len)?;
+        Ok(Self {
+            file,
+            len,
+            entries,
+            mark,
+        })
+    }
+
+    /// The version and mark in `data`'s stamp, if it starts with one.
+    fn stamp(data: &[u8]) -> Option<(u32, Option<(u64, [u8; 32])>)> {
+        let stamp = data.get(..Self::STAMP_LEN)?.strip_prefix(&Self::MAGIC)?;
+        let (version, mark) = stamp.split_first_chunk::<4>()?;
+        let (seq, hash) = mark.split_first_chunk::<8>()?;
+        let seq = u64::from_be_bytes(*seq);
+        let hash = <[u8; 32]>::try_from(hash).ok()?;
+        Some((
+            u32::from_be_bytes(*version),
+            (seq > 0).then_some((seq, hash)),
+        ))
+    }
+
+    /// Replaces the replica at `path` with one of this build's, empty but
+    /// for its stamp, as one: what it now holds.
+    fn restamp(
+        path: &Path,
+        mark: Option<(u64, [u8; 32])>,
+    ) -> io::Result<Vec<u8>> {
+        let (seq, hash) = mark.unwrap_or_default();
+        let stamp = [
+            &Self::MAGIC[..],
+            &REPLICA_VERSION.to_be_bytes(),
+            &seq.to_be_bytes(),
+            &hash,
+        ]
+        .concat();
+        let new = path.with_extension("new");
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file = helpers::private(&mut options).open(&new)?;
+        file.write_all(&stamp)?;
+        file.sync_all()?;
+        std::fs::rename(&new, path)?;
+        Ok(stamp)
+    }
+
+    /// The entries in `data` from sequence number 1 on, up to the first
+    /// that doesn't follow or is torn, and the bytes they take.
+    fn entries(data: &[u8]) -> (Vec<(u64, Kept)>, usize) {
         let mut entries = Vec::new();
         let mut at = 0;
         while let Some(header) = data.get(at..at + Self::HEADER_LEN) {
@@ -961,17 +1071,7 @@ impl Replica {
             entries.push((seq, kept));
             at = end;
         }
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(path)?;
-        let len = at as u64;
-        file.set_len(len)?;
-        Ok(Self { file, len, entries })
+        (entries, at)
     }
 
     fn take_entries(&mut self) -> Vec<(u64, Kept)> {
@@ -1006,6 +1106,16 @@ impl Replica {
 
 mod helpers {
     use super::*;
+
+    /// `options`, creating a file only its user can read.
+    pub(super) fn private(options: &mut OpenOptions) -> &mut OpenOptions {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+    }
 
     /// What kind of record `body` makes, as its `kind` names it.
     pub(super) fn kind(body: &Body) -> &'static str {
@@ -1062,5 +1172,107 @@ mod test {
         drop(replica);
         let mut replica = Replica::open(&path).unwrap();
         assert_eq!(replica.take_entries().len(), 3);
+    }
+
+    /// A replica from before stamps is version 1's, read as it is; one that
+    /// a reader of another version stamped is dropped, keeping its last
+    /// entry as the mark, when this build knows its layout.
+    #[test]
+    fn a_replica_of_another_version_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica");
+        let one = Kept::Record(b"one".to_vec());
+        let two = Kept::Hash([2; 32]);
+        let entry = |seq: u64, body: &[u8], flag: u32| {
+            let len = body.len() as u32 | flag;
+            [&seq.to_be_bytes()[..], &len.to_be_bytes(), body].concat()
+        };
+        let unstamped =
+            [entry(1, b"one", 0), entry(2, &[2; 32], Replica::HASH_ONLY)]
+                .concat();
+        fs::write(&path, &unstamped).unwrap();
+        let mut replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.take_entries(), [(1, one), (2, two.clone())]);
+        assert_eq!(replica.mark, None);
+        drop(replica);
+
+        // Stamped by an older reader, whose layout this build knows.
+        let older = REPLICA_VERSION - 1;
+        let stamped = [
+            &Replica::MAGIC[..],
+            &older.to_be_bytes(),
+            &[0; 40],
+            &unstamped,
+        ]
+        .concat();
+        fs::write(&path, stamped).unwrap();
+        let mut replica = Replica::open(&path).unwrap();
+        assert!(replica.take_entries().is_empty());
+        assert_eq!(replica.mark, Some((2, [2; 32])));
+        replica.append(1, &Kept::Hash([1; 32])).unwrap();
+        drop(replica);
+        let mut replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.take_entries(), [(1, Kept::Hash([1; 32]))]);
+        assert_eq!(replica.mark, Some((2, [2; 32])));
+        drop(replica);
+
+        // Stamped by a newer reader: its layout unknown, only its mark is
+        // kept.
+        let mut newer = fs::read(&path).unwrap();
+        newer[8..12].copy_from_slice(&(REPLICA_VERSION + 1).to_be_bytes());
+        newer.extend(entry(2, b"two in a newer layout", 0));
+        fs::write(&path, newer).unwrap();
+        let mut replica = Replica::open(&path).unwrap();
+        assert!(replica.take_entries().is_empty());
+        assert_eq!(replica.mark, Some((2, [2; 32])));
+        let len = fs::metadata(&path).unwrap().len();
+        assert_eq!(len, Replica::STAMP_LEN as u64);
+    }
+
+    /// v1's reader, from before stamps, meets a stamped replica: it takes
+    /// the stamp for an entry out of order, so empties the file, and reads
+    /// the log again from the start.
+    #[test]
+    fn v1s_reader_reads_a_stamped_replica_again() {
+        /// v1's [`Replica::open`], frozen: the entries it keeps, once it
+        /// cut the file to them.
+        fn v1_open(path: &Path) -> Vec<(u64, Kept)> {
+            let data = fs::read(path).unwrap();
+            let mut entries = Vec::new();
+            let mut at = 0;
+            while let Some(header) = data.get(at..at + 12) {
+                let seq = u64::from_be_bytes(header[..8].try_into().unwrap());
+                let len = u32::from_be_bytes(header[8..].try_into().unwrap());
+                let start = at + 12;
+                let end = start + (len & !(1 << 31)) as usize;
+                let Some(body) = data.get(start..end) else {
+                    break;
+                };
+                let kept = match len & (1 << 31) != 0 {
+                    true => match <[u8; 32]>::try_from(body) {
+                        Ok(hash) => Kept::Hash(hash),
+                        Err(_) => break,
+                    },
+                    false => Kept::Record(body.to_vec()),
+                };
+                if seq != entries.len() as u64 + 1 {
+                    break;
+                }
+                entries.push((seq, kept));
+                at = end;
+            }
+            let file = OpenOptions::new().append(true).open(path).unwrap();
+            file.set_len(at as u64).unwrap();
+            entries
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica");
+        let mut replica = Replica::open(&path).unwrap();
+        replica.append(1, &Kept::Record(b"one".to_vec())).unwrap();
+        drop(replica);
+
+        assert!(v1_open(&path).is_empty());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
     }
 }

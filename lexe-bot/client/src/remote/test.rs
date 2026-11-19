@@ -45,8 +45,8 @@ use lexe_bot_core::{
     log::{
         Body, Connection, ConnectionProvider as WireProvider,
         ConnectionState as WireConnectionState, Gate, Grant as WireGrant, Home,
-        HomeKind, Node, Outcome, Payload, Record, RecordRef, Request, Routine,
-        RoutineRun, Schedule,
+        HomeKind, Node, Outcome, Payload, REPLICA_VERSION, Record, RecordRef,
+        Request, Routine, RoutineRun, Schedule,
         model::{Model, PendingRequest},
     },
     seal::LogKey,
@@ -2370,6 +2370,10 @@ impl Platform for TestPlatform {
         entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
         self.native.append_log(entries)
+    }
+
+    fn clear_log(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.native.clear_log()
     }
 
     fn load(
@@ -7135,6 +7139,101 @@ async fn keeps_the_outbox_across_a_restart() {
     assert!(
         matches!(&pending.request, Request::NewChat { text, .. } if text == "Hi")
     );
+}
+
+/// An old build that meets a replica a newer build stamped drops it and
+/// reads the log again from the start. What the device hadn't sent is kept
+/// and appended once, and its records the log had are taken as checked.
+#[tokio::test]
+async fn rebuilds_a_replica_a_newer_build_stamped() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let send = |text: &str| {
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+        })
+    };
+    send("Sent");
+    log_holds(&platform, number, 2).await;
+    platform.servers().refuse_appends = true;
+    send("Unsent");
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    drop(client);
+
+    let stamp = json!({ "version": REPLICA_VERSION + 1, "mark": null });
+    let stamp = serde_json::to_vec(&stamp).unwrap();
+    let native = &platform.native;
+    native.store("replica".into(), Some(stamp)).await.unwrap();
+    let reads_before = platform.servers().urls.len();
+    platform.servers().refuse_appends = false;
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready", Watch::ready).await;
+    log_holds(&platform, number, 3).await;
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live", live).await;
+
+    let urls = platform.servers().urls[reads_before..].to_vec();
+    let read = "/log/read?after=0&limit=1000";
+    assert!(urls.iter().any(|url| url.ends_with(read)), "{urls:?}");
+    let model = Writer::of(&client).read(&platform.servers());
+    let requests = model.pending(&home).map(|pending| &pending.request);
+    let texts = requests.filter_map(|request| match request {
+        Request::NewChat { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(texts.collect::<Vec<_>>(), ["Sent", "Unsent"]);
+    assert_eq!(model.rejected(), []);
+    assert_eq!(platform.native.last_log().await.unwrap().unwrap().seq, 3);
+    let stamp = platform.native.load("replica".into()).await.unwrap();
+    let stamp = serde_json::from_slice::<Value>(&stamp.unwrap()).unwrap();
+    assert_eq!(stamp["version"], REPLICA_VERSION);
+    assert_eq!(stamp["mark"]["seq"], 2);
+}
+
+/// A rebuilt replica holds the server to the old one's last entry: a log
+/// that went back on it meanwhile is refused, as it would have been.
+#[tokio::test]
+async fn holds_a_rebuild_to_the_old_replicas_end() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    log_holds(&platform, number, 2).await;
+    drop(client);
+
+    let stamp = json!({ "version": REPLICA_VERSION + 1, "mark": null });
+    let stamp = serde_json::to_vec(&stamp).unwrap();
+    let native = &platform.native;
+    native.store("replica".into(), Some(stamp)).await.unwrap();
+    {
+        let mut servers = platform.servers();
+        servers.logs.get_mut(&number).unwrap().pop();
+        servers.live.clear();
+    }
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let refused = |w: &Watch| match w.sync() {
+        Some(SyncState::Refused { error }) =>
+            error.message.contains("shorter than this device's copy"),
+        _ => false,
+    };
+    watch.until("refused", refused).await;
 }
 
 /// A newer build that opens storage while an old one holds it open fails,

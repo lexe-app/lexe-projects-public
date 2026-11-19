@@ -119,6 +119,9 @@ pub trait Platform: MaybeSendSync + 'static {
         entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
+    /// Deletes the replica's entries, as one.
+    fn clear_log(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
+
     /// A value the client stored under `key`, such as the device's id.
     fn load(
         &self,

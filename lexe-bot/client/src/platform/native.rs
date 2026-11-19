@@ -460,6 +460,10 @@ impl Platform for NativePlatform {
         })
     }
 
+    fn clear_log(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.db(|db| db.execute("DELETE FROM replica", []).map(drop))
+    }
+
     fn load(
         &self,
         key: String,

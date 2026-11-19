@@ -44,6 +44,9 @@ It is sent only once stored, and a store that fails is tried again until it
 succeeds. `dispatch` returns at once, so storing follows a moment after: a
 crash in that moment loses what was shown, a known limit.
 A tab asked to let go of the account first stores what it hasn't.
+The replica is a cache: a build that reads the log differently, newer or
+older, drops it and reads the log again from the start, holding the server
+to the old replica's last entry, and keeping what it hadn't sent.
 
 What the client reads off the network is capped by size before it is
 buffered, with one exception a page can't avoid: a browser takes a whole

@@ -503,6 +503,7 @@ mod test {
 
     use super::*;
     use crate::{
+        account::Mark,
         keys::Keys,
         view::{self, ErrorKind, ErrorView, RunView, TurnOutcome},
     };
@@ -1456,6 +1457,39 @@ mod test {
         assert!(log.state.outbox.is_empty());
         assert_eq!(log.state.model.rejected(), []);
         assert_eq!(log.state.model.dropped().count, 1);
+    }
+
+    /// While the replica is rebuilt, a device numbers its records from the
+    /// outbox, or else from those the log took lately, and writes nothing
+    /// while it keeps neither, until the rebuild passes the old replica's
+    /// end.
+    #[test]
+    fn numbers_its_records_while_the_replica_is_rebuilt() {
+        let request = || Body::Request {
+            request: Request::Send {
+                chat: chat(),
+                text: "Hi".to_owned(),
+                attachments: Vec::new(),
+            },
+            run: None,
+        };
+        let mut state =
+            AccountState::new(device(), *account_key().public_key());
+        state.mark = Some(Mark {
+            seq: 10,
+            at: 0,
+            hash: [0; 32],
+        });
+        state.write(0, request(), &keys()).unwrap_err();
+        assert!(state.outbox.is_empty());
+
+        state.recent.push_back((6, [0; 32]));
+        assert_eq!(state.write(0, request(), &keys()).unwrap().n, 7);
+        assert_eq!(state.write(0, request(), &keys()).unwrap().n, 8);
+
+        let mut state =
+            AccountState::new(device(), *account_key().public_key());
+        assert_eq!(state.write(0, request(), &keys()).unwrap().n, 0);
     }
 
     /// A streamed item keeps its keys, and its markdown, when the log gets

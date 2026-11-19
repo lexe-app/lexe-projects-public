@@ -658,6 +658,14 @@ impl Platform for WebPlatform {
         })
     }
 
+    fn clear_log(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let mode = IdbTransactionMode::Readwrite;
+        self.with_store(Self::LOG, mode, async |store| {
+            let request = store.clear().map_err(storage)?;
+            helpers::done(&request).await.map(drop)
+        })
+    }
+
     fn load(
         &self,
         key: String,

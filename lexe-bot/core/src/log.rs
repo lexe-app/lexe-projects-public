@@ -47,6 +47,12 @@ use crate::ids::{
 
 pub mod model;
 
+/// What a reader of this build can read of the log, and how it lays out its
+/// replica, which is a cache of the server's log stamped with this. A reader
+/// that finds another stamp reads the log again from the start. A release
+/// raises it when either changes.
+pub const REPLICA_VERSION: u32 = 1;
+
 /// A record's plaintext, as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {

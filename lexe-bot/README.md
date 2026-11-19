@@ -137,6 +137,9 @@ It runs nothing then, says so in `lexebot status` and its log, and keeps its
 replica.
 Removing the replica by hand (`rm ~/.lexe-bot/replica`) starts it over from
 the backend's log.
+A replica is stamped with the version of the reader that wrote it: a
+`lexebot` that reads the log differently, newer or older, starts it over
+too, but holds the backend to the last record the old one had.
 A cloud home keeps no replica, so it can tell only while it runs.
 A backend whose reads don't go on from that record without a gap, or whose
 live log sends what isn't a record or a keepalive, is broken: the home

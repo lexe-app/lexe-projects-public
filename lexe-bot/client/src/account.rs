@@ -186,10 +186,23 @@ pub(crate) struct AccountState {
     /// The replica was empty at unlock, and the sync hasn't been live since,
     /// so the model may not yet have a home's retirement.
     pub first_sync: bool,
+    /// The last entry of the replica before it was rebuilt, until the
+    /// rebuilt one reaches it: what it holds up to there was checked when
+    /// it was fresh.
+    pub mark: Option<Mark>,
     /// The finished nodes' markdown, parsed once.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
     /// Errors to show once.
     pub errors: Vec<ErrorView>,
+}
+
+/// An entry of the log, as a reader checks that the server still holds it:
+/// its sequence number and time, and the SHA-256 of what the server sent.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Mark {
+    pub seq: u64,
+    pub at: u64,
+    pub hash: [u8; 32],
 }
 
 /// A turn that ended early.
@@ -340,6 +353,7 @@ impl AccountState {
             models: Vec::new(),
             sync: SyncState::Connecting,
             first_sync: false,
+            mark: None,
             markdown: HashMap::new(),
             errors: Vec::new(),
         }
@@ -687,17 +701,27 @@ impl AccountState {
     }
 
     /// A record of this device's, sealed with `keys`, for the outbox and the
-    /// log, unless it is too long to seal.
+    /// log, unless it is too long to seal, or the device can't yet number
+    /// it.
     pub fn write(
         &mut self,
         at: u64,
         body: Body,
         keys: &Keys,
     ) -> Result<Record, ErrorView> {
-        let next_n = self
-            .outbox
-            .last()
-            .map_or(self.model.next_n(&self.device), |last| last.record.n + 1);
+        // While the replica is rebuilt, the model may not have this
+        // device's records yet, but the outbox, or else the hashes of those
+        // the log took lately, hold its count.
+        let next_n = match (self.outbox.last(), self.recent.back()) {
+            (Some(last), _) => last.record.n + 1,
+            (None, Some((n, _))) => self.model.next_n(&self.device).max(n + 1),
+            (None, None) if self.mark.is_some() => {
+                let message = "Not sent: this device is reading the log \
+                               again, and can't yet number its records";
+                return Err(ErrorView::new(ErrorKind::Other, message));
+            }
+            (None, None) => self.model.next_n(&self.device),
+        };
         let record = Record {
             v: Record::VERSION,
             writer: self.device,

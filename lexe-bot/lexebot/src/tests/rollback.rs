@@ -5,7 +5,7 @@ use std::fs;
 
 use lexe_bot_core::{
     api::SealedRecord,
-    log::{Body, HomeKind},
+    log::{Body, HomeKind, REPLICA_VERSION},
 };
 
 use super::*;
@@ -69,6 +69,42 @@ async fn a_changed_record_halts_the_home() {
         .unwrap();
     world.backend.replace(last.seq, SealedRecord(sealed));
     assert_halts(&world, &replica).await;
+}
+
+/// A replica that a reader of another version stamped is read again from
+/// the start, running nothing twice, and holds the backend to its last
+/// record all the same: a log shorter than it halts the home as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuilt_replica_holds_the_backend_to_its_end() {
+    let mut world = World::new(HomeKind::Machine).await;
+    a_finished_turn(&mut world).await;
+    let path = world.dir.path().join(MachineFiles::REPLICA);
+    let restamp = || {
+        let mut replica = fs::read(&path).unwrap();
+        let other = (REPLICA_VERSION - 1).to_be_bytes();
+        replica[8..12].copy_from_slice(&other);
+        fs::write(&path, replica).unwrap();
+    };
+
+    restamp();
+    let records = world.backend.log().len();
+    let (running, _) = world.start(Vec::new()).await;
+    assert_eq!(running.home.log.halted(), None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    running.stop().await;
+    assert_eq!(world.backend.log().len(), records);
+    let replica = fs::read(&path).unwrap();
+    assert_eq!(replica[8..12], REPLICA_VERSION.to_be_bytes());
+    assert_eq!(replica[12..20], (records as u64).to_be_bytes());
+
+    restamp();
+    world.backend.truncate(records - 1);
+    let (running, _) = world.start(Vec::new()).await;
+    let log = &running.home.log;
+    let why = world.until("the halt", |_| log.halted()).await;
+    assert!(why.contains("shorter"), "{why}");
+    running.stop().await;
+    assert_eq!(world.backend.log().len(), records - 1);
 }
 
 /// Records that no writer signed, or that don't open, take only their hash
