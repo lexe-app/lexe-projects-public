@@ -96,10 +96,7 @@ use ring::{
 use secrecy::ExposeSecret;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use tokio::{
-    runtime::Handle,
-    time::{timeout, timeout_at},
-};
+use tokio::{runtime::Handle, time::timeout_at};
 
 use super::{Ctx, StoredAccount, payments::KeptTopUp};
 use crate::{
@@ -2483,8 +2480,8 @@ impl Watch {
 
     /// Applies updates until `done` holds.
     async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        // A minute in all, as the homes' poll never lets the updates stop.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        // The homes' poll never lets the updates stop.
+        let deadline = tokio::time::Instant::now() + WAIT;
         while !done(self) {
             let next = timeout_at(deadline, self.updates.next());
             let update = next.await.unwrap_or_else(|_| panic!("No {what}"));
@@ -2697,15 +2694,27 @@ async fn sign_in_elsewhere_with(
     (client, watch, platform)
 }
 
-/// Waits until the account's log holds `len` records.
-async fn log_holds(platform: &TestPlatform, number: AccountNumber, len: usize) {
-    for _ in 0..1000 {
-        if platform.servers().logs.get(&number).map_or(0, Vec::len) >= len {
-            return;
-        }
+/// How long a test waits for what it expects before it fails. A wait ends
+/// once what it waits for holds, so a generous one costs nothing, and this
+/// one leaves room for a machine many times slower than a developer's.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// Waits until `done` holds, checking every 10 ms, for at most [`WAIT`].
+async fn poll_until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !done().await {
+        assert!(tokio::time::Instant::now() < deadline, "No {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("The log never held {len} records");
+}
+
+/// Waits until the account's log holds `len` records.
+async fn log_holds(platform: &TestPlatform, number: AccountNumber, len: usize) {
+    let what = format!("log of {len} records");
+    poll_until(&what, async || {
+        platform.servers().logs.get(&number).map_or(0, Vec::len) >= len
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -3374,12 +3383,10 @@ async fn deletes_a_machine_home() {
     assert_eq!(platform.servers().deleted_homes, [laptop]);
 
     let old = machine("Old", true);
-    for _ in 0..500 {
-        if platform.servers().deleted_homes.contains(&old) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("old home deleted", async || {
+        platform.servers().deleted_homes.contains(&old)
+    })
+    .await;
     assert_eq!(platform.servers().deleted_homes, [laptop, old]);
     assert!(!shows(old)(&watch));
 }
@@ -3411,17 +3418,14 @@ async fn a_deletion_stops_waiting_for_the_log() {
     assert_eq!(platform.servers().deleted_homes, []);
 
     platform.servers().refuse_appends = false;
-    for _ in 0..500 {
-        if writer
+    poll_until("retired laptop", async || {
+        writer
             .read(&platform.servers())
             .home(&laptop)
             .unwrap()
             .retired
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await;
     client.dispatch(delete());
     watch.until("gone", |w| !shows(laptop)(w)).await;
     assert_eq!(platform.servers().deleted_homes, [laptop]);
@@ -3528,13 +3532,7 @@ async fn servers_hold(
     what: &str,
     done: impl Fn(&Servers) -> bool,
 ) {
-    for _ in 0..1000 {
-        if done(&platform.servers()) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("No {what}");
+    poll_until(what, async || done(&platform.servers())).await;
 }
 
 /// The payment's state, as the UI shows it.
@@ -3937,13 +3935,9 @@ async fn a_routine_waits_for_a_device() {
     });
     watch.until("waits", |w| waits(w) == Some(true)).await;
 
-    // With the wish off, no device has it run. The homes' reads go on, so
-    // `until` alone would never fail.
+    // With the wish off, no device has it run.
     client.dispatch(unattended(false));
-    let no_wait = watch.until("no wait", |w| waits(w) == Some(false));
-    timeout(Duration::from_secs(5), no_wait)
-        .await
-        .expect("It waits");
+    watch.until("no wait", |w| waits(w) == Some(false)).await;
 }
 
 /// A key host on a new VM, as after lexe.cloud rolls its hosts, leaves the
@@ -4088,12 +4082,10 @@ async fn shows_the_accounts_credit() {
 
     // Reads that fail show no error, and keep the balance until the next.
     platform.servers().refuse_account_reads = 2;
-    for _ in 0..500 {
-        if platform.servers().refuse_account_reads == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("end of the refused reads", async || {
+        platform.servers().refuse_account_reads == 0
+    })
+    .await;
     platform.servers().balance_micro = 5_000_000;
     watch
         .until("the credit again", |w| {
@@ -5145,13 +5137,8 @@ async fn dismisses_an_unconfirmed_charge_once_the_credit_is_read() {
         .await;
     client.dispatch(Intent::DismissPayment);
     watch.until("dismissed", |w| payment(w).is_none()).await;
-    for _ in 0..100 {
-        if kept_top_up(&platform).await.is_none() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("The key is kept");
+    let dropped = async || kept_top_up(&platform).await.is_none();
+    poll_until("dropped key", dropped).await;
 }
 
 /// A top-up kept for one account, which a sign-out whose clear failed
@@ -5702,14 +5689,9 @@ fn refused_sign_in(message: &str) -> impl Fn(&Watch) -> bool {
 
 /// Waits until the servers mailed `count` mails, and no more.
 async fn until_mailed(platform: &TestPlatform, count: usize) {
-    for _ in 0..500 {
-        let mailed = platform.servers().mailbox.len();
-        if mailed >= count {
-            return assert_eq!(mailed, count);
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("The servers never mailed {count} mails");
+    let mailed = || platform.servers().mailbox.len();
+    poll_until(&format!("{count} mails"), async || mailed() >= count).await;
+    assert_eq!(mailed(), count);
 }
 
 /// Signs up with [`EMAIL`], and saves the recovery code: it, and the
@@ -6402,12 +6384,7 @@ async fn wakes_and_provisions_the_cloud_home() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(platform.servers().relayed[&home], relayed);
     client.dispatch(Intent::Focus { chat: None });
-    for _ in 0..100 {
-        if platform.servers().wakes == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("second wake", async || platform.servers().wakes == 2).await;
     assert_eq!(platform.servers().wakes, 2);
 
     let servers = platform.servers();
@@ -6594,12 +6571,8 @@ async fn acts_on_the_first_answer_about_the_homes() {
     // The homes are answered once while the log waits; then the log, but
     // no other read of the homes.
     let first_answer = async |platform: &TestPlatform| {
-        for _ in 0..500 {
-            if platform.servers().homes_reads > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        poll_until("homes read", async || platform.servers().homes_reads > 0)
+            .await;
         let mut servers = platform.servers();
         assert_eq!(servers.homes_reads, 1);
         servers.hold_homes = true;
@@ -6836,12 +6809,7 @@ async fn opens_sessions_and_pairs() {
 
     // A focus reaches the selected home's session.
     client.dispatch(Intent::Focus { chat: None });
-    for _ in 0..100 {
-        if !received.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("focus", async || !received.lock().unwrap().is_empty()).await;
     assert_eq!(*received.lock().unwrap(), [ToHome::Focus { chat: None }]);
 }
 
@@ -7056,12 +7024,10 @@ async fn drops_what_a_lost_device_hadnt_sent() {
         let index = serde_json::from_slice::<Value>(&index?).unwrap();
         Some(serde_json::from_value::<Vec<u64>>(index["ns"].clone()).unwrap())
     };
-    for _ in 0..500 {
-        if kept().await.is_some_and(|ns| ns.len() == 2) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("two kept records", async || {
+        kept().await.is_some_and(|ns| ns.len() == 2)
+    })
+    .await;
     let ns = kept().await.unwrap();
     assert_eq!(ns.len(), 2);
     drop(client);
@@ -7100,12 +7066,10 @@ async fn drops_what_a_lost_device_hadnt_sent() {
         model: None,
     });
     let sent = |model: &Model| model.next_n(&device) == 1;
-    for _ in 0..500 {
-        if sent(&Writer::of(&client).read(&platform.servers())) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("fresh record", async || {
+        sent(&Writer::of(&client).read(&platform.servers()))
+    })
+    .await;
     let model = Writer::of(&client).read(&platform.servers());
     assert!(sent(&model), "Not numbered from the start");
     let requests = model.pending(&home).map(|pending| &pending.request);
@@ -7420,13 +7384,11 @@ async fn keeps_only_the_hash_of_a_replay() {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         servers.push(number, vec![replayed.clone(), replayed], now.as_secs());
     }
-    for _ in 0..1000 {
+    poll_until("replays kept", async || {
         let last = platform.native.last_log().await.unwrap();
-        if last.is_some_and(|last| last.seq == 3) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+        last.is_some_and(|last| last.seq == 3)
+    })
+    .await;
     let kept = platform.native.load_log(1, 10, usize::MAX).await.unwrap();
     assert_eq!(kept.len(), 2);
     assert!(
@@ -7916,13 +7878,9 @@ async fn verifies_the_host_against_the_pinned_log() {
 
 /// Waits until the fake host was provisioned `n` times.
 async fn provisioned(platform: &TestPlatform, n: usize) {
-    for _ in 0..500 {
-        if platform.servers().provisioned.len() >= n {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("Not provisioned {n} times");
+    let what = format!("{n} provisions");
+    let done = async || platform.servers().provisioned.len() >= n;
+    poll_until(&what, done).await;
 }
 
 /// Whether this device marked the fake host's data disk as seen open.
@@ -7934,13 +7892,7 @@ async fn knows_disk(platform: &TestPlatform) -> bool {
 
 /// Waits until this device marked the fake host's data disk as seen open.
 async fn until_disk_known(platform: &TestPlatform) {
-    for _ in 0..500 {
-        if knows_disk(platform).await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("The disk never marked as seen open");
+    poll_until("disk seen open", async || knows_disk(platform).await).await;
 }
 
 /// A new account's first wake, provisioned before its disk is there, lets
@@ -8593,12 +8545,10 @@ async fn sends_typing_once_per_focus_or_send() {
         ToHome::Typing { chat },
         ToHome::Typing { chat },
     ];
-    for _ in 0..200 {
-        if received.lock().unwrap().len() >= expected.len() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("messages", async || {
+        received.lock().unwrap().len() >= expected.len()
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(*received.lock().unwrap(), expected);
 }
@@ -8646,12 +8596,7 @@ async fn connect_messages(
         });
         connecting.cloned().collect::<Vec<_>>()
     };
-    for _ in 0..500 {
-        if connecting().len() >= len {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("connect messages", async || connecting().len() >= len).await;
     connecting()
 }
 
@@ -9008,12 +8953,10 @@ async fn clears_again_before_a_sign_in() {
 
     // The sign-in clears first, and fails as the clear does.
     client.dispatch(sign_in());
-    for _ in 0..1000 {
-        if platform.clearing.failed.load(Ordering::SeqCst) == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("second failed clear", async || {
+        platform.clearing.failed.load(Ordering::SeqCst) == 2
+    })
+    .await;
     assert_eq!(platform.clearing.failed.load(Ordering::SeqCst), 2);
     let changed = watch.until("another session", |w| w.session != failed);
     let changed = tokio::time::timeout(Duration::from_millis(100), changed);
@@ -9078,12 +9021,10 @@ async fn fail_a_clear(
         .copied()
         .find(|a| *a != other)
         .unwrap();
-    for _ in 0..1000 {
-        if platform.native.last_log().await.unwrap().is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    poll_until("kept log", async || {
+        platform.native.last_log().await.unwrap().is_some()
+    })
+    .await;
     assert!(platform.native.last_log().await.unwrap().is_some());
     platform.clearing.fails.store(true, Ordering::SeqCst);
     client.dispatch(Intent::SignOut);
