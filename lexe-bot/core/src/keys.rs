@@ -959,6 +959,39 @@ mod test {
         assert_eq!(json, serde_json::json!(hex::encode(&sealed.0)));
     }
 
+    /// Pins the sealed seeds' scheme and associated data: a seed and a
+    /// wallet seed, sealed once outside this code under the unlock key of
+    /// "correct horse" and `test_kdf()`, must open forever. They were
+    /// sealed with Python's `argon2-cffi`, `hmac` and `cryptography`, as
+    /// `lexe_crypto::aes` does it.
+    #[test]
+    fn sealed_seed_snapshots() {
+        let key =
+            StretchedPassword::new_unchecked("correct horse", &test_kdf())
+                .derive_unlock_key();
+        let sealed = SealedSeed(
+            hex::decode(
+                "0011111111111111111111111111111111111111111111111111111111111111\
+                11da03645f86500ce55c79d23775f8f0ae8c53f4b3c4bc592282099bee8785b9\
+                0653641ee57ef29692e52129f8a5efd2a1",
+            )
+            .unwrap(),
+        );
+        let opened = key.open_seed(&sealed).unwrap();
+        assert_eq!(opened.expose_secret(), &[7; 32]);
+
+        let sealed_wallet = SealedSeed(
+            hex::decode(
+                "0022222222222222222222222222222222222222222222222222222222222222\
+                227feeea68154954dd81784bf1fb43db83a222613fc060fdede00933b4992925\
+                b6d812be1cb860309255289aa6b2253698",
+            )
+            .unwrap(),
+        );
+        let opened = key.open_wallet_seed(&sealed_wallet).unwrap();
+        assert_eq!(opened.expose_secret(), &[8; 32]);
+    }
+
     /// Pins the seed's derivations. A change here would orphan every
     /// account and its lexe.cloud desktop. Recomputed independently with
     /// Python's `hmac` and `cryptography`.

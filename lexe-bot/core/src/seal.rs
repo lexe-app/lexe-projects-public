@@ -481,6 +481,25 @@ mod test {
         );
     }
 
+    /// Pins the blobs' sealing, framing and associated data: a blob sealed
+    /// once outside this code must open forever. It was sealed from the
+    /// agent secret with Python's `hmac` and `cryptography`, as
+    /// `lexe_crypto::aes` does it.
+    #[test]
+    fn sealed_blob_snapshot() {
+        let sealed = hex::decode(
+            "0033333333333333333333333333333333333333333333333333333333333333\
+            33e57738de4447ae170982483b0ea5cf65c3368d794eefd08a2f022990a7930b\
+            732fc99694dc379859ba8e21d8f2b1672be413e3c19ee9b13b",
+        )
+        .unwrap();
+        let hash = BlobHash::from_array(hex::decode_const(
+            b"d6b79dca124743b774a7b360c2884e9a1a9d68ae02a7c0e723bc588b64d89c5d",
+        ));
+        let opened = log_key(0).open_blob(&hash, &sealed).unwrap();
+        assert_eq!(opened, b"A blob sealed once, to open forever.");
+    }
+
     #[test]
     fn blobs_open_only_under_their_hash() {
         let key = log_key(1);
