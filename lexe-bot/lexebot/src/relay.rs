@@ -290,8 +290,14 @@ impl Session {
             }
         };
         let Some(event) = event else { return true };
-        if let HomeEvent::Authenticated { .. } = event {
+        if let HomeEvent::Authenticated { client, .. } = &event {
             self.pending = None;
+            let conn = self.conn;
+            match client {
+                Some(client) => tracing::debug!("Session {conn} is {client}"),
+                None =>
+                    tracing::debug!("Session {conn} doesn't say its client"),
+            }
         }
         match event {
             HomeEvent::Authenticated { admitted: true, .. } => self.admit(),

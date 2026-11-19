@@ -62,6 +62,16 @@ pub struct Running {
 )]
 pub struct Retired(HomeId);
 
+/// Why a running home stopped.
+enum Ended {
+    /// As asked, or as the log retired it.
+    Stopped,
+    /// The backend said its account was deleted.
+    Deleted,
+    /// The backend said this lexebot is too old.
+    Outdated,
+}
+
 /// A task that ends when dropped.
 struct Task(JoinHandle<()>);
 
@@ -104,51 +114,67 @@ impl Running {
     /// longer to restart a home that keeps failing, may restart it as soon
     /// as at first.
     const RESET_RESTARTS: Duration = Duration::from_secs(5 * 60);
+    /// How long a home that the backend says is too old waits to ask again.
+    const UPDATE_RETRY: Duration = if cfg!(test) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(60 * 60)
+    };
 
     /// Runs the home until `stop` resolves, as on a signal, the log retires
     /// it, or the backend says its account was deleted, then stops cleanly.
     /// A stop while it starts, as while it waits for credit, ends the start.
     /// A machine home whose account was deleted then forgets its secrets and
-    /// what it made.
+    /// what it made. A home the backend says is too old stops, and starts
+    /// again, which waits until the backend takes it.
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
         stop: impl Future<Output = anyhow::Result<()>>,
     ) -> anyhow::Result<()> {
         let (config, place) = (start.config.clone(), start.place.clone());
-        let notify_socket = start.notify_socket.take();
-        tokio::pin!(stop);
-        let running = tokio::select! {
-            running = Self::start(start, wiring) => running,
-            stopped = &mut stop => return stopped,
-        };
-        // Ends cleanly, so that the service doesn't start it again.
-        let running = match running {
-            Err(e) if e.is::<Retired>() => {
-                tracing::warn!("{e}");
-                return Ok(());
+        let reset = helpers::reset_restarts(start.notify_socket.take());
+        // Held across the starts.
+        let _lock = start.lock.take();
+        tokio::pin!(stop, reset);
+        loop {
+            let running = tokio::select! {
+                running = Self::start(start.again(), wiring) => running,
+                stopped = &mut stop => return stopped,
+            };
+            // Ends cleanly, so that the service doesn't start it again.
+            let running = match running {
+                Err(e) if e.is::<Retired>() => {
+                    tracing::warn!("{e}");
+                    return Ok(());
+                }
+                Err(e) if backend::says_deleted(&e) =>
+                    return helpers::forget_deleted(&config, &place),
+                running => running?,
+            };
+            let ended = tokio::select! {
+                stopped = &mut stop => {
+                    stopped?;
+                    Ended::Stopped
+                }
+                () = running.retired() => {
+                    tracing::warn!("The home was retired; stopping");
+                    Ended::Stopped
+                }
+                () = running.home.backend.deleted() => Ended::Deleted,
+                () = running.home.backend.outdated() => Ended::Outdated,
+                never = &mut reset => match never {},
+            };
+            running.stop().await;
+            match ended {
+                Ended::Stopped => return Ok(()),
+                Ended::Deleted =>
+                    return helpers::forget_deleted(&config, &place),
+                Ended::Outdated => tracing::info!(
+                    "The backend says this lexebot is too old; starting again"
+                ),
             }
-            Err(e) if backend::says_deleted(&e) =>
-                return helpers::forget_deleted(&config, &place),
-            running => running?,
-        };
-        let deleted = tokio::select! {
-            stopped = stop => {
-                stopped?;
-                false
-            }
-            () = running.retired() => {
-                tracing::warn!("The home was retired; stopping");
-                false
-            }
-            () = running.home.backend.deleted() => true,
-            never = helpers::reset_restarts(notify_socket) => match never {},
-        };
-        running.stop().await;
-        if deleted {
-            helpers::forget_deleted(&config, &place)?;
         }
-        Ok(())
     }
 
     /// Signs in, reads the log, and starts answering it once the backend
@@ -207,7 +233,12 @@ impl Running {
                 }
             }
         };
-        helpers::sign_in(&backend, waiting(LocalReply::KeyRefused))
+        let outdated = |why| waiting(LocalReply::UpdateRequired { why });
+        let signed_in = helpers::until_current(
+            || helpers::sign_in(&backend, waiting(LocalReply::KeyRefused)),
+            outdated,
+        );
+        signed_in
             .await
             .map_err(|e| helpers::failed_start(&backend, e))
             .context("Failed to sign in")?;
@@ -236,17 +267,16 @@ impl Running {
             Some(_) => bail!("The log names another key for home {id}"),
             None => bail!("The log has no home {id}"),
         }
-        let backoff =
-            Backoff::between(Self::CREDIT_RETRY, Self::CREDIT_RETRY_MAX);
-        let no_credit = waiting(LocalReply::NoCredit);
-        let started = helpers::start_funded(
-            || backend.home_start(id),
-            backoff,
-            no_credit,
-        )
-        .await
-        .map_err(|e| helpers::failed_start(&backend, e))
-        .context("Failed to start with the backend")?;
+        let start_funded = || {
+            let backoff =
+                Backoff::between(Self::CREDIT_RETRY, Self::CREDIT_RETRY_MAX);
+            let no_credit = waiting(LocalReply::NoCredit);
+            helpers::start_funded(|| backend.home_start(id), backoff, no_credit)
+        };
+        let started = helpers::until_current(start_funded, outdated)
+            .await
+            .map_err(|e| helpers::failed_start(&backend, e))
+            .context("Failed to start with the backend")?;
         let seq = log.read(|model| model.seq());
         tracing::info!("Home {id} read the log to {seq}");
 
@@ -498,6 +528,48 @@ mod helpers {
             tracing::info!("The account has credit again; starting");
         }
         started
+    }
+
+    /// `call`'s result, once the backend takes this lexebot. While it says
+    /// this lexebot is too old, which it logs once at error, it calls again
+    /// after each [`Running::UPDATE_RETRY`], meanwhile running `waiting` with
+    /// the backend's words. It logs one line as the wait ends.
+    pub(super) async fn until_current<T, C, F, W>(
+        mut call: C,
+        waiting: impl FnOnce(String) -> W,
+    ) -> Result<T, BackendError>
+    where
+        C: FnMut() -> F,
+        F: Future<Output = Result<T, BackendError>>,
+        W: Future<Output = Infallible>,
+    {
+        let too_old = |result: &Result<T, BackendError>| {
+            let error = result.as_ref().err();
+            error.and_then(BackendError::too_old).map(str::to_owned)
+        };
+        let result = call().await;
+        let Some(why) = too_old(&result) else {
+            return result;
+        };
+
+        tracing::error!("{why}; asking again every hour");
+        let tries = async {
+            loop {
+                tokio::time::sleep(Running::UPDATE_RETRY).await;
+                let result = call().await;
+                if too_old(&result).is_none() {
+                    return result;
+                }
+            }
+        };
+        let result = tokio::select! {
+            result = tries => result,
+            never = waiting(why) => match never {},
+        };
+        if result.is_ok() {
+            tracing::info!("The backend takes this lexebot again; starting");
+        }
+        result
     }
 
     /// Signs in to `backend`, waiting while it refuses the key, as it does a

@@ -26,6 +26,8 @@ use lexe_bot_core::{
 };
 use tokio::sync::mpsc;
 
+use crate::backend::Backend;
+
 /// A connected client, on the relay or the local socket.
 pub type ClientId = u64;
 
@@ -381,7 +383,7 @@ impl HubState {
             computer: self.computer,
             runs: self.runs.values().map(|run| self.shown(run)).collect(),
             sandbox: self.sandbox.clone(),
-            lexebot: None,
+            lexebot: Some(Backend::software()),
         }
     }
 
@@ -496,7 +498,7 @@ mod test {
             computer: ComputerState::Ready,
             runs,
             sandbox: Some(SandboxState::InForce),
-            lexebot: None,
+            lexebot: Some(Backend::software()),
         };
         let connections = ToClient::Connections {
             state: ConnectionsState::Unavailable {

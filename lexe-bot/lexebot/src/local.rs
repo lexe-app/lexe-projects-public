@@ -20,6 +20,7 @@ use lexe_bot_core::{
         model::{Chat, Model},
     },
     session::{ToClient, ToHome},
+    version,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -82,6 +83,11 @@ pub enum LocalReply {
     /// Sent alone, in place of [`About`], while the home waits to start as
     /// the backend refuses its key.
     KeyRefused,
+    /// Sent alone, in place of [`About`], while the home waits to start as
+    /// the backend says this lexebot is too old, in `why`, its words.
+    UpdateRequired {
+        why: String,
+    },
     /// A submitted request is in the log as `re`.
     Submitted {
         re: RecordRef,
@@ -132,6 +138,10 @@ pub struct About {
     pub unauthentic: u64,
     /// The sequence numbers of the last few.
     pub unauthentic_last: Vec<u64>,
+    /// The daemon's version.
+    // compat: Absent before 0.1.0.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// A chat, as `chats` lists it.
@@ -283,6 +293,7 @@ impl Conn {
             sandbox_off: home.sandbox_off.clone(),
             unauthentic: unauthentic.count,
             unauthentic_last: unauthentic.last.into(),
+            version: Some(version::VERSION.to_owned()),
         });
         if Self::write(&mut write, &ToCli::Local(about)).await.is_err() {
             return;

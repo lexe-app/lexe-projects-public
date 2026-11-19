@@ -28,9 +28,13 @@ use lexe_bot_core::{
     ids::HomeId,
     seal::MAX_RECORD_LEN,
     vault::MAX_VAULT_LEN,
+    version::{self, Software},
 };
 use lexe_crypto::ed25519;
-use reqwest::{Method, StatusCode};
+use reqwest::{
+    Method, StatusCode,
+    header::{HeaderMap, HeaderValue},
+};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
     net::TcpStream,
@@ -40,6 +44,7 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{
         self,
+        client::IntoClientRequest,
         protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode},
     },
 };
@@ -62,6 +67,8 @@ pub struct Backend {
     /// Whether the backend said the account was deleted, after which
     /// nothing asks it again.
     deleted: watch::Sender<bool>,
+    /// Whether the backend said this lexebot is too old.
+    outdated: watch::Sender<bool>,
 }
 
 /// A token, and the backend's refusal of the key, if it refused it last.
@@ -159,6 +166,16 @@ impl BackendError {
 }
 
 impl BackendError {
+    /// The backend's words, if it said this lexebot is too old.
+    pub fn too_old(&self) -> Option<&str> {
+        match self {
+            Self::Api { msg, .. } | Self::Closed { msg, .. }
+                if self.kind() == Some(BotErrorKind::UpdateRequired) =>
+                Some(msg),
+            _ => None,
+        }
+    }
+
     /// The kind of error the backend answered, if it is one this version
     /// knows.
     pub fn kind(&self) -> Option<BotErrorKind> {
@@ -237,7 +254,20 @@ impl Backend {
             key_pair,
             sign_in: Mutex::default(),
             deleted: watch::channel(false).0,
+            outdated: watch::channel(false).0,
         }
+    }
+
+    /// What this lexebot says it is, to the backend and to clients.
+    pub fn software() -> Software {
+        Software::this_build(Software::LEXEBOT, std::env::consts::OS)
+    }
+
+    /// The header that names this lexebot on each request.
+    fn software_header() -> (&'static str, HeaderValue) {
+        let software = Self::software().to_string();
+        let software = HeaderValue::from_str(&software).expect("ASCII");
+        (version::HEADER, software)
     }
 
     /// Signs in, as every call and socket does first.
@@ -259,6 +289,12 @@ impl Backend {
     pub async fn deleted(&self) {
         let mut deleted = self.deleted.subscribe();
         let _ = deleted.wait_for(|deleted| *deleted).await;
+    }
+
+    /// Resolves once the backend says this lexebot is too old.
+    pub async fn outdated(&self) {
+        let mut outdated = self.outdated.subscribe();
+        let _ = outdated.wait_for(|outdated| *outdated).await;
     }
 
     /// What closing a socket with `frame` says: nothing, unless the backend
@@ -381,7 +417,7 @@ impl Backend {
         let start = LiveStart {
             token,
             after,
-            client: None,
+            client: Some(Self::software()),
         };
         self.websocket("/v1/log/live", &start, Self::MAX_ENTRY)
             .await
@@ -491,7 +527,7 @@ impl Backend {
         let path = format!("/v1/relay/home?home={home}");
         let first = TokenMessage {
             token,
-            client: None,
+            client: Some(Self::software()),
         };
         self.websocket(&path, &first, Self::MAX_RELAY_MESSAGE).await
     }
@@ -549,8 +585,13 @@ impl Backend {
         Self::parse(response, Self::MAX_BODY).await
     }
 
+    /// A client whose every request names this lexebot.
     fn http() -> reqwest::Client {
+        let (name, software) = Self::software_header();
+        let mut headers = HeaderMap::new();
+        headers.insert(name, software);
         reqwest::Client::builder()
+            .default_headers(headers)
             .timeout(Self::TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -613,15 +654,20 @@ impl Backend {
     }
 
     /// `result`, once it notes whether the backend said the account was
-    /// deleted.
+    /// deleted, or this lexebot too old.
     fn noted<R>(
         &self,
         result: Result<R, BackendError>,
     ) -> Result<R, BackendError> {
-        if let Err(e) = &result
-            && e.kind() == Some(BotErrorKind::AccountDeleted)
-        {
-            self.deleted.send_replace(true);
+        let kind = result.as_ref().err().and_then(BackendError::kind);
+        match kind {
+            Some(BotErrorKind::AccountDeleted) => {
+                self.deleted.send_replace(true);
+            }
+            Some(BotErrorKind::UpdateRequired) => {
+                self.outdated.send_replace(true);
+            }
+            _ => (),
         }
         result
     }
@@ -692,11 +738,14 @@ impl Backend {
                 format!("{base}{path}")
             }
         };
+        let mut request = url.into_client_request()?;
+        let (name, software) = Self::software_header();
+        request.headers_mut().insert(name, software);
         let config = WebSocketConfig::default()
             .max_message_size(Some(max))
             .max_frame_size(Some(max));
         let (mut socket, _) = tokio_tungstenite::connect_async_with_config(
-            url,
+            request,
             Some(config),
             false,
         )

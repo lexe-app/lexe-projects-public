@@ -17,6 +17,7 @@ use lexe_bot_core::{
     ids::{AccountNumber, ChatId, NodeId},
     log::{Mode, Node, Outcome, Part, Payload, RecordRef, Request},
     session::{DeltaField, Run, RunState, ToClient, ToHome},
+    version,
 };
 use lexe_crypto::rng::SysRng;
 use secrecy::SecretString;
@@ -56,13 +57,16 @@ pub struct Connection {
 pub enum Waiting {
     NoCredit,
     KeyRefused,
+    /// The backend says this lexebot is too old, in these words.
+    UpdateRequired(String),
 }
 
 impl Waiting {
-    fn why(&self) -> &'static str {
+    fn why(&self) -> &str {
         match self {
             Self::NoCredit => "the account has no credit left",
             Self::KeyRefused => "the backend refuses this home's key",
+            Self::UpdateRequired(why) => why,
         }
     }
 }
@@ -88,6 +92,8 @@ impl Connection {
                 return Err(Waiting::NoCredit.into()),
             ToCli::Local(LocalReply::KeyRefused) =>
                 return Err(Waiting::KeyRefused.into()),
+            ToCli::Local(LocalReply::UpdateRequired { why }) =>
+                return Err(Waiting::UpdateRequired(why).into()),
             _ => bail!("lexebot didn't say who it is"),
         };
         Ok(Self {
@@ -435,8 +441,10 @@ pub async fn status(
         Ok(conn) => conn,
         Err(e) => {
             match e.downcast_ref::<Waiting>() {
-                Some(waiting) =>
-                    println!("lexebot   waiting: {}", waiting.why()),
+                Some(waiting) => {
+                    let why = helpers::shown(waiting.why());
+                    println!("lexebot   waiting: {why}");
+                }
                 None =>
                     println!("lexebot   not answering on {}", socket.display()),
             }
@@ -452,8 +460,19 @@ pub async fn status(
         sandbox_off,
         unauthentic,
         unauthentic_last,
+        version: running,
         ..
     } = &conn.about;
+    // The daemon runs the program it started with, which an update may
+    // since have replaced.
+    let shown = running
+        .as_deref()
+        .map_or("before 0.1.0".into(), helpers::shown);
+    println!("version   {shown}");
+    let this = version::VERSION;
+    if running.as_deref() != Some(this) {
+        println!("          this lexebot is {this}: `lexebot install` runs it");
+    }
     println!("log       read to {seq}");
     let mode = match mode {
         Mode::Auto => "auto: calls run without asking",
@@ -904,6 +923,7 @@ mod test {
             sandbox_off: None,
             unauthentic: 0,
             unauthentic_last: Vec::new(),
+            version: None,
         };
         let re = RecordRef {
             writer: WriterId::from_array([2; 16]),

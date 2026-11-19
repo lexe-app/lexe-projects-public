@@ -26,6 +26,7 @@ use lexe_bot_core::{
     api::HomeConfig,
     keys::{AgentSecret, HomeKey},
 };
+use secrecy::{ExposeSecret, Secret};
 
 use crate::{
     memory,
@@ -207,6 +208,22 @@ impl Start {
             lock: Some(lock),
             notify_socket: None,
         })
+    }
+
+    /// Another start of the same home, with copies of its secrets, but
+    /// neither its lock nor the service manager's socket.
+    pub fn again(&self) -> Self {
+        let secret = Secret::new(*self.secret.expose_secret());
+        let home_key = Secret::new(*self.home_key.expose_secret());
+        Self {
+            secret: AgentSecret::new(secret),
+            config: self.config.clone(),
+            home_key: HomeKey::new(home_key),
+            place: self.place.clone(),
+            limits: self.limits,
+            lock: None,
+            notify_socket: None,
+        }
     }
 }
 
@@ -421,7 +438,6 @@ mod test {
     use lexe_bot_core::ids::{AccountNumber, HomeId};
     use lexe_byte_array::ByteArray;
     use lexe_crypto::ed25519;
-    use secrecy::ExposeSecret;
 
     use super::*;
 

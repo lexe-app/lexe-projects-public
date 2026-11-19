@@ -10,7 +10,7 @@
 //! can have a route send more than a home takes.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::SocketAddr,
     sync::{
         Arc, Mutex,
@@ -43,6 +43,7 @@ use lexe_bot_core::{
     },
     ids::{AccountNumber, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
+    version,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_hex::hex;
@@ -105,8 +106,14 @@ struct Fake {
     /// Whether `home/start` answers 409 `NoCredit`, as for an account with
     /// no credit left.
     no_credit: AtomicBool,
-    /// How many starts it refused so.
+    /// Whether the backend takes this lexebot no more: `home/start`
+    /// answers 426 `UpdateRequired`, and the live socket closes with it.
+    outdated: watch::Sender<bool>,
+    /// How many starts it refused for want of credit or as too old.
     refused_starts: watch::Sender<usize>,
+    /// What each request and each of the home's sockets said its client
+    /// is, if anything.
+    clients: Mutex<BTreeSet<Option<String>>>,
     /// Whether the account was deleted.
     deleted: watch::Sender<bool>,
     /// A route whose sockets the deletion leaves open, as if their close
@@ -237,7 +244,9 @@ impl FakeBackend {
             refuse_busy: AtomicUsize::new(0),
             provider: Mutex::new(provider),
             no_credit: AtomicBool::new(false),
+            outdated: watch::channel(false).0,
             refused_starts: watch::channel(0).0,
+            clients: Mutex::new(BTreeSet::new()),
             deleted: watch::channel(false).0,
             spared: Mutex::new(None),
             after_deletion: AtomicUsize::new(0),
@@ -346,6 +355,18 @@ impl FakeBackend {
         self.state.no_credit.store(no_credit, Ordering::SeqCst);
     }
 
+    /// Takes this lexebot no more while `outdated`: `home/start` answers 426
+    /// `UpdateRequired`, and the live socket closes with it.
+    pub fn set_outdated(&self, outdated: bool) {
+        self.state.outdated.send_replace(outdated);
+    }
+
+    /// What each request and each of the home's sockets said its client is,
+    /// if anything.
+    pub fn clients(&self) -> BTreeSet<Option<String>> {
+        self.state.clients.lock().unwrap().clone()
+    }
+
     /// Deletes the account, as the backend does at once: every route but
     /// the password's two steps answers 410 `AccountDeleted`, and every
     /// socket is closed with it.
@@ -378,7 +399,7 @@ impl FakeBackend {
     }
 
     /// Waits until `home/start` has refused `starts` starts for want of
-    /// credit.
+    /// credit or as too old.
     pub async fn wait_refused_starts(&self, starts: usize) {
         let mut refused = self.state.refused_starts.subscribe();
         let _ = refused.wait_for(|refused| *refused >= starts).await;
@@ -646,6 +667,15 @@ impl Fake {
         *self.deleted.borrow()
     }
 
+    fn is_outdated(&self) -> bool {
+        *self.outdated.borrow()
+    }
+
+    /// Notes what a request or socket said its client is.
+    fn heard(&self, client: Option<String>) {
+        self.clients.lock().unwrap().insert(client);
+    }
+
     /// Whether `route`'s sockets are to be closed, the account deleted.
     fn closes(&self, route: Route) -> bool {
         self.is_deleted() && *self.spared.lock().unwrap() != Some(route)
@@ -742,6 +772,8 @@ async fn gone(
     request: Request,
     next: Next,
 ) -> Response {
+    let client = request.headers().get(version::HEADER);
+    fake.heard(client.map(|client| client.to_str().unwrap().to_owned()));
     if fake.is_deleted() {
         fake.after_deletion.fetch_add(1, Ordering::SeqCst);
         let path = request.uri().path();
@@ -872,6 +904,7 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     let Ok(start) = serde_json::from_str::<LiveStart>(first.as_str()) else {
         return;
     };
+    fake.heard(start.client.as_ref().map(ToString::to_string));
     if !fake.minted(&start.token) {
         return;
     }
@@ -887,9 +920,13 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     let mut latest = fake.latest.subscribe();
     let mut stalls = fake.stalls.subscribe();
     let stalled_at = *stalls.borrow();
+    let mut outdated = fake.outdated.subscribe();
     loop {
         if fake.closes(Route::Live) {
             return close_deleted(&mut socket).await;
+        }
+        if fake.is_outdated() {
+            return close_refused(&mut socket, too_old()).await;
         }
         let entries = {
             let inner = fake.inner.lock().unwrap();
@@ -924,6 +961,7 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
                 },
             // Closed at the loop's top.
             () = fake.until_closes(Route::Live) => (),
+            _ = outdated.wait_for(|outdated| *outdated) => (),
         }
     }
     // Stalled: holds the socket open, and reads nothing from it.
@@ -1110,6 +1148,10 @@ async fn home_start(
     if fake.no_credit.load(Ordering::SeqCst) {
         fake.refused_starts.send_modify(|refused| *refused += 1);
         return error(StatusCode::CONFLICT, BotErrorKind::NoCredit);
+    }
+    if fake.is_outdated() {
+        fake.refused_starts.send_modify(|refused| *refused += 1);
+        return (StatusCode::UPGRADE_REQUIRED, Json(too_old())).into_response();
     }
     let alarm = fake
         .inner
@@ -1424,8 +1466,11 @@ async fn authenticate(fake: &Fake, socket: &mut WebSocket) -> bool {
     let Some(Ok(Message::Text(first))) = socket.recv().await else {
         return false;
     };
-    serde_json::from_str::<TokenMessage>(first.as_str())
-        .is_ok_and(|first| fake.minted(&first.token))
+    let Ok(first) = serde_json::from_str::<TokenMessage>(first.as_str()) else {
+        return false;
+    };
+    fake.heard(first.client.as_ref().map(ToString::to_string));
+    fake.minted(&first.token)
 }
 
 /// Whether `a` and `b` are one address, as the backend compares them.
@@ -1437,13 +1482,25 @@ fn same_address(a: &str, b: &str) -> bool {
 /// with `AccountDeleted` as the reason.
 async fn close_deleted(socket: &mut WebSocket) {
     let kind = BotErrorKind::AccountDeleted;
-    let reason = ErrorResponse::new(kind, "This account was deleted.");
-    let reason = serde_json::to_string(&reason).expect("Serializes");
+    let error = ErrorResponse::new(kind, "This account was deleted.");
+    close_refused(socket, error).await;
+}
+
+/// Closes `socket` as the backend refuses: 1008, with `error` as the
+/// reason.
+async fn close_refused(socket: &mut WebSocket, error: ErrorResponse) {
+    let reason = serde_json::to_string(&error).expect("Serializes");
     let frame = CloseFrame {
         code: close_code::POLICY,
         reason: reason.into(),
     };
     let _ = socket.send(Message::Close(Some(frame))).await;
+}
+
+/// The backend's refusal of a lexebot older than it takes.
+fn too_old() -> ErrorResponse {
+    let msg = "This lexebot is too old for lexe.bot: update it";
+    ErrorResponse::new(BotErrorKind::UpdateRequired, msg)
 }
 
 /// Takes one of `count`, if any is left.

@@ -19,6 +19,7 @@ mod sandbox;
 mod secrets;
 mod sessions;
 mod unreliable;
+mod versions;
 
 use std::{sync::Arc, time::Duration};
 
