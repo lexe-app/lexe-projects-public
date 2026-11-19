@@ -2,11 +2,12 @@
 //! a test sets: each run alone, and through the agent's harness where a
 //! gate, an effect or an exposed chat is what the test is about.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use axum::http::StatusCode;
 use lexe_bot_agent::{
     agent::{AgentHarness, ModelConfig, Models},
+    computer::Computer,
     harness::{Approval, Harness, Turn, TurnControl, TurnEnd},
     provider::openai::OpenAi,
     test_utils::{
@@ -27,7 +28,7 @@ use crate::test_utils::{
     connections::FakeConnections,
     google::{
         FakeGoogle, GoogleAccount, WriteFailure,
-        gmail::{FakeAttachment, FakeMail},
+        gmail::{FakeAttachment, FakeMail, INVOICE_CSV, INVOICE_PDF},
     },
 };
 
@@ -94,9 +95,19 @@ impl World {
     /// failed.
     async fn run(&self, name: &str, input: Value) -> Result<Value, String> {
         let computer = MemoryComputer::new(ComputerState::Ready);
+        self.run_on(&computer, name, input).await
+    }
+
+    /// As [`Self::run`], on `computer`.
+    async fn run_on(
+        &self,
+        computer: &MemoryComputer,
+        name: &str,
+        input: Value,
+    ) -> Result<Value, String> {
         let mut sink = RecordingSink::default();
         let item = NodeId::from_array([1; 16]);
-        let mut cx = ToolContext::new(&computer, &mut sink, item);
+        let mut cx = ToolContext::new(computer, &mut sink, item);
         match self.tool(name).run(input, &mut cx).await {
             Ok(output) => Ok(serde_json::from_str(&output).unwrap()),
             Err(ToolError::Failed(why)) => Err(why),
@@ -291,6 +302,7 @@ fn each_gate_follows_its_input() {
         ),
         ("search_mail", json!({}), None, None),
         ("read_mail", json!({ "id": "m1" }), None, None),
+        ("save_attachment", json!({}), ask, None),
         ("draft_mail", json!({}), ask, None),
         ("send_mail", json!({}), signed, signed),
         ("list_calendars", json!({}), None, None),
@@ -336,6 +348,7 @@ fn each_tool_classifies_itself() {
     let expected = [
         "search_mail",
         "read_mail",
+        "save_attachment",
         "list_calendars",
         "list_events",
         "update_event",
@@ -426,9 +439,17 @@ async fn a_strangers_text_exposes_the_chat() {
 async fn without_a_connection_a_tool_says_to_offer_one() {
     let world = World::new().await;
     world.connect(&ada(), &[Grant::Calendar], CALENDAR);
-    let mail = ["search_mail", "read_mail", "draft_mail", "send_mail"];
+    let mail = [
+        "search_mail",
+        "read_mail",
+        "save_attachment",
+        "draft_mail",
+        "send_mail",
+    ];
     let input = json!({
         "id": "m1",
+        "attachment": 1,
+        "path": "plan.pdf",
         "to": "bob@example.com",
         "subject": "Hi",
         "text": "Hi",
@@ -720,7 +741,7 @@ async fn a_search_tells_the_mails_apart() {
 }
 
 /// A read takes the text part, or the HTML part as text without one, and
-/// lists each attachment, which it never fetches.
+/// lists each attachment by its position, which it never fetches.
 #[tokio::test]
 async fn a_read_takes_the_text_or_the_html() {
     let world = World::ada().await;
@@ -739,6 +760,7 @@ async fn a_read_takes_the_text_or_the_html() {
     let read = world.run("read_mail", json!({ "id": "m1" })).await.unwrap();
     assert_eq!(read["text"], json!({ "untrusted": "The text part" }));
     let attachment = json!({
+        "position": 1,
         "name": { "untrusted": "plan.pdf" },
         "type": { "untrusted": "application/pdf" },
         "size": 52_100,
@@ -798,6 +820,108 @@ async fn a_mail_that_instructs_is_framed() {
     assert_eq!(fields, expected);
     assert_eq!(read["text"], json!({ "untrusted": text }));
     assert_eq!(read["subject"], json!({ "untrusted": subject }));
+}
+
+/// An attachment is saved by its position in a read's list, byte for byte,
+/// whether its content was apart or in its part; the result echoes nothing
+/// of the sender's but its type, framed.
+#[tokio::test]
+async fn an_attachment_is_saved_by_position() {
+    let world = World::ada().await;
+    world.google.add_mail(&ada(), FakeMail::invoice("m1"));
+    let read = world.run("read_mail", json!({ "id": "m1" })).await.unwrap();
+    let listed = read["attachments"].as_array().unwrap().iter();
+    let listed = listed.map(|a| (&a["position"], &a["name"]["untrusted"]));
+    let pdf = (&json!(1), &json!("invoice-42.pdf"));
+    let csv = (&json!(2), &json!("invoice-42.csv"));
+    assert_eq!(listed.collect::<Vec<_>>(), [pdf, csv]);
+
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let saves = [
+        (1, "~/mail/invoice.pdf", "application/pdf", INVOICE_PDF),
+        (2, "mail/invoice.csv", "text/csv", INVOICE_CSV),
+    ];
+    for (position, path, media_type, content) in saves {
+        let input = json!({ "id": "m1", "attachment": position, "path": path });
+        let saved = world.run_on(&computer, "save_attachment", input).await;
+        let expected = json!({
+            "account": "ada@example.com",
+            "saved": path,
+            "type": { "untrusted": media_type },
+            "size": content.len(),
+        });
+        assert_eq!(saved.unwrap(), expected);
+    }
+    assert_eq!(computer.file("mail/invoice.pdf").unwrap(), INVOICE_PDF);
+    assert_eq!(computer.file("mail/invoice.csv").unwrap(), INVOICE_CSV);
+}
+
+/// A save never replaces a file, whatever the path names it by.
+#[tokio::test]
+async fn an_attachment_is_never_saved_over_a_file() {
+    let world = World::ada().await;
+    world.google.add_mail(&ada(), FakeMail::invoice("m1"));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let script = b"echo hi\n";
+    computer
+        .write(Path::new("bin/run.sh"), script)
+        .await
+        .unwrap();
+
+    for path in ["~/bin/run.sh", "bin/run.sh"] {
+        let input = json!({ "id": "m1", "attachment": 2, "path": path });
+        let why = world.run_on(&computer, "save_attachment", input).await;
+        let expected = format!(
+            "Nothing was saved: {path} exists already. Save to a path where \
+             nothing is"
+        );
+        assert_eq!(why.unwrap_err(), expected);
+    }
+    assert_eq!(computer.file("bin/run.sh").unwrap(), script);
+}
+
+/// A save names one attachment of a mail there is, in a position read_mail
+/// lists, of a size a write takes, and refuses any other before writing.
+#[tokio::test]
+async fn a_save_refuses_what_it_cant_save() {
+    let world = World::ada().await;
+    world.google.add_mail(&ada(), FakeMail::invoice("m1"));
+    world
+        .google
+        .add_mail(&ada(), FakeMail::new("m2", "bob@example.com", "Hi", ""));
+    let mut large = FakeMail::new("m3", "bob@example.com", "Scan", "");
+    large.attachments.push(FakeAttachment {
+        data: vec![0; usize::try_from(MAX_WRITE).unwrap() + 1],
+        ..FakeAttachment::new("scan.tiff", "image/tiff", &[])
+    });
+    world.google.add_mail(&ada(), large);
+    let computer = MemoryComputer::new(ComputerState::Ready);
+
+    let position = "`attachment` is a position in read_mail's list, from 1";
+    let past = "The mail has no attachment 3: it has 2, which read_mail \
+                numbers from 1";
+    let too_large = format!(
+        "The attachment is {} bytes, more than the {MAX_WRITE} that \
+         save_attachment can save",
+        MAX_WRITE + 1
+    );
+    let cases = [
+        ("m1", json!(0), position),
+        ("m1", json!(1.5), position),
+        ("m1", json!(3), past),
+        ("m2", json!(1), "The mail has no attachments"),
+        ("m3", json!(1), too_large.as_str()),
+        ("nope", json!(1), "Google has nothing by that id"),
+    ];
+    for (id, attachment, expected) in cases {
+        let input = json!({ "id": id, "attachment": attachment, "path": "a" });
+        let why = world.run_on(&computer, "save_attachment", input).await;
+        assert_eq!(why.unwrap_err(), expected, "{id} {attachment}");
+    }
+    assert_eq!(computer.file("a"), None);
+    // The scan was refused by its size, before its content was fetched.
+    let calls = world.google.calls();
+    assert!(calls.iter().all(|call| !call.contains("/attachments/")));
 }
 
 /// A reply joins the thread of the mail it answers, naming it in its
