@@ -23,9 +23,12 @@ fn routine(home: HomeId, schedule: Schedule, prompt: &str) -> Routine {
     }
 }
 
-fn daily_at_nine() -> Schedule {
+/// A daily schedule at the hour twelve hours from now, which no test runs
+/// long enough to reach.
+fn daily_far_off() -> Schedule {
+    let hour = (time::now_secs() / 3600 + 12) % 24;
     Schedule::Cron {
-        expr: "0 9 * * *".to_owned(),
+        expr: format!("0 {hour} * * *"),
         tz: "UTC".to_owned(),
     }
 }
@@ -54,7 +57,7 @@ async fn a_routine_fires_and_leaves_its_alarm() {
 
     let at = time::now_ms() + 300;
     let once = routine(home, Schedule::At { at }, "Check the news");
-    let daily = routine(home, daily_at_nine(), "Good morning");
+    let daily = routine(home, daily_far_off(), "Good morning");
     let bad = Schedule::Cron {
         expr: "61 * * * *".to_owned(),
         tz: "UTC".to_owned(),
@@ -80,6 +83,13 @@ async fn a_routine_fires_and_leaves_its_alarm() {
             chat,
             &["user: Check the news", "assistant: Here is the news"],
         )
+        .await;
+    // A stop while the run's turn is open would leave an alarm at once, for
+    // the turn to go on, so the home stops only once the run has ended.
+    world
+        .until("the run's end", |model| {
+            (!model.running(&chat)).then_some(())
+        })
         .await;
     let model = world.model();
     let first = model.path(&chat)[0].clone();
@@ -166,7 +176,7 @@ async fn a_failed_alarm_update() {
     let home = world.home;
     world.backend.refuse_alarms(3);
     let (running, _) = world.start(Vec::new()).await;
-    let daily = routine(home, daily_at_nine(), "Good morning");
+    let daily = routine(home, daily_far_off(), "Good morning");
     let re = world.request(Request::Routine(daily.clone()));
     world.answered(re).await;
     let next = schedule::next_fire(&daily, time::now_ms()).unwrap() / 1000;
