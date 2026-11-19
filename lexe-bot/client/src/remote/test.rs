@@ -251,6 +251,9 @@ struct Servers {
     /// and counts those answered.
     hold_homes: bool,
     homes_reads: u32,
+    /// Holds the answers to reads of the account, made as each came, until
+    /// cleared, as a network that delivers one late does.
+    hold_homes_answers: bool,
     /// How many reads of the account to refuse, as a server out of service
     /// would.
     refuse_account_reads: u32,
@@ -2240,7 +2243,9 @@ impl Platform for TestPlatform {
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>> {
         let now = self.now_ms() / 1000;
         let servers = self.servers.clone();
-        Box::pin(async move {
+        let shared = servers.clone();
+        let homes_read = request.url.ends_with("/v1/account");
+        let answer = async move {
             let signup = request.url.ends_with("/v1/signup");
             if signup && servers.lock().unwrap().panic_on_signup {
                 panic!("there is no reactor running");
@@ -2288,6 +2293,14 @@ impl Platform for TestPlatform {
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
             Ok(response)
+        };
+        // A held read's answer, made as the read came, lands once released.
+        Box::pin(async move {
+            let answer = answer.await;
+            while homes_read && shared.lock().unwrap().hold_homes_answers {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            answer
         })
     }
 
@@ -3429,6 +3442,98 @@ async fn a_deletion_stops_waiting_for_the_log() {
     client.dispatch(delete());
     watch.until("gone", |w| !shows(laptop)(w)).await;
     assert_eq!(platform.servers().deleted_homes, [laptop]);
+}
+
+/// A listing kept from before a deletion, which the client acts on again
+/// once its replica catches up, deletes the home no second time.
+#[tokio::test]
+async fn a_kept_listing_deletes_a_home_once() {
+    let (client, platform, mut watch, laptop) = laptop_shown().await;
+    let reads = platform.servers().homes_reads;
+    servers_hold(&platform, "a listing", |s| s.homes_reads > reads + 1).await;
+    platform.servers().hold_homes = true;
+    client.dispatch(delete_laptop(laptop));
+    watch.until("gone", |w| !shows(laptop)(w)).await;
+    assert_eq!(platform.servers().deleted_homes, [laptop]);
+
+    // The live log reconnects, and the client acts on the kept listing.
+    platform.servers().live.clear();
+    servers_hold(&platform, "live again", |s| !s.live.is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(platform.servers().deleted_homes, [laptop]);
+}
+
+/// A listing read before a deletion, which lands after it, deletes the
+/// home no second time; one that no longer names the home ends the wait.
+#[tokio::test]
+async fn a_late_listing_deletes_a_home_once() {
+    let (client, platform, _watch, laptop) = laptop_shown().await;
+    let reads = platform.servers().homes_reads;
+    platform.servers().hold_homes_answers = true;
+    servers_hold(&platform, "a read", |s| s.homes_reads > reads).await;
+    client.dispatch(delete_laptop(laptop));
+    servers_hold(&platform, "the deletion", |s| !s.deleted_homes.is_empty())
+        .await;
+
+    let deleted = || {
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            account.state.deleted.clone()
+        })
+    };
+    let noted = async || deleted() == BTreeSet::from([laptop]);
+    poll_until("the deletion noted", noted).await;
+    platform.servers().hold_homes_answers = false;
+    poll_until("the wait ended", async || deleted().is_empty()).await;
+    assert_eq!(platform.servers().deleted_homes, [laptop]);
+}
+
+/// A restart forgets what the session deleted, so a retired home that the
+/// server lists still, as when its deletion didn't take, is deleted once.
+#[tokio::test]
+async fn a_restart_deletes_a_listed_home_once() {
+    let (client, platform, mut watch, laptop) = laptop_shown().await;
+    client.dispatch(delete_laptop(laptop));
+    watch.until("gone", |w| !shows(laptop)(w)).await;
+    let put = PutHomeRequest {
+        kind: HomeKind::Machine,
+        name: "Laptop".to_owned(),
+    };
+    platform.servers().homes.insert(laptop, put);
+    let reads = platform.servers().homes_reads;
+    servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
+    assert_eq!(platform.servers().deleted_homes, [laptop]);
+    drop(watch);
+    drop(client);
+
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready", Watch::ready).await;
+    servers_hold(&platform, "the deletion again", |s| {
+        s.deleted_homes == [laptop, laptop]
+    })
+    .await;
+    let reads = platform.servers().homes_reads;
+    servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
+    assert_eq!(platform.servers().deleted_homes, [laptop, laptop]);
+}
+
+/// A device signed up, with machine home "Laptop" shown.
+async fn laptop_shown() -> (Client, Arc<TestPlatform>, Watch, HomeId) {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let writer = Writer::of(&client);
+    let laptop = machine_home(&platform, &writer, "Laptop", false);
+    watch.until("the laptop", shows(laptop)).await;
+    (client, platform, watch, laptop)
+}
+
+fn delete_laptop(laptop: HomeId) -> Intent {
+    Intent::DeleteHome {
+        home: laptop.to_string(),
+        name: "Laptop".to_owned(),
+    }
 }
 
 /// A device signed in afresh never lists a home that the log retires a page

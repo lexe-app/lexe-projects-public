@@ -191,6 +191,7 @@ impl Ctx {
             Ok(()) => {
                 self.update_account(|account| {
                     account.state.deletions.remove(&home);
+                    account.state.deleted.insert(home);
                     account.state.home_states.remove(&home);
                 });
             }
@@ -227,14 +228,20 @@ impl Ctx {
             account.state.deleted_desktops = deleted.collect();
         });
         // A machine home the log retired, which the server still lists, as
-        // when the app closed before it was deleted, is deleted now.
+        // when the app closed before it was deleted, is deleted now. One this
+        // session deleted is left alone while a listing names it, as one
+        // read before the deletion does.
         let undeleted = self.update_account(|account| {
             let state = &mut account.state;
+            state
+                .deleted
+                .retain(|home| homes.iter().any(|h| h.home == *home));
             let homes = homes.iter().filter(|h| h.kind == HomeKind::Machine);
             let retired = homes.filter(|h| {
                 let found = state.model.home(&h.home);
                 found.is_some_and(|found| found.retired)
                     && !state.deletions.contains_key(&h.home)
+                    && !state.deleted.contains(&h.home)
             });
             let retired = retired.map(|h| h.home).collect::<Vec<_>>();
             for home in &retired {

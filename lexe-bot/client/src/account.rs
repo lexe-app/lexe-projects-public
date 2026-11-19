@@ -175,6 +175,10 @@ pub(crate) struct AccountState {
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
+    /// The machine homes this session deleted from the server. A listing
+    /// read before a deletion may still name its home, so none is deleted
+    /// again until a listing doesn't.
+    pub deleted: BTreeSet<HomeId>,
     /// The models a user may choose.
     pub models: Vec<ModelView>,
     /// Where the copy of the log is, as the backend reports it.
@@ -332,6 +336,7 @@ impl AccountState {
             sandboxes: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             deletions: BTreeMap::new(),
+            deleted: BTreeSet::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
             first_sync: false,
