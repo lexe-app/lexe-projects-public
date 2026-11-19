@@ -49,6 +49,7 @@ let
       "gcc-wrapper"
       "git"
       "gnumake"
+      "poppler-utils"
       "python3"
       "vim"
     ]

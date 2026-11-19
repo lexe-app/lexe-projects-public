@@ -303,7 +303,13 @@ in
     openssl
     openssl.dev
     pkg-config
-    python3
+    # Readers for the documents the agent saves, such as mail's
+    # attachments: `pdftotext` and pypdf for PDFs, openpyxl for spreadsheets.
+    poppler-utils
+    (python3.withPackages (ps: [
+      ps.openpyxl
+      ps.pypdf
+    ]))
     ripgrep
     tmux
     unzip
