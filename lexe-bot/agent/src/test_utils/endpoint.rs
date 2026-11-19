@@ -188,6 +188,12 @@ impl ScriptedEndpoint {
         self.shared.replies.lock().unwrap().len()
     }
 
+    /// Adds `replies` to the script's end, as for a reply that names what
+    /// an earlier call found.
+    pub fn push(&self, replies: impl IntoIterator<Item = Reply>) {
+        self.shared.replies.lock().unwrap().extend(replies);
+    }
+
     /// Waits until the clients of `n` stalled responses have hung up.
     pub async fn hangups(&self, n: usize) {
         while self.shared.hangups.load(Ordering::SeqCst) < n {
