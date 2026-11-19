@@ -113,7 +113,9 @@ pub enum Body {
         chat: ChatId,
         home: HomeId,
         title: String,
-        /// `None` for the account's default.
+        /// The model the chat runs on, which its home records at its first
+        /// turn and only `set_model` changes. Until then `None`, and the chat
+        /// follows the account's default.
         model: Option<ModelId>,
         re: Option<RecordRef>,
     },
@@ -234,8 +236,8 @@ pub enum HomeKind {
 /// Account-wide preferences.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
-    /// The model a chat uses unless it names its own; `None` for the
-    /// provider's default.
+    /// The model a chat starts on unless its request names another; `None`
+    /// for the provider's default.
     pub model: Option<ModelId>,
     pub mode: Mode,
     /// Whether homes may work with nobody present: routines, and waking

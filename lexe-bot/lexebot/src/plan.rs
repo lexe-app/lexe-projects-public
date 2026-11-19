@@ -6,7 +6,9 @@
 //! the home acks every request that joined the turn.
 //!
 //! - Before the turn runs, the home writes what the request asks for: the chat,
-//!   the step back of an edit or a regeneration, the user node.
+//!   the step back of an edit or a regeneration, the user node. A chat keeps
+//!   the model it last used, so a chat that names none first records the model
+//!   its turn runs on.
 //! - A `send` that follows it, before any request that would move the head,
 //!   joins it as a steer, if the harness takes it before the turn ends. Other
 //!   turn requests wait for their own turn.
@@ -30,15 +32,15 @@ use lexe_bot_core::{
 };
 use lexe_crypto::{ed25519, rng::Crng};
 
-use crate::{home::Home, log::HeadMove, time};
+use crate::{home::Home, log::HeadMove, tap::Tap, time};
 
 /// What a chat's lane may need besides the model.
 pub struct Rules<'a> {
     pub home: HomeId,
     /// The account key, which signs signed approvals.
     pub account_pk: &'a ed25519::PublicKey,
-    /// The models a chat may choose.
-    pub models: &'a [ModelId],
+    /// The provider's models, which a chat may choose, and its default.
+    pub tap: &'a Tap,
 }
 
 impl<'a> Rules<'a> {
@@ -46,8 +48,25 @@ impl<'a> Rules<'a> {
         Self {
             home: home.id(),
             account_pk: &home.config.account_pk,
-            models: home.tap.models(),
+            tap: &home.tap,
         }
+    }
+
+    /// The model a turn runs on: the first of `chat_model` and the account's
+    /// setting that the provider serves, else the provider's default. A chat
+    /// keeps naming a model the provider stops serving, as a list that is
+    /// short for a moment must not unpin it for good.
+    pub fn turn_model(
+        &self,
+        model: &Model,
+        chat_model: Option<&ModelId>,
+    ) -> ModelId {
+        let setting = model.settings().and_then(|s| s.model.as_ref());
+        let served = [chat_model, setting]
+            .into_iter()
+            .flatten()
+            .find(|wanted| self.tap.models().contains(wanted));
+        self.tap.model(served)
     }
 }
 
@@ -77,7 +96,8 @@ pub struct Answers {
 pub struct TurnPlan {
     /// The turn request that opened it.
     pub opener: PendingRequest,
-    /// To write first: the chat, a step back, the opener's user node.
+    /// To write first: the chat or its model, a step back, the opener's
+    /// user node.
     pub prepare: Vec<Body>,
     /// The `approve` that continues it at its gated call.
     pub approval: Option<(RecordRef, Approval)>,
@@ -345,7 +365,7 @@ fn turn(
     rng: &mut impl Crng,
 ) -> Step {
     let head = model.chat(&chat).and_then(|chat| chat.head);
-    let (prepare, message) =
+    let (mut prepare, message) =
         match prepare(model, rules, chat, opener, head, moved, rng) {
             Ok(prepared) => prepared,
             Err(why) => return Step::Now(helpers::refuse(opener, why)),
@@ -397,6 +417,10 @@ fn turn(
             None => (),
         }
     }
+
+    // A chat that names no model records its turn's first. That record isn't
+    // the opener's, so it joins only after the gate's check above.
+    prepare.splice(0..0, helpers::keep_model(model, rules, chat));
 
     Step::Now(Plan::Turn(Box::new(TurnPlan {
         opener: opener.clone(),
@@ -455,11 +479,14 @@ fn prepare(
         } => {
             let mut bodies = Vec::new();
             if model.chat(&chat).is_none() {
+                let chosen = wanted
+                    .clone()
+                    .unwrap_or_else(|| rules.turn_model(model, None));
                 bodies.push(Body::Chat {
                     chat,
                     home: rules.home,
                     title: helpers::title(text),
-                    model: wanted.clone(),
+                    model: Some(chosen),
                     re: None,
                 });
             }
@@ -625,7 +652,7 @@ mod helpers {
             Request::Rename { title, .. } =>
                 (title.clone(), chat.model.clone()),
             Request::SetModel { model: wanted, .. } => {
-                if !rules.models.contains(wanted) {
+                if !rules.tap.models().contains(wanted) {
                     return Some(Answers::refused(
                         [pending.re],
                         "No such model",
@@ -643,6 +670,23 @@ mod helpers {
             re: Some(pending.re),
         };
         Some(Answers::done(pending.re, vec![body]))
+    }
+
+    /// The record that keeps `chat` on the model its turn runs on, if it
+    /// names none yet.
+    pub(super) fn keep_model(
+        model: &Model,
+        rules: &Rules<'_>,
+        chat: ChatId,
+    ) -> Option<Body> {
+        let chat = model.chat(&chat).filter(|chat| chat.model.is_none())?;
+        Some(Body::Chat {
+            chat: chat.id,
+            home: chat.home,
+            title: chat.title.clone(),
+            model: Some(rules.turn_model(model, None)),
+            re: None,
+        })
     }
 
     /// `node`, if it is a user message on `chat`'s path.

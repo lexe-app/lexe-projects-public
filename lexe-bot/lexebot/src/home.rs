@@ -29,7 +29,7 @@ use crate::{
     lanes::LaneKey,
     log::{AppendError, HomeLog},
     pairing::Pairing,
-    plan::Answers,
+    plan::{Answers, Rules},
     secrets::Secrets,
     start::Place,
     tap::Tap,
@@ -139,11 +139,7 @@ impl Home {
         opener: Option<&PendingRequest>,
     ) -> Turn {
         let path = model.path(chat).into_iter().cloned().collect();
-        let settings = model.settings();
-        let wanted = model
-            .chat(chat)
-            .and_then(|chat| chat.model.as_ref())
-            .or_else(|| settings.and_then(|settings| settings.model.as_ref()));
+        let wanted = model.chat(chat).and_then(|chat| chat.model.as_ref());
         // The run of a routine with `auto` goes ahead without asking, and
         // any other turn asks as the settings say.
         let mode = match opener.is_some_and(|opener| opener.auto) {
@@ -154,7 +150,7 @@ impl Home {
         Turn {
             path,
             prompt,
-            model: self.tap.model(wanted),
+            model: Rules::of(self).turn_model(model, wanted),
             mode,
         }
     }
