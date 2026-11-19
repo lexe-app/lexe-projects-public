@@ -23,7 +23,6 @@ use lexe_bot_core::log::{
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
-    api::Desktop,
     key_service::{
         Deposit, DepositKeyRequest, DepositKeyResponse, DepositResponse,
         DepositState, RecordsRequest, RecordsResponse,
@@ -37,7 +36,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::Working,
-    remote::{Ctx, TaskError, cloud::Attested},
+    remote::{
+        Ctx, TaskError,
+        cloud::{Attested, Desktop},
+    },
     view::ErrorView,
 };
 

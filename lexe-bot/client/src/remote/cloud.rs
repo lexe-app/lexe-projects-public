@@ -17,20 +17,19 @@ use std::{
 use dcap_qvl::QuoteCollateralV3;
 use der::Decode;
 use lexe_bot_core::{
-    api::{BotErrorKind, Empty, HomeConfig, HomeStatus, PutDesktopRequest},
+    api::{
+        BotErrorKind, DesktopState, Empty, HomeConfig, HomeStatus,
+        PutDesktopRequest,
+    },
     ids::HomeId,
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::ReleasePolicy;
 use lexe_cloud_core::{
-    api::{
-        AuthRequest, AuthResponse, Desktop, DesktopState, Placement,
-        SignedPayload, SignedRequest,
-    },
+    api::{AuthRequest, AuthResponse, Placement, SignedPayload, SignedRequest},
     attest::{AttestationDoc, Nonce},
     hostd_api::{
         HostdErrorKind, ProvisionRequest, ProvisionWait, TenantService,
-        TenantState, TenantStatus,
     },
     ids::{DataDiskId, InstanceId, TenantId},
     key_service::TargetPolicy,
@@ -65,6 +64,40 @@ struct RelayedAttestation {
     /// What lexe.cloud trusts, whose proof and revocations a client checks
     /// against its own pinned log.
     policy: TrustPolicy,
+}
+
+/// lexe.cloud's `Desktop`, as `GET /api/v1/desktop` answers: only the
+/// fields the client uses, with room for a state a later lexe.cloud adds.
+#[derive(Deserialize)]
+pub(super) struct Desktop {
+    pub instance_id: InstanceId,
+    pub data_disk_id: DataDiskId,
+    pub state: DesktopState,
+    pub placement: Option<Placement>,
+}
+
+/// hostd's `TenantStatus`, as lexe.cloud's relay passes it: only the fields
+/// the client uses.
+#[derive(Deserialize)]
+struct TenantStatus {
+    tenant_id: TenantId,
+    #[serde(flatten)]
+    state: TenantState,
+}
+
+/// hostd's `TenantState`, with room for a state a later hostd adds.
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum TenantState {
+    WaitingForDisk,
+    Starting,
+    Running,
+    Failed {
+        message: String,
+    },
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A host that passed verification.
@@ -302,10 +335,12 @@ impl Ctx {
         Ok(())
     }
 
-    /// The desktop, once its host is ready to be provisioned.
+    /// The desktop, once its host is ready to be provisioned. A state this
+    /// version doesn't know, as a later lexe.cloud may add, is not ready.
     async fn placed(&self) -> Result<(Desktop, Placement), TaskError> {
         let polls =
             Self::PLACEMENT_TIMEOUT.as_secs() / Self::PLACEMENT_POLL.as_secs();
+        let mut unknown = false;
         for _ in 0..polls {
             self.check_current()?;
             let token = self.cloud_token().await?;
@@ -316,11 +351,18 @@ impl Ctx {
                     "No host can run the cloud home yet",
                 ));
             }
+            unknown = desktop.state == DesktopState::Unknown;
             let ready = desktop.placement.clone().filter(|p| p.host_ready);
-            if let Some(placement) = ready {
+            if let Some(placement) = ready.filter(|_| !unknown) {
                 return Ok((desktop, placement));
             }
             self.platform.sleep(Self::PLACEMENT_POLL).await;
+        }
+        if unknown {
+            return Err(TaskError::other(
+                "lexe.cloud says the cloud home is in a state this version \
+                 of lexe.bot doesn't know: update lexe.bot",
+            ));
         }
         Err(TaskError::other(
             "The cloud home's host took too long to start",
@@ -529,8 +571,10 @@ impl Ctx {
                     Err(_) => continue,
                 };
                 match state {
-                    TenantState::WaitingForDisk | TenantState::Starting =>
-                        continue,
+                    // A state a later hostd adds isn't known to be open.
+                    TenantState::WaitingForDisk
+                    | TenantState::Starting
+                    | TenantState::Unknown => continue,
                     TenantState::Running => {
                         let stored = ctx
                             .platform

@@ -283,6 +283,14 @@ struct Servers {
     /// The provisioned tenant, as its host has it: waiting for its disk
     /// until [`Servers::attach_blank_disk`].
     tenant: Option<TenantState>,
+    /// Answers the desktop as a later lexe.cloud might: in a state and tier
+    /// this version doesn't know, with a field it doesn't know, its host
+    /// ready.
+    later_desktop: bool,
+    /// Answers the tenant as a later hostd might: without the fields the
+    /// client doesn't use, with one it doesn't know, and while it waits for
+    /// its disk, in a state it doesn't know.
+    later_hostd: bool,
     /// Panics on a sign-up, as a runtime without IO makes a request do.
     panic_on_signup: bool,
 }
@@ -1367,7 +1375,7 @@ impl Servers {
         let host = self.host.get_or_insert_with(FakeHost::new);
         self.placing = self.placing.saturating_sub(1);
         let ready = self.placing == 0;
-        Ok(json!(Desktop {
+        let mut desktop = json!(Desktop {
             instance_id: host.instance,
             data_disk_id: host.data_disk,
             tier: Tier::Shared,
@@ -1385,7 +1393,14 @@ impl Servers {
             created_at: 0,
             sponsored_by: None,
             unattended: false,
-        }))
+        });
+        if self.later_desktop {
+            desktop["state"] = json!("frozen");
+            desktop["tier"] = json!("gpu");
+            desktop["region"] = json!("eu-west");
+            desktop["placement"]["host_ready"] = json!(true);
+        }
+        Ok(desktop)
     }
 
     /// The desktop's host's document for `nonce`.
@@ -1540,7 +1555,7 @@ impl Servers {
         let (Some(host), Some(state)) = (&self.host, &self.tenant) else {
             return Err(refused(409, BotErrorKind::NotFound, "Not awake"));
         };
-        Ok(json!(TenantStatus {
+        let mut status = json!(TenantStatus {
             tenant_id: host.tenant,
             instance_id: host.instance,
             data_disk_id: host.data_disk,
@@ -1548,7 +1563,18 @@ impl Servers {
             service: None,
             state: state.clone(),
             since: 0,
-        }))
+        });
+        if self.later_hostd {
+            let fields = status.as_object_mut().unwrap();
+            for unused in ["instance_id", "data_disk_id", "slot", "since"] {
+                fields.remove(unused);
+            }
+            fields.insert("gpu".to_owned(), json!(false));
+            if *state == TenantState::WaitingForDisk {
+                fields.insert("state".to_owned(), json!("migrating"));
+            }
+        }
+        Ok(status)
     }
 }
 
@@ -7712,6 +7738,57 @@ async fn shows_a_tenant_that_failed() {
             matches!(state(w), Some(HomeState::Waking { .. }))
         })
         .await;
+}
+
+/// A desktop that a later lexe.cloud reports in a state this version
+/// doesn't know is read all the same, and taken as not ready, though its
+/// host is: the wake goes on once it is in a state this version knows.
+#[tokio::test]
+async fn waits_out_a_later_lexe_clouds_desktop_state() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+
+    platform.servers().later_desktop = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    // Past a poll of the desktop.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(platform.servers().provisioned.is_empty());
+    let waking = |w: &Watch| {
+        let state = w.homes.first().map(|h| &h.state);
+        matches!(state, Some(HomeState::Waking { .. }))
+    };
+    watch.until("waking", waking).await;
+
+    platform.servers().later_desktop = false;
+    provisioned(&platform, 1).await;
+}
+
+/// A later hostd's tenant status, without the fields the client doesn't
+/// use and in a state it doesn't know, is followed until the tenant runs.
+#[tokio::test]
+async fn follows_a_later_hostds_tenant() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+
+    platform.servers().later_hostd = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    // Past a few of the follower's reads.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!knows_disk(&platform).await);
+
+    platform.servers().attach_blank_disk();
+    until_disk_known(&platform).await;
 }
 
 /// A home that has written, whose disk this device never saw open, is

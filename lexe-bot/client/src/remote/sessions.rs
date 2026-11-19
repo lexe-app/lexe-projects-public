@@ -11,14 +11,13 @@ use std::{collections::BTreeSet, time::Duration};
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_util::{StreamExt, stream};
 use lexe_bot_core::{
-    api::{BotErrorKind, Empty, HomeStatus, TokenMessage},
+    api::{BotErrorKind, DesktopState, Empty, HomeStatus, TokenMessage},
     ids::{AccountNumber, HomeId},
     log::{Body, HomeKind},
     session::{
         ClientEvent, ClientSession, PairError, RunState, ToClient, ToHome,
     },
 };
-use lexe_cloud_core::api::DesktopState;
 use lexe_crypto::rng::SysRng;
 use serde::{Deserialize, Serialize};
 

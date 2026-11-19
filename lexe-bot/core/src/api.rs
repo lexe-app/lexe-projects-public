@@ -91,7 +91,9 @@
 use std::{collections::BTreeMap, fmt};
 
 use lexe_cloud_core::{
-    api::{DesktopState, SignedRequest as CloudSignedRequest},
+    api::{
+        DesktopState as CloudDesktopState, SignedRequest as CloudSignedRequest,
+    },
     keys::UserPk,
 };
 use lexe_crypto::ed25519;
@@ -956,6 +958,39 @@ pub struct HomeStatus {
     /// broke, by an operator, or found gone at lexe.cloud.
     #[serde(default)]
     pub deleted: Option<DeletedDesktop>,
+}
+
+/// Where a cloud home's desktop is in its life: lexe.cloud's
+/// `DesktopState`, by the same names, with room for a state a later
+/// lexe.cloud adds, which lexe.cloud's own lacks.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopState {
+    /// The account has a desktop, but no host can run it yet.
+    ComingSoon,
+    /// No host runs it; its data disk is detached.
+    Asleep,
+    /// Placed on a host that is booting or attaching its data disk.
+    Waking,
+    /// Its host is ready for the client to provision it.
+    Awake,
+    /// Its host is stopping it and detaching its data disk.
+    Sleeping,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<CloudDesktopState> for DesktopState {
+    fn from(state: CloudDesktopState) -> Self {
+        match state {
+            CloudDesktopState::ComingSoon => Self::ComingSoon,
+            CloudDesktopState::Asleep => Self::Asleep,
+            CloudDesktopState::Waking => Self::Waking,
+            CloudDesktopState::Awake => Self::Awake,
+            CloudDesktopState::Sleeping => Self::Sleeping,
+        }
+    }
 }
 
 /// A cloud home's desktop, deleted with its files; the home and its chats
@@ -2056,6 +2091,34 @@ mod test {
             },
             json!({ "kind": "machine", "name": "Max's MacBook" }),
         );
+    }
+
+    /// A client built now reads a home whose desktop is in a state a later
+    /// lexe.cloud adds, and each state lexe.cloud has now by its own name.
+    #[test]
+    fn a_later_desktop_state_reads_as_unknown() {
+        let home = json!({
+            "home": "01".repeat(16),
+            "kind": "cloud",
+            "name": "Cloud",
+            "connected": false,
+            "desktop": "frozen",
+        });
+        let home = serde_json::from_value::<HomeStatus>(home).unwrap();
+        assert_eq!(home.desktop, Some(DesktopState::Unknown));
+
+        let states = [
+            CloudDesktopState::ComingSoon,
+            CloudDesktopState::Asleep,
+            CloudDesktopState::Waking,
+            CloudDesktopState::Awake,
+            CloudDesktopState::Sleeping,
+        ];
+        for state in states {
+            let json = serde_json::to_value(state).unwrap();
+            let ours = serde_json::from_value::<DesktopState>(json.clone());
+            assert_eq!(ours.unwrap(), DesktopState::from(state), "{json}");
+        }
     }
 
     #[test]
