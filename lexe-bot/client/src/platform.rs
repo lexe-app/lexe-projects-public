@@ -29,6 +29,11 @@ impl Lease {
     }
 }
 
+/// The secret that is this device: its writer id and signing key. It stays
+/// on the device that made it, out of backups and transfers, so that a
+/// device restored from one is another device. The account's seed travels.
+pub const DEVICE_SECRET: &str = "device";
+
 /// The longest an HTTP request may take, its body read.
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest opening a WebSocket may take.

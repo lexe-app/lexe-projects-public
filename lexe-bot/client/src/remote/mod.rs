@@ -47,7 +47,7 @@ use crate::{
     config::Config,
     intent::Intent,
     keys::{Device, Keys},
-    platform::{BoxFuture, Lease, Platform, PlatformError},
+    platform::{BoxFuture, DEVICE_SECRET, Lease, Platform, PlatformError},
     remote::{
         accounts::{AwaitingCode, EmailFlow},
         http::{ApiError, Http},
@@ -527,7 +527,7 @@ impl Ctx {
 
     // --- Storage --- //
 
-    const DEVICE: &str = "device";
+    const DEVICE: &str = DEVICE_SECRET;
     const ACCOUNT: &str = "account";
     const SEED: &str = "seed";
     /// How often storage that another client holds up is tried again.

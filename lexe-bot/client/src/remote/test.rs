@@ -105,8 +105,9 @@ use crate::{
     credit,
     intent::{Intent, Secret},
     platform::{
-        BoxFuture, HttpRequest, HttpResponse, Kept, KeptData, Lease, Method,
-        Platform, PlatformError, Socket, SocketMessage, native::NativePlatform,
+        BoxFuture, DEVICE_SECRET, HttpRequest, HttpResponse, Kept, KeptData,
+        Lease, Method, Platform, PlatformError, Socket, SocketMessage,
+        native::NativePlatform,
     },
     update::Update,
     view::{
@@ -7430,6 +7431,48 @@ async fn stops_once_a_newer_tab_opens_storage() {
     client.dispatch(Intent::Lock);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(matches!(watch.session, Some(SessionView::Failed { .. })));
+}
+
+/// A phone restored from a backup has the database and the seed, but not
+/// the device's own secret, which stays on the old phone: it opens unlocked,
+/// as another device, with nothing the old one hadn't sent.
+#[tokio::test]
+async fn a_restored_phone_is_another_device() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let old = client
+        .inner()
+        .read(|state| state.session.account().expect("Unlocked").state.device);
+    platform.servers().refuse_appends = true;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Unsent".to_owned(),
+        model: None,
+    });
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    drop(client);
+
+    let device = DEVICE_SECRET.to_owned();
+    platform.native.store_secret(device, None).await.unwrap();
+    platform.servers().refuse_appends = false;
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready", Watch::ready).await;
+    let new = client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        assert!(account.state.outbox.is_empty());
+        account.state.device
+    });
+    assert_ne!(new, old);
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live", live).await;
+    assert_eq!(platform.servers().logs[&number].len(), 1);
 }
 
 /// A kept account whose device's secrets are gone, as when a database is
