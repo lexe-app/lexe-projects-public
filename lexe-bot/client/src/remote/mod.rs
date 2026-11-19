@@ -834,12 +834,7 @@ impl Ctx {
             .bot
             .get::<ModelsResponse>("/models", Some(&token))
             .await?;
-        let models = response.models.into_iter().map(|model| ModelView {
-            default: model.id == response.default,
-            id: model.id.0,
-            name: model.name,
-        });
-        let models = models.collect::<Vec<_>>();
+        let models = ModelView::list(response);
         self.update_account(|account| account.state.models = models);
         Ok(())
     }

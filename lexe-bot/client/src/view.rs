@@ -3,6 +3,7 @@
 //! ids are lowercase hex strings, times are unix milliseconds, and an enum
 //! with data is tagged by its `kind` in JSON.
 
+use lexe_bot_core::api::{ModelPrice, ModelsResponse};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
@@ -226,7 +227,7 @@ pub enum SyncState {
 }
 
 /// A model a user may choose, for a chat or as the default.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ModelView {
@@ -236,6 +237,45 @@ pub struct ModelView {
     pub name: String,
     /// A chat uses it unless the settings or the chat name another.
     pub default: bool,
+    /// Its cost against the cheapest model, which is 1, for a turn of three
+    /// parts input to one part output at list prices. `None` if it has no
+    /// price, or fewer than two models have one, or the cheapest is free.
+    pub relative_cost: Option<f64>,
+}
+
+impl ModelView {
+    /// The models `response` lists, each with its cost against the
+    /// cheapest's: the one place a client works that out.
+    pub(crate) fn list(response: ModelsResponse) -> Vec<Self> {
+        let ModelsResponse { models, default } = response;
+        let turns = models
+            .iter()
+            .map(|model| model.list_price.as_ref().map(Self::turn))
+            .collect::<Vec<_>>();
+
+        // A cost is against the cheapest of at least two, unless it's free.
+        let priced = turns.iter().flatten().copied();
+        let cheapest = priced
+            .clone()
+            .min()
+            .filter(|&cheapest| cheapest > 0 && priced.count() > 1);
+
+        let views = models.into_iter().zip(turns).map(|(model, turn)| Self {
+            default: model.id == default,
+            id: model.id.0,
+            name: model.name,
+            relative_cost: turn
+                .zip(cheapest)
+                .map(|(turn, cheapest)| turn as f64 / cheapest as f64),
+        });
+        views.collect()
+    }
+
+    /// What a turn of three parts input to one part output costs at
+    /// `price`, a million tokens being one part.
+    fn turn(price: &ModelPrice) -> u128 {
+        3 * u128::from(price.input_micro) + u128::from(price.output_micro)
+    }
 }
 
 /// The account's settings, which its homes follow.
@@ -1589,4 +1629,86 @@ pub enum DrawnFrom {
         /// The part the credit paid, in words without a sign: `144 credits`.
         credits: String,
     },
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::{api::ModelInfo, ids::ModelId};
+    use serde_json::json;
+
+    use super::*;
+
+    /// A model with `price`'s input and output micro-dollars per million
+    /// tokens, if priced, and a cached input price, which a turn leaves out.
+    fn model(id: &str, price: Option<(u64, u64)>) -> ModelInfo {
+        ModelInfo {
+            id: ModelId::from(id),
+            name: id.to_uppercase(),
+            list_price: price.map(|(input_micro, output_micro)| ModelPrice {
+                input_micro,
+                output_micro,
+                cached_input_micro: Some(1),
+            }),
+        }
+    }
+
+    fn costs(models: Vec<ModelInfo>) -> Vec<Option<f64>> {
+        let default = models[0].id.clone();
+        let response = ModelsResponse { models, default };
+        let views = ModelView::list(response).into_iter();
+        views.map(|view| view.relative_cost).collect()
+    }
+
+    /// The cheapest is 1, and each other is its 3:1 turn against the
+    /// cheapest's, however they are ordered; a model without a price has
+    /// none.
+    #[test]
+    fn costs_are_against_the_cheapest_turn() {
+        let models = vec![
+            // Its turn is 3 * 3 + 8.5 = 17.5 against 3 * 1 + 2 = 5, where a
+            // 1:1 turn would give 11.5 against 3.
+            model("glm", Some((3_000_000, 8_500_000))),
+            model("deepseek", Some((1_000_000, 2_000_000))),
+            model("qwen", None),
+            model("kimi", Some((4_000_000, 20_000_000))),
+        ];
+        assert_eq!(costs(models), [Some(3.5), Some(1.0), None, Some(6.4)]);
+    }
+
+    /// A cost needs two models with a price, and the cheapest not free.
+    #[test]
+    fn a_cost_needs_another_to_compare() {
+        let alone = vec![model("glm", Some((3_000_000, 8_500_000)))];
+        assert_eq!(costs(alone), [None]);
+        let unpriced = vec![
+            model("glm", Some((3_000_000, 8_500_000))),
+            model("qwen", None),
+        ];
+        assert_eq!(costs(unpriced), [None, None]);
+        let free =
+            vec![model("free", Some((0, 0))), model("glm", Some((1, 1)))];
+        assert_eq!(costs(free), [None, None]);
+    }
+
+    /// A server from before list prices gives models a client shows
+    /// without a cost.
+    #[test]
+    fn an_older_servers_models_have_no_cost() {
+        let older = json!({
+            "models": [
+                { "id": "glm-5.3", "name": "GLM 5.3" },
+                { "id": "kimi-k3", "name": "Kimi K3" },
+            ],
+            "default": "kimi-k3",
+        });
+        let older = serde_json::from_value::<ModelsResponse>(older).unwrap();
+        let views = ModelView::list(older);
+        let views = views
+            .iter()
+            .map(|view| (view.id.as_str(), view.default, view.relative_cost));
+        assert_eq!(
+            views.collect::<Vec<_>>(),
+            [("glm-5.3", false, None), ("kimi-k3", true, None)]
+        );
+    }
 }

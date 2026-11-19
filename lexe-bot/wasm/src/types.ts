@@ -782,7 +782,13 @@ name: string,
 /**
  * A chat uses it unless the settings or the chat name another.
  */
-default: boolean, };
+default: boolean, 
+/**
+ * Its cost against the cheapest model, which is 1, for a turn of three
+ * parts input to one part output at list prices. `None` if it has no
+ * price, or fewer than two models have one, or the cheapest is free.
+ */
+relative_cost: number | null, };
 
 /**
  * When a cloud home with no computer gets a new one.

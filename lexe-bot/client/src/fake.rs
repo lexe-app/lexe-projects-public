@@ -3994,7 +3994,11 @@ impl<'a> Seeder<'a> {
 
 /// What the fake agent says and does.
 mod script {
-    use lexe_bot_core::log::Grant;
+    use lexe_bot_core::{
+        api::{ModelInfo, ModelPrice, ModelsResponse},
+        ids::ModelId,
+        log::Grant,
+    };
     use serde_json::json;
 
     use crate::view::ModelView;
@@ -4141,18 +4145,34 @@ I'll email this to the team.";
         }
     }
 
-    /// The models the fake offers.
+    /// The models the fake offers: the default, which is the cheapest, one
+    /// that costs 3.5 times as much, and one without a price.
     pub(super) fn models() -> Vec<ModelView> {
-        let model = |id: &str, name: &str, default: bool| ModelView {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            default,
+        let model = |id: &str, name: &str, price: Option<(u64, u64)>| {
+            let list_price =
+                price.map(|(input_micro, output_micro)| ModelPrice {
+                    input_micro,
+                    output_micro,
+                    cached_input_micro: None,
+                });
+            ModelInfo {
+                id: ModelId::from(id),
+                name: name.to_owned(),
+                list_price,
+            }
         };
-        vec![
-            model(MODEL, "DeepSeek V4.1 Flash", true),
-            model("glm-5.3", "GLM 5.3", false),
-            model("qwen3.5-coder", "Qwen 3.5 Coder", false),
-        ]
+        ModelView::list(ModelsResponse {
+            models: vec![
+                model(
+                    MODEL,
+                    "DeepSeek V4.1 Flash",
+                    Some((1_000_000, 2_000_000)),
+                ),
+                model("glm-5.3", "GLM 5.3", Some((3_000_000, 8_500_000))),
+                model("qwen3.5-coder", "Qwen 3.5 Coder", None),
+            ],
+            default: ModelId::from(MODEL),
+        })
     }
 
     /// A shell call's input.
