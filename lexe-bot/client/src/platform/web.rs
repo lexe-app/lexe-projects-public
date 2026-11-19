@@ -13,15 +13,18 @@ use std::{
 };
 
 use futures_channel::{mpsc, oneshot};
-use futures_util::{StreamExt, future};
+use futures_util::{
+    StreamExt,
+    future::{self, Either},
+};
 use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     AbortSignal, BinaryType, BroadcastChannel, CloseEvent, Headers, IdbCursor,
     IdbCursorDirection, IdbCursorWithValue, IdbDatabase, IdbFactory,
-    IdbKeyRange, IdbObjectStore, IdbRequest, IdbTransaction,
-    IdbTransactionMode, MessageChannel, MessageEvent,
+    IdbKeyRange, IdbObjectStore, IdbOpenDbRequest, IdbRequest, IdbTransaction,
+    IdbTransactionMode, IdbVersionChangeEvent, MessageChannel, MessageEvent,
     ReadableStreamDefaultReader, Request, RequestInit, Response, WebSocket,
 };
 
@@ -33,11 +36,30 @@ use crate::platform::{
 /// The browser's [`Platform`].
 #[derive(Default)]
 pub struct WebPlatform {
-    /// The database, once opened.
-    db: Rc<RefCell<Option<IdbDatabase>>>,
+    db: Rc<RefCell<Database>>,
     /// Whether, where there are no Web Locks, every client gets a stand-in
     /// lease, as a test asks for: [`Self::with_test_lease`].
     test_lease: bool,
+}
+
+/// The database, as this tab has it.
+#[derive(Default)]
+struct Database {
+    state: DbState,
+    /// Told once a newer build in another tab opens the database.
+    newer_layout: Vec<oneshot::Sender<()>>,
+}
+
+#[derive(Default)]
+enum DbState {
+    /// Not opened yet, or its last open failed.
+    #[default]
+    Closed,
+    /// Opening, while another tab has it open in an older layout.
+    Blocked,
+    Open(IdbDatabase),
+    /// In a newer build's layout, which this one can't read until a clear.
+    Newer,
 }
 
 #[wasm_bindgen]
@@ -82,39 +104,135 @@ impl WebPlatform {
         (!locks.is_undefined()).then_some(locks)
     }
 
-    /// The database, opened and set up on first use.
+    /// The database, opened and set up on first use. While another tab has
+    /// it open in an older layout, this fails with
+    /// [`PlatformError::Blocked`], and the open goes on, to be used once
+    /// the other lets go.
     async fn database(
-        db: Rc<RefCell<Option<IdbDatabase>>>,
+        db: Rc<RefCell<Database>>,
     ) -> Result<IdbDatabase, PlatformError> {
-        if let Some(db) = db.borrow().as_ref() {
-            return Ok(db.clone());
+        match &db.borrow().state {
+            DbState::Closed => (),
+            DbState::Blocked => return Err(PlatformError::Blocked),
+            DbState::Open(opened) => return Ok(opened.clone()),
+            DbState::Newer => return Err(PlatformError::newer()),
         }
-        let global = js_sys::global();
-        let factory = js_sys::Reflect::get(&global, &"indexedDB".into())
-            .ok()
-            .and_then(|factory| factory.dyn_into::<IdbFactory>().ok())
-            .ok_or(PlatformError::Unsupported("IndexedDB"))?;
-        let open = factory
+        let open = Self::factory()?
             .open_with_u32(Self::DB_NAME, Self::DB_VERSION)
             .map_err(storage)?;
-        let upgrade = Closure::<dyn FnMut(JsValue)>::new({
+        let upgrade = Closure::<dyn FnMut(IdbVersionChangeEvent)>::new({
             let open = open.clone();
-            move |_| {
-                let Ok(result) = open.result() else { return };
-                let created = result.unchecked_into::<IdbDatabase>();
-                // Version 1 kept the log whole, unsigned records included.
-                let _ = created.delete_object_store("log");
-                for name in [Self::LOG, Self::KV, Self::SECRETS] {
-                    let _ = created.create_object_store(name);
+            move |event: IdbVersionChangeEvent| {
+                // Aborted, the open fails, and the database stays as it was.
+                if Self::upgrade(&open, event.old_version()).is_err()
+                    && let Some(tx) = open.transaction()
+                {
+                    let _ = tx.abort();
                 }
             }
         });
         open.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
-        let opened = helpers::done(open.unchecked_ref::<IdbRequest>()).await;
-        open.set_onupgradeneeded(None);
-        let opened = opened?.unchecked_into::<IdbDatabase>();
-        *db.borrow_mut() = Some(opened.clone());
-        Ok(opened)
+        let (blocked, held_up) = oneshot::channel();
+        let on_blocked = Closure::once(move || {
+            let _ = blocked.send(());
+        });
+        open.set_onblocked(Some(on_blocked.as_ref().unchecked_ref()));
+
+        let opening = Box::pin({
+            let db = db.clone();
+            async move {
+                let opened = helpers::done(&open).await;
+                open.set_onupgradeneeded(None);
+                open.set_onblocked(None);
+                drop((upgrade, on_blocked));
+                let newer = matches!(
+                    open.error(),
+                    Ok(Some(error)) if error.name() == "VersionError"
+                );
+                let (state, opened) = match opened {
+                    Ok(opened) => {
+                        let opened = opened.unchecked_into::<IdbDatabase>();
+                        Self::close_for_newer(&db, &opened);
+                        (DbState::Open(opened.clone()), Ok(opened))
+                    }
+                    Err(_) if newer =>
+                        (DbState::Newer, Err(PlatformError::newer())),
+                    Err(e) => (DbState::Closed, Err(e)),
+                };
+                db.borrow_mut().state = state;
+                opened
+            }
+        });
+        match future::select(opening, held_up).await {
+            Either::Left((opened, _)) => opened,
+            Either::Right((_, opening)) => {
+                db.borrow_mut().state = DbState::Blocked;
+                wasm_bindgen_futures::spawn_local(async move {
+                    let _ = opening.await;
+                });
+                Err(PlatformError::Blocked)
+            }
+        }
+    }
+
+    /// Lays out the database that `open` upgrades from version `old`.
+    fn upgrade(open: &IdbOpenDbRequest, old: f64) -> Result<(), JsValue> {
+        let db = open.result()?.unchecked_into::<IdbDatabase>();
+        match old as u32 {
+            0 =>
+                for name in [Self::LOG, Self::KV, Self::SECRETS] {
+                    db.create_object_store(name)?;
+                },
+            // compat: Version 1, from before the replica, kept the log in
+            // `log`.
+            1 => {
+                db.delete_object_store("log")?;
+                db.create_object_store(Self::LOG)?;
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    /// Closes `opened` once another tab asks to open it in a newer layout,
+    /// which waits until then, and tells the `newer_layout` waiters. Deleted
+    /// from another tab, it is opened anew at its next use.
+    fn close_for_newer(db: &Rc<RefCell<Database>>, opened: &IdbDatabase) {
+        let db = Rc::downgrade(db);
+        let closing = opened.clone();
+        let on_change =
+            Closure::once_into_js(move |event: IdbVersionChangeEvent| {
+                closing.close();
+                let Some(db) = db.upgrade() else { return };
+                let mut db = db.borrow_mut();
+                if event.new_version().is_none() {
+                    db.state = DbState::Closed;
+                    return;
+                }
+                db.state = DbState::Newer;
+                for waiter in db.newer_layout.drain(..) {
+                    let _ = waiter.send(());
+                }
+            });
+        opened.set_onversionchange(Some(on_change.unchecked_ref()));
+    }
+
+    /// Deletes the database, which its next use opens anew.
+    async fn delete(db: Rc<RefCell<Database>>) -> Result<(), PlatformError> {
+        let deleting = Self::factory()?
+            .delete_database(Self::DB_NAME)
+            .map_err(storage)?;
+        helpers::done(&deleting).await?;
+        db.borrow_mut().state = DbState::Closed;
+        Ok(())
+    }
+
+    /// The page's IndexedDB.
+    fn factory() -> Result<IdbFactory, PlatformError> {
+        js_sys::Reflect::get(&js_sys::global(), &"indexedDB".into())
+            .ok()
+            .and_then(|factory| factory.dyn_into::<IdbFactory>().ok())
+            .ok_or(PlatformError::Unsupported("IndexedDB"))
     }
 
     /// Runs `operation` on object store `name` in a transaction of `mode`,
@@ -584,11 +702,16 @@ impl Platform for WebPlatform {
     /// Every store in one transaction, so that a clear that fails leaves
     /// all as it was. IndexedDB runs the transactions on a store in the
     /// order they were made, so what was asked before this is cleared with
-    /// the rest.
+    /// the rest. A newer build's database, which this one can't open, is
+    /// deleted.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         let db = self.db.clone();
         Box::pin(async move {
-            let db = Self::database(db).await?;
+            let opened = Self::database(db.clone()).await;
+            if matches!(db.borrow().state, DbState::Newer) {
+                return Self::delete(db).await;
+            }
+            let db = opened?;
             let names = [Self::LOG, Self::KV, Self::SECRETS];
             let stores = names.iter().map(|name| JsValue::from(*name));
             let stores = stores.collect::<js_sys::Array>();
@@ -665,6 +788,16 @@ impl Platform for WebPlatform {
             let _ = channel.post_message(&"release".into());
             channel.close();
         }
+    }
+
+    fn newer_layout(&self) -> BoxFuture<'static, ()> {
+        let (waiter, heard) = oneshot::channel();
+        self.db.borrow_mut().newer_layout.push(waiter);
+        Box::pin(async {
+            if heard.await.is_err() {
+                future::pending::<()>().await;
+            }
+        })
     }
 
     /// Where there are no Web Locks, nobody asks; Node, besides, would keep

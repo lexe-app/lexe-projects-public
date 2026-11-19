@@ -142,6 +142,8 @@ enum Job {
     Gone(u64),
     /// lexe.bot said that this client is too old, in these words.
     UpdateRequired(String),
+    /// Another client opened what this device keeps in a newer layout.
+    NewerLayout,
 }
 
 /// Tells the task that runs the account's intents that the unlocked account
@@ -221,6 +223,13 @@ impl Backend for Remote {
         let ctx = self.ctx(inner);
         let (intents, mut queued) = mpsc::unbounded();
         ctx.lock().intents = Some(intents);
+        let watcher = ctx.clone();
+        ctx.platform.spawn(Box::pin(async move {
+            watcher.platform.newer_layout().await;
+            if let Some(intents) = &watcher.lock().intents {
+                let _ = intents.unbounded_send(Job::NewerLayout);
+            }
+        }));
         let runner = ctx.clone();
         runner.spawn_guarded(Box::pin(async move {
             if ctx.take_lease().await {
@@ -238,6 +247,7 @@ impl Backend for Remote {
                     // Nothing more runs until the client starts again.
                     Job::UpdateRequired(message) =>
                         return ctx.update_required(message).await,
+                    Job::NewerLayout => ctx.newer_layout().await,
                 }
             }
         }));
@@ -476,18 +486,45 @@ impl Ctx {
         self.set_session(Session::UpdateRequired { message });
     }
 
+    /// Stops for good, as another client opened what this device keeps in
+    /// a newer layout, which this one can't read.
+    async fn newer_layout(&self) {
+        self.end_session().await;
+        let mut shared = self.lock();
+        shared.lease = None;
+        shared.device = None;
+        drop(shared);
+        self.set_session(Session::newer_layout());
+    }
+
     // --- Storage --- //
 
     const DEVICE: &str = "device";
     const ACCOUNT: &str = "account";
     const SEED: &str = "seed";
+    /// How often storage that another client holds up is tried again.
+    const BLOCKED_RETRY: Duration = match cfg!(test) {
+        true => Duration::from_millis(10),
+        false => Duration::from_secs(1),
+    };
 
     /// Reads what the device keeps, and opens the account if its seed is
-    /// kept.
+    /// kept. While another client holds storage open in an older layout,
+    /// it fails, saying so, and tries again.
     async fn start(&self) {
+        let loaded = loop {
+            match self.load().await {
+                Err(TaskError::Platform(e @ PlatformError::Blocked)) => {
+                    let error = TaskError::from(e).view();
+                    self.set_session(Session::Failed { error });
+                    self.platform.sleep(Self::BLOCKED_RETRY).await;
+                }
+                loaded => break loaded,
+            }
+        };
         let unfinished = self.load_sign_up().await.ok().flatten().is_some();
         self.update(|state| state.sign_up_unfinished = unfinished);
-        let session = match self.load().await {
+        let session = match loaded {
             Ok(None) => Session::SignedOut { error: None },
             Ok(Some((account, None))) => Session::Locked {
                 number: account.number,

@@ -9,14 +9,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures_channel::mpsc;
 use futures_util::{SinkExt, StreamExt, future};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, config::DbConfig, params};
 use tokio::runtime::Handle;
 use tokio_tungstenite::{
     Connector, connect_async_tls_with_config,
@@ -38,6 +38,9 @@ pub struct NativePlatform {
     /// Counts the database's clears: what was asked of it before one isn't
     /// done after it.
     clears: Arc<AtomicU64>,
+    /// Whether a newer build laid out the database, which this one leaves
+    /// as it is and can't read until a clear.
+    newer: Arc<AtomicBool>,
     /// Where secrets go; `None` for the database.
     secrets: Option<Arc<dyn SecretStore>>,
     /// The file whose lock is the lease; `None` in memory, where this
@@ -66,6 +69,31 @@ pub trait SecretStore: Send + Sync + 'static {
 }
 
 impl NativePlatform {
+    /// The database's layout, in its `user_version`, which is 0 in a new
+    /// database. A build that changes the layout raises it, and adds the
+    /// step from the last to [`Self::UPGRADES`].
+    const STORE_VERSION: u32 = 1;
+    /// The steps that upgrade the database, each from its index to the
+    /// next version.
+    const UPGRADES: [&str; Self::STORE_VERSION as usize] = [
+        // compat: Databases from before the replica kept the log in `log`.
+        "DROP TABLE IF EXISTS log;
+         CREATE TABLE IF NOT EXISTS replica (
+             seq INTEGER PRIMARY KEY,
+             at INTEGER NOT NULL,
+             kind INTEGER NOT NULL,
+             data BLOB NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS kv (
+             key TEXT PRIMARY KEY,
+             value BLOB NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS secrets (
+             key TEXT PRIMARY KEY,
+             value BLOB NOT NULL
+         );",
+    ];
+
     /// A platform that keeps everything in memory, as the fake client needs.
     /// Spawns on `runtime`, whose timer must be enabled, and its IO too for
     /// any request.
@@ -99,29 +127,13 @@ impl NativePlatform {
 
     fn with_db(
         runtime: Handle,
-        db: Connection,
+        mut db: Connection,
         secrets: Option<Arc<dyn SecretStore>>,
     ) -> Result<Self, PlatformError> {
         // What is deleted, secrets among it, is overwritten.
-        db.execute_batch(
-            "PRAGMA secure_delete = ON;
-             DROP TABLE IF EXISTS log;
-             CREATE TABLE IF NOT EXISTS replica (
-                 seq INTEGER PRIMARY KEY,
-                 at INTEGER NOT NULL,
-                 kind INTEGER NOT NULL,
-                 data BLOB NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS kv (
-                 key TEXT PRIMARY KEY,
-                 value BLOB NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS secrets (
-                 key TEXT PRIMARY KEY,
-                 value BLOB NOT NULL
-             );",
-        )
-        .map_err(storage)?;
+        db.execute_batch("PRAGMA secure_delete = ON;")
+            .map_err(storage)?;
+        let newer = helpers::upgrade(&mut db).map_err(storage)?;
 
         let provider = rustls::crypto::ring::default_provider();
         let roots = rustls::RootCertStore::from_iter(
@@ -145,6 +157,7 @@ impl NativePlatform {
             tls: Arc::new(tls),
             db: Arc::new(Mutex::new(db)),
             clears: Arc::new(AtomicU64::new(0)),
+            newer: Arc::new(AtomicBool::new(newer)),
             secrets,
             lock: None,
         })
@@ -158,13 +171,16 @@ impl NativePlatform {
         query: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, PlatformError>> {
         let asked = self.clears.load(Ordering::SeqCst);
-        let clears = self.clears.clone();
+        let (clears, newer) = (self.clears.clone(), self.newer.clone());
         self.holding_db(move |db| {
             // Checked holding the database, so no clear comes between this
             // and the commit.
             if clears.load(Ordering::SeqCst) != asked {
                 let error = "The database was cleared meanwhile";
                 return Err(PlatformError::Storage(error.to_owned()));
+            }
+            if newer.load(Ordering::SeqCst) {
+                return Err(PlatformError::newer());
             }
             query(db).map_err(storage)
         })
@@ -365,6 +381,12 @@ impl Platform for NativePlatform {
         Box::pin(future::pending())
     }
 
+    /// A newer build's database is found as it opens, so this never
+    /// completes.
+    fn newer_layout(&self) -> BoxFuture<'static, ()> {
+        Box::pin(future::pending())
+    }
+
     fn load_log(
         &self,
         after: u64,
@@ -504,9 +526,17 @@ impl Platform for NativePlatform {
             }
             // Holding the database waits for the job that holds it; any
             // asked for before then is turned away.
-            let clears = platform.clears.clone();
+            let (clears, newer) =
+                (platform.clears.clone(), platform.newer.clone());
             let db = platform.holding_db(move |db| {
                 clears.fetch_add(1, Ordering::SeqCst);
+                // A newer build's layout, which this one can't know, goes
+                // whole.
+                if newer.load(Ordering::SeqCst) {
+                    helpers::reset(db).map_err(storage)?;
+                    newer.store(false, Ordering::SeqCst);
+                    return Ok(());
+                }
                 let tx = db.transaction().map_err(storage)?;
                 tx.execute_batch(
                     "DELETE FROM replica; DELETE FROM kv; DELETE FROM secrets;",
@@ -605,6 +635,35 @@ mod helpers {
             }
         }
         Ok(())
+    }
+
+    /// Upgrades `db` to [`NativePlatform::STORE_VERSION`], as one: whether
+    /// it was newer, which leaves it as it is.
+    pub(super) fn upgrade(db: &mut Connection) -> rusqlite::Result<bool> {
+        let tx = db.transaction()?;
+        let version = tx.pragma_query_value(None, "user_version", |row| {
+            row.get::<_, u32>(0)
+        })?;
+        let newer = version > NativePlatform::STORE_VERSION;
+        if version < NativePlatform::STORE_VERSION {
+            for upgrade in &NativePlatform::UPGRADES[version as usize..] {
+                tx.execute_batch(upgrade)?;
+            }
+            let version = NativePlatform::STORE_VERSION;
+            tx.pragma_update(None, "user_version", version)?;
+        }
+        tx.commit()?;
+        Ok(newer)
+    }
+
+    /// Empties `db`, its layout too, then lays it out as this build does.
+    pub(super) fn reset(db: &mut Connection) -> rusqlite::Result<()> {
+        let reset = DbConfig::SQLITE_DBCONFIG_RESET_DATABASE;
+        db.set_db_config(reset, true)?;
+        let vacuumed = db.execute_batch("VACUUM");
+        db.set_db_config(reset, false)?;
+        vacuumed?;
+        upgrade(db).map(drop)
     }
 
     pub(super) fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Kept> {
@@ -733,6 +792,90 @@ mod test {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// A database from before versions, with the table that once kept the
+    /// log, is upgraded to this build's layout, its values kept.
+    #[tokio::test]
+    async fn upgrades_a_database_from_before_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lexe-bot.sqlite");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE log (seq INTEGER PRIMARY KEY, data BLOB NOT NULL);
+             CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+             INSERT INTO kv (key, value) VALUES ('account', x'01');",
+        )
+        .unwrap();
+        drop(old);
+
+        let platform =
+            NativePlatform::open(Handle::current(), dir.path(), None).unwrap();
+        let account = platform.load("account".to_owned()).await.unwrap();
+        assert_eq!(account, Some(vec![1]));
+        assert_eq!(platform.last_log().await.unwrap(), None);
+        let db = Connection::open(&path).unwrap();
+        let tables = db
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                 ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(tables, ["kv", "replica", "secrets"]);
+        let version = db
+            .pragma_query_value(None, "user_version", |row| {
+                row.get::<_, u32>(0)
+            })
+            .unwrap();
+        assert_eq!(version, NativePlatform::STORE_VERSION);
+    }
+
+    /// An old build that meets a newer build's database opens, reads it as
+    /// an error and leaves it as it is, until a clear lays it out anew.
+    #[tokio::test]
+    async fn leaves_a_newer_database_until_a_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lexe-bot.sqlite");
+        let newer = Connection::open(&path).unwrap();
+        let version = NativePlatform::STORE_VERSION + 1;
+        newer.pragma_update(None, "user_version", version).unwrap();
+        newer
+            .execute_batch(
+                "CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB);
+                 CREATE TABLE notes (body TEXT);
+                 INSERT INTO kv (key, value) VALUES ('account', x'01');",
+            )
+            .unwrap();
+        drop(newer);
+
+        let platform =
+            NativePlatform::open(Handle::current(), dir.path(), None).unwrap();
+        let key = || "account".to_owned();
+        let error = platform.load(key()).await.unwrap_err();
+        assert_eq!(error, PlatformError::newer());
+        let error = platform.store(key(), Some(vec![2])).await.unwrap_err();
+        assert_eq!(error, PlatformError::newer());
+        let db = Connection::open(&path).unwrap();
+        let kept = helpers::get(&db, "kv", "account").unwrap();
+        assert_eq!(kept, Some(vec![1]));
+
+        platform.clear().await.unwrap();
+        assert_eq!(platform.load(key()).await.unwrap(), None);
+        platform.store(key(), Some(vec![2])).await.unwrap();
+        let notes = db.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'notes'",
+            [],
+            |row| row.get::<_, u32>(0),
+        );
+        assert_eq!(notes.unwrap(), 0);
+        drop(platform);
+        let platform =
+            NativePlatform::open(Handle::current(), dir.path(), None).unwrap();
+        assert_eq!(platform.load(key()).await.unwrap(), Some(vec![2]));
     }
 
     /// One process at a time holds the lease on a data directory.

@@ -433,6 +433,12 @@ A client that can't read what the device keeps, a browser without Web Locks,
 which can't keep the account to one tab, or a native client that failed on a
 bug shows `failed`, with the error, and ignores every intent; restarting it,
 or reloading the page, tries again.
+What the device keeps carries its layout's version. A store of a newer
+build's layout fails as unreadable, and is left as it is.
+On the web, a page that opens storage while a tab of an older build holds it
+open shows `failed`, saying so, until that tab lets go, then starts by
+itself; a page whose storage a newer build's tab opens stops, `failed`,
+asking for a reload.
 A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
 its `lexebot` starts; past that, it shows `failed`, as does a wake that failed,

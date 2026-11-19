@@ -579,6 +579,15 @@ impl State {
 }
 
 impl Session {
+    /// Where another client opened what the device keeps in a newer layout,
+    /// which this one can't read until the page reloads.
+    pub fn newer_layout() -> Self {
+        let message =
+            "A newer lexe.bot is open in another tab: reload this page";
+        let error = ErrorView::new(ErrorKind::Other, message);
+        Self::Failed { error }
+    }
+
     /// The unlocked account.
     pub fn account(&self) -> Option<&Account> {
         match self {

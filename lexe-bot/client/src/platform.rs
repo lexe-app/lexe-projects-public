@@ -180,6 +180,11 @@ pub trait Platform: MaybeSendSync + 'static {
 
     /// Completes once another client asks this one to let go of the lease.
     fn lease_asked(&self) -> BoxFuture<'static, ()>;
+
+    /// Completes once another client opens what this device keeps in a
+    /// newer layout, as a newer build's tab can on the web. This one then
+    /// can't read it until it reloads.
+    fn newer_layout(&self) -> BoxFuture<'static, ()>;
 }
 
 /// An entry of the log, as the replica keeps it.
@@ -316,4 +321,17 @@ pub enum PlatformError {
     /// This platform doesn't offer the service.
     #[error("Not supported on this platform: {0}")]
     Unsupported(&'static str),
+    /// Storage waits on a client that has it open in an older layout, and
+    /// opens once that one lets go.
+    #[error("lexe.bot is open in another tab that must be reloaded first")]
+    Blocked,
+}
+
+impl PlatformError {
+    /// What a client finds where a newer build laid out what the device
+    /// keeps, which it can't read.
+    pub fn newer() -> Self {
+        let message = "A newer lexe.bot wrote what this device keeps";
+        Self::Storage(message.to_owned())
+    }
 }

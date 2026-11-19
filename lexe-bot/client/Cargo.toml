@@ -81,6 +81,7 @@ web-sys = { workspace = true, features = [
     "IdbRequest",
     "IdbTransaction",
     "IdbTransactionMode",
+    "IdbVersionChangeEvent",
     "MessageChannel",
     "MessageEvent",
     "MessagePort",

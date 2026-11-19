@@ -2183,8 +2183,27 @@ struct TestPlatform {
     /// The lease, as the tabs of one browser share it.
     leases: Arc<Mutex<Leases>>,
     clearing: Clearing,
+    tabs: OtherTabs,
     /// Every value stored, secret or not, in order.
     written: Mutex<Vec<Vec<u8>>>,
+}
+
+/// What other tabs do to [`TestPlatform`]'s storage, as on the web.
+#[derive(Default)]
+struct OtherTabs {
+    /// One has it open in an older layout: reads fail as blocked.
+    blocking: AtomicBool,
+    /// Told when one opens it in a newer layout.
+    newer_layout: Mutex<Vec<oneshot::Sender<()>>>,
+}
+
+impl OtherTabs {
+    /// One opens storage in a newer layout.
+    fn open_newer(&self) {
+        for waiter in self.newer_layout.lock().unwrap().drain(..) {
+            let _ = waiter.send(());
+        }
+    }
 }
 
 /// How [`TestPlatform`]'s clears go, as on a slow or failing disk: each
@@ -2357,6 +2376,9 @@ impl Platform for TestPlatform {
         &self,
         key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
+        if self.tabs.blocking.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(PlatformError::Blocked) });
+        }
         self.native.load(key)
     }
 
@@ -2402,6 +2424,9 @@ impl Platform for TestPlatform {
         &self,
         key: String,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
+        if self.tabs.blocking.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(PlatformError::Blocked) });
+        }
         self.native.load_secret(key)
     }
 
@@ -2450,6 +2475,16 @@ impl Platform for TestPlatform {
         self.leases.lock().unwrap().asked.push(asked);
         Box::pin(async {
             let _ = heard.await;
+        })
+    }
+
+    fn newer_layout(&self) -> BoxFuture<'static, ()> {
+        let (waiter, heard) = oneshot::channel();
+        self.tabs.newer_layout.lock().unwrap().push(waiter);
+        Box::pin(async {
+            if heard.await.is_err() {
+                futures_util::future::pending::<()>().await;
+            }
         })
     }
 }
@@ -2590,6 +2625,7 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
         full: AtomicBool::new(false),
         leases: Arc::default(),
         clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
         written: Mutex::default(),
     });
     (Client::new(config, platform.clone()), platform)
@@ -2694,6 +2730,7 @@ async fn sign_in_elsewhere_with(
         full: AtomicBool::new(false),
         leases: Arc::default(),
         clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
         written: Mutex::default(),
     });
     let client = Client::new(config, platform.clone());
@@ -6693,6 +6730,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         full: AtomicBool::new(false),
         leases: Arc::default(),
         clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
         written: Mutex::default(),
     });
     {
@@ -7099,6 +7137,46 @@ async fn keeps_the_outbox_across_a_restart() {
     );
 }
 
+/// A newer build that opens storage while an old one holds it open fails,
+/// saying so, and opens by itself once the old one lets go.
+#[tokio::test]
+async fn waits_for_an_old_tab_to_let_go_of_storage() {
+    let (client, platform) = client();
+    platform.tabs.blocking.store(true, Ordering::SeqCst);
+    let mut watch = Watch::new(&client);
+    let message = "lexe.bot is open in another tab that must be reloaded first";
+    watch
+        .until("blocked", |w| match &w.session {
+            Some(SessionView::Failed { error }) => error.message == message,
+            _ => false,
+        })
+        .await;
+
+    platform.tabs.blocking.store(false, Ordering::SeqCst);
+    watch.until("signed out", signed_out(true)).await;
+}
+
+/// An old build stops once a newer one opens storage in another tab, and
+/// asks for a reload; until then, it does nothing.
+#[tokio::test]
+async fn stops_once_a_newer_tab_opens_storage() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+
+    platform.tabs.open_newer();
+    let message = "A newer lexe.bot is open in another tab: reload this page";
+    watch
+        .until("newer layout", |w| match &w.session {
+            Some(SessionView::Failed { error }) => error.message == message,
+            _ => false,
+        })
+        .await;
+    client.dispatch(Intent::Lock);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(matches!(watch.session, Some(SessionView::Failed { .. })));
+}
+
 /// A kept account whose device's secrets are gone, as when a database is
 /// restored without its keychain, opens on a new device: the records the
 /// lost one hadn't sent are dropped, before anything reads them, and the
@@ -7502,6 +7580,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         full: AtomicBool::new(false),
         leases: platform.leases.clone(),
         clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
         written: Mutex::default(),
     });
     let second = Client::new(config(), tab);
@@ -7782,6 +7861,7 @@ async fn one_client_at_a_time() {
         full: AtomicBool::new(false),
         leases: platform.leases.clone(),
         clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
         written: Mutex::default(),
     });
     let second = Client::new(config(), tab);
