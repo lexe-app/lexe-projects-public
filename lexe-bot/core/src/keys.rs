@@ -53,7 +53,9 @@ use crate::{ids::HomeId, seal::LogKey};
 
 /// What stretches an account's password: Argon2id's salt and costs. They
 /// are stored with the account, so that the costs can rise for new
-/// passwords without locking out old ones.
+/// passwords without locking out old ones: a client checks them against a
+/// floor that never rises ([`KdfParams::check`]), not against the costs it
+/// gives new passwords.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct KdfParams {
     /// 16 random bytes, drawn whenever the password is set. Hex.
@@ -70,8 +72,8 @@ pub struct KdfParams {
 /// [`KdfParams`] that a client refuses to stretch a password with.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InvalidKdf {
-    /// Cheaper than lexe.bot's own costs. The auth secret they make would be
-    /// cheap to guess passwords against, so the server may not ask for them.
+    /// Below the floor. The auth secret they make would be cheap to guess
+    /// passwords against, so the server may not ask for them.
     #[error("The password's parameters are too weak")]
     TooWeak,
     #[error("The password's parameters are too costly")]
@@ -157,10 +159,18 @@ impl PasswordError {
 }
 
 impl KdfParams {
-    /// lexe.bot's costs: 64 MiB, 3 passes, 1 lane.
+    /// lexe.bot's costs for a new password: 64 MiB, 3 passes, 1 lane. They
+    /// may rise; [`Self::MIN_M`] and the rest may not.
     pub const M: u32 = 64 * 1024;
     pub const T: u32 = 3;
     pub const P: u32 = 1;
+
+    /// The least a client stretches a password with: the costs every
+    /// password has had since the first release. Raising these would lock
+    /// out every account whose password was set below them.
+    pub const MIN_M: u32 = 64 * 1024;
+    pub const MIN_T: u32 = 3;
+    pub const MIN_P: u32 = 1;
 
     /// The most a client spends on a password: 1 GiB, 16 passes, 8 lanes.
     const MAX_M: u32 = 1024 * 1024;
@@ -177,10 +187,11 @@ impl KdfParams {
         }
     }
 
-    /// Checks that no cost is below lexe.bot's or far above them, as a
+    /// Checks that no cost is below the floor or far above lexe.bot's, as a
     /// client must before it stretches a password.
     pub fn check(&self) -> Result<(), InvalidKdf> {
-        if self.m < Self::M || self.t < Self::T || self.p < Self::P {
+        if self.m < Self::MIN_M || self.t < Self::MIN_T || self.p < Self::MIN_P
+        {
             return Err(InvalidKdf::TooWeak);
         }
         if self.m > Self::MAX_M || self.t > Self::MAX_T || self.p > Self::MAX_P
@@ -761,16 +772,45 @@ mod test {
         assert_ne!(a.0.expose_secret(), b.0.expose_secret());
     }
 
+    /// A later release may raise the costs of new passwords, but meets
+    /// accounts whose passwords were set before at the costs of their day:
+    /// the floor every client checks stays at the first release's costs,
+    /// pinned here apart from the costs themselves.
+    #[test]
+    fn raised_costs_leave_older_passwords_open() {
+        let floor = (KdfParams::MIN_M, KdfParams::MIN_T, KdfParams::MIN_P);
+        assert_eq!(floor, (64 * 1024, 3, 1));
+        let first_release = KdfParams {
+            salt: [1; 16],
+            m: 64 * 1024,
+            t: 3,
+            p: 1,
+        };
+        first_release.check().unwrap();
+
+        // And a password set at a later release's raised costs opens here.
+        let raised = KdfParams {
+            m: 256 * 1024,
+            t: 4,
+            p: 2,
+            ..first_release
+        };
+        raised.check().unwrap();
+    }
+
     #[test]
     fn kdf_params_within_bounds() {
         let ok = KdfParams::from_rng(&mut FastRng::from_u64(1));
         ok.check().unwrap();
         let weak = [
             KdfParams {
-                m: ok.m - 1,
+                m: KdfParams::MIN_M - 1,
                 ..ok.clone()
             },
-            KdfParams { t: 2, ..ok.clone() },
+            KdfParams {
+                t: KdfParams::MIN_T - 1,
+                ..ok.clone()
+            },
             KdfParams { p: 0, ..ok.clone() },
         ];
         for kdf in weak {
