@@ -1838,6 +1838,7 @@ async fn lexebot(
                     computer: ComputerState::Ready,
                     runs: Vec::new(),
                     sandbox: None,
+                    lexebot: None,
                 };
                 session.send(&status).unwrap();
             }

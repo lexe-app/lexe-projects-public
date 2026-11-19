@@ -381,6 +381,7 @@ impl HubState {
             computer: self.computer,
             runs: self.runs.values().map(|run| self.shown(run)).collect(),
             sandbox: self.sandbox.clone(),
+            lexebot: None,
         }
     }
 
@@ -495,6 +496,7 @@ mod test {
             computer: ComputerState::Ready,
             runs,
             sandbox: Some(SandboxState::InForce),
+            lexebot: None,
         };
         let connections = ToClient::Connections {
             state: ConnectionsState::Unavailable {

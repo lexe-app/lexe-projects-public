@@ -378,7 +378,11 @@ impl Backend {
     /// each a message of at most [`Self::MAX_ENTRY`] bytes.
     pub async fn live(&self, after: u64) -> Result<WebSocket, BackendError> {
         let token = self.token().await?;
-        let start = LiveStart { token, after };
+        let start = LiveStart {
+            token,
+            after,
+            client: None,
+        };
         self.websocket("/v1/log/live", &start, Self::MAX_ENTRY)
             .await
     }
@@ -485,7 +489,10 @@ impl Backend {
     pub async fn relay(&self, home: HomeId) -> Result<WebSocket, BackendError> {
         let token = self.token().await?;
         let path = format!("/v1/relay/home?home={home}");
-        let first = TokenMessage { token };
+        let first = TokenMessage {
+            token,
+            client: None,
+        };
         self.websocket(&path, &first, Self::MAX_RELAY_MESSAGE).await
     }
 

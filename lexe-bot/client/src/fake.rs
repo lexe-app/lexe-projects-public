@@ -3777,6 +3777,7 @@ impl FakeHome {
             computer: self.computer,
             runs: runs.collect(),
             sandbox: self.sandbox.clone(),
+            lexebot: None,
         }
     }
 }

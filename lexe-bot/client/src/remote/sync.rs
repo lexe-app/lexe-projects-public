@@ -298,7 +298,11 @@ impl Ctx {
                 .connect(url, Self::MAX_ENTRY_LEN, Self::READ_IDLE);
         let Socket { tx, rx } = connected.await?;
         let token = self.token().await?;
-        let start = LiveStart { token, after: seq };
+        let start = LiveStart {
+            token,
+            after: seq,
+            client: None,
+        };
         let start = serde_json::to_string(&start).expect("Serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(start));
         self.set_sync(SyncState::Live);

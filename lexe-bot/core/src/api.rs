@@ -87,6 +87,11 @@
 //! Browsers can't set a WebSocket's headers, so its first message carries
 //! the token. A failed request answers with a 4xx or 5xx status and an
 //! [`ErrorResponse`] whose code is a [`BotErrorKind`].
+//!
+//! Every request names the [`Software`] that sent it in the
+//! [`HEADER`](crate::version::HEADER) header, and a socket in its first
+//! message's `client`. The backend refuses a program older than it takes with
+//! 426 `UpdateRequired`, or on a socket, a close that carries it.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -106,6 +111,7 @@ use crate::{
     ids::{AccountNumber, HomeId, ModelId},
     keys::{AuthSecret, KdfParams, SealedSeed},
     log::{HomeKind, Usage},
+    version::Software,
 };
 
 // --- Signed requests --- //
@@ -911,6 +917,10 @@ pub struct LogEntry {
 pub struct LiveStart {
     pub token: String,
     pub after: u64,
+    /// What reads it, as a [`TokenMessage`] says.
+    // compat: Absent before 0.1.0, as from staging's older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Software>,
 }
 
 /// A message on `GET /v1/log/live` after [`LiveStart`]: a JSON object. One
@@ -1426,6 +1436,11 @@ pub struct HomeQuery {
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TokenMessage {
     pub token: String,
+    /// What opened the socket, as the [`HEADER`](crate::version::HEADER)
+    /// header says of a request, which a browser can't set on a WebSocket.
+    // compat: Absent before 0.1.0, as from staging's older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Software>,
 }
 
 /// A binary message on the relay's home end: which client connection, and
@@ -1589,6 +1604,11 @@ pub enum BotErrorKind {
     /// A write raced another: its version isn't the next. Read again, then
     /// retry.
     Conflict = 121,
+    /// The program that asked, as its [`Software`] names it, is older than
+    /// the backend takes: the user must update it. A client stops all it
+    /// does until it is started again; `lexebot` runs nothing, and asks
+    /// again each hour.
+    UpdateRequired = 122,
 }
 
 /// An empty body: `{}`.
@@ -1611,7 +1631,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 34] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1645,6 +1665,7 @@ impl BotErrorKind {
         Self::BadCode,
         Self::EmailTaken,
         Self::Conflict,
+        Self::UpdateRequired,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -1691,6 +1712,7 @@ impl fmt::Debug for LiveStart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LiveStart")
             .field("after", &self.after)
+            .field("client", &self.client)
             .finish_non_exhaustive()
     }
 }
@@ -1719,7 +1741,9 @@ impl fmt::Debug for InviteResponse {
 /// Redacts the token.
 impl fmt::Debug for TokenMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TokenMessage").finish_non_exhaustive()
+        f.debug_struct("TokenMessage")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
     }
 }
 
@@ -2267,8 +2291,12 @@ mod test {
         let live = LiveStart {
             token: "secret".to_owned(),
             after: 3,
+            client: Some("web/0.1.0 (web)".parse().unwrap()),
         };
-        assert_round_trips(&live, json!({ "token": "secret", "after": 3 }));
+        assert_round_trips(
+            &live,
+            json!({ "token": "secret", "after": 3, "client": "web/0.1.0 (web)" }),
+        );
         assert!(!format!("{live:?}").contains("secret"));
     }
 
@@ -2307,6 +2335,35 @@ mod test {
             assert!(read(broken.clone()).is_err(), "{broken}");
         }
         assert!(LiveMessage::read(b"not json").is_err());
+    }
+
+    /// A socket's first message names its client, if the client says, and
+    /// what a later client says beside it parses.
+    #[test]
+    fn first_messages_name_their_client_if_it_says() {
+        let older = json!({ "token": "t", "after": 3 });
+        let live = serde_json::from_value::<LiveStart>(older).unwrap();
+        assert_eq!(live.client, None);
+        let newer = json!({
+            "token": "t",
+            "after": 3,
+            "client": "web/9.0.0 (web)",
+            "later": true,
+        });
+        let live = serde_json::from_value::<LiveStart>(newer).unwrap();
+        assert_eq!(live.client.unwrap().to_string(), "web/9.0.0 (web)");
+
+        let older = json!({ "token": "t" });
+        let token = serde_json::from_value::<TokenMessage>(older).unwrap();
+        assert_eq!(token.client, None);
+        let newer = json!({
+            "token": "t",
+            "client": "lexebot/9.0.0 (linux)",
+            "later": { "x": 1 },
+        });
+        let token = serde_json::from_value::<TokenMessage>(newer).unwrap();
+        let client = token.client.unwrap();
+        assert_eq!(client.to_string(), "lexebot/9.0.0 (linux)");
     }
 
     #[test]
@@ -2457,6 +2514,7 @@ mod test {
         );
         let token = TokenMessage {
             token: "secret".to_owned(),
+            client: None,
         };
         assert_round_trips(&token, json!({ "token": "secret" }));
         assert!(!format!("{token:?}").contains("secret"));
@@ -2998,6 +3056,7 @@ mod test {
         assert_eq!(BotErrorKind::InvoicesUnpaid.code(), 117);
         assert_eq!(BotErrorKind::AccountDeleted.code(), 118);
         assert_eq!(BotErrorKind::Conflict.code(), 121);
+        assert_eq!(BotErrorKind::UpdateRequired.code(), 122);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }

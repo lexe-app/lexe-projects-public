@@ -50,6 +50,7 @@ use crate::{
     ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId},
     keys::SessionPsk,
     log::{ConnectionProvider, Grant},
+    version::Software,
 };
 
 /// The most of a message one WebSocket message carries.
@@ -67,6 +68,7 @@ pub const MAX_FILE_ENTRIES: usize = 1000;
 #[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub enum ToHome {
     /// The first message: the client's proof that it holds the account key,
     /// and the key the device signs with. Sent by [`ClientSession`].
@@ -78,6 +80,11 @@ pub enum ToHome {
         /// Hex.
         #[serde_as(as = "DisplayFromStr")]
         device_sig: ed25519::Signature,
+        /// What the client says it is, which the home logs. Unsigned, as
+        /// it proves nothing.
+        // compat: Absent before 0.1.0, as from staging's older builds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<Software>,
     },
     /// Stream this chat's run to me; `None` to stop.
     Watch { chat: Option<ChatId> },
@@ -130,6 +137,10 @@ pub enum ToClient {
         /// machine home older than the field.
         #[serde(default)]
         sandbox: Option<SandboxState>,
+        /// The home's `lexebot`, as it names itself.
+        // compat: Absent before 0.1.0, as from staging's older builds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lexebot: Option<Software>,
     },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
@@ -537,6 +548,7 @@ impl ClientSession {
                     device_pk: *device_key.public_key(),
                     account_sig: account_key.sign_raw(&signed),
                     device_sig: device_key.sign_raw(&signed),
+                    client: None,
                 };
                 channel.send(&auth, out)?;
                 let state = ClientState::Open {
@@ -666,6 +678,8 @@ pub enum HomeEvent {
     Authenticated {
         device_pk: ed25519::PublicKey,
         admitted: bool,
+        /// What the client says it is, if it does.
+        client: Option<Software>,
     },
     Message(ToHome),
     /// The device wants to pair: call [`HomeSession::pair`].
@@ -832,6 +846,7 @@ impl HomeSession {
                     device_pk,
                     account_sig,
                     device_sig,
+                    client,
                 } = message
                 else {
                     return Err(SessionError::NotAuthenticated);
@@ -857,6 +872,7 @@ impl HomeSession {
                 let event = HomeEvent::Authenticated {
                     device_pk,
                     admitted,
+                    client,
                 };
                 if admitted {
                     let state = HomeState::Admitted { channel, device_pk };
@@ -1407,6 +1423,7 @@ mod test {
                 device_pk: *device.public_key(),
                 account_sig: account.sign_raw(&signed),
                 device_sig: device.sign_raw(&signed),
+                client: None,
             };
             self.send(&auth, home)
         }
@@ -1423,7 +1440,12 @@ mod test {
             sandbox: Some(SandboxState::Off {
                 why: "bwrap can't run".to_owned(),
             }),
+            lexebot: Some(lexebot()),
         }
+    }
+
+    fn lexebot() -> Software {
+        "lexebot/0.1.0 (linux)".parse().unwrap()
     }
 
     #[test]
@@ -1439,6 +1461,7 @@ mod test {
             [HomeEvent::Authenticated {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
+                client: None,
             }]
         );
         assert_eq!(home.device_pk(), Some(device_key(1).public_key()));
@@ -1562,6 +1585,7 @@ mod test {
             device_pk: *device_key(1).public_key(),
             account_sig: account_key(0).sign_raw(&signed),
             device_sig: device_key(2).sign_raw(&signed),
+            client: None,
         };
         assert_eq!(raw.send(&auth, &mut home), Err(SessionError::BadDeviceSig));
 
@@ -1577,6 +1601,7 @@ mod test {
             device_pk: *device_key(1).public_key(),
             account_sig: account_key(0).sign_raw(&signed),
             device_sig: device_key(1).sign_raw(&signed),
+            client: None,
         };
         assert_eq!(
             raw.send(&auth, &mut home),
@@ -1646,6 +1671,7 @@ mod test {
             [HomeEvent::Authenticated {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
+                client: None,
             }]
         );
 
@@ -1662,6 +1688,7 @@ mod test {
             [HomeEvent::Authenticated {
                 device_pk: *device_key(2).public_key(),
                 admitted: false,
+                client: None,
             }]
         );
         assert_eq!(home.send(&status()), Err(SessionError::Unexpected));
@@ -1999,6 +2026,7 @@ mod test {
                         error: None,
                     }],
                     sandbox: Some(SandboxState::Unknown),
+                    lexebot: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -2050,8 +2078,59 @@ mod test {
             computer: ComputerState::Ready,
             runs: Vec::new(),
             sandbox: None,
+            lexebot: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
+    }
+
+    /// A status that names its `lexebot`, from a home that says more beside
+    /// it than this version knows, parses; one from a home older than the
+    /// field names none.
+    #[test]
+    fn a_status_names_its_lexebot_if_the_home_says() {
+        let newer = json!({
+            "kind": "status",
+            "computer": "ready",
+            "runs": [],
+            "lexebot": "lexebot/9.0.0 (linux)",
+            "later": { "x": 1 },
+        });
+        let ToClient::Status { lexebot, .. } =
+            serde_json::from_value::<ToClient>(newer).unwrap()
+        else {
+            panic!("Not a status");
+        };
+        assert_eq!(lexebot.unwrap().to_string(), "lexebot/9.0.0 (linux)");
+    }
+
+    /// An auth that names its client, from a client that says more beside
+    /// it than this version knows, parses; one from a client older than the
+    /// field names none.
+    #[test]
+    fn an_auth_names_its_client_if_the_client_says() {
+        let auth = |extra: serde_json::Value| {
+            let mut json = json!({
+                "kind": "auth",
+                "device_pk": "01".repeat(32),
+                "account_sig": "02".repeat(64),
+                "device_sig": "03".repeat(64),
+            });
+            json.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let ToHome::Auth { client, .. } =
+                serde_json::from_value::<ToHome>(json).unwrap()
+            else {
+                panic!("Not an auth");
+            };
+            client
+        };
+        assert_eq!(auth(json!({})), None);
+        let newer = auth(json!({
+            "client": "web/9.0.0 (web)",
+            "later": [1, 2],
+        }));
+        assert_eq!(newer.unwrap().to_string(), "web/9.0.0 (web)");
     }
 
     /// Pins every message's JSON, which every client reads and writes.
@@ -2064,12 +2143,14 @@ mod test {
                     device_pk: ed25519::PublicKey::new([1; 32]),
                     account_sig: ed25519::Signature::new([2; 64]),
                     device_sig: ed25519::Signature::new([3; 64]),
+                    client: Some("app/0.1.0 (ios)".parse().unwrap()),
                 },
                 json!({
                     "kind": "auth",
                     "device_pk": "01".repeat(32),
                     "account_sig": "02".repeat(64),
                     "device_sig": "03".repeat(64),
+                    "client": "app/0.1.0 (ios)",
                 }),
             ),
             (
@@ -2154,6 +2235,7 @@ mod test {
                         "error": null,
                     }],
                     "sandbox": { "state": "off", "why": "bwrap can't run" },
+                    "lexebot": "lexebot/0.1.0 (linux)",
                 }),
             ),
             (
@@ -2161,6 +2243,7 @@ mod test {
                     computer: ComputerState::Ready,
                     runs: Vec::new(),
                     sandbox: Some(SandboxState::InForce),
+                    lexebot: None,
                 },
                 json!({
                     "kind": "status",

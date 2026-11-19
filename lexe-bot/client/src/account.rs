@@ -540,6 +540,7 @@ impl AccountState {
                 computer,
                 runs,
                 sandbox,
+                ..
             } => {
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),

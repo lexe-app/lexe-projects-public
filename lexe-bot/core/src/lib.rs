@@ -11,6 +11,7 @@
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.
 //! - [`vault`]: the secrets of a home's connections, sealed for the backend.
+//! - [`version`]: lexe.bot's version, and what each of its programs says it is.
 
 pub mod api;
 pub mod ids;
@@ -19,3 +20,4 @@ pub mod log;
 pub mod seal;
 pub mod session;
 pub mod vault;
+pub mod version;

@@ -69,6 +69,7 @@ impl RelayClient {
             tokio_tungstenite::connect_async(url).await.unwrap();
         let token = TokenMessage {
             token: world.backend.token(),
+            client: None,
         };
         let token = serde_json::to_string(&token).unwrap();
         socket.send(Message::text(token)).await.unwrap();

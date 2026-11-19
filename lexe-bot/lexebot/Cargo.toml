@@ -2,7 +2,7 @@
 name = "lexebot"
 description = "lexe.bot: the agent's daemon, lexebot, and its CLI"
 edition = "2024"
-version = "0.0.0"
+version.workspace = true
 publish = false
 
 [[bin]]

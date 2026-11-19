@@ -53,6 +53,7 @@ enum Repair {
 }
 
 /// What the client asks of a home's session.
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub(super) enum Command {
     Send(ToHome),
     /// Pairs with the code the home shows, as typed.
@@ -60,6 +61,7 @@ pub(super) enum Command {
 }
 
 /// What a session's task waits on.
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 enum Input {
     Socket(SocketMessage),
     /// The socket closed.
@@ -467,8 +469,11 @@ impl Ctx {
             self.platform
                 .connect(url, Self::MAX_RELAYED, Self::READ_IDLE);
         let Socket { tx, rx } = connected.await?;
-        let first = serde_json::to_string(&TokenMessage { token })
-            .expect("A token serializes");
+        let first = serde_json::to_string(&TokenMessage {
+            token,
+            client: None,
+        })
+        .expect("A token serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(first));
 
         let device = self.lock().device.as_ref().map(|d| d.key_pair());
