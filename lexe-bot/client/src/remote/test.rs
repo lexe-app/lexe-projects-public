@@ -2841,7 +2841,8 @@ async fn signs_out_once_the_device_is_clear() {
     // While the clear takes its time, the device still holds the account,
     // the session is working on signing out, and a send goes nowhere.
     let number = *platform.servers().accounts.keys().next().unwrap();
-    log_holds(&platform, number, 1).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
     let held = platform.clearing.gate.clone().lock_owned().await;
     client.dispatch(Intent::SignOut);
     watch
@@ -7092,6 +7093,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
     });
     assert_ne!(device, lost);
 
+    watch.until("the cloud home", shows(home)).await;
     client.dispatch(Intent::Send {
         chat: None,
         text: "Fresh".to_owned(),
@@ -7154,13 +7156,25 @@ async fn an_accounts_tasks_end_with_it() {
         .copied()
         .find(|a| *a != first);
     let second = second.unwrap();
-    log_holds(&platform, second, 1).await;
+    let second_home = platform
+        .servers()
+        .owners
+        .iter()
+        .find_map(|(home, owner)| (*owner == second).then_some(*home));
+    let second_home = second_home.unwrap();
+    watch.until("the second home", shows(second_home)).await;
     client.dispatch(Intent::Send {
         chat: None,
         text: "For the second".to_owned(),
         model: None,
     });
-    log_holds(&platform, second, 2).await;
+    // A refused send fails here with its reason.
+    watch
+        .until("the second record", |w| {
+            assert_eq!(w.errors, []);
+            platform.servers().logs[&second].len() >= 2
+        })
+        .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Every record of the second account's opens with its keys, and the
