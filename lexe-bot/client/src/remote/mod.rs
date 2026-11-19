@@ -50,7 +50,7 @@ use crate::{
     platform::{BoxFuture, Lease, Platform, PlatformError, SocketMessage},
     remote::{
         accounts::{AwaitingCode, EmailFlow},
-        http::{ApiError, Http},
+        http::{ApiError, Http, Server},
         outbox::Keep,
         sessions::Command,
     },
@@ -363,12 +363,12 @@ impl Remote {
             bot: Http::new(
                 platform.clone(),
                 format!("{backend_url}/v1"),
-                "lexe.bot",
+                Server::Bot,
             ),
             cloud: Http::new(
                 platform.clone(),
                 format!("{cloud_url}/api/v1"),
-                "lexe.cloud",
+                Server::Cloud,
             ),
             platform,
             config: self.config.clone(),

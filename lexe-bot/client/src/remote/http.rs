@@ -1,7 +1,7 @@
 //! JSON over HTTP, for lexe.bot's backend and lexe.cloud's, which both answer
 //! a failure with lexe-api's `ErrorResponse`.
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use lexe_bot_core::api::{BotErrorKind, ErrorData, ErrorResponse};
 use serde::{Serialize, de::DeserializeOwned};
@@ -18,11 +18,30 @@ pub(crate) struct Http {
     platform: Arc<dyn Platform>,
     /// Without a trailing slash, e.g. `https://lexe.bot/v1`.
     base: String,
-    /// Names the server in errors.
-    name: &'static str,
+    server: Server,
     /// Told when lexe.bot refuses an unlocked account's request because the
     /// account was deleted.
     gone: Option<Gone>,
+}
+
+/// A server the client calls. Both number their own error codes from 100,
+/// so a code means nothing without the server that sent it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Server {
+    /// lexe.bot's backend, whose codes are [`BotErrorKind`]s.
+    Bot,
+    /// lexe.cloud's control plane, whose codes are its own, or, through its
+    /// relay, a host's `HostdErrorKind`s, from 200.
+    Cloud,
+}
+
+impl fmt::Display for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Bot => "lexe.bot",
+            Self::Cloud => "lexe.cloud",
+        })
+    }
 }
 
 /// Why a request failed.
@@ -30,13 +49,11 @@ pub(crate) struct Http {
 pub(crate) enum ApiError {
     /// No answer.
     #[error("Can't reach {server}: {message}")]
-    Network {
-        server: &'static str,
-        message: String,
-    },
-    /// The server refused, with lexe-api's code.
+    Network { server: Server, message: String },
+    /// The server refused, with lexe-api's code, which is `server`'s.
     #[error("{message}")]
     Refused {
+        server: Server,
         status: u16,
         code: u16,
         message: String,
@@ -45,10 +62,7 @@ pub(crate) enum ApiError {
     },
     /// An answer that doesn't parse.
     #[error("{server} gave a malformed answer: {message}")]
-    Malformed {
-        server: &'static str,
-        message: String,
-    },
+    Malformed { server: Server, message: String },
 }
 
 impl Http {
@@ -58,12 +72,12 @@ impl Http {
     pub fn new(
         platform: Arc<dyn Platform>,
         base: String,
-        name: &'static str,
+        server: Server,
     ) -> Self {
         Self {
             platform,
             base,
-            name,
+            server,
             gone: None,
         }
     }
@@ -158,12 +172,12 @@ impl Http {
         };
         let response = self.platform.fetch(request).await.map_err(|e| {
             ApiError::Network {
-                server: self.name,
+                server: self.server,
                 message: e.to_string(),
             }
         })?;
         let malformed = |e: serde_json::Error| ApiError::Malformed {
-            server: self.name,
+            server: self.server,
             message: e.to_string(),
         };
         if (200..300).contains(&response.status) {
@@ -175,10 +189,12 @@ impl Http {
             msg: String::from_utf8_lossy(&response.body).into_owned(),
             data: None,
         });
-        if error.code == BotErrorKind::AccountDeleted.code() {
+        let deleted = BotErrorKind::AccountDeleted.code();
+        if self.server == Server::Bot && error.code == deleted {
             self.account_deleted();
         }
         Err(ApiError::Refused {
+            server: self.server,
             status: response.status,
             code: error.code,
             message: error.msg,
@@ -188,11 +204,18 @@ impl Http {
 }
 
 impl ApiError {
-    /// lexe.bot's error kind, if it refused with one.
+    /// lexe.bot's error kind, if lexe.bot refused with one. lexe.cloud's
+    /// refusals have none, as the same code means another kind there.
     pub fn bot_kind(&self) -> Option<BotErrorKind> {
         match self {
-            Self::Refused { code, .. } => BotErrorKind::from_code(*code),
-            Self::Network { .. } | Self::Malformed { .. } => None,
+            Self::Refused {
+                server: Server::Bot,
+                code,
+                ..
+            } => BotErrorKind::from_code(*code),
+            Self::Refused { .. }
+            | Self::Network { .. }
+            | Self::Malformed { .. } => None,
         }
     }
 
@@ -233,5 +256,50 @@ impl ApiError {
             _ => ErrorKind::Other,
         };
         ErrorView::new(kind, self.to_string())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn refused(server: Server, status: u16, code: u16) -> ApiError {
+        ApiError::Refused {
+            server,
+            status,
+            code,
+            message: "Its words".to_owned(),
+            data: None,
+        }
+    }
+
+    /// lexe.cloud numbers its errors from 100 as lexe.bot does, with other
+    /// meanings, so its codes read as none of lexe.bot's kinds: its
+    /// `AccountFrozen` (105) is no bad login, nor its `NotOpened` (118) a
+    /// deleted account. lexe.bot's own 105 is still a bad login.
+    #[test]
+    fn reads_a_code_by_the_server_that_sent_it() {
+        let words = ErrorView::new(ErrorKind::Other, "Its words");
+        for code in [105, 118] {
+            let cloud = refused(Server::Cloud, 403, code);
+            assert_eq!(cloud.bot_kind(), None);
+            assert_eq!(cloud.view(), words);
+        }
+
+        let bad_login = refused(Server::Bot, 401, 105);
+        assert_eq!(bad_login.bot_kind(), Some(BotErrorKind::BadLogin));
+        assert_eq!(bad_login.view().kind, ErrorKind::BadLogin);
+    }
+
+    /// A later release of either server may answer with a code this
+    /// version doesn't know: it shows the server's words, as no kind.
+    #[test]
+    fn shows_an_unknown_code_from_either_server_as_its_words() {
+        let words = ErrorView::new(ErrorKind::Other, "Its words");
+        for server in [Server::Bot, Server::Cloud] {
+            let unknown = refused(server, 409, 199);
+            assert_eq!(unknown.bot_kind(), None);
+            assert_eq!(unknown.view(), words);
+        }
     }
 }

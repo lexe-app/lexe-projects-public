@@ -277,9 +277,9 @@ struct Servers {
     collateral: Option<Value>,
     /// What the host finds of the desktop's disk: blank, unless set.
     disk: Option<DataDiskState>,
-    /// Refuses to provision a host, with 503 and this error: a host's own,
-    /// which lexe.cloud's relay passes on, or any other.
-    refuse_provision: Option<ErrorResponse>,
+    /// Refuses to provision a host, with this status and error: a host's
+    /// own, which lexe.cloud's relay passes on, or lexe.cloud's.
+    refuse_provision: Option<(u16, ErrorResponse)>,
     /// The provisioned tenant, as its host has it: waiting for its disk
     /// until [`Servers::attach_blank_disk`].
     tenant: Option<TenantState>,
@@ -1495,8 +1495,8 @@ impl Servers {
     }
 
     fn provision_key(&mut self, body: &[u8]) -> Answer {
-        if let Some(error) = self.refuse_provision.clone() {
-            return Err((503, error));
+        if let Some(refusal) = self.refuse_provision.clone() {
+            return Err(refusal);
         }
         let request = parse::<ProvisionKeyRequest>(body)?;
         let host = self.host.as_mut().unwrap();
@@ -6259,11 +6259,12 @@ async fn shows_why_a_wake_failed() {
         home: home.to_string(),
     };
 
-    platform.servers().refuse_provision = Some(ErrorResponse {
+    let no_slot = ErrorResponse {
         code: HostdErrorKind::NoFreeSlot.code(),
         msg: "No free slot".to_owned(),
         data: None,
-    });
+    };
+    platform.servers().refuse_provision = Some((503, no_slot));
     client.dispatch(wake());
     let no_room = failed("No host has room");
     watch.until("no room", no_room).await;
@@ -6274,12 +6275,64 @@ async fn shows_why_a_wake_failed() {
     assert!(asleep.await.is_err());
     assert!(no_room(&watch));
 
-    platform.servers().refuse_provision =
-        Some(ErrorResponse::new(BotErrorKind::AtCapacity, "unavailable"));
+    let full = ErrorResponse::new(BotErrorKind::AtCapacity, "unavailable");
+    platform.servers().refuse_provision = Some((503, full));
     client.dispatch(wake());
     watch
         .until("can't start", failed("The cloud home cannot start now"))
         .await;
+}
+
+/// lexe.cloud numbers its errors from 100 as lexe.bot does, with other
+/// meanings, so a wake it refuses shows its own words: its `AccountFrozen`
+/// (105) is no bad login, nor its `NoKeyHost` (113) lexe.bot's sign-up
+/// under way. A code that a later lexe.cloud adds shows its words too.
+#[tokio::test]
+async fn reads_lexe_clouds_codes_as_its_own() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let failed = |error: ErrorView| {
+        move |w: &Watch| match w.homes.first().map(|h| &h.state) {
+            Some(HomeState::Failed { error: shown }) => *shown == error,
+            _ => false,
+        }
+    };
+
+    for (status, code, msg) in [
+        (403, 105, "This account is frozen"),
+        (409, 199, "A refusal this version doesn't know"),
+    ] {
+        let refusal = ErrorResponse {
+            code,
+            msg: msg.to_owned(),
+            data: None,
+        };
+        platform.servers().refuse_provision = Some((status, refusal));
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        let words = ErrorView::new(ErrorKind::Other, msg);
+        watch.until(msg, failed(words)).await;
+    }
+
+    let no_key_host = ErrorResponse {
+        code: 113,
+        msg: "No key host is ready".to_owned(),
+        data: None,
+    };
+    platform.servers().refuse_provision = Some((503, no_key_host));
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let cant_start = |w: &Watch| match w.homes.first().map(|h| &h.state) {
+        Some(HomeState::Failed { error }) =>
+            error.message.starts_with("The cloud home cannot start now"),
+        _ => false,
+    };
+    watch.until("can't start", cant_start).await;
 }
 
 /// A panic in a task of the client's fails the session, saying why, rather
@@ -8214,11 +8267,12 @@ async fn a_wake_asked_during_one_that_fails_runs_after_it() {
         home: home.to_string(),
     };
     let wakes = platform.servers().wakes;
-    platform.servers().refuse_provision = Some(ErrorResponse {
+    let no_slot = ErrorResponse {
         code: HostdErrorKind::NoFreeSlot.code(),
         msg: "No free slot".to_owned(),
         data: None,
-    });
+    };
+    platform.servers().refuse_provision = Some((503, no_slot));
 
     client.dispatch(wake());
     servers_hold(&platform, "the first wake", |s| s.wakes == wakes + 1).await;

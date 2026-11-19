@@ -47,7 +47,10 @@ use x509_cert::Certificate;
 use crate::{
     account::RefusedWake,
     config::Environment,
-    remote::{Ctx, TaskError, Token, fresh, http::ApiError},
+    remote::{
+        Ctx, TaskError, Token, fresh,
+        http::{ApiError, Server},
+    },
     view::{ErrorKind, ErrorView, HomeState, WakeStep},
 };
 
@@ -207,13 +210,15 @@ impl Ctx {
                 // answer any other 503 alike, whether full or unreachable.
                 let no_slot = HostdErrorKind::NoFreeSlot.code();
                 let error = match &e {
-                    TaskError::Api(ApiError::Refused { code, .. })
-                        if *code == no_slot =>
-                        ErrorView::new(
-                            ErrorKind::Other,
-                            "No host has room for the cloud home now. Try \
+                    TaskError::Api(ApiError::Refused {
+                        server: Server::Cloud,
+                        code,
+                        ..
+                    }) if *code == no_slot => ErrorView::new(
+                        ErrorKind::Other,
+                        "No host has room for the cloud home now. Try \
                              again in a few minutes.",
-                        ),
+                    ),
                     TaskError::Api(e)
                         if e.bot_kind()
                             == Some(BotErrorKind::SignupPending) =>
