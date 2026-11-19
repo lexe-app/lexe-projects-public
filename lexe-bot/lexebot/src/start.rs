@@ -447,7 +447,7 @@ mod test {
             backend_url: "https://app.lexe.bot".to_owned(),
             provider_url: "https://inference.example/v1".to_owned(),
             home: HomeId::from_array([1; 16]),
-            account: AccountNumber::new(1_234_567_890).unwrap(),
+            account: AccountNumber::new(1_234_567_894).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),
             connect_url: None,
         }

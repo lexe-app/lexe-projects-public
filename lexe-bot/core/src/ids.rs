@@ -10,9 +10,15 @@ use lexe_crypto::rng::{Crng, RngExt};
 use lexe_serde::hexstr_or_bytes;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-/// An account: a random 10-digit number the server assigns, shown as
-/// `1234 567 890`. It names the account to the user, in support and in
+/// An account: a 10-digit number the server assigns, shown as
+/// `1234 567 894`. It names the account to the user, in support and in
 /// billing, and is never a credential. Serialized as a JSON number.
+///
+/// The first nine digits are random, and the tenth is their Damm check
+/// digit, so that a person's typo is caught before anything is sent. Only
+/// what a person types is checked ([`FromStr`]): a number from the server
+/// is taken whatever its tenth digit, so that the server may number
+/// accounts another way, which older clients must then still read.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[derive(Serialize)]
 pub struct AccountNumber(u64);
@@ -69,35 +75,70 @@ pub struct BlobHash(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 #[serde(transparent)]
 pub struct ModelId(pub String);
 
-/// A string that is not a 10-digit account number.
-#[derive(Debug, thiserror::Error)]
-#[error("Not a 10-digit account number")]
-pub struct InvalidAccountNumber;
+/// Why a string or number is not an account number.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidAccountNumber {
+    #[error("Not a 10-digit account number")]
+    NotTenDigits,
+    /// Ten digits whose last isn't the check digit of the nine before it,
+    /// as after a typo.
+    #[error("That isn't a lexe.bot account number: check it for a typo")]
+    Typo,
+}
 
 impl AccountNumber {
     const MIN: u64 = 1_000_000_000;
     const MAX: u64 = 9_999_999_999;
 
-    /// `number`, if it has 10 digits.
+    /// `number`, if it has 10 digits, whatever its check digit.
     pub fn new(number: u64) -> Result<Self, InvalidAccountNumber> {
         if (Self::MIN..=Self::MAX).contains(&number) {
             Ok(Self(number))
         } else {
-            Err(InvalidAccountNumber)
+            Err(InvalidAccountNumber::NotTenDigits)
         }
     }
 
-    /// A fresh number, for the server to assign.
+    /// A fresh number, with its check digit, for the server to assign.
     pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
-        Self(rng.gen_range_u64(Self::MIN..Self::MAX + 1))
+        let nine = rng.gen_range_u64(Self::MIN / 10..Self::MAX / 10 + 1);
+        Self::from_first_nine(nine).expect("Nine digits")
+    }
+
+    /// The number whose first nine digits are `nine`, and whose tenth is
+    /// their check digit, as for a test's own numbers.
+    pub fn from_first_nine(nine: u64) -> Result<Self, InvalidAccountNumber> {
+        let check = u64::from(damm::check_digit(nine));
+        Self::new(nine.saturating_mul(10).saturating_add(check))
+    }
+
+    /// Ten digits, grouped by spaces or not, whatever their check digit:
+    /// a number as the server's own records hold it. What a person types
+    /// goes through [`FromStr`], which checks it.
+    pub fn from_digits(s: &str) -> Result<Self, InvalidAccountNumber> {
+        let digits = s.chars().filter(|c| *c != ' ').collect::<String>();
+        let all_digits =
+            digits.len() == 10 && digits.bytes().all(|b| b.is_ascii_digit());
+        if !all_digits {
+            return Err(InvalidAccountNumber::NotTenDigits);
+        }
+        digits
+            .parse()
+            .map_err(|_| InvalidAccountNumber::NotTenDigits)
+            .and_then(Self::new)
     }
 
     pub fn get(self) -> u64 {
         self.0
     }
+
+    /// Whether its tenth digit is the check digit of the nine before it.
+    fn checks(self) -> bool {
+        u64::from(damm::check_digit(self.0 / 10)) == self.0 % 10
+    }
 }
 
-/// `1234 567 890`.
+/// `1234 567 894`.
 impl fmt::Display for AccountNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let digits = self.0.to_string();
@@ -113,21 +154,18 @@ impl fmt::Debug for AccountNumber {
     }
 }
 
-/// Ten digits, grouped by spaces or not, as a user might type them.
+/// Ten digits, grouped by spaces or not, as a person might type them,
+/// refused as a [`InvalidAccountNumber::Typo`] unless the tenth checks the
+/// nine before it.
 impl FromStr for AccountNumber {
     type Err = InvalidAccountNumber;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let digits = s.chars().filter(|c| *c != ' ').collect::<String>();
-        let all_digits =
-            digits.len() == 10 && digits.bytes().all(|b| b.is_ascii_digit());
-        if !all_digits {
-            return Err(InvalidAccountNumber);
+        let number = Self::from_digits(s)?;
+        match number.checks() {
+            true => Ok(number),
+            false => Err(InvalidAccountNumber::Typo),
         }
-        digits
-            .parse()
-            .map_err(|_| InvalidAccountNumber)
-            .and_then(Self::new)
     }
 }
 
@@ -210,8 +248,40 @@ lexe_byte_array::impl_debug_display_as_hex!(ConnectionId);
 lexe_byte_array::impl_debug_display_as_hex!(ConnectFlowId);
 lexe_byte_array::impl_debug_display_as_hex!(BlobHash);
 
+/// The Damm check digit, which catches every single wrong digit and every
+/// swap of two neighbouring digits: H. Michael Damm, "Total
+/// anti-symmetrische Quasigruppen", doctoral thesis, Philipps-Universität
+/// Marburg, 2004.
+mod damm {
+    /// The thesis's totally anti-symmetric quasigroup of order 10, as
+    /// Wikipedia's "Damm algorithm" and python-stdnum's `stdnum.damm` print
+    /// it: row by interim digit, column by the next digit.
+    const TABLE: [[u8; 10]; 10] = [
+        [0, 3, 1, 7, 5, 9, 8, 6, 4, 2],
+        [7, 0, 9, 2, 1, 5, 4, 8, 6, 3],
+        [4, 2, 0, 6, 8, 7, 1, 3, 5, 9],
+        [1, 7, 5, 0, 9, 8, 3, 4, 2, 6],
+        [6, 1, 2, 3, 0, 4, 5, 9, 7, 8],
+        [3, 6, 7, 4, 2, 0, 9, 5, 8, 1],
+        [5, 8, 6, 9, 7, 2, 0, 1, 3, 4],
+        [8, 9, 4, 5, 3, 6, 2, 0, 1, 7],
+        [9, 4, 3, 8, 6, 1, 7, 2, 0, 5],
+        [2, 5, 8, 1, 4, 3, 6, 7, 9, 0],
+    ];
+
+    /// The check digit of `number`'s decimal digits.
+    pub(super) fn check_digit(number: u64) -> u8 {
+        let digits = number.to_string();
+        digits.bytes().fold(0, |interim, digit| {
+            TABLE[usize::from(interim)][usize::from(digit - b'0')]
+        })
+    }
+}
+
 #[cfg(test)]
 mod test {
+    use std::collections::BTreeSet;
+
     use lexe_crypto::rng::FastRng;
 
     use super::*;
@@ -247,28 +317,131 @@ mod test {
 
     #[test]
     fn account_numbers_have_ten_digits() {
-        let number = AccountNumber::new(1_234_567_890).unwrap();
-        assert_eq!(number.to_string(), "1234 567 890");
-        assert_eq!(format!("{number:?}"), "AccountNumber(1234 567 890)");
-        assert_eq!(serde_json::to_string(&number).unwrap(), "1234567890");
-        let parsed = serde_json::from_str::<AccountNumber>("1234567890");
+        let number = AccountNumber::new(1_234_567_894).unwrap();
+        assert_eq!(number.to_string(), "1234 567 894");
+        assert_eq!(format!("{number:?}"), "AccountNumber(1234 567 894)");
+        assert_eq!(serde_json::to_string(&number).unwrap(), "1234567894");
+        let parsed = serde_json::from_str::<AccountNumber>("1234567894");
         assert_eq!(parsed.unwrap(), number);
 
-        for s in ["1234 567 890", "1234567890", " 1234 5678 90 "] {
+        for s in ["1234 567 894", "1234567894", " 1234 5678 94 "] {
             assert_eq!(AccountNumber::from_str(s).unwrap(), number, "{s}");
+            assert_eq!(AccountNumber::from_digits(s).unwrap(), number, "{s}");
         }
-        for s in ["", "123456789", "12345678901", "0123456789", "123456789a"] {
-            AccountNumber::from_str(s).unwrap_err();
+        let not_ten = Err(InvalidAccountNumber::NotTenDigits);
+        for s in ["", "123456789", "12345678941", "0123456789", "123456789a"] {
+            assert_eq!(AccountNumber::from_str(s), not_ten, "{s}");
+            assert_eq!(AccountNumber::from_digits(s), not_ten, "{s}");
         }
         for n in [0, 999_999_999, 10_000_000_000] {
-            AccountNumber::new(n).unwrap_err();
+            assert_eq!(AccountNumber::new(n), not_ten);
             serde_json::from_str::<AccountNumber>(&n.to_string()).unwrap_err();
         }
+    }
 
-        let mut rng = FastRng::from_u64(1);
-        for _ in 0..1000 {
-            let number = AccountNumber::from_rng(&mut rng);
-            assert_eq!(AccountNumber::new(number.get()).unwrap(), number);
+    /// Values from python-stdnum 2.2's `stdnum.damm.calc_check_digit`,
+    /// apart from this code; 572's is the worked example of Wikipedia's
+    /// "Damm algorithm".
+    #[test]
+    fn check_digits_are_damms() {
+        let known = [
+            (572, 4),
+            (100_000_000, 5),
+            (111_111_111, 0),
+            (123_456_789, 4),
+            (271_828_182, 8),
+            (314_159_265, 2),
+            (424_242_424, 3),
+            (500_572_991, 0),
+            (555_555_555, 8),
+            (700_000_000, 4),
+            (896_452_929, 4),
+            (985_544_710, 9),
+            (987_654_321, 5),
+            (999_999_999, 0),
+        ];
+        for (number, check) in known {
+            assert_eq!(damm::check_digit(number), check, "{number}");
         }
+
+        let number = AccountNumber::from_first_nine(123_456_789);
+        assert_eq!(number.map(AccountNumber::get), Ok(1_234_567_894));
+        let not_ten = Err(InvalidAccountNumber::NotTenDigits);
+        assert_eq!(AccountNumber::from_first_nine(99_999_999), not_ten);
+        assert_eq!(AccountNumber::from_first_nine(1_000_000_000), not_ten);
+    }
+
+    /// Typed, every single wrong digit and every swap of two neighbouring
+    /// digits of a valid number is refused as a typo: of one number, every
+    /// one, and of many, a sample.
+    #[test]
+    fn typos_are_refused() {
+        let refused = |number: AccountNumber| {
+            for typo in typos(number) {
+                let expected = match typo.starts_with('0') {
+                    true => InvalidAccountNumber::NotTenDigits,
+                    false => InvalidAccountNumber::Typo,
+                };
+                let parsed = AccountNumber::from_str(&typo);
+                assert_eq!(parsed, Err(expected), "{typo}");
+            }
+        };
+
+        refused(AccountNumber::new(1_234_567_894).unwrap());
+        let mut rng = FastRng::from_u64(2);
+        for _ in 0..200 {
+            refused(AccountNumber::from_rng(&mut rng));
+        }
+    }
+
+    /// Each number one wrong digit, or one swap of two different neighbours,
+    /// away from `number`.
+    fn typos(number: AccountNumber) -> Vec<String> {
+        let digits = number.get().to_string().into_bytes();
+        let mut typos = Vec::new();
+        for i in 0..10 {
+            for wrong in (b'0'..=b'9').filter(|d| *d != digits[i]) {
+                let mut typo = digits.clone();
+                typo[i] = wrong;
+                typos.push(typo);
+            }
+        }
+        for i in (0..9).filter(|i| digits[*i] != digits[i + 1]) {
+            let mut typo = digits.clone();
+            typo.swap(i, i + 1);
+            typos.push(typo);
+        }
+        typos
+            .into_iter()
+            .map(|typo| String::from_utf8(typo).unwrap())
+            .collect()
+    }
+
+    /// A number from the server is read whatever its tenth digit, as a later
+    /// server's numbering would be, and shown; typed, it is a typo.
+    #[test]
+    fn a_number_from_the_server_is_never_checked() {
+        let json = "1234567890";
+        let number = serde_json::from_str::<AccountNumber>(json).unwrap();
+        assert_eq!(number.get(), 1_234_567_890);
+        assert_eq!(number.to_string(), "1234 567 890");
+        assert_eq!(AccountNumber::new(1_234_567_890), Ok(number));
+        assert_eq!(AccountNumber::from_digits("1234 567 890"), Ok(number));
+        let typed = AccountNumber::from_str("1234 567 890");
+        assert_eq!(typed, Err(InvalidAccountNumber::Typo));
+    }
+
+    #[test]
+    fn fresh_numbers_are_valid_and_in_range() {
+        let mut rng = FastRng::from_u64(1);
+        let mut first_digits = BTreeSet::new();
+        for _ in 0..10_000 {
+            let number = AccountNumber::from_rng(&mut rng);
+            assert_eq!(AccountNumber::new(number.get()), Ok(number));
+            let typed = AccountNumber::from_str(&number.to_string());
+            assert_eq!(typed, Ok(number));
+            first_digits.insert(number.get() / 1_000_000_000);
+        }
+        assert_eq!(first_digits, (1..=9).collect());
     }
 }

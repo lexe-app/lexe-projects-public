@@ -993,7 +993,7 @@ mod bench {
         let keys = Keys::from_seed_bytes(SEED);
         let state = AccountState::new(device(), *keys.account.public_key());
         Box::new(Account {
-            number: AccountNumber::new(1_234_567_890).unwrap(),
+            number: AccountNumber::new(1_234_567_894).unwrap(),
             email: None,
             changing_password: false,
             deletion: None,

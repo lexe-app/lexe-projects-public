@@ -57,7 +57,7 @@ pub struct Account {
 impl Account {
     pub fn new() -> Self {
         Self {
-            number: AccountNumber::new(1_234_567_890).expect("10 digits"),
+            number: AccountNumber::new(1_234_567_894).expect("10 digits"),
             provider_url: "http://127.0.0.1:1/v1".to_owned(),
             connect_url: None,
             seed: BotSeed::new(Secret::new([1; 32])),

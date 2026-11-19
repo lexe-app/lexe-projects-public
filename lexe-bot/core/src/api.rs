@@ -1877,7 +1877,7 @@ mod test {
     }
 
     fn account() -> AccountNumber {
-        AccountNumber::new(1_234_567_890).unwrap()
+        AccountNumber::new(1_234_567_894).unwrap()
     }
 
     fn offer() -> Offer {
@@ -2049,13 +2049,13 @@ mod test {
     fn account_json_snapshots() {
         assert_round_trips(
             &LoginStartRequest::Account(account()),
-            json!({ "account": 1_234_567_890 }),
+            json!({ "account": 1_234_567_894 }),
         );
         assert_round_trips(
             &LoginStartRequest::Email("a@b.co".to_owned()),
             json!({ "email": "a@b.co" }),
         );
-        let both = json!({ "account": 1_234_567_890, "email": "a@b.co" });
+        let both = json!({ "account": 1_234_567_894, "email": "a@b.co" });
         assert!(serde_json::from_value::<LoginStartRequest>(both).is_err());
         let auth_secret = || AuthSecret::new(Secret::new([1; 32]));
         let login_code = LoginCodeRequest {
@@ -2071,7 +2071,7 @@ mod test {
             auth_secret: auth_secret(),
         };
         let by_number =
-            json!({ "account": 1_234_567_890, "auth_secret": "01".repeat(32) });
+            json!({ "account": 1_234_567_894, "auth_secret": "01".repeat(32) });
         assert_eq!(serde_json::to_value(&finish).unwrap(), by_number);
         let finish = LoginFinishRequest::Email {
             email: "a@b.co".to_owned(),
@@ -2096,7 +2096,7 @@ mod test {
         // Fields of both, a code by number, and by email no code.
         let code = by_email["code"].clone();
         let mut both = by_email.clone();
-        both["account"] = json!(1_234_567_890);
+        both["account"] = json!(1_234_567_894);
         assert!(parse(both).is_err());
         let mut by_number_with_code = by_number.clone();
         by_number_with_code["code"] = code;
@@ -2172,7 +2172,7 @@ mod test {
                 wallet: None,
             },
             json!({
-                "account": 1_234_567_890,
+                "account": 1_234_567_894,
                 "email": "max@example.com",
                 "balance_micro": 5_000_000,
                 "spendable_micro": 9_000_000,
@@ -2435,7 +2435,7 @@ mod test {
             "backend_url": "https://app.lexe.bot",
             "provider_url": "http://127.0.0.1:8080/v1",
             "home": "01".repeat(16),
-            "account": 1_234_567_890,
+            "account": 1_234_567_894,
             "account_pk": pk().to_string(),
         });
         assert_round_trips(&config, config_json.clone());
@@ -2965,7 +2965,7 @@ mod test {
             },
             json!({
                 "accounts": [{
-                    "account": 1_234_567_890,
+                    "account": 1_234_567_894,
                     "email": null,
                     "balance_micro": -50_000,
                     "homes": 2,
@@ -2974,7 +2974,7 @@ mod test {
                     "deleted_at": NOW,
                     "purged_at": null,
                 }],
-                "next_after": 1_234_567_890,
+                "next_after": 1_234_567_894,
             }),
         );
         assert_round_trips(
@@ -3020,7 +3020,7 @@ mod test {
                     "revoked_at": null,
                     "used_at": NOW,
                     "accounts": [{
-                        "account": 1_234_567_890,
+                        "account": 1_234_567_894,
                         "created_at": NOW,
                     }],
                 }],

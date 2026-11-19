@@ -916,7 +916,7 @@ mod test {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         let about = About {
             home: HomeId::from_array([1; 16]),
-            account: AccountNumber::new(1_234_567_890).unwrap(),
+            account: AccountNumber::new(1_234_567_894).unwrap(),
             seq: 0,
             halted: None,
             log: None,
