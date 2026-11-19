@@ -2042,8 +2042,10 @@ async fn a_refused_key_fails_the_turn() {
         let (end, _, _) = run(&harness, turn, &computer, sink, nothing).await;
         match (refusal, end) {
             (ProviderError::NoCredit, Err(HarnessError::NoCredit)) => (),
-            (ProviderError::AtCap(_), Err(HarnessError::Provider(e))) =>
-                assert!(e.contains("refused the key at its cap"), "{e}"),
+            (ProviderError::AtCap(_), Err(HarnessError::Provider(e))) => {
+                assert!(e.contains("refused the key at its cap"), "{e}");
+                assert!(!e.contains("over its limit"), "{e}");
+            }
             (_, end) => panic!("Not refused as such: {end:?}"),
         }
     }

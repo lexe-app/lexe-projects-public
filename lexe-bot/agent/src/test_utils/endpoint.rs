@@ -101,6 +101,25 @@ impl Reply {
         Self::Status(400, body.to_string())
     }
 
+    /// Tinfoil's refusal of a key at its spend cap.
+    pub fn at_cap() -> Self {
+        let error = json!({
+            "message": "Spend limit reached for this API key.",
+            "type": "insufficient_quota",
+            "code": "insufficient_quota",
+        });
+        Self::Status(429, json!({ "error": error }).to_string())
+    }
+
+    /// A rate limit's refusal, which goes once the requests slow down.
+    pub fn rate_limited() -> Self {
+        let error = json!({
+            "message": "Too many requests",
+            "type": "rate_limit_exceeded",
+        });
+        Self::Status(429, json!({ "error": error }).to_string())
+    }
+
     /// A response of `text` that is cut off, and never ends.
     pub fn stall(text: &str) -> Self {
         let role = delta(json!({ "role": "assistant" }));

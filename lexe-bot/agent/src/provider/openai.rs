@@ -133,8 +133,9 @@ impl OpenAi {
 
     /// What a response of `status` with `body` refuses. vLLM, which serves
     /// the models on Tinfoil, says when a request is longer than the
-    /// model's context. A key at its cap is refused with 402, as by
-    /// lexerouter's fake Tinfoil; Tinfoil's own status is unmeasured.
+    /// model's context. Tinfoil refuses a key at its cap with 429
+    /// `insufficient_quota`, and its other 429s are rate limits.
+    /// lexerouter's fake Tinfoil refuses it with 402.
     fn refusal(status: u16, body: &str) -> ProviderError {
         // Its body may name where it redirects to.
         if (300..400).contains(&status) {
@@ -145,10 +146,26 @@ impl OpenAi {
         if status == 400 && message.contains("maximum context length") {
             return ProviderError::TooLong(message);
         }
-        if status == 402 {
+        let at_cap = match status {
+            402 => true,
+            429 => Self::is_quota(body),
+            _ => false,
+        };
+        if at_cap {
             return ProviderError::AtCap(message);
         }
         ProviderError::Status { status, message }
+    }
+
+    /// Whether an error body's code or type is `insufficient_quota`.
+    fn is_quota(body: &str) -> bool {
+        let Ok(json) = serde_json::from_str::<Value>(body) else {
+            return false;
+        };
+        let error = &json["error"];
+        ["code", "type"]
+            .into_iter()
+            .any(|field| error[field] == "insufficient_quota")
     }
 
     /// The message of an error body: OpenAI's `{ error: { message } }`, or the
@@ -568,6 +585,7 @@ impl From<WireUsage> for Usage {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::test_utils::endpoint::Reply;
 
     /// Reads `sse` in pieces of `size` bytes, returning its events.
     fn parse(sse: &str, model: &str, size: usize) -> Vec<Event> {
@@ -754,7 +772,8 @@ mod test {
         assert!(matches!(other, ProviderError::Status { status: 400, .. }));
     }
 
-    /// A key at its cap, as lexerouter's fake Tinfoil refuses it.
+    /// A key at its cap, as Tinfoil and lexerouter's fake Tinfoil refuse
+    /// it, and a rate limit, which isn't one.
     #[test]
     fn a_key_at_its_cap_is_refused_as_such() {
         let body = r#"{"error":{"message":"Key is over its limit"}}"#;
@@ -763,6 +782,19 @@ mod test {
             refusal,
             ProviderError::AtCap("Key is over its limit".into())
         );
+
+        let refused = |reply| match reply {
+            Reply::Status(status, body) => OpenAi::refusal(status, &body),
+            reply => panic!("Not a refusal: {reply:?}"),
+        };
+        let message = "Spend limit reached for this API key.";
+        let at_cap = ProviderError::AtCap(message.into());
+        assert_eq!(refused(Reply::at_cap()), at_cap);
+        let rate_limited = refused(Reply::rate_limited());
+        assert!(matches!(
+            rate_limited,
+            ProviderError::Status { status: 429, .. }
+        ));
     }
 
     /// Calls with no id, or with the id of a call before them, get ids of

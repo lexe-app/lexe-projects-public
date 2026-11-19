@@ -275,7 +275,8 @@ impl Tap {
     /// counts its usage. If `wait_at_cap`, a request refused at the key's
     /// cap probes the backend: it fails as [`ProviderError::NoCredit`] once
     /// the account has no credit left, is sent again at once with a new
-    /// key, and else every [`Self::CAP_RETRY`], for [`Self::CAP_WAIT`].
+    /// key, and else every [`Self::CAP_RETRY`], for [`Self::CAP_WAIT`],
+    /// after which it fails as [`ProviderError::NoCredit`] too.
     async fn send(
         &self,
         request: Request,
@@ -314,7 +315,7 @@ impl Tap {
                     let left =
                         deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return Err(ProviderError::AtCap(message));
+                        return Err(ProviderError::NoCredit);
                     }
                     tracing::info!("At the key's cap, waiting: {message}");
                     tokio::time::sleep(Self::CAP_RETRY.min(left)).await;
@@ -350,7 +351,13 @@ impl Tap {
 
 #[cfg(test)]
 mod test {
-    use lexe_bot_agent::provider::{Message, Response, Stop};
+    use std::iter;
+
+    use lexe_bot_agent::{
+        harness::HarnessError,
+        provider::{Message, Response, Stop, openai::OpenAi},
+        test_utils::endpoint::{Reply, ScriptedEndpoint},
+    };
     use lexe_bot_core::keys::AgentSecret;
     use secrecy::Secret;
 
@@ -514,7 +521,7 @@ mod test {
         assert_eq!(inner.sent(), 1);
     }
 
-    /// One never refilled fails at its cap after [`Tap::CAP_WAIT`],
+    /// One never refilled fails as without credit after [`Tap::CAP_WAIT`],
     /// however slowly the backend answers.
     #[tokio::test]
     async fn a_key_at_its_cap_is_waited_on_a_while() {
@@ -526,11 +533,58 @@ mod test {
         let tap = capped_tap(fixed(inner.clone()), Arc::new(funds));
         let started = Instant::now();
         let err = tap.stream(request("glm-5-3", None)).await.err();
-        assert!(matches!(err, Some(ProviderError::AtCap(_))), "{err:?}");
+        assert_eq!(err, Some(ProviderError::NoCredit));
         let waited = started.elapsed();
         assert!(waited >= Tap::CAP_WAIT, "{waited:?}");
         assert!(waited < Tap::CAP_WAIT * 2, "{waited:?}");
         assert!(inner.sent() > 1);
+    }
+
+    /// A tap over the agent's provider, against `endpoint`.
+    fn tinfoil_tap(endpoint: &ScriptedEndpoint, funding: Arc<Funds>) -> Tap {
+        let url = endpoint.url().to_owned();
+        capped_tap(
+            Arc::new(move |_| Arc::new(OpenAi::new(&url, None))),
+            funding,
+        )
+    }
+
+    /// Tinfoil's refusal of a key at its cap, a 429, is waited out as a
+    /// cap: a refill in time lets the turn go on, and without one it fails
+    /// as without credit, in words for the user.
+    #[tokio::test]
+    async fn tinfoils_cap_is_waited_out() {
+        let replies = [Reply::at_cap(), Reply::at_cap(), Reply::text("Hi")];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let funds = Arc::new(Funds::new(true));
+        let tap = tinfoil_tap(&endpoint, funds.clone());
+        let response = tap.stream(request("glm-5-3", None)).await.unwrap();
+        assert_eq!(response.response().await.unwrap().text, "Hi");
+        assert_eq!(*funds.asked.lock().unwrap(), 2);
+
+        let replies = iter::repeat_n(Reply::at_cap(), 1_000);
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let funds = Arc::new(Funds::new(true));
+        let tap = tinfoil_tap(&endpoint, funds);
+        let started = Instant::now();
+        let err = tap.stream(request("glm-5-3", None)).await.err().unwrap();
+        assert!(started.elapsed() >= Tap::CAP_WAIT);
+        assert_eq!(err, ProviderError::NoCredit);
+        let words = HarnessError::NoCredit.to_string();
+        assert!(words.starts_with("The account is out of credit."));
+    }
+
+    /// A rate limit's 429 is retried as before, and asks nothing of the
+    /// account.
+    #[tokio::test]
+    async fn a_rate_limit_is_no_cap() {
+        let replies = [Reply::rate_limited(), Reply::text("Hi")];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let funds = Arc::new(Funds::new(true));
+        let tap = tinfoil_tap(&endpoint, funds.clone());
+        let response = tap.stream(request("glm-5-3", None)).await.unwrap();
+        assert_eq!(response.response().await.unwrap().text, "Hi");
+        assert_eq!(*funds.asked.lock().unwrap(), 0);
     }
 
     const NEW_KEY: &str = "tk_new_0123456789abcdef";

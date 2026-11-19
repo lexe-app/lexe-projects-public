@@ -147,12 +147,14 @@ pub enum ProviderError {
     /// The model refused the request as longer than its context.
     #[error("Too long: {0}")]
     TooLong(String),
-    /// The endpoint refused the key as at its cap, which a refill may lift.
-    #[error("The provider refused the key at its cap: {0}")]
+    /// The endpoint refused the key as at its cap, which a refill may lift,
+    /// with the endpoint's words, which are for logs alone.
+    #[error("The provider refused the key at its cap")]
     AtCap(String),
-    /// The key is at its cap, and its account has no credit left to lift
-    /// it.
-    #[error("The account has no credit left")]
+    /// The key is at its cap, and no refill lifts it.
+    #[error(
+        "The account is out of credit. The Credits page shows how to go on."
+    )]
     NoCredit,
     /// The response failed, or isn't one.
     #[error("Bad response: {0}")]

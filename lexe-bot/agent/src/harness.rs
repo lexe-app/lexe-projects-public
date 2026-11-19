@@ -187,8 +187,10 @@ pub enum HarnessError {
     /// The model provider failed.
     #[error("Provider: {0}")]
     Provider(String),
-    /// The provider refused the key, and its account has no credit left.
-    #[error("The account has no credit left")]
+    /// The provider refused the key at its cap, and no refill lifted it.
+    #[error(
+        "The account is out of credit. The Credits page shows how to go on."
+    )]
     NoCredit,
     #[error("Computer: {0}")]
     Computer(#[from] ComputerError),
