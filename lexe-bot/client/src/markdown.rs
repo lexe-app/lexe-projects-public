@@ -1,8 +1,9 @@
 //! Markdown, parsed in the core so that both UIs render the same tree.
 //!
 //! [`parse`] reads CommonMark, with GitHub's tables, strikethrough and task
-//! lists, and `$` math, into [`MdBlock`]s of [`Inline`]s. A model's output is
-//! untrusted, so the tree is safe to render as it is:
+//! lists, and `$` math, into [`MdBlock`]s of [`Inline`]s. A `$` that begins an
+//! amount, as in `$5`, is text, not math. A model's output is untrusted, so
+//! the tree is safe to render as it is:
 //!
 //! - Raw HTML is text, and an HTML block is a code block.
 //! - A link keeps its URL only for `http`, `https` and `mailto`; any other
@@ -15,6 +16,8 @@
 //!
 //! [`MarkdownStream`] parses a message as it streams in, reparsing only its
 //! unfinished tail.
+
+use std::borrow::Cow;
 
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser,
@@ -140,8 +143,9 @@ pub fn parse(text: &str) -> Vec<MdBlock> {
 /// [`push`](Self::push) reparses the text from the line where the last such
 /// block starts.
 ///
-/// A link reference definition can change any earlier block, so a text with
-/// one is reparsed whole each time.
+/// A link reference definition can change any earlier block, and so can a
+/// DEL character, which turns off `amounts::hide` for the whole text. So a
+/// text with either is reparsed whole each time.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownStream {
     text: String,
@@ -193,7 +197,7 @@ impl MarkdownStream {
             self.tail_blocks = blocks;
             return;
         }
-        if has_definitions {
+        if has_definitions || tail.contains(amounts::STAND_IN) {
             self.whole = true;
             self.done.clear();
             self.tail = 0;
@@ -297,7 +301,9 @@ impl Parsed {
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_MATH;
-        let parser = Parser::new_ext(text, options);
+        // `hidden` is as long as `text`, so offsets into it index `text`.
+        let hidden = amounts::hide(text);
+        let parser = Parser::new_ext(&hidden, options);
         let has_definitions =
             parser.reference_definitions().iter().next().is_some();
         let mut builder = Builder {
@@ -317,11 +323,14 @@ impl Parsed {
             builder.event(event);
         }
         builder.close_implicit();
-        let Some(Frame::Blocks { blocks, .. }) =
+        let Some(Frame::Blocks { mut blocks, .. }) =
             builder.stack.into_iter().next()
         else {
             unreachable!("The root is never popped");
         };
+        if matches!(hidden, Cow::Owned(_)) {
+            amounts::show(&mut blocks);
+        }
         Self {
             blocks,
             starts: builder.starts,
@@ -697,6 +706,99 @@ impl From<Alignment> for Align {
     }
 }
 
+/// Amounts of money, whose `$` never delimits math. `hide` replaces each
+/// one's `$` before a text is parsed, and `show` puts it back in the blocks.
+mod amounts {
+    use super::*;
+
+    /// What an amount's `$` is while its text is parsed. DEL is one byte, as
+    /// `$` is, and means nothing to pulldown-cmark, which unlike the other
+    /// control characters keeps it in a link's URL. A `&#127;` in a text with
+    /// an amount comes back as `$` too.
+    pub(super) const STAND_IN: &str = "\u{7f}";
+
+    /// `text` with each `$` that [begins an amount](begins_amount) replaced
+    /// by [`STAND_IN`], borrowed if it has none.
+    ///
+    /// This has two rare costs. TeX that begins with a number, as in `$5x$`,
+    /// is text, though UIs show math as its source anyway. And DEL isn't
+    /// punctuation, as `$` is, so a `**` between punctuation and an amount,
+    /// as in `**Total:**$5`, closes nothing.
+    ///
+    /// [`show`] would turn a DEL already in the text into `$`, so a text that
+    /// holds one is left as it is.
+    pub(super) fn hide(text: &str) -> Cow<'_, str> {
+        let mut hidden = Cow::Borrowed(text);
+        if text.contains(STAND_IN) {
+            return hidden;
+        }
+        let dollars = text.match_indices('$').map(|(i, _)| i);
+        for i in dollars.filter(|&i| begins_amount(text, i)) {
+            hidden.to_mut().replace_range(i..=i, STAND_IN);
+        }
+        hidden
+    }
+
+    /// Whether the `$` at `i` begins an amount, as in `$5`, `$(5)`, `$-5` or
+    /// `$.5`. One that a backslash escapes doesn't, being text already, nor
+    /// one after another `$`, which is half of display math's `$$`.
+    fn begins_amount(text: &str, i: usize) -> bool {
+        let (before, after) = text.as_bytes().split_at(i);
+        let amount = matches!(
+            after,
+            [b'$', b'0'..=b'9', ..]
+                | [b'$', b'(' | b'-' | b'.', b'0'..=b'9', ..]
+        );
+        let backslashes =
+            before.iter().rev().take_while(|&&b| b == b'\\').count();
+        amount && backslashes.is_multiple_of(2) && before.last() != Some(&b'$')
+    }
+
+    /// Puts back each `$` in `blocks` that [`hide`] replaced.
+    pub(super) fn show(blocks: &mut [MdBlock]) {
+        for block in blocks {
+            match block {
+                MdBlock::Paragraph { inlines }
+                | MdBlock::Heading { inlines, .. } => show_inlines(inlines),
+                MdBlock::Quote { blocks } => show(blocks),
+                MdBlock::List { items, .. } =>
+                    items.iter_mut().for_each(|item| show(&mut item.blocks)),
+                MdBlock::Code { lang, text } =>
+                    lang.iter_mut().chain([text]).for_each(show_dollars),
+                MdBlock::Table { head, rows, .. } => head
+                    .iter_mut()
+                    .chain(rows.iter_mut().flatten())
+                    .for_each(|cell| show_inlines(cell)),
+                MdBlock::Rule => (),
+            }
+        }
+    }
+
+    fn show_inlines(inlines: &mut [Inline]) {
+        for inline in inlines {
+            match inline {
+                Inline::Text { text }
+                | Inline::Code { text }
+                | Inline::Math { text, .. } => show_dollars(text),
+                Inline::Emphasis { inlines }
+                | Inline::Strong { inlines }
+                | Inline::Strikethrough { inlines } => show_inlines(inlines),
+                Inline::Link { url, inlines } => {
+                    show_dollars(url);
+                    show_inlines(inlines);
+                }
+                Inline::SoftBreak | Inline::HardBreak => (),
+            }
+        }
+    }
+
+    fn show_dollars(text: &mut String) {
+        if text.contains(STAND_IN) {
+            *text = text.replace(STAND_IN, "$");
+        }
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test {
     use std::time::{Duration, Instant};
@@ -713,6 +815,17 @@ mod test {
 
     fn paragraph(inlines: Vec<Inline>) -> MdBlock {
         MdBlock::Paragraph { inlines }
+    }
+
+    fn math(text: &str, display: bool) -> Inline {
+        Inline::Math {
+            text: text.to_owned(),
+            display,
+        }
+    }
+
+    fn strong(inlines: Vec<Inline>) -> Inline {
+        Inline::Strong { inlines }
     }
 
     /// Streams `text` in pieces of `len` bytes, or less to keep characters
@@ -934,6 +1047,137 @@ fn main() {}
         assert_eq!(blocks, expected);
     }
 
+    /// A `$` that begins an amount of money never delimits math.
+    #[test]
+    fn an_amount_is_not_math() {
+        let reply =
+            "The total is **$1,200**, or **$950 after the yearly discount**.";
+        let expected = vec![paragraph(vec![
+            text("The total is "),
+            strong(vec![text("$1,200")]),
+            text(", or "),
+            strong(vec![text("$950 after the yearly discount")]),
+            text("."),
+        ])];
+        assert_eq!(parse(reply), expected);
+
+        let amounts = [
+            "$5 and $10",
+            "costs $5-$10",
+            "US$5",
+            "$(1,200) and $(950)",
+            "$.50 and $.75",
+            "$-5 to $-1",
+        ];
+        for amount in amounts {
+            assert_eq!(parse(amount), vec![paragraph(vec![text(amount)])]);
+        }
+
+        // An escaped `$` is text already, and one after an escaped
+        // backslash still begins an amount.
+        let escaped = [
+            (r"\$5 and $10", "$5 and $10"),
+            (r"\\$5 or x$", r"\$5 or x$"),
+        ];
+        for (input, shown) in escaped {
+            assert_eq!(parse(input), vec![paragraph(vec![text(shown)])]);
+        }
+    }
+
+    /// Math whose `$` begins no amount is math, as is display math however
+    /// it begins.
+    #[test]
+    fn math_is_still_math() {
+        let cases = [
+            ("$x^2$", vec![math("x^2", false)]),
+            (r"$$\sum_i x_i$$", vec![math(r"\sum_i x_i", true)]),
+            ("$$1 + 1$$", vec![math("1 + 1", true)]),
+            ("$a$ costs $5", vec![math("a", false), text(" costs $5")]),
+        ];
+        for (input, inlines) in cases {
+            assert_eq!(parse(input), vec![paragraph(inlines)], "{input}");
+        }
+    }
+
+    /// An amount keeps its `$` in code, a link, an image and a table.
+    #[test]
+    fn an_amount_keeps_its_dollar() {
+        let reply = "\
+`$5 and $10` [pay $5](https://x.test/?a=$5) ![$5 off](https://x.test/$5.png)
+
+```$5 x
+costs $5 or $10
+```
+
+| item | cost |
+|---|---|
+| $1,200 | $(300) |
+";
+        let expected = vec![
+            paragraph(vec![
+                Inline::Code {
+                    text: "$5 and $10".to_owned(),
+                },
+                text(" "),
+                Inline::Link {
+                    url: "https://x.test/?a=$5".to_owned(),
+                    inlines: vec![text("pay $5")],
+                },
+                text(" "),
+                Inline::Link {
+                    url: "https://x.test/$5.png".to_owned(),
+                    inlines: vec![text("$5 off")],
+                },
+            ]),
+            MdBlock::Code {
+                lang: Some("$5".to_owned()),
+                text: "costs $5 or $10\n".to_owned(),
+            },
+            MdBlock::Table {
+                align: vec![Align::None, Align::None],
+                head: vec![vec![text("item")], vec![text("cost")]],
+                rows: vec![vec![vec![text("$1,200")], vec![text("$(300)")]]],
+            },
+        ];
+        assert_eq!(parse(reply), expected);
+    }
+
+    /// A text that holds a DEL hides no amount, even in the blocks before
+    /// the DEL when it streams in last.
+    #[test]
+    fn a_text_with_the_stand_in_hides_no_amount() {
+        let reply = "\u{7f} **$5**, or **$6**";
+        let expected = vec![paragraph(vec![
+            text("\u{7f} "),
+            strong(vec![math("5**, or **", false), text("6")]),
+        ])];
+        assert_eq!(parse(reply), expected);
+
+        let reply = "**$5**, or **$6**\n\nb\n\nc\n\n\u{7f}\n";
+        for len in [1, 3] {
+            assert_eq!(stream(reply, len).blocks(), parse(reply));
+        }
+    }
+
+    /// A streamed `$` whose digit is still to come may be math until it
+    /// comes, and a reply streamed a byte at a time ends as it parses.
+    #[test]
+    fn streaming_an_amount() {
+        let mut streamed = MarkdownStream::new();
+        streamed.push("$a **$");
+        assert_eq!(
+            streamed.blocks(),
+            vec![paragraph(vec![math("a **", false)])]
+        );
+        streamed.push("5**");
+        let expected = paragraph(vec![text("$a "), strong(vec![text("$5")])]);
+        assert_eq!(streamed.blocks(), vec![expected]);
+
+        let reply = "The total is **$1,200**, or **$950**.\n\n\
+                     | a | b |\n|---|---|\n| $5 | $(6) |\n\n`$7` and $8\n";
+        assert_eq!(stream(reply, 1).blocks(), parse(reply));
+    }
+
     #[test]
     fn deep_nesting_is_flattened() {
         let quotes = ">".repeat(10_000) + " deep";
@@ -1055,6 +1299,11 @@ fn main() {}
             "~~",
             "$",
             "$$",
+            "0",
+            "42",
+            "(",
+            "-",
+            ".",
             "[x]",
             "[x]: https://x\n",
             "(https://y)",
