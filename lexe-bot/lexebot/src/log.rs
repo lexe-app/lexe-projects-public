@@ -26,7 +26,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
-    api::{LogEntry, SealedRecord},
+    api::{LiveMessage, LogEntry, SealedRecord},
     ids::{ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
@@ -38,7 +38,6 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
-use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -675,24 +674,20 @@ impl HomeLog {
         }
     }
 
-    /// The entry a live log message carries, or none for a keepalive.
-    /// Anything else is a broken backend.
+    /// The entry a live log message carries, or none for a control
+    /// message, such as a keepalive. Anything else is a broken backend.
     fn live_entry(
         &self,
         data: &[u8],
     ) -> Result<Option<LogEntry>, BackendError> {
-        /// What the backend sends now and then, for browsers to see.
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Keepalive {
-            keepalive: bool,
-        }
-        if let Ok(entry) = serde_json::from_slice::<LogEntry>(data) {
-            return Ok(Some(entry));
-        }
-        match serde_json::from_slice::<Keepalive>(data) {
-            Ok(Keepalive { keepalive: true }) => Ok(None),
-            _ => Err(self.broken("The live log sent what isn't an entry")),
+        match LiveMessage::read(data) {
+            Ok(LiveMessage::Entry(entry)) => Ok(Some(entry)),
+            Ok(LiveMessage::Keepalive) => Ok(None),
+            Ok(LiveMessage::Unknown) => {
+                tracing::debug!("Skipped a live log message of a later kind");
+                Ok(None)
+            }
+            Err(_) => Err(self.broken("The live log sent what isn't an entry")),
         }
     }
 

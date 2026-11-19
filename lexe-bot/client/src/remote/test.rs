@@ -1792,6 +1792,9 @@ async fn lexebot(
         );
         (session, lexebot.received.clone(), lexebot.sends.clone())
     };
+    // Text a later relay may send, which the client ignores.
+    let later = r#"{"notice":{"kind":"later"}}"#.to_owned();
+    let _ = to_client.try_send(SocketMessage::Text(later));
     loop {
         // A home that leaves, as one that sleeps, hangs up.
         let next = from_client.next();

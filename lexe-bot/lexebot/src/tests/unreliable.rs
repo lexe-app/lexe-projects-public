@@ -222,10 +222,33 @@ async fn an_append_the_log_never_shows() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+/// A later backend's live log: a control message the home doesn't know is
+/// skipped, as is a keepalive however it is written, and the entries after
+/// them arrive on the same socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_backends_control_messages_are_skipped() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.open_live_with(&[
+        r#"{"notice":{"kind":"purge","before":9}}"#,
+        r#"{ "keepalive" : true, "every" : 30 }"#,
+    ]);
+    let scripts = vec![vec![say("One")], vec![say("Two")]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "one");
+    world.answered(new).await;
+    let send = world.send(c, "two");
+    world.answered(send).await;
+    let path = ["user: one", "assistant: One", "user: two", "assistant: Two"];
+    world.path_is(c, &path).await;
+    assert_eq!(world.backend.calls(Route::Live), 1);
+    assert_eq!(running.home.log.unavailable(), None);
+    running.stop().await;
+}
+
 /// A backend whose reads don't go on from the last record read, or whose
-/// live log sends what isn't an entry, is broken: the home says so, backs
-/// off and reconnects, and goes on once the backend does. The live log's
-/// keepalives are taken for what they are.
+/// live log sends what isn't a JSON object, is broken: the home says so,
+/// backs off and reconnects, and goes on once the backend does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backend_that_reads_out_of_order() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -247,9 +270,9 @@ async fn a_backend_that_reads_out_of_order() {
         })
         .await;
 
-    // Fixed, but for one live socket that sends what isn't an entry.
+    // Fixed, but for one live socket that sends what isn't a JSON object.
     world.backend.misread(0);
-    world.backend.garble_live(1);
+    world.backend.open_live_with(&["[\"not\", \"an object\"]"]);
     let send = world.send(c, "two");
     world.answered(send).await;
     world

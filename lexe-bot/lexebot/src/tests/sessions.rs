@@ -3,6 +3,7 @@
 
 use std::{fs, time::Instant};
 
+use axum::extract::ws;
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::TokenMessage,
@@ -24,6 +25,7 @@ use crate::{
     cli::Connection,
     local::{LocalReply, LocalRequest, ToCli},
     start::MachineFiles,
+    test_utils::backend::Route,
     time,
 };
 
@@ -162,6 +164,24 @@ async fn relay_sessions_are_bounded() {
 
     let mut client = RelayClient::connect(&world, device_key()).await;
     assert!(matches!(client.event().await, ClientEvent::Open));
+    running.stop().await;
+}
+
+/// A later relay's messages to the home, one of a type it doesn't know and
+/// one of text, are skipped, and the relay goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_relays_messages_are_skipped() {
+    let world = World::new(HomeKind::Cloud).await;
+    let later = [&9u32.to_be_bytes()[..], &[3], b"later"].concat();
+    let text = r#"{"notice":{"kind":"later"}}"#;
+    world.backend.open_relay_with(vec![
+        ws::Message::Binary(later.into()),
+        ws::Message::Text(text.into()),
+    ]);
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::connect(&world, device_key()).await;
+    assert!(matches!(client.event().await, ClientEvent::Open));
+    assert_eq!(world.backend.calls(Route::Relay), 1);
     running.stop().await;
 }
 

@@ -10,7 +10,7 @@
 //! can have a route send more than a home takes.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::SocketAddr,
     sync::{
         Arc, Mutex,
@@ -92,8 +92,10 @@ struct Fake {
     refuse_appends: AtomicUsize,
     /// How many reads to answer from one record late.
     misread: AtomicUsize,
-    /// How many live sockets to send, first, what isn't an entry.
-    garble: AtomicUsize,
+    /// What each next live socket sends first, as a later backend might.
+    live_first: Mutex<VecDeque<Vec<String>>>,
+    /// What each next relay socket of a home sends first, likewise.
+    relay_first: Mutex<VecDeque<Vec<Message>>>,
     /// How many alarms to refuse.
     refuse_alarms: AtomicUsize,
     /// How many busy reports to refuse.
@@ -229,7 +231,8 @@ impl FakeBackend {
             hide: AtomicUsize::new(0),
             refuse_appends: AtomicUsize::new(0),
             misread: AtomicUsize::new(0),
-            garble: AtomicUsize::new(0),
+            live_first: Mutex::new(VecDeque::new()),
+            relay_first: Mutex::new(VecDeque::new()),
             refuse_alarms: AtomicUsize::new(0),
             refuse_busy: AtomicUsize::new(0),
             provider: Mutex::new(provider),
@@ -420,9 +423,17 @@ impl FakeBackend {
         self.state.misread.store(reads, Ordering::SeqCst);
     }
 
-    /// Sends the next `sockets` live sockets, first, what isn't an entry.
-    pub fn garble_live(&self, sockets: usize) {
-        self.state.garble.store(sockets, Ordering::SeqCst);
+    /// Sends `messages` first on a live socket, the next that has nothing
+    /// queued before it.
+    pub fn open_live_with(&self, messages: &[&str]) {
+        let messages = messages.iter().map(|m| m.to_string()).collect();
+        self.state.live_first.lock().unwrap().push_back(messages);
+    }
+
+    /// Sends `messages` first on a home's relay socket, the next that has
+    /// nothing queued before it.
+    pub fn open_relay_with(&self, messages: Vec<Message>) {
+        self.state.relay_first.lock().unwrap().push_back(messages);
     }
 
     /// Refuses the next `appends` appends, as a failing server would.
@@ -868,8 +879,9 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
         let long = " ".repeat(Backend::MAX_ENTRY + 1);
         let _ = socket.send(Message::Text(long.into())).await;
     }
-    if take(&fake.garble) {
-        let _ = socket.send(Message::Text("{\"hello\":true}".into())).await;
+    let first = fake.live_first.lock().unwrap().pop_front();
+    for message in first.unwrap_or_default() {
+        let _ = socket.send(Message::Text(message.into())).await;
     }
     let mut sent = start.after;
     let mut latest = fake.latest.subscribe();
@@ -1302,6 +1314,10 @@ async fn relay_home_socket(
     if fake.call(Route::Relay) {
         let long = vec![0; Backend::MAX_RELAY_MESSAGE + 1];
         let _ = socket.send(Message::Binary(long.into())).await;
+    }
+    let first = fake.relay_first.lock().unwrap().pop_front();
+    for message in first.unwrap_or_default() {
+        let _ = socket.send(message).await;
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     {

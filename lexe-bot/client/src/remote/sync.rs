@@ -21,8 +21,8 @@ use futures_util::{
 };
 use lexe_bot_core::{
     api::{
-        AppendRequest, AppendResponse, BotErrorKind, LiveStart, LogEntry,
-        ReadResponse, SealedRecord,
+        AppendRequest, AppendResponse, BotErrorKind, LiveMessage, LiveStart,
+        LogEntry, ReadResponse, SealedRecord,
     },
     seal::{self, LogKey},
 };
@@ -553,22 +553,22 @@ mod helpers {
         kept.seq == entry.seq && kept.at == entry.at && data
     }
 
-    /// The log entries in the live socket's `messages`, its keepalives left
-    /// out.
+    /// The log entries in the live socket's `messages`, its control
+    /// messages, such as keepalives, left out.
     pub(super) fn entries(
         messages: &[SocketMessage],
     ) -> Result<Vec<LogEntry>, TaskError> {
         let json = messages.iter().filter_map(|message| match message {
-            SocketMessage::Text(text) if text == Ctx::KEEPALIVE => None,
             SocketMessage::Text(text) => Some(text.as_bytes()),
             SocketMessage::Binary(bytes) => Some(bytes.as_slice()),
             SocketMessage::Close { .. } => None,
         });
-        let entry = |json| {
-            serde_json::from_slice::<LogEntry>(json)
-                .map_err(|e| TaskError::other(&format!("A bad log entry: {e}")))
+        let entry = |json| match LiveMessage::read(json) {
+            Ok(LiveMessage::Entry(entry)) => Ok(Some(entry)),
+            Ok(LiveMessage::Keepalive | LiveMessage::Unknown) => Ok(None),
+            Err(e) => Err(TaskError::other(&format!("A bad log entry: {e}"))),
         };
-        json.map(entry).collect()
+        json.map(entry).filter_map(Result::transpose).collect()
     }
 
     /// The live socket's messages, as many as had arrived, and no more than
@@ -600,6 +600,34 @@ mod helpers {
     pub(super) fn refused(message: &str) -> ErrorView {
         let message = format!("{message}, so it is no longer synced");
         ErrorView::new(ErrorKind::Other, message)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// On a later server's live log, the control messages this version
+    /// doesn't know, and keepalives however written, are skipped, and the
+    /// entries after them are taken. What isn't a JSON object is broken.
+    #[test]
+    fn a_later_servers_control_messages_are_skipped() {
+        let entry = LogEntry {
+            seq: 1,
+            at: 2,
+            data: SealedRecord(vec![3]),
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        let text = |text: &str| SocketMessage::Text(text.to_owned());
+        let messages = [
+            text(r#"{"notice":{"kind":"purge","before":9}}"#),
+            text(r#"{ "keepalive" : true, "every" : 30 }"#),
+            text(&json),
+            SocketMessage::Binary(json.clone().into_bytes()),
+        ];
+        let entries = helpers::entries(&messages).unwrap();
+        assert_eq!(entries, [entry.clone(), entry]);
+        assert!(helpers::entries(&[text("[]")]).is_err());
     }
 }
 

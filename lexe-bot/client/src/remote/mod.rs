@@ -384,9 +384,6 @@ impl Ctx {
     /// How long a socket may say nothing before it is taken for dead: two of
     /// the backend's keepalives.
     const READ_IDLE: Duration = Duration::from_secs(60);
-    /// What the backend sends with each ping on a socket a client reads,
-    /// which a page can see, unlike the ping: no entry, nor data.
-    const KEEPALIVE: &str = r#"{"keepalive":true}"#;
 
     // --- The lease --- //
 

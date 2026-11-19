@@ -30,8 +30,8 @@
 //! - `POST /v1/log/append`, account or agent: [`AppendRequest`] →
 //!   [`AppendResponse`].
 //! - `GET /v1/log/read`, account or agent: [`ReadQuery`] → [`ReadResponse`].
-//! - `GET /v1/log/live`, account or agent: a WebSocket of [`LiveStart`], then a
-//!   [`LogEntry`] per message.
+//! - `GET /v1/log/live`, account or agent: a WebSocket of [`LiveStart`], then
+//!   [`LiveMessage`]s.
 //! - `PUT` and `GET /v1/blob/{hash}`, account or agent: a sealed blob's bytes,
 //!   at most [`MAX_BLOB_LEN`](crate::seal::MAX_BLOB_LEN), whose SHA-256 the
 //!   server checks is `hash`.
@@ -99,6 +99,7 @@ use lexe_cloud_core::{
 use lexe_crypto::ed25519;
 use lexe_serde::base64_or_bytes;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
@@ -910,6 +911,38 @@ pub struct LogEntry {
 pub struct LiveStart {
     pub token: String,
     pub after: u64,
+}
+
+/// A message on `GET /v1/log/live` after [`LiveStart`]: a JSON object. One
+/// with `seq` is a [`LogEntry`]; any other is a control message, which a
+/// reader skips if it doesn't know it, so that the server can add kinds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LiveMessage {
+    Entry(LogEntry),
+    /// `{"keepalive":true}`, which the server sends with each ping, for a
+    /// page, which can't see pings.
+    Keepalive,
+    /// A control message this version doesn't know.
+    Unknown,
+}
+
+impl LiveMessage {
+    /// Reads a message, failing on one that isn't a JSON object, or is an
+    /// entry that doesn't parse.
+    pub fn read(json: &[u8]) -> Result<Self, serde_json::Error> {
+        let not_entry = match serde_json::from_slice::<LogEntry>(json) {
+            Ok(entry) => return Ok(Self::Entry(entry)),
+            Err(e) => e,
+        };
+        let object = serde_json::from_slice::<Map<String, Value>>(json)?;
+        if object.contains_key("seq") {
+            return Err(not_entry);
+        }
+        Ok(match object.get("keepalive") {
+            Some(Value::Bool(true)) => Self::Keepalive,
+            _ => Self::Unknown,
+        })
+    }
 }
 
 impl AppendRequest {
@@ -2192,6 +2225,43 @@ mod test {
         };
         assert_round_trips(&live, json!({ "token": "secret", "after": 3 }));
         assert!(!format!("{live:?}").contains("secret"));
+    }
+
+    /// What a later server may send on the live log: an entry with a field
+    /// this version doesn't know is an entry, a keepalive is one however it
+    /// is written, and any other object is a control message to skip. What
+    /// isn't an object, or is an entry that doesn't parse, is broken.
+    #[test]
+    fn a_later_servers_live_messages_are_read() {
+        let read = |json: Value| LiveMessage::read(json.to_string().as_bytes());
+        let entry = json!({ "seq": 7, "at": NOW, "data": "/w==", "shard": 2 });
+        let expected = LogEntry {
+            seq: 7,
+            at: NOW,
+            data: SealedRecord(vec![0xff]),
+        };
+        assert_eq!(read(entry).unwrap(), LiveMessage::Entry(expected));
+
+        let spaced = r#"{ "keepalive" : true }"#;
+        let spaced = LiveMessage::read(spaced.as_bytes()).unwrap();
+        assert_eq!(spaced, LiveMessage::Keepalive);
+        let keepalive = json!({ "keepalive": true, "every": 30 });
+        assert_eq!(read(keepalive).unwrap(), LiveMessage::Keepalive);
+        let controls = [
+            json!({ "notice": { "kind": "purge", "before": 9 } }),
+            json!({ "keepalive": false }),
+            json!({}),
+        ];
+        for control in controls {
+            assert_eq!(read(control).unwrap(), LiveMessage::Unknown);
+        }
+
+        let broken =
+            [json!([]), json!("keepalive"), json!(7), json!({ "seq": 7 })];
+        for broken in broken {
+            assert!(read(broken.clone()).is_err(), "{broken}");
+        }
+        assert!(LiveMessage::read(b"not json").is_err());
     }
 
     #[test]
