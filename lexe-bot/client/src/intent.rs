@@ -34,6 +34,9 @@ pub enum Intent {
     /// Takes the account here from the other tab or window that has it
     /// open, while the session is `open_elsewhere`.
     UseHere,
+    /// Forgets everything this device keeps, and signs out, while the
+    /// session is `failed` as `unreadable`.
+    ResetDevice,
     /// Forgets a sign-up this device began and didn't finish, so that the
     /// next `sign_up` starts another.
     DiscardSignUp,

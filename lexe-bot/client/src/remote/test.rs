@@ -6677,7 +6677,7 @@ async fn fails_the_session_on_a_panic() {
     });
     watch
         .until("failed", |w| match &w.session {
-            Some(SessionView::Failed { error }) =>
+            Some(SessionView::Failed { error, .. }) =>
                 error.message.contains("there is no reactor running"),
             _ => false,
         })
@@ -7271,6 +7271,125 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
     watch.until("refused", refused).await;
 }
 
+/// An account kept that doesn't read, as a later build may write it, fails
+/// the client, which offers a reset; `reset_device` then forgets all that
+/// the device kept and signs out. Before that, a reset does nothing.
+#[tokio::test]
+async fn resets_a_device_it_cant_read() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    client.dispatch(Intent::ResetDevice);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(watch.ready());
+    drop(client);
+
+    let account = b"{\"a later\":\"layout\"}".to_vec();
+    let native = &platform.native;
+    native.store("account".into(), Some(account)).await.unwrap();
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("unreadable", unreadable).await;
+
+    client.dispatch(Intent::ResetDevice);
+    watch.until("signed out", signed_out(true)).await;
+    assert_eq!(platform.native.last_log().await.unwrap(), None);
+    for key in ["account", "replica", "outbox"] {
+        assert_eq!(platform.native.load(key.into()).await.unwrap(), None);
+    }
+    let seed = platform.native.load_secret("seed".into()).await.unwrap();
+    assert_eq!(seed, None);
+}
+
+/// A store that a newer build laid out fails the client as unreadable, and
+/// never crashes it; a reset lays it out anew, and signs out.
+#[tokio::test]
+async fn resets_a_store_a_newer_build_laid_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexe-bot.sqlite");
+    let newer = rusqlite::Connection::open(path).unwrap();
+    newer.pragma_update(None, "user_version", 99).unwrap();
+    let native = NativePlatform::open(Handle::current(), dir.path(), None);
+    let platform = Arc::new(TestPlatform {
+        native: native.unwrap(),
+        servers: Arc::default(),
+        full: AtomicBool::new(false),
+        leases: Arc::default(),
+        clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
+        written: Mutex::default(),
+    });
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("unreadable", unreadable).await;
+
+    client.dispatch(Intent::ResetDevice);
+    watch.until("signed out", signed_out(true)).await;
+    let device = platform.native.load_secret("device".into()).await.unwrap();
+    assert!(device.is_some());
+}
+
+/// A reset sent while the device's load waits on an old tab does nothing:
+/// the load then opens the account it kept.
+#[tokio::test]
+async fn ignores_a_reset_while_it_loads() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    drop(client);
+
+    platform.tabs.blocking.store(true, Ordering::SeqCst);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let blocked = |w: &Watch| {
+        matches!(
+            w.session,
+            Some(SessionView::Failed {
+                unreadable: false,
+                ..
+            })
+        )
+    };
+    watch.until("blocked", blocked).await;
+    client.dispatch(Intent::ResetDevice);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    platform.tabs.blocking.store(false, Ordering::SeqCst);
+    watch.until("the cloud home", shows(home)).await;
+    let account = platform.native.load("account".into()).await.unwrap();
+    assert!(account.is_some());
+}
+
+/// A signed-out device takes no reset, and keeps its identity.
+#[tokio::test]
+async fn ignores_a_reset_when_signed_out() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("signed out", signed_out(true)).await;
+    let device = || platform.native.load_secret("device".into());
+    let before = device().await.unwrap();
+    assert!(before.is_some());
+
+    // A reset would give the device a new identity.
+    client.dispatch(Intent::ResetDevice);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(device().await.unwrap(), before);
+}
+
+/// Failed, as what the device keeps can't be read, with a reset offered.
+fn unreadable(w: &Watch) -> bool {
+    matches!(
+        w.session,
+        Some(SessionView::Failed {
+            unreadable: true,
+            ..
+        })
+    )
+}
+
 /// A newer build that opens storage while an old one holds it open fails,
 /// saying so, and opens by itself once the old one lets go.
 #[tokio::test]
@@ -7281,7 +7400,8 @@ async fn waits_for_an_old_tab_to_let_go_of_storage() {
     let message = "lexe.bot is open in another tab that must be reloaded first";
     watch
         .until("blocked", |w| match &w.session {
-            Some(SessionView::Failed { error }) => error.message == message,
+            Some(SessionView::Failed { error, unreadable }) =>
+                error.message == message && !unreadable,
             _ => false,
         })
         .await;
@@ -7302,7 +7422,8 @@ async fn stops_once_a_newer_tab_opens_storage() {
     let message = "A newer lexe.bot is open in another tab: reload this page";
     watch
         .until("newer layout", |w| match &w.session {
-            Some(SessionView::Failed { error }) => error.message == message,
+            Some(SessionView::Failed { error, unreadable }) =>
+                error.message == message && !unreadable,
             _ => false,
         })
         .await;

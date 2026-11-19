@@ -201,6 +201,9 @@ pub(crate) enum Session {
     /// What the device keeps couldn't be read, or the client failed.
     Failed {
         error: ErrorView,
+        /// Reading what the device keeps failed: resetting it is the way
+        /// out.
+        unreadable: bool,
     },
     /// lexe.bot said this client is too old, in `message`'s words, so it
     /// does nothing more.
@@ -373,7 +376,8 @@ impl State {
             | Intent::Lock
             | Intent::SignOut
             | Intent::ChangePassword { .. }
-            | Intent::UseHere => vec![Effect::Account(intent)],
+            | Intent::UseHere
+            | Intent::ResetDevice => vec![Effect::Account(intent)],
             Intent::ResendCode => {
                 // The last error clears while a code is asked for, so that
                 // a refusal shows anew, even one the same as the last.
@@ -508,8 +512,9 @@ impl State {
             Session::OpenElsewhere { error } => SessionView::OpenElsewhere {
                 error: error.clone(),
             },
-            Session::Failed { error } => SessionView::Failed {
+            Session::Failed { error, unreadable } => SessionView::Failed {
                 error: error.clone(),
+                unreadable: *unreadable,
             },
             Session::SignedOut { error } => SessionView::SignedOut {
                 error: error.clone(),
@@ -585,7 +590,10 @@ impl Session {
         let message =
             "A newer lexe.bot is open in another tab: reload this page";
         let error = ErrorView::new(ErrorKind::Other, message);
-        Self::Failed { error }
+        Self::Failed {
+            error,
+            unreadable: false,
+        }
     }
 
     /// The unlocked account.
@@ -999,6 +1007,7 @@ impl Account {
             Intent::SignUp { .. }
             | Intent::DiscardSignUp
             | Intent::UseHere
+            | Intent::ResetDevice
             | Intent::SignIn { .. }
             | Intent::Recover { .. }
             | Intent::RecoveryCodeSaved

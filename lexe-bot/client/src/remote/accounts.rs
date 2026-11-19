@@ -160,13 +160,16 @@ impl Ctx {
 
     pub(super) async fn account(&self, intent: Intent) {
         // Without the lease, a client does nothing but ask for it; one that
-        // couldn't read what the device keeps does nothing.
-        let (held, started) = {
+        // couldn't read what the device keeps does nothing but reset it.
+        let (held, started, unreadable) = {
             let shared = self.lock();
-            (shared.lease.is_some(), shared.device.is_some())
+            let held = shared.lease.is_some();
+            (held, shared.device.is_some(), shared.unreadable)
         };
         match intent {
             Intent::UseHere if !held => return self.use_here().await,
+            Intent::ResetDevice if held && unreadable =>
+                return self.reset_device().await,
             _ if !held || !started => return,
             _ => (),
         }
@@ -998,6 +1001,23 @@ impl Ctx {
         });
         let error = self.forget_account().await.err().map(|e| e.view());
         self.set_session(Session::SignedOut { error });
+    }
+
+    /// Forgets everything this device keeps, which it can't read, and
+    /// signs out; if that fails, it stays failed, saying why.
+    async fn reset_device(&self) {
+        let session = match self.forget_account().await {
+            Ok(()) => {
+                self.lock().unreadable = false;
+                Session::SignedOut { error: None }
+            }
+            Err(e) => Session::Failed {
+                error: e.view(),
+                unreadable: true,
+            },
+        };
+        self.update(|state| state.sign_up_unfinished = false);
+        self.set_session(session);
     }
 
     /// Forgets the deleted account of the session that `epoch` names, as

@@ -91,6 +91,9 @@ struct Remote {
 struct Shared {
     device: Option<Device>,
     account: Option<StoredAccount>,
+    /// The last load failed on what the device keeps, which only
+    /// `reset_device` then forgets.
+    unreadable: bool,
     /// lexe.bot's bearer token for the account key.
     token: Option<Token>,
     /// lexe.cloud's for the user key.
@@ -449,6 +452,7 @@ impl Ctx {
             Ok(None) => Session::OpenElsewhere { error: None },
             Err(e) => Session::Failed {
                 error: TaskError::from(e).view(),
+                unreadable: false,
             },
         };
         self.set_session(session);
@@ -540,7 +544,8 @@ impl Ctx {
             match self.load().await {
                 Err(TaskError::Platform(e @ PlatformError::Blocked)) => {
                     let error = TaskError::from(e).view();
-                    self.set_session(Session::Failed { error });
+                    let unreadable = false;
+                    self.set_session(Session::Failed { error, unreadable });
                     self.platform.sleep(Self::BLOCKED_RETRY).await;
                 }
                 loaded => break loaded,
@@ -548,6 +553,12 @@ impl Ctx {
         };
         let unfinished = self.load_sign_up().await.ok().flatten().is_some();
         self.update(|state| state.sign_up_unfinished = unfinished);
+        // A platform without the storage the client needs has nothing to
+        // reset.
+        let unreadable = loaded.as_ref().is_err_and(|e| {
+            !matches!(e, TaskError::Platform(PlatformError::Unsupported(_)))
+        });
+        self.lock().unreadable = unreadable;
         let session = match loaded {
             Ok(None) => Session::SignedOut { error: None },
             Ok(Some((account, None))) => Session::Locked {
@@ -558,7 +569,10 @@ impl Ctx {
                 let epoch = self.lock().epoch;
                 return self.unlock_with(&account, keys, epoch).await;
             }
-            Err(e) => Session::Failed { error: e.view() },
+            Err(e) => Session::Failed {
+                error: e.view(),
+                unreadable,
+            },
         };
         self.set_session(session);
     }
@@ -826,7 +840,8 @@ impl Ctx {
                         .unwrap_or("a bug");
                     let message = format!("The client failed: {message}");
                     let error = ErrorView::new(ErrorKind::Other, message);
-                    ctx.set_session(Session::Failed { error });
+                    let unreadable = false;
+                    ctx.set_session(Session::Failed { error, unreadable });
                 }
             })
         };

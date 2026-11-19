@@ -300,6 +300,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `sign_up` | password, email or null, invite | `session`: working, then `recovery_code`; with an email, `awaiting_code` first |
 | `discard_sign_up` | | `session`: `signed_out` with no unfinished sign-up |
 | `use_here` | | from `open_elsewhere`: the other tab or window locks and lets go, and this one starts |
+| `reset_device` | | from `failed` as `unreadable`: everything the device keeps forgotten, then `signed_out`, or still `failed` with why the reset failed |
 | `sign_in` | name: an email or an account number, as typed; password | `session`: working, then `ready`; by email, `awaiting_code` first |
 | `enter_code` | code | from `awaiting_code`: working, then as its task goes on, or `awaiting_code` with an error of kind `bad_code` |
 | `resend_code` | | from `awaiting_code`: a new code mailed in place of the last, and the error cleared |
@@ -438,6 +439,11 @@ bug shows `failed`, with the error, and ignores every intent; restarting it,
 or reloading the page, tries again.
 What the device keeps carries its layout's version. A store of a newer
 build's layout fails as unreadable, and is left as it is.
+Where what the device keeps can't be read, `failed` is `unreadable`, and
+`reset_device` forgets it all and signs out, the one intent it takes. The
+UI's words for it: title "This device's copy of lexe.bot can't be read",
+body "Resetting forgets the account on this device. Your chats are safe on
+lexe.bot: sign in again to get them back.", button "Reset this device".
 On the web, a page that opens storage while a tab of an older build holds it
 open shows `failed`, saying so, until that tab lets go, then starts by
 itself; a page whose storage a newer build's tab opens stops, `failed`,
@@ -506,7 +512,7 @@ replacing the one connected. Only the server's word connects a wallet:
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` that the account was deleted), `working` (task, step, and the task's steps in order), `awaiting_code` (task, `sign_up` or `sign_in`, the email it was mailed to, and an error, as of kind `bad_code`), `recovery_code` (code, account number, and email or null), `ready` (account, with its email, sync, `deletion` and `email_change`), `locked`, `open_elsewhere`, `failed` |
+| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` that the account was deleted), `working` (task, step, and the task's steps in order), `awaiting_code` (task, `sign_up` or `sign_in`, the email it was mailed to, and an error, as of kind `bad_code`), `recovery_code` (code, account number, and email or null), `ready` (account, with its email, sync, `deletion` and `email_change`), `locked`, `open_elsewhere`, `failed` (an error, and `unreadable` where what the device keeps can't be read, so that `reset_device` is the way out) |
 | `chats` | every chat, newest first: title, when it changed, `run`, as `chat` has it, and pending |
 | `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not), pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

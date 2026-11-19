@@ -705,7 +705,7 @@ email: string | null,
 /**
  * The invite that signing up needs, except on a dev server.
  */
-invite: string | null, } | { "kind": "use_here" } | { "kind": "discard_sign_up" } | { "kind": "sign_in", 
+invite: string | null, } | { "kind": "use_here" } | { "kind": "reset_device" } | { "kind": "discard_sign_up" } | { "kind": "sign_in", 
 /**
  * As typed: the account's email, or its number, ten digits with
  * spaces allowed.
@@ -1080,7 +1080,12 @@ code: Secret,
 /**
  * The email the account signs in with, if it has one.
  */
-email: string | null, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "locked", 
+email: string | null, } | { "kind": "ready", account: AccountView, } | { "kind": "open_elsewhere", error: ErrorView | null, } | { "kind": "failed", error: ErrorView, 
+/**
+ * What this device keeps can't be read, as a newer build may have
+ * written it: `reset_device` forgets it all, and signs out.
+ */
+unreadable: boolean, } | { "kind": "locked", 
 /**
  * The account number, as `1234 567 890`.
  */

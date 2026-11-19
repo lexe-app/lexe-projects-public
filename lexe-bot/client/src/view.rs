@@ -66,7 +66,12 @@ pub enum SessionView {
     /// What this device keeps couldn't be read, or the client failed on a
     /// bug, so it does nothing. Restarting it, or reloading the page, tries
     /// again.
-    Failed { error: ErrorView },
+    Failed {
+        error: ErrorView,
+        /// What this device keeps can't be read, as a newer build may have
+        /// written it: `reset_device` forgets it all, and signs out.
+        unreadable: bool,
+    },
     /// Signed in, but locked until `unlock` with the password.
     Locked {
         /// The account number, as `1234 567 890`.
