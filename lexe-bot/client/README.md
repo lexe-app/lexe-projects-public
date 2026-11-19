@@ -7,7 +7,7 @@ Keys, the log's replica, sync, the agent session and markdown parsing all live
 here, so a UI holds no state of its own beyond what it last received.
 
 The types a UI sees are plain data, defined in `src/intent.rs`,
-`src/update.rs`, `src/view.rs` and `src/markdown.rs`.
+`src/update.rs`, `src/view.rs`, `src/files.rs` and `src/markdown.rs`.
 In JSON, ids are lowercase hex strings, times are unix milliseconds, and an
 enum with data is an object tagged by its `kind`.
 `../wasm/src/types.ts` declares the same types in TypeScript.
@@ -208,6 +208,12 @@ those of the real client.
   waiting for what it grants go on. A `disconnect` is answered at once:
   Google's revoked, Microsoft's not. Deleting the account disconnects its
   connections first, and names those not revoked.
+- "Cloud"'s computer holds `companies/acme/` with `brief.md` (headings, a
+  table and a list), `open-questions.md` and `log.md`; `data.csv`;
+  `logo.png`, which isn't UTF-8; `notes/summary.md`, as the agent writes
+  it; `recording.wav`, too large to send; and `private/`, which the agent
+  may not open. Each answer comes a moment
+  after its request. "Work laptop" refuses, as a machine home does.
 
 It starts as its scenario (`FakeScenario`, `fake::Scenario`) says, which it
 takes by name, through the same reducers and views as the real client:
@@ -328,6 +334,9 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `connect` | home, provider (`google` or `microsoft`, of the home's `connect.can`), grants (`mail`, `calendar` or both) | the home's `connect.flow`: `starting`, then `open` with the provider's sign-in page as `link`, which the UI opens in the device's browser, then `connected`, `failed` with why, or `expired`; in the place of the flow there, which stops. A cloud home asleep wakes for it, and is sent it once up. Fails at once while the home's connections are `unavailable`, or for a provider it doesn't offer |
 | `dismiss_connection` | home | the home's `connect.flow` null, and the flow, if it runs, stopped |
 | `disconnect` | home, connection | the home's connection `disconnected`, `revoked` or not, once the home revoked and forgot its token; wakes a cloud home as `focus` does |
+| `list_files` | home, path: relative to the agent's working directory, `""` for it, or absolute | the home's `files.folder`: `loading`, then `listed` with its entries, folders first, and whether it holds `more`, or `failed` with why. It goes to the home once its session is open, and wakes nothing; a home that doesn't answer within 45 s fails it |
+| `read_file` | home, path, as for `list_files` | the home's `files.file`: `loading`, then `text` (with `markdown` for a `.md` or `.markdown` name), `binary`, `too_large` or `failed`; `data` is the bytes, base64 in JSON |
+| `close_file` | home | the home's `files.file` null |
 | `open_credits` | | `credit_history`: loading, then its first page |
 | `more_credits` | | `credit_history`: its next page, if `more` |
 | `refresh_credits` | | `credit_history`: its first page again |

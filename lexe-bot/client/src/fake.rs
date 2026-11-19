@@ -35,6 +35,8 @@
 //!   connects a few seconds later, as if the user came back from the provider,
 //!   and the offers waiting for it go on. A `disconnect` is answered at once:
 //!   Google's revoked, Microsoft's not.
+//! - "Cloud"'s computer holds a few files, which its sessions list and read
+//!   (`files`); "Work laptop" shows none.
 //! - A [`Scenario`] starts it in a state that these flows don't reach.
 
 use std::{
@@ -101,6 +103,8 @@ use crate::{
         WakeStep,
     },
 };
+
+mod files;
 
 /// What the fake lexe.bot offers.
 static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
@@ -704,6 +708,8 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.paste_wallet(n, uri, wallet).await }),
             Effect::Disconnect =>
                 Box::pin(async move { ctx.disconnect_wallet().await }),
+            // The fake's homes answer every request.
+            Effect::FilesDeadline { .. } => return,
         };
         inner.platform.spawn(task);
     }
@@ -2043,14 +2049,15 @@ impl Ctx {
     }
 
     /// Opens this device's session with `home`: it is online, says what it
-    /// can connect, watches the open chat, and starts the flow this device
-    /// started while it was out of reach.
+    /// can connect, watches the open chat, starts the flow this device
+    /// started while it was out of reach, and answers what it asks of its
+    /// files.
     fn open_session(&self, home: HomeId) {
         let mut world = self.lock();
         world.home(home).session = true;
         let status = world.home(home).status();
         let connections = world.home(home).connections();
-        let (open, start) = self
+        let (open, start, files) = self
             .client
             .upgrade()
             .and_then(|client| {
@@ -2064,7 +2071,8 @@ impl Ctx {
                     let open = state
                         .open
                         .filter(|chat| state.chat_home(chat) == Some(home));
-                    opened = Some((open, state.home_flow_start(home)));
+                    let start = state.home_flow_start(home);
+                    opened = Some((open, start, state.files_to_send(home)));
                 });
                 opened
             })
@@ -2081,6 +2089,9 @@ impl Ctx {
         }) = start
         {
             self.start_flow(&mut world, home, flow, provider, grants);
+        }
+        for (_, message) in files {
+            self.answer_files(home, message);
         }
     }
 
@@ -2113,6 +2124,8 @@ impl Ctx {
             } => self.start_flow(&mut world, home, flow, provider, grants),
             ToHome::ConnectCancel { flow } if fake.flow == Some(flow) =>
                 fake.flow = None,
+            ToHome::ListFiles { .. } | ToHome::ReadFile { .. } =>
+                self.answer_files(home, message),
             _ => (),
         }
     }
@@ -4022,7 +4035,7 @@ Your to-do list starts with:
 
 I can save a one-page summary of all three to `~/notes/summary.md`.";
 
-    pub(super) const WROTE: &str = "Wrote 112 bytes to ~/notes/summary.md";
+    pub(super) const WROTE: &str = "Wrote 101 bytes to ~/notes/summary.md";
 
     pub(super) const SAVED_REPLY: &str =
         "Saved to `~/notes/summary.md`. Ask me any time to change it.";
@@ -4147,10 +4160,13 @@ I'll email this to the team.";
         json!({ "command": command }).to_string()
     }
 
+    /// What the agent writes to `~/notes/summary.md`, which "Cloud"'s
+    /// files hold too.
+    pub(super) const SUMMARY: &str = "# Summary\n\n- Ideas: a reading list, \
+        and a garden plan\n- To do: book flights\n- Trip: Lisbon, in March\n";
+
     pub(super) fn summary_call() -> String {
-        let content = "# Summary\n\n- Ideas: a reading list, and a garden \
-                       plan\n- To do: book flights\n- Trip: Lisbon, in March\n";
-        json!({ "path": "~/notes/summary.md", "content": content }).to_string()
+        json!({ "path": "~/notes/summary.md", "content": SUMMARY }).to_string()
     }
 
     pub(super) fn tidy_call() -> String {
@@ -4284,6 +4300,8 @@ mod test {
             WaitingView, WalletKind, WalletStanding, WhyOut,
         },
     };
+
+    mod files;
 
     /// What a UI holds: the views, as it applies the updates.
     #[derive(Debug, Default, PartialEq)]

@@ -124,6 +124,8 @@ use crate::{
     },
 };
 
+mod files;
+
 // --- The fake servers --- //
 
 /// lexe.bot's backend and lexe.cloud, in memory.

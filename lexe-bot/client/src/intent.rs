@@ -308,6 +308,26 @@ pub enum Intent {
         home: String,
         connection: String,
     },
+
+    // --- Files --- //
+    /// Lists the folder at `path` on `home`'s computer, which its
+    /// `files.folder` then shows: relative to the agent's working directory,
+    /// `""` for that directory, or absolute. It goes to the home once its
+    /// session is open, and wakes nothing.
+    ListFiles {
+        home: String,
+        path: String,
+    },
+    /// Reads the file at `path` on `home`'s computer, as `list_files` lists
+    /// a folder, which its `files.file` then shows.
+    ReadFile {
+        home: String,
+        path: String,
+    },
+    /// Closes the file that `home`'s `files.file` shows.
+    CloseFile {
+        home: String,
+    },
 }
 
 /// A secret of the user's: a password, a recovery code, a code mailed to

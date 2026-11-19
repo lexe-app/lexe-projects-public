@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::{intent::Secret, markdown::MdBlock};
+use crate::{files::HomeFilesView, intent::Secret, markdown::MdBlock};
 
 // --- Session --- //
 
@@ -809,6 +809,8 @@ pub struct HomeView {
     pub connections: Vec<ConnectionView>,
     /// What it can connect, and the flow this device runs on it.
     pub connect: HomeConnectView,
+    /// What this device browses on its computer.
+    pub files: HomeFilesView,
 }
 
 /// A home's connection to the user's mail or calendar at a provider.

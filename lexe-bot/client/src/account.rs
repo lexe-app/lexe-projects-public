@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     connections::ConnectFlow,
     credit,
+    files::Files,
     intent::Secret,
     keys::Keys,
     markdown::{MarkdownStream, MdBlock},
@@ -151,6 +152,8 @@ pub(crate) struct AccountState {
     pub connect_flows: BTreeMap<HomeId, ConnectFlow>,
     /// The connection each home disconnected last.
     pub last_disconnected: BTreeMap<HomeId, ConnectionId>,
+    /// What this device browses on each home's computer.
+    pub files: Files,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
     /// A turn ended for want of credit, so the credit is to be read again.
@@ -316,6 +319,7 @@ impl AccountState {
             connectable: BTreeMap::new(),
             connect_flows: BTreeMap::new(),
             last_disconnected: BTreeMap::new(),
+            files: Files::default(),
             credit_history: None,
             credit_spent: false,
             deposit_check: DepositCheck::default(),
@@ -622,12 +626,14 @@ impl AccountState {
             }
             ToClient::ConnectEnded { flow, outcome } =>
                 self.home_flow_ended(home, flow, outcome),
+            ToClient::Files { request, outcome } =>
+                self.files_listed(home, request, outcome),
+            ToClient::File { request, outcome } =>
+                self.file_read(home, request, outcome),
             ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
-            | ToClient::Files { .. }
-            | ToClient::File { .. }
             | ToClient::Unknown => (),
         }
     }
@@ -1573,6 +1579,7 @@ impl AccountState {
                     files_gone_before,
                     connections: self.connection_views(home.home),
                     connect: self.home_connect_view(home.home),
+                    files: self.home_files_view(home.home),
                 })
             })
             .collect()

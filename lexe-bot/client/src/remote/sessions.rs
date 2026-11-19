@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::AccountState,
+    files,
     intent::Secret,
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError, close_refusal},
@@ -523,6 +524,19 @@ impl Ctx {
                             let _ = session.send(&start);
                             flow_sent = Some(start);
                         }
+                        // What this device asks of the home's files, anew.
+                        if opened
+                            && let Some(files) = self
+                                .update_account(|a| a.state.files_to_send(home))
+                        {
+                            for (request, message) in files {
+                                let _ = session.send(&message);
+                                let ctx = self.clone();
+                                self.spawn_task(Box::pin(async move {
+                                    ctx.files_deadline(home, request).await
+                                }));
+                            }
+                        }
                     }
                 }
                 Input::Socket(message) => match close_refusal(&message) {
@@ -565,6 +579,15 @@ impl Ctx {
             send(&mut session);
         }
         Ok(Ended::Stopped)
+    }
+
+    /// Fails `home`'s file request `request` if it is still unanswered after
+    /// [`files::ANSWER_WAIT`].
+    pub(super) async fn files_deadline(&self, home: HomeId, request: u64) {
+        self.platform.sleep(files::ANSWER_WAIT).await;
+        self.update_account(|account| {
+            account.state.files_unanswered(home, request);
+        });
     }
 
     /// Drops, once its time is up, what was streamed for a run that ended

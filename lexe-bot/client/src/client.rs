@@ -133,6 +133,12 @@ pub(crate) enum Effect {
     },
     /// Disconnects the wallet.
     Disconnect,
+    /// Fails `home`'s file request `request` if it is still unanswered
+    /// after [`ANSWER_WAIT`](crate::files::ANSWER_WAIT).
+    FilesDeadline {
+        home: HomeId,
+        request: u64,
+    },
 }
 
 /// Where a client's effects go.
@@ -947,6 +953,18 @@ impl Account {
             Intent::DismissConnection { home } => {
                 let home = state.known_home(&home)?;
                 return Ok(state.dismiss_home_flow(home));
+            }
+            Intent::ListFiles { home, path } => {
+                let home = state.known_home(&home)?;
+                return Ok(state.list_files(home, path));
+            }
+            Intent::ReadFile { home, path } => {
+                let home = state.known_home(&home)?;
+                return Ok(state.read_file(home, path));
+            }
+            Intent::CloseFile { home } => {
+                state.close_file(state.known_home(&home)?);
+                return Ok(Vec::new());
             }
             Intent::Disconnect { home, connection } => {
                 let (home, connection) =

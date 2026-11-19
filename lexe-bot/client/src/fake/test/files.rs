@@ -1,0 +1,163 @@
+//! The fake homes' files, as a UI sees them.
+
+use super::*;
+use crate::files::{FileState, FolderState, HomeFilesView};
+
+/// The files that `name`'s view shows.
+fn files<'a>(mirror: &'a Mirror, name: &str) -> &'a HomeFilesView {
+    let home = mirror.homes.iter().find(|home| home.name == name);
+    &home.expect("The home").files
+}
+
+fn online(name: &str) -> impl Fn(&Mirror) -> bool {
+    move |mirror| {
+        let home = mirror.homes.iter().find(|home| home.name == name);
+        matches!(home.map(|h| &h.state), Some(HomeState::Online { .. }))
+    }
+}
+
+fn home_id(mirror: &Mirror, name: &str) -> String {
+    let home = mirror.homes.iter().find(|home| home.name == name);
+    home.expect("The home").id.clone()
+}
+
+/// Whether `name`'s folder at `path`, as its home resolves it, has loaded.
+fn listed<'a>(name: &'a str, path: &'a str) -> impl Fn(&Mirror) -> bool + 'a {
+    move |mirror| {
+        let folder = files(mirror, name).folder.as_ref();
+        folder.is_some_and(|f| {
+            f.path == path && !matches!(f.state, FolderState::Loading)
+        })
+    }
+}
+
+/// Whether `name`'s file at `path` has loaded.
+fn read<'a>(name: &'a str, path: &'a str) -> impl Fn(&Mirror) -> bool + 'a {
+    move |mirror| {
+        let file = files(mirror, name).file.as_ref();
+        file.is_some_and(|f| {
+            f.path == path && !matches!(f.state, FileState::Loading)
+        })
+    }
+}
+
+/// The cloud home's folders, and each kind of file it shows.
+#[tokio::test(start_paused = true)]
+async fn lists_and_reads_the_cloud_homes_files() {
+    // A scenario whose cloud home is awake.
+    let client = client(Scenario::ConnectionsNone);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let list = |path: &str| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ListFiles { home, path });
+    };
+    let read_file = |path: &str| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ReadFile { home, path });
+    };
+
+    list("");
+    ui.until("the top folder", listed("Cloud", "")).await;
+    let folder = files(&ui.mirror, "Cloud").folder.clone().unwrap();
+    let FolderState::Listed { entries, more } = folder.state else {
+        panic!("Not listed: {folder:?}");
+    };
+    let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
+    let expected = [
+        "companies",
+        "notes",
+        "private",
+        "data.csv",
+        "logo.png",
+        "recording.wav",
+    ];
+    assert_eq!((names.as_slice(), more), (expected.as_slice(), false));
+
+    list("~/companies/acme/");
+    ui.until("acme", listed("Cloud", "companies/acme")).await;
+    let folder = files(&ui.mirror, "Cloud").folder.clone().unwrap();
+    assert_eq!(folder.path, "companies/acme");
+    let FolderState::Listed { entries, .. } = folder.state else {
+        panic!("Not listed: {folder:?}");
+    };
+    assert_eq!(entries.len(), 3);
+
+    list("private");
+    ui.until("a refusal", listed("Cloud", "private")).await;
+    let folder = files(&ui.mirror, "Cloud").folder.clone().unwrap();
+    assert!(matches!(folder.state, FolderState::Failed { .. }));
+
+    read_file("companies/acme/brief.md");
+    ui.until("the brief", read("Cloud", "companies/acme/brief.md"))
+        .await;
+    let file = files(&ui.mirror, "Cloud").file.clone().unwrap();
+    assert_eq!(file.name, "brief.md");
+    let FileState::Text { text, markdown, .. } = file.state else {
+        panic!("Not text: {file:?}");
+    };
+    assert!(text.starts_with("# Acme Robotics"));
+    assert!(markdown.is_some_and(|blocks| blocks.len() > 5));
+
+    read_file("data.csv");
+    ui.until("the data", read("Cloud", "data.csv")).await;
+    let state = files(&ui.mirror, "Cloud").file.clone().unwrap().state;
+    assert!(matches!(state, FileState::Text { markdown: None, .. }));
+
+    read_file("logo.png");
+    ui.until("the logo", read("Cloud", "logo.png")).await;
+    let state = files(&ui.mirror, "Cloud").file.clone().unwrap().state;
+    assert!(matches!(state, FileState::Binary { size: 33, .. }));
+
+    read_file("recording.wav");
+    ui.until("the recording", read("Cloud", "recording.wav"))
+        .await;
+    let state = files(&ui.mirror, "Cloud").file.clone().unwrap().state;
+    assert!(matches!(state, FileState::TooLarge { .. }));
+
+    client.dispatch(Intent::CloseFile { home: home.clone() });
+    ui.until("closed", |m| files(m, "Cloud").file.is_none())
+        .await;
+}
+
+/// A folder asked of a home asleep loads once it wakes, and wakes nothing.
+#[tokio::test(start_paused = true)]
+async fn lists_once_the_home_wakes() {
+    let client = client(Scenario::SignedIn);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let path = String::new();
+    client.dispatch(Intent::ListFiles {
+        home: home.clone(),
+        path,
+    });
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    ui.drain();
+    let cloud = ui.mirror.homes.iter().find(|h| h.name == "Cloud").unwrap();
+    assert_eq!(cloud.state, HomeState::Asleep);
+    let folder = cloud.files.folder.as_ref().unwrap();
+    assert!(matches!(folder.state, FolderState::Loading));
+
+    client.dispatch(Intent::Wake { home });
+    ui.until("listed", listed("Cloud", "")).await;
+    let folder = files(&ui.mirror, "Cloud").folder.clone().unwrap();
+    assert!(matches!(folder.state, FolderState::Listed { .. }));
+}
+
+/// A machine home shows no files yet.
+#[tokio::test(start_paused = true)]
+async fn a_machine_home_shows_none() {
+    // A scenario whose machine home is paired.
+    let client = client(Scenario::SandboxInForce);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Work laptop")).await;
+    let home = home_id(&ui.mirror, "Work laptop");
+    let path = String::new();
+    client.dispatch(Intent::ListFiles { home, path });
+    ui.until("refused", listed("Work laptop", "")).await;
+    let folder = files(&ui.mirror, "Work laptop").folder.clone().unwrap();
+    let why = "Files aren't available on this computer yet.".to_owned();
+    assert_eq!(folder.state, FolderState::Failed { why });
+}

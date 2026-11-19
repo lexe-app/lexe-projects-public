@@ -12,6 +12,7 @@
 //! - [`intent`]: what a user can do.
 //! - [`update`]: what changed.
 //! - [`view`]: the view models.
+//! - [`files`]: the files on the homes' computers, and their view models.
 //! - [`markdown`]: messages parsed into blocks, as they stream.
 //! - [`password`]: a new password's check, as the user types it.
 //! - [`qr`]: QR codes, which the UIs draw.
@@ -31,6 +32,7 @@ uniffi::setup_scaffolding!("lexe_bot_client");
 pub mod client;
 pub mod config;
 pub mod credit;
+pub mod files;
 pub mod intent;
 pub mod markdown;
 pub mod password;

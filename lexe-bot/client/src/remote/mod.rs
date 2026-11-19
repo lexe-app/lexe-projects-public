@@ -338,6 +338,10 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.disconnect_wallet().await })
             }
+            Effect::FilesDeadline { home, request } => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.files_deadline(home, request).await })
+            }
             Effect::Append(_) => return ctx.outbox_changed(),
         };
         ctx.spawn_task(task);
