@@ -42,6 +42,7 @@ use crate::{
     client::Account,
     platform::{Kept, KeptData, Socket, SocketMessage},
     remote::{Ctx, KeptError, TaskError},
+    update::Update,
     view::{ErrorKind, ErrorView, SyncState},
 };
 
@@ -145,10 +146,11 @@ impl Ctx {
                 account.state.outbox = outbox;
                 account.state.recent = recent;
             }
-            Err(e) => account.state.errors.push(ErrorView::new(
-                ErrorKind::Other,
-                format!("Lost what this device hadn't sent: {e}"),
-            )),
+            Err(e) => {
+                let message = format!("Lost what this device hadn't sent: {e}");
+                let error = ErrorView::new(ErrorKind::Other, message);
+                account.state.once.push(Update::Error { error });
+            }
         }
 
         // This device's records are checked against the outbox as when

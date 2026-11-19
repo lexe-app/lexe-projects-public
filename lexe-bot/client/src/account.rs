@@ -39,6 +39,7 @@ use crate::{
     intent::Secret,
     keys::Keys,
     markdown::{MarkdownStream, MdBlock},
+    update::Update,
     view::{
         AllowanceView, ApprovalMode, CanView, ChatSummary, ChatView,
         ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
@@ -193,8 +194,9 @@ pub(crate) struct AccountState {
     pub mark: Option<Mark>,
     /// The finished nodes' markdown, parsed once.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
-    /// Errors to show once.
-    pub errors: Vec<ErrorView>,
+    /// Updates to send once, after the next views: errors, and the text
+    /// of a send the log refused.
+    pub once: Vec<Update>,
 }
 
 /// An entry of the log, as a reader checks that the server still holds it:
@@ -256,6 +258,19 @@ pub(crate) struct Outgoing {
     /// Stored on the device, so that it may be sent.
     #[serde(skip)]
     pub kept: bool,
+}
+
+/// The text of a send in `body`, for the composer it came from.
+fn unsent(body: Body) -> Option<Update> {
+    let Body::Request { request, .. } = body else {
+        return None;
+    };
+    let (chat, text) = match request {
+        Request::Send { chat, text, .. } => (Some(chat.to_string()), text),
+        Request::NewChat { text, .. } => (None, text),
+        _ => return None,
+    };
+    Some(Update::Unsent { chat, text })
 }
 
 /// What a record of this device's does, for an error about it: a message
@@ -356,7 +371,7 @@ impl AccountState {
             first_sync: false,
             mark: None,
             markdown: HashMap::new(),
-            errors: Vec::new(),
+            once: Vec::new(),
         }
     }
 
@@ -497,7 +512,9 @@ impl AccountState {
             if let Some(rejection) = rejection {
                 let what = describe(&mine.record.body);
                 let message = format!("Not done: {what}: {rejection}");
-                self.errors.push(ErrorView::new(ErrorKind::Other, message));
+                let error = ErrorView::new(ErrorKind::Other, message);
+                self.once.extend(unsent(mine.record.body));
+                self.once.push(Update::Error { error });
             }
             return Ok(());
         }
@@ -547,7 +564,7 @@ impl AccountState {
                     TurnOutcome::Stopped =>
                         ErrorView::new(ErrorKind::Other, "Stopped"),
                 };
-                self.errors.push(error);
+                self.once.push(Update::Error { error });
             }
             _ => (),
         }

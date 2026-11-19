@@ -4362,6 +4362,7 @@ mod test {
     };
 
     use futures_util::StreamExt;
+    use lexe_bot_core::seal;
     use tokio::{runtime::Handle, time::timeout};
 
     use super::*;
@@ -4404,6 +4405,7 @@ mod test {
         mirror: Mirror,
         updates: Updates,
         composer: Option<(String, String)>,
+        unsent: Option<(Option<String>, String)>,
         errors: Vec<ErrorView>,
     }
 
@@ -4449,6 +4451,7 @@ mod test {
                 Update::Settings { settings } => self.settings = settings,
                 Update::Routines { routines } => self.routines = routines,
                 Update::Composer { .. }
+                | Update::Unsent { .. }
                 | Update::PasswordChanged { .. }
                 | Update::Error { .. } => unreachable!("Not a view"),
             }
@@ -4475,6 +4478,7 @@ mod test {
                 mirror: Mirror::default(),
                 updates: client.subscribe(),
                 composer: None,
+                unsent: None,
                 errors: Vec::new(),
             }
         }
@@ -4510,6 +4514,8 @@ mod test {
             match update {
                 Update::Composer { chat, text } =>
                     self.composer = Some((chat, text)),
+                Update::Unsent { chat, text } =>
+                    self.unsent = Some((chat, text)),
                 Update::Error { error } => self.errors.push(error),
                 Update::PasswordChanged { .. } => (),
                 update => self.mirror.apply(update),
@@ -6979,6 +6985,35 @@ mod test {
         let text = "Draft the weekly report from notes.md";
         assert_eq!(composer, (report, text.to_owned()));
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// A send the client refuses says why, and gives its text back for the
+    /// composer it came from: a chat's, or a new chat's.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_send_gives_its_text_back() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let chat = ui.mirror.chats[0].id.clone();
+        let gone = ChatId::from_array([0xee; 16]).to_string();
+        let long = "x".repeat(seal::MAX_RECORD_LEN);
+        let sends = [
+            (Some(chat), long.clone(), "Too long to send"),
+            (None, long, "Too long to send"),
+            (Some(gone), "Hi".to_owned(), "No such chat"),
+        ];
+
+        for (chat, text, why) in sends {
+            client.dispatch(Intent::Send {
+                chat: chat.clone(),
+                text: text.clone(),
+                model: None,
+            });
+            ui.drain();
+            assert_eq!(ui.unsent.take(), Some((chat, text)));
+            let errors = ui.errors.drain(..).collect::<Vec<_>>();
+            assert_eq!(errors, [ErrorView::new(ErrorKind::Other, why)]);
+        }
     }
 
     /// The machine home streams once paired, and `stop` ends a turn early.

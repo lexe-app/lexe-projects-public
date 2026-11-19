@@ -4,8 +4,8 @@
 //! leaving out the blocks that didn't change.
 //!
 //! A new subscriber first gets an update of each view, which together give
-//! the state as it is. `composer`, `password_changed` and `error` are events,
-//! each sent once.
+//! the state as it is. `composer`, `unsent`, `password_changed` and `error`
+//! are events, each sent once.
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -72,6 +72,13 @@ pub enum Update {
     Composer {
         /// The chat whose composer it is.
         chat: String,
+        text: String,
+    },
+    /// The text of a send the client refused, for the composer it came
+    /// from, which takes it only while empty.
+    Unsent {
+        /// The chat it was sent to; none for a new chat.
+        chat: Option<String>,
         text: String,
     },
     /// How a `change_password` ended: `None` if it changed.

@@ -506,6 +506,7 @@ mod test {
     use crate::{
         account::Mark,
         keys::Keys,
+        update::Update,
         view::{self, ErrorKind, ErrorView, RunView, TurnOutcome},
     };
 
@@ -1053,7 +1054,7 @@ mod test {
         state
             .apply(seq + 3, signed(&send), Some(hashes[1]), true)
             .unwrap();
-        assert!(state.errors.is_empty());
+        assert!(state.once.is_empty());
     }
 
     /// Of the credit history's reads, one runs at a time, a later one
@@ -1385,22 +1386,52 @@ mod test {
     }
 
     /// A request of this device's that the log rejects says so, naming it.
+    /// A send's text, a new chat's included, goes back to its composer.
     #[test]
     fn a_rejected_request_says_so() {
-        let mut log = started();
-        let request = Request::Send {
-            chat: ChatId::from_array([0xee; 16]),
+        let chat = ChatId::from_array([0xee; 16]);
+        let send = Request::Send {
+            chat,
             text: "Nowhere".to_owned(),
             attachments: Vec::new(),
         };
-        let body = Body::Request { request, run: None };
-        let record = log.state.write(0, body, &keys()).unwrap();
-        log.append(record);
-        assert!(log.state.outbox.is_empty());
-        let [error] = &log.state.errors[..] else {
-            panic!("Not one error");
+        let unsent = Update::Unsent {
+            chat: Some(chat.to_string()),
+            text: "Nowhere".to_owned(),
         };
-        assert!(error.message.contains("“Nowhere”"), "{}", error.message);
+        let new_chat = Request::NewChat {
+            chat,
+            home: HomeId::from_array([0xee; 16]),
+            text: "No home".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        };
+        let new_unsent = Update::Unsent {
+            chat: None,
+            text: "No home".to_owned(),
+        };
+        let rename = Request::Rename {
+            chat,
+            title: "Nothing".to_owned(),
+        };
+        let cases = [
+            (send, "“Nowhere”", Some(unsent)),
+            (new_chat, "“No home”", Some(new_unsent)),
+            (rename, "the new title", None),
+        ];
+
+        for (request, named, unsent) in cases {
+            let mut log = started();
+            let body = Body::Request { request, run: None };
+            let record = log.state.write(0, body, &keys()).unwrap();
+            log.append(record);
+            assert!(log.state.outbox.is_empty());
+            let Some(Update::Error { error }) = log.state.once.pop() else {
+                panic!("No error last");
+            };
+            assert!(error.message.contains(named), "{}", error.message);
+            assert_eq!(log.state.once, Vec::from_iter(unsent));
+        }
     }
 
     /// A send shows at once, stays while the log has only the request, and

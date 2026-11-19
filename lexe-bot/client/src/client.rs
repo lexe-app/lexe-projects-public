@@ -463,9 +463,17 @@ impl State {
                 let Session::Ready(account) = &mut self.session else {
                     return Vec::new();
                 };
+                let unsent = match &intent {
+                    Intent::Send { chat, text, .. } => Some(Update::Unsent {
+                        chat: chat.clone(),
+                        text: text.clone(),
+                    }),
+                    _ => None,
+                };
                 match account.dispatch(intent, now, &mut self.once) {
                     Ok(effects) => effects,
                     Err(error) => {
+                        self.once.extend(unsent);
                         self.once.push(Update::Error { error });
                         Vec::new()
                     }
@@ -494,8 +502,7 @@ impl State {
         let mut updates = self.sent.diff(views);
         updates.append(&mut self.once);
         if let Some(account) = self.session.account_mut() {
-            let errors = account.state.errors.drain(..);
-            updates.extend(errors.map(|error| Update::Error { error }));
+            updates.append(&mut account.state.once);
         }
         if updates.is_empty() {
             return;

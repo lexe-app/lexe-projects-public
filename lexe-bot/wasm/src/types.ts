@@ -1169,7 +1169,11 @@ blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind
 /**
  * The chat whose composer it is.
  */
-chat: string, text: string, } | { "kind": "password_changed", error: ErrorView | null, } | { "kind": "error", error: ErrorView, };
+chat: string, text: string, } | { "kind": "unsent", 
+/**
+ * The chat it was sent to; none for a new chat.
+ */
+chat: string | null, text: string, } | { "kind": "password_changed", error: ErrorView | null, } | { "kind": "error", error: ErrorView, };
 
 /**
  * A routine's run that waits for the user to answer an approval.
