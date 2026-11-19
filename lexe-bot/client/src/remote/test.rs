@@ -7080,6 +7080,82 @@ async fn drops_what_a_lost_device_hadnt_sent() {
     assert_eq!(texts.collect::<Vec<_>>(), ["Fresh"]);
 }
 
+/// A new device acts on the cloud home its sign-up made before the log has
+/// it back, which shows the home only then: a message sent at once starts a
+/// chat there, its request after the home's record in the log.
+#[tokio::test]
+async fn chats_before_its_home_syncs() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().hold_appends = true;
+    sign_up(&client, &mut watch).await;
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    let asked = || {
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            let mut outbox = account.state.outbox.iter();
+            outbox.any(|mine| {
+                matches!(
+                    &mine.record.body,
+                    Body::Request {
+                        request: Request::NewChat { .. },
+                        ..
+                    }
+                )
+            })
+        })
+    };
+    poll_until("the new chat", async || asked()).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    assert!(
+        platform
+            .servers()
+            .logs
+            .get(&number)
+            .is_none_or(Vec::is_empty)
+    );
+
+    platform.servers().hold_appends = false;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    assert_eq!(watch.errors, []);
+    let writer = Writer::of(&client);
+    let texts = |s: &Servers| {
+        let model = writer.read(s);
+        let requests = model.pending(&home).map(|pending| &pending.request);
+        let texts = requests.filter_map(|request| match request {
+            Request::NewChat { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>()
+    };
+    servers_hold(&platform, "the logged chat", |s| texts(s) == ["Hi"]).await;
+    assert_eq!(writer.read(&platform.servers()).rejected(), []);
+}
+
+/// Focus wakes a new device's cloud home before the log has it back.
+#[tokio::test]
+async fn focus_wakes_a_home_before_it_syncs() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().hold_appends = true;
+    sign_up(&client, &mut watch).await;
+    client.dispatch(Intent::Focus { chat: None });
+    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    assert!(
+        platform
+            .servers()
+            .logs
+            .get(&number)
+            .is_none_or(Vec::is_empty)
+    );
+}
+
 /// Signing out ends the account's tasks before anything else happens: a
 /// sync task of one account, waiting on an append, never seals or sends
 /// what the next account writes.

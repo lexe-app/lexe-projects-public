@@ -874,7 +874,7 @@ impl Account {
             }
             Intent::Wake { home } => {
                 let home = state.known_home(&home)?;
-                let kind = state.model.home(&home).map(|home| home.home_kind);
+                let kind = state.home(&home).map(|home| home.home_kind);
                 if kind != Some(LogHomeKind::Cloud) {
                     let error = "Only the cloud home wakes";
                     return Err(ErrorView::new(ErrorKind::Other, error));

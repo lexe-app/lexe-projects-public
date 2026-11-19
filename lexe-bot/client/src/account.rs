@@ -782,8 +782,8 @@ impl AccountState {
     /// The home a new chat goes to: the selected one, or the cloud home, or
     /// any.
     pub fn new_chat_home(&self) -> Option<HomeId> {
-        let live = self.model.homes().filter(|home| !home.retired);
-        let homes = live.collect::<Vec<_>>();
+        let mut homes = self.homes();
+        homes.retain(|home| !home.retired);
         self.selected
             .filter(|id| homes.iter().any(|home| home.home == *id))
             .or_else(|| {
@@ -930,7 +930,7 @@ impl AccountState {
     /// `home`, unless it is retired.
     pub fn known_home(&self, home: &str) -> Result<HomeId, ErrorView> {
         let id = helpers::parse_id::<HomeId>(home)?;
-        match self.model.home(&id) {
+        match self.home(&id) {
             Some(home) if !home.retired => Ok(id),
             _ => Err(ErrorView::new(ErrorKind::Other, "No such home")),
         }
@@ -1100,6 +1100,26 @@ impl AccountState {
             }
         }
         deposits
+    }
+
+    /// The homes this device may act on, with this device's records that
+    /// the log doesn't have yet, as the cloud home its sign-up made: as in
+    /// the model, the latest per home. The views show a home only once the
+    /// log has it.
+    pub fn homes(&self) -> Vec<&Home> {
+        let mut homes = self.model.homes().collect::<Vec<_>>();
+        for mine in &self.outbox {
+            if let Body::Home(home) = &mine.record.body {
+                homes.retain(|h| h.home != home.home);
+                homes.push(home);
+            }
+        }
+        homes
+    }
+
+    /// One of [`Self::homes`].
+    pub fn home(&self, id: &HomeId) -> Option<&Home> {
+        self.homes().into_iter().find(|home| home.home == *id)
     }
 
     /// When a cloud home with no computer gets a new one: by the plan, not
