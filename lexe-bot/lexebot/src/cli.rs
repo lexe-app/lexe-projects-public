@@ -57,7 +57,8 @@ pub struct Connection {
 pub enum Waiting {
     NoCredit,
     KeyRefused,
-    /// The backend says this lexebot is too old, in these words.
+    /// This lexebot is too old, in the backend's words, or for the
+    /// account's log, which a later release reset.
     UpdateRequired(String),
 }
 

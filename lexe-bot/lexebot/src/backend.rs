@@ -69,6 +69,9 @@ pub struct Backend {
     deleted: watch::Sender<bool>,
     /// Whether the backend said this lexebot is too old.
     outdated: watch::Sender<bool>,
+    /// Whether the account's log is of another epoch than the replica's: a
+    /// later release reset the account's data, which only an update follows.
+    reset: watch::Sender<bool>,
 }
 
 /// A token, and the backend's refusal of the key, if it refused it last.
@@ -135,6 +138,13 @@ pub enum BackendError {
     /// while.
     #[error("The backend refused the key: {0}")]
     KeyRefused(String),
+    /// The log is of another epoch than the replica's: a later release
+    /// reset the account's data, which only an update can follow.
+    #[error(
+        "This account was reset by a newer lexe.bot than this lexebot \
+         knows: update it"
+    )]
+    OtherEpoch,
 }
 
 impl BackendError {
@@ -151,7 +161,7 @@ impl BackendError {
             | Self::Broken(_)
             | Self::Closed { .. }
             | Self::KeyRefused(_) => true,
-            Self::AccountDeleted => false,
+            Self::AccountDeleted | Self::OtherEpoch => false,
             Self::Api { status, .. } =>
                 status.is_server_error()
                     || matches!(
@@ -185,6 +195,7 @@ impl BackendError {
             }
             | Self::Closed { code, .. } => BotErrorKind::from_code(*code),
             Self::AccountDeleted => Some(BotErrorKind::AccountDeleted),
+            Self::OtherEpoch => Some(BotErrorKind::WrongEpoch),
             _ => None,
         }
     }
@@ -255,6 +266,7 @@ impl Backend {
             sign_in: Mutex::default(),
             deleted: watch::channel(false).0,
             outdated: watch::channel(false).0,
+            reset: watch::channel(false).0,
         }
     }
 
@@ -289,6 +301,18 @@ impl Backend {
     pub async fn deleted(&self) {
         let mut deleted = self.deleted.subscribe();
         let _ = deleted.wait_for(|deleted| *deleted).await;
+    }
+
+    /// Notes that the account's log is of another epoch than the replica's.
+    pub fn note_reset(&self) {
+        self.reset.send_replace(true);
+    }
+
+    /// Resolves once the account's log turns out to be of another epoch than
+    /// the replica's, as the log or the backend says.
+    pub async fn reset(&self) {
+        let mut reset = self.reset.subscribe();
+        let _ = reset.wait_for(|reset| *reset).await;
     }
 
     /// Resolves once the backend says this lexebot is too old.
@@ -656,7 +680,7 @@ impl Backend {
     }
 
     /// `result`, once it notes whether the backend said the account was
-    /// deleted, or this lexebot too old.
+    /// deleted, this lexebot too old, or the log of another epoch.
     fn noted<R>(
         &self,
         result: Result<R, BackendError>,
@@ -669,6 +693,7 @@ impl Backend {
             Some(BotErrorKind::UpdateRequired) => {
                 self.outdated.send_replace(true);
             }
+            Some(BotErrorKind::WrongEpoch) => self.note_reset(),
             _ => (),
         }
         result

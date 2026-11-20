@@ -70,6 +70,8 @@ enum Ended {
     Deleted,
     /// The backend said this lexebot is too old.
     Outdated,
+    /// The account's log is of another epoch: a later release reset it.
+    Reset,
 }
 
 /// A task that ends when dropped.
@@ -126,7 +128,8 @@ impl Running {
     /// A stop while it starts, as while it waits for credit, ends the start.
     /// A machine home whose account was deleted then forgets its secrets and
     /// what it made. A home the backend says is too old stops, and starts
-    /// again, which waits until the backend takes it.
+    /// again, which waits until the backend takes it; one whose log a later
+    /// release reset waits for good.
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
@@ -163,6 +166,7 @@ impl Running {
                 }
                 () = running.home.backend.deleted() => Ended::Deleted,
                 () = running.home.backend.outdated() => Ended::Outdated,
+                () = running.home.backend.reset() => Ended::Reset,
                 never = &mut reset => match never {},
             };
             running.stop().await;
@@ -173,6 +177,15 @@ impl Running {
                 Ended::Outdated => tracing::info!(
                     "The backend says this lexebot is too old; starting again"
                 ),
+                Ended::Reset => {
+                    let why = BackendError::OtherEpoch.to_string();
+                    tracing::error!("{why}; waiting to be updated");
+                    let waiting = helpers::wait_updated(&place, why);
+                    return tokio::select! {
+                        never = waiting => match never? {},
+                        stopped = &mut stop => stopped,
+                    };
+                }
             }
         }
     }
@@ -254,9 +267,16 @@ impl Running {
             replica,
             limits,
         )
-        .await
-        .map_err(|e| helpers::failed_start(&backend, e))
-        .context("Failed to read the log")?;
+        .await;
+        let log = match log {
+            // A later release reset the log, which only an update follows,
+            // so the home waits for one, idle.
+            Err(error @ BackendError::OtherEpoch) =>
+                match outdated(error.to_string()).await {},
+            log => log
+                .map_err(|e| helpers::failed_start(&backend, e))
+                .context("Failed to read the log")?,
+        };
         // The model drops what a home signs with a key its home record
         // doesn't name.
         match log
@@ -465,6 +485,22 @@ impl Running {
 
 mod helpers {
     use super::*;
+
+    /// Waits for good, for an update, saying `why` on a machine home's
+    /// socket.
+    pub(super) async fn wait_updated(
+        place: &Place,
+        why: String,
+    ) -> anyhow::Result<Infallible> {
+        let Place::Machine { state_dir, .. } = place else {
+            return future::pending().await;
+        };
+        let path = state_dir.join(MachineFiles::SOCKET);
+        let socket = local::Socket::bind(&path)
+            .context("Failed to open the local socket")?;
+        let reply = LocalReply::UpdateRequired { why };
+        Ok(local::serve_waiting(&socket, reply).await)
+    }
 
     /// Once the home has run for [`Running::RESET_RESTARTS`], tells the
     /// service manager at `socket`, if any, to restart it as soon as at

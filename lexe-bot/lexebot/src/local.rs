@@ -87,8 +87,9 @@ pub enum LocalReply {
     /// Sent alone, in place of [`About`], while the home waits to start as
     /// the backend refuses its key.
     KeyRefused,
-    /// Sent alone, in place of [`About`], while the home waits to start as
-    /// the backend says this lexebot is too old, in `why`, its words.
+    /// Sent alone, in place of [`About`], while the home waits as this
+    /// lexebot is too old, `why`: in the backend's words, or for the
+    /// account's log, which a later release reset.
     UpdateRequired {
         why: String,
     },

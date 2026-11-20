@@ -26,7 +26,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
-    api::{LiveMessage, LogEntry, SealedRecord},
+    api::{LiveMessage, SealedRecord},
     ids::{ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
@@ -649,6 +649,7 @@ impl HomeLog {
         self.catch_up().await?;
         let mut socket = self.backend.live(self.seq()).await?;
         unreachable.reached();
+        let mut epoch_said = false;
         let mut ping = tokio::time::interval(Self::PING_INTERVAL);
         let mut heard = Instant::now();
         loop {
@@ -673,8 +674,18 @@ impl HomeLog {
                     return self.backend.closed(frame.as_ref()),
                 _ => continue,
             };
-            let Some(entry) = self.live_entry(data)? else {
-                continue;
+            let entry = match self.live_message(data)? {
+                LiveMessage::Entry(entry) if epoch_said => entry,
+                LiveMessage::Entry(_) => {
+                    let why = "The live log sent an entry before its epoch";
+                    return Err(self.broken(why));
+                }
+                LiveMessage::Epoch(said) => {
+                    self.check_epoch(said)?;
+                    epoch_said = true;
+                    continue;
+                }
+                LiveMessage::Keepalive | LiveMessage::Unknown => continue,
             };
             // Read what the socket skipped.
             if entry.seq > self.seq() + 1 {
@@ -687,21 +698,29 @@ impl HomeLog {
         }
     }
 
-    /// The entry a live log message carries, or none for a control
-    /// message, such as a keepalive. Anything else is a broken backend.
-    fn live_entry(
-        &self,
-        data: &[u8],
-    ) -> Result<Option<LogEntry>, BackendError> {
-        match LiveMessage::read(data) {
-            Ok(LiveMessage::Entry(entry)) => Ok(Some(entry)),
-            Ok(LiveMessage::Epoch(_) | LiveMessage::Keepalive) => Ok(None),
-            Ok(LiveMessage::Unknown) => {
-                tracing::debug!("Skipped a live log message of a later kind");
-                Ok(None)
-            }
-            Err(_) => Err(self.broken("The live log sent what isn't an entry")),
+    /// A live log message. One that doesn't read is a broken backend.
+    fn live_message(&self, data: &[u8]) -> Result<LiveMessage, BackendError> {
+        let message = LiveMessage::read(data).map_err(|_| {
+            self.broken("The live log sent what isn't an entry")
+        })?;
+        if message == LiveMessage::Unknown {
+            tracing::debug!("Skipped a live log message of a later kind");
         }
+        Ok(message)
+    }
+
+    /// Checks that the log's epoch, as the backend `said`, is the replica's.
+    /// Another means a later release reset the account's data, which only an
+    /// update can follow: the home reads and writes nothing more, and keeps
+    /// its replica.
+    fn check_epoch(&self, said: u32) -> Result<(), BackendError> {
+        let epoch = self.read(Model::epoch);
+        if said == epoch {
+            return Ok(());
+        }
+        tracing::error!("The log's epoch is {said}, not {epoch}");
+        self.backend.note_reset();
+        Err(BackendError::OtherEpoch)
     }
 
     /// Reads every record the backend has after the model's. Each page
@@ -723,6 +742,7 @@ impl HomeLog {
                 }
                 read => read?,
             };
+            self.check_epoch(read.epoch)?;
             if read.latest < after {
                 self.halt(Self::SHORTER_LOG);
                 return Ok(());

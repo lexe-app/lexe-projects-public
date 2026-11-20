@@ -71,6 +71,15 @@ pub enum Route {
     Relay,
 }
 
+/// The log's epoch as each way to it says: 0 for all at first.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Epochs {
+    pub read: u32,
+    pub live: u32,
+    /// The epoch an append must name, else it is refused with `WrongEpoch`.
+    pub append: u32,
+}
+
 /// What the routes share.
 struct Fake {
     inner: Mutex<Inner>,
@@ -93,6 +102,8 @@ struct Fake {
     refuse_appends: AtomicUsize,
     /// How many reads to answer from one record late.
     misread: AtomicUsize,
+    /// The log's epoch, as each route says it.
+    epochs: Mutex<Epochs>,
     /// What each next live socket sends first, as a later backend might.
     live_first: Mutex<VecDeque<Vec<String>>>,
     /// What each next relay socket of a home sends first, likewise.
@@ -238,6 +249,7 @@ impl FakeBackend {
             hide: AtomicUsize::new(0),
             refuse_appends: AtomicUsize::new(0),
             misread: AtomicUsize::new(0),
+            epochs: Mutex::new(Epochs::default()),
             live_first: Mutex::new(VecDeque::new()),
             relay_first: Mutex::new(VecDeque::new()),
             refuse_alarms: AtomicUsize::new(0),
@@ -444,8 +456,14 @@ impl FakeBackend {
         self.state.misread.store(reads, Ordering::SeqCst);
     }
 
-    /// Sends `messages` first on a live socket, the next that has nothing
-    /// queued before it.
+    /// Has the routes say the log is of `epochs`, as if a later release
+    /// reset the account's data.
+    pub fn set_epochs(&self, epochs: Epochs) {
+        *self.state.epochs.lock().unwrap() = epochs;
+    }
+
+    /// Sends `messages` first on a live socket, after its epoch, the next
+    /// that has nothing queued before it.
     pub fn open_live_with(&self, messages: &[&str]) {
         let messages = messages.iter().map(|m| m.to_string()).collect();
         self.state.live_first.lock().unwrap().push_back(messages);
@@ -818,6 +836,9 @@ async fn append(
     if take(&fake.reject_appends) {
         return error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
     }
+    if request.epoch != fake.epochs.lock().unwrap().append {
+        return error(StatusCode::CONFLICT, BotErrorKind::WrongEpoch);
+    }
     let mut gate = fake.gate.subscribe();
     let epoch = gate.borrow().epoch;
     let mut holding = None;
@@ -882,8 +903,9 @@ async fn read(
         .cloned()
         .collect();
     let latest = inner.log.len() as u64;
+    let epoch = fake.epochs.lock().unwrap().read;
     let read = ReadResponse {
-        epoch: 0,
+        epoch,
         records,
         latest,
     };
@@ -910,6 +932,11 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     };
     fake.heard(start.client.as_ref().map(ToString::to_string));
     if !fake.minted(&start.token) {
+        return;
+    }
+    let epoch = fake.epochs.lock().unwrap().live;
+    let epoch = format!("{{\"epoch\":{epoch}}}");
+    if socket.send(Message::Text(epoch.into())).await.is_err() {
         return;
     }
     if fake.call(Route::Live) {

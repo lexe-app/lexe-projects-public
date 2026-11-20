@@ -1,7 +1,7 @@
 //! A home names its lexebot to the backend, and one the backend says is too
 //! old waits, running nothing, until the backend takes it.
 
-use std::{collections::BTreeSet, future, path::Path, pin::Pin};
+use std::{collections::BTreeSet, fs, future, path::Path, pin::Pin};
 
 use lexe_bot_core::version;
 
@@ -11,7 +11,7 @@ use crate::{
     cli::{Connection, Waiting},
     local::About,
     start::MachineFiles,
-    test_utils::backend::Route,
+    test_utils::backend::{Epochs, Route},
 };
 
 /// Each request, and each of the home's sockets, says what lexebot it is.
@@ -76,6 +76,95 @@ async fn a_home_told_to_update_waits_until_taken() {
 
         world.backend.set_outdated(false);
         before_end(&mut run, world.answered(re)).await;
+    }
+}
+
+/// Where a home meets a log of another epoch.
+#[derive(Copy, Clone, Debug)]
+enum Met {
+    /// The live socket's first frame.
+    Live,
+    /// A read's field.
+    Read,
+    /// An append refused with `WrongEpoch`.
+    Append,
+}
+
+/// A home that meets a log of another epoch, as a later release leaves one
+/// when it resets the account's data, stops for good, wherever it meets
+/// it: it reads and writes nothing more, keeps its replica byte for byte,
+/// says why on its socket, and stays up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_meeting_another_epoch_stops_but_stays_up() {
+    for met in [Met::Live, Met::Read, Met::Append] {
+        let mut world = World::new(HomeKind::Machine).await;
+        let replica = world.dir.path().join(MachineFiles::REPLICA);
+        let socket = world.dir.path().join(MachineFiles::SOCKET);
+        let (running, _) = world.start(vec![vec![say("Hello")]]).await;
+        let re = world.new_chat(chat_id(), "Hi");
+        world.answered(re).await;
+        running.stop().await;
+        let before = fs::read(&replica).unwrap();
+
+        let reset = match met {
+            Met::Live => Epochs {
+                live: 1,
+                ..Epochs::default()
+            },
+            Met::Read => Epochs {
+                read: 1,
+                ..Epochs::default()
+            },
+            Met::Append => Epochs {
+                append: 1,
+                ..Epochs::default()
+            },
+        };
+        let lives = world.backend.calls(Route::Live);
+        if !matches!(met, Met::Append) {
+            world.backend.set_epochs(reset);
+        }
+        let harness = ScriptedHarness::new(vec![vec![say("Never")]]);
+        let wiring = world.wiring(Arc::new(harness));
+        let start = world.start_config().await;
+        let run = Running::run(start, &wiring, future::pending());
+        tokio::pin!(run);
+        // Running, it finds its next append refused.
+        if let Met::Append = met {
+            let running = async {
+                while world.backend.calls(Route::Live) == lives {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            before_end(&mut run, running).await;
+            world.backend.set_epochs(reset);
+            world.new_chat(chat_id(), "Again");
+        }
+
+        let waiting = async {
+            loop {
+                match Connection::open(&socket).await {
+                    Err(error) if error.is::<Waiting>() =>
+                        return error.to_string(),
+                    _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        };
+        let why = "Waiting: This account was reset by a newer lexe.bot than \
+                   this lexebot knows: update it.";
+        assert_eq!(before_end(&mut run, waiting).await, why, "{met:?}");
+        let kept = fs::read(&replica).unwrap();
+        if !matches!(met, Met::Append) {
+            assert_eq!(kept, before, "{met:?}");
+        }
+
+        // What comes to the log after is never read.
+        let logged = world.backend.log().len();
+        world.new_chat(chat_id(), "Still there?");
+        let wait = tokio::time::sleep(Duration::from_millis(300));
+        before_end(&mut run, wait).await;
+        assert_eq!(fs::read(&replica).unwrap(), kept, "{met:?}");
+        assert_eq!(world.backend.log().len(), logged + 1, "{met:?}");
     }
 }
 
