@@ -81,10 +81,15 @@ What a deposit lets whom do:
   models its routines use. An account without credit is not woken.
 - A deposit expires 30 days after it was made, and devices make it again
   past half that. The key service releases it at most 6 times an hour.
-- When lexe.cloud updates its hosts, its key host goes, and every deposit
-  with it: routines stop until one of the account's devices connects once,
-  and leaves the deposit again. The copy on the old key host lasts until it
-  expires, and can't be taken back; a device's settings show it until then.
+- When lexe.cloud updates its hosts, its key host hands every deposit off
+  to the next, and signs a link to it, which a device follows to move its
+  record of the deposit there; it can still be taken back. A key host that
+  goes with no handoff takes every deposit with it: routines stop until one
+  of the account's devices connects once, and leaves the deposit again. The
+  copy on the old key host lasts until it expires, and can't be taken back;
+  a device's settings show it until then.
+- Deleting the account takes the deposit back first, as lexe.cloud keeps a
+  deleted user's deposit until it expires.
 
 A malicious or broken lexe.bot backend can have lexe.cloud start `lexebot` up
 to 6 times an hour, at times it picks. That spends the user's credit, on
