@@ -8,7 +8,7 @@ use lexe_bot_core::session::{
 
 use super::*;
 
-/// A file of the tree.
+/// A file of the tree, or a folder or link with something odd about it.
 enum Content {
     Text(&'static str),
     Bytes(&'static [u8]),
@@ -16,6 +16,13 @@ enum Content {
     Large(u64),
     /// A folder the agent may not open.
     Denied,
+    /// A folder with nothing in it.
+    Empty,
+    /// A folder whose listing sends only the files under it here, and says
+    /// there are more.
+    Partial,
+    /// A link, which a client doesn't open.
+    Link,
 }
 
 /// The tree, by path from the agent's working directory.
@@ -25,6 +32,11 @@ const TREE: &[(&str, Content)] = &[
     ("companies/acme/open-questions.md", Content::Text(QUESTIONS)),
     ("data.csv", Content::Text(DATA)),
     ("logo.png", Content::Bytes(LOGO)),
+    ("notes/daily", Content::Partial),
+    ("notes/daily/2026-11-17.md", Content::Text(DAY)),
+    ("notes/daily/2026-11-18.md", Content::Text(DAY)),
+    ("notes/drafts", Content::Empty),
+    ("notes/latest", Content::Link),
     ("notes/summary.md", Content::Text(script::SUMMARY)),
     ("private", Content::Denied),
     ("recording.wav", Content::Large(3_481_600)),
@@ -75,6 +87,12 @@ Raj replied: pricing first, then a call with procurement.
 ## 12 November
 
 Intro call with Dana. Expansion is the priority for next year.
+";
+
+const DAY: &str = "\
+# Notes
+
+Calls in the morning, then the pricing sheet for Raj.
 ";
 
 const DATA: &str = "\
@@ -134,7 +152,8 @@ fn list(path: &str) -> FilesOutcome {
     let failed = |why: &str| FilesOutcome::Failed {
         why: why.to_owned(),
     };
-    if matches!(content(&path), Some(Content::Denied)) {
+    let here = content(&path);
+    if matches!(here, Some(Content::Denied)) {
         return failed("The computer doesn't let the agent open this folder.");
     }
     let prefix = match path.is_empty() {
@@ -147,8 +166,10 @@ fn list(path: &str) -> FilesOutcome {
             continue;
         };
         let (name, kind, size) = match (rest.split_once('/'), content) {
-            (Some(_), _) | (None, Content::Denied) =>
+            (Some(_), _)
+            | (None, Content::Denied | Content::Empty | Content::Partial) =>
                 (dir_name(rest), FileKind::Dir, None),
+            (None, Content::Link) => (rest, FileKind::Other, None),
             (None, Content::Text(text)) =>
                 (rest, FileKind::File, Some(text.len() as u64)),
             (None, Content::Bytes(data)) =>
@@ -160,7 +181,7 @@ fn list(path: &str) -> FilesOutcome {
             entries.push(FileEntry { name, kind, size });
         }
     }
-    if entries.is_empty() {
+    if entries.is_empty() && !matches!(here, Some(Content::Empty)) {
         return failed("No such folder.");
     }
     entries.sort_by_key(|entry| {
@@ -169,7 +190,7 @@ fn list(path: &str) -> FilesOutcome {
     FilesOutcome::Listed {
         path,
         entries,
-        more: false,
+        more: matches!(here, Some(Content::Partial)),
     }
 }
 
@@ -191,14 +212,16 @@ fn read(path: &str) -> FileOutcome {
             size: *size,
             limit: MAX_FILE_LEN,
         },
-        Some(Content::Denied) => failed("Couldn't read this file."),
+        Some(
+            Content::Denied | Content::Empty | Content::Partial | Content::Link,
+        ) => failed("Couldn't read this file."),
         None if TREE.iter().any(|(file, _)| file.starts_with(&path)) =>
             failed("Couldn't read this file."),
         None => failed("No such file."),
     }
 }
 
-/// What the tree holds at `path`, if a file or a denied folder.
+/// What the tree holds at `path`, if a file or a folder of note.
 fn content(path: &str) -> Option<&'static Content> {
     TREE.iter()
         .find(|(file, _)| *file == path)

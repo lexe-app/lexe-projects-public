@@ -1,7 +1,7 @@
 //! The fake homes' files, as a UI sees them.
 
 use super::*;
-use crate::files::{FileState, FolderState, HomeFilesView};
+use crate::files::{FileKind, FileState, FolderState, HomeFilesView};
 
 /// The files that `name`'s view shows.
 fn files<'a>(mirror: &'a Mirror, name: &str) -> &'a HomeFilesView {
@@ -119,6 +119,57 @@ async fn lists_and_reads_the_cloud_homes_files() {
     client.dispatch(Intent::CloseFile { home: home.clone() });
     ui.until("closed", |m| files(m, "Cloud").file.is_none())
         .await;
+}
+
+/// An empty folder, a folder holding more than its listing sends, and a
+/// link, which the cloud home lists but doesn't open.
+#[tokio::test(start_paused = true)]
+async fn lists_the_odd_cases() {
+    // A scenario whose cloud home is awake.
+    let client = client(Scenario::ConnectionsNone);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    let home = home_id(&ui.mirror, "Cloud");
+
+    let mut listing = async |path: &str| {
+        let (home, asked) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ListFiles { home, path: asked });
+        ui.until(path, listed("Cloud", path)).await;
+        files(&ui.mirror, "Cloud").folder.clone().unwrap().state
+    };
+
+    let notes = listing("notes").await;
+    let FolderState::Listed { entries, more } = notes else {
+        panic!("Not listed: {notes:?}");
+    };
+    let kinds = entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.kind, e.size))
+        .collect::<Vec<_>>();
+    let expected = [
+        ("daily", FileKind::Dir, None),
+        ("drafts", FileKind::Dir, None),
+        ("latest", FileKind::Other, None),
+        (
+            "summary.md",
+            FileKind::File,
+            Some(script::SUMMARY.len() as u64),
+        ),
+    ];
+    assert_eq!((kinds.as_slice(), more), (expected.as_slice(), false));
+
+    let drafts = listing("notes/drafts").await;
+    let empty = FolderState::Listed {
+        entries: Vec::new(),
+        more: false,
+    };
+    assert_eq!(drafts, empty);
+
+    let daily = listing("notes/daily").await;
+    let FolderState::Listed { entries, more } = daily else {
+        panic!("Not listed: {daily:?}");
+    };
+    assert_eq!((entries.len(), more), (2, true));
 }
 
 /// A folder asked of a home asleep loads once it wakes, and wakes nothing.
