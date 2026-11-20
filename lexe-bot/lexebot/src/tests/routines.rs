@@ -265,13 +265,21 @@ async fn a_woken_home_fires_what_came_due() {
 }
 
 /// The turn that answers an `auto` routine's run goes ahead as in `auto`
-/// mode, whatever the account's mode. Every other turn asks as the account
-/// does: the user's message after it in its chat, a regeneration of its
-/// reply, and a chat of the user's.
+/// mode, whatever the account's mode, here `ask`. Every other turn asks as
+/// the account does: the user's message after it in its chat, a
+/// regeneration of its reply, and a chat of the user's.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_auto_routines_run_goes_ahead_unasked() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
+    let settings = Settings {
+        model: None,
+        mode: Mode::Ask.into(),
+        unattended: true,
+        wallet_budget: None,
+        rest: Map::new(),
+    };
+    world.device.write(&world.backend, Body::Settings(settings));
     let scripts = ["Ran", "Asked", "Again", "Elsewhere"]
         .map(|reply| vec![say(reply)])
         .into();

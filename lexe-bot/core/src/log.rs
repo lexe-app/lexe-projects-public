@@ -256,12 +256,15 @@ pub struct Settings {
 }
 
 /// Which tool calls wait for the user's approval.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// Calls that change something wait.
     Ask,
-    /// Calls run without asking, payments over the budget excepted.
+    /// Calls run without asking, payments over the budget excepted. The
+    /// default: an account's mode until its first `settings` record.
+    #[default]
     Auto,
     /// A mode this version doesn't know, which it reads as `ask`.
     #[serde(other)]

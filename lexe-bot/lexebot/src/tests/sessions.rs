@@ -372,8 +372,9 @@ async fn the_local_socket() {
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let mut local = Connection::open(&socket).await.unwrap();
     assert_eq!(local.about.home, world.home);
-    // The test's wiring has no sandbox, so commands ask whatever the mode.
-    assert_eq!(local.about.mode, Mode::Ask);
+    // A new account's mode, though the test's wiring has no sandbox, so
+    // commands ask whatever the mode.
+    assert_eq!(local.about.mode, Mode::Auto);
     assert!(local.about.sandbox_off.is_some());
 
     let c = chat_id();

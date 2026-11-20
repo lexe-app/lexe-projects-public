@@ -3119,7 +3119,7 @@ impl World {
             at,
             Body::Settings(Settings {
                 model: None,
-                mode: Mode::Ask.into(),
+                mode: Mode::default().into(),
                 unattended: true,
                 wallet_budget: None,
                 rest: Map::new(),
@@ -3137,7 +3137,7 @@ impl World {
         seed.assistant(Some(script::LISBON_REASONING), script::LISBON);
         seed.ack(Outcome::Done);
 
-        // Tidying files: tool calls and an approval.
+        // Tidying files: tool calls.
         at = now - 26 * hour;
         let mut seed = Seeder::new(&mut world, cloud, at);
         seed.new_chat(
@@ -3154,9 +3154,7 @@ impl World {
             seed.tool_call("shell", &script::shell("ls ~/Downloads"), None);
         seed.tool_result(&ls, script::DOWNLOADS, false);
         seed.assistant(None, script::TIDY_PLAN);
-        let mv =
-            seed.tool_call("shell", &script::tidy_call(), Some(Gate::Approval));
-        seed.approve(other, true);
+        let mv = seed.tool_call("shell", &script::tidy_call(), None);
         seed.tool_result(&mv, "", false);
         seed.assistant(None, script::TIDY_DONE);
         seed.ack(Outcome::Done);
@@ -3279,7 +3277,7 @@ impl World {
         let saved = now - 24 * hour;
         let settings = Settings {
             model: None,
-            mode: Mode::Ask.into(),
+            mode: Mode::default().into(),
             unattended: false,
             wallet_budget: None,
             rest: Map::new(),
@@ -3309,12 +3307,21 @@ impl World {
         }
     }
 
-    /// A routine on the cloud home whose run, an hour before `now`, stopped
-    /// at its first action for an approval nobody gave.
+    /// Approvals on `ask`, and a routine on the cloud home whose run, an
+    /// hour before `now`, stopped at its first action for an approval
+    /// nobody gave.
     fn routine_waits(&mut self, now: u64) {
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
         let cloud = cloud.expect("Seeded").id;
         let at = now - 60 * 60 * 1000;
+        let settings = Settings {
+            model: None,
+            mode: Mode::Ask.into(),
+            unattended: true,
+            wallet_budget: None,
+            rest: Map::new(),
+        };
+        self.write(self.device, at, Body::Settings(settings));
         let routine = Routine {
             id: self.next_id(),
             home: cloud,
@@ -7043,6 +7050,33 @@ mod test {
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }
 
+    /// The account runs without asking, so its chat that tidies files with
+    /// `shell` shows no approval.
+    #[tokio::test(start_paused = true)]
+    async fn shows_no_approval_for_a_shell_call() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let mode = ui.mirror.settings.as_ref().map(|s| s.mode);
+        assert_eq!(mode, Some(ApprovalMode::Auto));
+
+        let chat = ui.mirror.chats.iter().find(|c| c.title == "Tidy Downloads");
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let shell = |b: &BlockContent| match b {
+            BlockContent::ToolCall { name, .. } =>
+                name.as_deref() == Some("shell"),
+            _ => false,
+        };
+        ui.until("its shell calls", |m| {
+            m.blocks.iter().filter(|b| shell(&b.content)).count() == 2
+        })
+        .await;
+        let approval =
+            |b: &BlockContent| matches!(b, BlockContent::Approval { .. });
+        assert!(!has(&ui.mirror, approval));
+    }
+
     /// Settings show at once; a routine shows as asked for until its home
     /// writes it, and is gone once deleted.
     #[tokio::test(start_paused = true)]
@@ -7050,9 +7084,9 @@ mod test {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
-        let auto = SettingsView {
+        let asking = SettingsView {
             model: Some("glm-5.3".to_owned()),
-            mode: ApprovalMode::Auto,
+            mode: ApprovalMode::Ask,
             unattended: true,
             deposit: DepositView::NotKept {
                 reason: NotKeptReason::Waiting,
@@ -7060,11 +7094,11 @@ mod test {
             earlier_deposits: Vec::new(),
         };
         client.dispatch(Intent::SetSettings {
-            model: auto.model.clone(),
-            mode: auto.mode,
-            unattended: auto.unattended,
+            model: asking.model.clone(),
+            mode: asking.mode,
+            unattended: asking.unattended,
         });
-        assert_eq!(Mirror::snapshot(&client).settings, Some(auto));
+        assert_eq!(Mirror::snapshot(&client).settings, Some(asking));
 
         // With unattended wakes on, it wakes its home, which writes it.
         let home = ui.mirror.homes[0].id.clone();

@@ -1,11 +1,14 @@
-//! Signed approvals, end to end: a call that pays waits for an approval
-//! that the account key signed over what it does.
+//! Approvals, end to end: a call waits as the account's mode says, and a
+//! call that pays waits for an approval that the account key signed over
+//! what it does.
 
 use async_trait::async_trait;
+use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::log::{
-    Body, Gate, HomeKind, Outcome, Request as LogRequest,
+    Body, Gate, HomeKind, Mode, Outcome, Request as LogRequest, Settings,
 };
 use lexe_crypto::ed25519;
+use serde_json::Map;
 
 use super::*;
 
@@ -209,5 +212,60 @@ async fn signed_approvals() {
     let model = world.model();
     assert_eq!(model.rejected(), []);
     assert_eq!(model.stray_answers(), []);
+    running.stop().await;
+}
+
+/// The model's replies: a `shell` call that lists files, then a word.
+fn lists() -> [Reply; 2] {
+    let ls = [("s1", "shell", "{\"command\": \"ls\"}")];
+    [Reply::calls("", &ls), Reply::text("Listed")]
+}
+
+/// The path after the `shell` call runs.
+const LISTED: [&str; 2] = ["result s1: ran bash -c ls", "assistant: Listed"];
+
+/// A new account, without settings, runs `shell` in its cloud home's first
+/// turn unasked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_account_runs_shell_unasked() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    assert_eq!(world.model().settings(), None);
+    let endpoint = ScriptedEndpoint::start(lists()).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "List my files");
+    let unasked = ["user: List my files", "assistant: ", "call s1"];
+    world
+        .path_is(chat, &[&unasked[..], &LISTED[..]].concat())
+        .await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// An account whose settings say `ask` is asked before `shell` runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_on_ask_is_asked() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let settings = Settings {
+        model: None,
+        mode: Mode::Ask.into(),
+        unattended: false,
+        wallet_budget: None,
+        rest: Map::new(),
+    };
+    world.device.write(&world.backend, Body::Settings(settings));
+    let endpoint = ScriptedEndpoint::start(lists()).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "List my files");
+    let gated = ["user: List my files", "assistant: ", "call s1 (gated)"];
+    world.path_is(chat, &gated).await;
+    assert!(world.computer.execs().is_empty());
+
+    let call = head(&world.model(), &chat).unwrap();
+    world.approve(chat, call, true);
+    let ran = [&gated[..], &["allowed"][..], &LISTED[..]].concat();
+    world.path_is(chat, &ran).await;
+    world.assert_clean().await;
     running.stop().await;
 }

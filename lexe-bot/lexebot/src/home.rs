@@ -111,11 +111,13 @@ impl Home {
         stopped.contains(opener)
     }
 
-    /// The mode the account's settings give: `ask` unless they say `auto`.
+    /// The mode the account's settings give, or a new account's without
+    /// any. An unknown mode is `ask`.
     pub fn mode(model: &Model) -> Mode {
-        match model.settings().map(|settings| *settings.mode) {
-            Some(Mode::Auto) => Mode::Auto,
-            _ => Mode::Ask,
+        let settings = model.settings();
+        match settings.map_or(Mode::default(), |settings| *settings.mode) {
+            Mode::Auto => Mode::Auto,
+            Mode::Ask | Mode::Unknown => Mode::Ask,
         }
     }
 

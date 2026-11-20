@@ -1436,19 +1436,13 @@ impl AccountState {
 
     pub fn settings_view(&self) -> SettingsView {
         let (deposit, earlier_deposits) = self.deposit_views();
-        let Some(settings) = self.settings() else {
-            return SettingsView {
-                model: None,
-                mode: ApprovalMode::Ask,
-                unattended: false,
-                deposit,
-                earlier_deposits,
-            };
-        };
+        let settings = self.settings();
+        let model = settings.and_then(|s| s.model.as_ref());
+        let mode = settings.map_or(Mode::default(), |s| *s.mode);
         SettingsView {
-            model: settings.model.as_ref().map(|model| model.0.clone()),
-            mode: helpers::approval_mode(*settings.mode),
-            unattended: settings.unattended,
+            model: model.map(|model| model.0.clone()),
+            mode: helpers::approval_mode(mode),
+            unattended: settings.is_some_and(|s| s.unattended),
             deposit,
             earlier_deposits,
         }
