@@ -83,7 +83,10 @@ impl Config {
 
     /// Staging's, on staging.lexe.cloud.
     pub fn staging(device_name: String, software: Software) -> Self {
-        let release_log = include_str!("config/staging-release-log.json");
+        // The same file that staging's image builds into its key service.
+        let release_log = include_str!(
+            "../../../lexe-cloud/nix/hosts/staging-log-policy.json"
+        );
         Self {
             environment: Environment::Staging,
             backend_url: Origins::STAGING.backend.to_owned(),
