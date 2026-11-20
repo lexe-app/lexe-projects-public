@@ -19,9 +19,9 @@
 //! The reducer never panics, and a rejected record poisons nothing but
 //! what depends on it, as the nodes a home writes after a rejected one.
 //!
-//! - Devices write `home`, `settings` and `delete`; a home writing one is
-//!   rejected. A device may write any `request`, and a home only one whose
-//!   record names itself.
+//! - Devices write `home`, `settings`, `delete` and `deposit`; a home writing
+//!   one is rejected. A device may write any `request`, and a home only one
+//!   whose record names itself.
 //! - A chat's `chat`, `node` and `head` records are its home's, and a routine's
 //!   and a connection's are its home's: another writer's are rejected. A home
 //!   is a writer some `home` record named.
@@ -30,8 +30,8 @@
 //! - A home's key never changes: a `home` record that names another for a known
 //!   home is rejected.
 //! - Retiring a home is final. It cancels the home's pending requests, and
-//!   records from the retired home, requests to it and a `home` record that
-//!   would bring it back are rejected.
+//!   records from the retired home, requests to it and any later `home` record
+//!   for it, whether or not it would bring it back, are rejected.
 //! - A chat is created by its first `chat` record and never changes home. After
 //!   its `delete`, records for it and new requests for it are rejected, and its
 //!   pending requests are cancelled. A `delete` frees nothing.
@@ -55,10 +55,12 @@
 //!   ([`PendingRequest::auto`]), whatever the routine says later.
 //! - A record whose `re` names a request pending at the writer, of a kind that
 //!   answers it (see [`log`](crate::log)), and about the record's chat if it
-//!   has one, answers it. Any other `re` answers nothing and is noted in
-//!   [`Model::stray_answers`], but the record still applies. The server may
-//!   place a request after its answer, so an `re` that names a request not seen
-//!   yet is remembered, and judged when the request arrives.
+//!   has one, answers it. Any other `re` answers nothing, but the record still
+//!   applies. One that names a routed request is noted in
+//!   [`Model::stray_answers`], unless the request was cancelled. The server may
+//!   place a request after its answer, so an `re` that names no routed request
+//!   is remembered, and judged only if that request is routed later. So an
+//!   answer to a request that was rejected, or never written, is never noted.
 //! - A writer's `n` that repeats is a replay, and rejected, as is the largest
 //!   `n`, which has no successor. One that skips is a [`Skip`]: the server
 //!   withheld records.
