@@ -101,7 +101,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use tokio::{runtime::Handle, time::timeout_at};
 
-use super::{Ctx, KeptError, StoredAccount, payments::KeptTopUp};
+use super::{Ctx, KeptError, Outdated, StoredAccount, payments::KeptTopUp};
 use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
@@ -201,6 +201,7 @@ struct Servers {
     /// The homes whose `lexebot` is connected, as each knows the account.
     lexebots: BTreeMap<HomeId, FakeLexebot>,
     logs: BTreeMap<AccountNumber, Vec<LogEntry>>,
+    epochs: Epochs,
     /// The server ends of the live sockets, and of the relay's, by
     /// account.
     live: Vec<(AccountNumber, mpsc::Sender<SocketMessage>)>,
@@ -316,6 +317,15 @@ struct Servers {
     later_hostd: bool,
     /// Panics on a sign-up, as a runtime without IO makes a request do.
     panic_on_signup: bool,
+}
+
+/// The log's epoch as each way to it says: 0 for all at first.
+#[derive(Default)]
+struct Epochs {
+    read: u32,
+    live: u32,
+    /// The epoch an append must name, else it is refused with `WrongEpoch`.
+    append: u32,
 }
 
 /// A flow that connects a wallet: by NWC, in `nwc`, or else by LexeConnect.
@@ -932,7 +942,11 @@ impl Servers {
         if self.refuse_appends {
             return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
         }
-        let mut records = parse::<AppendRequest>(body)?.records;
+        let AppendRequest { epoch, mut records } = parse(body)?;
+        if epoch != self.epochs.append {
+            let error = "The log is of another epoch";
+            return Err(refused(409, BotErrorKind::WrongEpoch, error));
+        }
         if self.reverse_appends {
             records.reverse();
         }
@@ -1291,7 +1305,7 @@ impl Servers {
         let limit = param("limit").min(self.read_page.unwrap_or(usize::MAX));
         let records = log.iter().skip(param("after")).take(limit);
         Ok(json!(ReadResponse {
-            epoch: 0,
+            epoch: self.epochs.read,
             records: records.cloned().collect(),
             latest: log.len() as u64,
         }))
@@ -1984,6 +1998,8 @@ async fn live_log(
         let _ = to_client.try_send(deleted_close());
         return;
     }
+    let epoch = json!({ "epoch": servers.epochs.live }).to_string();
+    let _ = to_client.try_send(SocketMessage::Text(epoch));
     let log = servers
         .logs
         .get(&account)
@@ -3370,7 +3386,7 @@ async fn stops_once_told_to_update() {
     let too_old = ErrorResponse::new(BotErrorKind::UpdateRequired, TOO_OLD);
     platform.servers().refuse_on = Some(("/v1/credits", 426, too_old));
     client.dispatch(Intent::OpenCredits);
-    stays_stopped(&client, &platform, &mut watch).await;
+    stays_stopped(&client, &platform, &mut watch, TOO_OLD).await;
 
     // The live log's close.
     let (client, platform, mut watch) = signed_up().await;
@@ -3378,7 +3394,7 @@ async fn stops_once_told_to_update() {
     for (_, socket) in &mut platform.servers().live {
         let _ = socket.try_send(too_old_close());
     }
-    stays_stopped(&client, &platform, &mut watch).await;
+    stays_stopped(&client, &platform, &mut watch, TOO_OLD).await;
 
     // A relay session's.
     let (client, platform, mut watch) = signed_up().await;
@@ -3386,7 +3402,7 @@ async fn stops_once_told_to_update() {
     for (_, socket) in &mut platform.servers().relays {
         let _ = socket.try_send(too_old_close());
     }
-    stays_stopped(&client, &platform, &mut watch).await;
+    stays_stopped(&client, &platform, &mut watch, TOO_OLD).await;
 
     drop(watch);
     drop(client);
@@ -3395,19 +3411,74 @@ async fn stops_once_told_to_update() {
     watch.until("ready again", Watch::ready).await;
 }
 
-/// Waits until the client shows that it must be updated, then checks that
-/// it asks nothing more for an hour of the test's clock, though the user
-/// acts.
+/// Told by lexe.bot that the account's log is of another epoch than its
+/// replica's, by the live socket's first frame, a read or a refused append,
+/// the client stops as one too old does, and says the account was reset.
+/// Its replica stays as it was, byte for byte, and it takes nothing more of
+/// the log.
+#[tokio::test]
+async fn stops_on_a_log_of_another_epoch() {
+    #[derive(Debug)]
+    enum Met {
+        Live,
+        Read,
+        Append,
+    }
+    for met in [Met::Live, Met::Read, Met::Append] {
+        let (client, platform, mut watch) = signed_up().await;
+        let writer = Writer::of(&client);
+        servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
+        let replica = async || {
+            let native = &platform.native;
+            let log = native.load_log(0, u32::MAX, usize::MAX).await.unwrap();
+            let stamp = native.load("replica".into()).await.unwrap();
+            (log, stamp)
+        };
+        let before = replica().await;
+        let logged = |s: &Servers| s.logs[&writer.account].len();
+        let logged_before = logged(&platform.servers());
+
+        {
+            let mut servers = platform.servers();
+            match met {
+                Met::Live => servers.epochs.live = 1,
+                Met::Read => servers.epochs.read = 1,
+                Met::Append => servers.epochs.append = 1,
+            }
+            // Closed, so the sync reads the log as it connects again.
+            if !matches!(met, Met::Append) {
+                servers.live.clear();
+            }
+        }
+        if let Met::Append = met {
+            client.dispatch(Intent::Send {
+                chat: None,
+                text: "Unsent".to_owned(),
+                model: None,
+            });
+        }
+        watch.until("told", |w| told(w, Outdated::RESET)).await;
+
+        // Another device's record, which the client doesn't take.
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        let body = Body::Delete { chat };
+        writer.write(&mut platform.servers(), Writer::device(), body);
+        stays_stopped(&client, &platform, &mut watch, Outdated::RESET).await;
+        assert_eq!(replica().await, before, "{met:?}");
+        assert_eq!(logged(&platform.servers()), logged_before + 1, "{met:?}");
+    }
+}
+
+/// Waits until the client shows that it must be updated, saying `message`,
+/// then checks that it asks nothing more for an hour of the test's clock,
+/// though the user acts.
 async fn stays_stopped(
     client: &Client,
     platform: &TestPlatform,
     watch: &mut Watch,
+    message: &str,
 ) {
-    let told = |w: &Watch| match &w.session {
-        Some(SessionView::UpdateRequired { message }) => message == TOO_OLD,
-        _ => false,
-    };
-    watch.until("told to update", told).await;
+    watch.until("told to update", |w| told(w, message)).await;
 
     tokio::time::pause();
     let asked = platform.servers().requests;
@@ -3416,6 +3487,14 @@ async fn stays_stopped(
     tokio::time::sleep(Duration::from_secs(60 * 60)).await;
     assert_eq!(platform.servers().requests, asked);
     tokio::time::resume();
+}
+
+/// Whether the client shows that it must be updated, saying `message`.
+fn told(watch: &Watch, message: &str) -> bool {
+    matches!(
+        &watch.session,
+        Some(SessionView::UpdateRequired { message: said }) if said == message
+    )
 }
 
 /// A refusal with a code this version doesn't know shows lexe.bot's words,

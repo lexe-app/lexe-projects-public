@@ -131,7 +131,8 @@ impl Http {
     }
 
     /// Tells whom lexe.bot's refusal `error` concerns: this API's `gone`, if
-    /// the account was deleted, and the client, if it is too old.
+    /// the account was deleted, and the client, if it is too old, for the
+    /// server or the account's log.
     fn tell(&self, error: &ErrorResponse) {
         let Some((_, outdated)) = &self.bot else {
             return;
@@ -142,6 +143,7 @@ impl Http {
                     gone.tell();
                 },
             Some(BotErrorKind::UpdateRequired) => outdated.tell(&error.msg),
+            Some(BotErrorKind::WrongEpoch) => outdated.tell(Outdated::RESET),
             _ => (),
         }
     }

@@ -1091,6 +1091,10 @@ impl Gone {
 }
 
 impl Outdated {
+    /// What a client says when the account's log is of another epoch than
+    /// its replica's, as a later release reset the account's data.
+    const RESET: &str = "This account was reset by a newer version of lexe.bot: update to go on";
+
     fn tell(&self, message: &str) {
         let shared = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(intents) = &shared.intents {

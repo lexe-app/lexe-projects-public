@@ -41,7 +41,7 @@ use crate::{
     account::{Mark, Verdict},
     client::Account,
     platform::{Kept, KeptData, Socket, SocketMessage},
-    remote::{Ctx, KeptError, TaskError},
+    remote::{Ctx, KeptError, Outdated, TaskError},
     update::Update,
     view::{ErrorKind, ErrorView, SyncState},
 };
@@ -319,6 +319,9 @@ impl Ctx {
                 Self::MAX_ENTRY_LEN,
             )
             .await?;
+        if self.reset(read.epoch)? {
+            return Ok(Ended::Stopped);
+        }
         if let Some(anchor) = anchor {
             if read.latest < anchor.seq {
                 return Ok(Ended::Refused(helpers::refused(Self::SHORTER)));
@@ -343,6 +346,9 @@ impl Ctx {
                 Self::MAX_READ_RESPONSE,
             );
             let page = page.await?;
+            if self.reset(page.epoch)? {
+                return Ok(Ended::Stopped);
+            }
             if page.records.is_empty() {
                 break;
             }
@@ -377,8 +383,14 @@ impl Ctx {
             .map(Input::Socket)
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), inputs);
+        let mut epoch_said = false;
         loop {
-            self.send_outbox(sync).await?;
+            match self.send_outbox(sync).await {
+                Err(TaskError::Api(e))
+                    if e.bot_kind() == Some(BotErrorKind::WrongEpoch) =>
+                    return Ok(Ended::Stopped),
+                sent => sent?,
+            }
             match inputs.next().await {
                 Some(Input::Socket(messages)) => {
                     // Told to whom it concerns, which stops this.
@@ -396,7 +408,25 @@ impl Ctx {
                         return Ok(Ended::Stopped);
                     }
                     useful = true;
-                    let entries = helpers::entries(&messages)?;
+                    let mut entries = Vec::new();
+                    for message in helpers::live_messages(&messages)? {
+                        match message {
+                            LiveMessage::Epoch(said) => {
+                                if self.reset(said)? {
+                                    return Ok(Ended::Stopped);
+                                }
+                                epoch_said = true;
+                            }
+                            LiveMessage::Entry(entry) if epoch_said =>
+                                entries.push(entry),
+                            LiveMessage::Entry(_) =>
+                                return Err(TaskError::other(
+                                    "The live log sent an entry before its \
+                                     epoch",
+                                )),
+                            LiveMessage::Keepalive | LiveMessage::Unknown => (),
+                        }
+                    }
                     let took = self.take_entries(sync, seq, seq, entries);
                     match took.await? {
                         Took::Up(up) => seq = up,
@@ -629,6 +659,20 @@ impl Ctx {
     fn set_sync(&self, sync: SyncState) {
         self.update_account(|account| account.state.set_sync(sync));
     }
+
+    /// Whether the server's log is of another epoch than the replica's, as
+    /// it `said`: a later release reset the account's data, which only an
+    /// update can follow. Then the client stops, as one too old, reading and
+    /// writing nothing more and keeping its replica.
+    fn reset(&self, said: u32) -> Result<bool, TaskError> {
+        let epoch = self.read_account(|account| account.state.model.epoch())?;
+        if said == epoch {
+            return Ok(false);
+        }
+        tracing::error!("The log's epoch is {said}, not {epoch}");
+        Outdated(self.shared.clone()).tell(Outdated::RESET);
+        Ok(true)
+    }
 }
 
 mod helpers {
@@ -660,26 +704,20 @@ mod helpers {
             && mark.hash == self::hash(&entry.data.0)
     }
 
-    /// The log entries in the live socket's `messages`, its control
-    /// messages, such as keepalives, left out.
-    pub(super) fn entries(
+    /// The live socket's `messages`, read, but for its closes.
+    pub(super) fn live_messages(
         messages: &[SocketMessage],
-    ) -> Result<Vec<LogEntry>, TaskError> {
+    ) -> Result<Vec<LiveMessage>, TaskError> {
         let json = messages.iter().filter_map(|message| match message {
             SocketMessage::Text(text) => Some(text.as_bytes()),
             SocketMessage::Binary(bytes) => Some(bytes.as_slice()),
             SocketMessage::Close { .. } => None,
         });
-        let entry = |json| match LiveMessage::read(json) {
-            Ok(LiveMessage::Entry(entry)) => Ok(Some(entry)),
-            Ok(
-                LiveMessage::Epoch(_)
-                | LiveMessage::Keepalive
-                | LiveMessage::Unknown,
-            ) => Ok(None),
-            Err(e) => Err(TaskError::other(&format!("A bad log entry: {e}"))),
-        };
-        json.map(entry).filter_map(Result::transpose).collect()
+        json.map(|json| {
+            LiveMessage::read(json)
+                .map_err(|e| TaskError::other(&format!("A bad log entry: {e}")))
+        })
+        .collect()
     }
 
     /// The live socket's messages, as many as had arrived, and no more than
@@ -718,11 +756,11 @@ mod helpers {
 mod test {
     use super::*;
 
-    /// On a later server's live log, the control messages this version
-    /// doesn't know, and keepalives however written, are skipped, and the
-    /// entries after them are taken. What isn't a JSON object is broken.
+    /// On a later server's live log, the epoch, the control messages this
+    /// version doesn't know, keepalives however written and entries all
+    /// read, in order. What isn't a JSON object is broken.
     #[test]
-    fn a_later_servers_control_messages_are_skipped() {
+    fn a_later_servers_live_messages_read() {
         let entry = LogEntry {
             seq: 1,
             at: 2,
@@ -731,14 +769,22 @@ mod test {
         let json = serde_json::to_string(&entry).unwrap();
         let text = |text: &str| SocketMessage::Text(text.to_owned());
         let messages = [
+            text(r#"{"epoch":0}"#),
             text(r#"{"notice":{"kind":"purge","before":9}}"#),
             text(r#"{ "keepalive" : true, "every" : 30 }"#),
             text(&json),
             SocketMessage::Binary(json.clone().into_bytes()),
         ];
-        let entries = helpers::entries(&messages).unwrap();
-        assert_eq!(entries, [entry.clone(), entry]);
-        assert!(helpers::entries(&[text("[]")]).is_err());
+        let read = helpers::live_messages(&messages).unwrap();
+        let expected = [
+            LiveMessage::Epoch(0),
+            LiveMessage::Unknown,
+            LiveMessage::Keepalive,
+            LiveMessage::Entry(entry.clone()),
+            LiveMessage::Entry(entry),
+        ];
+        assert_eq!(read, expected);
+        assert!(helpers::live_messages(&[text("[]")]).is_err());
     }
 }
 
