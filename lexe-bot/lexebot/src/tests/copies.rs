@@ -25,14 +25,13 @@ async fn attachments_keep_what_a_later_device_wrote() {
     let (_running, _) = world.start(scripts).await;
     let c = chat_id();
     let send = |text: &str| Request::Send {
-        chat: c,
         text: text.to_owned(),
         attachments: vec![helpers::blob(text)],
     };
     let new = world.new_chat(c, "hi");
     world.answered(new).await;
 
-    let sent = world.request(send("sent"));
+    let sent = world.request(Some(c), send("sent"));
     world.answered(sent).await;
     let attached = helpers::attachments(&world.model(), c, "sent");
     assert_eq!(attached, json!([helpers::later_blob("sent")]));
@@ -45,7 +44,7 @@ async fn attachments_keep_what_a_later_device_wrote() {
             (last == "assistant: Thinking").then_some(())
         })
         .await;
-    let steered = world.request(send("steered"));
+    let steered = world.request(Some(c), send("steered"));
     world.answered(first).await;
     world.answered(steered).await;
     let model = world.model();
@@ -58,12 +57,14 @@ async fn attachments_keep_what_a_later_device_wrote() {
     assert_eq!(attached, json!([helpers::later_blob("steered")]));
 
     let hi = user_node(&model, &c, "hi").unwrap();
-    let edit = world.request(Request::Edit {
-        chat: c,
-        node: hi,
-        text: "edited".to_owned(),
-        attachments: vec![helpers::blob("edited")],
-    });
+    let edit = world.request(
+        Some(c),
+        Request::Edit {
+            node: hi,
+            text: "edited".to_owned(),
+            attachments: vec![helpers::blob("edited")],
+        },
+    );
     world.answered(edit).await;
     let attached = helpers::attachments(&world.model(), c, "edited");
     assert_eq!(attached, json!([helpers::later_blob("edited")]));
@@ -102,7 +103,7 @@ async fn routines_keep_what_a_later_device_wrote() {
     // A home takes a schedule of a kind it doesn't know only to delete it.
     for asked in [later(&cron, false), later(&sunrise, true)] {
         let routine = helpers::routine(&asked);
-        let re = world.request(Request::Routine(routine.clone()));
+        let re = world.request(None, Request::Routine(routine.clone()));
         world.answered(re).await;
         let written = helpers::written(&world, routine.id);
         assert_eq!(written, Some(asked));

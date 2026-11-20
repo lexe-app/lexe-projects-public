@@ -801,7 +801,6 @@ impl World {
     }
 
     fn disconnect(&mut self, connection: ConnectionId) -> RecordRef {
-        let home = self.home;
-        self.request(Request::Disconnect { home, connection })
+        self.request(None, Request::Disconnect { connection })
     }
 }

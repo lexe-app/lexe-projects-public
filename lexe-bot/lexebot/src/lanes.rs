@@ -51,7 +51,7 @@ pub async fn dispatch(home: Arc<Home>) {
         let keys = home.log.read(|model| {
             model
                 .pending(&home.id())
-                .map(|pending| pending.request.chat())
+                .map(|pending| pending.chat)
                 .collect::<BTreeSet<_>>()
         });
         for key in keys {
@@ -95,12 +95,12 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
         let next = home.log.read(|model| {
             model
                 .pending(&home.id())
-                .find(|pending| pending.request.chat().is_none())
+                .find(|pending| pending.chat.is_none())
                 .cloned()
         });
         let Some(pending) = next else { break };
         let answers = match pending.request {
-            Request::Disconnect { connection, .. } =>
+            Request::Disconnect { connection } =>
                 home.connections.disconnect(pending.re, connection).await,
             _ => Ok(home
                 .log
@@ -180,7 +180,10 @@ impl ChatLane {
             let result = match next {
                 Plan::Done => break,
                 Plan::Wait { suspended } => match self.offer_approval() {
-                    Some(approve) => self.home.request(approve).await.map(drop),
+                    Some(approve) => {
+                        let chat = Some(self.chat);
+                        self.home.request(chat, approve).await.map(drop)
+                    }
                     None => self.wait(suspended).await,
                 },
                 Plan::Answer(answers) => self.home.answer(answers).await,

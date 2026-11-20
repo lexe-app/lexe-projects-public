@@ -647,27 +647,26 @@ mod helpers {
         at: u64,
     ) -> Result<(), AppendError> {
         let text = routine.prompt.clone();
+        let attachments = Vec::new();
         let request = match routine.chat {
-            Some(chat) => Request::Send {
-                chat,
-                text,
-                attachments: Vec::new(),
-            },
+            Some(_) => Request::Send { text, attachments },
             None => Request::NewChat {
                 chat: ChatId::from_rng(&mut SysRng::new()),
-                home: home.id(),
                 text,
-                attachments: Vec::new(),
+                attachments,
                 model: None,
             },
         };
-        let run = Some(RoutineRun {
-            routine: routine.id,
-            at,
-        });
-        home.log
-            .append(vec![Body::Request { request, run }])
-            .await?;
+        let body = Body::Request {
+            home: home.id(),
+            chat: routine.chat,
+            request,
+            run: Some(RoutineRun {
+                routine: routine.id,
+                at,
+            }),
+        };
+        home.log.append(vec![body]).await?;
         Ok(())
     }
 

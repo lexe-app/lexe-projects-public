@@ -82,12 +82,18 @@ impl Home {
         }
     }
 
-    /// Writes `request` as the home's own, as its CLI does.
+    /// Writes `request`, about `chat`, as the home's own, as its CLI does.
     pub async fn request(
         &self,
+        chat: Option<ChatId>,
         request: Request,
     ) -> Result<RecordRef, AppendError> {
-        let body = Body::Request { request, run: None };
+        let body = Body::Request {
+            home: self.id(),
+            chat,
+            request,
+            run: None,
+        };
         Ok(self.log.append(vec![body]).await?[0])
     }
 

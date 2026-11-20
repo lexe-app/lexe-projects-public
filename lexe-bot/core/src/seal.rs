@@ -277,7 +277,7 @@ mod test {
 
     use super::*;
     use crate::{
-        ids::{ChatId, WriterId},
+        ids::{ChatId, HomeId, WriterId},
         keys::AgentSecret,
         log::{
             Body,
@@ -301,8 +301,9 @@ mod test {
             n: 0,
             at: 1_700_000_000_000,
             body: Body::Request {
+                home: HomeId::from_array([3; 16]),
+                chat: Some(ChatId::from_array([2; 16])),
                 request: crate::log::Request::Rename {
-                    chat: ChatId::from_array([2; 16]),
                     title: "a".repeat(title_len),
                 },
                 run: None,
@@ -615,25 +616,28 @@ mod test {
     fn sealed_record_snapshot() {
         let sealed = hex::decode(
             "00ee0c9a7ddc8bb06f8e60cef0f02fffd698ec1a2ef3e4007322d0f4561305b2\
-             e2066c6496e684e32c9c4ee2bc24ae140dff7310dacc26576649d1805b180929\
-             674fcf3de955dcb3081661254772a8599a75fffb4a6b5e4070987d1efcd45fca\
-             e12fef5a75b4881f04af7f2bc8b971862cb2fd571a14e7475ea465a9b84f6a35\
+             e2066c65438fdeb40498be3c33356ead2c162dbda2026776525c4a76fe33661f\
+             6689c489649a5617dafb31d11c2fb607efdeeccf0fd4aa5387abffdd0f6fbaa4\
+             861eb75877b4881f04af7f2bc8b971862cb2fd571a14e7475ea465a9b84f6a35\
              d54368f1c9f5e9b0b12f010023c5492223487f870a7e568932ce2f677a6667c1\
              087fcca69f3d970b383c0a15c06c5f637954f8c448e4307646177ed18dd03830\
-             0610e238bb02f17ce71e7688a87e19505e9becd498030ed58e742361b2e7cd66\
-             182f3ecd4b4245eb47c04edab039471b53a81febb56cbce7e33589c688cc143c\
-             b0b8506eb39f4c5aaf2c9801cbd120ade8df8664cb3a03c6a7e4dd732fa288d9\
-             86c7086fda11aa7f4824a19197ade0a55c",
+             0610e238bb02f17ce71e7692a262091717cdfeddd312558fd0233168a0a6983b\
+             49716bdc575316b016875cd3a23a451851ab0ff7a53fe6b6a52781d48ace163e\
+             b2ba526cb19d4e58ad2e9a03c9c13cbdac84c23a9e2a09d6f6b78c6370f3d7ab\
+             e3a7e3c550312475bca0bc3602a1faa053e1460aec11d78e24f165b835e38baa\
+             4944a44674b9986f6914b9a6559cd1dedf018fb41a7e8b44d21ed8896aaae9ae\
+             df80d94fb994ab67367eb592b76f44d16f",
         )
         .unwrap();
         let opened = log_key(0).open_record(&sealed).unwrap();
         let json = "{\"v\":1,\"writer\":\"01010101010101010101010101010101\",\
                     \"n\":0,\"at\":1700000000000,\"body\":{\"kind\":\"request\",\
-                    \"request\":{\"kind\":\"rename\",\
+                    \"home\":\"03030303030303030303030303030303\",\
                     \"chat\":\"02020202020202020202020202020202\",\
-                    \"title\":\"aaa\"}}}";
-        let sig = "b1b3b8c880ce943a7213a4b2a44981216f33fc8c0eb4013a3fc0556195143d79\
-                   133410f7007383457401e5764adc9579b8ff7d6421ecda25fe62cf7b12be890a";
+                    \"request\":{\"kind\":\"rename\",\"title\":\"aaa\"},\
+                    \"run\":null}}";
+        let sig = "d8e9efe0843e4ab563d31d934d172c59a172ddb81b2ff79f14af6360531f89f4\
+                   dcbeb425ed23771e291fbb03e1cfa13c070b6e93126e19d64587a11c23e68b08";
         let signed = SignedRecord::parse(sig.parse().unwrap(), json.into());
         assert_eq!(opened, signed.unwrap());
         assert_eq!(serde_json::from_str::<Record>(json).unwrap(), record(3));

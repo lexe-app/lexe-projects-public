@@ -171,7 +171,7 @@ pub fn plan(
 ) -> Plan {
     let pending = model
         .pending(&rules.home)
-        .filter(|pending| pending.request.chat() == Some(chat))
+        .filter(|pending| pending.chat == Some(chat))
         .collect::<Vec<_>>();
     if pending.is_empty() {
         return Plan::Done;
@@ -264,7 +264,7 @@ pub fn change(
 ) -> Option<Answers> {
     model
         .pending(&rules.home)
-        .filter(|pending| pending.request.chat() == Some(chat))
+        .filter(|pending| pending.chat == Some(chat))
         .find_map(|pending| helpers::change(model, rules, pending))
 }
 
@@ -284,7 +284,7 @@ pub fn goes_on(model: &Model, chat: &ChatId) -> bool {
             Request::Approve { .. } => true,
             _ => pending.request.is_turn() && pending.user_node.is_none(),
         };
-        moves_on && pending.request.chat() == Some(*chat)
+        moves_on && pending.chat == Some(*chat)
     })
 }
 
@@ -302,7 +302,7 @@ pub fn steers(
     rng: &mut impl Crng,
 ) -> Vec<(RecordRef, Steer)> {
     let later = model.pending(&rules.home).filter(|pending| {
-        pending.request.chat() == Some(chat) && pending.seq > opener.seq
+        pending.chat == Some(chat) && pending.seq > opener.seq
     });
     let mut steers = Vec::new();
     for pending in later {
@@ -647,7 +647,7 @@ mod helpers {
         rules: &Rules<'_>,
         pending: &PendingRequest,
     ) -> Option<Answers> {
-        let chat = model.chat(&pending.request.chat()?)?;
+        let chat = model.chat(&pending.chat?)?;
         let (title, wanted) = match &pending.request {
             Request::Rename { title, .. } =>
                 (title.clone(), chat.model.clone()),

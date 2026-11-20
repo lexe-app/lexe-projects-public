@@ -121,13 +121,14 @@ async fn unauthentic_records_fill_nothing() {
         forger.write(&world.backend, Body::Delete { chat });
     }
     let big = Request::Send {
-        chat: chat_id(),
         text: "x".repeat(500_000),
         attachments: Vec::new(),
     };
     forger.write(
         &world.backend,
         Body::Request {
+            home: world.home,
+            chat: Some(chat_id()),
             request: big,
             run: None,
         },

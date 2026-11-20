@@ -391,12 +391,15 @@ async fn the_local_socket() {
     local.send(ToHome::Watch { chat: Some(c) }).await.unwrap();
     let request = Request::NewChat {
         chat: c,
-        home: world.home,
         text: "hi".to_owned(),
         attachments: Vec::new(),
         model: None,
     };
-    local.send(LocalRequest::Submit { request }).await.unwrap();
+    let submit = LocalRequest::Submit {
+        chat: None,
+        request,
+    };
+    local.send(submit).await.unwrap();
     let mut streamed = String::new();
     let mut submitted = None;
     let outcome = loop {
@@ -451,28 +454,42 @@ async fn the_local_socket() {
     assert_eq!((glm.input_tokens, glm.output_tokens), (100, 1));
 }
 
-/// The CLI's requests are the home's own, so they must be of this home:
-/// one of another is refused, and the log never sees it.
+/// The CLI's requests are the home's own, so they must be about its own
+/// chats: one about another home's is refused, and the log never sees it.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_cli_requests_only_of_its_home() {
+async fn the_cli_asks_only_about_its_homes_chats() {
     let mut world = World::new(HomeKind::Machine).await;
     let other = HomeId::from_rng(&mut SysRng::new());
     world
         .device
         .add_home(&world.backend, other, HomeKind::Cloud, "Cloud");
+    let theirs = chat_id();
+    let new_chat = Body::Request {
+        home: other,
+        chat: None,
+        request: Request::NewChat {
+            chat: theirs,
+            text: "hi".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+        },
+        run: None,
+    };
+    world.device.write(&world.backend, new_chat);
     let (running, _) = world.start(Vec::new()).await;
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let mut local = Connection::open(&socket).await.unwrap();
     let records = world.backend.log().len();
 
-    let request = Request::NewChat {
-        chat: chat_id(),
-        home: other,
+    let request = Request::Send {
         text: "hi".to_owned(),
         attachments: Vec::new(),
-        model: None,
     };
-    local.send(LocalRequest::Submit { request }).await.unwrap();
+    let submit = LocalRequest::Submit {
+        chat: Some(theirs),
+        request,
+    };
+    local.send(submit).await.unwrap();
     let message = loop {
         if let Some(ToCli::Local(LocalReply::Error { message })) =
             local.recv().await.unwrap()
@@ -480,7 +497,7 @@ async fn the_cli_requests_only_of_its_home() {
             break message;
         }
     };
-    assert_eq!(message, "Not a request of this home");
+    assert_eq!(message, "Not a chat of this home");
     assert_eq!(world.backend.log().len(), records);
     running.stop().await;
 }
@@ -497,18 +514,17 @@ async fn the_cli_sends_to_a_chat_being_made() {
     let c = chat_id();
     let new_chat = Request::NewChat {
         chat: c,
-        home: world.home,
         text: "one".to_owned(),
         attachments: Vec::new(),
         model: None,
     };
     let send = Request::Send {
-        chat: c,
         text: "two".to_owned(),
         attachments: Vec::new(),
     };
-    for request in [new_chat, send] {
-        local.send(LocalRequest::Submit { request }).await.unwrap();
+    for (chat, request) in [(None, new_chat), (Some(c), send)] {
+        let submit = LocalRequest::Submit { chat, request };
+        local.send(submit).await.unwrap();
     }
     let mut submitted = Vec::new();
     while submitted.len() < 2 {

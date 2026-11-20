@@ -666,7 +666,7 @@ impl Account {
         if matches!(intent, Intent::Focus { .. } | Intent::Send { .. }) {
             state.arm_typing();
         }
-        let request = match intent {
+        let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
                 let chat = chat.as_deref().map(|chat| state.known_chat(chat));
                 return Ok(state.open_chat(chat.transpose()?));
@@ -685,16 +685,17 @@ impl Account {
                 })?;
                 let request = Request::NewChat {
                     chat,
-                    home,
                     text,
                     attachments: Vec::new(),
                     model: model.map(ModelId),
                 };
-                let record = state.write(
-                    now,
-                    Body::Request { request, run: None },
-                    &self.keys,
-                )?;
+                let body = Body::Request {
+                    home,
+                    chat: None,
+                    request,
+                    run: None,
+                };
+                let record = state.write(now, body, &self.keys)?;
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
@@ -703,11 +704,11 @@ impl Account {
                 chat: Some(chat),
                 text,
                 ..
-            } => Request::Send {
-                chat: state.known_chat(&chat)?,
-                text,
-                attachments: Vec::new(),
-            },
+            } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                let attachments = Vec::new();
+                (home, Some(chat), Request::Send { text, attachments })
+            }
             Intent::Stop { chat } => {
                 let chat = state.known_chat(&chat)?;
                 let home = state.chat_home(&chat).expect("Known");
@@ -715,7 +716,7 @@ impl Account {
                 return Ok(vec![Effect::Session { home, message }]);
             }
             Intent::Rewind { chat, node } => {
-                let chat = state.known_chat(&chat)?;
+                let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.user_node(&node)?;
                 let Payload::User { text, .. } = &node.payload else {
                     unreachable!("A user node");
@@ -724,19 +725,20 @@ impl Account {
                     chat: chat.to_string(),
                     text: text.clone(),
                 });
-                Request::SetHead {
-                    chat,
-                    head: node.parent,
-                }
+                let head = node.parent;
+                (home, Some(chat), Request::SetHead { head })
             }
-            Intent::Edit { chat, node, text } => Request::Edit {
-                chat: state.known_chat(&chat)?,
-                node: state.user_node(&node)?.id,
-                text,
-                attachments: Vec::new(),
-            },
+            Intent::Edit { chat, node, text } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                let request = Request::Edit {
+                    node: state.user_node(&node)?.id,
+                    text,
+                    attachments: Vec::new(),
+                };
+                (home, Some(chat), request)
+            }
             Intent::Regenerate { chat, node } => {
-                let chat = state.known_chat(&chat)?;
+                let (chat, home) = state.known_chat_home(&chat)?;
                 let mut node = state.node(&node)?;
                 while !matches!(node.payload, Payload::User { .. }) {
                     let parent = node.parent.and_then(|p| state.model.node(&p));
@@ -746,18 +748,14 @@ impl Account {
                         })?
                         .node;
                 }
-                Request::Regenerate {
-                    chat,
-                    node: node.id,
-                }
+                let node = node.id;
+                (home, Some(chat), Request::Regenerate { node })
             }
             Intent::ShowBranch { chat, node } => {
-                let chat = state.known_chat(&chat)?;
+                let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.node(&node)?.id;
-                Request::SetHead {
-                    chat,
-                    head: Some(state.newest_leaf(chat, node)),
-                }
+                let head = Some(state.newest_leaf(chat, node));
+                (home, Some(chat), Request::SetHead { head })
             }
             Intent::Fork { chat, node } => {
                 let from_chat = state.known_chat(&chat)?;
@@ -767,27 +765,29 @@ impl Account {
                 let chat = ChatId::from_rng(&mut SysRng::new());
                 let request = Request::Fork {
                     chat,
-                    home,
                     from_chat,
                     head,
                 };
-                let record = state.write(
-                    now,
-                    Body::Request { request, run: None },
-                    &self.keys,
-                )?;
+                let body = Body::Request {
+                    home,
+                    chat: None,
+                    request,
+                    run: None,
+                };
+                let record = state.write(now, body, &self.keys)?;
                 let mut effects = state.open_chat(Some(chat));
                 effects.push(Effect::Append(vec![record]));
                 return Ok(effects);
             }
-            Intent::Rename { chat, title } => Request::Rename {
-                chat: state.known_chat(&chat)?,
-                title,
-            },
-            Intent::SetModel { chat, model } => Request::SetModel {
-                chat: state.known_chat(&chat)?,
-                model: ModelId(model),
-            },
+            Intent::Rename { chat, title } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                (home, Some(chat), Request::Rename { title })
+            }
+            Intent::SetModel { chat, model } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                let model = ModelId(model);
+                (home, Some(chat), Request::SetModel { model })
+            }
             Intent::Delete { chat } => {
                 let chat = state.known_chat(&chat)?;
                 if state.open == Some(chat) {
@@ -798,7 +798,7 @@ impl Account {
                 return Ok(vec![Effect::Append(vec![record])]);
             }
             Intent::Approve { chat, call, allow } => {
-                let chat = state.known_chat(&chat)?;
+                let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.node(&call)?;
                 let Payload::ToolCall {
                     name, input, gate, ..
@@ -812,12 +812,12 @@ impl Account {
                         Request::approval_message(&node.id, allow, name, input);
                     self.keys.account.sign_raw(&message)
                 });
-                Request::Approve {
-                    chat,
+                let request = Request::Approve {
                     call: node.id,
                     allow,
                     sig,
-                }
+                };
+                (home, Some(chat), request)
             }
             Intent::Focus { chat } => {
                 let chat = chat.as_deref().map(|chat| state.known_chat(chat));
@@ -990,12 +990,15 @@ impl Account {
                         rest: Map::new(),
                     },
                 };
-                Request::Routine(routine)
+                (home, None, Request::Routine(routine))
             }
-            Intent::DeleteRoutine { id } => Request::Routine(Routine {
-                deleted: true,
-                ..state.routine(&id)?
-            }),
+            Intent::DeleteRoutine { id } => {
+                let routine = Routine {
+                    deleted: true,
+                    ..state.routine(&id)?
+                };
+                (routine.home, None, Request::Routine(routine))
+            }
             Intent::Connect {
                 home,
                 provider,
@@ -1023,7 +1026,7 @@ impl Account {
             Intent::Disconnect { home, connection } => {
                 let (home, connection) =
                     state.known_connection(&home, &connection)?;
-                Request::Disconnect { home, connection }
+                (home, None, Request::Disconnect { connection })
             }
             Intent::SignUp { .. }
             | Intent::DiscardSignUp
@@ -1051,28 +1054,23 @@ impl Account {
         // wakes are, for its home to leave its alarm. Only the answer is the
         // user's use, which makes a computer.
         let ready = match &request {
-            Request::Approve { chat, .. } => state
-                .chat_home(chat)
-                .map(|home| Effect::Ready { home, make: true }),
-            Request::Disconnect { home, .. } => Some(Effect::Ready {
-                home: *home,
-                make: false,
-            }),
+            Request::Approve { .. } => Some(Effect::Ready { home, make: true }),
+            Request::Disconnect { .. } =>
+                Some(Effect::Ready { home, make: false }),
             Request::Routine(routine)
                 if routine.enabled
                     && !routine.deleted
                     && state.unattended() =>
-                Some(Effect::Ready {
-                    home: routine.home,
-                    make: false,
-                }),
+                Some(Effect::Ready { home, make: false }),
             _ => None,
         };
-        let record = state.write(
-            now,
-            Body::Request { request, run: None },
-            &self.keys,
-        )?;
+        let body = Body::Request {
+            home,
+            chat,
+            request,
+            run: None,
+        };
+        let record = state.write(now, body, &self.keys)?;
         let mut effects = vec![Effect::Append(vec![record])];
         effects.extend(ready);
         Ok(effects)

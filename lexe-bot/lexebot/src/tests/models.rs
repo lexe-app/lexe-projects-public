@@ -169,10 +169,12 @@ async fn set_model_changes_its_chat_alone() {
     let new = world.new_chat(b, "b");
     world.answered(new).await;
 
-    let set_model = world.request(Request::SetModel {
-        chat: a,
-        model: ModelId::from(KIMI),
-    });
+    let set_model = world.request(
+        Some(a),
+        Request::SetModel {
+            model: ModelId::from(KIMI),
+        },
+    );
     world.answered(set_model).await;
     assert_eq!(world.chat_model(a), Some(ModelId::from(KIMI)));
     assert_eq!(world.chat_model(b), Some(ModelId::from(GLM)));
@@ -197,20 +199,23 @@ async fn a_fork_keeps_its_sources_model() {
     let (c, f) = (chat_id(), chat_id());
     let new = world.new_chat(c, "hi");
     world.answered(new).await;
-    let set_model = world.request(Request::SetModel {
-        chat: c,
-        model: ModelId::from(KIMI),
-    });
+    let set_model = world.request(
+        Some(c),
+        Request::SetModel {
+            model: ModelId::from(KIMI),
+        },
+    );
     world.answered(set_model).await;
 
-    let home = world.home;
     let head = head(&world.model(), &c);
-    let fork = world.request(Request::Fork {
-        chat: f,
-        home,
-        from_chat: c,
-        head,
-    });
+    let fork = world.request(
+        None,
+        Request::Fork {
+            chat: f,
+            from_chat: c,
+            head,
+        },
+    );
     world.answered(fork).await;
     assert_eq!(world.chat_model(f), Some(ModelId::from(KIMI)));
     let send = world.send(f, "go on");
@@ -260,10 +265,12 @@ async fn a_chat_whose_model_is_gone() {
     let (running, _) = world.start(vec![vec![say("One")]]).await;
     let new = world.new_chat(a, "first");
     world.answered(new).await;
-    let set_model = world.request(Request::SetModel {
-        chat: a,
-        model: ModelId::from(KIMI),
-    });
+    let set_model = world.request(
+        Some(a),
+        Request::SetModel {
+            model: ModelId::from(KIMI),
+        },
+    );
     world.answered(set_model).await;
     running.stop().await;
 

@@ -1191,8 +1191,12 @@ impl Ctx {
                 if state.disconnect_asked(connection) {
                     continue;
                 }
-                let request = Request::Disconnect { home, connection };
-                let body = Body::Request { request, run: None };
+                let body = Body::Request {
+                    home,
+                    chat: None,
+                    request: Request::Disconnect { connection },
+                    run: None,
+                };
                 // One that can't be written goes unanswered, and is named.
                 let _ = state.write(now, body, &account.keys);
             }

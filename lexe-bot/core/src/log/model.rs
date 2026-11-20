@@ -19,8 +19,8 @@
 //! what depends on it, as the nodes a home writes after a rejected one.
 //!
 //! - Devices write `home`, `settings` and `delete`; a home writing one is
-//!   rejected. A device may write any `request`, and a home only one of itself:
-//!   about its chat or routine, or for a new chat or fork on it.
+//!   rejected. A device may write any `request`, and a home only one whose
+//!   record names itself.
 //! - A chat's `chat`, `node` and `head` records are its home's, and a routine's
 //!   and a connection's are its home's: another writer's are rejected. A home
 //!   is a writer some `home` record named.
@@ -40,9 +40,13 @@
 //! - An approval node's parent is the gated tool call it answers.
 //! - A user node's `author` is the writer of the request it names in `from`, or
 //!   without one, its home.
-//! - A request is routed to the home it names, or else to its chat's home,
-//!   which a `chat` record or a pending `new_chat` or `fork` gives. One that
-//!   can't be routed, or is routed to a retired home, is rejected.
+//! - A request is routed by its record's `home` and `chat` alone, whatever its
+//!   kind, so one of a kind this reader doesn't know is pending as any other.
+//!   The home is known and not retired, and the chat, if named, is known (by a
+//!   `chat` record or a pending `new_chat` or `fork`), that home's and not
+//!   deleted. Beyond that, a kind about a chat names it and any other kind
+//!   names none ([`Request::names_chat`]), a `new_chat` or `fork` creates a new
+//!   chat, which it makes requestable, and a `routine`'s home is its record's.
 //! - A request's `run` is a home's, and names an enabled routine of that home
 //!   and an occurrence after the routine's last run, which it becomes
 //!   ([`Model::last_run`]). So each occurrence runs once. The run goes ahead
@@ -155,6 +159,9 @@ pub struct PendingRequest {
     pub at: u64,
     /// The home that must answer it.
     pub home: HomeId,
+    /// The chat its answer must be about: its record's, or the chat a
+    /// `new_chat` or `fork` creates.
+    pub chat: Option<ChatId>,
     pub request: Request,
     /// For a routine's run, the routine and the time it runs for.
     pub run: Option<RoutineRun>,
@@ -251,8 +258,10 @@ pub enum Rejection {
     BadApproval,
     #[error("A user node's author isn't its request's writer or its home")]
     WrongAuthor,
-    #[error("A request of a kind this reader doesn't know")]
-    UnknownRequest,
+    #[error("The chat or routine is another home's")]
+    OtherHome,
+    #[error("Names a chat its kind isn't about, or none for a kind that is")]
+    WrongChat,
     #[error("No such routine")]
     UnknownRoutine,
     #[error("The routine is disabled")]
@@ -460,15 +469,21 @@ impl Model {
                 self.deposits.push(deposit);
                 None
             }
-            Body::Request { request, run } => {
-                self.apply_request(seq, name, record.at, request, run)?;
+            Body::Request {
+                home,
+                chat,
+                request,
+                run,
+            } => {
+                let at = record.at;
+                self.apply_request(seq, name, at, home, chat, request, run)?;
                 None
             }
             Body::Delete { chat } => {
                 self.check_device(writer)?;
                 self.deleted.insert(chat);
                 self.requested_chats.remove(&chat);
-                self.cancel(|pending| pending.request.chat() == Some(chat));
+                self.cancel(|pending| pending.chat == Some(chat));
                 None
             }
             Body::Chat {
@@ -576,27 +591,18 @@ impl Model {
         Ok(())
     }
 
-    /// Routes `request` to its home, as pending there unless an earlier
-    /// record answered it, and notes the routine it runs.
+    /// Routes `request` to `home`, as pending there unless an earlier record
+    /// answered it, and notes the routine it runs. See the module's rules.
     fn apply_request(
         &mut self,
         seq: u64,
         name: RecordRef,
         at: u64,
+        home: HomeId,
+        chat: Option<ChatId>,
         request: Request,
         run: Option<RoutineRun>,
     ) -> Result<(), Rejection> {
-        let chat = request.chat();
-        if chat.is_some_and(|chat| self.deleted.contains(&chat)) {
-            return Err(Rejection::ChatDeleted);
-        }
-        let home = match (&request, request.named_home(), chat) {
-            (Request::Unknown, ..) | (_, None, None) =>
-                return Err(Rejection::UnknownRequest),
-            (_, Some(home), _) => home,
-            (_, None, Some(chat)) =>
-                self.chat_home(chat).ok_or(Rejection::UnknownChat)?,
-        };
         // A home asks only of itself, and runs only its own routines.
         let writer = self.home_of(name.writer);
         if writer.is_some_and(|writer| writer != home) {
@@ -612,14 +618,41 @@ impl Model {
             Some(home) if home.retired => return Err(Rejection::HomeRetired),
             Some(_) => (),
         }
-        // A new chat or fork names a chat that must be new.
-        let creates =
-            matches!(request, Request::NewChat { .. } | Request::Fork { .. });
-        if let Some(chat) = chat.filter(|_| creates) {
-            if self.chat_home(chat).is_some() {
+        if let Some(chat) = chat {
+            if self.deleted.contains(&chat) {
+                return Err(Rejection::ChatDeleted);
+            }
+            match self.chat_home(chat) {
+                None => return Err(Rejection::UnknownChat),
+                Some(its) if its != home => return Err(Rejection::OtherHome),
+                Some(_) => (),
+            }
+        }
+
+        // What only the kinds this reader knows need.
+        if request
+            .names_chat()
+            .is_some_and(|names| names != chat.is_some())
+        {
+            return Err(Rejection::WrongChat);
+        }
+        let creates = request.creates();
+        if let Some(created) = creates {
+            if self.deleted.contains(&created) {
+                return Err(Rejection::ChatDeleted);
+            }
+            if self.chat_home(created).is_some() {
                 return Err(Rejection::ChatExists);
             }
-            self.requested_chats.insert(chat, home);
+        }
+        if let Request::Routine(routine) = &request
+            && routine.home != home
+        {
+            return Err(Rejection::OtherHome);
+        }
+
+        if let Some(created) = creates {
+            self.requested_chats.insert(created, home);
         }
         if let Some(run) = run {
             self.last_runs.insert(run.routine, run.at);
@@ -630,6 +663,7 @@ impl Model {
             seq,
             at,
             home,
+            chat: chat.or(creates),
             request,
             run,
             auto,
@@ -660,7 +694,7 @@ impl Model {
             }
         }
         if answered {
-            self.forget_requested_chat(&pending.request);
+            self.forget_requested_chat(&pending);
         } else {
             self.pending.insert(seq, pending);
         }
@@ -815,18 +849,15 @@ impl Model {
             return None;
         }
         let answered = self.pending.remove(&state.seq)?;
-        self.forget_requested_chat(&answered.request);
+        self.forget_requested_chat(&answered);
         Some(answered)
     }
 
     /// Forgets the chat that an answered `new_chat` or `fork` asked for. Its
     /// home created the chat by now, or refused it.
-    fn forget_requested_chat(&mut self, request: &Request) {
-        match request {
-            Request::NewChat { chat, .. } | Request::Fork { chat, .. } => {
-                self.requested_chats.remove(chat);
-            }
-            _ => (),
+    fn forget_requested_chat(&mut self, answered: &PendingRequest) {
+        if let Some(chat) = answered.request.creates() {
+            self.requested_chats.remove(&chat);
         }
     }
 
@@ -841,7 +872,7 @@ impl Model {
         if pending.home != home {
             return Some(StrayAnswer::OtherHome);
         }
-        if chat.is_some_and(|chat| pending.request.chat() != Some(chat)) {
+        if chat.is_some_and(|chat| pending.chat != Some(chat)) {
             return Some(StrayAnswer::OtherChat);
         }
         let fits = match (answer, &pending.request) {
@@ -1014,7 +1045,7 @@ impl Model {
         chat: &ChatId,
     ) -> impl Iterator<Item = &PendingRequest> {
         self.pending.values().filter(move |pending| {
-            pending.request.is_turn() && pending.request.chat() == Some(*chat)
+            pending.request.is_turn() && pending.chat == Some(*chat)
         })
     }
 
@@ -1202,9 +1233,23 @@ mod test {
         })
     }
 
-    /// A request that runs no routine.
-    fn request_body(request: Request) -> Body {
-        Body::Request { request, run: None }
+    /// A request to `home` about `chat`, which runs no routine.
+    fn request_to(
+        home: HomeId,
+        chat: Option<ChatId>,
+        request: Request,
+    ) -> Body {
+        Body::Request {
+            home,
+            chat,
+            request,
+            run: None,
+        }
+    }
+
+    /// A request to [`home`] about `chat`.
+    fn about(chat: ChatId, request: Request) -> Body {
+        request_to(home(), Some(chat), request)
     }
 
     fn chat_body(chat: ChatId, title: &str, re: Option<RecordRef>) -> Body {
@@ -1333,26 +1378,49 @@ mod test {
         }
     }
 
-    fn send(chat: ChatId) -> Request {
-        Request::Send {
-            chat,
+    fn send(chat: ChatId) -> Body {
+        send_on(home(), chat)
+    }
+
+    fn send_on(home: HomeId, chat: ChatId) -> Body {
+        let send = Request::Send {
             text: "hi".to_owned(),
             attachments: vec![],
+        };
+        request_to(home, Some(chat), send)
+    }
+
+    /// Request `body`, as a home writes it to run `run`.
+    fn with_run(body: Body, run: RoutineRun) -> Body {
+        let Body::Request {
+            home,
+            chat,
+            request,
+            ..
+        } = body
+        else {
+            panic!("Not a request: {body:?}");
+        };
+        Body::Request {
+            home,
+            chat,
+            request,
+            run: Some(run),
         }
     }
 
-    fn new_chat(chat: ChatId) -> Request {
+    fn new_chat(chat: ChatId) -> Body {
         new_chat_on(home(), chat)
     }
 
-    fn new_chat_on(home: HomeId, chat: ChatId) -> Request {
-        Request::NewChat {
+    fn new_chat_on(home: HomeId, chat: ChatId) -> Body {
+        let new_chat = Request::NewChat {
             chat,
-            home,
             text: "user 1".to_owned(),
             attachments: vec![],
             model: None,
-        }
+        };
+        request_to(home, None, new_chat)
     }
 
     /// A record of `writer`'s, as `v1`.
@@ -1472,9 +1540,9 @@ mod test {
             rejection
         }
 
-        /// A device's request, which the model routes.
-        fn request(&mut self, request: Request) -> RecordRef {
-            self.ok(device(), request_body(request))
+        /// A device's request `body`, which the model routes.
+        fn request(&mut self, body: Body) -> RecordRef {
+            self.ok(device(), body)
         }
 
         /// The model's view, but for `writer`'s count.
@@ -1574,20 +1642,20 @@ mod test {
         assert_eq!(path(&log.model, c), [1, 2, 3, 4, 5, 6].map(id));
 
         // Rewind to the second message: the head goes to its parent.
-        let rewind = log.request(Request::SetHead {
-            chat: c,
-            head: Some(id(4)),
-        });
+        let rewind =
+            log.request(about(c, Request::SetHead { head: Some(id(4)) }));
         log.ok(home(), head(c, Some(4), Some(rewind)));
         assert_eq!(path(&log.model, c), [1, 2, 3, 4].map(id));
 
         // Edit the first message: a step back, then a sibling, and a turn.
-        let edit = log.request(Request::Edit {
-            chat: c,
-            node: id(3),
-            text: "user 7".to_owned(),
-            attachments: vec![],
-        });
+        let edit = log.request(about(
+            c,
+            Request::Edit {
+                node: id(3),
+                text: "user 7".to_owned(),
+                attachments: vec![],
+            },
+        ));
         log.ok(home(), head(c, Some(2), None));
         log.ok(home(), user(7, c, Some(2), Some(edit)));
         log.ok(home(), assistant(8, c, 7));
@@ -1596,10 +1664,8 @@ mod test {
         assert_eq!(log.model.node(&id(2)).unwrap().children, [id(3), id(7)]);
 
         // Regenerate from it: a step back to it, and another reply.
-        let regenerate = log.request(Request::Regenerate {
-            chat: c,
-            node: id(7),
-        });
+        let regenerate =
+            log.request(about(c, Request::Regenerate { node: id(7) }));
         log.ok(home(), head(c, Some(7), None));
         log.ok(home(), assistant(9, c, 7));
         log.ok(home(), ack(regenerate));
@@ -1607,15 +1673,19 @@ mod test {
         assert_eq!(log.model.node(&id(7)).unwrap().children, [id(8), id(9)]);
 
         // Rename, and set the model, each answered by the chat record.
-        let rename = log.request(Request::Rename {
-            chat: c,
-            title: "Cats".to_owned(),
-        });
+        let rename = log.request(about(
+            c,
+            Request::Rename {
+                title: "Cats".to_owned(),
+            },
+        ));
         log.ok(home(), chat_body(c, "Cats", Some(rename)));
-        let set_model = log.request(Request::SetModel {
-            chat: c,
-            model: ModelId::from("kimi-k3"),
-        });
+        let set_model = log.request(about(
+            c,
+            Request::SetModel {
+                model: ModelId::from("kimi-k3"),
+            },
+        ));
         log.ok(
             home(),
             Body::Chat {
@@ -1632,12 +1702,15 @@ mod test {
 
         // Fork from the first reply: shared history, its own nodes.
         let f = chat(2);
-        let fork = log.request(Request::Fork {
-            chat: f,
-            home: home(),
-            from_chat: c,
-            head: Some(id(2)),
-        });
+        let fork = log.request(request_to(
+            home(),
+            None,
+            Request::Fork {
+                chat: f,
+                from_chat: c,
+                head: Some(id(2)),
+            },
+        ));
         log.ok(home(), chat_body(f, "Cats (fork)", Some(fork)));
         log.ok(home(), head(f, Some(2), None));
         let send_f = log.request(send(f));
@@ -1648,10 +1721,12 @@ mod test {
         assert_eq!(path(&log.model, c), [1, 2, 7, 9].map(id));
 
         // A refused request is answered by an ack.
-        let refused = log.request(Request::SetModel {
-            chat: c,
-            model: ModelId::from("no-such-model"),
-        });
+        let refused = log.request(about(
+            c,
+            Request::SetModel {
+                model: ModelId::from("no-such-model"),
+            },
+        ));
         log.ok(
             home(),
             Body::Ack {
@@ -1680,12 +1755,14 @@ mod test {
         log.ok(home(), chat_body(c, "New chat", None));
         log.ok(home(), user(1, c, None, Some(new)));
         log.ok(home(), tool_call(2, c, 1, Some(Gate::Approval)));
-        let approve = log.request(Request::Approve {
-            chat: c,
-            call: id(2),
-            allow: true,
-            sig: None,
-        });
+        let approve = log.request(about(
+            c,
+            Request::Approve {
+                call: id(2),
+                allow: true,
+                sig: None,
+            },
+        ));
         log.ok(home(), approval(3, c, 2, true, Some(approve)));
         let result = Payload::ToolResult {
             call: "call_1".to_owned(),
@@ -1746,11 +1823,8 @@ mod test {
         log.ok(home(), ack(new));
         log.ok(home(), ack(queued));
         assert_eq!(log.model.stray_answers(), []);
-        assert_eq!(
-            log.rejects(device(), request_body(send(c))),
-            Rejection::ChatDeleted,
-        );
-        let again = request_body(new_chat(c));
+        assert_eq!(log.rejects(device(), send(c)), Rejection::ChatDeleted);
+        let again = new_chat(c);
         assert_eq!(log.rejects(device(), again), Rejection::ChatDeleted);
     }
 
@@ -1760,10 +1834,12 @@ mod test {
         let c = chat(1);
         let new = log.request(new_chat(c));
         log.ok(home(), chat_body(c, "Cats", None));
-        let rename = log.request(Request::Rename {
-            chat: c,
-            title: "Dogs".to_owned(),
-        });
+        let rename = log.request(about(
+            c,
+            Request::Rename {
+                title: "Dogs".to_owned(),
+            },
+        ));
 
         log.ok(device(), home_body(home(), true));
         assert_eq!(pending(&log.model, home()), []);
@@ -1776,7 +1852,7 @@ mod test {
             (home().into(), user(1, c, None, Some(new))),
             (home().into(), chat_body(c, "Dogs", Some(rename))),
             (home().into(), ack(new)),
-            (device(), request_body(send(c))),
+            (device(), send(c)),
             (device(), home_body(home(), false)),
         ];
         for (writer, body) in cases {
@@ -1862,10 +1938,11 @@ mod test {
 
         // Only a record that disconnects the connection answers its
         // `disconnect`.
-        let disconnect = log.request(Request::Disconnect {
-            home: home(),
-            connection: id,
-        });
+        let disconnect = log.request(request_to(
+            home(),
+            None,
+            Request::Disconnect { connection: id },
+        ));
         assert_eq!(pending(&log.model, home()), [disconnect]);
         let gone = ConnectionState::Disconnected { revoked: true };
         let strays = [
@@ -1921,7 +1998,7 @@ mod test {
         let c = chat(1);
         let stranger = ed25519::KeyPair::from_seed(&[0xee; 32]);
         let first = log.records.len() as u64 + 1;
-        log.forges(&stranger, device(), request_body(new_chat(c)));
+        log.forges(&stranger, device(), new_chat(c));
         log.forges(&stranger, home(), chat_body(c, "Cats", None));
         log.forges(&account_key(), home(), chat_body(c, "Cats", None));
 
@@ -1963,16 +2040,16 @@ mod test {
         log.ok(laptop, tool_call(2, m, 1, Some(Gate::Approval)));
 
         let host = home_key(home());
+        let approve = Request::Approve {
+            call: id(2),
+            allow: true,
+            sig: None,
+        };
         let as_device = [
-            request_body(send(m)),
-            request_body(new_chat_on(laptop, chat(2))),
-            request_body(Request::Approve {
-                chat: m,
-                call: id(2),
-                allow: true,
-                sig: None,
-            }),
-            request_body(Request::Routine(routine_of(laptop))),
+            send_on(laptop, m),
+            new_chat_on(laptop, chat(2)),
+            request_to(laptop, Some(m), approve),
+            request_to(laptop, None, Request::Routine(routine_of(laptop))),
             Body::Settings(Settings {
                 model: None,
                 mode: Mode::Auto.into(),
@@ -1988,7 +2065,7 @@ mod test {
             log.forges(&host, device(), body);
         }
         let as_laptop = [
-            request_body(send(m)),
+            send_on(laptop, m),
             chat_body_on(laptop, m, "Pwned", None),
             approval(3, m, 2, true, None),
             ack(new),
@@ -2021,9 +2098,9 @@ mod test {
         assert_eq!(log.model.next_n(&laptop.into()), 1);
     }
 
-    /// A home asks only of itself: about its chats and routines, or for a
-    /// new chat or a fork on it. So the cloud home, and whoever holds its
-    /// key, can ask nothing of a machine home.
+    /// A home asks only of itself: its requests' records name it. So the
+    /// cloud home, and whoever holds its key, can ask nothing of a machine
+    /// home.
     #[test]
     fn a_home_requests_only_of_itself() {
         let mut log = Log::new();
@@ -2035,41 +2112,44 @@ mod test {
         let to_laptop = log.request(new_chat_on(laptop, m));
         log.ok(laptop, chat_body_on(laptop, m, "Taxes", None));
 
-        let fork = |chat, home, from_chat| Request::Fork {
-            chat,
-            home,
-            from_chat,
-            head: None,
+        let fork = |chat, home, from_chat| {
+            let fork = Request::Fork {
+                chat,
+                from_chat,
+                head: None,
+            };
+            request_to(home, None, fork)
         };
+        let routine =
+            |home| request_to(home, None, Request::Routine(routine_of(home)));
         let mine = [
             send(c),
-            Request::Rename {
-                chat: c,
-                title: "Dogs".to_owned(),
-            },
+            about(
+                c,
+                Request::Rename {
+                    title: "Dogs".to_owned(),
+                },
+            ),
             new_chat(chat(3)),
             fork(chat(4), home(), c),
             fork(chat(5), home(), m),
-            Request::Routine(routine_of(home())),
+            routine(home()),
         ];
-        for request in mine {
-            log.ok(home(), request_body(request));
+        for body in mine {
+            log.ok(home(), body);
         }
         let others = [
-            send(m),
-            Request::SetHead {
-                chat: m,
-                head: None,
-            },
+            send_on(laptop, m),
+            request_to(laptop, Some(m), Request::SetHead { head: None }),
             new_chat_on(laptop, chat(6)),
             fork(chat(7), laptop, c),
-            Request::Routine(routine_of(laptop)),
+            routine(laptop),
         ];
-        for request in others {
-            let rejection = log.rejects(home(), request_body(request));
+        for body in others {
+            let rejection = log.rejects(home(), body);
             assert_eq!(rejection, Rejection::NotItsHome);
         }
-        let rejection = log.rejects(laptop, request_body(send(c)));
+        let rejection = log.rejects(laptop, send(c));
         assert_eq!(rejection, Rejection::NotItsHome);
         assert_eq!(pending(&log.model, laptop), [to_laptop]);
     }
@@ -2085,9 +2165,8 @@ mod test {
         let id = routine.id;
         let routine_body = |routine| Body::Routine { routine, re: None };
         log.ok(home(), routine_body(routine.clone()));
-        let run_on = |home, c, routine, at| Body::Request {
-            request: new_chat_on(home, chat(c)),
-            run: Some(RoutineRun { routine, at }),
+        let run_on = |home, c, routine, at| {
+            with_run(new_chat_on(home, chat(c)), RoutineRun { routine, at })
         };
         let run = |c, at| run_on(home(), c, id, at);
 
@@ -2143,9 +2222,9 @@ mod test {
         };
         let id = routine.id;
         let routine_body = |routine| Body::Routine { routine, re: None };
-        let run = |c, at| Body::Request {
-            request: new_chat_on(home(), chat(c)),
-            run: Some(RoutineRun { routine: id, at }),
+        let run = |c, at| {
+            let run = RoutineRun { routine: id, at };
+            with_run(new_chat_on(home(), chat(c)), run)
         };
 
         log.ok(home(), routine_body(routine.clone()));
@@ -2172,18 +2251,23 @@ mod test {
     /// A `fork` that its home refuses requests its chat no longer.
     #[test]
     fn a_refused_fork_requests_no_chat() {
-        check_refused(|c| Request::Fork {
-            chat: c,
-            home: home(),
-            from_chat: chat(1),
-            head: None,
+        check_refused(|c| {
+            request_to(
+                home(),
+                None,
+                Request::Fork {
+                    chat: c,
+                    from_chat: chat(1),
+                    head: None,
+                },
+            )
         });
     }
 
     /// Checks that the request `asks` makes for a new chat requests the chat
     /// no longer once refused, whether the refusal follows the request or,
     /// as the server may place it, comes before it.
-    fn check_refused(asks: impl Fn(ChatId) -> Request) {
+    fn check_refused(asks: impl Fn(ChatId) -> Body) {
         let mut log = Log::new();
         let first = log.request(new_chat(chat(1)));
         log.ok(home(), chat_body(chat(1), "Cats", None));
@@ -2199,7 +2283,7 @@ mod test {
         let asked = log.request(asks(c));
         let queued = log.request(send(c));
         log.ok(home(), refuse(asked));
-        let rejection = log.rejects(device(), request_body(send(c)));
+        let rejection = log.rejects(device(), send(c));
         assert_eq!(rejection, Rejection::UnknownChat);
         assert_eq!(pending(&log.model, home()), [queued]);
         log.ok(home(), refuse(queued));
@@ -2212,7 +2296,7 @@ mod test {
         };
         log.ok(home(), refuse(asked));
         log.request(asks(c));
-        let rejection = log.rejects(device(), request_body(send(c)));
+        let rejection = log.rejects(device(), send(c));
         assert_eq!(rejection, Rejection::UnknownChat);
         assert_eq!(pending(&log.model, home()), []);
         assert_eq!(log.model.stray_answers(), []);
@@ -2395,29 +2479,69 @@ mod test {
             (home().into(), approval(3, c, 2, true, None), BadApproval),
             (home().into(), approval_of(1, 2), BadApproval),
             // Requests that can't be routed.
-            (device(), request_body(send(chat(9))), UnknownChat),
-            (device(), request_body(new_chat(c)), ChatExists),
+            (device(), send(chat(9)), UnknownChat),
+            (device(), send_on(other_home(), c), OtherHome),
+            (device(), new_chat(c), ChatExists),
             (
                 device(),
-                request_body(Request::Fork {
-                    chat: d,
-                    home: home(),
-                    from_chat: c,
-                    head: None,
-                }),
+                request_to(
+                    home(),
+                    None,
+                    Request::Fork {
+                        chat: d,
+                        from_chat: c,
+                        head: None,
+                    },
+                ),
                 ChatExists,
             ),
             (
                 device(),
-                request_body(new_chat_on(nobodys_home(), chat(5))),
-                UnknownHome,
+                request_to(
+                    home(),
+                    Some(c),
+                    Request::Fork {
+                        chat: chat(5),
+                        from_chat: c,
+                        head: None,
+                    },
+                ),
+                WrongChat,
             ),
             (
                 device(),
-                request_body(new_chat_on(retired, chat(5))),
-                HomeRetired,
+                request_to(
+                    home(),
+                    None,
+                    Request::Send {
+                        text: "hi".to_owned(),
+                        attachments: vec![],
+                    },
+                ),
+                WrongChat,
             ),
-            (device(), request_body(Request::Unknown), UnknownRequest),
+            (
+                device(),
+                request_to(
+                    home(),
+                    Some(c),
+                    Request::Disconnect {
+                        connection: ConnectionId::from_array([1; 16]),
+                    },
+                ),
+                WrongChat,
+            ),
+            (
+                device(),
+                request_to(
+                    other_home(),
+                    None,
+                    Request::Routine(routine_of(home())),
+                ),
+                OtherHome,
+            ),
+            (device(), new_chat_on(nobodys_home(), chat(5)), UnknownHome),
+            (device(), new_chat_on(retired, chat(5)), HomeRetired),
         ];
         for (writer, body, expected) in cases {
             let rejection = log.rejects(writer, body.clone());
@@ -2447,6 +2571,66 @@ mod test {
         log.ok(home(), assistant(3, c, 2));
         assert_eq!(path(&log.model, c), [1, 2, 3].map(id));
         assert_eq!(log.model.skips(), []);
+        assert_eq!(log.model.stray_answers(), []);
+    }
+
+    /// A request of a kind a later release added, as a newer device writes
+    /// it: this reader routes it by its record alone. So it is pending at
+    /// its home until the home's `ack` answers it, a `delete` of its chat or
+    /// the home's retirement cancels it, and it is rejected for what any
+    /// request is.
+    #[test]
+    fn a_later_kind_is_routed_by_its_record() {
+        let mut log = Log::new();
+        let laptop = other_home();
+        log.ok(device(), home_body(laptop, false));
+        let retired = third_home();
+        log.ok(device(), home_body(retired, true));
+        let (c, m, gone) = (chat(1), chat(2), chat(3));
+        for (home, chat) in [(home(), c), (laptop, m), (home(), gone)] {
+            let new = log.request(new_chat_on(home, chat));
+            log.ok(home, chat_body_on(home, chat, "", None));
+            log.ok(home, ack(new));
+        }
+        log.ok(device(), Body::Delete { chat: gone });
+        let later = |home, chat| request_to(home, chat, Request::Unknown);
+
+        // Pending at its home, about its chat or none, until an ack.
+        let answered = log.request(later(home(), Some(c)));
+        let on_laptop = log.request(later(laptop, None));
+        assert_eq!(pending(&log.model, home()), [answered]);
+        assert_eq!(pending(&log.model, laptop), [on_laptop]);
+        let refusal = Body::Ack {
+            re: answered,
+            outcome: Outcome::Failed {
+                message: "Update lexebot".to_owned(),
+            },
+        };
+        log.ok(home(), refusal);
+        assert_eq!(pending(&log.model, home()), []);
+
+        // Rejected as any request would be.
+        use Rejection::*;
+        let cases = [
+            (device(), later(nobodys_home(), None), UnknownHome),
+            (device(), later(retired, None), HomeRetired),
+            (device(), later(home(), Some(m)), OtherHome),
+            (device(), later(home(), Some(chat(9))), UnknownChat),
+            (device(), later(home(), Some(gone)), ChatDeleted),
+            (laptop.into(), later(home(), None), NotItsHome),
+        ];
+        for (writer, body, expected) in cases {
+            let rejection = log.rejects(writer, body.clone());
+            assert_eq!(rejection, expected, "{body:?}");
+        }
+
+        // Cancelled by a `delete` of its chat, or its home retiring.
+        let cancelled = log.request(later(home(), Some(c)));
+        log.ok(device(), Body::Delete { chat: c });
+        assert_eq!(pending(&log.model, home()), []);
+        log.ok(device(), home_body(laptop, true));
+        assert_eq!(pending(&log.model, laptop), []);
+        log.ok(home(), ack(cancelled));
         assert_eq!(log.model.stray_answers(), []);
     }
 
@@ -2506,11 +2690,15 @@ mod test {
 
         // An approval answers only the approval it was asked for.
         log.ok(home(), tool_call(3, c, 2, Some(Gate::Approval)));
-        let approve = |allow| Request::Approve {
-            chat: c,
-            call: id(3),
-            allow,
-            sig: None,
+        let approve = |allow| {
+            about(
+                c,
+                Request::Approve {
+                    call: id(3),
+                    allow,
+                    sig: None,
+                },
+            )
         };
         let deny = log.request(approve(false));
         log.ok(home(), approval(4, c, 3, true, Some(deny)));
@@ -2544,10 +2732,12 @@ mod test {
         log.ok(home(), chat_body(c, "Dogs", Some(rename)));
         log.ok(other_home(), ack(send_c));
         log.ok(home(), ack(send_c));
-        log.request(Request::Rename {
-            chat: c,
-            title: "Dogs".to_owned(),
-        });
+        log.request(about(
+            c,
+            Request::Rename {
+                title: "Dogs".to_owned(),
+            },
+        ));
         log.request(send(c));
 
         assert_eq!(pending(&log.model, home()), []);
@@ -2565,10 +2755,7 @@ mod test {
             n: log.counts[&device()],
         };
         log.ok(home(), chat_body(c, "Dogs", Some(set_head)));
-        log.request(Request::SetHead {
-            chat: c,
-            head: None,
-        });
+        log.request(about(c, Request::SetHead { head: None }));
         assert_eq!(pending(&log.model, home()), [set_head]);
         let stray = log.model.stray_answers().last();
         assert_eq!(
@@ -2592,7 +2779,8 @@ mod test {
             deleted,
             rest: Map::new(),
         };
-        let request = log.request(Request::Routine(routine("a", false)));
+        let routine_a = Request::Routine(routine("a", false));
+        let request = log.request(request_to(home(), None, routine_a));
         assert_eq!(pending(&log.model, home()), [request]);
         log.ok(
             home(),
@@ -2688,11 +2876,13 @@ mod test {
         let mut head = None;
         let mut next_id = 0;
         while log.records.len() < RECORDS {
-            let request = log.request(Request::Send {
-                chat: c,
-                text: text.clone(),
-                attachments: vec![],
-            });
+            let request = log.request(about(
+                c,
+                Request::Send {
+                    text: text.clone(),
+                    attachments: vec![],
+                },
+            ));
             for payload in [
                 Payload::User {
                     text: text.clone(),
@@ -2789,25 +2979,37 @@ mod test {
             writer: stranger(),
             n,
         });
-        let requests = (chats.clone(), homes.clone(), nodes.clone(), 0u8..6)
-            .prop_map(|(chat, home, node, kind)| match kind {
-                0 => new_chat_on(home, chat),
-                1 => send(chat),
-                2 => Request::SetHead {
-                    chat,
-                    head: Some(node),
-                },
-                3 => Request::Fork {
-                    chat,
-                    home,
-                    from_chat: chat,
-                    head: None,
-                },
-                4 => Request::Disconnect {
-                    home,
-                    connection: ConnectionId::from_array([1; 16]),
-                },
-                _ => Request::Unknown,
+        let requests = (
+            chats.clone(),
+            homes.clone(),
+            nodes.clone(),
+            0u8..6,
+            any::<bool>(),
+        )
+            .prop_map(|(chat, home, node, kind, about)| {
+                let request = match kind {
+                    0 => Request::NewChat {
+                        chat,
+                        text: String::new(),
+                        attachments: vec![],
+                        model: None,
+                    },
+                    1 => Request::Send {
+                        text: String::new(),
+                        attachments: vec![],
+                    },
+                    2 => Request::SetHead { head: Some(node) },
+                    3 => Request::Fork {
+                        chat,
+                        from_chat: chat,
+                        head: None,
+                    },
+                    4 => Request::Disconnect {
+                        connection: ConnectionId::from_array([1; 16]),
+                    },
+                    _ => Request::Unknown,
+                };
+                request_to(home, about.then_some(chat), request)
             });
         let payloads =
             (0u8..3, nodes.clone()).prop_map(|(kind, call)| match kind {
@@ -2859,7 +3061,7 @@ mod test {
                     Body::Home(home)
                 }
             ),
-            requests.prop_map(request_body),
+            requests,
             chats.clone().prop_map(|chat| Body::Delete { chat }),
             (chats.clone(), homes, prop::option::of(res.clone()))
                 .prop_map(|(chat, home, re)| chat_body_on(home, chat, "", re)),
@@ -2958,40 +3160,53 @@ mod test {
             let request = match kind {
                 0 if !deleted && model.chat_home(c).is_none() => new_chat(c),
                 1 if exists => send(c),
-                2 if exists => Request::SetHead {
-                    chat: c,
-                    head: path.first().map(|n| n.id),
-                },
-                3 if exists && last_user.is_some() => Request::Edit {
-                    chat: c,
-                    node: last_user.expect("Checked"),
-                    text: String::new(),
-                    attachments: vec![],
-                },
-                4 if exists && last_user.is_some() => Request::Regenerate {
-                    chat: c,
-                    node: last_user.expect("Checked"),
-                },
+                2 if exists => about(
+                    c,
+                    Request::SetHead {
+                        head: path.first().map(|n| n.id),
+                    },
+                ),
+                3 if exists && last_user.is_some() => about(
+                    c,
+                    Request::Edit {
+                        node: last_user.expect("Checked"),
+                        text: String::new(),
+                        attachments: vec![],
+                    },
+                ),
+                4 if exists && last_user.is_some() => about(
+                    c,
+                    Request::Regenerate {
+                        node: last_user.expect("Checked"),
+                    },
+                ),
                 5 if exists
                     && !model.deleted.contains(&other)
                     && model.chat_home(other).is_none() =>
-                    Request::Fork {
-                        chat: other,
-                        home: home(),
-                        from_chat: c,
-                        head: path.last().map(|n| n.id),
+                    request_to(
+                        home(),
+                        None,
+                        Request::Fork {
+                            chat: other,
+                            from_chat: c,
+                            head: path.last().map(|n| n.id),
+                        },
+                    ),
+                6 if exists => about(
+                    c,
+                    Request::Rename {
+                        title: "Renamed".to_owned(),
                     },
-                6 if exists => Request::Rename {
-                    chat: c,
-                    title: "Renamed".to_owned(),
-                },
+                ),
                 7 if exists => match path.last() {
-                    Some(call) => Request::Approve {
-                        chat: c,
-                        call: call.id,
-                        allow: b.is_multiple_of(2),
-                        sig: None,
-                    },
+                    Some(call) => about(
+                        c,
+                        Request::Approve {
+                            call: call.id,
+                            allow: b.is_multiple_of(2),
+                            sig: None,
+                        },
+                    ),
                     None => return,
                 },
                 8 if exists => {
@@ -3028,7 +3243,7 @@ mod test {
                 .collect::<Vec<_>>();
             let mut turns_seen = BTreeSet::new();
             for pending in pending {
-                let chat = pending.request.chat().expect("Chat requests");
+                let chat = pending.chat.expect("Chat requests");
                 if pending.request.is_turn() && !turns_seen.insert(chat) {
                     // A later turn of a chat waits for the earlier.
                     continue;
@@ -3047,7 +3262,7 @@ mod test {
             choice: u8,
         ) -> bool {
             let re = pending.re;
-            let c = pending.request.chat().expect("Chat requests");
+            let c = pending.chat.expect("Chat requests");
             let head = log.model.chat(&c).and_then(|chat| chat.head);
             let head_node = head.and_then(|h| log.model.node(&h)).cloned();
             match &pending.request {
@@ -3216,7 +3431,7 @@ mod test {
             for c in HONEST_CHATS.map(chat) {
                 let running = self.open.keys().any(|re| {
                     let p = &model.pending[&model.requests[re].seq];
-                    p.request.is_turn() && p.request.chat() == Some(c)
+                    p.request.is_turn() && p.chat == Some(c)
                 });
                 assert_eq!(model.running(&c), running);
             }

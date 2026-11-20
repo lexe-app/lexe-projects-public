@@ -2097,13 +2097,17 @@ impl Writer {
         self.write(servers, home.into(), Body::Routine { routine, re: None });
         let request = Request::NewChat {
             chat,
-            home,
             text: text.clone(),
             attachments: Vec::new(),
             model: None,
         };
-        let re =
-            self.write(servers, home.into(), Body::Request { request, run });
+        let body = Body::Request {
+            home,
+            chat: None,
+            request,
+            run,
+        };
+        let re = self.write(servers, home.into(), body);
         let title = "Today's date".to_owned();
         let body = Body::Chat {
             chat,
@@ -2172,9 +2176,13 @@ impl Writer {
     fn answer(&self, servers: &mut Servers, home: HomeId) {
         let model = self.read(servers);
         let pending = model.pending(&home).cloned().collect::<Vec<_>>();
-        for PendingRequest { re, request, .. } in pending {
-            let (chat, text) = match request {
-                Request::NewChat { chat, text, .. } => {
+        for PendingRequest {
+            re, chat, request, ..
+        } in pending
+        {
+            let chat = chat.expect("About a chat");
+            let text = match request {
+                Request::NewChat { text, .. } => {
                     let title = text.clone();
                     let body = Body::Chat {
                         chat,
@@ -2184,9 +2192,9 @@ impl Writer {
                         re: None,
                     };
                     self.write(servers, home.into(), body);
-                    (chat, text)
+                    text
                 }
-                Request::Send { chat, text, .. } => (chat, text),
+                Request::Send { text, .. } => text,
                 _ => panic!("Not asked for"),
             };
             let user = Payload::User {
@@ -9844,7 +9852,6 @@ async fn asks_a_home_to_disconnect() {
     let model = writer.read(&platform.servers());
     let pending = model.pending(&cloud).next().unwrap();
     let disconnect = Request::Disconnect {
-        home: cloud,
         connection: connection.id,
     };
     assert_eq!(pending.request, disconnect);

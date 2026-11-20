@@ -112,7 +112,6 @@ impl Agent for Pays {
 
 /// An `approve` of `call` signed by `key`, or unsigned.
 fn approve(
-    chat: ChatId,
     call: NodeId,
     allow: bool,
     key: Option<&ed25519::KeyPair>,
@@ -120,12 +119,7 @@ fn approve(
     let message =
         LogRequest::approval_message(&call, allow, Pays::NAME, Pays::INPUT);
     let sig = key.map(|key| key.sign_raw(&message));
-    LogRequest::Approve {
-        chat,
-        call,
-        allow,
-        sig,
-    }
+    LogRequest::Approve { call, allow, sig }
 }
 
 /// An approval without the account key's signature over what the call does
@@ -159,13 +153,13 @@ async fn signed_approvals() {
     let new = world.new_chat(a, "pay the invoice");
     let call = world.until("the gate", gate(a)).await;
     // Unsigned, signed by another key, and signed for a denial.
-    let unsigned = world.request(approve(a, call, true, None));
-    let forged = world.request(approve(a, call, true, Some(&other)));
-    let mut swapped = approve(a, call, false, Some(&account));
+    let unsigned = world.request(Some(a), approve(call, true, None));
+    let forged = world.request(Some(a), approve(call, true, Some(&other)));
+    let mut swapped = approve(call, false, Some(&account));
     if let LogRequest::Approve { allow, .. } = &mut swapped {
         *allow = true;
     }
-    let swapped = world.request(swapped);
+    let swapped = world.request(Some(a), swapped);
     for request in [unsigned, forged, swapped] {
         world.answered(request).await;
         assert!(refused(&world, request));
@@ -173,7 +167,7 @@ async fn signed_approvals() {
     assert!(world.model().running(&a));
     assert!(world.computer.execs().is_empty());
 
-    let signed = world.request(approve(a, call, true, Some(&account)));
+    let signed = world.request(Some(a), approve(call, true, Some(&account)));
     world.answered(new).await;
     world.answered(signed).await;
     world
@@ -194,7 +188,7 @@ async fn signed_approvals() {
     let b = chat_id();
     let new = world.new_chat(b, "pay again");
     let call = world.until("the gate", gate(b)).await;
-    world.request(approve(b, call, false, Some(&account)));
+    world.request(Some(b), approve(call, false, Some(&account)));
     world.answered(new).await;
     world
         .path_is(

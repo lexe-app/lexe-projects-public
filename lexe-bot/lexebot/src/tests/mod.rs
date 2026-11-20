@@ -175,17 +175,20 @@ impl World {
         test_utils::model(&self.backend, &self.account)
     }
 
-    fn request(&mut self, request: Request) -> RecordRef {
-        self.device.request(&self.backend, request)
+    /// Appends the device's `request` of the home, about `chat`.
+    fn request(&mut self, chat: Option<ChatId>, request: Request) -> RecordRef {
+        let body = self.asks(chat, request);
+        self.device.write(&self.backend, body)
     }
 
     /// Appends `requests` to the log at once, in order.
-    fn requests(&mut self, requests: Vec<Request>) -> Vec<RecordRef> {
+    fn requests(
+        &mut self,
+        requests: Vec<(Option<ChatId>, Request)>,
+    ) -> Vec<RecordRef> {
         let (refs, sealed) = requests
             .into_iter()
-            .map(|request| {
-                self.device.seal(Body::Request { request, run: None })
-            })
+            .map(|(chat, request)| self.device.seal(self.asks(chat, request)))
             .unzip::<_, _, Vec<_>, Vec<_>>();
         self.backend.append(sealed);
         refs
@@ -248,23 +251,36 @@ impl World {
         .await;
     }
 
-    fn new_chat(&mut self, chat: ChatId, text: &str) -> RecordRef {
-        let home = self.home;
-        self.request(Request::NewChat {
+    /// A request of the home, about `chat`.
+    fn asks(&self, chat: Option<ChatId>, request: Request) -> Body {
+        Body::Request {
+            home: self.home,
             chat,
-            home,
-            text: text.to_owned(),
-            attachments: Vec::new(),
-            model: None,
-        })
+            request,
+            run: None,
+        }
+    }
+
+    fn new_chat(&mut self, chat: ChatId, text: &str) -> RecordRef {
+        self.request(
+            None,
+            Request::NewChat {
+                chat,
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                model: None,
+            },
+        )
     }
 
     fn send(&mut self, chat: ChatId, text: &str) -> RecordRef {
-        self.request(Request::Send {
-            chat,
-            text: text.to_owned(),
-            attachments: Vec::new(),
-        })
+        self.request(
+            Some(chat),
+            Request::Send {
+                text: text.to_owned(),
+                attachments: Vec::new(),
+            },
+        )
     }
 
     fn approve(
@@ -273,12 +289,14 @@ impl World {
         call: NodeId,
         allow: bool,
     ) -> RecordRef {
-        self.request(Request::Approve {
-            chat,
-            call,
-            allow,
-            sig: None,
-        })
+        self.request(
+            Some(chat),
+            Request::Approve {
+                call,
+                allow,
+                sig: None,
+            },
+        )
     }
 }
 

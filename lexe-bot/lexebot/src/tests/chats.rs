@@ -180,10 +180,7 @@ async fn a_chats_life() {
     // Rewind to before "first".
     let first_node = user_node(&model, &c, "first").unwrap();
     let parent = model.node(&first_node).unwrap().node.parent;
-    let rewind = world.request(Request::SetHead {
-        chat: c,
-        head: parent,
-    });
+    let rewind = world.request(Some(c), Request::SetHead { head: parent });
     world.answered(rewind).await;
     assert_eq!(
         path(&world.model(), &c).last().unwrap(),
@@ -192,12 +189,14 @@ async fn a_chats_life() {
 
     // Edit the first message: a sibling of it, and a turn.
     let hi = user_node(&model, &c, "hi").unwrap();
-    let edit = world.request(Request::Edit {
-        chat: c,
-        node: hi,
-        text: "hello".to_owned(),
-        attachments: Vec::new(),
-    });
+    let edit = world.request(
+        Some(c),
+        Request::Edit {
+            node: hi,
+            text: "hello".to_owned(),
+            attachments: Vec::new(),
+        },
+    );
     world.answered(edit).await;
     world
         .path_is(c, &["user: hello", "assistant: Hi again"])
@@ -206,10 +205,8 @@ async fn a_chats_life() {
     // Regenerate from it: another reply beside the first.
     let model = world.model();
     let hello = user_node(&model, &c, "hello").unwrap();
-    let regenerate = world.request(Request::Regenerate {
-        chat: c,
-        node: hello,
-    });
+    let regenerate =
+        world.request(Some(c), Request::Regenerate { node: hello });
     world.answered(regenerate).await;
     world
         .path_is(c, &["user: hello", "assistant: Hi once more"])
@@ -218,31 +215,38 @@ async fn a_chats_life() {
 
     // Fork from the edited message: shared history, a chat of its own.
     let f = chat_id();
-    let home = world.home;
-    let fork = world.request(Request::Fork {
-        chat: f,
-        home,
-        from_chat: c,
-        head: Some(hello),
-    });
+    let fork = world.request(
+        None,
+        Request::Fork {
+            chat: f,
+            from_chat: c,
+            head: Some(hello),
+        },
+    );
     world.answered(fork).await;
     let model = world.model();
     assert_eq!(path(&model, &f), ["user: hello"]);
     assert_eq!(model.chat(&f).unwrap().title, "hi (fork)");
 
     // Rename, and change the model: one the provider has, one it hasn't.
-    let rename = world.request(Request::Rename {
-        chat: c,
-        title: "Greetings".to_owned(),
-    });
-    let set_model = world.request(Request::SetModel {
-        chat: c,
-        model: ModelId::from("kimi-k3"),
-    });
-    let bad_model = world.request(Request::SetModel {
-        chat: c,
-        model: ModelId::from("no-such-model"),
-    });
+    let rename = world.request(
+        Some(c),
+        Request::Rename {
+            title: "Greetings".to_owned(),
+        },
+    );
+    let set_model = world.request(
+        Some(c),
+        Request::SetModel {
+            model: ModelId::from("kimi-k3"),
+        },
+    );
+    let bad_model = world.request(
+        Some(c),
+        Request::SetModel {
+            model: ModelId::from("no-such-model"),
+        },
+    );
     world.answered(bad_model).await;
     let model = world.model();
     let chat = model.chat(&c).unwrap();
@@ -372,17 +376,15 @@ async fn a_message_moves_on_from_a_gate() {
         .until("the second gate", gate("call c2 (gated)"))
         .await;
     let approve = Request::Approve {
-        chat: c,
         call,
         allow: true,
         sig: None,
     };
     let message = Request::Send {
-        chat: c,
         text: "and then?".to_owned(),
         attachments: Vec::new(),
     };
-    let after = world.requests(vec![approve, message])[1];
+    let after = world.requests(vec![(Some(c), approve), (Some(c), message)])[1];
     world.answered(send).await;
     world.answered(after).await;
     let model = world.model();
@@ -519,7 +521,7 @@ async fn requests_about_a_running_turn() {
     world.new_chat(c, "hi");
     world.backend.wait_held().await;
     let hi = user_node(&world.model(), &c, "hi").unwrap();
-    let regenerate = world.request(Request::Regenerate { chat: c, node: hi });
+    let regenerate = world.request(Some(c), Request::Regenerate { node: hi });
     world.backend.release();
     world.answered(regenerate).await;
     world.path_is(c, &["user: hi", "assistant: Again"]).await;
@@ -530,12 +532,14 @@ async fn requests_about_a_running_turn() {
     world.send(c, "second");
     world.backend.wait_held().await;
     let second = user_node(&world.model(), &c, "second").unwrap();
-    let edit = world.request(Request::Edit {
-        chat: c,
-        node: second,
-        text: "second, edited".to_owned(),
-        attachments: Vec::new(),
-    });
+    let edit = world.request(
+        Some(c),
+        Request::Edit {
+            node: second,
+            text: "second, edited".to_owned(),
+            attachments: Vec::new(),
+        },
+    );
     world.backend.release();
     world.answered(edit).await;
     world
@@ -731,14 +735,18 @@ async fn requests_while_an_append_is_held() {
     world.backend.hold_after(world.backend.appended() + 2);
     let new = world.new_chat(a, "in a");
     world.backend.wait_held().await;
-    let rename = world.request(Request::Rename {
-        chat: a,
-        title: "Renamed".to_owned(),
-    });
-    let set_model = world.request(Request::SetModel {
-        chat: a,
-        model: ModelId::from("kimi-k3"),
-    });
+    let rename = world.request(
+        Some(a),
+        Request::Rename {
+            title: "Renamed".to_owned(),
+        },
+    );
+    let set_model = world.request(
+        Some(a),
+        Request::SetModel {
+            model: ModelId::from("kimi-k3"),
+        },
+    );
     let other = world.new_chat(b, "in b");
     tokio::time::sleep(Duration::from_millis(100)).await;
     running.home.stop(a);
@@ -785,14 +793,18 @@ async fn changes_during_a_turn_and_other_chats_messages() {
             (last == "assistant: Working").then_some(())
         })
         .await;
-    let rename = world.request(Request::Rename {
-        chat: b,
-        title: "Renamed".to_owned(),
-    });
-    let set_model = world.request(Request::SetModel {
-        chat: b,
-        model: ModelId::from("kimi-k3"),
-    });
+    let rename = world.request(
+        Some(b),
+        Request::Rename {
+            title: "Renamed".to_owned(),
+        },
+    );
+    let set_model = world.request(
+        Some(b),
+        Request::SetModel {
+            model: ModelId::from("kimi-k3"),
+        },
+    );
     world.answered(rename).await;
     world.answered(set_model).await;
     let model = world.model();
@@ -804,16 +816,15 @@ async fn changes_during_a_turn_and_other_chats_messages() {
 
     // Chat a's message, edited or regenerated in chat b.
     let in_a = user_node(&world.model(), &a, "in a").unwrap();
-    let edit = world.request(Request::Edit {
-        chat: b,
-        node: in_a,
-        text: "no".to_owned(),
-        attachments: Vec::new(),
-    });
-    let regenerate = world.request(Request::Regenerate {
-        chat: b,
-        node: in_a,
-    });
+    let edit = world.request(
+        Some(b),
+        Request::Edit {
+            node: in_a,
+            text: "no".to_owned(),
+            attachments: Vec::new(),
+        },
+    );
+    let regenerate = world.request(Some(b), Request::Regenerate { node: in_a });
     world.answered(edit).await;
     world.answered(regenerate).await;
     let records = test_utils::records(&world.backend, &world.account);

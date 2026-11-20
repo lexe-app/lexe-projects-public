@@ -342,22 +342,12 @@ impl Renderer<'_> {
             .filter(|asked| asked.user_node.is_none())
             .filter_map(|asked| match asked.request {
                 Request::NewChat {
-                    chat,
-                    text,
-                    attachments,
-                    ..
+                    text, attachments, ..
                 }
-                | Request::Send {
-                    chat,
-                    text,
-                    attachments,
-                }
+                | Request::Send { text, attachments }
                 | Request::Edit {
-                    chat,
-                    text,
-                    attachments,
-                    ..
-                } if *chat == self.chat => Some((
+                    text, attachments, ..
+                } if asked.chat == Some(self.chat) => Some((
                     asked.re,
                     Some(asked.at),
                     BlockContent::PendingSend {
@@ -522,6 +512,16 @@ mod test {
         HomeId::from_array([0xa1; 16])
     }
 
+    /// A request of the home, about `chat`.
+    fn asks(chat: Option<ChatId>, request: Request) -> Body {
+        Body::Request {
+            home: home(),
+            chat,
+            request,
+            run: None,
+        }
+    }
+
     fn keys() -> Keys {
         Keys::from_seed_bytes([0xac; 32])
     }
@@ -611,11 +611,10 @@ mod test {
         /// Sends a message from this device: shown at once, logged later.
         fn send(&mut self, text: &str) -> Record {
             let request = Request::Send {
-                chat: chat(),
                 text: text.to_owned(),
                 attachments: Vec::new(),
             };
-            let body = Body::Request { request, run: None };
+            let body = asks(Some(chat()), request);
             let record = self.state.write(0, body, &keys()).unwrap();
             self.counts.insert(device(), record.n + 1);
             record
@@ -693,12 +692,11 @@ mod test {
         let mut log = Log::new();
         let request = Request::NewChat {
             chat: chat(),
-            home: home(),
             text: "Hi".to_owned(),
             attachments: Vec::new(),
             model: None,
         };
-        let re = log.write(device(), Body::Request { request, run: None });
+        let re = log.write(device(), asks(None, request));
         log.write(
             home().into(),
             Body::Chat {
@@ -800,15 +798,11 @@ mod test {
         let google = ConnectionProvider::Google;
         log.connect(connection(home(), 1, google, address, vec![Grant::Mail]));
         let approve = Request::Approve {
-            chat: chat(),
             call: id(3),
             allow: true,
             sig: None,
         };
-        let body = Body::Request {
-            request: approve,
-            run: None,
-        };
+        let body = asks(Some(chat()), approve);
         let re = log.write(home().into(), body);
         let approval = Payload::Approval {
             call: id(3),
@@ -823,15 +817,11 @@ mod test {
 
         log.offer(id(5), "calendar", Some(Gate::Approval));
         let not_now = Request::Approve {
-            chat: chat(),
             call: id(5),
             allow: false,
             sig: None,
         };
-        let body = Body::Request {
-            request: not_now,
-            run: None,
-        };
+        let body = asks(Some(chat()), not_now);
         log.state.write(0, body, &keys()).unwrap();
         assert_eq!(log.offer_state(id(5)), Some(OfferState::Declined));
 
@@ -929,12 +919,11 @@ mod test {
         let mut log = Log::new();
         let request = Request::NewChat {
             chat: chat(),
-            home: home(),
             text: "Hi there".to_owned(),
             attachments: Vec::new(),
             model: None,
         };
-        let body = Body::Request { request, run: None };
+        let body = asks(None, request);
         let record = log.state.write(0, body, &keys()).unwrap();
         let summary = |log: &Log| log.state.chat_summaries().pop().unwrap();
         assert_eq!(summary(&log).title, "Hi there");
@@ -966,14 +955,8 @@ mod test {
         log.assistant(id(4), "Yes", "");
         log.write(home().into(), ack(re));
         assert_eq!(log.keys().len(), 4);
-        let rewind = Request::SetHead {
-            chat: chat(),
-            head: Some(id(2)),
-        };
-        let body = Body::Request {
-            request: rewind,
-            run: None,
-        };
+        let rewind = Request::SetHead { head: Some(id(2)) };
+        let body = asks(Some(chat()), rewind);
         let record = log.state.write(0, body, &keys()).unwrap();
         let re = log.append(record);
         log.write(
@@ -1004,12 +987,11 @@ mod test {
         let mut log = started();
         let request = Request::NewChat {
             chat: ChatId::from_array([0xc2; 16]),
-            home: home(),
             text: "New".to_owned(),
             attachments: Vec::new(),
             model: None,
         };
-        let new_chat = Body::Request { request, run: None };
+        let new_chat = asks(None, request);
         let new_chat = log.state.write(0, new_chat, &keys()).unwrap();
         let send = log.send("To the new chat");
         let hashes = log
@@ -1135,13 +1117,12 @@ mod test {
         let mut log = started();
         let request = Request::NewChat {
             chat: ChatId::from_array([0xc3; 16]),
-            home: home(),
             text: "Later".to_owned(),
             attachments: Vec::new(),
             model: None,
         };
         let at = 1_700_000_000_000;
-        let body = Body::Request { request, run: None };
+        let body = asks(None, request);
         let record = log.state.write(at, body, &keys()).unwrap();
         let requested = |state: &AccountState| {
             let chats = state.chat_summaries().into_iter();
@@ -1229,11 +1210,13 @@ mod test {
             gate: Some(Gate::Approval),
             reason: None,
         };
-        let approve = |n: u8| Request::Approve {
-            chat: chat(),
-            call: id(n),
-            allow: true,
-            sig: None,
+        let approve = |n: u8| {
+            let request = Request::Approve {
+                call: id(n),
+                allow: true,
+                sig: None,
+            };
+            asks(Some(chat()), request)
         };
         let approval = |n: u8| Payload::Approval {
             call: id(n),
@@ -1241,16 +1224,8 @@ mod test {
             sig: None,
         };
         log.node(id(4), call(4), None);
-        let others = Body::Request {
-            request: approve(4),
-            run: None,
-        };
-        log.write(other_device(), others);
-        let body = Body::Request {
-            request: approve(4),
-            run: None,
-        };
-        let record = log.state.write(0, body, &keys()).unwrap();
+        log.write(other_device(), approve(4));
+        let record = log.state.write(0, approve(4), &keys()).unwrap();
         let other_re = RecordRef {
             writer: other_device(),
             n: log.counts[&other_device()] - 1,
@@ -1258,11 +1233,7 @@ mod test {
         log.append(record);
         log.node(id(5), approval(4), Some(other_re));
         log.node(id(6), call(6), None);
-        let body = Body::Request {
-            request: approve(6),
-            run: None,
-        };
-        let record = log.state.write(0, body, &keys()).unwrap();
+        let record = log.state.write(0, approve(6), &keys()).unwrap();
         let mine_re = record.as_ref();
         log.append(record);
         log.node(id(7), approval(6), Some(mine_re));
@@ -1390,39 +1361,46 @@ mod test {
     #[test]
     fn a_rejected_request_says_so() {
         let chat = ChatId::from_array([0xee; 16]);
-        let send = Request::Send {
-            chat,
-            text: "Nowhere".to_owned(),
-            attachments: Vec::new(),
-        };
+        let send = asks(
+            Some(chat),
+            Request::Send {
+                text: "Nowhere".to_owned(),
+                attachments: Vec::new(),
+            },
+        );
         let unsent = Update::Unsent {
             chat: Some(chat.to_string()),
             text: "Nowhere".to_owned(),
         };
-        let new_chat = Request::NewChat {
-            chat,
+        let new_chat = Body::Request {
             home: HomeId::from_array([0xee; 16]),
-            text: "No home".to_owned(),
-            attachments: Vec::new(),
-            model: None,
+            chat: None,
+            request: Request::NewChat {
+                chat,
+                text: "No home".to_owned(),
+                attachments: Vec::new(),
+                model: None,
+            },
+            run: None,
         };
         let new_unsent = Update::Unsent {
             chat: None,
             text: "No home".to_owned(),
         };
-        let rename = Request::Rename {
-            chat,
-            title: "Nothing".to_owned(),
-        };
+        let rename = asks(
+            Some(chat),
+            Request::Rename {
+                title: "Nothing".to_owned(),
+            },
+        );
         let cases = [
             (send, "“Nowhere”", Some(unsent)),
             (new_chat, "“No home”", Some(new_unsent)),
             (rename, "the new title", None),
         ];
 
-        for (request, named, unsent) in cases {
+        for (body, named, unsent) in cases {
             let mut log = started();
-            let body = Body::Request { request, run: None };
             let record = log.state.write(0, body, &keys()).unwrap();
             log.append(record);
             assert!(log.state.outbox.is_empty());
@@ -1499,13 +1477,12 @@ mod test {
     /// end.
     #[test]
     fn numbers_its_records_while_the_replica_is_rebuilt() {
-        let request = || Body::Request {
-            request: Request::Send {
-                chat: chat(),
+        let request = || {
+            let send = Request::Send {
                 text: "Hi".to_owned(),
                 attachments: Vec::new(),
-            },
-            run: None,
+            };
+            asks(Some(chat()), send)
         };
         let mut state =
             AccountState::new(device(), *account_key().public_key());
@@ -1599,12 +1576,10 @@ mod test {
     fn another_devices_failed_turn() {
         let mut log = started();
         let request = Request::Send {
-            chat: chat(),
             text: "From my phone".to_owned(),
             attachments: Vec::new(),
         };
-        let re =
-            log.write(other_device(), Body::Request { request, run: None });
+        let re = log.write(other_device(), asks(Some(chat()), request));
         let pending = log.blocks();
         assert!(matches!(
             pending.last().map(|b| &b.content),

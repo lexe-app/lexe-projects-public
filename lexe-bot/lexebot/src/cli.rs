@@ -150,9 +150,13 @@ impl Connection {
         }
     }
 
-    /// Submits `request`, returning its name in the log.
-    async fn submit(&mut self, request: Request) -> anyhow::Result<RecordRef> {
-        self.send(LocalRequest::Submit { request }).await?;
+    /// Submits `request` about `chat`, returning its name in the log.
+    async fn submit(
+        &mut self,
+        chat: Option<ChatId>,
+        request: Request,
+    ) -> anyhow::Result<RecordRef> {
+        self.send(LocalRequest::Submit { chat, request }).await?;
         self.reply(|reply| match reply {
             LocalReply::Submitted { re } => Some(*re),
             _ => None,
@@ -175,36 +179,30 @@ impl Connection {
         };
         let call = call.id;
         let request = Request::Approve {
-            chat,
             call,
             allow,
             sig: None,
         };
-        self.submit(request).await?;
+        self.submit(Some(chat), request).await?;
         Ok(())
     }
 
-    /// A request that sends `text` to `chat`, or starts a chat with it.
-    fn message(&self, chat: Option<ChatId>, text: String) -> (ChatId, Request) {
+    /// A request that sends `text` to `chat`, or starts a chat with it, and
+    /// the chat it sends to.
+    fn message(chat: Option<ChatId>, text: String) -> (ChatId, Request) {
         let attachments = Vec::new();
         let Some(chat) = chat else {
             let chat = ChatId::from_rng(&mut SysRng::new());
-            let home = self.about.home;
             let model = None;
             let request = Request::NewChat {
                 chat,
-                home,
                 text,
                 attachments,
                 model,
             };
             return (chat, request);
         };
-        let request = Request::Send {
-            chat,
-            text,
-            attachments,
-        };
+        let request = Request::Send { text, attachments };
         (chat, request)
     }
 
@@ -580,9 +578,10 @@ pub async fn send(
     text: String,
 ) -> anyhow::Result<()> {
     let mut conn = Connection::open(socket).await?;
-    let (chat, request) = conn.message(chat, text);
-    conn.send(ToHome::Watch { chat: Some(chat) }).await?;
-    let re = conn.submit(request).await?;
+    let (to, request) = Connection::message(chat, text);
+    conn.send(ToHome::Watch { chat: Some(to) }).await?;
+    let re = conn.submit(chat, request).await?;
+    let chat = to;
     let mut view = View::new(Some(chat));
     view.mine.insert(re);
     loop {
@@ -631,13 +630,14 @@ pub async fn chat(socket: &Path, chat: Option<ChatId>) -> anyhow::Result<()> {
                     ("/approve" | "/deny", Some(chat)) =>
                         conn.approve(chat, line == "/approve").await?,
                     (text, _) => {
-                        let (to, request) = conn.message(chat, text.to_owned());
+                        let (to, request) =
+                            Connection::message(chat, text.to_owned());
                         if chat.is_none() {
-                            chat = Some(to);
-                            view.chat = chat;
-                            conn.send(ToHome::Watch { chat }).await?;
+                            view.chat = Some(to);
+                            conn.send(ToHome::Watch { chat: Some(to) }).await?;
                         }
-                        let re = conn.submit(request).await?;
+                        let re = conn.submit(chat, request).await?;
+                        chat = Some(to);
                         view.mine.insert(re);
                     }
                 }

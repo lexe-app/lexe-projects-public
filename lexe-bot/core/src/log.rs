@@ -16,7 +16,8 @@
 //!   `set_model` by a `chat` record, `routine` by a `routine` record,
 //!   `disconnect` by a `connection` record that says it is disconnected, and
 //!   `approve` by an approval node.
-//! - Any request may be answered by an `ack` that refuses it.
+//! - Any request may be answered by an `ack` that refuses it, as its home
+//!   refuses one of a kind it doesn't know.
 //!
 //! Of each kind of record, the latest wins, except nodes, which are
 //! immutable. A chat grows only at its head: each node is a child of the
@@ -103,8 +104,15 @@ pub enum Body {
     /// From a device: the account's preferences. The latest wins.
     Settings(Settings),
     /// From a device; or from a home, of itself only, for its local CLI or
-    /// to run one of its routines: something for a home to do.
+    /// to run one of its routines: something for `home` to do. Readers
+    /// route, cancel and answer it by `home` and `chat` alone, so they
+    /// handle a kind they don't know as any other.
     Request {
+        /// The home that must answer it.
+        home: HomeId,
+        /// The chat it is about, which is `home`'s: `None` for a request
+        /// about no chat, or one that creates its chat.
+        chat: Option<ChatId>,
         request: Request,
         /// Set by a home that runs one of its routines: which occurrence.
         run: Option<RoutineRun>,
@@ -449,17 +457,16 @@ pub enum Outcome {
     Unknown,
 }
 
-/// Something for a home to do, tagged by its `kind`. The home is the
-/// chat's, except where the request names one.
+/// Something for a home to do, tagged by its `kind`. Its record names the
+/// home and the chat it is about.
 #[serde_as]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
-    /// Starts a chat on `home` with a first message, and a turn. The device
+    /// Starts chat `chat` with a first message, and a turn. The device
     /// draws `chat`.
     NewChat {
         chat: ChatId,
-        home: HomeId,
         text: String,
         attachments: Vec<BlobRef>,
         /// `None` for the account's default.
@@ -468,60 +475,51 @@ pub enum Request {
     /// A message, and a turn. One sent while a turn runs steers it or
     /// follows it, as the harness allows.
     Send {
-        chat: ChatId,
         text: String,
         attachments: Vec<BlobRef>,
     },
     /// Rewinds: "rewind to this message" sets the head to the message's
     /// parent, and puts its text back in the composer.
     SetHead {
-        chat: ChatId,
         head: Option<NodeId>,
     },
     /// A sibling of user node `node` with this text, and a turn from it.
     Edit {
-        chat: ChatId,
         node: NodeId,
         text: String,
         attachments: Vec<BlobRef>,
     },
     /// A turn again from user node `node`.
     Regenerate {
-        chat: ChatId,
         node: NodeId,
     },
-    /// A new chat `chat` on `home` whose head is `head`, a node of
-    /// `from_chat`, so the two share history rather than copy it. The device
-    /// draws `chat`.
+    /// A new chat `chat` whose head is `head`, a node of `from_chat`, so the
+    /// two share history rather than copy it. The device draws `chat`.
     Fork {
         chat: ChatId,
-        home: HomeId,
         from_chat: ChatId,
         head: Option<NodeId>,
     },
     Rename {
-        chat: ChatId,
         title: String,
     },
     SetModel {
-        chat: ChatId,
         model: ModelId,
     },
     /// Answers gated tool call `call`. A signed approval needs `sig`
     /// ([`Request::approval_message`]).
     Approve {
-        chat: ChatId,
         call: NodeId,
         allow: bool,
         /// Hex.
         #[serde_as(as = "Option<DisplayFromStr>")]
         sig: Option<ed25519::Signature>,
     },
-    /// Creates, changes or deletes a routine: the routine as it should be.
+    /// Creates, changes or deletes a routine: the routine as it should be,
+    /// whose `home` is its record's.
     Routine(Routine),
     /// Disconnects `connection`: its home revokes and forgets its token.
     Disconnect {
-        home: HomeId,
         connection: ConnectionId,
     },
     /// A kind this version doesn't know.
@@ -697,31 +695,30 @@ impl SignedRecord {
 }
 
 impl Request {
-    /// The chat the request is about: for a fork, the new chat. A routine's
-    /// is about the routine, not the chat it posts to, and a disconnect is
-    /// about no chat.
-    pub fn chat(&self) -> Option<ChatId> {
+    /// Whether its record names a chat: `true` for a kind about one that
+    /// exists, `false` for a kind about none or that creates its chat, and
+    /// `None` for a kind this reader doesn't know.
+    pub fn names_chat(&self) -> Option<bool> {
         match self {
-            Self::NewChat { chat, .. }
-            | Self::Send { chat, .. }
-            | Self::SetHead { chat, .. }
-            | Self::Edit { chat, .. }
-            | Self::Regenerate { chat, .. }
-            | Self::Fork { chat, .. }
-            | Self::Rename { chat, .. }
-            | Self::SetModel { chat, .. }
-            | Self::Approve { chat, .. } => Some(*chat),
-            Self::Routine(_) | Self::Disconnect { .. } | Self::Unknown => None,
+            Self::Send { .. }
+            | Self::SetHead { .. }
+            | Self::Edit { .. }
+            | Self::Regenerate { .. }
+            | Self::Rename { .. }
+            | Self::SetModel { .. }
+            | Self::Approve { .. } => Some(true),
+            Self::NewChat { .. }
+            | Self::Fork { .. }
+            | Self::Routine(_)
+            | Self::Disconnect { .. } => Some(false),
+            Self::Unknown => None,
         }
     }
 
-    /// The home the request names, where it isn't the chat's.
-    pub fn named_home(&self) -> Option<HomeId> {
+    /// The chat a `new_chat` or `fork` creates.
+    pub fn creates(&self) -> Option<ChatId> {
         match self {
-            Self::NewChat { home, .. }
-            | Self::Fork { home, .. }
-            | Self::Disconnect { home, .. } => Some(*home),
-            Self::Routine(routine) => Some(routine.home),
+            Self::NewChat { chat, .. } | Self::Fork { chat, .. } => Some(*chat),
             _ => None,
         }
     }
@@ -1013,26 +1010,26 @@ mod test {
             ),
             (
                 Body::Request {
+                    home: home(),
+                    chat: Some(chat()),
                     request: Request::Rename {
-                        chat: chat(),
                         title: "Cats".to_owned(),
                     },
                     run: None,
                 },
                 json!({
                     "kind": "request",
-                    "request": {
-                        "kind": "rename",
-                        "chat": "02".repeat(16),
-                        "title": "Cats",
-                    },
+                    "home": "03".repeat(16),
+                    "chat": "02".repeat(16),
+                    "request": { "kind": "rename", "title": "Cats" },
                     "run": null,
                 }),
             ),
             (
                 Body::Request {
+                    home: home(),
+                    chat: Some(chat()),
                     request: Request::Send {
-                        chat: chat(),
                         text: "Summarize my inbox".to_owned(),
                         attachments: vec![],
                     },
@@ -1043,9 +1040,10 @@ mod test {
                 },
                 json!({
                     "kind": "request",
+                    "home": "03".repeat(16),
+                    "chat": "02".repeat(16),
                     "request": {
                         "kind": "send",
-                        "chat": "02".repeat(16),
                         "text": "Summarize my inbox",
                         "attachments": [],
                     },
@@ -1197,7 +1195,9 @@ mod test {
         // A request from before runs were in the log is no run.
         let json = json!({
             "kind": "request",
-            "request": { "kind": "rename", "chat": "02".repeat(16), "title": "" },
+            "home": "03".repeat(16),
+            "chat": "02".repeat(16),
+            "request": { "kind": "rename", "title": "" },
         });
         let body = serde_json::from_value::<Body>(json).unwrap();
         assert!(matches!(body, Body::Request { run: None, .. }));
@@ -1566,7 +1566,6 @@ mod test {
             (
                 Request::NewChat {
                     chat: chat(),
-                    home: home(),
                     text: "Hi".to_owned(),
                     attachments: vec![],
                     model: Some(ModelId::from("glm-5.3")),
@@ -1574,7 +1573,6 @@ mod test {
                 json!({
                     "kind": "new_chat",
                     "chat": "02".repeat(16),
-                    "home": "03".repeat(16),
                     "text": "Hi",
                     "attachments": [],
                     "model": "glm-5.3",
@@ -1582,101 +1580,71 @@ mod test {
             ),
             (
                 Request::Send {
-                    chat: chat(),
                     text: "Hi".to_owned(),
                     attachments: vec![blob()],
                 },
                 json!({
                     "kind": "send",
-                    "chat": "02".repeat(16),
                     "text": "Hi",
                     "attachments": [blob_json()],
                 }),
             ),
             (
                 Request::SetHead {
-                    chat: chat(),
                     head: Some(node_id()),
                 },
-                json!({
-                    "kind": "set_head",
-                    "chat": "02".repeat(16),
-                    "head": "04".repeat(16),
-                }),
+                json!({ "kind": "set_head", "head": "04".repeat(16) }),
             ),
             (
                 Request::Edit {
-                    chat: chat(),
                     node: node_id(),
                     text: "Hi again".to_owned(),
                     attachments: vec![],
                 },
                 json!({
                     "kind": "edit",
-                    "chat": "02".repeat(16),
                     "node": "04".repeat(16),
                     "text": "Hi again",
                     "attachments": [],
                 }),
             ),
             (
-                Request::Regenerate {
-                    chat: chat(),
-                    node: node_id(),
-                },
-                json!({
-                    "kind": "regenerate",
-                    "chat": "02".repeat(16),
-                    "node": "04".repeat(16),
-                }),
+                Request::Regenerate { node: node_id() },
+                json!({ "kind": "regenerate", "node": "04".repeat(16) }),
             ),
             (
                 Request::Fork {
                     chat: chat(),
-                    home: home(),
                     from_chat: ChatId::from_array([11; 16]),
                     head: None,
                 },
                 json!({
                     "kind": "fork",
                     "chat": "02".repeat(16),
-                    "home": "03".repeat(16),
                     "from_chat": "0b".repeat(16),
                     "head": null,
                 }),
             ),
             (
                 Request::Rename {
-                    chat: chat(),
                     title: "Cats".to_owned(),
                 },
-                json!({
-                    "kind": "rename",
-                    "chat": "02".repeat(16),
-                    "title": "Cats",
-                }),
+                json!({ "kind": "rename", "title": "Cats" }),
             ),
             (
                 Request::SetModel {
-                    chat: chat(),
                     model: ModelId::from("glm-5.3"),
                 },
-                json!({
-                    "kind": "set_model",
-                    "chat": "02".repeat(16),
-                    "model": "glm-5.3",
-                }),
+                json!({ "kind": "set_model", "model": "glm-5.3" }),
             ),
             (
                 Request::Approve {
-                    chat: chat(),
                     call: node_id(),
                     allow: true,
                     sig: Some(sig),
                 },
                 json!({
                     "kind": "approve",
-                    "chat": "02".repeat(16),
                     "call": "04".repeat(16),
                     "allow": true,
                     "sig": "0a".repeat(64),
@@ -1688,14 +1656,9 @@ mod test {
             ),
             (
                 Request::Disconnect {
-                    home: home(),
                     connection: connection_id(),
                 },
-                json!({
-                    "kind": "disconnect",
-                    "home": "03".repeat(16),
-                    "connection": "0d".repeat(16),
-                }),
+                json!({ "kind": "disconnect", "connection": "0d".repeat(16) }),
             ),
         ];
         for (request, json) in cases {
@@ -1710,34 +1673,47 @@ mod test {
     }
 
     #[test]
-    fn requests_name_their_chat_and_home() {
+    fn each_kind_names_its_chat_or_creates_it() {
+        let chat_of =
+            |request: &Request| (request.names_chat(), request.creates());
         let fork = Request::Fork {
             chat: chat(),
-            home: home(),
             from_chat: ChatId::from_array([11; 16]),
             head: None,
         };
-        assert_eq!(fork.chat(), Some(chat()));
-        assert_eq!(fork.named_home(), Some(home()));
+        assert_eq!(chat_of(&fork), (Some(false), Some(chat())));
         let send = Request::Send {
-            chat: chat(),
             text: String::new(),
             attachments: vec![],
         };
-        assert_eq!(send.chat(), Some(chat()));
-        assert_eq!(send.named_home(), None);
+        assert_eq!(chat_of(&send), (Some(true), None));
         let routine = Request::Routine(Routine {
             chat: Some(chat()),
             ..routine()
         });
-        assert_eq!(routine.chat(), None);
-        assert_eq!(routine.named_home(), Some(home()));
-        let disconnect = Request::Disconnect {
+        assert_eq!(chat_of(&routine), (Some(false), None));
+        assert_eq!(chat_of(&Request::Unknown), (None, None));
+    }
+
+    /// A reader given a request of a kind a later release added still
+    /// knows whose it is: the record keeps its home and chat.
+    #[test]
+    fn a_later_kind_keeps_its_home_and_chat() {
+        let json = json!({
+            "kind": "request",
+            "home": "03".repeat(16),
+            "chat": "02".repeat(16),
+            "request": { "kind": "pin_chat", "pinned": true },
+            "run": null,
+        });
+        let body = serde_json::from_value::<Body>(json).unwrap();
+        let expected = Body::Request {
             home: home(),
-            connection: connection_id(),
+            chat: Some(chat()),
+            request: Request::Unknown,
+            run: None,
         };
-        assert_eq!(disconnect.chat(), None);
-        assert_eq!(disconnect.named_home(), Some(home()));
+        assert_eq!(body, expected);
     }
 
     /// Pins what the account key signs to approve a call. Recomputed
@@ -1779,13 +1755,11 @@ mod test {
     #[test]
     fn turn_requests() {
         let send = Request::Send {
-            chat: chat(),
             text: String::new(),
             attachments: vec![],
         };
         assert!(send.is_turn());
         let rename = Request::Rename {
-            chat: chat(),
             title: String::new(),
         };
         assert!(!rename.is_turn());

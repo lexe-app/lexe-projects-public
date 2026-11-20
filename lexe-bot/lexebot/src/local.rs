@@ -51,9 +51,12 @@ pub enum FromCli {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub enum LocalRequest {
-    /// Appends `request` to the log as the home's own. It must be of this
-    /// home, as the log requires of a home's request.
-    Submit { request: Request },
+    /// Appends `request`, about `chat`, to the log as the home's own. The
+    /// chat must be this home's, as the log requires of a home's request.
+    Submit {
+        chat: Option<ChatId>,
+        request: Request,
+    },
     /// Opens a pairing code, replacing any open one.
     Pair,
     /// The account's chats.
@@ -355,14 +358,14 @@ impl Conn {
                 home.take(self.client, message);
                 return Vec::new();
             }
-            FromCli::Local(LocalRequest::Submit { request }) => {
+            FromCli::Local(LocalRequest::Submit { chat, request }) => {
                 let id = home.id();
                 let ours =
-                    home.log.read(|model| helpers::is_of(model, &request, id));
+                    home.log.read(|model| helpers::is_of(model, chat, id));
                 if !ours {
-                    return error("Not a request of this home".to_owned());
+                    return error("Not a chat of this home".to_owned());
                 }
-                let re = match home.request(request).await {
+                let re = match home.request(chat, request).await {
                     Ok(re) => re,
                     Err(e) => return error(e.to_string()),
                 };
@@ -465,31 +468,19 @@ mod helpers {
         }
     }
 
-    /// Whether `request` is of home `home`: it names the home, or it is
-    /// about one of the home's chats, made or asked for.
+    /// Whether `chat` is none, or one of home `home`'s chats, made or asked
+    /// for.
     pub(super) fn is_of(
         model: &Model,
-        request: &Request,
+        chat: Option<ChatId>,
         home: HomeId,
     ) -> bool {
-        if let Some(named) = request.named_home() {
-            return named == home;
-        }
-        let Some(chat) = request.chat() else {
-            return false;
-        };
-        let requested = || {
-            model.pending(&home).any(|pending| {
-                let makes = matches!(
-                    pending.request,
-                    Request::NewChat { .. } | Request::Fork { .. }
-                );
-                makes && pending.request.chat() == Some(chat)
-            })
-        };
+        let Some(chat) = chat else { return true };
         match model.chat(&chat) {
             Some(made) => made.home == home,
-            None => requested(),
+            None => model
+                .pending(&home)
+                .any(|pending| pending.request.creates() == Some(chat)),
         }
     }
 }

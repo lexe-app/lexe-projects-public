@@ -452,7 +452,7 @@ impl Tool for OfferConnection {
     }
 }
 
-/// The approval home `home` writes for `chat`, as its own request, if the
+/// The approval home `home` writes about `chat`, as its own request, if the
 /// chat waits at an `offer_connection` call for a kind that one of the
 /// home's working connections now grants: step 5 of the SPEC's flow. It
 /// follows from the log alone, so a home that restarts while a chat waits
@@ -483,7 +483,6 @@ pub(crate) fn offer_approval(
             && connection.grants.contains(&kind)
     });
     granted.then_some(Request::Approve {
-        chat,
         call: head.id,
         allow: true,
         sig: None,

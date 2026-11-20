@@ -1548,7 +1548,7 @@ impl Ctx {
         for home in homes.filter(|h| h.kind != HomeKind::Cloud || h.awake) {
             let pending = home.model.pending(&home.id).cloned();
             for pending in pending.collect::<Vec<_>>() {
-                let chat = pending.request.chat();
+                let chat = pending.chat;
                 let busy = chat.is_some_and(|chat| home.busy.contains(&chat));
                 if home.taken.contains(&pending.re) || busy {
                     continue;
@@ -1570,7 +1570,7 @@ impl Ctx {
         for (home, pending) in work {
             let ctx = self.clone();
             self.platform.spawn(Box::pin(async move {
-                let chat = pending.request.chat();
+                let chat = pending.chat;
                 ctx.handle(home, pending).await;
                 if let Some(chat) = chat {
                     ctx.lock().home(home).busy.remove(&chat);
@@ -1610,13 +1610,16 @@ impl Ctx {
         for (home, routine, text, at) in runs {
             let request = Request::NewChat {
                 chat: world.next_id(),
-                home,
                 text,
                 attachments: Vec::new(),
                 model: None,
             };
-            let run = Some(RoutineRun { routine, at });
-            let body = Body::Request { request, run };
+            let body = Body::Request {
+                home,
+                chat: None,
+                request,
+                run: Some(RoutineRun { routine, at }),
+            };
             self.write_locked(world, home.into(), body);
         }
     }
@@ -2360,12 +2363,16 @@ impl Ctx {
             .collect::<Vec<_>>();
         for (chat, call) in offers {
             let request = Request::Approve {
-                chat,
                 call,
                 allow: true,
                 sig: None,
             };
-            let body = Body::Request { request, run: None };
+            let body = Body::Request {
+                home,
+                chat: Some(chat),
+                request,
+                run: None,
+            };
             self.write_locked(&mut world, home.into(), body);
         }
         drop(world);
@@ -2397,17 +2404,20 @@ impl Ctx {
 impl Ctx {
     async fn handle(&self, home: HomeId, pending: PendingRequest) {
         let re = pending.re;
+        // The log takes a request of a kind about a chat only naming it.
+        let named = pending.chat;
+        let chat = || named.expect("Names its chat");
         self.platform.sleep(Ctx::LATENCY).await;
         match pending.request {
             Request::NewChat { .. }
             | Request::Send { .. }
             | Request::Edit { .. }
             | Request::Regenerate { .. } => self.turn(home, pending).await,
-            Request::SetHead { chat, head } => {
+            Request::SetHead { head } => {
                 self.write(
                     home,
                     Body::Head {
-                        chat,
+                        chat: chat(),
                         head,
                         re: Some(re),
                     },
@@ -2444,7 +2454,8 @@ impl Ctx {
                     );
                 }
             }
-            Request::Rename { chat, title } => {
+            Request::Rename { title } => {
+                let chat = chat();
                 let model = self.with_model(home, |m| {
                     m.chat(&chat).and_then(|chat| chat.model.clone())
                 });
@@ -2459,7 +2470,8 @@ impl Ctx {
                     },
                 );
             }
-            Request::SetModel { chat, model } => {
+            Request::SetModel { model } => {
+                let chat = chat();
                 let title = self.with_model(home, |m| {
                     m.chat(&chat).map(|chat| chat.title.clone())
                 });
@@ -2474,17 +2486,13 @@ impl Ctx {
                     },
                 );
             }
-            Request::Approve {
-                chat,
-                call,
-                allow,
-                sig,
-            } => self.approve(home, re, chat, call, allow, sig).await,
+            Request::Approve { call, allow, sig } =>
+                self.approve(home, re, chat(), call, allow, sig).await,
             Request::Routine(routine) => {
                 let re = Some(re);
                 self.write(home, Body::Routine { routine, re });
             }
-            Request::Disconnect { connection, .. } =>
+            Request::Disconnect { connection } =>
                 self.disconnect(home, Some(re), connection),
             Request::Unknown => (),
         }
@@ -2493,15 +2501,14 @@ impl Ctx {
     /// Runs a turn for a `new_chat`, `send`, `edit` or `regenerate`.
     async fn turn(&self, home: HomeId, pending: PendingRequest) {
         let re = pending.re;
+        let chat = pending.chat.expect("A turn's chat");
         // A `send` moves past the call its chat waits at, if any.
         let moved = match &pending.request {
-            Request::Send { chat, .. } => self.move_past(home, *chat).await,
+            Request::Send { .. } => self.move_past(home, chat).await,
             _ => false,
         };
-        let (chat, text) = match pending.request {
-            Request::NewChat {
-                chat, text, model, ..
-            } => {
+        let text = match pending.request {
+            Request::NewChat { text, model, .. } => {
                 self.write(
                     home,
                     Body::Chat {
@@ -2513,15 +2520,13 @@ impl Ctx {
                     },
                 );
                 self.user_node(home, chat, re, &text);
-                (chat, text)
+                text
             }
-            Request::Send { chat, text, .. } => {
+            Request::Send { text, .. } => {
                 self.user_node(home, chat, re, &text);
-                (chat, text)
+                text
             }
-            Request::Edit {
-                chat, node, text, ..
-            } => {
+            Request::Edit { node, text, .. } => {
                 let parent = self.with_model(home, |model| {
                     model.node(&node).and_then(|entry| entry.node.parent)
                 });
@@ -2534,9 +2539,9 @@ impl Ctx {
                     },
                 );
                 self.user_node(home, chat, re, &text);
-                (chat, text)
+                text
             }
-            Request::Regenerate { chat, node } => {
+            Request::Regenerate { node } => {
                 let text = self.with_model(home, |model| {
                     match model.node(&node).map(|entry| &entry.node.payload) {
                         Some(Payload::User { text, .. }) => text.clone(),
@@ -2551,7 +2556,7 @@ impl Ctx {
                         re: None,
                     },
                 );
-                (chat, text)
+                text
             }
             _ => unreachable!("A turn's request"),
         };
@@ -3917,19 +3922,31 @@ impl<'a> Seeder<'a> {
         self.world.write(writer, self.at, body)
     }
 
-    fn request(&mut self, writer: WriterId, request: Request) -> RecordRef {
-        self.write(writer, Body::Request { request, run: None })
+    /// Writes `request` of the home, about the chat or, with `None`, about
+    /// none.
+    fn request(
+        &mut self,
+        writer: WriterId,
+        chat: Option<ChatId>,
+        request: Request,
+    ) -> RecordRef {
+        let body = Body::Request {
+            home: self.home,
+            chat,
+            request,
+            run: None,
+        };
+        self.write(writer, body)
     }
 
     fn new_chat(&mut self, writer: WriterId, text: &str, title: &str) {
         let request = Request::NewChat {
             chat: self.chat,
-            home: self.home,
             text: text.to_owned(),
             attachments: Vec::new(),
             model: None,
         };
-        let re = self.request(writer, request);
+        let re = self.request(writer, None, request);
         self.open_chat(re, text, title);
     }
 
@@ -3939,17 +3956,21 @@ impl<'a> Seeder<'a> {
         let text = routine.prompt.clone();
         let request = Request::NewChat {
             chat: self.chat,
-            home: self.home,
             text: text.clone(),
             attachments: Vec::new(),
             model: None,
         };
-        let run = Some(RoutineRun {
-            routine: routine.id,
-            at,
-        });
+        let body = Body::Request {
+            home: self.home,
+            chat: None,
+            request,
+            run: Some(RoutineRun {
+                routine: routine.id,
+                at,
+            }),
+        };
         self.write(home, Body::Routine { routine, re: None });
-        let re = self.write(home, Body::Request { request, run });
+        let re = self.write(home, body);
         self.open_chat(re, &text, title);
     }
 
@@ -3970,22 +3991,20 @@ impl<'a> Seeder<'a> {
 
     fn send(&mut self, writer: WriterId, text: &str) {
         let request = Request::Send {
-            chat: self.chat,
             text: text.to_owned(),
             attachments: Vec::new(),
         };
-        let re = self.request(writer, request);
+        let re = self.request(writer, Some(self.chat), request);
         self.user_node(re, text);
     }
 
     fn edit(&mut self, writer: WriterId, node: NodeId, text: &str) {
         let request = Request::Edit {
-            chat: self.chat,
             node,
             text: text.to_owned(),
             attachments: Vec::new(),
         };
-        let re = self.request(writer, request);
+        let re = self.request(writer, Some(self.chat), request);
         let parent = self.world.homes[&self.home].model.node(&node);
         let head = parent.and_then(|entry| entry.node.parent);
         self.write(
@@ -4049,12 +4068,11 @@ impl<'a> Seeder<'a> {
     fn approve(&mut self, writer: WriterId, allow: bool) {
         let call = self.call.expect("A call to approve");
         let request = Request::Approve {
-            chat: self.chat,
             call,
             allow,
             sig: None,
         };
-        let re = self.request(writer, request);
+        let re = self.request(writer, Some(self.chat), request);
         let approval = Payload::Approval {
             call,
             allow,

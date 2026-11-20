@@ -66,7 +66,7 @@ async fn a_routine_fires_and_leaves_its_alarm() {
     };
     let bad = routine(home, bad, "Never");
     let requests = [once.clone(), daily.clone(), bad.clone()]
-        .map(|routine| world.request(Request::Routine(routine)));
+        .map(|routine| world.request(None, Request::Routine(routine)));
     for re in requests {
         world.answered(re).await;
     }
@@ -154,7 +154,7 @@ async fn unattended_off() {
     world.device.write(&world.backend, settings(false));
     let (running, _) = world.start(vec![vec![say("Done")]]).await;
     let now = Schedule::At { at: time::now_ms() };
-    let re = world.request(Request::Routine(routine(home, now, "Now")));
+    let re = world.request(None, Request::Routine(routine(home, now, "Now")));
     world.answered(re).await;
     world
         .until("no alarm", |_| {
@@ -180,7 +180,7 @@ async fn a_failed_alarm_update() {
     world.backend.refuse_alarms(3);
     let (running, _) = world.start(Vec::new()).await;
     let daily = routine(home, daily_far_off(), "Good morning");
-    let re = world.request(Request::Routine(daily.clone()));
+    let re = world.request(None, Request::Routine(daily.clone()));
     world.answered(re).await;
     let next = schedule::next_fire(&daily, time::now_ms()).unwrap() / 1000;
     world
@@ -236,7 +236,7 @@ async fn a_woken_home_fires_what_came_due() {
     let (running, _) = world.start(Vec::new()).await;
     let at = time::now_ms() + 300;
     let once = routine(home, Schedule::At { at }, "While you slept");
-    let re = world.request(Request::Routine(once.clone()));
+    let re = world.request(None, Request::Routine(once.clone()));
     world.answered(re).await;
     running.stop().await;
 
@@ -290,7 +290,7 @@ async fn only_an_auto_routines_run_goes_ahead_unasked() {
         auto: true,
         ..routine(home, Schedule::At { at }, "Unasked")
     };
-    let re = world.request(Request::Routine(auto));
+    let re = world.request(None, Request::Routine(auto));
     world.answered(re).await;
     let chat = world
         .until("the run's chat", |model| chat_starting(model, "Unasked"))
@@ -304,7 +304,7 @@ async fn only_an_auto_routines_run_goes_ahead_unasked() {
     let re = world.send(chat, "And now?");
     world.answered(re).await;
     let node = user_node(&world.model(), &chat, "Unasked").unwrap();
-    let re = world.request(Request::Regenerate { chat, node });
+    let re = world.request(Some(chat), Request::Regenerate { node });
     world.answered(re).await;
     let re = world.new_chat(chat_id(), "Elsewhere");
     world.answered(re).await;
@@ -328,7 +328,7 @@ async fn an_auto_run_keeps_its_mode() {
         auto: true,
         ..routine(home, Schedule::At { at }, "Pay the rent")
     };
-    let re = world.request(Request::Routine(auto.clone()));
+    let re = world.request(None, Request::Routine(auto.clone()));
     world.answered(re).await;
     let (chat, call) = world
         .until("the run at its gate", |model| {
@@ -342,7 +342,7 @@ async fn an_auto_run_keeps_its_mode() {
         auto: false,
         ..auto
     };
-    let re = world.request(Request::Routine(asked));
+    let re = world.request(None, Request::Routine(asked));
     world.answered(re).await;
     running.stop().await;
     let (running, after) = world.start(vec![vec![say("Paid")]]).await;

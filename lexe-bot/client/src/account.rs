@@ -290,11 +290,11 @@ pub(crate) struct Outgoing {
 
 /// The text of a send in `body`, for the composer it came from.
 fn unsent(body: Body) -> Option<Update> {
-    let Body::Request { request, .. } = body else {
+    let Body::Request { chat, request, .. } = body else {
         return None;
     };
     let (chat, text) = match request {
-        Request::Send { chat, text, .. } => (Some(chat.to_string()), text),
+        Request::Send { text, .. } => (chat.map(|c| c.to_string()), text),
         Request::NewChat { text, .. } => (None, text),
         _ => return None,
     };
@@ -331,6 +331,9 @@ pub(crate) fn describe(body: &Body) -> String {
 /// A request not yet answered.
 pub(crate) struct Unanswered<'a> {
     pub re: RecordRef,
+    pub home: HomeId,
+    /// The chat it is about, or that it creates.
+    pub chat: Option<ChatId>,
     pub request: &'a Request,
     /// When its writer wrote it, as its record says, whether the log has
     /// it yet or only this device's outbox.
@@ -573,7 +576,9 @@ impl AccountState {
     /// Notes a turn that ended early, or a request of this device's that
     /// was refused, from the ack that answered it.
     fn note_ack(&mut self, answered: PendingRequest, outcome: &Outcome) {
-        let PendingRequest { re, request, .. } = answered;
+        let PendingRequest {
+            re, chat, request, ..
+        } = answered;
         let outcome = match outcome {
             Outcome::Stopped => TurnOutcome::Stopped,
             Outcome::Failed { message } => TurnOutcome::Failed {
@@ -586,7 +591,6 @@ impl AccountState {
             }
             Outcome::Done | Outcome::Unknown => return,
         };
-        let chat = request.chat();
         let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
         match (request.is_turn(), chat, head) {
             (true, Some(chat), Some(head)) => self
@@ -819,12 +823,8 @@ impl AccountState {
         if let Some(chat) = self.model.chat(chat) {
             return Some(chat.home);
         }
-        self.unanswered().find_map(|asked| match asked.request {
-            Request::NewChat { chat: c, home, .. }
-            | Request::Fork { chat: c, home, .. }
-                if c == chat =>
-                Some(*home),
-            _ => None,
+        self.unanswered().find_map(|asked| {
+            (asked.request.creates() == Some(*chat)).then_some(asked.home)
         })
     }
 
@@ -838,14 +838,23 @@ impl AccountState {
         logged.sort_by_key(|pending| pending.seq);
         let logged = logged.into_iter().map(|pending| Unanswered {
             re: pending.re,
+            home: pending.home,
+            chat: pending.chat,
             request: &pending.request,
             at: pending.at,
             user_node: pending.user_node,
         });
         let outbox = self.outbox.iter().map(|mine| &mine.record);
         let outbox = outbox.filter_map(|record| match &record.body {
-            Body::Request { request, .. } => Some(Unanswered {
+            Body::Request {
+                home,
+                chat,
+                request,
+                ..
+            } => Some(Unanswered {
                 re: record.as_ref(),
+                home: *home,
+                chat: chat.or(request.creates()),
                 request,
                 at: record.at,
                 user_node: None,
@@ -891,9 +900,9 @@ impl AccountState {
             Some(RunState::Waking) => Some(RunView::Waking),
             Some(RunState::Idle | RunState::Unknown) | None => None,
         };
-        let turn = self.unanswered().any(|asked| {
-            asked.request.is_turn() && asked.request.chat() == Some(*chat)
-        });
+        let turn = self
+            .unanswered()
+            .any(|asked| asked.request.is_turn() && asked.chat == Some(*chat));
         match (reported, turn) {
             (Some(run), _) => run,
             (None, true) if self.waiting_call(chat).is_some() =>
@@ -908,7 +917,7 @@ impl AccountState {
         let mut pending = self.model.pending(&routine.home);
         let chat = pending.find_map(|asked| {
             asked.run.filter(|run| run.routine == routine.id)?;
-            asked.request.chat()
+            asked.chat
         })?;
         let call = self.waiting_call(&chat)?;
         Some(WaitingView {
@@ -947,21 +956,26 @@ impl AccountState {
     /// one does.
     pub fn answering(&self, chat: &ChatId, call: NodeId) -> Option<bool> {
         self.unanswered().find_map(|asked| match asked.request {
-            Request::Approve {
-                chat: c,
-                call: n,
-                allow,
-                ..
-            } if c == chat && *n == call => Some(*allow),
+            Request::Approve { call: n, allow, .. }
+                if asked.chat == Some(*chat) && *n == call =>
+                Some(*allow),
             _ => None,
         })
     }
 
     /// `chat`, if it exists or is asked for.
     pub fn known_chat(&self, chat: &str) -> Result<ChatId, ErrorView> {
+        self.known_chat_home(chat).map(|(id, _)| id)
+    }
+
+    /// `chat`, if it exists or is asked for, and its home.
+    pub fn known_chat_home(
+        &self,
+        chat: &str,
+    ) -> Result<(ChatId, HomeId), ErrorView> {
         let id = helpers::parse_id::<ChatId>(chat)?;
         match self.chat_home(&id) {
-            Some(_) => Ok(id),
+            Some(home) => Ok((id, home)),
             None => Err(ErrorView::new(ErrorKind::Other, "No such chat")),
         }
     }
@@ -1086,17 +1100,15 @@ impl AccountState {
             })
             .collect::<Vec<_>>();
         let requested = self.unanswered().filter_map(|asked| {
-            let (chat, home, title) = match asked.request {
-                Request::NewChat {
-                    chat, home, text, ..
-                } => (chat, home, helpers::pending_title(text)),
-                Request::Fork { chat, home, .. } =>
-                    (chat, home, "Fork".to_owned()),
+            let (chat, title) = match asked.request {
+                Request::NewChat { chat, text, .. } =>
+                    (chat, helpers::pending_title(text)),
+                Request::Fork { chat, .. } => (chat, "Fork".to_owned()),
                 _ => return None,
             };
             (self.model.chat(chat).is_none()).then(|| ChatSummary {
                 id: chat.to_string(),
-                home: home.to_string(),
+                home: asked.home.to_string(),
                 title,
                 updated_at: asked.at,
                 run: RunView::Queued,
@@ -1351,14 +1363,10 @@ impl AccountState {
             .filter(|pending| pending.run.is_none() && awaits(&pending.request))
             .map(|pending| pending.home);
         let outbox = self.outbox.iter().filter_map(|mine| {
-            let Body::Request { request, .. } = &mine.record.body else {
+            let Body::Request { home, request, .. } = &mine.record.body else {
                 return None;
             };
-            if !awaits(request) {
-                return None;
-            }
-            let chat_home = || self.chat_home(&request.chat()?);
-            request.named_home().or_else(chat_home)
+            awaits(request).then_some(*home)
         });
         let cloud = |home: &HomeId| {
             let found = self.home(home);
@@ -2339,7 +2347,7 @@ mod helpers {
     /// The chat a record is about, if any.
     pub(super) fn record_chat(body: &Body) -> Option<ChatId> {
         match body {
-            Body::Request { request, .. } => request.chat(),
+            Body::Request { chat, request, .. } => chat.or(request.creates()),
             Body::Chat { chat, .. } | Body::Head { chat, .. } => Some(*chat),
             Body::Node(node) => Some(node.chat),
             _ => None,

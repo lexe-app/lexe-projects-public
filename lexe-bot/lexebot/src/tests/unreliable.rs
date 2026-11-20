@@ -98,9 +98,10 @@ async fn withheld_and_reordered_records() {
     let (a, b) = (chat_id(), chat_id());
     let home = world.home;
     let new_chat = |chat, text: &str| Body::Request {
+        home,
+        chat: None,
         request: Request::NewChat {
             chat,
-            home,
             text: text.to_owned(),
             attachments: Vec::new(),
             model: None,
@@ -110,10 +111,13 @@ async fn withheld_and_reordered_records() {
 
     // Withheld: the device's next record never reaches the log.
     let _ = world.device.seal(new_chat(chat_id(), "withheld"));
-    let first = world.request(match new_chat(a, "one") {
-        Body::Request { request, .. } => request,
-        _ => unreachable!(),
-    });
+    let first = world.request(
+        None,
+        match new_chat(a, "one") {
+            Body::Request { request, .. } => request,
+            _ => unreachable!(),
+        },
+    );
     world.answered(first).await;
     assert_eq!(world.model().skips().len(), 1);
 

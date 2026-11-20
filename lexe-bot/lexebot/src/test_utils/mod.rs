@@ -26,8 +26,7 @@ use lexe_bot_core::{
     ids::{AccountNumber, HomeId, ModelId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, StretchedPassword},
     log::{
-        Body, Home, HomeKind, Prompt, Record, RecordRef, Request, Usage,
-        model::Model,
+        Body, Home, HomeKind, Prompt, Record, RecordRef, Usage, model::Model,
     },
     seal::LogKey,
 };
@@ -233,14 +232,6 @@ impl Device {
         let (re, sealed) = self.seal(body);
         backend.append(vec![sealed]);
         re
-    }
-
-    pub fn request(
-        &mut self,
-        backend: &FakeBackend,
-        request: Request,
-    ) -> RecordRef {
-        self.write(backend, Body::Request { request, run: None })
     }
 
     /// Adds home `home` to the account.

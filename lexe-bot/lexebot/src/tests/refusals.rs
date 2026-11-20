@@ -67,7 +67,7 @@ async fn another_homes_routine_id_is_refused() {
 
     let home = world.home;
     let requests = [live, gone].map(|routine| {
-        world.request(Request::Routine(Routine { home, ..routine }))
+        world.request(None, Request::Routine(Routine { home, ..routine }))
     });
     for re in requests {
         world.answered(re).await;
@@ -88,19 +88,20 @@ async fn a_message_to_a_refused_fork_is_rejected() {
     let home = world.home;
     let request = Request::Fork {
         chat: fork,
-        home,
         from_chat: chat_id(),
         head: None,
     };
-    let re = world.request(request);
+    let re = world.request(None, request);
     world.answered(re).await;
     assert!(refused(&world, re));
 
     let send = world.send(fork, "hi");
-    let rename = world.request(Request::Rename {
-        chat: fork,
-        title: "Never".to_owned(),
-    });
+    let rename = world.request(
+        Some(fork),
+        Request::Rename {
+            title: "Never".to_owned(),
+        },
+    );
     let model = world.model();
     let rejected = model.rejected().iter().map(|(_, rejection)| *rejection);
     let unknown = [Rejection::UnknownChat, Rejection::UnknownChat];
@@ -125,7 +126,6 @@ async fn a_message_too_long_for_its_node_is_refused() {
     let key = world.account.log_key();
     let seals = |len: usize| {
         let request = Request::Send {
-            chat: c,
             text: "a".repeat(len),
             attachments: Vec::new(),
         };
@@ -134,7 +134,7 @@ async fn a_message_too_long_for_its_node_is_refused() {
             writer: world.device.writer,
             n: u64::MAX / 2,
             at: u64::MAX / 2,
-            body: Body::Request { request, run: None },
+            body: world.asks(Some(c), request),
         };
         let signer = world.account.account_key();
         key.seal_record(&mut SysRng::new(), &signer, &record)
@@ -180,7 +180,6 @@ async fn heads_stay_on_their_trees() {
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![vec![say("In a")], vec![say("In b")]];
     let (running, _) = world.start(scripts).await;
-    let home = world.home;
     let (a, b) = (chat_id(), chat_id());
     for (chat, text) in [(a, "a"), (b, "b")] {
         let re = world.new_chat(chat, text);
@@ -189,37 +188,34 @@ async fn heads_stay_on_their_trees() {
     let in_b = user_node(&world.model(), &b, "b").unwrap();
 
     // Another chat's node.
-    let set_head = Request::SetHead {
-        chat: a,
-        head: Some(in_b),
-    };
-    assert!(asked(&mut world, set_head).await);
+    let set_head = Request::SetHead { head: Some(in_b) };
+    assert!(asked(&mut world, Some(a), set_head.clone()).await);
     let fork = |chat, from_chat, head| Request::Fork {
         chat,
-        home,
         from_chat,
         head: Some(head),
     };
-    assert!(asked(&mut world, fork(chat_id(), a, in_b)).await);
+    assert!(asked(&mut world, None, fork(chat_id(), a, in_b)).await);
 
     // A fork of b may move its head back onto b's message.
     let forked = chat_id();
-    assert!(!asked(&mut world, fork(forked, b, in_b)).await);
-    let back = Request::SetHead {
-        chat: forked,
-        head: Some(in_b),
-    };
-    assert!(!asked(&mut world, back.clone()).await);
+    assert!(!asked(&mut world, None, fork(forked, b, in_b)).await);
+    assert!(!asked(&mut world, Some(forked), set_head.clone()).await);
 
     // Not once b is deleted.
     world.device.write(&world.backend, Body::Delete { chat: b });
-    assert!(asked(&mut world, back).await);
+    assert!(asked(&mut world, Some(forked), set_head).await);
     running.stop().await;
 }
 
-/// Asks `request` of the home, returning whether it was refused.
-async fn asked(world: &mut World, request: Request) -> bool {
-    let re = world.request(request);
+/// Asks `request` about `chat` of the home, returning whether it was
+/// refused.
+async fn asked(
+    world: &mut World,
+    chat: Option<ChatId>,
+    request: Request,
+) -> bool {
+    let re = world.request(chat, request);
     world.answered(re).await;
     refused(world, re)
 }
