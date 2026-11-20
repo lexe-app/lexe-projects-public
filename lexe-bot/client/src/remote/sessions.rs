@@ -8,8 +8,11 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use futures_channel::mpsc::{self, UnboundedReceiver};
-use futures_util::{StreamExt, stream};
+use futures_channel::{
+    mpsc::{self, UnboundedReceiver},
+    oneshot,
+};
+use futures_util::{StreamExt, future, stream};
 use lexe_bot_core::{
     api::{BotErrorKind, DesktopState, Empty, HomeStatus, TokenMessage},
     ids::{AccountNumber, HomeId},
@@ -325,11 +328,13 @@ impl Ctx {
     }
 
     /// Opens a session with `home`, unless one is open, and keeps it open
-    /// while the account is unlocked.
+    /// while the account is unlocked. One that waits for the home to start
+    /// tries at once.
     pub(super) fn connect(&self, home: HomeId) {
         let mut shared = self.lock();
         if shared.sessions.contains_key(&home) {
-            return;
+            drop(shared);
+            return self.retry_start(home);
         }
         let (tx, rx) = mpsc::unbounded();
         shared.sessions.insert(home, tx);
@@ -353,6 +358,23 @@ impl Ctx {
         }
         let by = self.platform.now_ms() + Self::START_GRACE.as_millis() as u64;
         self.lock().starting.insert(home, by);
+    }
+
+    /// Has `home`'s session, if it waits for the home to start, try again at
+    /// once. For when this client learns that the home is up.
+    pub(super) fn retry_start(&self, home: HomeId) {
+        if let Some(retry) = self.lock().start_retries.remove(&home) {
+            let _ = retry.send(());
+        }
+    }
+
+    /// Waits `wait` before a session with starting `home` is tried again,
+    /// or less if [`Self::retry_start`] says the home is up.
+    async fn wait_for_start(&self, home: HomeId, wait: Duration) {
+        let (retry, up) = oneshot::channel();
+        self.lock().start_retries.insert(home, retry);
+        future::select(self.platform.sleep(wait), up).await;
+        self.lock().start_retries.remove(&home);
     }
 
     /// Whether `home` is still starting, after this client woke it.
@@ -421,7 +443,7 @@ impl Ctx {
                             (retry * 2).min(Self::START_RETRY_MAX)
                         });
                     start_retry = Some(retry);
-                    self.platform.sleep(retry).await;
+                    self.wait_for_start(home, retry).await;
                     continue;
                 }
                 Ok(Ended::NotConnected) => {

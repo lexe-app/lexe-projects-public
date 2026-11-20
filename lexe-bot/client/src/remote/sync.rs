@@ -17,7 +17,7 @@
 //!
 //! The outbox is appended as [`outbox`](super::outbox) keeps it.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::{
@@ -462,6 +462,7 @@ impl Ctx {
         let mut verdicts = Vec::with_capacity(entries.len());
         let mut refused = None;
         let mut credit_spent = false;
+        let mut heard = BTreeSet::new();
         self.in_slices(|| {
             let more = self.update_account(|account| {
                 let more = self.slice(&mut opened, |(seq, signed, hash)| {
@@ -481,6 +482,7 @@ impl Ctx {
                     }
                 });
                 credit_spent |= std::mem::take(&mut account.state.credit_spent);
+                heard.append(&mut account.state.homes_heard);
                 if !more && seq >= latest && refused.is_none() {
                     account.state.set_sync(SyncState::Live);
                 }
@@ -491,6 +493,11 @@ impl Ctx {
         .await;
         if credit_spent {
             self.refresh_credit();
+        }
+        // A home that wrote is up, so a session that waits for it to start
+        // tries at once.
+        for home in heard {
+            self.retry_start(home);
         }
 
         let kept = entries.into_iter().zip(verdicts).map(|(entry, verdict)| {

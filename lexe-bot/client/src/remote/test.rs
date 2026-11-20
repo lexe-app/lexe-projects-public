@@ -47,7 +47,7 @@ use lexe_bot_core::{
         Body, Connection, ConnectionProvider as WireProvider,
         ConnectionState as WireConnectionState, Deposit, Gate,
         Grant as WireGrant, HeldDeposit, Home, HomeKind, Node, Outcome,
-        Payload, REPLICA_VERSION, Record, RecordRef, Request, Routine,
+        Payload, Prompt, REPLICA_VERSION, Record, RecordRef, Request, Routine,
         RoutineRun, Schedule, Settings,
         model::{Model, PendingRequest},
     },
@@ -186,6 +186,13 @@ struct Servers {
     check_ends: u32,
     /// The desktop's polls left before its host is ready.
     placing: u32,
+    /// How many polls a wake's host takes to be ready: 2, unless set.
+    place_after: Option<u32>,
+    /// When the desktop was read, in unix milliseconds by the test's clock.
+    desktop_reads: Vec<u64>,
+    /// Holds wakes of the cloud home until cleared, as a server slow to
+    /// answer would.
+    hold_wakes: bool,
     provisioned: Vec<ProvisionRequest>,
     /// The homes whose `lexebot` is connected, as each knows the account.
     lexebots: BTreeMap<HomeId, FakeLexebot>,
@@ -1298,7 +1305,7 @@ impl Servers {
             .parse::<HomeId>()
             .unwrap();
         let put = &self.homes[&home];
-        self.placing = 2;
+        self.placing = self.place_after.unwrap_or(2);
         self.wakes += 1;
         Ok(json!(HomeStatus {
             home,
@@ -2236,8 +2243,13 @@ impl Drop for TestLease {
 }
 
 impl Platform for TestPlatform {
+    /// The wall clock, moved on as far as a paused test clock skipped ahead
+    /// of it.
     fn now_ms(&self) -> u64 {
-        self.native.now_ms()
+        let skipped = tokio::time::Instant::now()
+            .into_std()
+            .saturating_duration_since(Instant::now());
+        self.native.now_ms() + skipped.as_millis() as u64
     }
 
     fn spawn(&self, task: BoxFuture<'static, ()>) {
@@ -2263,7 +2275,8 @@ impl Platform for TestPlatform {
         &self,
         request: HttpRequest,
     ) -> BoxFuture<'static, Result<HttpResponse, PlatformError>> {
-        let now = self.now_ms() / 1000;
+        let now_ms = self.now_ms();
+        let now = now_ms / 1000;
         let servers = self.servers.clone();
         let shared = servers.clone();
         let homes_read = request.url.ends_with("/v1/account");
@@ -2281,6 +2294,7 @@ impl Platform for TestPlatform {
                         && servers.hold_password)
                     || (url.ends_with("/v1/account/delete")
                         && servers.hold_delete)
+                    || (url.ends_with("/wake") && servers.hold_wakes)
             };
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2288,6 +2302,9 @@ impl Platform for TestPlatform {
             let mut servers = servers.lock().unwrap();
             servers.requests += 1;
             servers.urls.push(request.url.clone());
+            if url.ends_with("/api/v1/desktop") {
+                servers.desktop_reads.push(now_ms);
+            }
             servers.bodies.extend(request.body.clone());
             let client = request
                 .headers
@@ -9232,6 +9249,88 @@ async fn a_failed_make_fails_its_wake() {
     client.dispatch(wake());
     provisioned(&platform, 1).await;
     assert_eq!(platform.servers().makes, 1);
+}
+
+/// A wake reads the desktop every 500 ms in its first 10 s, and every 2 s
+/// after; one that lexe.bot answers only after 10 s reads it every 2 s from
+/// the start.
+#[tokio::test]
+async fn reads_the_desktop_often_only_early_in_a_wake() {
+    for (answered_after, early_polls) in [(300, 20), (11_000, 0)] {
+        let (client, platform, _watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        tokio::time::pause();
+        {
+            let mut servers = platform.servers();
+            servers.place_after = Some(24);
+            servers.hold_wakes = true;
+        }
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        tokio::time::sleep(Duration::from_millis(answered_after)).await;
+        platform.servers().hold_wakes = false;
+        servers_hold(&platform, "provisioned", |s| !s.provisioned.is_empty())
+            .await;
+        tokio::time::resume();
+
+        let reads = platform.servers().desktop_reads.clone();
+        assert_eq!(reads.len(), 24);
+        // The gaps between reads, to the nearest 100 ms: the paused clock's
+        // timers and readings are a millisecond or two off.
+        let gaps = reads.windows(2).map(|pair| pair[1] - pair[0]);
+        let gaps = gaps.map(|gap| (gap + 50) / 100 * 100);
+        let mut polls = vec![500; early_polls];
+        polls.resize(23, 2000);
+        assert_eq!(gaps.collect::<Vec<_>>(), polls, "{answered_after}");
+    }
+}
+
+/// A session that waits to try a starting cloud home again tries at once
+/// when the home is up: when the server lists it connected, or when the log
+/// brings a record that it wrote.
+#[tokio::test]
+async fn opens_a_starting_homes_session_once_it_is_up() {
+    for by_record in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        tokio::time::pause();
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        // Its `lexebot` isn't up, so the session waits longer after each
+        // try: 200 ms after the third, and 250 ms after the fourth.
+        let tries = |n| {
+            move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n
+        };
+        servers_hold(&platform, "three tries", tries(3)).await;
+        // Reads of the homes wait, so that only what follows tells the
+        // client that the home is up.
+        platform.servers().hold_homes = true;
+        servers_hold(&platform, "a fourth try", tries(4)).await;
+
+        lexebot_up(&platform, &client, home);
+        let up = tokio::time::Instant::now();
+        if by_record {
+            let prompt = Prompt {
+                system: "Be brief".to_owned(),
+                tools: Vec::new(),
+            };
+            let body = Body::Prompt(prompt);
+            let writer = Writer::of(&client);
+            writer.write(&mut platform.servers(), home.into(), body);
+        } else {
+            platform.servers().hold_homes = false;
+        }
+        watch.until("online", online(home)).await;
+        let waited = up.elapsed();
+        tokio::time::resume();
+        assert!(
+            waited < Duration::from_millis(100),
+            "{by_record}: {waited:?}"
+        );
+        assert_eq!(platform.servers().relayed[&home], 5, "{by_record}");
+    }
 }
 
 /// A wake of a cloud home whose session is open changes nothing: lexe.bot

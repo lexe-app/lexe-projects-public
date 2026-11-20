@@ -120,6 +120,12 @@ impl Ctx {
     const SERVICE: &str = "lexe-bot";
     /// How long a desktop may take to reach a host, which may have to boot.
     const PLACEMENT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+    /// How often the desktop is read until its host is ready: every
+    /// [`Self::PLACEMENT_POLL_EARLY`] in a wake's first
+    /// [`Self::PLACEMENT_EARLY`], when a host that is up readies it, and
+    /// every [`Self::PLACEMENT_POLL`] after, while one boots.
+    const PLACEMENT_EARLY: Duration = Duration::from_secs(10);
+    const PLACEMENT_POLL_EARLY: Duration = Duration::from_millis(500);
     const PLACEMENT_POLL: Duration = Duration::from_secs(2);
     /// How often a provisioned tenant is read until its disk is open, and
     /// for how long at most.
@@ -252,6 +258,7 @@ impl Ctx {
         home: HomeId,
         make: bool,
     ) -> Result<(), TaskError> {
+        let woke_at = self.platform.now_ms();
         // A home whose session is open is up, as one that started meanwhile.
         if self.is_online(home) {
             return Ok(());
@@ -282,7 +289,7 @@ impl Ctx {
         };
         woken?;
         self.expect_start(home);
-        let (desktop, placement) = self.placed().await?;
+        let (desktop, placement) = self.placed(woke_at).await?;
         if self.is_online(home) {
             return Ok(());
         }
@@ -340,13 +347,17 @@ impl Ctx {
         Ok(())
     }
 
-    /// The desktop, once its host is ready to be provisioned. A state this
-    /// version doesn't know, as a later lexe.cloud may add, is not ready.
-    async fn placed(&self) -> Result<(Desktop, Placement), TaskError> {
-        let polls =
-            Self::PLACEMENT_TIMEOUT.as_secs() / Self::PLACEMENT_POLL.as_secs();
-        let mut unknown = false;
-        for _ in 0..polls {
+    /// The desktop, once its host is ready to be provisioned, for a wake
+    /// that began at `woke_at`, in unix milliseconds. A state this version
+    /// doesn't know, as a later lexe.cloud may add, is not ready.
+    async fn placed(
+        &self,
+        woke_at: u64,
+    ) -> Result<(Desktop, Placement), TaskError> {
+        let early_until = woke_at + Self::PLACEMENT_EARLY.as_millis() as u64;
+        let timeout = Self::PLACEMENT_TIMEOUT.as_millis() as u64;
+        let until = self.platform.now_ms() + timeout;
+        let unknown = loop {
             self.check_current()?;
             let token = self.cloud_token().await?;
             let desktop =
@@ -356,13 +367,21 @@ impl Ctx {
                     "No host can run the cloud home yet",
                 ));
             }
-            unknown = desktop.state == DesktopState::Unknown;
+            let unknown = desktop.state == DesktopState::Unknown;
             let ready = desktop.placement.clone().filter(|p| p.host_ready);
             if let Some(placement) = ready.filter(|_| !unknown) {
                 return Ok((desktop, placement));
             }
-            self.platform.sleep(Self::PLACEMENT_POLL).await;
-        }
+            let now = self.platform.now_ms();
+            if now >= until {
+                break unknown;
+            }
+            let poll = match now < early_until {
+                true => Self::PLACEMENT_POLL_EARLY,
+                false => Self::PLACEMENT_POLL,
+            };
+            self.platform.sleep(poll).await;
+        };
         if unknown {
             return Err(TaskError::other(
                 "lexe.cloud says the cloud home is in a state this version \

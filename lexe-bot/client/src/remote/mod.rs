@@ -116,6 +116,9 @@ struct Shared {
     /// The cloud homes this client woke, by when, in unix milliseconds,
     /// their `lexebot` should be up.
     starting: BTreeMap<HomeId, u64>,
+    /// The sessions that wait to try a starting home again, each until told
+    /// that the home is up.
+    start_retries: BTreeMap<HomeId, oneshot::Sender<()>>,
     /// The cloud homes whose start failed, which show why until a wake or
     /// their session opens.
     failed_starts: BTreeSet<HomeId>,
@@ -870,6 +873,7 @@ impl Ctx {
             shared.sessions.clear();
             shared.waking.clear();
             shared.starting.clear();
+            shared.start_retries.clear();
             shared.failed_starts.clear();
             shared.following.clear();
             shared.listed_homes.clear();

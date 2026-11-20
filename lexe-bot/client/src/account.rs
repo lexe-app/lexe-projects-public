@@ -161,6 +161,9 @@ pub(crate) struct AccountState {
     pub credit_history: Option<CreditHistory>,
     /// A turn ended for want of credit, so the credit is to be read again.
     pub credit_spent: bool,
+    /// The homes that wrote the records the log brought since the sync last
+    /// took them.
+    pub homes_heard: BTreeSet<HomeId>,
     /// This device's checks of the cloud home's deposit.
     pub deposit_check: DepositCheck,
     /// What came of each home's alarm, as the server last said.
@@ -358,6 +361,7 @@ impl AccountState {
             files: Files::default(),
             credit_history: None,
             credit_spent: false,
+            homes_heard: BTreeSet::new(),
             deposit_check: DepositCheck::default(),
             alarms: BTreeMap::new(),
             deleted_desktops: BTreeMap::new(),
@@ -449,6 +453,10 @@ impl AccountState {
     /// What follows from a record the model accepted.
     fn accepted(&mut self, accepted: Accepted) {
         let Accepted { record, answered } = accepted;
+        let home = HomeId::from_array(record.writer.to_array());
+        if self.model.home(&home).is_some() {
+            self.homes_heard.insert(home);
+        }
         let mine =
             |answered: &PendingRequest| answered.re.writer == self.device;
         match &record.body {
