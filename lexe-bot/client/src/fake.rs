@@ -897,10 +897,14 @@ impl Ctx {
         }
     }
 
-    /// Makes the new account that a sign-up asked for, with `email`.
+    /// Makes the new account that a sign-up asked for, with `email`. In
+    /// [`Scenario::PlanNone`] it has no plan, as on the server.
     fn signed_up(&self, email: Option<String>) {
         let mut world = self.lock();
         *world = World::new(email, self.platform.now_ms());
+        if self.scenario == Scenario::PlanNone {
+            world.plan = None;
+        }
         let seed = secrecy::Secret::new(world.seed);
         let code = BotSeed::new(seed).recovery_code();
         let code = Secret::new(code.expose_secret().clone());
@@ -908,7 +912,7 @@ impl Ctx {
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
         // Holding the world, so no record reaches the client between reading
         // the log and the change.
-        let account = Box::new(self.scenario_account(&world));
+        let account = self.opened_account(&world);
         self.update_state(|state| {
             state.sign_up_unfinished = false;
             state.session = Session::RecoveryCode { code, account };
@@ -1227,8 +1231,26 @@ impl Ctx {
         let mut world = self.lock();
         world.account = number;
         // Holding the world, as in `sign_up`.
-        let account = Box::new(self.scenario_account(&world));
+        let account = self.opened_account(&world);
         self.update(|session| *session = Session::Ready(account));
+    }
+
+    /// The account as the scenario has it stand, with its credit unread
+    /// until a while later, as the real client reads it once it opens one.
+    fn opened_account(&self, world: &World) -> Box<Account> {
+        let mut account = self.scenario_account(world);
+        account.state.credits = None;
+        let ctx = self.clone();
+        self.platform.spawn(Box::pin(async move {
+            ctx.platform.sleep(Self::LATENCY).await;
+            let credits = ctx.lock().credits();
+            if let Some(client) = ctx.client.upgrade() {
+                client.update_account(|account| {
+                    ctx.read_credit(&mut account.state, credits);
+                });
+            }
+        }));
+        Box::new(account)
     }
 
     /// Shows the session as the scenario starts it.
@@ -4647,6 +4669,9 @@ mod test {
             titles.collect::<Vec<_>>(),
             ["Weekly report", "Tidy Downloads", "Three days in Lisbon",]
         );
+        // The credit, read a moment after the account opens.
+        assert_eq!(ui.mirror.credits, None);
+        ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.as_ref().unwrap();
         assert_eq!(credits.balance_micro, 12_345_678);
         assert_eq!(credits.balance, "12,345 credits");
@@ -6277,6 +6302,37 @@ mod test {
             })
         })
         .await;
+    }
+
+    /// In `plan_none`, a sign-up makes an account without a plan, as on the
+    /// server, whose credit is read a moment after it opens.
+    #[tokio::test(start_paused = true)]
+    async fn signs_up_without_a_plan() {
+        let client = client(Scenario::PlanNone);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        client.dispatch(Intent::SignOut);
+        ui.until("signed out", |m| {
+            matches!(m.session, Some(SessionView::SignedOut { .. }))
+        })
+        .await;
+
+        client.dispatch(Intent::SignUp {
+            password: Secret::new("a long and unusual passphrase"),
+            email: None,
+            invite: None,
+        });
+        ui.until("code", |m| {
+            matches!(m.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+        client.dispatch(Intent::RecoveryCodeSaved);
+        ui.until("ready", ready).await;
+        assert_eq!(ui.mirror.credits, None);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+        let credits = ui.mirror.credits.as_ref().unwrap();
+        assert_eq!(credits.why_out, Some(WhyOut::NoPlan));
+        assert_eq!(credits.can.plan, PlanAction::Start);
     }
 
     /// A checkout opens a page that resolves to nothing, and once it is

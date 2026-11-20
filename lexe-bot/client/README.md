@@ -180,6 +180,10 @@ those of the real client.
   shows `open_elsewhere` until `use_here`.
 - It is the same each run: its homes' and chats' ids, and a new account's
   number and recovery code, so that its screens are too.
+- An account that a sign-in, a sign-up, a recovery or an unlock opens has
+  its credit read 250 ms later, as the real client reads it once an account
+  opens: `credits` is null until then. A scenario that starts signed in
+  starts with it read.
 - The account has 12,345 credits, a plan paid by card that renews, with 40%
   of the week's allowance used, and a history of 156
   entries, three pages and more at 50 a page: a day's `compute` and `models`
@@ -253,7 +257,7 @@ takes by name, through the same reducers and views as the real client:
 | `deposit_failed` | signed in, where this device's last try to keep the key failed, and each try fails, so the cloud home's routines wait for a device |
 | `sandbox_in_force` | signed in, with "Work laptop" paired and its sandbox in force |
 | `sandbox_off` | signed in, with "Work laptop" paired and its sandbox off, so `shell` and `search` ask every time |
-| `plan_none` | signed in, with no plan, so that nothing can be spent, credit or not |
+| `plan_none` | signed in, with no plan, so that nothing can be spent, credit or not. A `sign_up` makes an account without one too, as on the server |
 | `plan_used_up` | signed in, with the week's allowance used up and no credit |
 | `plan_lapsed` | signed in, with the plan lapsed and two months owed |
 | `plan_cancelled` | signed in, with the plan paid by card and cancelled: it doesn't renew |
@@ -287,7 +291,7 @@ takes by name, through the same reducers and views as the real client:
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,
-as on a dev server.
+as on a dev server, except in `plan_none`.
 
 ## Intents
 
