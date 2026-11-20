@@ -1,0 +1,219 @@
+{
+  "epoch": 0,
+  "seq": 39,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "d0d82f6a78c99b4dfe32614c7d432db78b2eb397880806500d021f0605086613",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "MacBook",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    },
+    {
+      "home": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "home_kind": "machine",
+      "name": "Old laptop",
+      "pk": "5526f742941711b3bc530ba44ff6f6dab0f0ab71af832f41a7fe3b9fdaed9c60",
+      "retired": true
+    }
+  ],
+  "settings": {
+    "model": null,
+    "mode": "auto",
+    "unattended": true,
+    "wallet_budget": null
+  },
+  "deposits": [
+    {
+      "key_host": {
+        "cert_key": "0402020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+        "vm": null
+      },
+      "held": null
+    },
+    {
+      "key_host": {
+        "cert_key": "0401010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101",
+        "vm": "0101010101010101010101010101010101010101010101010101010101010101"
+      },
+      "held": null
+    }
+  ],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "21212121212121212121212121212121",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Mail",
+      "model": null,
+      "head": "51515151515151515151515151515151",
+      "nodes": [
+        {
+          "id": "51515151515151515151515151515151",
+          "chat": "21212121212121212121212121212121",
+          "parent": null,
+          "at": 1800000540000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "Summarize my mail",
+            "attachments": [],
+            "author": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "from": {
+              "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+              "n": 1
+            }
+          },
+          "harness": null
+        }
+      ]
+    }
+  ],
+  "pending": [
+    {
+      "seq": 19,
+      "re": {
+        "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "n": 10
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "21212121212121212121212121212121",
+      "request": {
+        "kind": "send",
+        "text": "Call mom",
+        "attachments": []
+      },
+      "run": {
+        "routine": "72727272727272727272727272727272",
+        "at": 1800090000000
+      },
+      "auto": false,
+      "user_node": null
+    }
+  ],
+  "routines": [
+    {
+      "routine": {
+        "id": "71717171717171717171717171717171",
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 9 * * *",
+          "tz": "Europe/Berlin"
+        },
+        "prompt": "Summarize my mail",
+        "chat": null,
+        "enabled": false,
+        "auto": false,
+        "deleted": false
+      },
+      "last_run": 1800003600000
+    }
+  ],
+  "connections": [
+    {
+      "id": "81818181818181818181818181818181",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "provider": "google",
+      "address": "max@example.com",
+      "grants": [
+        "mail",
+        "calendar"
+      ],
+      "state": {
+        "kind": "disconnected",
+        "revoked": true
+      }
+    },
+    {
+      "id": "82828282828282828282828282828282",
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "provider": "microsoft",
+      "address": "max@example.org",
+      "grants": [
+        "calendar"
+      ],
+      "state": {
+        "kind": "connected"
+      }
+    }
+  ],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 16
+    },
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 2
+    },
+    {
+      "writer": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "next_n": 1
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 20
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 7,
+      "why": "ran_already"
+    },
+    {
+      "seq": 13,
+      "why": "routine_disabled"
+    },
+    {
+      "seq": 14,
+      "why": "unknown_routine"
+    },
+    {
+      "seq": 15,
+      "why": "not_home"
+    },
+    {
+      "seq": 16,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 26,
+      "why": "disconnected"
+    },
+    {
+      "seq": 34,
+      "why": "home_retired"
+    },
+    {
+      "seq": 35,
+      "why": "home_retired"
+    },
+    {
+      "seq": 36,
+      "why": "home_retired"
+    },
+    {
+      "seq": 37,
+      "why": "home_retired"
+    },
+    {
+      "seq": 38,
+      "why": "key_changed"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

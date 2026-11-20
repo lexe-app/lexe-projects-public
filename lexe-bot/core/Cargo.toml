@@ -5,6 +5,10 @@ edition = "2024"
 version.workspace = true
 publish = false
 
+[features]
+# The sample logs and what reads them, for other crates' tests.
+test-utils = []
+
 [dependencies]
 
 # --- LEXE --- #

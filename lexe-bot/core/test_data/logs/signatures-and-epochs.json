@@ -1,0 +1,76 @@
+{
+  "epoch": 0,
+  "seq": 7,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "3a001cab0c6893480e50fcc420c2199a75ce78609b2a0c5d0bf8c71a300bff5b",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Laptop",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    }
+  ],
+  "settings": {
+    "model": null,
+    "mode": "ask",
+    "unattended": false,
+    "wallet_budget": null
+  },
+  "deposits": [],
+  "prompts": [
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "prompt": {
+        "system": "You are the user's agent.",
+        "tools": [
+          {
+            "name": "pay",
+            "description": "Pays an invoice"
+          }
+        ]
+      }
+    }
+  ],
+  "chats": [],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 1
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 3
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 3,
+    "last": [
+      {
+        "seq": 2,
+        "why": "signature"
+      },
+      {
+        "seq": 4,
+        "why": "signature"
+      },
+      {
+        "seq": 6,
+        "why": "epoch"
+      }
+    ]
+  },
+  "stray_answers": [],
+  "unread": []
+}

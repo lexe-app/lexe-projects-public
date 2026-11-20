@@ -1,0 +1,65 @@
+# Sample logs
+
+Logs as lexe.bot's server gives them, each beside the summary of what it
+says, which every reader of every release must read it to. They hold the
+reducer's rules still: SPEC section 5, "The rules never change".
+
+- `<name>.log` is the log. `seed` is the test account's seed, from which
+  its keys derive as `src/keys.rs` says: the account key, which signs
+  devices' records, and the agent secret, whose log key seals every record
+  and whose home key signs the cloud home's. A machine home's key, random
+  in use, is a fixed seed in the generator. `epoch` is the log's. Then
+  each record, one to a line: its sequence number, then its sealed bytes
+  in hex. A line starting with `#` says what the record after it is.
+- `<name>.json` is its summary (`src/log/samples.rs`).
+
+The keys are test keys, for these logs alone.
+
+## The samples
+
+- `chats`: a chat's life. Every kind of node and every request about a
+  chat, each answered as its kind is: a turn through an approval, a send
+  stopped, an edit failed, a regeneration out of credit, a rewind, a
+  rename, a change of model, and a fork onto another home that shares the
+  first chat's nodes. A user node's author, from its request or its home;
+  a turn left running at a signed gate.
+- `homes-and-routines`: routines and their runs, auto or not, run once
+  per occurrence and only while enabled; connections, a disconnection
+  final; deposits, the latest of each key host last; a home retired, which
+  cancels its requests and is final; a home's key, which never changes.
+- `rejections`: every rule of a record's writer, of what it names and of
+  where a chat grows, one rejected record each, and what a deleted chat
+  and a cancelled request leave.
+- `answers`: which record answers which request. A stray of every kind,
+  answers before their requests, answers to cancelled, refused, rejected
+  and unwritten requests, and a request of a kind no release knows, routed
+  by its home and chat and refused by an ack, as a home that doesn't know
+  it refuses it.
+- `counts-and-unknowns`: writers' counts, replayed, skipped and at the
+  largest; records that don't open or aren't records; a `v` that isn't 1;
+  and kinds, values and fields no release knows, which readers keep.
+- `signatures-and-epochs`: records dropped without counting for their
+  writer: a home's before a home record names it, one a host signed as
+  another home, and one of another epoch.
+
+## Adding samples
+
+The core's tests read each sample to its summary through the reducer
+alone, and the client's and `lexebot`'s through their readers and their
+replicas. A test fails if a kind of record, request or node, a rejection,
+a stray answer or a cause of a drop is in no sample: a release that adds
+one adds a sample with it.
+
+The generator (`src/log/samples/generate.rs`) writes the samples from
+fixed seeds, ids and times:
+
+    cargo test -p lexe-bot-core --lib -- log::samples::generate --ignored
+
+It writes a sample whose files aren't here, and leaves the others as they
+are. Until lexe.bot's first release, `LEXE_BOT_REGENERATE_LOGS=1` has it
+write them all again, as the format settles. After that release, never:
+a sample that a release reads to another summary shows a broken release,
+not a sample to change.
+
+Kinds, values and fields named `unknown_…` stand for a later release's,
+so no release gives anything such a name.

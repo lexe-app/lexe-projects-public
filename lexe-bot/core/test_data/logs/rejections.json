@@ -1,0 +1,258 @@
+{
+  "epoch": 0,
+  "seq": 55,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "77061402ec55cf304de9763090b5e180d4b966a9b2b8cff8c4319325a67c3f0a",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Laptop",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "32323232323232323232323232323232",
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "title": "Notes",
+      "model": null,
+      "head": null,
+      "nodes": []
+    }
+  ],
+  "pending": [],
+  "routines": [
+    {
+      "routine": {
+        "id": "72727272727272727272727272727272",
+        "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 9 * * *",
+          "tz": "UTC"
+        },
+        "prompt": "Hi",
+        "chat": null,
+        "enabled": true,
+        "auto": true,
+        "deleted": false
+      },
+      "last_run": null
+    }
+  ],
+  "connections": [
+    {
+      "id": "82828282828282828282828282828282",
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "provider": "google",
+      "address": "max@example.com",
+      "grants": [
+        "mail"
+      ],
+      "state": {
+        "kind": "connected"
+      }
+    }
+  ],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 21
+    },
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 10
+    },
+    {
+      "writer": "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9",
+      "next_n": 1
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 22
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 1
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 9,
+      "why": "not_device"
+    },
+    {
+      "seq": 10,
+      "why": "not_device"
+    },
+    {
+      "seq": 11,
+      "why": "not_device"
+    },
+    {
+      "seq": 12,
+      "why": "not_device"
+    },
+    {
+      "seq": 13,
+      "why": "not_home"
+    },
+    {
+      "seq": 14,
+      "why": "not_home"
+    },
+    {
+      "seq": 15,
+      "why": "not_home"
+    },
+    {
+      "seq": 16,
+      "why": "not_home"
+    },
+    {
+      "seq": 17,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 18,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 19,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 20,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 21,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 22,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 23,
+      "why": "unknown_home"
+    },
+    {
+      "seq": 24,
+      "why": "unknown_home"
+    },
+    {
+      "seq": 25,
+      "why": "unknown_chat"
+    },
+    {
+      "seq": 26,
+      "why": "unknown_chat"
+    },
+    {
+      "seq": 27,
+      "why": "unknown_chat"
+    },
+    {
+      "seq": 28,
+      "why": "unknown_node"
+    },
+    {
+      "seq": 29,
+      "why": "chat_exists"
+    },
+    {
+      "seq": 30,
+      "why": "chat_exists"
+    },
+    {
+      "seq": 32,
+      "why": "chat_exists"
+    },
+    {
+      "seq": 33,
+      "why": "node_exists"
+    },
+    {
+      "seq": 34,
+      "why": "home_changed"
+    },
+    {
+      "seq": 36,
+      "why": "home_changed"
+    },
+    {
+      "seq": 38,
+      "why": "home_changed"
+    },
+    {
+      "seq": 39,
+      "why": "not_at_head"
+    },
+    {
+      "seq": 40,
+      "why": "bad_approval"
+    },
+    {
+      "seq": 41,
+      "why": "wrong_author"
+    },
+    {
+      "seq": 42,
+      "why": "other_home"
+    },
+    {
+      "seq": 43,
+      "why": "other_home"
+    },
+    {
+      "seq": 44,
+      "why": "wrong_chat"
+    },
+    {
+      "seq": 45,
+      "why": "wrong_chat"
+    },
+    {
+      "seq": 46,
+      "why": "wrong_chat"
+    },
+    {
+      "seq": 50,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 51,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 52,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 53,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 55,
+      "why": "chat_deleted"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

@@ -57,6 +57,8 @@ use crate::{
 };
 
 pub mod model;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod samples;
 
 /// What a reader of this build can read of the log, and how it lays out its
 /// replica, which is a cache of the server's log stamped with this. A reader

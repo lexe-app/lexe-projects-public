@@ -1,0 +1,197 @@
+{
+  "epoch": 0,
+  "seq": 40,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "6fd79f0cc630413ae1845cc62a3f44e57a814c4c63835dc2c41fee113f2014d6",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Laptop",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "51515151515151515151515151515151",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Renamed",
+      "model": null,
+      "head": "73737373737373737373737373737373",
+      "nodes": [
+        {
+          "id": "71717171717171717171717171717171",
+          "chat": "51515151515151515151515151515151",
+          "parent": null,
+          "at": 1800000300000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "Hi",
+            "attachments": [],
+            "author": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "from": {
+              "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+              "n": 2
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "72727272727272727272727272727272",
+          "chat": "51515151515151515151515151515151",
+          "parent": "71717171717171717171717171717171",
+          "at": 1800000840000,
+          "re": null,
+          "payload": {
+            "kind": "tool_call",
+            "call": "call_1",
+            "name": "pay",
+            "input": "{\"invoice\":\"lnbc1\"}",
+            "gate": "approval"
+          },
+          "harness": null
+        },
+        {
+          "id": "73737373737373737373737373737373",
+          "chat": "51515151515151515151515151515151",
+          "parent": "72727272727272727272727272727272",
+          "at": 1800000960000,
+          "re": {
+            "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "n": 4
+          },
+          "payload": {
+            "kind": "approval",
+            "call": "72727272727272727272727272727272",
+            "allow": true,
+            "sig": null
+          },
+          "harness": null
+        }
+      ]
+    },
+    {
+      "chat": "52525252525252525252525252525252",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Other, renamed",
+      "model": null,
+      "head": null,
+      "nodes": []
+    }
+  ],
+  "pending": [
+    {
+      "seq": 39,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 13
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": null,
+      "request": {
+        "kind": "unknown"
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    }
+  ],
+  "routines": [],
+  "connections": [
+    {
+      "id": "81818181818181818181818181818181",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "provider": "google",
+      "address": "max@example.com",
+      "grants": [
+        "mail"
+      ],
+      "state": {
+        "kind": "disconnected",
+        "revoked": false
+      }
+    }
+  ],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 22
+    },
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 1
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 15
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 2
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 32,
+      "why": "unknown_chat"
+    },
+    {
+      "seq": 33,
+      "why": "unknown_home"
+    },
+    {
+      "seq": 40,
+      "why": "other_home"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [
+    {
+      "seq": 7,
+      "why": "second"
+    },
+    {
+      "seq": 9,
+      "why": "other_home"
+    },
+    {
+      "seq": 10,
+      "why": "wrong_kind"
+    },
+    {
+      "seq": 12,
+      "why": "other_chat"
+    },
+    {
+      "seq": 16,
+      "why": "wrong_kind"
+    },
+    {
+      "seq": 19,
+      "why": "wrong_kind"
+    },
+    {
+      "seq": 23,
+      "why": "wrong_kind"
+    },
+    {
+      "seq": 37,
+      "why": "wrong_kind"
+    }
+  ],
+  "unread": []
+}

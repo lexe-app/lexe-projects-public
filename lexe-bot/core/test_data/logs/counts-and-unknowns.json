@@ -1,0 +1,181 @@
+{
+  "epoch": 0,
+  "seq": 20,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "438f4cd7b17559eb2ee1f04cc09b919820cc352ed4840654f14db8dfa101e948",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "unknown_home_kind",
+      "name": "Phone",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false,
+      "unknown_field": [
+        1,
+        2
+      ]
+    }
+  ],
+  "settings": {
+    "model": null,
+    "mode": "unknown_mode",
+    "unattended": false,
+    "wallet_budget": {
+      "per_day_sat": 500,
+      "unknown_field": 1
+    },
+    "unknown_field": "kept"
+  },
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "61616161616161616161616161616161",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Hi",
+      "model": null,
+      "head": "82828282828282828282828282828282",
+      "nodes": [
+        {
+          "id": "81818181818181818181818181818181",
+          "chat": "61616161616161616161616161616161",
+          "parent": null,
+          "at": 1800000360000,
+          "re": null,
+          "payload": {
+            "kind": "unknown"
+          },
+          "harness": "{\"role\":\"later\"}"
+        },
+        {
+          "id": "82828282828282828282828282828282",
+          "chat": "61616161616161616161616161616161",
+          "parent": "81818181818181818181818181818181",
+          "at": 1800000420000,
+          "re": null,
+          "payload": {
+            "kind": "tool_result",
+            "call": "call_1",
+            "output": [
+              {
+                "kind": "blob",
+                "blob": {
+                  "hash": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+                  "name": "screenshot.png",
+                  "media_type": "application/octet-stream",
+                  "size": 1234,
+                  "unknown_field": "kept"
+                }
+              },
+              {
+                "kind": "unknown"
+              }
+            ],
+            "is_error": false
+          },
+          "harness": null
+        }
+      ]
+    }
+  ],
+  "pending": [],
+  "routines": [
+    {
+      "routine": {
+        "id": "71717171717171717171717171717171",
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "schedule": {
+          "kind": "unknown_schedule",
+          "every": "day"
+        },
+        "prompt": "Hi",
+        "chat": null,
+        "enabled": true,
+        "auto": true,
+        "deleted": false,
+        "unknown_field": true
+      },
+      "last_run": null
+    }
+  ],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 6
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 9
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 18446744073709551615
+    }
+  ],
+  "skips": [
+    {
+      "seq": 14,
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "expected": 5,
+      "n": 7
+    },
+    {
+      "seq": 15,
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "expected": 0,
+      "n": 18446744073709551614
+    }
+  ],
+  "rejected": [
+    {
+      "seq": 11,
+      "why": "version"
+    },
+    {
+      "seq": 12,
+      "why": "replayed"
+    },
+    {
+      "seq": 13,
+      "why": "replayed"
+    },
+    {
+      "seq": 16,
+      "why": "overflow"
+    },
+    {
+      "seq": 17,
+      "why": "unreadable"
+    },
+    {
+      "seq": 18,
+      "why": "unreadable"
+    }
+  ],
+  "dropped": {
+    "count": 1,
+    "last": [
+      {
+        "seq": 19,
+        "why": "signature"
+      }
+    ]
+  },
+  "stray_answers": [],
+  "unread": [
+    {
+      "seq": 10,
+      "why": "kind"
+    },
+    {
+      "seq": 11,
+      "why": "version"
+    }
+  ]
+}
