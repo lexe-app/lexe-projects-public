@@ -42,7 +42,7 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    account::{AccountState, Paying},
+    account::{AccountState, Paying, ReadyWake},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     config::Config,
     intent::Intent,
@@ -313,15 +313,20 @@ impl Backend for Remote {
                 return;
             }
             Effect::Ready { home, make } => {
-                let wakes = ctx.read_account(|a| a.state.wakes_on_focus());
-                if ctx.is_online(home)
-                    || !ctx.is_cloud(home)
-                    || !wakes.is_ok_and(|wakes| wakes)
-                {
+                if ctx.is_online(home) || !ctx.is_cloud(home) {
                     return;
                 }
+                let now = ctx.platform.now_ms();
+                let ready = ctx.update_account(|a| a.state.ready_wake(now));
                 let ctx = ctx.clone();
-                Box::pin(async move { ctx.wake(home, make).await })
+                match ready {
+                    Some(ReadyWake::Now) =>
+                        Box::pin(async move { ctx.wake(home, make).await }),
+                    Some(ReadyWake::AfterRead) => Box::pin(async move {
+                        ctx.wake_after_read(home, make).await
+                    }),
+                    Some(ReadyWake::Skip) | None => return,
+                }
             }
             Effect::DeleteHome(home) => {
                 let ctx = ctx.clone();

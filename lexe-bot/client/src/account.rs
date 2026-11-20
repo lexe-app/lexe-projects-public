@@ -65,6 +65,28 @@ pub enum RefusedWake {
     At(i64),
 }
 
+/// What focus, an answer or a routine does about waking a cloud home.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ReadyWake {
+    /// Wakes it.
+    Now,
+    /// Reads the credit again, then wakes it if the account may spend.
+    AfterRead,
+    /// Nothing, as the credit was read again for one a moment ago.
+    Skip,
+}
+
+/// What a read of the credit does to the homes.
+#[derive(Debug, Default)]
+pub struct CreditRead {
+    /// The homes a wake refused for want of credit failed, which show
+    /// asleep again.
+    pub asleep: Vec<HomeId>,
+    /// The homes to wake now: the one focus wakes, and the cloud homes a
+    /// request of the user's waits on.
+    pub wake: BTreeSet<HomeId>,
+}
+
 /// This device's checks of the cloud home's deposit with lexe.cloud's key
 /// service.
 #[derive(Default)]
@@ -177,6 +199,9 @@ pub(crate) struct AccountState {
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until the account may spend more.
     pub refused_wake: Option<RefusedWake>,
+    /// When focus, an answer or a routine last had the credit read again,
+    /// in unix milliseconds.
+    credit_rechecked: Option<u64>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -327,6 +352,10 @@ impl AccountState {
     /// How long what was streamed stays, once its run ended, for its node
     /// to arrive from the log.
     pub const LIVE_GRACE_MS: u64 = 10_000;
+    /// The least time between two reads of the credit that focus, an
+    /// answer or a routine asks for, in milliseconds. The homes' poll reads
+    /// it every 30 s besides.
+    const CREDIT_RECHECK_MS: u64 = 10_000;
 
     /// The state of an account whose key is `account_pk`, on device `device`.
     pub fn new(device: WriterId, account_pk: ed25519::PublicKey) -> Self {
@@ -366,6 +395,7 @@ impl AccountState {
             alarms: BTreeMap::new(),
             deleted_desktops: BTreeMap::new(),
             refused_wake: None,
+            credit_rechecked: None,
             sandboxes: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             deletions: BTreeMap::new(),
@@ -1226,28 +1256,58 @@ impl AccountState {
         deleted.is_some_and(|deleted| !deleted.replaced)
     }
 
-    /// Whether focus, an answer or routines may wake a cloud home: not while
-    /// a wake refused for want of credit stands.
+    /// What focus, an answer or a routine does about waking a cloud home, at
+    /// `now`, in unix milliseconds. It wakes the home once a read found the
+    /// account may spend, unless a wake refused for want of credit stands.
+    /// Otherwise the server would refuse the wake, so it has the credit read
+    /// again instead, at most once every [`Self::CREDIT_RECHECK_MS`].
+    pub fn ready_wake(&mut self, now: u64) -> ReadyWake {
+        if self.wakes_on_focus() {
+            return ReadyWake::Now;
+        }
+        let recent = self
+            .credit_rechecked
+            .is_some_and(|at| now.saturating_sub(at) < Self::CREDIT_RECHECK_MS);
+        if recent {
+            return ReadyWake::Skip;
+        }
+        self.credit_rechecked = Some(now);
+        ReadyWake::AfterRead
+    }
+
+    /// Whether focus, an answer or a routine may wake a cloud home: once a
+    /// read found the account may spend, and not while a wake refused for
+    /// want of credit stands.
     pub fn wakes_on_focus(&self) -> bool {
-        self.refused_wake.is_none()
+        let spends = self.credits.as_ref().is_some_and(Credits::spends);
+        spends && self.refused_wake.is_none()
     }
 
     /// Takes the credit as a read found it. A wake refused for want of
     /// credit stands until a read finds the account may spend more than the
     /// first read after the refusal did. Then each home the refusal failed
-    /// shows asleep again; these homes are returned.
-    pub fn read_credit(&mut self, credits: Credits) -> Vec<HomeId> {
+    /// shows asleep again.
+    ///
+    /// Once the account may spend and no refusal stands, the home focus
+    /// wakes is woken, as are the cloud homes a request of the user's waits
+    /// on, as a send while the account could spend nothing does: each if a
+    /// refusal that failed it just ended, or all if the read before found
+    /// the account could spend nothing, as before its plan was paid.
+    pub fn read_credit(&mut self, credits: Credits) -> CreditRead {
         let spendable = credits.spendable_micro;
+        let spends = credits.spends();
+        let was_out = self.credits.as_ref().is_some_and(|c| !c.spends());
         self.credits = Some(credits);
         if let Some(paying) = &mut self.paying {
             paying.credit_read();
         }
+        let mut asleep = Vec::new();
         match self.refused_wake {
             Some(RefusedWake::Unread) =>
                 self.refused_wake = Some(RefusedWake::At(spendable)),
             Some(RefusedWake::At(at)) if spendable > at => {
                 self.refused_wake = None;
-                return self
+                asleep = self
                     .home_states
                     .iter_mut()
                     .filter(|(_, state)| {
@@ -1265,7 +1325,46 @@ impl AccountState {
             }
             _ => (),
         }
-        Vec::new()
+        let ended = |home: &HomeId| was_out || asleep.contains(home);
+        let wake = match spends && self.refused_wake.is_none() {
+            true => self
+                .focused_home()
+                .into_iter()
+                .chain(self.awaited_homes())
+                .filter(ended)
+                .collect(),
+            false => BTreeSet::new(),
+        };
+        CreditRead { asleep, wake }
+    }
+
+    /// The cloud homes whose answer a request of the user's waits on: one
+    /// that starts or joins a turn, or answers an approval.
+    fn awaited_homes(&self) -> Vec<HomeId> {
+        let awaits = |request: &Request| {
+            request.is_turn() || matches!(request, Request::Approve { .. })
+        };
+        let logged = self
+            .model
+            .homes()
+            .flat_map(|home| self.model.pending(&home.home))
+            .filter(|pending| pending.run.is_none() && awaits(&pending.request))
+            .map(|pending| pending.home);
+        let outbox = self.outbox.iter().filter_map(|mine| {
+            let Body::Request { request, .. } = &mine.record.body else {
+                return None;
+            };
+            if !awaits(request) {
+                return None;
+            }
+            let chat_home = || self.chat_home(&request.chat()?);
+            request.named_home().or_else(chat_home)
+        });
+        let cloud = |home: &HomeId| {
+            let found = self.home(home);
+            found.is_some_and(|found| *found.home_kind == LogHomeKind::Cloud)
+        };
+        logged.chain(outbox).filter(cloud).collect()
     }
 
     /// The home that focus wakes: the open chat's, or where a new chat goes.
@@ -1545,26 +1644,26 @@ impl AccountState {
 
     /// Takes what read `read` of the credit history got, unless another read
     /// overtook it. Only the first page's balance counts: a later page's is
-    /// older than the first's, or the account's since. Returns the homes
-    /// that its credit showed asleep again, as [`Self::read_credit`] does.
+    /// older than the first's, or the account's since, which is taken as
+    /// [`Self::read_credit`] takes it.
     pub fn credits_read(
         &mut self,
         read: u64,
         first: bool,
         page: Result<CreditsResponse, ErrorView>,
-    ) -> Vec<HomeId> {
+    ) -> CreditRead {
         let Some(history) = self.credit_history.as_mut() else {
-            return Vec::new();
+            return CreditRead::default();
         };
         if history.read != read {
-            return Vec::new();
+            return CreditRead::default();
         }
         history.loading = false;
         let page = match page {
             Ok(page) => page,
             Err(error) => {
                 history.error = Some(error);
-                return Vec::new();
+                return CreditRead::default();
             }
         };
         let credits = first.then(|| Credits::from(&page));
@@ -1574,7 +1673,9 @@ impl AccountState {
         let entries = page.entries.iter().map(helpers::credit_entry);
         history.entries.extend(entries);
         history.next = page.next;
-        credits.map_or_else(Vec::new, |credits| self.read_credit(credits))
+        credits
+            .map(|credits| self.read_credit(credits))
+            .unwrap_or_default()
     }
 
     /// The homes with a routine that is on.
@@ -1891,9 +1992,14 @@ impl From<&CreditsResponse> for Credits {
 }
 
 impl Credits {
+    /// Whether the account may spend, which a cloud home's start needs.
+    fn spends(&self) -> bool {
+        self.spendable_micro > 0
+    }
+
     /// Why the account can spend nothing, if it can't.
     pub fn why_out(&self) -> Option<WhyOut> {
-        if self.spendable_micro > 0 {
+        if self.spends() {
             return None;
         }
         let why = match self.plan.as_ref().map(|plan| plan.state) {
@@ -2276,6 +2382,41 @@ mod helpers {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// Focus wakes a cloud home once a read found the account may spend.
+    /// Before that, and while it may spend nothing, it has the credit read
+    /// again instead, at most once every 10 s.
+    #[test]
+    fn focus_wakes_once_the_credit_allows() {
+        let account = Keys::from_seed_bytes([1; 32]).account;
+        let device = WriterId::from_array([2; 16]);
+        let mut state = AccountState::new(device, *account.public_key());
+        let credits = |spendable_micro| Credits {
+            balance_micro: spendable_micro,
+            spendable_micro,
+            plan: None,
+            offer: Offer {
+                plan_cents: 2_500,
+                allowance_micro: 5_000_000,
+                topup_min_cents: 1_000,
+                topup_default_cents: 2_500,
+                topup_max_cents: 100_000,
+                plan_methods: vec![api::PayMethod::Card],
+                topup_methods: vec![api::PayMethod::Card],
+            },
+            wallet: None,
+            card_subscription: false,
+        };
+
+        assert_eq!(state.ready_wake(0), ReadyWake::AfterRead);
+        assert_eq!(state.ready_wake(9_999), ReadyWake::Skip);
+        state.read_credit(credits(0));
+        assert_eq!(state.ready_wake(9_999), ReadyWake::Skip);
+        assert_eq!(state.ready_wake(10_000), ReadyWake::AfterRead);
+        assert_eq!(state.ready_wake(10_001), ReadyWake::Skip);
+        state.read_credit(credits(1));
+        assert_eq!(state.ready_wake(10_002), ReadyWake::Now);
+    }
 
     /// A plan says how its last month was paid for, by wallet and invoice
     /// too.

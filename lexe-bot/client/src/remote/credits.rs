@@ -7,7 +7,7 @@ use lexe_bot_core::{
 };
 
 use crate::{
-    account::Credits,
+    account::{CreditRead, Credits},
     remote::{Ctx, TaskError},
 };
 
@@ -20,13 +20,25 @@ impl Ctx {
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
         let credits = Credits::from(&found);
-        let asleep = self.update_account(|account| {
+        let read = self.update_account(|account| {
             // The email follows lexe.bot's, which another device may change.
             account.email = found.email.clone();
             account.state.read_credit(credits)
         });
-        self.refusal_ended(asleep.unwrap_or_default());
+        self.credit_read(read.unwrap_or_default());
         Ok(found)
+    }
+
+    /// Reads the credit again, then wakes cloud home `home`, as
+    /// [`Ctx::wake`] with `make`, if the account may spend.
+    pub(super) async fn wake_after_read(&self, home: HomeId, make: bool) {
+        if self.read_bot_account().await.is_err() {
+            return;
+        }
+        let wakes = self.read_account(|a| a.state.wakes_on_focus());
+        if wakes.unwrap_or(false) {
+            self.wake(home, make).await;
+        }
     }
 
     /// Reads the account's credit at once, beside the homes' poll. A failed
@@ -58,29 +70,27 @@ impl Ctx {
             Ok::<_, TaskError>(page.await?)
         };
         let page = page.await.map_err(|e| e.view());
-        let asleep = self.update_account(|account| {
+        let taken = self.update_account(|account| {
             account.state.credits_read(read, first, page)
         });
-        self.refusal_ended(asleep.unwrap_or_default());
+        self.credit_read(taken.unwrap_or_default());
     }
 
-    /// Lets `homes`, which a wake refused for want of credit failed, start
-    /// afresh once a read found the account may spend more, and wakes the
-    /// one focus wakes.
-    fn refusal_ended(&self, homes: Vec<HomeId>) {
-        if homes.is_empty() {
-            return;
+    /// Lets the homes that a read of the credit showed asleep again start
+    /// afresh, and wakes those it says.
+    fn credit_read(&self, read: CreditRead) {
+        let CreditRead { asleep, wake } = read;
+        if !asleep.is_empty() {
+            self.lock()
+                .failed_starts
+                .retain(|home| !asleep.contains(home));
         }
-        self.lock()
-            .failed_starts
-            .retain(|home| !homes.contains(home));
-        let focused = self.read_account(|a| a.state.focused_home());
-        let Some(home) = focused.ok().flatten().filter(|h| homes.contains(h))
-        else {
-            return;
-        };
-        let ctx = self.clone();
-        self.spawn_task(Box::pin(async move { ctx.wake(home, true).await }));
+        for home in wake {
+            let ctx = self.clone();
+            self.spawn_task(Box::pin(
+                async move { ctx.wake(home, true).await },
+            ));
+        }
     }
 }
 

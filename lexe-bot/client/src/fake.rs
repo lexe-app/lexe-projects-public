@@ -85,7 +85,10 @@ use serde_json::{Map, json};
 use ts_rs::TS;
 
 use crate::{
-    account::{AccountState, Credits, Purchase, RefusedWake, Working},
+    account::{
+        AccountState, CreditRead, Credits, Purchase, ReadyWake, RefusedWake,
+        Working,
+    },
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     connections::{
         ConnectFlow,
@@ -664,16 +667,28 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.wake(home, true).await })
             }
             Effect::Ready { home, make } => {
-                let mut wakes = true;
-                if let Some(client) = ctx.client.upgrade() {
-                    client.update_account(|account| {
-                        wakes = account.state.wakes_on_focus();
-                    });
-                }
-                if !wakes {
+                let asleep = ctx.lock().homes.get(&home).is_some_and(|fake| {
+                    fake.kind == HomeKind::Cloud && !fake.awake
+                });
+                if !asleep {
                     return;
                 }
-                Box::pin(async move { ctx.wake(home, make).await })
+                let Some(client) = ctx.client.upgrade() else {
+                    return;
+                };
+                let now = ctx.platform.now_ms();
+                let mut ready = ReadyWake::Skip;
+                client.update_account(|account| {
+                    ready = account.state.ready_wake(now);
+                });
+                match ready {
+                    ReadyWake::Now =>
+                        Box::pin(async move { ctx.wake(home, make).await }),
+                    ReadyWake::AfterRead => Box::pin(async move {
+                        ctx.wake_after_read(home, make).await
+                    }),
+                    ReadyWake::Skip => return,
+                }
             }
             Effect::Credits { read, before } =>
                 Box::pin(async move { ctx.credit_page(read, before).await }),
@@ -1904,8 +1919,8 @@ impl Ctx {
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
                 let state = &mut account.state;
-                let asleep = state.credits_read(read, before.is_none(), page);
-                self.refusal_ended(state, &asleep);
+                let first = before.is_none();
+                self.credit_read(state.credits_read(read, first, page));
             });
         }
     }
@@ -1913,19 +1928,34 @@ impl Ctx {
     /// Takes the credit as a read found it, into `state`, as the real client
     /// does.
     fn read_credit(&self, state: &mut AccountState, credits: Credits) {
-        let asleep = state.read_credit(credits);
-        self.refusal_ended(state, &asleep);
+        self.credit_read(state.read_credit(credits));
     }
 
-    /// Wakes the home focus wakes, if it is one of `homes`, which a wake
-    /// refused for want of credit failed, now that a read found the account
-    /// may spend more.
-    fn refusal_ended(&self, state: &AccountState, homes: &[HomeId]) {
-        let focused = state.focused_home().filter(|home| homes.contains(home));
-        if let Some(home) = focused {
+    /// Wakes the homes that a read of the credit says to.
+    fn credit_read(&self, read: CreditRead) {
+        for home in read.wake {
             let ctx = self.clone();
             self.platform
                 .spawn(Box::pin(async move { ctx.wake(home, true).await }));
+        }
+    }
+
+    /// Reads the credit again, a while later, as the server answers, then
+    /// wakes cloud home `home`, as [`Self::wake`] with `make`, if the
+    /// account may spend.
+    async fn wake_after_read(&self, home: HomeId, make: bool) {
+        self.platform.sleep(Self::LATENCY).await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let credits = self.lock().credits();
+        let mut wakes = false;
+        client.update_account(|account| {
+            self.read_credit(&mut account.state, credits);
+            wakes = account.state.wakes_on_focus();
+        });
+        if wakes {
+            self.wake(home, make).await;
         }
     }
 
@@ -6473,6 +6503,88 @@ mod test {
             let woke = tokio::time::timeout(Duration::from_secs(10), woke);
             assert!(woke.await.is_err(), "Woke a home focus doesn't");
         }
+    }
+
+    /// Without a plan, focus asks no wake, and the cloud home shows asleep.
+    /// Once a payment starts the plan, the home is woken, though no wake was
+    /// refused.
+    #[tokio::test(start_paused = true)]
+    async fn wakes_once_the_plan_starts() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::CheckoutPaid);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+        let credits = ui.mirror.credits.as_ref().unwrap();
+        assert!(credits.out_of_credit);
+        assert_eq!(credits.can.plan, PlanAction::Start);
+        let cloud = |m: &Mirror| {
+            let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+            cloud.unwrap().state.clone()
+        };
+        let waking = |m: &Mirror| matches!(cloud(m), HomeState::Waking { .. });
+
+        client.dispatch(Intent::Focus { chat: None });
+        let woke = ui.until("waking", waking);
+        let woke = tokio::time::timeout(Duration::from_secs(10), woke);
+        assert!(woke.await.is_err(), "Focus woke it");
+        assert_eq!(cloud(&ui.mirror), HomeState::Asleep);
+
+        client.dispatch(Intent::PlanCheckout {
+            method: PayMethod::Card,
+        });
+        ui.until("woken", waking).await;
+        assert!(!ui.mirror.credits.as_ref().unwrap().out_of_credit);
+    }
+
+    /// A message sent while the account can spend nothing waits on its
+    /// asleep cloud home. Once a payment starts the plan, that home is woken
+    /// and answers it, though focus has moved to another home.
+    #[tokio::test(start_paused = true)]
+    async fn answers_a_waiting_send_once_paid() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::CheckoutPaid);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+        let home = |m: &Mirror, kind| {
+            m.homes.iter().find(|h| h.kind == kind).cloned().unwrap()
+        };
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "A quick one".to_owned(),
+            model: None,
+        });
+        ui.until("the new chat", |m| m.chat.is_some()).await;
+        let chat = ui.mirror.chat.as_ref().unwrap().id.clone();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        ui.drain();
+        let cloud = home(&ui.mirror, HomeKind::Cloud);
+        assert_eq!(cloud.state, HomeState::Asleep);
+
+        let laptop = home(&ui.mirror, HomeKind::Machine).id;
+        client.dispatch(Intent::SelectHome { home: laptop });
+        client.dispatch(Intent::OpenChat { chat: None });
+        client.dispatch(Intent::PlanCheckout {
+            method: PayMethod::Card,
+        });
+        ui.until("woken", |m| {
+            matches!(home(m, HomeKind::Cloud).state, HomeState::Waking { .. })
+        })
+        .await;
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        ui.until("answered", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::Assistant {
+                        streaming: false,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
     }
 
     /// A checkout's page fails or closes unpaid, and the plan stays none.

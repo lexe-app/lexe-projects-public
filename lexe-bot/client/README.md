@@ -368,12 +368,20 @@ An intent that names an unknown chat, node, home or routine gives an `error`
 update.
 Where the server asks for an invite, `sign_up` without a good one ends
 `signed_out` with an error of kind `invite`.
+Focus, an answer or a routine wakes a cloud home only once a read of the
+credit found the account may spend, as the server refuses a wake otherwise.
+Before the first read, and while it may spend nothing, each reads the credit
+again instead, at most once every 10 s, and wakes the home if the read finds
+it may. `wake` asks all the same.
 A wake refused for want of credit leaves the cloud home `failed` with an
-error of kind `no_credit`, which paying mends, not trying again.
-Focus, or an answer, then wakes it no more until a read finds the account
-may spend more, though `wake` asks again at once. Once a read finds that,
-the home shows `asleep` again, unless it is the one focus wakes, the open
-chat's or where a new chat goes, which wakes again at once.
+error of kind `no_credit`, which paying mends, not trying again. Nothing but
+`wake` asks again until a read finds the account may spend more, and the
+home then shows `asleep` again.
+A read that finds the account may spend, where the read before found it
+couldn't, as once a plan is paid, wakes the home that focus wakes, the open
+chat's or where a new chat goes, and each cloud home that a request of the
+user's waits on, as a send made meanwhile does. So does a read that ends a
+refusal that failed such a home.
 The error, and a turn that ended `no_credit`, say why in words, as the
 account stands at each render: `credits.why_out`.
 A sign-up whose answer was lost may have gone through: `signed_out`'s
