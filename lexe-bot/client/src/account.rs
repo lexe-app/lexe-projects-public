@@ -2024,6 +2024,7 @@ impl Credits {
             balance: credit::words(self.balance_micro),
             out_of_credit: why_out.is_some(),
             why_out,
+            why_out_message: why_out.map(|why| why.message().to_owned()),
             plan: self.plan.as_ref().map(helpers::plan_view),
             wallet: self.wallet.as_ref().map(helpers::wallet_view),
             can: CanView {

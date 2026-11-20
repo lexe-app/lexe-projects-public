@@ -6052,6 +6052,9 @@ mod test {
             let credits = ui.mirror.credits.clone().unwrap();
             assert_eq!(credits.why_out, why_out, "{scenario:?}");
             assert_eq!(credits.out_of_credit, why_out.is_some());
+            let refused = why_out.map(|why| ErrorView::no_credit(Some(why)));
+            let message = refused.map(|error| error.message);
+            assert_eq!(credits.why_out_message, message, "{scenario:?}");
             assert_eq!(credits.can.plan, plan_action, "{scenario:?}");
             let top_up_by = match top_up {
                 true => vec![PayMethod::Card, PayMethod::Invoice],

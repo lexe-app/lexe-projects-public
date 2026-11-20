@@ -446,6 +446,10 @@ out_of_credit: boolean,
  */
 why_out: WhyOut | null, 
 /**
+ * The same in words, as a refusal for want of credit says it.
+ */
+why_out_message: string | null, 
+/**
  * Its monthly plan, if it has one.
  */
 plan: PlanView | null, 

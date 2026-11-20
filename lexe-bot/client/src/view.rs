@@ -518,17 +518,8 @@ impl ErrorView {
     /// The account can spend nothing, for `why` if known, so its homes
     /// neither start nor answer.
     pub(crate) fn no_credit(why: Option<WhyOut>) -> Self {
-        let message = match why {
-            Some(WhyOut::NoPlan | WhyOut::Broken) =>
-                "lexe.bot needs its plan to run. Start it to go on.",
-            Some(WhyOut::Lapsed) =>
-                "The plan has lapsed. Pay what it owes to go on.",
-            Some(WhyOut::UsedUp) =>
-                "This week's allowance is used up. Add credits to go on now, \
-                 or wait for it to reset.",
-            Some(WhyOut::Unknown) | None => "Out of credit.",
-        };
-        Self::new(ErrorKind::NoCredit, message)
+        let why = why.unwrap_or(WhyOut::Unknown);
+        Self::new(ErrorKind::NoCredit, why.message())
     }
 }
 
@@ -1130,6 +1121,8 @@ pub struct CreditsView {
     pub out_of_credit: bool,
     /// Why, while out of credit.
     pub why_out: Option<WhyOut>,
+    /// The same in words, as a refusal for want of credit says it.
+    pub why_out_message: Option<String>,
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanView>,
     /// Its connected wallet, if any, which pays for the plan and top-ups
@@ -1165,6 +1158,21 @@ pub enum WhyOut {
     UsedUp,
     /// Its plan is in a state this version doesn't know.
     Unknown,
+}
+
+impl WhyOut {
+    /// What a refusal for want of credit says of it.
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::NoPlan | Self::Broken =>
+                "lexe.bot needs its plan to run. Start it to go on.",
+            Self::Lapsed => "The plan has lapsed. Pay what it owes to go on.",
+            Self::UsedUp =>
+                "This week's allowance is used up. Add credits to go on now, \
+                 or wait for it to reset.",
+            Self::Unknown => "Out of credit.",
+        }
+    }
 }
 
 /// An account's monthly plan.
