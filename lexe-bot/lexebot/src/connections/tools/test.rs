@@ -123,8 +123,8 @@ impl World {
     ) -> (AgentHarness, ScriptedEndpoint) {
         let endpoint = ScriptedEndpoint::start(replies).await;
         let provider = Arc::new(OpenAi::new(endpoint.url(), None));
-        let tools = lexe_bot_agent::tools::builtin();
-        let tools = tools.into_iter().chain(self.tools.clone()).collect();
+        let builtin = lexe_bot_agent::tools::builtin();
+        let tools = self.tools.iter().cloned().chain(builtin).collect();
         let models = Models {
             by_id: BTreeMap::new(),
             other: ModelConfig {

@@ -374,7 +374,7 @@ impl Wiring for EndpointWiring {
         _: &Site,
     ) -> Arc<dyn Agent> {
         let provider = Arc::new(OpenAi::new(&self.url, None));
-        let tools = tools::builtin().into_iter().chain(tools).collect();
+        let tools = tools.into_iter().chain(tools::builtin()).collect();
         let models = agent::models(&[]);
         Arc::new(AgentHarness::new(provider, tools, models))
     }

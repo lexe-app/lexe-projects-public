@@ -338,9 +338,9 @@ impl Running {
             Arc::new(funding),
         ));
         let source = connections.clone() as Arc<dyn ConnectionSource>;
-        let tools = schedule::tools(log.clone(), id)
+        let tools = connections::tools::tools(source)
             .into_iter()
-            .chain(connections::tools::tools(source))
+            .chain(schedule::tools(log.clone(), id))
             .collect();
         let site = match &place {
             Place::Machine { state_dir, .. } =>

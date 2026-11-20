@@ -54,7 +54,7 @@ pub trait Wiring: Send + Sync {
     async fn walls(&self, state_dir: &Path) -> Walls;
 
     /// The harness of a home at `site`, calling the model through `tap`,
-    /// with `tools` besides its own.
+    /// with `tools` ahead of its own, so that the prompt opens with them.
     fn harness(
         &self,
         tap: Arc<Tap>,
@@ -131,7 +131,7 @@ impl Wiring for RealWiring {
             Site::Machine(walls) => machine_tools(&self.home, walls),
             Site::Cloud(_) => tools::builtin(),
         };
-        let tools = builtin.into_iter().chain(tools).collect();
+        let tools = tools.into_iter().chain(builtin).collect();
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
