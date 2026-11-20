@@ -67,6 +67,14 @@ pub struct Start {
     pub notify_socket: Option<OsString>,
 }
 
+/// A machine home's `config.json`, as read.
+#[derive(Debug, Eq, PartialEq)]
+pub struct MachineConfig {
+    pub config: HomeConfig,
+    /// The bytes it was read from, which the keychain's item vouches for.
+    pub json: Vec<u8>,
+}
+
 /// The lock a `lexebot run` holds on its state directory, so that one daemon
 /// runs a home: `lexebot logout` finds the daemon by the socket it binds,
 /// which a second one would take over, hiding the first. Released when
@@ -164,7 +172,7 @@ impl Start {
     ) -> anyhow::Result<Self> {
         let secret =
             vault::read_hex::<AgentSecret>(&credentials.join("secret"))?;
-        let config = helpers::read_config(&credentials.join("config"))?;
+        let (config, _) = helpers::read_config(&credentials.join("config"))?;
         let home_key = secret.derive_home_key(&config.home);
         let ip = IpAddr::from_str(tenant_addr.trim())
             .context("LEXE_CLOUD_TENANT_ADDR is not an IP address")?;
@@ -190,11 +198,11 @@ impl Start {
         vault_kind: VaultKind,
     ) -> anyhow::Result<Self> {
         ensure_socket_fits(state_dir)?;
-        let config = read_machine_config(state_dir)?;
+        let MachineConfig { config, json } = read_machine_config(state_dir)?;
         let lock = RunLock::try_take(state_dir)?
             .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
         let Kept { secret, home_key } =
-            Vault::of(vault_kind, state_dir, config.home).load(&config)?;
+            Vault::of(vault_kind, state_dir, config.home).load(&json)?;
         let place = Place::Machine {
             state_dir: state_dir.to_owned(),
             vault: vault_kind,
@@ -295,12 +303,13 @@ pub unsafe fn forget_env() {
 
 /// The config in machine home `state_dir`, which `lexebot login` wrote.
 /// Fails with [`NoHome`] if there is none.
-pub fn read_machine_config(state_dir: &Path) -> anyhow::Result<HomeConfig> {
+pub fn read_machine_config(state_dir: &Path) -> anyhow::Result<MachineConfig> {
     let path = state_dir.join(MachineFiles::CONFIG);
     if !path.exists() {
         return Err(NoHome(state_dir.display().to_string()).into());
     }
-    helpers::read_config(&path)
+    let (config, json) = helpers::read_config(&path)?;
+    Ok(MachineConfig { config, json })
 }
 
 /// Refuses the state directory `state_dir` if its socket's path is too long
@@ -409,12 +418,16 @@ mod helpers {
         fs::File::open(parent)?.sync_all()
     }
 
-    pub(super) fn read_config(path: &Path) -> anyhow::Result<HomeConfig> {
+    /// The config at `path`, and the bytes it was read from.
+    pub(super) fn read_config(
+        path: &Path,
+    ) -> anyhow::Result<(HomeConfig, Vec<u8>)> {
         let shown = path.display();
         let json = fs::read(path)
             .with_context(|| format!("Failed to read {shown}"))?;
-        serde_json::from_slice(&json)
-            .with_context(|| format!("Malformed config {shown}"))
+        let config = serde_json::from_slice(&json)
+            .with_context(|| format!("Malformed config {shown}"))?;
+        Ok((config, json))
     }
 
     /// `path` made absolute, with its longest existing ancestor's links

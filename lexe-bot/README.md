@@ -370,12 +370,17 @@ Where the secrets rest, and what that keeps out:
   home's secrets from: a program of the user could put a `secret` and a
   `home-key` of its own in the state directory, which would skip the
   keychain and the check below.
-  The item also holds the hash of the config login wrote, with the state
-  directory's real path: `config.json` is a plain file any program of the
-  user can change, as to name another backend or provider, or copy from
-  another home's state directory on the same Mac.
-  So `lexebot run` and `logout` refuse a config that differs, or sits in
-  another directory, and `lexebot status` says it was changed.
+  The item also holds the hash of the bytes login wrote to `config.json`,
+  with the state directory's real path: `config.json` is a plain file any
+  program of the user can change, as to name another backend or provider,
+  or copy from another home's state directory on the same Mac.
+  So `lexebot run` refuses a config that differs, or sits in another
+  directory, and `lexebot status` says it was changed.
+  `lexebot logout` still logs the home out with the account's password,
+  once it has said that the config was changed and named the backend the
+  password goes to, and reads nothing from that backend before.
+  As the hash is of the bytes, a later `lexebot` that serializes the config
+  otherwise still takes the file an earlier one wrote.
 - Linux: files only the user can read.
   The Secret Service answers any program of the user over its session bus,
   without asking, so it would add nothing, and so would a hash of the
@@ -591,7 +596,8 @@ What tests can't run, as it needs the login keychain or a macOS build:
   `lexebot status` and `lexebot run` read it with no dialog, and so does the
   service that `lexebot install` starts.
   A `provider_url` changed in `config.json` makes `status` say `CHANGED`,
-  and `run` exit 0 at once.
+  `run` exit 0 at once, and `logout` say so before it asks for the
+  password.
   A second `lexebot run` beside the service's says another runs the home, and
   exits 0.
   `lexebot logout` stops the service, or a `lexebot run` started by hand

@@ -15,8 +15,9 @@ use crate::{
     backend::Backend,
     local,
     login::{self, Found, Leaving, Locked, Login, SignInBy, Unfinished},
-    start::{self, AnotherRuns, RunLock},
+    start::{self, AnotherRuns, MachineConfig, RunLock},
     test_utils::backend::Password,
+    vault::Changed,
 };
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -89,7 +90,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("already home"), "{error}");
-    assert_eq!(start::read_machine_config(&dir).unwrap(), config);
+    assert_eq!(start::read_machine_config(&dir).unwrap().config, config);
     assert_eq!(backend.log().len(), 1);
 
     // The home runs.
@@ -181,6 +182,54 @@ async fn logout_retires_only_this_machine() {
     assert!(!dir.exists());
     assert_eq!(backend.log().len(), records);
     assert!(backend.homes().contains_key(&config.home));
+}
+
+/// A home whose `config.json` isn't what its keychain item vouches for, as
+/// when the file was changed outside `lexebot`, or an earlier `lexebot`
+/// made the item, doesn't start. Logout still retires it with the
+/// password, reading nothing from the backend before, and leaves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_goes_through_a_changed_config() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    start::create_state_dir(&dir).unwrap();
+    let locked = Locked::take(&dir, VaultKind::ItemFile).unwrap();
+    let config = login::login(
+        &locked,
+        &options(&backend),
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap();
+    drop(Start::machine(&dir, VaultKind::ItemFile).unwrap());
+
+    let changed = HomeConfig {
+        provider_url: "https://elsewhere.example/v1".to_owned(),
+        ..config.clone()
+    };
+    let path = dir.join(start::MachineFiles::CONFIG);
+    fs::write(&path, serde_json::to_vec_pretty(&changed).unwrap()).unwrap();
+    let error = Start::machine(&dir, VaultKind::ItemFile).err().unwrap();
+    assert!(error.is::<Changed>(), "{error:#}");
+    let leaving = Leaving::read(&locked).await.unwrap();
+    assert!(leaving.changed);
+    assert!(leaving.kept.is_ok());
+    assert!(leaving.named.is_none());
+
+    let retiring = leaving.check(&password).await.unwrap();
+    assert!(retiring.retire().await.unwrap());
+    retiring.delete().await.unwrap();
+    login::forget(&locked, &leaving.config).unwrap();
+    assert!(!dir.exists());
+    assert!(backend.homes().is_empty());
+    let model = test_utils::model(&backend, &account);
+    assert!(model.home(&config.home).unwrap().retired);
 }
 
 /// Logout retires this machine's home whole, as a later device last wrote
@@ -348,7 +397,7 @@ async fn an_unfinished_login_finishes() {
             .unwrap();
         backend.refuse_puts(0);
         assert_eq!(config, unfinished.config);
-        assert_eq!(login::find(&locked).unwrap(), Found::Home(config));
+        assert_eq!(login::find(&locked).unwrap(), found_home(config));
         assert_eq!(backend.log().len(), records);
         let model = test_utils::model(&backend, &account);
         let named = model.home(&home).unwrap();
@@ -390,7 +439,7 @@ async fn a_login_cut_short_recovers() {
     let finished = login::finish(&locked, &unfinished, &password)
         .await
         .unwrap();
-    assert_eq!(login::find(&locked).unwrap(), Found::Home(finished));
+    assert_eq!(login::find(&locked).unwrap(), found_home(finished));
 
     // Its record written, and half its secrets.
     let dir = temp.path().join("cut");
@@ -483,6 +532,12 @@ async fn a_refused_login_is_undone() {
 fn lock(dir: &Path) -> Locked {
     start::create_state_dir(dir).unwrap();
     Locked::take(dir, VaultKind::Files).unwrap()
+}
+
+/// What a state directory holds once login wrote `config` there.
+fn found_home(config: HomeConfig) -> Found {
+    let json = serde_json::to_vec_pretty(&config).unwrap();
+    Found::Home(MachineConfig { config, json })
 }
 
 /// A wrong password, an account that doesn't exist, a backend that unlocks

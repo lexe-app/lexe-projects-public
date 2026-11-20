@@ -18,9 +18,12 @@
 //! `config.json` is a plain file, which any program of the user can change,
 //! as to name another backend or provider, or copy from another home's
 //! state directory on the same Mac. The keychain's item also holds the hash
-//! of the config login wrote and of its state directory's real path, and a
-//! config that differs, or sits elsewhere, is refused. Files would add
-//! nothing: whoever can change `config.json` can read the files beside it.
+//! of the bytes login wrote there and of its state directory's real path,
+//! and a config that differs, or sits elsewhere, is refused. It hashes the
+//! bytes, not the config as parsed, so that a later `lexebot` that
+//! serializes `HomeConfig` otherwise still takes what an earlier one wrote.
+//! Files would add nothing: whoever can change `config.json` can read the
+//! files beside it.
 
 use std::{
     fs,
@@ -32,7 +35,6 @@ use std::{
 
 use anyhow::{Context, ensure};
 use lexe_bot_core::{
-    api::HomeConfig,
     ids::HomeId,
     keys::{AgentSecret, HomeKey},
 };
@@ -50,6 +52,10 @@ pub enum VaultKind {
     /// Files in each home's state directory, even on macOS, for tests,
     /// which must leave the login keychain alone.
     Files,
+    /// The keychain's item, and its check, in a file in each home's state
+    /// directory, for tests of the check.
+    #[cfg(test)]
+    ItemFile,
 }
 
 /// Where one home's secrets rest. See the module docs.
@@ -60,6 +66,10 @@ pub enum Vault {
     Keychain { home: HomeId, dir: PathBuf },
     /// Files in the state directory.
     Files { dir: PathBuf },
+    /// The keychain's item for the home in a file of `dir`, its state
+    /// directory.
+    #[cfg(test)]
+    ItemFile { home: HomeId, dir: PathBuf },
 }
 
 /// What a machine home keeps in its vault.
@@ -73,11 +83,12 @@ impl Vault {
     /// Where home `home`, whose state directory is `state_dir`, keeps its
     /// secrets, in a vault of kind `kind`.
     pub fn of(kind: VaultKind, state_dir: &Path, home: HomeId) -> Self {
+        let dir = state_dir.to_owned();
         match kind {
             VaultKind::Platform => Self::platform(state_dir, home),
-            VaultKind::Files => Self::Files {
-                dir: state_dir.to_owned(),
-            },
+            VaultKind::Files => Self::Files { dir },
+            #[cfg(test)]
+            VaultKind::ItemFile => Self::ItemFile { home, dir },
         }
     }
 
@@ -94,26 +105,30 @@ impl Vault {
         }
     }
 
-    /// Keeps `kept` for the home `config` describes.
-    pub fn store(
-        &self,
-        kept: &Kept,
-        config: &HomeConfig,
-    ) -> anyhow::Result<()> {
+    /// Keeps `kept` for the home whose `config.json` will hold
+    /// `config_json`.
+    pub fn store(&self, kept: &Kept, config_json: &[u8]) -> anyhow::Result<()> {
         match self {
             Self::Keychain { home, dir } =>
-                keychain::store(home, dir, kept, config),
+                keychain::store(home, &item::make(kept, config_json, dir)?),
             Self::Files { dir } => files::store(dir, kept),
+            #[cfg(test)]
+            Self::ItemFile { dir, .. } =>
+                item_file::store(dir, &item::make(kept, config_json, dir)?),
         }
     }
 
-    /// What is kept for the home `config` describes. Fails with [`Changed`]
-    /// if the keychain kept it for another config.
-    pub fn load(&self, config: &HomeConfig) -> anyhow::Result<Kept> {
-        match self {
-            Self::Keychain { home, dir } => keychain::load(home, dir, config),
-            Self::Files { dir } => files::load(dir),
-        }
+    /// What is kept for the home whose `config.json` holds `config_json`.
+    /// Fails with [`Changed`] if the keychain kept it for other bytes, or
+    /// another state directory.
+    pub fn load(&self, config_json: &[u8]) -> anyhow::Result<Kept> {
+        self.read(Some(config_json))
+    }
+
+    /// What is kept, whatever `config.json` holds: for a logout, which
+    /// checks it against the account's password instead.
+    pub fn load_unchecked(&self) -> anyhow::Result<Kept> {
+        self.read(None)
     }
 
     /// Removes what is kept, if anything is.
@@ -121,6 +136,20 @@ impl Vault {
         match self {
             Self::Keychain { home, .. } => keychain::remove(home),
             Self::Files { dir } => files::remove(dir),
+            #[cfg(test)]
+            Self::ItemFile { dir, .. } => item_file::remove(dir),
+        }
+    }
+
+    /// What is kept, checked against `config_json` if given.
+    fn read(&self, config_json: Option<&[u8]>) -> anyhow::Result<Kept> {
+        match self {
+            Self::Keychain { home, dir } =>
+                item::open(home, &keychain::read(home)?, dir, config_json),
+            Self::Files { dir } => files::load(dir),
+            #[cfg(test)]
+            Self::ItemFile { home, dir } =>
+                item::open(home, &item_file::read(dir)?, dir, config_json),
         }
     }
 }
@@ -135,12 +164,13 @@ pub struct Refused {
     why: String,
 }
 
-/// `config.json` differs from the config the keychain's item was kept for,
+/// `config.json` differs from the bytes the keychain's item was kept for,
 /// or sits in another state directory.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "config.json was changed outside lexebot: it isn't what login wrote for \
-     home {0} in this directory, so lexebot won't use it"
+     home {0} in this directory, so lexebot won't use it; `lexebot logout` \
+     logs the home out with the account's password"
 )]
 pub struct Changed(HomeId);
 
@@ -223,6 +253,72 @@ mod files {
     }
 }
 
+/// The keychain's item of a home: its secrets, and what they were kept for.
+mod item {
+    use lexe_byte_array::ByteArray;
+    use lexe_hex::hex;
+    use lexe_sha256::sha256;
+    use secrecy::{ExposeSecret, SecretVec};
+
+    use super::*;
+
+    /// What an item holds: `K` is [`Kept`], or a reference to it.
+    #[derive(Serialize, Deserialize)]
+    struct Item<K> {
+        #[serde(flatten)]
+        kept: K,
+        /// What it vouches for, as [`vouched`] hashes it.
+        vouched: String,
+    }
+
+    /// The item that keeps `kept` for `config_json` in the state directory
+    /// `dir`.
+    pub(super) fn make(
+        kept: &Kept,
+        config_json: &[u8],
+        dir: &Path,
+    ) -> anyhow::Result<SecretVec<u8>> {
+        let item = Item {
+            kept,
+            vouched: vouched(config_json, dir)?,
+        };
+        Ok(SecretVec::new(serde_json::to_vec(&item)?))
+    }
+
+    /// What home `home`'s `item` keeps. Fails with [`Changed`] unless it
+    /// was kept for `config_json`, if given, in the state directory `dir`.
+    pub(super) fn open(
+        home: &HomeId,
+        item: &SecretVec<u8>,
+        dir: &Path,
+        config_json: Option<&[u8]>,
+    ) -> anyhow::Result<Kept> {
+        let item = serde_json::from_slice::<Item<Kept>>(item.expose_secret())
+            .with_context(|| {
+            format!("The keychain's item for home {home} is malformed")
+        })?;
+        if let Some(config_json) = config_json {
+            ensure!(item.vouched == vouched(config_json, dir)?, Changed(*home));
+        }
+        Ok(item.kept)
+    }
+
+    /// What an item vouches for, hashed: `config_json`, the bytes of
+    /// `config.json`, in the state directory `dir`, by its real path, which
+    /// a NUL ends, as no path holds one.
+    pub(super) fn vouched(
+        config_json: &[u8],
+        dir: &Path,
+    ) -> anyhow::Result<String> {
+        use std::os::unix::ffi::OsStrExt;
+        let state_dir = fs::canonicalize(dir)
+            .with_context(|| format!("Failed to resolve {}", dir.display()))?;
+        let state_dir = state_dir.as_os_str().as_bytes();
+        let digest = sha256::digest_many(&[state_dir, &[0], config_json]);
+        Ok(hex::encode(&digest.to_array()))
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod keychain {
     use secrecy::{ExposeSecret, SecretVec};
@@ -235,57 +331,32 @@ mod keychain {
     /// What the keychain answers for an item it doesn't have.
     const NOT_FOUND: i32 = -25300;
 
-    fn item(home: &HomeId) -> PasswordOptions {
+    fn options(home: &HomeId) -> PasswordOptions {
         PasswordOptions::new_generic_password(SERVICE, &home.to_string())
-    }
-
-    /// What an item holds: `K` is [`Kept`], or a reference to it.
-    #[derive(Serialize, Deserialize)]
-    struct Item<K> {
-        #[serde(flatten)]
-        kept: K,
-        /// What it vouches for, as [`vouched`] hashes it.
-        vouched: String,
     }
 
     pub(super) fn store(
         home: &HomeId,
-        dir: &Path,
-        kept: &Kept,
-        config: &HomeConfig,
+        item: &SecretVec<u8>,
     ) -> anyhow::Result<()> {
-        let held = Item {
-            kept,
-            vouched: vouched(config, dir)?,
-        };
-        let json = SecretVec::new(serde_json::to_vec(&held)?);
-        let mut item = item(home);
-        item.set_label(&label(home));
-        passwords::set_generic_password_options(json.expose_secret(), item)
+        let mut options = options(home);
+        options.set_label(&label(home));
+        passwords::set_generic_password_options(item.expose_secret(), options)
             .context("Failed to keep the home's secrets in the keychain")
     }
 
-    pub(super) fn load(
-        home: &HomeId,
-        dir: &Path,
-        config: &HomeConfig,
-    ) -> anyhow::Result<Kept> {
-        let json =
-            passwords::generic_password(item(home)).map_err(|e| Refused {
+    pub(super) fn read(home: &HomeId) -> anyhow::Result<SecretVec<u8>> {
+        let item = passwords::generic_password(options(home)).map_err(|e| {
+            Refused {
                 home: *home,
                 why: e.to_string(),
-            })?;
-        let json = SecretVec::new(json);
-        let held = serde_json::from_slice::<Item<Kept>>(json.expose_secret())
-            .with_context(|| {
-            format!("The keychain's item for home {home} is malformed")
+            }
         })?;
-        ensure!(held.vouched == vouched(config, dir)?, Changed(*home));
-        Ok(held.kept)
+        Ok(SecretVec::new(item))
     }
 
     pub(super) fn remove(home: &HomeId) -> anyhow::Result<()> {
-        match passwords::delete_generic_password_options(item(home)) {
+        match passwords::delete_generic_password_options(options(home)) {
             Err(e) if e.code() == NOT_FOUND => Ok(()),
             result => result.with_context(|| {
                 format!(
@@ -304,46 +375,19 @@ fn label(home: &HomeId) -> String {
     format!("lexe.bot home {home} (lexebot never asks for this: deny)")
 }
 
-/// What the keychain's item of a home vouches for, hashed: `config`, in the
-/// state directory `dir`, by its real path.
-#[cfg(any(target_os = "macos", test))]
-fn vouched(config: &HomeConfig, dir: &Path) -> anyhow::Result<String> {
-    use lexe_byte_array::ByteArray;
-    use lexe_hex::hex;
-    use lexe_sha256::sha256;
-
-    #[derive(Serialize)]
-    struct Vouched<'a> {
-        config: &'a HomeConfig,
-        state_dir: &'a Path,
-    }
-    let state_dir = &fs::canonicalize(dir)
-        .with_context(|| format!("Failed to resolve {}", dir.display()))?;
-    let json = serde_json::to_vec(&Vouched { config, state_dir })?;
-    Ok(hex::encode(&sha256::digest(&json).to_array()))
-}
-
 /// No keychain: [`Vault::platform`] picks files here.
 #[cfg(not(target_os = "macos"))]
 mod keychain {
     use anyhow::bail;
+    use secrecy::SecretVec;
 
     use super::*;
 
-    pub(super) fn store(
-        _: &HomeId,
-        _: &Path,
-        _: &Kept,
-        _: &HomeConfig,
-    ) -> anyhow::Result<()> {
+    pub(super) fn store(_: &HomeId, _: &SecretVec<u8>) -> anyhow::Result<()> {
         bail!("This platform has no keychain")
     }
 
-    pub(super) fn load(
-        _: &HomeId,
-        _: &Path,
-        _: &HomeConfig,
-    ) -> anyhow::Result<Kept> {
+    pub(super) fn read(_: &HomeId) -> anyhow::Result<SecretVec<u8>> {
         bail!("This platform has no keychain")
     }
 
@@ -352,11 +396,37 @@ mod keychain {
     }
 }
 
+/// The keychain's item in a file of the state directory, for tests.
+#[cfg(test)]
+mod item_file {
+    use secrecy::{ExposeSecret, SecretVec};
+
+    use super::*;
+
+    const NAME: &str = "keychain-item.json";
+
+    pub(super) fn store(
+        dir: &Path,
+        item: &SecretVec<u8>,
+    ) -> anyhow::Result<()> {
+        Ok(fs::write(dir.join(NAME), item.expose_secret())?)
+    }
+
+    pub(super) fn read(dir: &Path) -> anyhow::Result<SecretVec<u8>> {
+        Ok(SecretVec::new(fs::read(dir.join(NAME))?))
+    }
+
+    pub(super) fn remove(dir: &Path) -> anyhow::Result<()> {
+        start::remove_file(&dir.join(NAME))
+    }
+}
+
 #[cfg(test)]
 mod test {
-    use lexe_bot_core::ids::AccountNumber;
+    use lexe_bot_core::{api::HomeConfig, ids::AccountNumber};
     use lexe_crypto::{ed25519, rng::SysRng};
     use secrecy::{ExposeSecret, Secret};
+    use serde_json::json;
 
     use super::*;
 
@@ -376,41 +446,28 @@ mod test {
     fn files_keep_secrets() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let home = HomeId::from_rng(&mut SysRng::new());
-        let kept = || Kept {
-            secret: AgentSecret::new(Secret::new([3; 32])),
-            home_key: HomeKey::new(Secret::new([4; 32])),
-        };
         let files = Vault::Files {
             dir: dir.path().to_owned(),
         };
-        let config = HomeConfig {
-            config_version: 0,
-            backend_url: "https://app.lexe.bot".to_owned(),
-            provider_url: "https://inference.example/v1".to_owned(),
-            home,
-            account: AccountNumber::new(1_234_567_894).unwrap(),
-            account_pk: ed25519::PublicKey::new([2; 32]),
-            connect_url: None,
-        };
-        files.store(&kept(), &config).unwrap();
-        let loaded = files.load(&config).unwrap();
+        let json = serde_json::to_vec(&config(home())).unwrap();
+        files.store(&kept(), &json).unwrap();
+        let loaded = files.load(&json).unwrap();
         assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
         assert_eq!(loaded.home_key.expose_secret(), &[4; 32]);
         let secret = dir.path().join(MachineFiles::SECRET);
         let mode = fs::metadata(&secret).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert!(files.store(&kept(), &config).is_err());
+        assert!(files.store(&kept(), &json).is_err());
 
         files.remove().unwrap();
-        assert!(files.load(&config).is_err());
+        assert!(files.load(&json).is_err());
         assert!(!secret.exists());
         files.remove().unwrap();
 
         // A failed write leaves none.
         let home_key = dir.path().join(MachineFiles::HOME_KEY);
         fs::create_dir(&home_key).unwrap();
-        assert!(files.store(&kept(), &config).is_err());
+        assert!(files.store(&kept(), &json).is_err());
         assert!(!secret.exists());
         assert!(home_key.is_dir());
     }
@@ -420,7 +477,7 @@ mod test {
     #[test]
     fn files_dont_choose_the_vault() {
         let dir = tempfile::tempdir().unwrap();
-        let home = HomeId::from_rng(&mut SysRng::new());
+        let home = home();
         for name in [MachineFiles::SECRET, MachineFiles::HOME_KEY] {
             fs::write(dir.path().join(name), "00").unwrap();
         }
@@ -436,6 +493,49 @@ mod test {
         assert_eq!(Vault::platform(dir.path(), home), expected);
     }
 
+    /// The hash an item keeps for `config.json`'s bytes and the state
+    /// directory, which no release may change: every item an earlier
+    /// `lexebot` made would stop matching, and its home with it.
+    #[test]
+    fn what_an_item_vouches_for_is_pinned() {
+        let json = br#"{"backend_url":"https://app.lexe.bot"}"#;
+        // The root is its own real path everywhere.
+        let vouched = item::vouched(json, Path::new("/")).unwrap();
+        assert_eq!(
+            vouched,
+            "294d8632fe615acc5a6e8533cb18f19dd3e71231077d327959f93f7baab3e732",
+        );
+    }
+
+    /// An item vouches for `config.json` as login wrote it, byte for byte,
+    /// so a build that would write the same config otherwise, as a later
+    /// one may, still takes it. Other bytes are refused, unless unchecked.
+    #[test]
+    fn an_item_vouches_for_the_bytes_login_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home();
+        // Compact, in another order, with a field this build doesn't know.
+        let mut written = serde_json::to_value(config(home)).unwrap();
+        written["later"] = json!(true);
+        let written = serde_json::to_vec(&written).unwrap();
+        let read = serde_json::from_slice::<HomeConfig>(&written).unwrap();
+        let rewritten = serde_json::to_vec_pretty(&read).unwrap();
+        assert_ne!(written, rewritten);
+
+        let vault = Vault::of(VaultKind::ItemFile, dir.path(), home);
+        vault.store(&kept(), &written).unwrap();
+        let loaded = vault.load(&written).unwrap();
+        assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
+        assert_eq!(loaded.home_key.expose_secret(), &[4; 32]);
+        let refused = vault.load(&rewritten).err().unwrap();
+        assert!(refused.is::<Changed>(), "{refused:#}");
+        let loaded = vault.load_unchecked().unwrap();
+        assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
+
+        vault.remove().unwrap();
+        assert!(vault.load_unchecked().is_err());
+    }
+
     /// The keychain's item vouches for a config only in the state directory
     /// login wrote it to, however that is named, so that one copied from
     /// another home's directory is refused.
@@ -447,17 +547,32 @@ mod test {
         fs::create_dir(&b).unwrap();
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&a, &link).unwrap();
-        let config = HomeConfig {
+        let json = serde_json::to_vec(&config(home())).unwrap();
+        let vouched = |dir: &Path| item::vouched(&json, dir).unwrap();
+        assert_eq!(vouched(&a), vouched(&link));
+        assert_ne!(vouched(&a), vouched(&b));
+    }
+
+    fn home() -> HomeId {
+        HomeId::from_rng(&mut SysRng::new())
+    }
+
+    fn kept() -> Kept {
+        Kept {
+            secret: AgentSecret::new(Secret::new([3; 32])),
+            home_key: HomeKey::new(Secret::new([4; 32])),
+        }
+    }
+
+    fn config(home: HomeId) -> HomeConfig {
+        HomeConfig {
             config_version: 0,
             backend_url: "https://app.lexe.bot".to_owned(),
             provider_url: "https://inference.example/v1".to_owned(),
-            home: HomeId::from_rng(&mut SysRng::new()),
+            home,
             account: AccountNumber::new(1_234_567_894).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),
             connect_url: None,
-        };
-        let vouched = |dir: &Path| vouched(&config, dir).unwrap();
-        assert_eq!(vouched(&a), vouched(&link));
-        assert_ne!(vouched(&a), vouched(&b));
+        }
     }
 }

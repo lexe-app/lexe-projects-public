@@ -36,7 +36,7 @@ use crate::{
     login::{self, Found, Leaving, Locked, Login, SignInBy, Unfinished},
     memory,
     service::{Service, Unit},
-    start::{self, MachineFiles, RunLock},
+    start::{self, MachineConfig, MachineFiles, RunLock},
     time,
     vault::{Changed, Vault, VaultKind},
 };
@@ -244,8 +244,8 @@ pub async fn login(
     start::create_state_dir(state_dir)?;
     let locked = Locked::take(state_dir, vault_kind)?;
     let (config, name) = match login::find(&locked)? {
-        Found::Home(config) =>
-            return Err(login::already_home(&locked, &config)),
+        Found::Home(home) =>
+            return Err(login::already_home(&locked, &home.config)),
         Found::Unfinished(unfinished) => {
             let Unfinished { config, name, .. } = &unfinished;
             let HomeConfig {
@@ -350,11 +350,16 @@ pub async fn logout(
         return Ok(());
     }
     let name = match &leaving.named {
-        Some(named) => format!("\"{}\"", helpers::shown(&named.name)),
-        None => "which the log doesn't name".to_owned(),
+        Some(named) => format!(", \"{}\"", helpers::shown(&named.name)),
+        None if leaving.changed => String::new(),
+        None => ", which the log doesn't name".to_owned(),
     };
-    println!("Logging home {home} of account {account}, {name},");
+    println!("Logging home {home} of account {account}{name},");
     println!("out of {backend_url}.");
+    if leaving.changed {
+        println!("config.json was changed outside lexebot: give the password");
+        println!("only if that is the backend you logged in to.");
+    }
     let password = helpers::ask_password()?;
     let retiring = leaving.check(&password).await?;
     let _stopped = helpers::stop_home(&service, state_dir).await?;
@@ -415,11 +420,11 @@ pub async fn status(
 ) -> anyhow::Result<()> {
     // It reads the home's secrets from the vault.
     memory::guard()?;
-    let config = start::read_machine_config(state_dir)?;
+    let MachineConfig { config, json } = start::read_machine_config(state_dir)?;
     let service = Service::of(state_dir, service)?;
     println!("home      {}", config.home);
     println!("account   {}", config.account);
-    if let Err(e) = Vault::of(vault_kind, state_dir, config.home).load(&config)
+    if let Err(e) = Vault::of(vault_kind, state_dir, config.home).load(&json)
         && e.is::<Changed>()
     {
         println!("CHANGED   {e}");

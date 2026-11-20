@@ -48,7 +48,7 @@ use serde_json::Map;
 use crate::{
     backend::{self, Backend, BackendError},
     log::HomeLog,
-    start::{self, Limits, MachineFiles},
+    start::{self, Limits, MachineConfig, MachineFiles},
     time,
     vault::{Changed, Kept, Vault, VaultKind},
 };
@@ -211,7 +211,7 @@ pub struct Unfinished {
 pub enum Found {
     Nothing,
     Unfinished(Unfinished),
-    Home(HomeConfig),
+    Home(MachineConfig),
 }
 
 /// What the state directory `locked` holds, once it has cleared what a
@@ -225,7 +225,7 @@ pub fn find(locked: &Locked) -> anyhow::Result<Found> {
     let config = state_dir.join(MachineFiles::CONFIG);
     if config.exists() {
         match start::read_machine_config(state_dir) {
-            Ok(config) => return Ok(Found::Home(config)),
+            Ok(home) => return Ok(Found::Home(home)),
             Err(_) if matches!(helpers::marker(state_dir), Ok(Some(_))) =>
                 start::remove_file(&config)?,
             Err(e) => return Err(e),
@@ -275,7 +275,7 @@ pub async fn login(
 ) -> anyhow::Result<HomeConfig> {
     match find(locked)? {
         Found::Nothing => (),
-        Found::Home(config) => return Err(already_home(locked, &config)),
+        Found::Home(home) => return Err(already_home(locked, &home.config)),
         Found::Unfinished(Unfinished { config, .. }) => bail!(
             "A login of home {} is unfinished; `lexebot login` finishes it",
             config.home,
@@ -325,7 +325,8 @@ pub async fn login(
         return Err(helpers::undo(locked, None, e));
     }
     let vault = locked.vault(home);
-    if let Err(e) = vault.store(&kept, &unfinished.config) {
+    let json = helpers::config_json(&unfinished.config);
+    if let Err(e) = vault.store(&kept, &json) {
         return Err(helpers::undo(locked, None, e));
     }
     unfinished.kept = true;
@@ -346,7 +347,8 @@ pub async fn finish(
     let config = &unfinished.config;
     ensure_private(&config.provider_url)?;
     let (account_key, secret) = helpers::unlocked(config, password).await?;
-    let kept = locked.vault(config.home).load(config)?;
+    let json = helpers::config_json(config);
+    let kept = locked.vault(config.home).load(&json)?;
     helpers::ensure_same(&kept, &secret)?;
     helpers::add(locked, unfinished, account_key, &kept, true).await
 }
@@ -357,7 +359,11 @@ pub struct Leaving {
     pub config: HomeConfig,
     /// What this machine keeps for it, or why it can't read it.
     pub kept: anyhow::Result<Kept>,
-    /// Its `home` record, if the log names it, as read with `kept`.
+    /// Whether `config.json` was changed outside `lexebot`, which leaves
+    /// only the password to show that the home is this machine's.
+    pub changed: bool,
+    /// Its `home` record, if the log names it, as read with `kept`. Not
+    /// read for a changed config, whose backend the user hasn't seen yet.
     pub named: Option<Home>,
     /// Whether the backend said, as the log was read, that the account was
     /// deleted, which leaves nothing to retire.
@@ -378,9 +384,12 @@ impl Leaving {
     /// The home of the state directory `locked` holds, or of the login
     /// begun there, as this machine keeps it and the log names it.
     pub async fn read(locked: &Locked) -> anyhow::Result<Self> {
-        let config = match find(locked)? {
-            Found::Home(config) => config,
-            Found::Unfinished(Unfinished { config, .. }) => config,
+        let (config, json) = match find(locked)? {
+            Found::Home(MachineConfig { config, json }) => (config, json),
+            Found::Unfinished(Unfinished { config, .. }) => {
+                let json = helpers::config_json(&config);
+                (config, json)
+            }
             Found::Nothing => {
                 let dir = locked.dir();
                 let shown = dir.display();
@@ -396,19 +405,20 @@ impl Leaving {
             }
         };
         ensure_private(&config.backend_url)?;
-        let kept = match locked.vault(config.home).load(&config) {
-            // Logs out no home whose config changed outside `lexebot`.
-            Err(e) if e.is::<Changed>() => return Err(e),
-            kept => kept,
+        let vault = locked.vault(config.home);
+        let (kept, changed) = match vault.load(&json) {
+            Err(e) if e.is::<Changed>() => (vault.load_unchecked(), true),
+            kept => (kept, false),
         };
         let named = match &kept {
-            Ok(kept) => helpers::named(&config, &kept.secret).await,
-            Err(_) => Ok(None),
+            Ok(kept) if !changed => helpers::named(&config, &kept.secret).await,
+            _ => Ok(None),
         };
         let deleted = named.as_ref().is_err_and(backend::says_deleted);
         Ok(Self {
             config,
             kept,
+            changed,
             named: named.ok().flatten(),
             deleted,
         })
@@ -773,13 +783,19 @@ mod helpers {
         }
 
         let state_dir = locked.dir();
-        let json = serde_json::to_vec_pretty(config)?;
+        let json = config_json(config);
         let path = state_dir.join(MachineFiles::CONFIG);
         start::create_whole(&path, &json)
             .with_context(|| format!("Failed to write {}", path.display()))
             .map_err(unfinished_error)?;
         start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
         Ok(config.clone())
+    }
+
+    /// The bytes login writes to `config.json` for `config`, which the
+    /// vault vouches for.
+    pub(super) fn config_json(config: &HomeConfig) -> Vec<u8> {
+        serde_json::to_vec_pretty(config).expect("Serializes")
     }
 
     /// Why adding a home failed: the backend surely refused it, or anything
