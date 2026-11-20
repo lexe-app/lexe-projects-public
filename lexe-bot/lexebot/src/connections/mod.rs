@@ -87,8 +87,8 @@ pub trait ConnectionSource: Send + Sync {
         grant: Grant,
     ) -> Option<String>;
 
-    /// Why the home connects nothing now, if it doesn't: a machine home, or
-    /// one whose vault is unavailable.
+    /// Why the home connects nothing now, if it doesn't: a machine home, one
+    /// whose vault is unavailable, or one with no provider to connect.
     fn unavailable(&self) -> Option<String>;
 
     /// The connection for `grant`: the one at `account`, an address, or else
@@ -1032,7 +1032,10 @@ impl ConnectionSource for Connections {
     }
 
     fn unavailable(&self) -> Option<String> {
-        self.closed()
+        self.closed().or_else(|| {
+            let why = "This lexe.bot can't connect mail or calendar yet";
+            self.providers.is_empty().then(|| why.to_owned())
+        })
     }
 }
 

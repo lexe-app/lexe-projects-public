@@ -518,6 +518,34 @@ async fn an_offer_goes_on_after_a_restart() {
     running.stop().await;
 }
 
+/// A home with no provider to connect shows no card: the offer answers at
+/// once that nothing connects mail there, and the turn goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_provider_an_offer_says_so() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let endpoint = ScriptedEndpoint::start(offering("Not yet, then")).await;
+    let running = world.start_agent(&endpoint).await;
+    let none = ConnectionsState::Ready {
+        providers: Vec::new(),
+    };
+    Client::new(&running).connections(none).await;
+
+    let chat = chat_id();
+    world.new_chat(chat, "Read my mail");
+    let why = "error o1: Nothing connects the user's mail on this home: This \
+               lexe.bot can't connect mail or calendar yet";
+    let expected = [
+        "user: Read my mail",
+        "assistant: ",
+        "call o1",
+        why,
+        "assistant: Not yet, then",
+    ];
+    world.path_is(chat, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 // --- Helpers --- //
 
 /// A cloud home's world, whose backend gives Google's client, and whose
