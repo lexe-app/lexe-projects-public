@@ -4,7 +4,7 @@
 use std::{fs, time::Instant};
 
 use axum::extract::ws;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, future};
 use lexe_bot_core::{
     api::TokenMessage,
     ids::WriterId,
@@ -25,6 +25,7 @@ use super::*;
 use crate::{
     cli::Connection,
     local::{LocalReply, LocalRequest, ToCli},
+    relay,
     start::MachineFiles,
     test_utils::backend::Route,
     time,
@@ -138,10 +139,10 @@ fn device_seed() -> [u8; 32] {
     SysRng::new().gen_bytes()
 }
 
-/// Whether `socket` closes within `within`.
+/// Whether `socket` closes by `deadline`.
 async fn closes(
     socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
-    within: Duration,
+    deadline: tokio::time::Instant,
 ) -> bool {
     let closed = async {
         loop {
@@ -151,7 +152,7 @@ async fn closes(
             }
         }
     };
-    tokio::time::timeout(within, closed).await.is_ok()
+    tokio::time::timeout_at(deadline, closed).await.is_ok()
 }
 
 /// The relay's sessions are bounded: once 16 haven't passed their `Auth`,
@@ -161,14 +162,23 @@ async fn closes(
 async fn relay_sessions_are_bounded() {
     let world = World::new(HomeKind::Cloud).await;
     let (running, _) = world.start(Vec::new()).await;
-    let mut silent = Vec::new();
-    for _ in 0..16 {
-        silent.push(RelayClient::open(&world).await);
+    let opened = tokio::time::Instant::now();
+    let mut sockets = Vec::new();
+    for _ in 0..17 {
+        sockets.push(RelayClient::open(&world).await);
     }
-    let mut over = RelayClient::open(&world).await;
-    assert!(closes(&mut over, Duration::from_millis(250)).await);
-    for socket in &mut silent {
-        assert!(closes(socket, Duration::from_secs(2)).await);
+
+    // A session's deadline starts at its `Open`, so none ends before
+    // `AUTH_DEADLINE` has passed since `opened`, and a socket closed by
+    // then was turned away by the cap. The backend may forward the `Open`s
+    // out of order, so that can be any one of them.
+    let by = opened + relay::AUTH_DEADLINE;
+    assert!(tokio::time::Instant::now() < by, "Opening took too long");
+    let turned_away =
+        future::join_all(sockets.iter_mut().map(|s| closes(s, by))).await;
+    assert_eq!(turned_away.iter().filter(|closed| **closed).count(), 1);
+    for (socket, turned_away) in sockets.iter_mut().zip(turned_away) {
+        assert!(turned_away || closes(socket, by + PATIENCE).await);
     }
 
     let mut client = RelayClient::connect(&world, device_key()).await;

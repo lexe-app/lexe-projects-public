@@ -45,9 +45,11 @@ const PING_INTERVAL: Duration = if cfg!(test) {
 const MAX_SESSIONS: usize = 64;
 /// How many of them may not yet have passed their `Auth`.
 const MAX_UNAUTHENTICATED: usize = 16;
-/// How long a session has for its handshake and its `Auth`.
-const AUTH_DEADLINE: Duration = if cfg!(test) {
-    Duration::from_millis(500)
+/// How long a session has for its handshake and its `Auth`. In tests, long
+/// enough for a busy machine to open more sessions than the cap before the
+/// first one's deadline passes.
+pub(crate) const AUTH_DEADLINE: Duration = if cfg!(test) {
+    Duration::from_secs(5)
 } else {
     Duration::from_secs(10)
 };
