@@ -1164,7 +1164,50 @@ mod helpers {
 mod test {
     use std::fs;
 
+    use lexe_bot_core::log::samples::Sample;
+
     use super::*;
+    use crate::test_utils::backend::FakeBackend;
+
+    /// Every sample log of the core's reads, through a home's log, to the
+    /// summary beside it, and again from the replica, which kept only the
+    /// hashes of the records that were dropped.
+    #[tokio::test]
+    async fn reads_the_sample_logs() {
+        for sample in Sample::all() {
+            let fake = FakeBackend::start().await;
+            let entries = sample.entries.iter();
+            let sealed = entries.map(|(_, data)| SealedRecord(data.clone()));
+            fake.append(sealed.collect());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("replica");
+            let agent = sample.bot_seed().derive_agent_secret();
+            let open = async || {
+                let backend =
+                    Backend::new(&fake.url, agent.derive_agent_key_pair());
+                HomeLog::open(
+                    WriterId::from_array([0x99; 16]),
+                    HomeKey::from_rng(&mut SysRng::new()),
+                    sample.log_key(),
+                    sample.account_pk(),
+                    Arc::new(backend),
+                    Some(Replica::open(&path).unwrap()),
+                    Limits::default(),
+                )
+                .await
+                .unwrap()
+            };
+            let name = &sample.name;
+
+            let log = open().await;
+            let read = log.read(|model| sample.summarize(model));
+            assert_eq!(read, sample.summary, "{name}");
+            drop(log);
+            let log = open().await;
+            let read = log.read(|model| sample.summarize(model));
+            assert_eq!(read, sample.reread_summary(false), "{name}");
+        }
+    }
 
     /// Its entries, a record's ciphertext or a hash alone, read back as they
     /// were kept, up to the first that doesn't follow or is torn.

@@ -50,6 +50,7 @@ use lexe_bot_core::{
         Payload, Prompt, REPLICA_VERSION, Record, RecordRef, Request, Routine,
         RoutineRun, Schedule, Settings,
         model::{Model, PendingRequest},
+        samples::Sample,
     },
     seal::LogKey,
     session::{
@@ -7660,6 +7661,67 @@ fn keeps_an_error_apart_from_its_view() {
     let later = json!({ "kind": "a_later_kind", "message": "Later" });
     let later = serde_json::from_value::<KeptError>(later).unwrap();
     assert_eq!(later.view(), ErrorView::new(ErrorKind::Other, "Later"));
+}
+
+/// Every sample log of the core's reads, through this client's sync, to
+/// the summary beside it, and again from the replica, which kept only the
+/// hashes of the records that were dropped or not counted.
+#[tokio::test]
+async fn reads_the_sample_logs() {
+    for sample in Sample::all() {
+        let (client, platform) = client();
+        let mut watch = Watch::new(&client);
+        watch.until("start", Watch::started).await;
+        let number = AccountNumber::from_rng(&mut SysRng::new());
+        {
+            let mut servers = platform.servers();
+            let account = FakeAccount {
+                pk: sample.account_pk(),
+                kdf: KdfParams::from_rng(&mut SysRng::new()),
+                auth_hash: [0; 32],
+                sealed_seed: SealedSeed(Vec::new()),
+                email: None,
+            };
+            servers.accounts.insert(number, account);
+            let entries = sample.entries.iter();
+            let sealed = entries.map(|(_, data)| SealedRecord(data.clone()));
+            servers.push(number, sealed.collect(), 0);
+            // What this device would write stays in its outbox.
+            servers.refuse_appends = true;
+        }
+        let code = sample.bot_seed().recovery_code();
+        client.dispatch(Intent::Recover {
+            code: Secret::new(code.expose_secret().clone()),
+            password: Secret::new(PASSWORD),
+        });
+        watch.until("ready", Watch::ready).await;
+        let name = &sample.name;
+        let read = sample_summary(&client, &sample).await;
+        assert_eq!(read, sample.summary, "{name}");
+
+        drop(watch);
+        drop(client);
+        let client = Client::new(config(), platform.clone());
+        let mut watch = Watch::new(&client);
+        watch.until("ready again", Watch::ready).await;
+        let read = sample_summary(&client, &sample).await;
+        assert_eq!(read, sample.reread_summary(true), "{name}");
+    }
+}
+
+/// The summary of `client`'s model of `sample`, once it has read it all.
+async fn sample_summary(client: &Client, sample: &Sample) -> Value {
+    let last = sample.entries.len() as u64;
+    let mut summary = None;
+    poll_until("the whole log", async || {
+        summary = client.inner().read(|state| {
+            let model = &state.session.account()?.state.model;
+            (model.seq() == last).then(|| sample.summarize(model))
+        });
+        summary.is_some()
+    })
+    .await;
+    summary.unwrap()
 }
 
 /// What this device wrote while the server took no appends survives a

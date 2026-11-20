@@ -74,6 +74,7 @@ security-framework = { workspace = true }
 [dev-dependencies]
 axum = { workspace = true, features = ["form", "ws"] }
 lexe-bot-agent = { path = "../agent", features = ["test-utils"] }
+lexe-bot-core = { path = "../core", features = ["test-utils"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

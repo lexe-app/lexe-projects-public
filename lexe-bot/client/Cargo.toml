@@ -98,6 +98,7 @@ wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 futures-util = { workspace = true }
+lexe-bot-core = { path = "../core", features = ["test-utils"] }
 proptest = { workspace = true }
 rcgen = { workspace = true }
 ring = { workspace = true }
