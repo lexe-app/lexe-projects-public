@@ -1121,6 +1121,7 @@ impl Ctx {
             ctx.check_current()?;
             let deleting = Some(AccountDeletion::Deleting);
             ctx.update_account(|account| account.deletion = deleting);
+            ctx.withdraw_deposit().await?;
             let token = ctx.token().await?;
             let request = DeleteAccountRequest {
                 auth_secret: stretched.auth(),

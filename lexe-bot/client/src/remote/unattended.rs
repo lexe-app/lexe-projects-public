@@ -7,9 +7,12 @@
 //! A deposit is the key host's that holds it. The log pins that host by its
 //! certificate key, new at every start of its hostd, so that every device of
 //! the account sees where the copy is and until when; what a key host signs
-//! about the deposit counts only from that key. A copy on a key host that
-//! lexe.cloud no longer offers, as after it rolls its hosts, is an earlier
-//! copy, which nobody can withdraw and which lasts until it expires.
+//! about the deposit counts only from that key. When lexe.cloud rolls its
+//! key hosts, the old one hands what it holds off to the new one, and signs
+//! a link to it: a device that follows the links from the pin to the key
+//! host offered now moves the pin there. A copy on a key host that went
+//! with no handoff is an earlier copy, which nobody can withdraw and which
+//! lasts until it expires.
 //!
 //! A device checks when it connects to the cloud home, when the wish turns
 //! on or off, and at most once a day otherwise, each time in a task of its
@@ -25,8 +28,9 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
     key_service::{
-        Deposit, DepositKeyRequest, DepositKeyResponse, DepositResponse,
-        DepositState, RecordsRequest, RecordsResponse,
+        self, CertKey, Deposit, DepositKeyRequest, DepositKeyResponse,
+        DepositResponse, DepositState, Handoffs, RecordsRequest,
+        RecordsResponse,
     },
     keys::UserPk,
     measure::Sha256Digest,
@@ -41,6 +45,7 @@ use crate::{
         Ctx, KeptError, TaskError,
         cloud::{Attested, Desktop},
     },
+    view::AccountDeletion,
 };
 
 /// What this device keeps of its last check.
@@ -64,6 +69,13 @@ impl Ctx {
         false => Duration::from_secs(60 * 60),
     };
     pub(super) const LAST_CHECK: &str = "unattended-check";
+    /// How long a deletion waits for the deposit to be taken back, and how
+    /// often it looks.
+    const WITHDRAW_WAIT: Duration = Duration::from_secs(30);
+    const WITHDRAW_POLL: Duration = match cfg!(test) {
+        true => Duration::from_millis(10),
+        false => Duration::from_millis(250),
+    };
 
     /// Checks the cloud home's deposit in a task of its own; or, if a check
     /// runs already, once more after it, as it may have read too early.
@@ -154,11 +166,32 @@ impl Ctx {
         again == Some(true)
     }
 
+    /// Takes the deposit back from the key host that holds it, as the
+    /// account is deleted: lexe.cloud deletes the account's user, but leaves
+    /// the deposit with its key host until it expires. A check after any
+    /// under way does it, as an account being deleted wants no deposit, and
+    /// this waits for it, [`Self::WITHDRAW_WAIT`] at most.
+    pub(super) async fn withdraw_deposit(&self) -> Result<(), TaskError> {
+        self.keep_deposit();
+        let mut waited = Duration::ZERO;
+        while waited < Self::WITHDRAW_WAIT {
+            let idle = self.read_account(|account| {
+                account.state.deposit_check.working.is_none()
+            })?;
+            if idle {
+                break;
+            }
+            self.platform.sleep(Self::WITHDRAW_POLL).await;
+            waited += Self::WITHDRAW_POLL;
+        }
+        Ok(())
+    }
+
     /// Leaves the deposit, as `/app` and lexe.cloud's CLI do, if the user
     /// wants unattended wakes and the key host offered now holds no copy
     /// of ours, or one past half its life or of another config, unless a
     /// later build laid that config out; or takes it back if the user
-    /// doesn't.
+    /// doesn't, or the account is being deleted.
     async fn try_check_deposit(&self) -> Result<(), TaskError> {
         let now = self.now_secs();
         let (wish, home, pin) = self.read_account(|account| {
@@ -175,7 +208,10 @@ impl Ctx {
                     .as_ref()
                     .is_some_and(|h| h.expires_at_secs > now)
             });
-            (state.unattended(), home.map(|h| h.home), pin.cloned())
+            let deleting =
+                matches!(account.deletion, Some(AccountDeletion::Deleting));
+            let wish = state.unattended() && !deleting;
+            (wish, home.map(|h| h.home), pin.cloned())
         })?;
         let Some(home) = home else { return Ok(()) };
         if !wish && pin.is_none() {
@@ -208,15 +244,24 @@ impl Ctx {
         self.update_account(|account| {
             account.state.deposit_check.offered = Some(here.cert_key.clone());
         });
-        // A pin on another key host is an earlier copy now, unless that is
-        // a later hostd on the same VM, whose start dropped it.
+        // A pin on another key host moves here if that host handed off to
+        // this one. Otherwise it is an earlier copy now, unless that is a
+        // later hostd on the same VM, whose start dropped it.
         let pin = match pin {
             Some(pin) if pin.key_host.cert_key != here.cert_key => {
+                let moved =
+                    self.handed_off(&token, &pin.key_host, &here).await?;
                 let vm = pin.key_host.vm;
-                if vm.is_some() && vm == here.vm {
+                if moved || (vm.is_some() && vm == here.vm) {
                     self.record_deposit(pin.key_host, None)?;
                 }
-                None
+                if moved {
+                    self.record_deposit(here.clone(), pin.held.clone())?;
+                }
+                moved.then(|| DepositRecord {
+                    key_host: here.clone(),
+                    held: pin.held,
+                })
             }
             pin => pin,
         };
@@ -295,6 +340,30 @@ impl Ctx {
             expires_at_secs: state.expires_at,
         };
         self.record_deposit(here, Some(held))
+    }
+
+    /// Whether the key host `pin` handed what it held off to `here`, by the
+    /// links of the handoffs that led to `here`, which lexe.cloud gives and
+    /// each old key host signed.
+    async fn handed_off(
+        &self,
+        token: &str,
+        pin: &KeyHost,
+        here: &KeyHost,
+    ) -> Result<bool, TaskError> {
+        // A link names a key host by its certificate key and its VM.
+        let pinned = CertKey::try_from_slice(&pin.cert_key);
+        let (Ok(pinned), Some(vm)) = (pinned, here.vm) else {
+            return Ok(false);
+        };
+        let handoffs = self
+            .cloud
+            .get::<Handoffs>("/keys/handoffs", Some(token))
+            .await?;
+        let reached = key_service::follow(&pinned, &handoffs.links);
+        Ok(reached.is_some_and(|to| {
+            to.cert_key.as_slice() == here.cert_key && to.vm == vm
+        }))
     }
 
     /// Leaves `deposit` with the verified key host, or with `None` withdraws

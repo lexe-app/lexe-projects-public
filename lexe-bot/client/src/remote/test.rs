@@ -68,8 +68,9 @@ use lexe_cloud_core::{
     hostd_api::{HostdErrorKind, ProvisionRequest, TenantState, TenantStatus},
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     key_service::{
-        DepositKey, DepositKeyRequest, DepositResponse, DepositState, Records,
-        RecordsRequest, RecordsResponse, SealedDeposit, TargetPolicy,
+        CertKey, DepositKey, DepositKeyRequest, DepositResponse, DepositState,
+        HandoffLink, Handoffs, KeyHostId, Records, RecordsRequest,
+        RecordsResponse, SealedDeposit, TargetPolicy,
     },
     keys::UserPk,
     log::{
@@ -93,7 +94,7 @@ use lexe_sha256::sha256;
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use ring::{
     rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
+    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _},
 };
 use secrecy::ExposeSecret;
 use serde::{Serialize, de::DeserializeOwned};
@@ -174,6 +175,9 @@ struct Servers {
     host: Option<FakeHost>,
     /// lexe.cloud's key host, which the control plane offers.
     key_host: FakeKeyHost,
+    /// The links of the key hosts' handoffs, oldest first, as lexe.cloud
+    /// gives them.
+    handoffs: Vec<HandoffLink>,
     /// The homes' alarm, as the server shows it.
     alarm: Option<AlarmStatus>,
     /// How many deposits and withdrawals the key host took, and how many
@@ -472,6 +476,9 @@ impl Servers {
                 self.deposit_key(&body),
             (Method::Post, "/api/v1/keys/deposit") => self.deposit(&body, now),
             (Method::Post, "/api/v1/keys/records") => self.records(&body),
+            (Method::Get, "/api/v1/keys/handoffs") => Ok(json!(Handoffs {
+                links: self.handoffs.clone(),
+            })),
             (Method::Get, path) if path.ends_with("/attest") =>
                 self.attest(request.url.split_once("nonce=").unwrap().1),
             (Method::Post, path) if path.ends_with("/provision/key") =>
@@ -1546,6 +1553,26 @@ impl Servers {
         Ok(json!({}))
     }
 
+    /// Rolls the key host as lexe.cloud does: the old one hands what it
+    /// holds off to a new one, on another VM, and signs a link to it.
+    fn hand_off(&mut self) {
+        let old = &self.key_host;
+        let new = FakeKeyHost {
+            held: old.held.clone(),
+            ..old.restarted(false)
+        };
+        let from = old.host.cert_key();
+        let to = KeyHostId {
+            cert_key: new.host.cert_key(),
+            vm: new.vm(),
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let at = now.as_secs();
+        let sig = old.host.sign(&HandoffLink::signed_message(&from, &to, at));
+        self.handoffs.push(HandoffLink { from, to, at, sig });
+        self.key_host = new;
+    }
+
     /// Deletes the cloud home's desktop at unix second `at`, as the plan's
     /// end or an operator does: lexe.cloud deletes its user, deposit
     /// included.
@@ -1635,6 +1662,15 @@ impl Default for FakeKeyHost {
 }
 
 impl FakeKeyHost {
+    /// Its VM, as its evidence names it: by the SHA-256 of its AK
+    /// certificate.
+    fn vm(&self) -> Sha256Digest {
+        #[derive(serde::Deserialize)]
+        struct Base64(#[serde(with = "lexe_serde::base64_or_bytes")] Vec<u8>);
+        let ak = serde_json::from_value::<Base64>(json!(self.ak)).unwrap();
+        Sha256Digest::new(sha256::digest(&ak.0).to_array())
+    }
+
     /// A key host that a later hostd started, on the same VM or not, which
     /// holds nothing.
     fn restarted(&self, same_vm: bool) -> Self {
@@ -1658,6 +1694,11 @@ impl FakeKeyHost {
 }
 
 impl FakeHost {
+    /// Its certificate's key, an uncompressed P-256 point.
+    fn cert_key(&self) -> CertKey {
+        CertKey::try_from_slice(self.signer.public_key().as_ref()).unwrap()
+    }
+
     /// `message`, signed by the certificate's key.
     fn sign(&self, message: &[u8]) -> HostSig {
         let sig = self.signer.sign(&SystemRandom::new(), message).unwrap();
@@ -4298,6 +4339,94 @@ async fn moves_to_a_new_key_host() {
     let model = Writer::of(&client).read(&platform.servers());
     let dropped = model.deposits().iter().filter(|d| d.held.is_none());
     assert_eq!(dropped.count(), 1);
+}
+
+/// A deposit that lexe.cloud handed off to a new key host is followed
+/// there: turning unattended wakes off takes it back from the new key host,
+/// and leaves no earlier copy.
+#[tokio::test]
+async fn withdraws_a_deposit_from_the_key_host_it_moved_to() {
+    let (client, platform, mut watch) = deposited_then_handed_off().await;
+    client.dispatch(unattended(false));
+    servers_hold(&platform, "withdrawn", |s| s.key_host.held.is_none()).await;
+    watch
+        .until("off", |w| deposit(w) == Some(DepositView::Off))
+        .await;
+    assert_eq!(platform.servers().deposits, 2);
+}
+
+/// Deleting the account takes the deposit back from the key host that holds
+/// it now, which lexe.cloud handed it off to: lexe.cloud keeps a deleted
+/// user's deposit until it expires.
+#[tokio::test]
+async fn deleting_the_account_withdraws_a_deposit_that_moved() {
+    let (client, platform, mut watch) = deposited_then_handed_off().await;
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    });
+    let deleted = forgotten(ErrorView::account_deleted_here(&[]));
+    watch.until("deleted", deleted).await;
+    let servers = platform.servers();
+    assert!(servers.key_host.held.is_none());
+    assert_eq!(servers.deposits, 2);
+    assert_eq!(servers.deleted_accounts.len(), 1);
+}
+
+/// A deposit that lexe.cloud handed off to a new key host is followed there,
+/// and kept as it is; past half its life, it is replaced on that key host,
+/// and no earlier copy is left.
+#[tokio::test]
+async fn replaces_a_deposit_on_the_key_host_it_moved_to() {
+    let (client, platform, mut watch) = deposited_then_handed_off().await;
+    let here = platform.servers().key_host.host.cert_key();
+    let writer = Writer::of(&client);
+    servers_hold(&platform, "the pin moved", |s| {
+        let model = writer.read(s);
+        let mut deposits = model.deposits().iter();
+        deposits.any(|d| d.key_host.cert_key == here.as_slice())
+    })
+    .await;
+    // Checks run one at a time, and each attests the key host, so by the
+    // second attestation from now, the check after the move has ended.
+    let attests = platform.servers().key_host_attests;
+    servers_hold(&platform, "a later check", |s| {
+        s.key_host_attests >= attests + 2
+    })
+    .await;
+    assert_eq!(platform.servers().deposits, 1);
+
+    let half_life = 15 * 24 * 60 * 60;
+    let deposited_at = {
+        let mut servers = platform.servers();
+        let (state, _) = servers.key_host.held.as_mut().unwrap();
+        state.deposited_at -= half_life + 1;
+        state.expires_at -= half_life + 1;
+        state.deposited_at
+    };
+    servers_hold(&platform, "replaced", |s| s.deposits == 2).await;
+    let (state, _) = platform.servers().key_host.held.clone().unwrap();
+    assert!(state.deposited_at > deposited_at);
+    let replaced = |w: &Watch| {
+        let settings = w.settings.as_ref();
+        let kept = DepositView::Kept {
+            expires_at: state.expires_at,
+        };
+        deposit(w) == Some(kept)
+            && settings.is_some_and(|s| s.earlier_deposits.is_empty())
+    };
+    watch.until("replaced", replaced).await;
+}
+
+/// A device signed up with unattended wakes on and the deposit kept, whose
+/// key host then hands it off to a new one, as lexe.cloud does when it rolls
+/// its key hosts.
+async fn deposited_then_handed_off() -> (Client, Arc<TestPlatform>, Watch) {
+    let (client, platform, mut watch) = signed_up().await;
+    saw_the_disk_open(&platform).await;
+    client.dispatch(unattended(true));
+    watch.until("kept", kept).await;
+    platform.servers().hand_off();
+    (client, platform, watch)
 }
 
 /// A key host gets nothing when its certificate's key didn't sign its
