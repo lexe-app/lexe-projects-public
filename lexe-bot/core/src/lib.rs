@@ -2,6 +2,7 @@
 //! backend. No I/O and no async runtime, so that it builds for wasm32.
 //!
 //! - [`api`]: the backend's HTTP API models and its signed requests.
+//! - [`deploy`]: the origins of each deployment.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
 //!   connections and blobs.
 //! - [`keys`]: the password, the seeds, every key derived from them, and a
@@ -14,6 +15,7 @@
 //! - [`version`]: lexe.bot's version, and what each of its programs says it is.
 
 pub mod api;
+pub mod deploy;
 pub mod ids;
 pub mod keys;
 pub mod log;

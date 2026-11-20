@@ -33,6 +33,7 @@ use lexe_bot_core::{
         BotErrorKind, HomeConfig, LoginCodeRequest, LoginFinishRequest,
         LoginStartRequest, MailedCode, PutHomeRequest, SealedRecord,
     },
+    deploy::Origins,
     ids::{AccountNumber, HomeId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, SealedSeed, StretchedPassword},
     log::{Body, Home, HomeKind, Record},
@@ -110,7 +111,7 @@ impl SignInBy<'_> {
 }
 
 /// Where the backend at `backend_url` shows the last mail it sent to
-/// `email`, unless it is lexe.bot's, which mails. No route says whether a
+/// `email`, unless it is prod's, which mails. No route says whether a
 /// backend mails, so its host does: any other, as staging's or a
 /// developer's, keeps its mail for reading instead.
 pub fn fake_mail(
@@ -120,7 +121,8 @@ pub fn fake_mail(
     let base = backend_url.trim_end_matches('/');
     let mut url = reqwest::Url::parse(&format!("{base}/fake/mail"))
         .with_context(|| format!("{backend_url} isn't a URL"))?;
-    if url.host_str() == Some("lexe.bot") {
+    let prod = reqwest::Url::parse(Origins::PROD.backend).expect("A URL");
+    if url.host_str() == prod.host_str() {
         return Ok(None);
     }
     url.query_pairs_mut().append_pair("to", email);

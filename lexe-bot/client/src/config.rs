@@ -1,7 +1,7 @@
 //! What a client is built for: everything that differs by deployment and
 //! that no server may choose for it.
 
-use lexe_bot_core::version::Software;
+use lexe_bot_core::{deploy::Origins, version::Software};
 use lexe_cloud_core::log::LogPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -86,8 +86,8 @@ impl Config {
         let release_log = include_str!("config/staging-release-log.json");
         Self {
             environment: Environment::Staging,
-            backend_url: "https://staging.lexe.bot".to_owned(),
-            cloud_url: "https://staging.lexe.cloud".to_owned(),
+            backend_url: Origins::STAGING.backend.to_owned(),
+            cloud_url: Origins::STAGING.cloud.to_owned(),
             release_log: Some(
                 serde_json::from_str(release_log).expect("A log policy"),
             ),

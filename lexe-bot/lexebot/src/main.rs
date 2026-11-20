@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use lexe_bot_core::ids::ChatId;
+use lexe_bot_core::{deploy::Origins, ids::ChatId};
 use lexebot::{
     agent::{self, RealWiring},
     cli, logging,
@@ -71,7 +71,7 @@ enum Command {
     /// what the home needs here.
     Login {
         /// lexe.bot's backend.
-        #[arg(long, default_value = "https://staging.lexe.bot")]
+        #[arg(long, default_value = Origins::STAGING.backend)]
         backend: String,
         /// The model provider's OpenAI-style endpoint, which sees every
         /// turn's plaintext.
