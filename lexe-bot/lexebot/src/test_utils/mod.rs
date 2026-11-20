@@ -215,6 +215,7 @@ impl Device {
     pub fn seal(&mut self, body: Body) -> (RecordRef, SealedRecord) {
         let record = Record {
             v: Record::VERSION,
+            epoch: 0,
             writer: self.writer,
             n: self.n,
             at: crate::time::now_ms(),
@@ -247,6 +248,7 @@ impl Device {
         };
         let record = json!({
             "v": Record::VERSION,
+            "epoch": 0,
             "writer": re.writer,
             "n": re.n,
             "at": crate::time::now_ms(),
@@ -295,7 +297,7 @@ pub fn records(backend: &FakeBackend, account: &Account) -> Vec<Record> {
 /// The fake's log read into a model, and the records it accepted.
 fn read(backend: &FakeBackend, account: &Account) -> (Model, Vec<Record>) {
     let key = account.log_key();
-    let mut model = Model::new(*account.account_key().public_key());
+    let mut model = Model::new(*account.account_key().public_key(), 0);
     let mut accepted = Vec::new();
     for entry in backend.log() {
         match key.open_record(&entry.data.0) {

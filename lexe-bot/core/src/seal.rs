@@ -308,6 +308,7 @@ mod test {
     fn record(title_len: usize) -> Record {
         Record {
             v: Record::VERSION,
+            epoch: 0,
             writer: WriterId::from_array([1; 16]),
             n: 0,
             at: 1_700_000_000_000,
@@ -375,7 +376,7 @@ mod test {
             // `None` for a record that doesn't open.
             let apply = |sealed: &[u8]| {
                 let opened = key.open_record(sealed).ok()?;
-                Some(Model::new(*writer.public_key()).apply(1, opened))
+                Some(Model::new(*writer.public_key(), 0).apply(1, opened))
             };
 
             prop_assert!(matches!(apply(&seal(&plaintext)), Some(Ok(_))));
@@ -619,39 +620,41 @@ mod test {
         assert!(!opened.is_signed_by(writer_key().public_key()));
     }
 
-    /// Pins the sealing scheme, the record's signature and the log key's
-    /// derivation with a record signed and sealed once, which must open
-    /// forever. Opened and verified independently with Python's
+    /// Pins the sealing scheme, the record's JSON and signature, and the log
+    /// key's derivation with a record signed and sealed once, which must
+    /// open forever. Signed, sealed and opened independently with Python's
     /// `cryptography` from the agent secret, as `lexe_crypto::aes` does it.
     #[test]
     fn sealed_record_snapshot() {
         let sealed = hex::decode(
-            "00ee0c9a7ddc8bb06f8e60cef0f02fffd698ec1a2ef3e4007322d0f4561305b2\
-             e2066c65438fdeb40498be3c33356ead2c162dbda2026776525c4a76fe33661f\
-             6689c489649a5617dafb31d11c2fb607efdeeccf0fd4aa5387abffdd0f6fbaa4\
-             861eb75877b4881f04af7f2bc8b971862cb2fd571a14e7475ea465a9b84f6a35\
-             d54368f1c9f5e9b0b12f010023c5492223487f870a7e568932ce2f677a6667c1\
-             087fcca69f3d970b383c0a15c06c5f637954f8c448e4307646177ed18dd03830\
-             0610e238bb02f17ce71e7692a262091717cdfeddd312558fd0233168a0a6983b\
-             49716bdc575316b016875cd3a23a451851ab0ff7a53fe6b6a52781d48ace163e\
-             b2ba526cb19d4e58ad2e9a03c9c13cbdac84c23a9e2a09d6f6b78c6370f3d7ab\
-             e3a7e3c550312475bca0bc3602a1faa053e1460aec11d78e24f165b835e38baa\
-             4944a44674b9986f6914b9a6559cd1dedf018fb41a7e8b44d21ed8896aaae9ae\
-             df80d94fb994ab67367eb592b76f44d16f",
+            "00cacb3a16b98919f98997022fa860398bb8c04372d98dde25a88ac1b58995fd\
+             773f675342c1b9d7fbcd38e445d0c68eccc6062ef683865d99273f0ac9c7f18f\
+             c259be891c6f9f155c09c11c030f962935668e6b3a6997e286fb7eeb87dcf8f3\
+             c9cfaa13fb6c32fa57b83993d3d1fd81055124091f624d2466bfddb144d3a0a5\
+             a6192ea681165197d864db4d2b9604e7500df82917cd421f4f339cdd99c7e3ca\
+             ec17fdbe594fe67112f853a8bb89e17c6ba2b2a8edf3619514e2484510371b2b\
+             39a5bb2b1758e561fbcb811978008ac484a3ca0cb05cc2a958816277cfd935a5\
+             8050d28c44213671f2309fec6a65fa382be3c402756e0c76f52eb1ae7356284a\
+             f8bbabf5632a7bc5fdc96e3df1c922ef2c59c65417b02701675050cfdabb7581\
+             36ce0ecf2746e69c96397b2f24727ceae33a2f8780c25b5abd0f8cd7845b8409\
+             c98c73c49d58c56311b29bedef80597d515432a57b458ac4523ee08e806bc90d\
+             95fd60b9b51bffb4ac384cb84d3bfdc45f",
         )
         .unwrap();
         let opened = log_key(0).open_record(&sealed).unwrap();
-        let json = "{\"v\":1,\"writer\":\"01010101010101010101010101010101\",\
+        let json = "{\"v\":1,\"epoch\":0,\
+                    \"writer\":\"01010101010101010101010101010101\",\
                     \"n\":0,\"at\":1700000000000,\"body\":{\"kind\":\"request\",\
                     \"home\":\"03030303030303030303030303030303\",\
                     \"chat\":\"02020202020202020202020202020202\",\
                     \"request\":{\"kind\":\"rename\",\"title\":\"aaa\"},\
                     \"run\":null}}";
-        let sig = "d8e9efe0843e4ab563d31d934d172c59a172ddb81b2ff79f14af6360531f89f4\
-                   dcbeb425ed23771e291fbb03e1cfa13c070b6e93126e19d64587a11c23e68b08";
+        let sig = "972bea18a073a3a9266d234ad54c27b2c2869406c74e10f46fba76a675cfa5bd\
+                   4fad55b57381cf1666bfe0aef81631a787bb65622b87c2e41d29429427438e03";
         let signed = SignedRecord::parse(sig.parse().unwrap(), json.into());
         assert_eq!(opened, signed.unwrap());
         assert_eq!(serde_json::from_str::<Record>(json).unwrap(), record(3));
+        assert_eq!(serde_json::to_string(&record(3)).unwrap(), json);
         assert!(opened.is_signed_by(writer_key().public_key()));
     }
 }

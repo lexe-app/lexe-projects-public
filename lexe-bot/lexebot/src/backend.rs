@@ -389,11 +389,13 @@ impl Backend {
         self.call(Method::PUT, &path, body, Self::MAX_BODY).await
     }
 
+    /// Appends `records`, written in the log's epoch `epoch`.
     pub async fn append(
         &self,
+        epoch: u32,
         records: Vec<SealedRecord>,
     ) -> Result<AppendResponse, BackendError> {
-        let body = AppendRequest { records };
+        let body = AppendRequest { epoch, records };
         self.call(Method::POST, "/v1/log/append", &body, Self::MAX_BODY)
             .await
     }

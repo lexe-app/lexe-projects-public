@@ -865,9 +865,12 @@ pub struct FakeWalletRequest {
 #[serde(transparent)]
 pub struct SealedRecord(#[serde(with = "base64_or_bytes")] pub Vec<u8>);
 
-/// `POST /v1/log/append`: appends `records` in order, all or none.
+/// `POST /v1/log/append`: appends `records` in order, all or none, if the
+/// log is of `epoch`, else refuses them with 409 `WrongEpoch`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AppendRequest {
+    /// The log's epoch that the records were written in.
+    pub epoch: u32,
     /// At most [`Self::MAX_RECORDS`], each at most
     /// [`MAX_RECORD_LEN`](crate::seal::MAX_RECORD_LEN) bytes and all at most
     /// [`MAX_APPEND_LEN`](crate::seal::MAX_APPEND_LEN).
@@ -891,6 +894,8 @@ pub struct ReadQuery {
 /// The records after `after`, in order.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReadResponse {
+    /// The log's epoch, which a reader checks before it takes any record.
+    pub epoch: u32,
     pub records: Vec<LogEntry>,
     /// The log's last sequence number, so that a reader knows whether to
     /// read on.
@@ -907,9 +912,9 @@ pub struct LogEntry {
     pub data: SealedRecord,
 }
 
-/// The first message on `GET /v1/log/live`. The server then sends every
-/// record after `after`, and each new one as it is appended, one
-/// [`LogEntry`] per message.
+/// The first message on `GET /v1/log/live`. The server then sends the log's
+/// epoch, `{"epoch":N}`, then every record after `after`, and each new one as
+/// it is appended, one [`LogEntry`] per message.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LiveStart {
     pub token: String,
@@ -926,6 +931,9 @@ pub struct LiveStart {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LiveMessage {
     Entry(LogEntry),
+    /// `{"epoch":N}`, the log's epoch, which the server sends before any
+    /// entry.
+    Epoch(u32),
     /// `{"keepalive":true}`, which the server sends with each ping, for a
     /// page, which can't see pings.
     Keepalive,
@@ -944,6 +952,9 @@ impl LiveMessage {
         let object = serde_json::from_slice::<Map<String, Value>>(json)?;
         if object.contains_key("seq") {
             return Err(not_entry);
+        }
+        if let Some(epoch) = object.get("epoch") {
+            return u32::deserialize(epoch).map(Self::Epoch);
         }
         Ok(match object.get("keepalive") {
             Some(Value::Bool(true)) => Self::Keepalive,
@@ -1623,6 +1634,10 @@ pub enum BotErrorKind {
     /// does until it is started again; `lexebot` runs nothing, and asks
     /// again each hour.
     UpdateRequired = 122,
+    /// An append's epoch isn't the log's, as the account's data was reset
+    /// since its writer read it: the writer must update to a release that
+    /// knows how to go on.
+    WrongEpoch = 123,
 }
 
 /// An empty body: `{}`.
@@ -1645,7 +1660,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 34] = [
+    const ALL: [Self; 35] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -1680,6 +1695,7 @@ impl BotErrorKind {
         Self::EmailTaken,
         Self::Conflict,
         Self::UpdateRequired,
+        Self::WrongEpoch,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -2269,12 +2285,13 @@ mod test {
     fn log_json_snapshots() {
         assert_round_trips(
             &AppendRequest {
+                epoch: 1,
                 records: vec![
                     SealedRecord(vec![0, 1, 2]),
                     SealedRecord(vec![]),
                 ],
             },
-            json!({ "records": ["AAEC", ""] }),
+            json!({ "epoch": 1, "records": ["AAEC", ""] }),
         );
         assert_round_trips(
             &AppendResponse { first_seq: 7 },
@@ -2282,6 +2299,7 @@ mod test {
         );
         assert_round_trips(
             &ReadResponse {
+                epoch: 1,
                 records: vec![LogEntry {
                     seq: 7,
                     at: NOW,
@@ -2290,6 +2308,7 @@ mod test {
                 latest: 9,
             },
             json!({
+                "epoch": 1,
                 "records": [{ "seq": 7, "at": NOW, "data": "/w==" }],
                 "latest": 9,
             }),
@@ -2314,9 +2333,10 @@ mod test {
     }
 
     /// What a later server may send on the live log: an entry with a field
-    /// this version doesn't know is an entry, a keepalive is one however it
-    /// is written, and any other object is a control message to skip. What
-    /// isn't an object, or is an entry that doesn't parse, is broken.
+    /// this version doesn't know is an entry, a keepalive or the epoch is one
+    /// however it is written, and any other object is a control message to
+    /// skip. What isn't an object, or is an entry or an epoch that doesn't
+    /// parse, is broken.
     #[test]
     fn a_later_servers_live_messages_are_read() {
         let read = |json: Value| LiveMessage::read(json.to_string().as_bytes());
@@ -2333,6 +2353,9 @@ mod test {
         assert_eq!(spaced, LiveMessage::Keepalive);
         let keepalive = json!({ "keepalive": true, "every": 30 });
         assert_eq!(read(keepalive).unwrap(), LiveMessage::Keepalive);
+        assert_eq!(read(json!({ "epoch": 1 })).unwrap(), LiveMessage::Epoch(1));
+        let epoch = json!({ "epoch": 0, "since": NOW });
+        assert_eq!(read(epoch).unwrap(), LiveMessage::Epoch(0));
         let controls = [
             json!({ "notice": { "kind": "purge", "before": 9 } }),
             json!({ "keepalive": false }),
@@ -2342,8 +2365,13 @@ mod test {
             assert_eq!(read(control).unwrap(), LiveMessage::Unknown);
         }
 
-        let broken =
-            [json!([]), json!("keepalive"), json!(7), json!({ "seq": 7 })];
+        let broken = [
+            json!([]),
+            json!("keepalive"),
+            json!(7),
+            json!({ "seq": 7 }),
+            json!({ "epoch": -1 }),
+        ];
         for broken in broken {
             assert!(read(broken.clone()).is_err(), "{broken}");
         }
@@ -3081,6 +3109,7 @@ mod test {
         assert_eq!(BotErrorKind::AccountDeleted.code(), 118);
         assert_eq!(BotErrorKind::Conflict.code(), 121);
         assert_eq!(BotErrorKind::UpdateRequired.code(), 122);
+        assert_eq!(BotErrorKind::WrongEpoch.code(), 123);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }

@@ -222,6 +222,7 @@ async fn a_message_too_long_for_its_node_is_refused() {
         };
         let record = Record {
             v: Record::VERSION,
+            epoch: 0,
             writer: world.device.writer,
             n: u64::MAX / 2,
             at: u64::MAX / 2,

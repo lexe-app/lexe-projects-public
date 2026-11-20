@@ -503,11 +503,12 @@ mod test {
         let home_key = |home: HomeId| {
             ed25519::KeyPair::from_seed(&[home.as_array()[0] + 3; 32])
         };
-        let mut model = Model::new(*account.public_key());
+        let mut model = Model::new(*account.public_key(), 0);
         let mut apply = |key: &ed25519::KeyPair, writer: WriterId, body| {
             let n = model.next_n(&writer);
             let record = Record {
                 v: Record::VERSION,
+                epoch: 0,
                 writer,
                 n,
                 at: 0,

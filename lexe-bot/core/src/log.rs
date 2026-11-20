@@ -28,6 +28,11 @@
 //! account key, and a home with its [`HomeKey`](crate::keys::HomeKey). So
 //! whoever holds the agent secret but not the account key, as a host does,
 //! can write as the cloud home and as nobody else.
+//!
+//! The log has an *epoch*: 0 at sign-up, and one more each time the
+//! account's data is reset, which nothing does yet. A record names the
+//! epoch it was written in, under its writer's signature, and a reader of
+//! another epoch drops it.
 
 use std::ops::Deref;
 
@@ -59,11 +64,17 @@ pub mod model;
 /// raises it when either changes.
 pub const REPLICA_VERSION: u32 = 1;
 
+/// The epoch of the log that a replica of this build holds. Nothing resets
+/// an account's log yet, so it is 0 for every replica.
+pub const REPLICA_EPOCH: u32 = 0;
+
 /// A record's plaintext, as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     /// [`Record::VERSION`].
     pub v: u8,
+    /// The log's epoch, which its writer's replica holds.
+    pub epoch: u32,
     pub writer: WriterId,
     /// The writer's count of its records, from 0 with no gaps, so a reader
     /// who sees it skip knows records are missing.
@@ -932,6 +943,7 @@ mod test {
     fn record_json_snapshot() {
         let record = Record {
             v: Record::VERSION,
+            epoch: 0,
             writer: writer(),
             n: 5,
             at: 1_700_000_000_000,
@@ -939,6 +951,7 @@ mod test {
         };
         let json = json!({
             "v": 1,
+            "epoch": 0,
             "writer": "01".repeat(16),
             "n": 5,
             "at": 1_700_000_000_000_u64,
@@ -1487,6 +1500,7 @@ mod test {
         // A whole record whose nested kinds are a later version's.
         let json = json!({
             "v": 1,
+            "epoch": 0,
             "writer": "01".repeat(16),
             "n": 0,
             "at": 0,

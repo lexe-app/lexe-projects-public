@@ -1291,6 +1291,7 @@ impl Servers {
         let limit = param("limit").min(self.read_page.unwrap_or(usize::MAX));
         let records = log.iter().skip(param("after")).take(limit);
         Ok(json!(ReadResponse {
+            epoch: 0,
             records: records.cloned().collect(),
             latest: log.len() as u64,
         }))
@@ -2026,7 +2027,7 @@ impl Writer {
 
     /// The log, as its model reads it.
     fn read(&self, servers: &Servers) -> Model {
-        let mut model = Model::new(*self.account_key.public_key());
+        let mut model = Model::new(*self.account_key.public_key(), 0);
         for entry in servers.logs.get(&self.account).into_iter().flatten() {
             match self.log_key.open_record(&entry.data.0) {
                 Ok(signed) => drop(model.apply(entry.seq, signed)),
@@ -2047,6 +2048,7 @@ impl Writer {
         let n = self.read(servers).next_n(&writer);
         let record = Record {
             v: Record::VERSION,
+            epoch: 0,
             writer,
             n,
             at: 0,
@@ -2154,6 +2156,7 @@ impl Writer {
         let n = self.read(servers).next_n(&Self::device());
         let record = Record {
             v: Record::VERSION,
+            epoch: 0,
             writer: Self::device(),
             n,
             at: 0,

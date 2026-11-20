@@ -10,7 +10,8 @@
 //! `home` record that names it. A record that fails is *dropped* as if it
 //! weren't in the log, and [`Model::dropped`] notes it. Unlike a rejected
 //! record, it doesn't count for its writer, so nobody can spend another
-//! writer's `n`.
+//! writer's `n`. So is a record of another epoch than the model's: it isn't
+//! of this log.
 //!
 //! Each kind of record has a writer and preconditions (see [`Body`]). A
 //! record that breaks them is *rejected*: it changes nothing but its
@@ -91,6 +92,8 @@ use crate::{
 pub struct Model {
     /// The account key's, which signs devices' records.
     account_pk: ed25519::PublicKey,
+    /// The log's epoch, whose records alone it applies.
+    epoch: u32,
     /// The last sequence number applied, 0 before any.
     seq: u64,
     homes: BTreeMap<HomeId, Home>,
@@ -183,12 +186,21 @@ pub struct Skip {
     pub seq: u64,
 }
 
-/// The records dropped for a signature that isn't their writer's.
+/// The records dropped as not of this log.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Dropped {
     pub count: u64,
-    /// The sequence numbers of the last few, oldest first.
-    pub last: VecDeque<u64>,
+    /// The sequence numbers of the last few, oldest first, and why each.
+    pub last: VecDeque<(u64, DropCause)>,
+}
+
+/// Why a record was dropped.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum DropCause {
+    /// Not signed by its writer's key, so it is nobody's.
+    Signature,
+    /// Of another epoch than the model's.
+    Epoch,
 }
 
 /// A record that [`Model::apply`] accepted, now that its signature is
@@ -207,9 +219,10 @@ pub enum NotApplied {
     /// noted.
     #[error("Out of sequence order")]
     OutOfOrder,
-    /// Not signed by its writer's key, so it is nobody's. Dropped as if it
-    /// weren't in the log, and noted in [`Model::dropped`].
-    #[error("Not signed by its writer")]
+    /// Not signed by its writer's key, or of another epoch, so it isn't of
+    /// this log. Dropped as if it weren't in the log, and noted in
+    /// [`Model::dropped`].
+    #[error("Not signed by its writer, or of another epoch")]
     Dropped,
     /// Signed by its writer, but breaking a rule. It counts for its writer
     /// and changes nothing else, and [`Model::rejected`] notes it.
@@ -323,11 +336,12 @@ struct EarlyAnswer {
 }
 
 impl Model {
-    /// The model of an empty log, whose devices sign with the account key
-    /// `account_pk`.
-    pub fn new(account_pk: ed25519::PublicKey) -> Self {
+    /// The model of an empty log of epoch `epoch`, whose devices sign with
+    /// the account key `account_pk`.
+    pub fn new(account_pk: ed25519::PublicKey, epoch: u32) -> Self {
         Self {
             account_pk,
+            epoch,
             seq: 0,
             homes: BTreeMap::new(),
             settings: None,
@@ -355,9 +369,9 @@ impl Model {
 
     // --- Reading the log --- //
 
-    /// Applies `record`, at sequence number `seq`, if its writer signed it,
-    /// and hands it back checked. Sequence numbers must rise; a gap is noted
-    /// in [`Self::missing`].
+    /// Applies `record`, at sequence number `seq`, if its writer signed it
+    /// in this log's epoch, and hands it back checked. Sequence numbers must
+    /// rise; a gap is noted in [`Self::missing`].
     pub fn apply(
         &mut self,
         seq: u64,
@@ -397,8 +411,8 @@ impl Model {
         Ok(())
     }
 
-    /// The record, if its writer's key signed it; otherwise notes it as
-    /// dropped.
+    /// The record, if its writer's key signed it in this log's epoch;
+    /// otherwise notes it as dropped.
     fn check_signature(
         &mut self,
         seq: u64,
@@ -409,11 +423,15 @@ impl Model {
             .homes
             .get(&home)
             .map_or(&self.account_pk, |home| &home.pk);
-        if !signed.is_signed_by(pk) {
-            self.dropped.note(seq);
-            return Err(NotApplied::Dropped);
-        }
-        Ok(signed.record)
+        let cause = if !signed.is_signed_by(pk) {
+            DropCause::Signature
+        } else if signed.record.epoch != self.epoch {
+            DropCause::Epoch
+        } else {
+            return Ok(signed.record);
+        };
+        self.dropped.note(seq, cause);
+        Err(NotApplied::Dropped)
     }
 
     /// Counts the record against its writer, noting a skip.
@@ -1112,7 +1130,12 @@ impl Model {
         &self.missing
     }
 
-    /// The records dropped for a signature that isn't their writer's.
+    /// The log's epoch.
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    /// The records dropped as not of this log.
     pub fn dropped(&self) -> &Dropped {
         &self.dropped
     }
@@ -1133,12 +1156,12 @@ impl Dropped {
     /// How many sequence numbers [`Self::last`] keeps.
     const LAST: usize = 8;
 
-    fn note(&mut self, seq: u64) {
+    fn note(&mut self, seq: u64, cause: DropCause) {
         self.count += 1;
         if self.last.len() == Self::LAST {
             self.last.pop_front();
         }
-        self.last.push_back(seq);
+        self.last.push_back((seq, cause));
     }
 }
 
@@ -1427,6 +1450,7 @@ mod test {
     fn record(writer: WriterId, n: u64, body: Body) -> Record {
         Record {
             v: Record::VERSION,
+            epoch: 0,
             writer,
             n,
             at: 0,
@@ -1449,7 +1473,7 @@ mod test {
         /// A log in which a device has added [`home`].
         fn new() -> Self {
             let mut log = Self {
-                model: Model::new(*account_key().public_key()),
+                model: Model::new(*account_key().public_key(), 0),
                 records: Vec::new(),
                 counts: BTreeMap::new(),
             };
@@ -1512,7 +1536,8 @@ mod test {
             assert_eq!(view(&self.model), before, "seq {seq}");
             assert_eq!(self.model.rejected().len(), rejected);
             assert_eq!(self.model.dropped().count, dropped + 1);
-            assert_eq!(self.model.dropped().last.back(), Some(&seq));
+            let last = self.model.dropped().last.back();
+            assert_eq!(last, Some(&(seq, DropCause::Signature)));
         }
 
         /// Writes a record the model accepts, and checks that it hands the
@@ -1777,7 +1802,7 @@ mod test {
         assert_eq!(log.model.stray_answers(), []);
 
         for end in start + 1..=log.records.len() {
-            let mut model = Model::new(*account_key().public_key());
+            let mut model = Model::new(*account_key().public_key(), 0);
             for (seq, record) in (1..).zip(log.records[..end].to_vec()) {
                 model.apply(seq, record.unwrap()).unwrap();
             }
@@ -2008,7 +2033,9 @@ mod test {
         assert_eq!(log.model.next_n(&home().into()), 1);
         assert_eq!(log.model.skips(), []);
         assert_eq!(log.model.rejected(), []);
-        let last = VecDeque::from([first, first + 1, first + 2]);
+        let last = [first, first + 1, first + 2]
+            .map(|seq| (seq, DropCause::Signature))
+            .into();
         assert_eq!(log.model.dropped(), &Dropped { count: 3, last });
 
         // Unknown kinds too.
@@ -2016,9 +2043,47 @@ mod test {
             log.forges(&stranger, device(), Body::Unknown);
         }
         let end = log.records.len() as u64;
-        let last = log.model.dropped().last.iter().copied();
+        let last = log.model.dropped().last.iter().map(|(seq, _)| *seq);
         assert!(last.eq(end - 7..=end));
         assert_eq!(log.model.dropped().count, 13);
+    }
+
+    /// A record of another epoch than the model's, though its writer signed
+    /// it, isn't of this log: it is dropped, and counts for no writer. The
+    /// signature covers the epoch, so a record whose epoch is changed is
+    /// signed by nobody.
+    #[test]
+    fn a_record_of_another_epoch_is_dropped() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let before = view(&log.model);
+        let n = log.model.next_n(&device());
+        let later = Record {
+            epoch: 1,
+            ..record(device(), n, new_chat(c))
+        };
+        let (seq, result) = log.append(&account_key(), later.clone());
+        assert_eq!(result, Err(NotApplied::Dropped));
+        assert_eq!(view(&log.model), before);
+        let last = log.model.dropped().last.back();
+        assert_eq!(last, Some(&(seq, DropCause::Epoch)));
+        assert_eq!(log.model.next_n(&device()), n);
+
+        // The same JSON, the epoch changed to the model's.
+        let signed = SignedRecord::sign(&account_key(), later);
+        let json = String::from_utf8(signed.json.clone()).unwrap();
+        let json = json.replace("\"epoch\":1", "\"epoch\":0");
+        let changed = SignedRecord::parse(signed.sig, json.into()).unwrap();
+        assert_eq!(changed.record.epoch, 0);
+        log.records.push(Some(changed.clone()));
+        assert_eq!(log.model.apply(seq + 1, changed), Err(NotApplied::Dropped));
+        let last = log.model.dropped().last.back();
+        assert_eq!(last, Some(&(seq + 1, DropCause::Signature)));
+
+        // One of the model's epoch applies, with the `n` the others didn't
+        // take.
+        let new = log.request(new_chat(c));
+        assert_eq!(new.n, n);
     }
 
     /// Whoever holds the agent secret, as a host does, has the cloud home's
@@ -2552,6 +2617,7 @@ mod test {
         let n = log.counts[&home().into()];
         let later = Record {
             v: 2,
+            epoch: 0,
             ..record(home().into(), n, head(c, None, None))
         };
         let re = later.as_ref();
@@ -2937,7 +3003,7 @@ mod test {
         let checking = start.elapsed();
 
         let start = Instant::now();
-        let mut model = Model::new(account_pk);
+        let mut model = Model::new(account_pk, 0);
         for (seq, record) in (1..).zip(opened) {
             model.apply(seq, record).unwrap();
         }
@@ -3485,7 +3551,7 @@ mod test {
                 }
             }
 
-            let mut fresh = Model::new(*account_key().public_key());
+            let mut fresh = Model::new(*account_key().public_key(), 0);
             for (seq, record) in (1..).zip(log.records.clone()) {
                 match record {
                     Some(record) => drop(fresh.apply(seq, record)),

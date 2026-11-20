@@ -36,7 +36,7 @@ use lexe_bot_core::{
     deploy::Origins,
     ids::{AccountNumber, HomeId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, SealedSeed, StretchedPassword},
-    log::{Body, Home, HomeKind, Record},
+    log::{Body, Home, HomeKind, REPLICA_EPOCH, Record},
     seal::LogKey,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -750,7 +750,7 @@ mod helpers {
                 ))),
                 None => {
                     backend.put_home(home, &put).await?;
-                    backend.append(vec![sealed]).await?;
+                    backend.append(REPLICA_EPOCH, vec![sealed]).await?;
                     Ok(())
                 }
             }
@@ -865,7 +865,7 @@ mod helpers {
         sealed: SealedRecord,
     ) -> anyhow::Result<()> {
         backend
-            .append(vec![sealed])
+            .append(REPLICA_EPOCH, vec![sealed])
             .await
             .context("Failed to write to the log")?;
         Ok(())
@@ -911,6 +911,7 @@ mod helpers {
         let mut rng = SysRng::new();
         let record = Record {
             v: Record::VERSION,
+            epoch: REPLICA_EPOCH,
             writer: WriterId::from_rng(&mut rng),
             n: 0,
             at: time::now_ms(),

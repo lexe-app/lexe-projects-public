@@ -207,6 +207,7 @@ pub(super) fn json_len(
     };
     let record = Record {
         v: Record::VERSION,
+        epoch: u32::MAX,
         writer,
         n: u64::MAX,
         at: u64::MAX,
@@ -252,6 +253,7 @@ mod test {
             };
             let record = Record {
                 v: Record::VERSION,
+                epoch: u32::MAX,
                 writer,
                 n: u64::MAX,
                 at: u64::MAX,

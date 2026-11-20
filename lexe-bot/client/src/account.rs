@@ -16,8 +16,8 @@ use lexe_bot_core::{
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
         Body, Deposit, Home, HomeKind as LogHomeKind, Mode, Node, Outcome,
-        Payload, Record, RecordRef, Request, Routine, Schedule, Settings,
-        SignedRecord,
+        Payload, REPLICA_EPOCH, Record, RecordRef, Request, Routine, Schedule,
+        Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
@@ -365,7 +365,7 @@ impl AccountState {
         Self {
             device,
             device_name: None,
-            model: Model::new(account_pk),
+            model: Model::new(account_pk, REPLICA_EPOCH),
             outbox: Vec::new(),
             recent: VecDeque::new(),
             my_requests: BTreeSet::new(),
@@ -784,6 +784,7 @@ impl AccountState {
         };
         let record = Record {
             v: Record::VERSION,
+            epoch: self.model.epoch(),
             writer: self.device,
             n: next_n,
             at,

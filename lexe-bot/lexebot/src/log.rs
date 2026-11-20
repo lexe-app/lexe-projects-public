@@ -30,7 +30,7 @@ use lexe_bot_core::{
     ids::{ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
-        Body, REPLICA_VERSION, Record, RecordRef, SignedRecord,
+        Body, REPLICA_EPOCH, REPLICA_VERSION, Record, RecordRef, SignedRecord,
         model::{Model, NotApplied, Rejection},
     },
     seal::{LogKey, TooLong},
@@ -129,7 +129,7 @@ impl Seen {
         mark: Option<(u64, [u8; 32])>,
     ) -> Self {
         Self {
-            model: Model::new(account_pk),
+            model: Model::new(account_pk, REPLICA_EPOCH),
             moves: BTreeMap::new(),
             changed: BTreeMap::new(),
             last: None,
@@ -522,11 +522,13 @@ impl HomeLog {
     ) -> Result<Vec<SealedRecord>, TooLong> {
         let mut rng = SysRng::new();
         let at = time::now_ms();
+        let epoch = self.read(Model::epoch);
         (first_n..)
             .zip(bodies)
             .map(|(n, body)| {
                 let record = Record {
                     v: Record::VERSION,
+                    epoch,
                     writer: self.me,
                     n,
                     at,
@@ -591,12 +593,13 @@ impl HomeLog {
         sealed: Vec<SealedRecord>,
         ns: &Range<u64>,
     ) -> Result<(), AppendError> {
+        let epoch = self.read(Model::epoch);
         let mut backoff = Backoff::new();
         let mut failing_since = None;
         let mut stuck = None;
         loop {
             let sent = tokio::select! {
-                sent = self.backend.append(sealed.clone()) => sent,
+                sent = self.backend.append(epoch, sealed.clone()) => sent,
                 error = self.ended() => return Err(error),
             };
             let error = match sent {
@@ -692,7 +695,7 @@ impl HomeLog {
     ) -> Result<Option<LogEntry>, BackendError> {
         match LiveMessage::read(data) {
             Ok(LiveMessage::Entry(entry)) => Ok(Some(entry)),
-            Ok(LiveMessage::Keepalive) => Ok(None),
+            Ok(LiveMessage::Epoch(_) | LiveMessage::Keepalive) => Ok(None),
             Ok(LiveMessage::Unknown) => {
                 tracing::debug!("Skipped a live log message of a later kind");
                 Ok(None)

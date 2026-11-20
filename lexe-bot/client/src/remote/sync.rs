@@ -590,7 +590,7 @@ impl Ctx {
     /// an append takes.
     async fn send_outbox(&self, sync: &mut Sync) -> Result<(), TaskError> {
         loop {
-            let (records, next) = self.read_account(|account| {
+            let (epoch, records, next) = self.read_account(|account| {
                 let outbox = account.state.outbox.iter();
                 let kept = outbox.take_while(|mine| mine.kept);
                 let unsent = kept.filter(|mine| mine.record.n >= sync.sent);
@@ -605,7 +605,7 @@ impl Ctx {
                     records.push(SealedRecord(mine.sealed.clone()));
                     next = mine.record.n + 1;
                 }
-                (records, next)
+                (account.state.model.epoch(), records, next)
             })?;
             if records.is_empty() {
                 return Ok(());
@@ -614,7 +614,7 @@ impl Ctx {
             // A retry of an append that landed repeats its records, which
             // the model rejects as replays.
             let token = self.token().await?;
-            let request = AppendRequest { records };
+            let request = AppendRequest { epoch, records };
             self.bot
                 .post::<_, AppendResponse>(
                     "/log/append",
@@ -672,7 +672,11 @@ mod helpers {
         });
         let entry = |json| match LiveMessage::read(json) {
             Ok(LiveMessage::Entry(entry)) => Ok(Some(entry)),
-            Ok(LiveMessage::Keepalive | LiveMessage::Unknown) => Ok(None),
+            Ok(
+                LiveMessage::Epoch(_)
+                | LiveMessage::Keepalive
+                | LiveMessage::Unknown,
+            ) => Ok(None),
             Err(e) => Err(TaskError::other(&format!("A bad log entry: {e}"))),
         };
         json.map(entry).filter_map(Result::transpose).collect()
@@ -972,6 +976,7 @@ mod bench {
         let mut seal = |writer, n, body, key| {
             let record = Record {
                 v: Record::VERSION,
+                epoch: 0,
                 writer,
                 n,
                 at: 0,

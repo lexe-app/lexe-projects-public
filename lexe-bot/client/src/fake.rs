@@ -63,8 +63,8 @@ use lexe_bot_core::{
     log::{
         Body, Connection, ConnectionProvider, ConnectionState, Deposit, Gate,
         Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node, Outcome, Part,
-        Payload, Record, RecordRef, Request, Routine, RoutineRun, Schedule,
-        Settings, SignedRecord, Usage,
+        Payload, REPLICA_EPOCH, Record, RecordRef, Request, Routine,
+        RoutineRun, Schedule, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     session::{
@@ -3030,6 +3030,7 @@ impl Ctx {
         let n = world.counts.get(&writer).copied().unwrap_or(0);
         let record = Record {
             v: Record::VERSION,
+            epoch: REPLICA_EPOCH,
             writer,
             n,
             at: self.platform.now_ms(),
@@ -3523,6 +3524,7 @@ impl World {
         let n = self.counts.get(&writer).copied().unwrap_or(0);
         let record = Record {
             v: Record::VERSION,
+            epoch: REPLICA_EPOCH,
             writer,
             n,
             at,
@@ -3817,7 +3819,7 @@ impl FakeHome {
             id,
             kind,
             key: HomeKey::from_rng(&mut SysRng::new()),
-            model: Model::new(*account_pk),
+            model: Model::new(*account_pk, REPLICA_EPOCH),
             taken: BTreeSet::new(),
             busy: BTreeSet::new(),
             stopping: BTreeSet::new(),

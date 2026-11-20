@@ -1802,6 +1802,7 @@ fn seals(node: &Node) -> bool {
     let home = HomeId::from_array([1; 16]);
     let record = Record {
         v: Record::VERSION,
+        epoch: 0,
         writer: home.into(),
         n: 0,
         at: 0,

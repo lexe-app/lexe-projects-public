@@ -584,6 +584,7 @@ mod test {
             let n = self.counts.entry(writer).or_default();
             let record = Record {
                 v: Record::VERSION,
+                epoch: 0,
                 writer,
                 n: *n,
                 at: 1_000 * self.seq,
@@ -1346,6 +1347,7 @@ mod test {
         for byte in [0xd5, 0xd6] {
             let record = Record {
                 v: Record::VERSION,
+                epoch: 0,
                 writer: WriterId::from_array([byte; 16]),
                 n: u64::MAX - 1,
                 at: 0,

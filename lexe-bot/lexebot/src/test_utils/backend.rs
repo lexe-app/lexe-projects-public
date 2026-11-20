@@ -882,8 +882,12 @@ async fn read(
         .cloned()
         .collect();
     let latest = inner.log.len() as u64;
-    let mut json = serde_json::to_string(&ReadResponse { records, latest })
-        .expect("Serializes");
+    let read = ReadResponse {
+        epoch: 0,
+        records,
+        latest,
+    };
+    let mut json = serde_json::to_string(&read).expect("Serializes");
     drop(inner);
     // JSON padded with spaces past what a home takes.
     if fake.call(Route::Read) {
