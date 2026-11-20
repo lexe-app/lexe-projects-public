@@ -1,5 +1,6 @@
-//! Requests whose answer the log would never take are refused once, with
-//! a failed ack, and the home goes on.
+//! Requests the home can't do, as one whose answer the log would never
+//! take or one of a kind it doesn't know, are refused once, with a failed
+//! ack, and the home goes on.
 
 use lexe_bot_core::{
     ids::RoutineId,
@@ -7,7 +8,7 @@ use lexe_bot_core::{
         Body, HomeKind, Outcome, Record, Routine, Schedule, model::Rejection,
     },
 };
-use serde_json::Map;
+use serde_json::{Map, json};
 
 use super::*;
 use crate::test_utils::Device;
@@ -76,6 +77,96 @@ async fn another_homes_routine_id_is_refused() {
     // The deleted one's record went to the log once, and was rejected.
     assert_eq!(world.model().rejected().len(), 1);
     running.stop().await;
+}
+
+/// Requests of a kind this lexebot doesn't know, as a later client writes
+/// them, are refused with an ack that says to update, and the chat goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_kind_is_refused() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Hi")], vec![say("Still here")]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+
+    let later = later_kinds(&mut world, c);
+    let send = world.send(c, "still there?");
+    for re in later.into_iter().chain([send]) {
+        world.answered(re).await;
+    }
+    let message = "Your cloud computer's lexebot is too old for that. It \
+                   updates by itself: try again later";
+    for re in later {
+        let failed = Outcome::Failed {
+            message: message.to_owned(),
+        };
+        assert_eq!(ack(&world, re), Some(failed));
+    }
+    let expected = [
+        "user: hi",
+        "assistant: Hi",
+        "user: still there?",
+        "assistant: Still here",
+    ];
+    world.path_is(c, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Requests of a kind this lexebot doesn't know, pending when the home
+/// starts, are refused then, and only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_kind_pending_at_a_start_is_refused_once() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(vec![vec![say("Hi")]]).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    running.stop().await;
+
+    let later = later_kinds(&mut world, c);
+    let (running, _) = world.start(Vec::new()).await;
+    for re in later {
+        world.answered(re).await;
+    }
+    running.stop().await;
+    let (running, _) = world.start(vec![vec![say("Still here")]]).await;
+    let send = world.send(c, "still there?");
+    world.answered(send).await;
+
+    let message = "This computer's lexebot is too old for that: update \
+                   lexebot here, then try again";
+    for re in later {
+        let failed = Outcome::Failed {
+            message: message.to_owned(),
+        };
+        assert_eq!(ack(&world, re), Some(failed));
+    }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Writes requests of a kind this lexebot doesn't know, as a later client
+/// would: one about chat `c`, and one about no chat.
+fn later_kinds(world: &mut World, c: ChatId) -> [RecordRef; 2] {
+    let home = world.home;
+    let about_c = json!({
+        "kind": "request",
+        "home": home,
+        "chat": c,
+        "request": { "kind": "pin_chat", "pinned": true },
+        "run": null,
+    });
+    let about_none = json!({
+        "kind": "request",
+        "home": home,
+        "chat": null,
+        "request": { "kind": "set_reminder", "at": 1_800_000_000_000_u64 },
+        "run": null,
+    });
+    [about_c, about_none]
+        .map(|body| world.device.write_json(&world.backend, body))
 }
 
 /// A refused fork leaves no chat, so the log rejects a message to it, which

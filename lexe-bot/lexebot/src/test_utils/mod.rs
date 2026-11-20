@@ -34,7 +34,7 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use secrecy::{ExposeSecret, Secret};
-use serde_json::Map;
+use serde_json::{Map, Value, json};
 
 use self::backend::{FakeBackend, Password};
 use crate::{
@@ -231,6 +231,34 @@ impl Device {
     pub fn write(&mut self, backend: &FakeBackend, body: Body) -> RecordRef {
         let (re, sealed) = self.seal(body);
         backend.append(vec![sealed]);
+        re
+    }
+
+    /// Appends a record whose body is `body`'s JSON, as this device's next,
+    /// as a later version that knows more kinds may write it.
+    pub fn write_json(
+        &mut self,
+        backend: &FakeBackend,
+        body: Value,
+    ) -> RecordRef {
+        let re = RecordRef {
+            writer: self.writer,
+            n: self.n,
+        };
+        let record = json!({
+            "v": Record::VERSION,
+            "writer": re.writer,
+            "n": re.n,
+            "at": crate::time::now_ms(),
+            "body": body,
+        });
+        self.n += 1;
+        let json = serde_json::to_vec(&record).unwrap();
+        let sealed = self
+            .key
+            .seal_record_json(&mut SysRng::new(), &self.signer, &json)
+            .unwrap();
+        backend.append(vec![SealedRecord(sealed)]);
         re
     }
 

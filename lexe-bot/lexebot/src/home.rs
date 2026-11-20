@@ -97,6 +97,19 @@ impl Home {
         Ok(self.log.append(vec![body]).await?[0])
     }
 
+    /// What the home says to refuse a request of a kind only a later lexebot
+    /// knows.
+    pub fn too_old(&self) -> &'static str {
+        match self.place {
+            Place::Cloud { .. } =>
+                "Your cloud computer's lexebot is too old for that. It \
+                 updates by itself: try again later",
+            Place::Machine { .. } =>
+                "This computer's lexebot is too old for that: update \
+                 lexebot here, then try again",
+        }
+    }
+
     /// Writes `answers`, and tells the clients that submitted them.
     pub async fn answer(&self, answers: Answers) -> Result<(), AppendError> {
         self.log.append(answers.bodies).await?;

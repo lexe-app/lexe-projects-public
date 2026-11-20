@@ -17,8 +17,9 @@
 //!   whichever comes first. Any other `approve` is refused.
 //! - The home never writes a message under a call without a result. It hands
 //!   the message to the harness as a steer, which closes the call first.
-//! - `rename` and `set_model` are answered at once, even while a turn runs;
-//!   `set_head` waits for the turn to end.
+//! - `rename` and `set_model` are answered at once, even while a turn runs, as
+//!   is a request of a kind the home doesn't know, which it refuses; `set_head`
+//!   waits for the turn to end.
 
 use std::collections::BTreeSet;
 
@@ -41,6 +42,8 @@ pub struct Rules<'a> {
     pub account_pk: &'a ed25519::PublicKey,
     /// The provider's models, which a chat may choose, and its default.
     pub tap: &'a Tap,
+    /// What the home says to refuse a request of a kind it doesn't know.
+    pub too_old: &'static str,
 }
 
 impl<'a> Rules<'a> {
@@ -49,6 +52,7 @@ impl<'a> Rules<'a> {
             home: home.id(),
             account_pk: &home.config.account_pk,
             tap: &home.tap,
+            too_old: home.too_old(),
         }
     }
 
@@ -207,7 +211,9 @@ pub fn plan(
             return helpers::refuse(pending, "No such chat");
         }
         let step = match &pending.request {
-            Request::Rename { .. } | Request::SetModel { .. } =>
+            Request::Rename { .. }
+            | Request::SetModel { .. }
+            | Request::Unknown =>
                 match helpers::change(model, rules, pending) {
                     Some(answers) => Step::Now(Plan::Answer(answers)),
                     None => Step::Wait,
@@ -255,8 +261,8 @@ pub fn plan(
     }
 }
 
-/// The answer to `chat`'s first `rename` or `set_model`, which a running
-/// turn doesn't hold up.
+/// The answer to `chat`'s first request that a running turn doesn't hold
+/// up: a `rename`, a `set_model` or one of a kind the home doesn't know.
 pub fn change(
     model: &Model,
     rules: &Rules<'_>,
@@ -322,7 +328,9 @@ pub fn steers(
                 };
                 steers.push((pending.re, steer));
             }
-            Request::Rename { .. } | Request::SetModel { .. } => (),
+            Request::Rename { .. }
+            | Request::SetModel { .. }
+            | Request::Unknown => (),
             _ => break,
         }
     }
@@ -641,12 +649,15 @@ mod helpers {
     }
 
     /// The answer to `pending`, if it is a `rename` or `set_model` of a chat
-    /// that exists.
+    /// that exists, or a refusal if it is of a kind the home doesn't know.
     pub(super) fn change(
         model: &Model,
         rules: &Rules<'_>,
         pending: &PendingRequest,
     ) -> Option<Answers> {
+        if matches!(pending.request, Request::Unknown) {
+            return Some(Answers::refused([pending.re], rules.too_old));
+        }
         let chat = model.chat(&pending.chat?)?;
         let (title, wanted) = match &pending.request {
             Request::Rename { title, .. } =>

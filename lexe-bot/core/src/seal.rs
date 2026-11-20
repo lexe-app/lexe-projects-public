@@ -88,8 +88,19 @@ impl LogKey {
         record: &Record,
     ) -> Result<Vec<u8>, TooLong> {
         let json = serde_json::to_vec(record).expect("Records serialize");
-        let sig = SignedRecord::sign_json(key, &json);
-        let data = [sig.as_slice(), &json].concat();
+        self.seal_record_json(rng, key, &json)
+    }
+
+    /// Seals a record's `json` as [`Self::seal_record`] does, so that a test
+    /// can write a record as a later version would.
+    pub fn seal_record_json<R: Crng>(
+        &self,
+        rng: &mut R,
+        key: &ed25519::KeyPair,
+        json: &[u8],
+    ) -> Result<Vec<u8>, TooLong> {
+        let sig = SignedRecord::sign_json(key, json);
+        let data = [sig.as_slice(), json].concat();
         self.seal(rng, Self::RECORD_AAD, &data, MAX_RECORD_LEN)
     }
 
