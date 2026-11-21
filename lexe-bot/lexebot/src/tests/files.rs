@@ -15,7 +15,7 @@ use super::{
     sessions::{RelayClient, device_key},
     *,
 };
-use crate::{cli::Connection, local::ToCli, start::MachineFiles};
+use crate::{cli::Connection, local::ToCli, mark::Marks, start::MachineFiles};
 
 impl RelayClient {
     /// A client of the world's home whose session is open.
@@ -120,6 +120,29 @@ async fn a_client_lists_and_reads_files() {
         data: b"# Acme".to_vec(),
     };
     assert_eq!(client.read(3, "./companies/acme/brief.md").await, read);
+    running.stop().await;
+}
+
+/// The agent's home lists without the mark's folder, though other dot
+/// names show, and the mark still reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_marks_folder_is_not_listed() {
+    let world = World::new(HomeKind::Cloud).await;
+    let slot = Marks::SLOTS[0];
+    write(&world, &[(".env", b"A=1"), (slot, b"mark")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+
+    let top = listed("", vec![file(".env", 3)]);
+    assert_eq!(client.list(1, "").await, top);
+    assert_eq!(client.list(2, "~").await, top);
+    let FilesOutcome::Listed { entries, .. } = client.list(3, Marks::DIR).await
+    else {
+        panic!("Not listed");
+    };
+    assert!(!entries.is_empty());
+    let read = client.read(4, slot).await;
+    assert!(matches!(read, FileOutcome::Read { .. }), "{read:?}");
     running.stop().await;
 }
 

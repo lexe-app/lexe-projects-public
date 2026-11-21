@@ -32,7 +32,9 @@ enum NoMark {
 }
 
 impl Marks {
-    /// The slots, which relative paths put in the agent's home.
+    /// The folder in the agent's home that holds the slots.
+    pub const DIR: &str = ".lexe-bot";
+    /// The slots, which relative paths put in [`Self::DIR`].
     pub const SLOTS: [&str; 2] =
         [".lexe-bot/log-mark-0", ".lexe-bot/log-mark-1"];
     /// How long a home waits after a read fails to read again, as often as

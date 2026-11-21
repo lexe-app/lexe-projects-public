@@ -23,7 +23,7 @@ use lexe_bot_core::session::{
     MAX_FILE_LEN, ToClient,
 };
 
-use crate::{home::Home, hub::ClientId, start::Place};
+use crate::{home::Home, hub::ClientId, mark::Marks, start::Place};
 
 /// How long a request waits for the computer to be ready, as a tool call
 /// does, before it fails.
@@ -97,7 +97,8 @@ fn spawn<T, F>(
 }
 
 /// The folder at `path`: folders first, then by name, as many as a message
-/// lists.
+/// lists. The agent's home lists without the mark's folder, which is the
+/// home's own, not the user's; reading it isn't refused.
 async fn listing(home: &Home, path: &str) -> Result<FilesOutcome, String> {
     let path = helpers::ready(home, path).await?;
     let mut entries = home
@@ -105,6 +106,9 @@ async fn listing(home: &Home, path: &str) -> Result<FilesOutcome, String> {
         .list(&path)
         .await
         .map_err(|e| Target::Folder.why(e))?;
+    if path.as_os_str().is_empty() {
+        entries.retain(|e| e.name != Marks::DIR);
+    }
     entries.sort_by_cached_key(|e| {
         (
             e.kind != EntryKind::Dir,
