@@ -764,6 +764,10 @@ impl Ctx {
     /// How long after it starts the account is deleted elsewhere, in
     /// [`Scenario::DeletedElsewhere`].
     const DELETED_AFTER: Duration = Duration::from_secs(3);
+    /// Why a home refuses `start_over`, as `lexebot` says it: the fake's
+    /// never halt.
+    const NOT_HALTED: &str =
+        "This home hasn't halted, so it has nothing to start over";
 
     /// Takes the lease, asking the client that holds it to let go if
     /// `ask`, then shows the account as it starts; or shows that another
@@ -2095,15 +2099,15 @@ impl Ctx {
     }
 
     /// Opens this device's session with `home`: it is online, says what it
-    /// can connect, watches the open chat, starts the flow this device
-    /// started while it was out of reach, and answers what it asks of its
-    /// files.
+    /// can connect, refuses a start over, watches the open chat, starts the
+    /// flow this device started while it was out of reach, and answers what
+    /// it asks of its files.
     fn open_session(&self, home: HomeId) {
         let mut world = self.lock();
         world.home(home).session = true;
         let status = world.home(home).status();
         let connections = world.home(home).connections();
-        let (open, start, files) = self
+        let (open, start, files, start_over) = self
             .client
             .upgrade()
             .and_then(|client| {
@@ -2118,13 +2122,18 @@ impl Ctx {
                         .open
                         .filter(|chat| state.chat_home(chat) == Some(home));
                     let start = state.home_flow_start(home);
-                    opened = Some((open, start, state.files_to_send(home)));
+                    let files = state.files_to_send(home);
+                    let start_over = state.starting_over.contains(&home);
+                    opened = Some((open, start, files, start_over));
                 });
                 opened
             })
             .unwrap_or_default();
         self.send(&mut world, home, status);
         self.send(&mut world, home, connections);
+        if start_over {
+            self.refuse_start_over(&mut world, home);
+        }
         if let Some(chat) = open {
             self.watch(&mut world, home, Some(chat));
         }
@@ -2172,8 +2181,15 @@ impl Ctx {
                 fake.flow = None,
             ToHome::ListFiles { .. } | ToHome::ReadFile { .. } =>
                 self.answer_files(home, message),
+            ToHome::StartOver => self.refuse_start_over(&mut world, home),
             _ => (),
         }
+    }
+
+    /// Refuses this device's `start_over` of `home`.
+    fn refuse_start_over(&self, world: &mut World, home: HomeId) {
+        let why = Self::NOT_HALTED.to_owned();
+        self.send(world, home, ToClient::StartOverRefused { why });
     }
 
     /// Streams `chat` to this device, first all of each item so far.

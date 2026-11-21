@@ -192,6 +192,7 @@ those of the real client.
   and one of a kind this version doesn't know.
 - Deleting a machine home takes a moment, then the home is gone. The cloud
   home can't be deleted.
+- No home halts, so each refuses `start_over`.
 - A checkout or a top-up opens a page on `checkout.invalid`, which resolves
   to nothing, and stays `ready` until the page closes unpaid an hour later,
   unless a `checkout_*` scenario settles it. With the plan's card saved, a
@@ -338,6 +339,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `focus`, `typing` | chat, or null | hints: `focus` wakes the cloud home |
 | `select_home` | home | `homes`: where a new chat goes |
 | `wake` | home | `homes`: the cloud home's wake steps |
+| `start_over` | home | `homes`: the halted home `connecting` until it is up again, having read the log anew. It goes once the home's session is open, which a cloud home asleep wakes for as `focus` does, but makes no computer. A home that hasn't halted refuses it, which shows nothing: the home shows as its next status says |
 | `pair` | home, code | `homes`: the machine home's pairing |
 | `delete_home` | machine home, its name as typed | `homes`: its `deletion` asked, working, then the home gone, or failed |
 | `set_settings` | model or null, mode, unattended | `settings`; turning `unattended` on wakes, as `focus` does, each cloud home with a routine on, which leaves no alarm while it is off |

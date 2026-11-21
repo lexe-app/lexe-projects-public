@@ -161,6 +161,9 @@ pub(crate) struct AccountState {
     /// Why each home whose session is open halted, as its status says. The
     /// device knows nothing of a halt while the session is closed.
     halts: BTreeMap<HomeId, String>,
+    /// The homes asked to `start_over`, until the home refuses, or its
+    /// session closes after sending it.
+    pub starting_over: BTreeSet<HomeId>,
     pub open: Option<ChatId>,
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
@@ -406,6 +409,7 @@ impl AccountState {
             runs: BTreeMap::new(),
             home_states: BTreeMap::new(),
             halts: BTreeMap::new(),
+            starting_over: BTreeSet::new(),
             open: None,
             selected: None,
             credits: None,
@@ -770,11 +774,14 @@ impl AccountState {
                 self.files_listed(home, request, outcome),
             ToClient::File { request, outcome } =>
                 self.file_read(home, request, outcome),
+            // Its next status says what it is.
+            ToClient::StartOverRefused { .. } => {
+                self.starting_over.remove(&home);
+            }
             ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
-            | ToClient::StartOverRefused { .. }
             | ToClient::Unknown => (),
         }
     }
@@ -1872,6 +1879,9 @@ impl AccountState {
                 };
                 let halt = self.halts.get(&home.home);
                 let state = match (self.home_states.get(&home.home), halt) {
+                    (Some(HomeState::Online { .. }), _)
+                        if self.starting_over.contains(&home.home) =>
+                        HomeState::Connecting,
                     (Some(HomeState::Online { .. }), Some(why)) =>
                         HomeState::Halted {
                             halt: HaltView::new(why),

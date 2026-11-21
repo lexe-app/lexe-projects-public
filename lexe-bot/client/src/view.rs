@@ -1051,7 +1051,8 @@ pub enum HomeState {
     },
     /// The machine's `lexebot` isn't connected.
     Offline,
-    /// Opening the session to its `lexebot`.
+    /// Opening the session to its `lexebot`, or, once asked to
+    /// `start_over`, starting over.
     Connecting,
     /// This device must pair with the machine before using it: `pair` with
     /// the code the machine shows.

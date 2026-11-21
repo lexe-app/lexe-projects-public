@@ -892,6 +892,14 @@ impl Account {
                 let home = state.known_home(&home)?;
                 return Ok(vec![Effect::Pair { home, code }]);
             }
+            // Its session sends it now if open, else once it opens.
+            Intent::StartOver { home } => {
+                let home = state.known_home(&home)?;
+                state.starting_over.insert(home);
+                let message = ToHome::StartOver;
+                let session = Effect::Session { home, message };
+                return Ok(vec![session, Effect::Ready { home, make: false }]);
+            }
             Intent::SetSettings {
                 model,
                 mode,

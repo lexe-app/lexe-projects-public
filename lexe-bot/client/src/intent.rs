@@ -191,6 +191,12 @@ pub enum Intent {
     Wake {
         home: String,
     },
+    /// Starts `home` over, once halted: it reads the server's log anew, as
+    /// it is now. It goes once the home's session is open, which a cloud
+    /// home asleep wakes for.
+    StartOver {
+        home: String,
+    },
     /// Pairs this device with machine home `home`, with the code it shows.
     Pair {
         home: String,

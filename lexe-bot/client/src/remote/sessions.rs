@@ -83,6 +83,9 @@ enum Ended {
     /// The relay said the home isn't connected: connect again once the
     /// server says it is, or a wake.
     NotConnected,
+    /// The socket closed after the session sent `start_over`, which the
+    /// home didn't refuse, so it starts over: connect again once it is up.
+    StartedOver,
     /// The account is no longer unlocked.
     Stopped,
 }
@@ -370,8 +373,9 @@ impl Ctx {
         }));
     }
 
-    /// Gives cloud home `home`, which this client just woke or provisioned,
-    /// [`Self::START_GRACE`] to start, unless its session is open already.
+    /// Gives `home`, which this client just woke, provisioned or started
+    /// over, [`Self::START_GRACE`] to start, unless its session is open
+    /// already.
     pub(super) fn expect_start(&self, home: HomeId) {
         if self.is_online(home) {
             return;
@@ -507,6 +511,16 @@ impl Ctx {
                     self.set_home_state(home, HomeState::Connecting);
                     backoff = Duration::from_secs(1);
                 }
+                // Connecting shows before the start over ends, which an
+                // online home shows as connecting too.
+                Ok(Ended::StartedOver) => {
+                    self.set_home_state(home, HomeState::Connecting);
+                    self.update_account(|account| {
+                        account.state.starting_over.remove(&home);
+                    });
+                    self.expect_start(home);
+                    backoff = Duration::from_secs(1);
+                }
                 Ok(Ended::Closed { useful: false }) => (),
                 // The sync says so, and the home shows as it did.
                 Err(e) if e.bot_unreachable() => (),
@@ -568,6 +582,8 @@ impl Ctx {
         // The start of the flow this device runs on the home, as sent when
         // the session opened.
         let mut flow_sent = None;
+        // Whether this session sent `start_over`, unrefused.
+        let mut started_over = false;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
@@ -590,7 +606,24 @@ impl Ctx {
                             event,
                             ClientEvent::Open | ClientEvent::Paired
                         );
+                        started_over &= !matches!(
+                            event,
+                            ClientEvent::Message(
+                                ToClient::StartOverRefused { .. }
+                            )
+                        );
                         self.on_event(home, &mut session, event);
+                        // A start over asked while the session was closed.
+                        if opened
+                            && self
+                                .read_account(|a| {
+                                    a.state.starting_over.contains(&home)
+                                })
+                                .unwrap_or(false)
+                            && session.send(&ToHome::StartOver).is_ok()
+                        {
+                            started_over = true;
+                        }
                         // A flow started while the home was out of reach.
                         if opened
                             && let Ok(Some(start)) = self
@@ -625,6 +658,7 @@ impl Ctx {
                         ) => return Ok(Ended::Stopped),
                         _ => (),
                     },
+                Input::Closed if started_over => return Ok(Ended::StartedOver),
                 Input::Closed => return Ok(Ended::Closed { useful }),
                 // A message the session doesn't take now is dropped: it
                 // matters only to the session it was meant for. A flow's
@@ -632,7 +666,8 @@ impl Ctx {
                 Input::Command(Command::Send(message))
                     if flow_sent.as_ref() != Some(&message) =>
                 {
-                    let _ = session.send(&message);
+                    let sent = session.send(&message).is_ok();
+                    started_over |= sent && message == ToHome::StartOver;
                 }
                 Input::Command(Command::Send(_)) => (),
                 Input::Command(Command::Pair(code)) => {

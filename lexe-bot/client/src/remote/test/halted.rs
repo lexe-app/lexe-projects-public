@@ -1,4 +1,5 @@
-//! A home that halted: how it and what waits for it show.
+//! A home that halted: how it and what waits for it show, and starting it
+//! over.
 
 use super::*;
 use crate::view::HaltView;
@@ -67,6 +68,12 @@ fn send(chat: Option<ChatId>) -> Intent {
     }
 }
 
+/// Waits until `received` holds a `start_over`.
+async fn start_over_sent(received: &Mutex<Vec<ToHome>>) {
+    let sent = || received.lock().unwrap().contains(&ToHome::StartOver);
+    poll_until("start over sent", async || sent()).await;
+}
+
 /// A home shows halted while its status says so, and so does the run of
 /// each request that waits for it, a new chat's and a message's. A status
 /// that no longer says so shows the home online, and the requests queued.
@@ -111,4 +118,78 @@ async fn shows_a_home_that_wakes_halted() {
             .until("asleep", state_is(cloud, HomeState::Asleep))
             .await;
     }
+}
+
+/// `start_over` goes on the halted home's open session, and the home shows
+/// connecting until it is up again, not asleep while its `lexebot` starts
+/// again. A message sent before the halt then runs.
+#[tokio::test]
+async fn starts_a_halted_home_over() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let chat = chat_on(&client, &platform, cloud);
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+    client.dispatch(send(Some(chat)));
+    sends.lock().unwrap().push(status(Some(CHANGED_LOG)));
+    let halted = state_is(cloud, halted_home());
+    let waits = vec![RunView::Halted];
+    watch
+        .until("halted", |w| halted(w) && runs(w) == waits)
+        .await;
+
+    client.dispatch(Intent::StartOver {
+        home: cloud.to_string(),
+    });
+    let connecting = state_is(cloud, HomeState::Connecting);
+    watch.until("starting over", &connecting).await;
+    start_over_sent(&received).await;
+
+    // The home stops, and is away a while as it starts again.
+    platform.servers().lexebots.remove(&cloud);
+    let left = Cell::new(false);
+    let away = watch.until("never", |w| {
+        left.set(left.get() || !connecting(w));
+        false
+    });
+    let _ = tokio::time::timeout(Duration::from_millis(1200), away).await;
+    assert!(!left.get(), "{:?}", watch.homes);
+
+    // Up again, it read the log anew, and answered what waited.
+    Writer::of(&client).answer(&mut platform.servers(), cloud);
+    lexebot_up(&platform, &client, cloud);
+    let online = state_is(cloud, ONLINE);
+    let ran = vec![RunView::Idle];
+    watch.until("ran", |w| online(w) && runs(w) == ran).await;
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// A start over asked of a cloud home asleep wakes it, and goes once its
+/// session opens. Refused, it shows nothing, and the home shows as its next
+/// status says; the session it ends is then as any other's.
+#[tokio::test]
+async fn shows_a_refused_start_over_as_the_home_is() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    client.dispatch(Intent::StartOver {
+        home: cloud.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    start_over_sent(&received).await;
+    watch
+        .until("starting over", state_is(cloud, HomeState::Connecting))
+        .await;
+
+    let why = "This home hasn't halted, so it has nothing to start over";
+    let refused = ToClient::StartOverRefused {
+        why: why.to_owned(),
+    };
+    sends.lock().unwrap().extend([refused, status(None)]);
+    watch.until("online", state_is(cloud, ONLINE)).await;
+    platform.servers().lexebots.remove(&cloud);
+    watch
+        .until("asleep", state_is(cloud, HomeState::Asleep))
+        .await;
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
 }
