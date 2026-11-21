@@ -180,7 +180,14 @@ impl ChildServices {
     /// group, then SIGKILL after [`STOP_GRACE`]. Removes its files.
     pub async fn stop(&self, slot: &str) -> anyhow::Result<()> {
         let running = self.running.lock().unwrap().remove(slot);
+        // macOS refuses to signal a group whose only member is a zombie, so
+        // a service that already exited, as one that crashed, isn't
+        // signalled.
         if let Some((name, mut child)) = running
+            && child
+                .try_wait()
+                .context("Failed to check service")?
+                .is_none()
             && let Some(pid) = child.id()
         {
             signal_group(pid, "TERM").await?;
@@ -294,8 +301,8 @@ pub(crate) mod test {
         (read("secret"), read("config"), env)
     }
 
-    fn services(out: &Path, ignore_term: bool) -> ChildServices {
-        let commands = [("probe".to_owned(), probe(out, ignore_term))];
+    fn services(command: String) -> ChildServices {
+        let commands = [("probe".to_owned(), command)];
         let tenant_addr = Ipv4Addr::LOCALHOST.into();
         ChildServices::new(commands.into(), tenant_addr).unwrap()
     }
@@ -317,7 +324,7 @@ pub(crate) mod test {
     #[tokio::test]
     async fn services_get_their_secret_config_and_tenant() {
         let out = tempfile::tempdir().unwrap();
-        let services = services(out.path(), false);
+        let services = services(probe(out.path(), false));
         let host_secret = HostSecret::new(Secret::new([7; 32]));
         start(&services, &host_secret);
 
@@ -388,7 +395,7 @@ pub(crate) mod test {
     #[tokio::test]
     async fn services_that_ignore_sigterm_are_killed() {
         let out = tempfile::tempdir().unwrap();
-        let services = services(out.path(), true);
+        let services = services(probe(out.path(), true));
         start(&services, &HostSecret::new(Secret::new([7; 32])));
         probed(out.path()).await;
 
@@ -396,5 +403,17 @@ pub(crate) mod test {
         services.stop("slot1").await.unwrap();
         assert!(stopping.elapsed() >= STOP_GRACE);
         assert!(!services.is_running("slot1", "probe").unwrap());
+    }
+
+    /// A service that exited by itself, as one that crashed, stops too.
+    #[tokio::test]
+    async fn services_that_exited_stop() {
+        let services = services("exit 1".to_owned());
+        start(&services, &HostSecret::new(Secret::new([7; 32])));
+        let files = services.dir.path().join("slot1");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        services.stop("slot1").await.unwrap();
+        assert!(!files.exists());
     }
 }
