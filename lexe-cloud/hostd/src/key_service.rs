@@ -7,10 +7,10 @@
 //! Nothing here outlives hostd: deposits, records, limits, the floor and
 //! the keys and nonces it issued all go when it stops, unless it handed them
 //! off, and a host secret is zeroized as its deposit is replaced, withdrawn,
-//! handed off or dropped.
+//! handed off, forgotten or dropped.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -20,13 +20,13 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::ReleasePolicy;
 use lexe_cloud_core::{
     attest::Nonce,
-    hostd_api::{ProvisionRequest, ProvisionWait, TenantService},
+    hostd_api::{Empty, ProvisionRequest, ProvisionWait, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
     key_service::{
         CertKey, DepositKey, DepositKeyRequest, DepositKeyResponse,
-        DepositResponse, HandoffBeginResponse, HandoffError, HandoffHost,
-        HandoffLink, HandoffOwner, HandoffRequest, HandoffState, Handoffs,
-        HeldDeposit, KeyHostId, OpenError, Records, RecordsRequest,
+        DepositResponse, ForgetRequest, HandoffBeginResponse, HandoffError,
+        HandoffHost, HandoffLink, HandoffOwner, HandoffRequest, HandoffState,
+        Handoffs, HeldDeposit, KeyHostId, OpenError, Records, RecordsRequest,
         RecordsResponse, ReleaseBeginRequest, ReleaseBeginResponse,
         ReleaseRecord, ReleaseRequest, SealedDeposit, SealedHandoff,
         TakeoverBeginResponse, TakeoverKey, TakeoverKeyRequest,
@@ -734,6 +734,22 @@ impl KeyService {
             links: links.into(),
         })
     }
+
+    /// Drops any deposit for each of `request`'s desktops, which the control
+    /// plane deleted, as a withdrawal does: its owner keeps its records.
+    pub fn forget(
+        &self,
+        request: &ForgetRequest,
+    ) -> Result<(), KeyServiceError> {
+        let forgotten = request.instance_ids.iter().collect::<HashSet<_>>();
+        let mut state = self.state.lock().unwrap();
+        let held = &mut state.serving_clients()?.held;
+        held.drop_deposits(
+            |deposit| forgotten.contains(&deposit.instance_id),
+            "Forgot a deleted desktop's deposit",
+        );
+        Ok(())
+    }
 }
 
 impl KeyState {
@@ -762,11 +778,23 @@ impl Holdings {
     /// Drops every deposit that has expired at `now`, in seconds since the
     /// Unix epoch.
     fn drop_expired(&mut self, now: u64) {
-        let expired = |held: &HeldDeposit| held.expires_at <= now;
+        self.drop_deposits(
+            |held| held.expires_at <= now,
+            "Dropped an expired deposit",
+        );
+    }
+
+    /// Drops every deposit that `drop` picks, logging `why` for each, and
+    /// every owner then left with neither a deposit nor records.
+    fn drop_deposits(
+        &mut self,
+        drop: impl Fn(&HeldDeposit) -> bool,
+        why: &str,
+    ) {
         for (owner, held) in &mut self.owners {
-            if held.deposit.as_deref().is_some_and(expired) {
+            if held.deposit.as_deref().is_some_and(&drop) {
                 held.deposit = None;
-                tracing::info!(%owner, "Dropped an expired deposit");
+                tracing::info!(%owner, "{why}");
             }
         }
         let empty = |o: &Owner| o.deposit.is_none() && o.records.is_empty();
@@ -1141,6 +1169,16 @@ pub async fn takeover(
     .map(LxJson)
 }
 
+/// `POST /keys/forget`, with the control plane's token.
+pub async fn forget(
+    _: ControlPlane,
+    State(state): State<RouterState>,
+    LxJson(request): LxJson<ForgetRequest>,
+) -> Result<LxJson<Empty>, HostdApiError> {
+    key_service(&state, false)?.forget(&request)?;
+    Ok(LxJson(Empty {}))
+}
+
 /// `GET /keys/handoffs`, which any host with a key service answers.
 pub async fn handoffs(
     State(state): State<RouterState>,
@@ -1290,8 +1328,9 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::{collections::HashSet, path::Path};
+    use std::path::Path;
 
+    use axum::{http::StatusCode, response::IntoResponse};
     use lexe_cloud_core::{
         attest::{AttestationDoc, Evidence},
         hostd_api::TenantService,
@@ -1549,6 +1588,25 @@ mod test {
         }
     }
 
+    /// A desktop other than [`deposit`]'s.
+    fn other_desktop() -> InstanceId {
+        InstanceId::from_array([9; 16])
+    }
+
+    /// `owner`'s deposit, as [`deposit`]'s but for [`other_desktop`].
+    fn other_deposit(owner: u8) -> Deposit {
+        Deposit {
+            instance_id: other_desktop(),
+            ..deposit(owner)
+        }
+    }
+
+    fn forget<const N: usize>(instance_ids: [InstanceId; N]) -> ForgetRequest {
+        ForgetRequest {
+            instance_ids: instance_ids.to_vec(),
+        }
+    }
+
     #[track_caller]
     fn assert_err<T: std::fmt::Debug>(
         result: Result<T, KeyServiceError>,
@@ -1778,6 +1836,37 @@ mod test {
         let err = key_host.service.begin(&begin);
         assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
         assert_eq!(key_host.records(1), Records::default());
+    }
+
+    /// Forgetting a desktop drops any deposit for it, as a withdrawal does:
+    /// its owner keeps its records. A desktop with none is no matter.
+    #[test]
+    fn forgetting_drops_a_deleted_desktops_deposit() {
+        let key_host = KeyHost::fake();
+        let (desktop_1, desktop_2) = (deposit(1).instance_id, other_desktop());
+        key_host.deposit(1, Some(&deposit(1))).unwrap();
+        key_host.deposit(2, Some(&other_deposit(2))).unwrap();
+        key_host.release(1, &Target::new(b"vm-a"), 7).unwrap();
+
+        let unknown = InstanceId::from_array([7; 16]);
+        key_host.service.forget(&forget([unknown])).unwrap();
+        assert!(key_host.records(1).deposit.is_some());
+        key_host
+            .service
+            .forget(&forget([desktop_1, unknown]))
+            .unwrap();
+        let records = key_host.records(1);
+        assert_eq!(records.deposit, None);
+        assert_eq!(records.releases.len(), 1);
+        let begin = ReleaseBeginRequest { owner: owner_pk(1) };
+        let err = key_host.service.begin(&begin);
+        assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
+        assert!(key_host.records(2).deposit.is_some());
+
+        // Owner 2 is left with nothing to hold.
+        key_host.service.forget(&forget([desktop_2])).unwrap();
+        let owners = key_host.serving(|s| s.held.owners.len());
+        assert_eq!(owners, 1);
     }
 
     #[test]
@@ -2774,6 +2863,33 @@ mod test {
         newer.serving(|s| s.takeover.as_mut().unwrap().at -= ISSUED_TTL);
         newer.deposit(1, Some(&deposit(1))).unwrap();
         assert!(newer.records(1).deposit.is_some());
+    }
+
+    /// A deposit forgotten before a handoff is not handed off. Forgets reach
+    /// only the key host that holds the deposits: one taking over refuses
+    /// them, 503 `TakingOver`, and one that handed off, 409 `HandedOff`, so
+    /// the control plane sends them again, to the new host once it serves.
+    #[test]
+    fn forgets_reach_the_host_that_holds_the_deposits() {
+        let (old, new) = (KeyHost::fake(), KeyHost::fake());
+        old.deposit(1, Some(&deposit(1))).unwrap();
+        old.deposit(2, Some(&other_deposit(2))).unwrap();
+        old.service.forget(&forget([other_desktop()])).unwrap();
+        let status = |e| HostdApiError::from(e).into_response().status();
+
+        let handoff = Handoff::begin(&old, &new);
+        let forget_1 = forget([deposit(1).instance_id]);
+        let err = new.service.forget(&forget_1).unwrap_err();
+        assert!(taking_over(&err), "{err}");
+        assert_eq!(status(err), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(handoff.take(&handoff.sealed()).unwrap().deposits, 1);
+        assert_eq!(new.records(2).deposit, None);
+
+        let err = old.service.forget(&forget_1).unwrap_err();
+        assert!(handed_off(&err), "{err}");
+        assert_eq!(status(err), StatusCode::CONFLICT);
+        new.service.forget(&forget_1).unwrap();
+        assert_eq!(new.records(1).deposit, None);
     }
 
     /// The new host's nonce and key each last a minute, and the nonce is

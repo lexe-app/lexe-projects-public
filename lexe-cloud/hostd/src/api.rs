@@ -140,6 +140,7 @@ pub fn router(state: RouterState) -> Router {
         )
         .route("/keys/takeover/key", key_route(key_service::takeover_key))
         .route("/keys/takeover", takeover)
+        .route("/keys/forget", key_route(key_service::forget))
         .route(
             "/keys/handoffs",
             shed_load(get(key_service::handoffs), 1, KEY_SERVICE_QUEUE),
@@ -955,6 +956,36 @@ mod test {
         let (status, json) =
             send(&router, post_json("/provision/key", key)).await;
         assert_eq!(status, StatusCode::OK, "{json}");
+    }
+
+    /// `POST /keys/forget` takes the control plane's token, and answers `{}`
+    /// whether or not the key host held a deposit for the desktop.
+    #[tokio::test]
+    async fn forgets_take_the_control_token() {
+        let forget = |token: Option<&str>| {
+            let ids = serde_json::json!({ "instance_ids": ["02".repeat(16)] });
+            let mut request = post_json("/keys/forget", ids);
+            if let Some(token) = token {
+                let bearer = format!("Bearer {token}").parse().unwrap();
+                request.headers_mut().insert("authorization", bearer);
+            }
+            request
+        };
+
+        let router = key_host_router(true, 4096);
+        for token in [None, Some("wrong")] {
+            let (status, json) = send(&router, forget(token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
+        }
+        let disabled = key_host_router(false, 4096);
+        let (status, json) = send(&disabled, forget(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
+        let code = HostdErrorKind::ControlDisabled.code();
+        assert_eq!(json["code"], code, "{json}");
+
+        let (status, json) = send(&router, forget(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json, serde_json::json!({}));
     }
 
     /// A tenant host refuses a handoff's routes, but lists its links. The

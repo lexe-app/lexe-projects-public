@@ -28,6 +28,8 @@
 //!    new host ([`HandoffRequest`], [`SealedHandoff`]), which opens it with its
 //!    [`TakeoverKey`]. A client follows the links from the key host it pinned
 //!    ([`follow`]).
+//! 5. **Forgetting.** Once the control plane has deleted a desktop, it has the
+//!    key host drop any deposit for it ([`ForgetRequest`]).
 //!
 //! As in [`api`](crate::api), signatures cover plain bytes: a domain,
 //! fixed-length fields, and last any JSON exactly as sent.
@@ -1041,6 +1043,17 @@ pub fn follow(pinned: &CertKey, links: &[HandoffLink]) -> Option<KeyHostId> {
         keys.push(to.cert_key);
         reached = Some(*to);
     }
+}
+
+// --- Forgetting --- //
+
+/// `POST /keys/forget` on the key host, with the control plane's token: drop
+/// any deposit for each of these desktops, which the control plane deleted.
+/// Answered with [`Empty`](crate::hostd_api::Empty), whether or not it held
+/// one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ForgetRequest {
+    pub instance_ids: Vec<InstanceId>,
 }
 
 // serde implements its traits only for arrays of up to 32 elements.

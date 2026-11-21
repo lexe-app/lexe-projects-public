@@ -24,8 +24,8 @@
 //!   /keys/release/begin` and `POST /keys/release`; with the control plane's
 //!   bearer token, a handoff's `POST /keys/handoff/begin` and `POST
 //!   /keys/handoff` on the old key host, and `POST /keys/takeover/begin`, `POST
-//!   /keys/takeover/key` and `POST /keys/takeover` on the new; and `GET
-//!   /keys/handoffs`.
+//!   /keys/takeover/key` and `POST /keys/takeover` on the new, and `POST
+//!   /keys/forget`; and `GET /keys/handoffs`.
 //!
 //! [`ProvisionKeyRequest`]: crate::provision::ProvisionKeyRequest
 //! [`ProvisionKeyResponse`]: crate::provision::ProvisionKeyResponse

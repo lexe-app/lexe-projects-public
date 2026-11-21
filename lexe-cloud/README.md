@@ -211,7 +211,8 @@ on `https://<host>:7443`:
 - `POST /keys/handoff/begin` and `POST /keys/handoff` on a key host, and
   `POST /keys/takeover/begin`, `POST /keys/takeover/key` and `POST
   /keys/takeover` on the one that replaces it, each with the control
-  plane's token: the key service's move to a new host. `GET
+  plane's token: the key service's move to a new host. `POST
+  /keys/forget`, with the same token: drop deleted desktops' deposits. `GET
   /keys/handoffs`: the moves that led to this host.
 - `GET /health`: the release.
 
@@ -707,13 +708,13 @@ both answer signed.
 A host is a key host or a tenant host, never both, whatever the control
 plane asks (`hostd/src/role.rs`), so that an escape from a tenant's
 container never reaches a deposit. The first request that only one kind
-takes decides, until hostd restarts: a deposit key, or the first step of a
-handoff on either side, makes a key host, which then refuses
+takes decides, until hostd restarts: a deposit key, a forget, or the first
+step of a handoff on either side, makes a key host, which then refuses
 `/provision/key`, `/provision` and `/provision/sealed`, 409 `KeyHost`; a
 provision key or a provision makes a tenant host, whose key service then
 refuses `/keys/deposit/key`, `/keys/deposit`, `/keys/release/begin`,
-`/keys/release` and a handoff's routes, 409 `TenantHost`, though it
-answers `/keys/records` and `/keys/handoffs`. A restart of hostd forgets
+`/keys/release`, `/keys/forget` and a handoff's routes, 409 `TenantHost`,
+though it answers `/keys/records` and `/keys/handoffs`. A restart of hostd forgets
 the deposits with everything else it held, so a former key host may then
 take tenants, and an escape from one finds nothing. A former tenant host
 may then become a key host too, but an escaped tenant may have kept root
@@ -805,6 +806,15 @@ A release, which the control plane asks for:
 deposit, as above, and its last 64 releases, each `{ at, release, host,
 tenant_id }` (`host` is the SHA-256 of the VM's AK certificate), signed
 over the nonce, the owner and that JSON.
+
+`POST /keys/forget` with `{ instance_ids }` and the control plane's token:
+once the control plane has deleted these desktops, hostd drops any deposit
+for each, as a withdrawal does, so that a deleted account's host secret
+doesn't outlive it until the deposit expires. The owner keeps its records.
+It answers `{}` whether or not it held one; like a client's request, it is
+refused 409 `HandedOff` by a key host that handed off and 503 `TakingOver`
+by one taking over, so the control plane sends it again, to the host that
+then holds the deposits.
 
 A handoff moves everything a key host holds to a new one, so that the
 fleet can replace its key host, as every release does, and keep the
@@ -930,8 +940,8 @@ counts, the floor and the keys and nonces issued are in hostd's memory
 only, and go when it stops; as the deposits go with them, a reset count
 releases nothing. A handoff moves the deposits with their records, counts
 and floor, so it resets no limit and leaves no copy. A host secret is
-zeroized when its deposit is replaced, withdrawn, handed off, expires or
-is dropped. So are the buffers it is serialized into,
+zeroized when its deposit is replaced, withdrawn, forgotten, handed off,
+expires or is dropped. So are the buffers it is serialized into,
 sealed from and opened into, in hostd and in the clients' halves alike: a
 secret serializes as hex through a buffer of its own, not a `String`, and
 the JSON around it is written once into a buffer sized for it, so that no
@@ -947,7 +957,8 @@ disk; have a disk formatted; put a tenant on a key host, or deposits on a
 host that has run one; forge a record or a link; or move the deposits
 except whole and once, to one attested key host that holds nothing, on no
 older a release and under the same policy, unread and uncopied on the
-way. What it can: refuse service; use up an owner's hourly limit; erase
+way. What it can: refuse service; use up an owner's hourly limit; drop a
+desktop's deposit, as it does once it deletes the desktop; erase
 every deposit and record by deleting the key host, or by dropping a
 handoff it asked for, which every user's switch then shows; choose which
 attested host is the key host, which is the next, and which host gets a
