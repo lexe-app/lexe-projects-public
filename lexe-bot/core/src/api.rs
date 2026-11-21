@@ -1700,6 +1700,123 @@ pub struct Takings {
     pub sats: u64,
 }
 
+/// `GET /v1/admin/books/check`: what Stripe and our node took in in a UTC
+/// month, matched against the payments here paid in it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksCheck {
+    /// `YYYY-MM`.
+    pub month: String,
+    /// `None` for a side the backend doesn't take payments by.
+    pub stripe: Option<StripeCheck>,
+    pub node: Option<Matching>,
+}
+
+impl BooksCheck {
+    /// Whether every payment of either side has its partner, of the same
+    /// amount.
+    pub fn matches(&self) -> bool {
+        let stripe = self.stripe.as_ref().map(|stripe| &stripe.matching);
+        stripe.into_iter().chain(&self.node).all(Matching::matches)
+    }
+}
+
+/// Stripe's charges against the card payments here, in USD cents, and
+/// what Stripe took back.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StripeCheck {
+    #[serde(flatten)]
+    pub matching: Matching,
+    /// Stripe's fees on the month's charges, and what is left of them, in
+    /// USD cents; `None` unless Stripe has booked every charge.
+    pub fees: Option<StripeFees>,
+    /// The month's refunds and disputes, whatever charge they are of.
+    pub refunds: Vec<StripeReversal>,
+    pub disputes: Vec<StripeReversal>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StripeFees {
+    pub fee_cents: i64,
+    pub net_cents: i64,
+}
+
+/// A partner's payments of a month against those here: Stripe's in USD
+/// cents, our node's in msat. A pair is split by the month's edge when
+/// one of it is in the month and the other isn't.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Matching {
+    /// The partner's payments of the month, and their total.
+    pub theirs: u64,
+    pub theirs_amount: i64,
+    /// The payments here paid in the month, and their total.
+    pub ours: u64,
+    pub ours_amount: i64,
+    /// The pairs of the same amount, both in the month.
+    pub matched: u64,
+    /// The pairs of the same amount split by the month's edge.
+    pub across_edge: Vec<PaymentPair>,
+    /// The pairs whose amounts differ.
+    pub differ: Vec<PaymentPair>,
+    pub theirs_unmatched: Vec<TheirPayment>,
+    pub ours_unmatched: Vec<OurPayment>,
+}
+
+impl Matching {
+    /// Whether every payment has its partner, of the same amount.
+    pub fn matches(&self) -> bool {
+        self.differ.is_empty()
+            && self.theirs_unmatched.is_empty()
+            && self.ours_unmatched.is_empty()
+    }
+}
+
+/// A partner's payment and the payment here it pays.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PaymentPair {
+    pub theirs: TheirPayment,
+    pub ours: OurPayment,
+}
+
+/// A payment a partner took in: a Stripe charge, or a payment our node
+/// received.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TheirPayment {
+    /// The charge's `ch_...`, or our node's payment index.
+    pub id: String,
+    pub amount: i64,
+    /// When it was made, or completed, in unix seconds.
+    pub at: u64,
+}
+
+/// A payment here, as a partner took it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OurPayment {
+    pub payment: i64,
+    pub account: AccountNumber,
+    /// Its Checkout Session or invoice at Stripe, or its index at our
+    /// node.
+    pub reference: Option<String>,
+    /// Its gross: tax included at Stripe.
+    pub amount: i64,
+    pub paid_at: u64,
+}
+
+/// A refund or dispute at Stripe, and the payment here its charge paid.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StripeReversal {
+    /// `re_...` or `du_...`
+    pub id: String,
+    pub amount_cents: i64,
+    /// As Stripe has them.
+    pub status: Option<String>,
+    pub reason: Option<String>,
+    /// The charge, `ch_...`.
+    pub charge: Option<String>,
+    pub created_at: u64,
+    /// `None` if no payment here is its charge's.
+    pub payment: Option<OurPayment>,
+}
+
 /// `POST /v1/admin/invites`: a new invite, which signups may use until it
 /// is used up or revoked.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
