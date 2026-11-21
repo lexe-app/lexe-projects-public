@@ -260,6 +260,10 @@ pub(crate) struct LiveItem {
     pub reasoning: MarkdownStream,
     pub tool_input: String,
     pub tool_output: String,
+    /// Whether its home said the log has it.
+    pub finished: bool,
+    /// Whether the log answered a request of its chat since it began.
+    pub answered: bool,
     /// When its run went idle without the log having it, in unix
     /// milliseconds: it goes [`AccountState::LIVE_GRACE_MS`] later.
     pub idle_since: Option<u64>,
@@ -363,7 +367,9 @@ impl AccountState {
     /// How many of this device's records [`Self::recent`] keeps.
     const RECENT: usize = 64;
     /// How long what was streamed stays, once its run ended, for its node
-    /// to arrive from the log.
+    /// to arrive from the log, as a home finished it, or for the log to
+    /// answer its chat. What the log never brings, a forged or withheld
+    /// node, goes then.
     pub const LIVE_GRACE_MS: u64 = 10_000;
     /// The least time between two reads of the credit that focus, an
     /// answer or a routine asks for, in milliseconds. The homes' poll reads
@@ -528,6 +534,13 @@ impl AccountState {
         if let (Body::Ack { outcome, .. }, Some(answered)) =
             (&record.body, answered)
         {
+            if let Some(chat) = answered.chat {
+                let live = self.live.iter_mut();
+                for live in live.filter(|live| live.chat == chat) {
+                    live.answered = true;
+                }
+                self.drop_unfinished(chat);
+            }
             self.note_ack(answered, outcome);
         }
         if let Body::Node(node) = &record.body {
@@ -683,6 +696,8 @@ impl AccountState {
                             reasoning: MarkdownStream::new(),
                             tool_input: String::new(),
                             tool_output: String::new(),
+                            finished: false,
+                            answered: false,
                             idle_since: None,
                         });
                         self.live.last_mut().expect("Just pushed")
@@ -696,8 +711,16 @@ impl AccountState {
                     DeltaField::Unknown => (),
                 }
             }
-            // Only its node in the log finishes an item.
-            ToClient::Item { .. } => (),
+            // Only its node in the log ends an item the home finished.
+            ToClient::Item { chat, node } => {
+                if !ours(self, &chat) {
+                    return;
+                }
+                if let Some(live) = self.live.iter_mut().find(|l| l.id == node)
+                {
+                    live.finished = true;
+                }
+            }
             ToClient::Run(run) => {
                 if !ours(self, &run.chat) {
                     return;
@@ -709,6 +732,7 @@ impl AccountState {
                     for live in live.filter(|live| live.chat == run.chat) {
                         live.idle_since.get_or_insert(now);
                     }
+                    self.drop_unfinished(run.chat);
                 }
                 self.runs.insert(run.chat, run.state);
             }
@@ -746,6 +770,20 @@ impl AccountState {
     /// a focus or a send does.
     pub fn take_typing(&mut self) -> bool {
         std::mem::take(&mut self.typing)
+    }
+
+    /// Drops what `chat`'s home streamed and never finished, once its run
+    /// went idle and the log answered the chat. A home writes a turn's
+    /// nodes, a stopped one's too, before the answers that end it, so by
+    /// then the log will never have them. What the home finished waits for
+    /// its node.
+    fn drop_unfinished(&mut self, chat: ChatId) {
+        self.live.retain(|live| {
+            live.chat != chat
+                || live.finished
+                || !live.answered
+                || live.idle_since.is_none()
+        });
     }
 
     /// Drops what was streamed for runs that ended

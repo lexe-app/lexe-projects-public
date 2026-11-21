@@ -1339,6 +1339,72 @@ mod test {
         assert_eq!(log.keys().len(), 2);
     }
 
+    /// What a home streamed and never finished, as a failed turn leaves
+    /// it, goes once its run is idle and the log answers its chat, in either
+    /// order. What it finished waits for its node, and an item of a run that
+    /// streams on stays.
+    #[test]
+    fn a_turns_end_drops_what_its_home_never_finished() {
+        let run = |state| {
+            ToClient::Run(Run {
+                chat: chat(),
+                state,
+                error: None,
+            })
+        };
+        let send = || {
+            let request = Request::Send {
+                text: "Again".to_owned(),
+                attachments: Vec::new(),
+            };
+            asks(Some(chat()), request)
+        };
+        let failed = |re| Body::Ack {
+            re,
+            outcome: Outcome::Failed {
+                message: "Down".to_owned(),
+            },
+        };
+        let live = |log: &Log| {
+            log.state
+                .live
+                .iter()
+                .map(|live| live.id)
+                .collect::<Vec<_>>()
+        };
+        for idle_first in [true, false] {
+            let mut log = started();
+            let re = log.write(device(), send());
+            log.state.on_message(home(), run(RunState::Thinking), 0);
+            log.delta(id(3), DeltaField::Text, "Cut");
+            log.delta(id(4), DeltaField::Text, "Finished");
+            let item = ToClient::Item {
+                chat: chat(),
+                node: id(4),
+            };
+            log.state.on_message(home(), item, 0);
+            if idle_first {
+                log.state.on_message(home(), run(RunState::Idle), 0);
+                assert_eq!(live(&log), [id(3), id(4)]);
+                log.write(home().into(), failed(re));
+            } else {
+                log.write(home().into(), failed(re));
+                assert_eq!(live(&log), [id(3), id(4)]);
+                log.state.on_message(home(), run(RunState::Idle), 0);
+            }
+            assert_eq!(live(&log), [id(4)]);
+            log.assistant(id(4), "Finished", "");
+            assert!(live(&log).is_empty());
+        }
+
+        let mut log = started();
+        let re = log.write(device(), send());
+        log.state.on_message(home(), run(RunState::Thinking), 0);
+        log.delta(id(3), DeltaField::Text, "Streaming");
+        log.write(home().into(), failed(re));
+        assert_eq!(live(&log), [id(3)]);
+    }
+
     /// Writers' counts that skip by nearly all of a u64 add up to as much
     /// as `withheld` holds, no more.
     #[test]
