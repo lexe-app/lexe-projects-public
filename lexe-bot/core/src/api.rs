@@ -2396,7 +2396,7 @@ mod test {
         // they existed.
         let config = HomeConfig {
             config_version: 0,
-            backend_url: "https://lexe.bot".to_owned(),
+            backend_url: "https://app.lexe.bot".to_owned(),
             provider_url: "http://127.0.0.1:8080/v1".to_owned(),
             home,
             account: account(),
@@ -2404,7 +2404,7 @@ mod test {
             connect_url: None,
         };
         let config_json = json!({
-            "backend_url": "https://lexe.bot",
+            "backend_url": "https://app.lexe.bot",
             "provider_url": "http://127.0.0.1:8080/v1",
             "home": "01".repeat(16),
             "account": 1_234_567_890,

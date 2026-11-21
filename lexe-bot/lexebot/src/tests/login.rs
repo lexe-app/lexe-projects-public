@@ -725,5 +725,5 @@ fn only_lexe_bots_backend_mails() {
         let (_, to) = url.query_pairs().find(|(key, _)| key == "to").unwrap();
         assert_eq!(to, "a+b@c.co");
     }
-    assert_eq!(fake_mail("https://lexe.bot"), None);
+    assert_eq!(fake_mail("https://app.lexe.bot"), None);
 }

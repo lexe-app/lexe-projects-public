@@ -885,7 +885,7 @@ mod test {
         // A backend that login refuses before it asks for the account, should
         // it get that far.
         let options = Login {
-            backend_url: "http://lexe.bot".to_owned(),
+            backend_url: "http://app.lexe.bot".to_owned(),
             provider_url: "https://inference.example/v1".to_owned(),
             name: "Test machine".to_owned(),
         };

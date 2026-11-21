@@ -12,9 +12,9 @@ use ts_rs::TS;
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct Config {
     pub environment: Environment,
-    /// lexe.bot's backend, e.g. `https://lexe.bot`, without a trailing slash.
-    /// A deployment has one, which its web and app clients both take from
-    /// here, so that the cloud home's config they write is the same.
+    /// lexe.bot's backend, e.g. `https://app.lexe.bot`, without a trailing
+    /// slash. A deployment has one, which its web and app clients both take
+    /// from here, so that the cloud home's config they write is the same.
     pub backend_url: String,
     /// lexe.cloud's, whose relay reaches the cloud home's host.
     pub cloud_url: String,

@@ -1013,7 +1013,7 @@ mod test {
     #[test]
     fn closes_say_why() {
         let backend = Backend::new(
-            "https://lexe.bot",
+            "https://app.lexe.bot",
             ed25519::KeyPair::from_seed(&[1; 32]),
         );
         let frame = |code, reason: String| CloseFrame {
@@ -1053,7 +1053,7 @@ mod test {
     #[test]
     fn unreachable_backends_are_said_sparingly() {
         let backend = Backend::new(
-            "https://lexe.bot/",
+            "https://app.lexe.bot/",
             ed25519::KeyPair::from_seed(&[1; 32]),
         );
         let mut said = Unreachable::new("the relay", &backend);
@@ -1061,8 +1061,8 @@ mod test {
         let after = |secs| start + Duration::from_secs(secs);
         assert_eq!(
             said.line("refused", start).unwrap(),
-            "Reaching the backend at https://lexe.bot for the relay failed: \
-             refused",
+            "Reaching the backend at https://app.lexe.bot for the relay \
+             failed: refused",
         );
         assert_eq!(said.line("refused", after(59)), None);
         assert!(said.line("timed out", after(59)).is_some());

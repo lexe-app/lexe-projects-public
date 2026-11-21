@@ -246,8 +246,8 @@ The CLI: `lexebot login`, `logout`, `install`, `uninstall`, `status`, `pair`,
 account would.
 It asks on the terminal, never in an argument or the environment, for the
 account's email or number and its password, and by email for the code the
-backend mails there, as a client does; a backend other than `lexe.bot`'s
-sends no mail, so it says where that backend shows it.
+backend mails there, as a client does; a backend other than prod's,
+`https://app.lexe.bot`, sends no mail, so it says where that backend shows it.
 It opens the account's seed and derives from it the account key and the
 agent secret.
 By number, it checks that the backend unlocked the account asked for; by

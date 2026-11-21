@@ -18,8 +18,10 @@ impl Origins {
         backend: "https://staging.lexe.bot",
         cloud: "https://staging.lexe.cloud",
     };
+    /// `lexe.bot` itself serves the landing pages, so the backend has a name
+    /// of its own.
     pub const PROD: Self = Self {
-        backend: "https://lexe.bot",
+        backend: "https://app.lexe.bot",
         cloud: "https://lexe.cloud",
     };
 }

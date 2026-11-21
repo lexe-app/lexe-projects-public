@@ -19,7 +19,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Http {
     platform: Arc<dyn Platform>,
-    /// Without a trailing slash, e.g. `https://lexe.bot/v1`.
+    /// Without a trailing slash, e.g. `https://app.lexe.bot/v1`.
     base: String,
     server: Server,
     /// lexe.bot's alone: what this client says it is, in each request's
