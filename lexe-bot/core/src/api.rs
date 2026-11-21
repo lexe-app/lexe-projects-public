@@ -1147,6 +1147,12 @@ impl HomeConfig {
     /// release raises whenever it changes that.
     pub const VERSION: u32 = 1;
 
+    /// The value a cloud home's service is provisioned and deposited with.
+    /// A deposit digests its JSON, keys in declared order.
+    pub fn service_config(&self) -> Value {
+        serde_json::to_value(self).expect("A HomeConfig serializes")
+    }
+
     /// A `config_version` of 0 serializes as absent, as before versions.
     pub(crate) fn unversioned(version: &u32) -> bool {
         *version == 0
@@ -1853,6 +1859,7 @@ impl fmt::Debug for Provider {
 #[cfg(test)]
 mod test {
     use lexe_byte_array::ByteArray;
+    use lexe_sha256::sha256;
     use secrecy::{ExposeSecret, Secret};
     use serde_json::json;
 
@@ -2592,6 +2599,70 @@ mod test {
         assert_round_trips(&token, json!({ "token": "secret" }));
         assert!(!format!("{token:?}").contains("secret"));
         assert_eq!(serde_json::to_value(Scope::Agent).unwrap(), json!("agent"));
+    }
+
+    /// Pins a cloud home's config as a deposit digests it, the way the
+    /// client goes: to the service's config value, then its JSON.
+    /// Recomputed independently with Python's `json` and `hashlib`.
+    ///
+    /// A failure means that every home's deposit is made again, and that
+    /// builds which disagree re-deposit in turn for ever. So never update
+    /// these bytes without raising [`HomeConfig::VERSION`].
+    #[test]
+    fn home_config_digest_snapshot() {
+        let config = HomeConfig {
+            config_version: HomeConfig::VERSION,
+            backend_url: "https://app.lexe.bot".to_owned(),
+            provider_url: "http://127.0.0.1:8080/v1".to_owned(),
+            home: HomeId::from_array([1; 16]),
+            account: account(),
+            account_pk: pk(),
+            connect_url: None,
+        };
+        let dev = HomeConfig {
+            connect_url: Some(
+                "https://app.lexe.bot/v1/fake/connect".to_owned(),
+            ),
+            ..config.clone()
+        };
+        let digested = |config: &HomeConfig| {
+            let bytes = serde_json::to_vec(&config.service_config()).unwrap();
+            let digest = sha256::digest(&bytes).to_string();
+            (String::from_utf8(bytes).unwrap(), digest)
+        };
+
+        let (json, digest) = digested(&config);
+        assert_eq!(
+            json,
+            "{\"config_version\":1,\
+             \"backend_url\":\"https://app.lexe.bot\",\
+             \"provider_url\":\"http://127.0.0.1:8080/v1\",\
+             \"home\":\"01010101010101010101010101010101\",\
+             \"account\":1234567894,\
+             \"account_pk\":\"761f1c1391ffe51656d2e0755c0492f1\
+             152813c8aa005bfedc1fa7b4bd080e83\"}",
+        );
+        assert_eq!(
+            digest,
+            "c807b2e049909a4ffd473d738929124fc499632b927199599534f05544a07073",
+        );
+
+        let (json, digest) = digested(&dev);
+        assert_eq!(
+            json,
+            "{\"config_version\":1,\
+             \"backend_url\":\"https://app.lexe.bot\",\
+             \"provider_url\":\"http://127.0.0.1:8080/v1\",\
+             \"home\":\"01010101010101010101010101010101\",\
+             \"account\":1234567894,\
+             \"account_pk\":\"761f1c1391ffe51656d2e0755c0492f1\
+             152813c8aa005bfedc1fa7b4bd080e83\",\
+             \"connect_url\":\"https://app.lexe.bot/v1/fake/connect\"}",
+        );
+        assert_eq!(
+            digest,
+            "73203278d05af7378d4e4791a8bf391bfc4117881eee4b2e0714a437a0a6dd15",
+        );
     }
 
     #[test]

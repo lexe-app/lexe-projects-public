@@ -747,8 +747,7 @@ impl Ctx {
             account_pk: *keys.account.public_key(),
             connect_url,
         })?;
-        let config = serde_json::to_value(config).expect("Serializes");
-        TenantService::new(Self::SERVICE.to_owned(), config)
+        TenantService::new(Self::SERVICE.to_owned(), config.service_config())
             .map_err(|e| TaskError::other(&e.to_string()))
     }
 
