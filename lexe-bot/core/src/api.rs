@@ -1595,6 +1595,111 @@ pub enum StatusLevel {
     Fail,
 }
 
+/// `GET /v1/admin/books` and `GET /v1/admin/books/check`: a UTC month.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksQuery {
+    /// `YYYY-MM`.
+    pub month: String,
+}
+
+/// `GET /v1/admin/books`: a UTC month's money, as the backend keeps it, a
+/// row a fact.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Books {
+    /// `YYYY-MM`.
+    pub month: String,
+    /// The month's first second, and the next month's.
+    pub from: u64,
+    pub to: u64,
+    /// The payments paid in the month, in the order they were.
+    pub payments: Vec<BooksPayment>,
+    /// The month's ledger entries but compute and inference, by id.
+    pub credits: Vec<BooksCredit>,
+    /// Each account's compute and inference on each UTC day of the month,
+    /// by day, then account.
+    pub usage: Vec<BooksUsage>,
+    pub summary: BooksSummary,
+}
+
+/// A payment paid in the month: by its row's `paid_at`, or its
+/// `created_at` for one whose `paid_at` wasn't kept, which then reads so.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksPayment {
+    pub account: AccountNumber,
+    /// The BTC/USD rate a Lightning payment's sats were priced at, in
+    /// micro-dollars.
+    pub usd_per_btc_micro: Option<i64>,
+    #[serde(flatten)]
+    pub row: PaymentRow,
+}
+
+/// A ledger entry that isn't compute or inference.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksCredit {
+    pub account: AccountNumber,
+    #[serde(flatten)]
+    pub entry: LedgerRow,
+}
+
+/// An account's compute and inference on a UTC day.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksUsage {
+    pub account: AccountNumber,
+    pub day_start: u64,
+    #[serde(flatten)]
+    pub charged: Charged,
+}
+
+/// Compute and inference charged, in USD micro-dollars: the whole, and what
+/// of it came out of the balance.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Charged {
+    pub compute_micro: i64,
+    pub compute_balance_micro: i64,
+    pub inference_micro: i64,
+    pub inference_balance_micro: i64,
+}
+
+/// The month's totals, each the sum of its rows but `credit_at_end_micro`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksSummary {
+    /// The payments by method and purpose, a cell for each pair paid.
+    pub takings: Vec<Takings>,
+    /// The months of the plan that payments of more than $0 granted.
+    pub plan_months_sold: u64,
+    /// The months of the plan granted for $0, as comps are.
+    pub plan_months_given: u64,
+    /// Credit that top-ups granted, in USD micro-dollars.
+    pub top_up_micro: i64,
+    /// Adjustments' credits, and their debits below zero, in USD
+    /// micro-dollars.
+    pub adjustment_credit_micro: i64,
+    pub adjustment_debit_micro: i64,
+    pub usage: Charged,
+    /// Once the month has ended: the sum of the positive balances then of
+    /// the accounts not deleted by then, bought and given credit together,
+    /// in USD micro-dollars.
+    pub credit_at_end_micro: Option<i64>,
+    /// The payments that were paid for something and granted nothing, as
+    /// [`PaymentRow::granted_nothing`] has it, and what they charged with
+    /// tax, in USD cents.
+    pub granted_nothing: u64,
+    pub granted_nothing_cents: i64,
+}
+
+/// The payments of a method and purpose.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Takings {
+    pub method: PayMethod,
+    pub purpose: PaymentPurpose,
+    pub count: u64,
+    /// What they charged, tax included, and the tax, in USD cents.
+    pub gross_cents: i64,
+    pub tax_cents: i64,
+    /// What Lightning payments charged in sats; 0 for others.
+    pub sats: u64,
+}
+
 /// `POST /v1/admin/invites`: a new invite, which signups may use until it
 /// is used up or revoked.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
