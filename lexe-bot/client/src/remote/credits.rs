@@ -22,31 +22,18 @@ impl Ctx {
     pub(super) const CREDIT: &str = "credit";
 
     /// Reads the account from the server, and shows its credit and email.
-    /// A credit that differs from the one shown is kept.
     pub(super) async fn read_bot_account(
         &self,
     ) -> Result<BotAccount, TaskError> {
         let token = self.token().await?;
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
-        let credits = Credits::from(&found);
         let read = self.update_account(|account| {
             // The email follows lexe.bot's, which another device may change.
             account.email = found.email.clone();
-            let changed = account.state.shown_credits() != Some(&credits);
-            let keep = changed.then_some(account.number);
-            (keep, account.state.read_credit(credits))
+            account.state.read_credit(Credits::from(&found))
         });
-        let Some((keep, read)) = read else {
-            return Ok(found);
-        };
-        self.credit_read(read);
-        if let Some(number) = keep {
-            let kept = KeptCredit::of(number, &found);
-            if let Err(e) = self.keep_json(Self::CREDIT, Some(&kept)).await {
-                tracing::warn!("Couldn't keep the credit: {e}");
-            }
-        }
+        self.credit_read(read.unwrap_or_default());
         Ok(found)
     }
 
@@ -118,9 +105,9 @@ impl Ctx {
     }
 
     /// Lets the homes that a read of the credit showed asleep again start
-    /// afresh, and wakes those it says.
+    /// afresh, wakes those it says, and keeps the credit if it changed.
     fn credit_read(&self, read: CreditRead) {
-        let CreditRead { asleep, wake } = read;
+        let CreditRead { asleep, keep, wake } = read;
         if !asleep.is_empty() {
             self.lock()
                 .failed_starts
@@ -132,6 +119,20 @@ impl Ctx {
                 ctx.wake_unless_starting(home, true).await
             }));
         }
+        if let Some(credits) = keep {
+            let ctx = self.clone();
+            self.spawn_task(Box::pin(async move {
+                if let Err(e) = ctx.keep_credit(credits).await {
+                    tracing::warn!("Couldn't keep the credit: {e}");
+                }
+            }));
+        }
+    }
+
+    /// Keeps `credits` on the device, as this task's account's.
+    async fn keep_credit(&self, credits: Credits) -> Result<(), TaskError> {
+        let kept = self.read_account(|a| KeptCredit::of(a.number, credits))?;
+        self.keep_json(Self::CREDIT, Some(&kept)).await
     }
 }
 
@@ -148,14 +149,14 @@ pub(super) struct KeptCredit {
 }
 
 impl KeptCredit {
-    fn of(account: AccountNumber, found: &BotAccount) -> Self {
+    fn of(account: AccountNumber, credits: Credits) -> Self {
         Self {
             account,
-            balance_micro: found.balance_micro,
-            spendable_micro: found.spendable_micro,
-            plan: found.plan.clone(),
-            offer: found.offer.clone(),
-            wallet: found.wallet.clone(),
+            balance_micro: credits.balance_micro,
+            spendable_micro: credits.spendable_micro,
+            plan: credits.plan,
+            offer: credits.offer,
+            wallet: credits.wallet,
         }
     }
 }

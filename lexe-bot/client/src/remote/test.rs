@@ -6003,6 +6003,36 @@ async fn shows_the_kept_credit_until_a_read() {
     kept_until(&platform, "the read kept", kept(-1)).await;
 }
 
+/// The history's first page, finding the credit changed before a read of
+/// the account does, keeps it. The read of the account, which then finds
+/// the same, changes nothing, and the next unlock shows the change.
+#[tokio::test]
+async fn keeps_the_credit_the_history_found_first() {
+    let (client, platform, mut watch) = signed_up().await;
+    kept_until(&platform, "kept", |_| true).await;
+    {
+        let mut servers = platform.servers();
+        servers.hold_homes = true;
+        servers.balance_micro = 4_321_000;
+    }
+    client.dispatch(Intent::OpenCredits);
+    watch
+        .until("the history's credit", shows_balance(4_321_000))
+        .await;
+
+    let reads = platform.servers().homes_reads;
+    platform.servers().hold_homes = false;
+    servers_hold(&platform, "the account read", |s| s.homes_reads > reads)
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    lock_unread(&client, &mut watch, &platform).await;
+    unlock(&client);
+    let kept = |w: &Watch| w.ready() && w.credits.is_some();
+    watch.until("the kept credit", kept).await;
+    assert!(shows_balance(4_321_000)(&watch));
+}
+
 /// A kept credit of another account, as a sign-out whose clear failed may
 /// leave, or one that doesn't parse, shows nothing before the first read.
 #[tokio::test]

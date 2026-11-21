@@ -77,12 +77,15 @@ pub enum ReadyWake {
     Skip,
 }
 
-/// What a read of the credit does to the homes.
+/// What a read of the credit does to the homes and to the kept credit.
 #[derive(Debug, Default)]
 pub struct CreditRead {
     /// The homes a wake refused for want of credit failed, which show
     /// asleep again.
     pub asleep: Vec<HomeId>,
+    /// The credit, if it differs from the one shown before, for the device
+    /// to keep.
+    pub keep: Option<Credits>,
     /// The homes to wake now: the one focus wakes, and the cloud homes a
     /// request of the user's waits on.
     pub wake: BTreeSet<HomeId>,
@@ -1376,10 +1379,10 @@ impl AccountState {
         spends && self.refused_wake.is_none()
     }
 
-    /// Takes the credit as a read found it. A wake refused for want of
-    /// credit stands until a read finds the account may spend more than the
-    /// first read after the refusal did. Then each home the refusal failed
-    /// shows asleep again.
+    /// Takes the credit as a read found it, to keep if it changed the one
+    /// shown. A wake refused for want of credit stands until a read finds
+    /// the account may spend more than the first read after the refusal
+    /// did. Then each home the refusal failed shows asleep again.
     ///
     /// Once the account may spend and no refusal stands, the home focus
     /// wakes is woken, as are the cloud homes a request of the user's waits
@@ -1390,7 +1393,9 @@ impl AccountState {
     pub fn read_credit(&mut self, credits: Credits) -> CreditRead {
         let spendable = credits.spendable_micro;
         let spends = credits.spends();
-        let was_out = self.shown_credits().is_some_and(|c| !c.spends());
+        let shown = self.shown_credits();
+        let was_out = shown.is_some_and(|c| !c.spends());
+        let keep = (shown != Some(&credits)).then(|| credits.clone());
         self.kept_credits = None;
         self.credits = Some(credits);
         if let Some(paying) = &mut self.paying {
@@ -1430,7 +1435,7 @@ impl AccountState {
                 .collect(),
             false => BTreeSet::new(),
         };
-        CreditRead { asleep, wake }
+        CreditRead { asleep, keep, wake }
     }
 
     /// The cloud homes whose answer a request of the user's waits on.
