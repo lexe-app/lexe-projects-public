@@ -282,7 +282,10 @@ impl Ctx {
                 Ok(Ended::Closed { useful: true }) =>
                     backoff = Duration::from_secs(1),
                 Ok(Ended::Closed { useful: false }) => (),
-                Err(e) => self.set_sync(SyncState::Offline { error: e.view() }),
+                Err(e) => {
+                    let error = e.retrying_view();
+                    self.set_sync(SyncState::Offline { error });
+                }
             }
 
             // Wait to connect again: what this device writes meanwhile is
@@ -382,7 +385,8 @@ impl Ctx {
         let connected =
             self.platform
                 .connect(url, Self::MAX_ENTRY_LEN, Self::READ_IDLE);
-        let Socket { tx, rx } = connected.await?;
+        let Socket { tx, rx } =
+            connected.await.map_err(|e| self.bot.unreachable(e))?;
         let token = self.token().await?;
         let start = LiveStart {
             token,

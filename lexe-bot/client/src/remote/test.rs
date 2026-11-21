@@ -321,6 +321,18 @@ struct Servers {
     later_hostd: bool,
     /// Panics on a sign-up, as a runtime without IO makes a request do.
     panic_on_signup: bool,
+    /// lexe.bot is down, and how its requests fail: its sockets fail to
+    /// open either way.
+    bot_down: Option<Down>,
+}
+
+/// How a request to lexe.bot fails while it is down.
+#[derive(Copy, Clone, Debug)]
+enum Down {
+    /// Nothing answers.
+    Unanswered,
+    /// The proxy in front of it answers with its own page.
+    Proxied,
 }
 
 /// The log's epoch as each way to it says: 0 for all at first.
@@ -530,6 +542,30 @@ impl Servers {
         path.starts_with(route).then(|| HttpResponse {
             status: *status,
             body: serde_json::to_vec(error).unwrap(),
+        })
+    }
+
+    /// Takes lexe.bot down, so that its requests fail as `down` says, its
+    /// sockets close and fail to open again.
+    fn kill_bot(&mut self, down: Down) {
+        self.bot_down = Some(down);
+        self.live.clear();
+    }
+
+    /// lexe.bot's answer to `url` while it is down, if it is and `url` is
+    /// its.
+    fn down(
+        url: &str,
+        down: Option<Down>,
+    ) -> Option<Result<HttpResponse, PlatformError>> {
+        let down = down.filter(|_| url.starts_with("http://bot.test/"))?;
+        Some(match down {
+            Down::Unanswered =>
+                Err(PlatformError::Network("Connection refused".to_owned())),
+            Down::Proxied => Ok(HttpResponse {
+                status: 502,
+                body: b"<html>502 Bad Gateway</html>".to_vec(),
+            }),
         })
     }
 
@@ -1907,12 +1943,15 @@ async fn lexebot(
     let later = r#"{"notice":{"kind":"later"}}"#.to_owned();
     let _ = to_client.try_send(SocketMessage::Text(later));
     loop {
-        // A home that leaves, as one that sleeps, hangs up.
+        // A home that leaves, as one that sleeps, hangs up, as does the
+        // relay when lexe.bot goes down.
         let next = from_client.next();
         let next = tokio::time::timeout(Duration::from_millis(10), next).await;
         {
             let mut servers = servers.lock().unwrap();
-            if !servers.lexebots.contains_key(&home) {
+            if !servers.lexebots.contains_key(&home)
+                || servers.bot_down.is_some()
+            {
                 servers
                     .relays
                     .retain(|(_, tx)| !tx.same_receiver(&to_client));
@@ -2414,6 +2453,9 @@ impl Platform for TestPlatform {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             let mut servers = servers.lock().unwrap();
+            if let Some(down) = Servers::down(url, servers.bot_down) {
+                return down;
+            }
             servers.requests += 1;
             servers.urls.push(request.url.clone());
             if url.ends_with("/api/v1/desktop") {
@@ -2465,6 +2507,10 @@ impl Platform for TestPlatform {
         _read_idle: Duration,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         let servers = self.servers.clone();
+        if servers.lock().unwrap().bot_down.is_some() {
+            let refused = PlatformError::Network("Connection refused".into());
+            return Box::pin(async { Err(refused) });
+        }
         servers.lock().unwrap().requests += 1;
         let (to_server, from_client) = mpsc::unbounded();
         let (to_client, from_server) = mpsc::channel(Socket::QUEUE);
@@ -3630,6 +3676,36 @@ async fn takes_an_unknown_code_by_its_status() {
         platform.servers().refuse_on = None;
         let live = |w: &Watch| matches!(w.sync(), Some(SyncState::Live));
         watch.until("live again", live).await;
+    }
+}
+
+/// While lexe.bot can't be reached, whether nothing answers or the proxy
+/// in front of it does, the sync says it tries again, and a sign-in says to
+/// try again, in words that name lexe.bot and nothing of the network.
+#[tokio::test]
+async fn says_lexe_bot_cant_be_reached_in_plain_words() {
+    let unreachable = |words| ErrorView::new(ErrorKind::Network, words);
+    let retrying = unreachable("Can't reach lexe.bot. Trying again.");
+    let refused = Some(unreachable("Can't reach lexe.bot. Try again."));
+    for down in [Down::Unanswered, Down::Proxied] {
+        let (_client, platform, mut watch) = signed_up().await;
+        platform.servers().kill_bot(down);
+        let offline = |w: &Watch| match w.sync() {
+            Some(SyncState::Offline { error }) => *error == retrying,
+            _ => false,
+        };
+        watch.until("offline", offline).await;
+
+        let (client, platform) = client();
+        let mut watch = Watch::new(&client);
+        watch.until("start", Watch::started).await;
+        platform.servers().kill_bot(down);
+        client.dispatch(sign_in_as(EMAIL, PASSWORD));
+        let signed_out = |w: &Watch| match &w.session {
+            Some(SessionView::SignedOut { error, .. }) => *error == refused,
+            _ => false,
+        };
+        watch.until("the sign-in refused", signed_out).await;
     }
 }
 

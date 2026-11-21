@@ -55,9 +55,9 @@ impl fmt::Display for Server {
 /// Why a request failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ApiError {
-    /// No answer.
-    #[error("Can't reach {server}: {message}")]
-    Network { server: Server, message: String },
+    /// No answer, or a proxy's in place of the server's.
+    #[error("Can't reach {server}")]
+    Network { server: Server },
     /// The server refused, with lexe-api's code, which is `server`'s.
     #[error("{message}")]
     Refused {
@@ -223,12 +223,8 @@ impl Http {
             body,
             max_response_len,
         };
-        let response = self.platform.fetch(request).await.map_err(|e| {
-            ApiError::Network {
-                server: self.server,
-                message: e.to_string(),
-            }
-        })?;
+        let fetched = self.platform.fetch(request).await;
+        let response = fetched.map_err(|e| self.unreachable(e))?;
         let malformed = |e: serde_json::Error| ApiError::Malformed {
             server: self.server,
             message: e.to_string(),
@@ -236,20 +232,35 @@ impl Http {
         if (200..300).contains(&response.status) {
             return serde_json::from_slice(&response.body).map_err(malformed);
         }
-        let error = serde_json::from_slice::<ErrorResponse>(&response.body);
-        let error = error.unwrap_or_else(|_| ErrorResponse {
-            code: BotErrorKind::Server.code(),
-            msg: String::from_utf8_lossy(&response.body).into_owned(),
-            data: None,
-        });
+        let status = response.status;
+        let error = match serde_json::from_slice(&response.body) {
+            Ok(error) => error,
+            // A proxy in front of the server answers for it when it is down
+            // or slow.
+            Err(_) if (502..=504).contains(&status) =>
+                return Err(self.unreachable(format!("a proxy said {status}"))),
+            Err(_) => ErrorResponse {
+                code: BotErrorKind::Server.code(),
+                msg: String::from_utf8_lossy(&response.body).into_owned(),
+                data: None,
+            },
+        };
         self.tell(&error);
         Err(ApiError::Refused {
             server: self.server,
-            status: response.status,
+            status,
             code: error.code,
             message: error.msg,
             data: error.data,
         })
+    }
+
+    /// This API's server can't be reached, for `why`, which only the log
+    /// hears: the user can do nothing with it.
+    pub fn unreachable(&self, why: impl fmt::Display) -> ApiError {
+        let server = self.server;
+        tracing::warn!("Can't reach {server}: {why}");
+        ApiError::Network { server }
     }
 }
 
@@ -298,7 +309,8 @@ impl ApiError {
             _ => (),
         }
         let kind = match (self, self.bot_kind()) {
-            (Self::Network { .. }, _) => ErrorKind::Network,
+            (Self::Network { server }, _) =>
+                return ErrorView::unreachable(server),
             (_, Some(BotErrorKind::BadLogin)) => ErrorKind::BadLogin,
             (_, Some(BotErrorKind::RateLimited)) => ErrorKind::RateLimited,
             (_, Some(BotErrorKind::InviteRequired)) => ErrorKind::Invite,

@@ -3,6 +3,8 @@
 //! ids are lowercase hex strings, times are unix milliseconds, and an enum
 //! with data is tagged by its `kind` in JSON.
 
+use std::fmt;
+
 use lexe_bot_core::api::{ModelPrice, ModelsResponse};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -496,6 +498,18 @@ impl ErrorView {
             false => "Wrong account number or password",
         };
         Self::new(ErrorKind::BadLogin, message)
+    }
+
+    /// `server` can't be reached, so what failed is the user's to try again.
+    pub(crate) fn unreachable(server: impl fmt::Display) -> Self {
+        let message = format!("Can't reach {server}. Try again.");
+        Self::new(ErrorKind::Network, message)
+    }
+
+    /// `server` can't be reached, and the client tries again itself.
+    pub(crate) fn unreachable_retrying(server: impl fmt::Display) -> Self {
+        let message = format!("Can't reach {server}. Trying again.");
+        Self::new(ErrorKind::Network, message)
     }
 
     /// A mailed code refused: wrong, expired or used.

@@ -512,7 +512,8 @@ impl Ctx {
         let connected =
             self.platform
                 .connect(url, Self::MAX_RELAYED, Self::READ_IDLE);
-        let Socket { tx, rx } = connected.await?;
+        let Socket { tx, rx } =
+            connected.await.map_err(|e| self.bot.unreachable(e))?;
         let first = serde_json::to_string(&TokenMessage {
             token,
             client: Some(self.config.software.clone()),

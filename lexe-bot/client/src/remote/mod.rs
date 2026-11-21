@@ -1164,12 +1164,19 @@ impl TaskError {
     fn view(&self) -> ErrorView {
         match self {
             Self::Api(e) => e.view(),
-            Self::Platform(e @ PlatformError::Network(_)) =>
-                ErrorView::new(ErrorKind::Network, e.to_string()),
             Self::Platform(e) =>
                 ErrorView::new(ErrorKind::Other, e.to_string()),
             Self::Stopped => ErrorView::new(ErrorKind::Other, "Stopped"),
             Self::Other(view) => view.clone(),
+        }
+    }
+
+    /// What to tell the user of a failure the client tries again after.
+    fn retrying_view(&self) -> ErrorView {
+        match self {
+            Self::Api(ApiError::Network { server }) =>
+                ErrorView::unreachable_retrying(server),
+            _ => self.view(),
         }
     }
 }

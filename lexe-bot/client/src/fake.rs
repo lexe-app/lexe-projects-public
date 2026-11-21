@@ -1172,7 +1172,7 @@ impl Ctx {
     async fn remove_email(&self) {
         self.platform.sleep(Duration::from_millis(500)).await;
         if self.scenario == Scenario::EmailRefused {
-            let error = Self::unreachable();
+            let error = ErrorView::unreachable("lexe.bot");
             return self.show_email_change(EmailChange::Refused { error });
         }
         self.email_set(None);
@@ -1346,7 +1346,7 @@ impl Ctx {
         let state = &mut account.state;
         match self.scenario {
             Scenario::SyncOffline => {
-                let error = Self::unreachable();
+                let error = ErrorView::unreachable_retrying("lexe.bot");
                 state.sync = SyncState::Offline { error };
             }
             Scenario::SyncRefused => {
@@ -1455,9 +1455,7 @@ impl Ctx {
     /// Why keeping the cloud home's key failed, in
     /// [`Scenario::DepositFailed`].
     fn deposit_failed() -> ErrorView {
-        let message = "Network error: lexe.cloud's key service can't be \
-                       reached";
-        ErrorView::new(ErrorKind::Network, message)
+        ErrorView::unreachable("lexe.cloud")
     }
 
     /// Leaves the cloud home's key with the pretend key host, or takes it
@@ -1501,12 +1499,6 @@ impl Ctx {
     fn too_many_codes() -> ErrorView {
         let message = "Too many codes were sent. Try again in an hour.";
         ErrorView::new(ErrorKind::RateLimited, message)
-    }
-
-    /// What a network failure gives.
-    fn unreachable() -> ErrorView {
-        let message = "Network error: lexe.bot can't be reached";
-        ErrorView::new(ErrorKind::Network, message)
     }
 
     /// Why a cloud home's start failed, in [`Scenario::CloudStartFailed`].
@@ -1927,7 +1919,7 @@ impl Ctx {
         let fails = self.scenario == Scenario::CreditsFail
             && world.failed_pages.insert(start);
         let page = match fails {
-            true => Err(Self::unreachable()),
+            true => Err(ErrorView::unreachable("lexe.bot")),
             false => Ok(CreditsResponse {
                 balance_micro: world.balance_micro,
                 spendable_micro: world.spendable_micro(),
