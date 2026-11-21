@@ -65,6 +65,8 @@
 //! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].
 //! - `GET /v1/admin/accounts` ([`AccountsQuery`]), account (an admin's): →
 //!   [`AccountsResponse`].
+//! - `GET /v1/admin/accounts/{account}` ([`AccountDetailQuery`]), account (an
+//!   admin's): → [`AccountDetail`].
 //! - `POST /v1/admin/accounts/{account}/adjust`, account (an admin's):
 //!   [`AdjustRequest`] → nothing (204).
 //! - `POST /v1/admin/accounts/{account}/plan`, account (an admin's):
@@ -1220,14 +1222,16 @@ pub struct UsageReport {
 
 // --- Admin --- //
 
-/// `GET /v1/admin/accounts?after=<account>&limit=<n>`: a page of the
-/// accounts, by number.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+/// `GET /v1/admin/accounts?after=<account>&limit=<n>&email=<address>`: a
+/// page of the accounts, by number.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AccountsQuery {
     /// The accounts after this one; from the first if `None`.
     pub after: Option<AccountNumber>,
     /// At most [`Self::MAX_LIMIT`], which is the default.
     pub limit: Option<u32>,
+    /// Only the account with this address, in any case, if any.
+    pub email: Option<String>,
 }
 
 /// A page of the accounts, by number.
@@ -1261,6 +1265,238 @@ pub struct AccountRow {
     /// When its deletion finished, in unix seconds, if it has: all of it
     /// gone but its payments and ledger.
     pub purged_at: Option<u64>,
+}
+
+/// `GET /v1/admin/accounts/{account}?days=<n>`: what the server keeps of
+/// one account, deleted or not, but anything sealed or secret. 404 for no
+/// such account; 400 unless `days` is at most [`Self::MAX_DAYS`].
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AccountDetailQuery {
+    /// How many UTC days of compute and inference to sum, today's included:
+    /// [`Self::DEFAULT_DAYS`] if not given.
+    pub days: Option<u32>,
+}
+
+impl AccountDetailQuery {
+    pub const DEFAULT_DAYS: u32 = 30;
+    /// Ten years.
+    pub const MAX_DAYS: u32 = 3_650;
+}
+
+/// An account, and what happened to it, as an admin sees it. Times are in
+/// unix seconds, money in USD micro-dollars unless named otherwise, and
+/// each list is oldest first.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AccountDetail {
+    pub account: AccountNumber,
+    /// `None` once deleted.
+    pub email: Option<String>,
+    pub created_at: u64,
+    pub deleted_at: Option<u64>,
+    /// When its deletion finished, leaving only its payments, its ledger
+    /// and, for a while, its keys.
+    pub purged_at: Option<u64>,
+    /// The invite its signup used, if it used one; `None` once deleted.
+    pub invite: Option<SignupInvite>,
+    /// Its Stripe customer, `cus_...`, from its first checkout.
+    pub stripe_customer: Option<String>,
+    /// As [`CreditsResponse::balance_micro`].
+    pub balance_micro: i64,
+    /// As [`CreditsResponse::spendable_micro`].
+    pub spendable_micro: i64,
+    pub plan: Option<PlanDetail>,
+    pub wallet: Option<WalletStatus>,
+    pub router_hold: RouterHold,
+    /// Until when the backend reads its hold back from lexerouter, after a
+    /// call whose outcome it never learned.
+    pub router_unsure_until: Option<u64>,
+    /// What its log's sealed records take, in bytes, and its quota.
+    pub log_bytes: i64,
+    pub log_quota: i64,
+    /// What its blobs take, in bytes, and its quota.
+    pub blob_bytes: i64,
+    pub blob_quota: i64,
+    /// When its log last took a record.
+    pub last_record_at: Option<u64>,
+    pub homes: Vec<HomeRow>,
+    /// Its homes' keys at lexerouter, those gone included.
+    pub router_keys: Vec<RouterKeyRow>,
+    /// The keys that sign for it: the account key of each device signed in,
+    /// and the agent key, which its homes share.
+    pub auth_keys: Vec<AuthKeyRow>,
+    pub payments: Vec<PaymentRow>,
+    /// Its ledger but compute and inference, which `days` sums.
+    pub entries: Vec<LedgerRow>,
+    /// Compute and inference by UTC day, over the days asked.
+    pub days: Vec<LedgerDayRow>,
+    pub lapse_mails: Vec<LapseMailRow>,
+}
+
+/// The invite an account's signup used.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignupInvite {
+    pub owner: Option<String>,
+    pub created_at: u64,
+}
+
+/// An account's plan, as its user sees it, and its chain and terms.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanDetail {
+    pub status: PlanStatus,
+    /// The chain's first moment, from which its months count.
+    pub chain_start: u64,
+    /// A month's price on its terms, in USD cents.
+    pub price_cents: i64,
+    /// Its card's subscription at Stripe, `sub_...`, while it has one.
+    pub stripe_subscription: Option<String>,
+}
+
+/// A home, as an admin sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeRow {
+    pub home: HomeId,
+    pub kind: HomeKind,
+    pub name: String,
+    pub created_at: u64,
+    /// Whether its `lexebot` holds the relay's home end now.
+    pub connected: bool,
+    /// A cloud home's lexe.cloud user.
+    pub cloud_user_pk: Option<UserPk>,
+    /// When its desktop was held for want of credit, if it is.
+    pub held_at: Option<u64>,
+    pub deleted: Option<DeletedDesktop>,
+    pub alarm: Option<AlarmStatus>,
+}
+
+/// A home's key at lexerouter.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RouterKeyRow {
+    /// Also its name at lexerouter: `k<id>`.
+    pub id: i64,
+    pub home: HomeId,
+    /// lexerouter's id, once minted.
+    pub key_id: Option<i64>,
+    pub created_at: u64,
+    pub revoked_at: Option<u64>,
+    /// When lexerouter no longer had it.
+    pub gone_at: Option<u64>,
+}
+
+/// A key that signs for an account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuthKeyRow {
+    pub pk: ed25519::PublicKey,
+    pub scope: Scope,
+    pub created_at: u64,
+    /// When its latest token expires, a token's lifetime after the key last
+    /// signed in.
+    pub token_expires_at: Option<u64>,
+}
+
+/// A payment, as an admin sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PaymentRow {
+    pub id: i64,
+    pub purpose: PaymentPurpose,
+    pub method: PayMethod,
+    pub state: PaymentState,
+    /// The months of the plan it buys.
+    pub periods: u32,
+    /// What it costs, or once paid what was charged, in USD cents.
+    pub cents: i64,
+    /// The tax charged on top, in USD cents.
+    pub tax_cents: i64,
+    /// A Lightning payment's cost in sats.
+    pub sats: Option<u64>,
+    /// Its method's id for it: a Checkout Session's `cs_...` or an
+    /// invoice's `in_...` at Stripe, or our node's index of a Lightning
+    /// payment, which ends in its payment hash. `None` for a comp.
+    pub provider_ref: Option<String>,
+    pub created_at: u64,
+    pub paid_at: Option<u64>,
+    /// When its page closes or its invoice expires.
+    pub expires_at: Option<u64>,
+    /// Once failed: why, as the wallet or our node said.
+    pub failure: Option<String>,
+    /// Once paid: what it granted as it was marked paid. `None` if nothing,
+    /// which is expected only of a payment of $0.
+    pub granted: Option<Grant>,
+}
+
+/// What a paid payment granted.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    /// Months of the plan, which the payment records.
+    Months(Period),
+    /// Credit, in USD micro-dollars: its ledger entry's.
+    Credit(i64),
+}
+
+/// A ledger entry, as an admin sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LedgerRow {
+    pub id: i64,
+    /// `payment` for the plan, `top_up` or `adjustment`.
+    pub kind: CreditKind,
+    /// Credit, or a debit below zero.
+    pub micro: i64,
+    pub note: Option<String>,
+    /// The payment it records, written as it was marked paid.
+    pub payment_id: Option<i64>,
+    pub created_at: u64,
+}
+
+/// A UTC day's compute or inference.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LedgerDayRow {
+    pub day_start: u64,
+    /// `compute` or `models`.
+    pub kind: CreditKind,
+    /// What came out of the balance.
+    pub micro: i64,
+    /// The whole, of which the week's allowance paid what `micro` doesn't.
+    pub total_micro: i64,
+    /// Its latest charge.
+    pub latest_at: u64,
+}
+
+/// A mail to an account whose plan lapsed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LapseMailRow {
+    /// When the lapsed plan's months ended.
+    pub ended_at: u64,
+    pub mail: LapseMailKind,
+    pub sent_at: u64,
+}
+
+/// An account's hold at lexerouter, which keeps its keys from spending.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouterHold {
+    /// Not held, as lexerouter last confirmed or showed.
+    Released,
+    /// Held, as lexerouter last confirmed or showed.
+    Held,
+    /// A hold or a release was sent and lexerouter hasn't confirmed it, so
+    /// either may be in force.
+    Asked,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Which mail of a lapse.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LapseMailKind {
+    /// Once the plan lapsed.
+    Ended,
+    /// A week before its chain breaks, when its computer is deleted.
+    Deleting,
+    /// A mail this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `POST /v1/admin/accounts/{account}/adjust`: credits or debits the
@@ -3155,6 +3391,232 @@ mod test {
                     "plan_micro": 0,
                 }],
             }),
+        );
+    }
+
+    #[test]
+    fn account_detail_json_snapshot() {
+        let home = HomeId::from_array([1; 16]);
+        let detail = AccountDetail {
+            account: account(),
+            email: Some("user@example.com".to_owned()),
+            created_at: NOW - 86_400,
+            deleted_at: None,
+            purged_at: None,
+            invite: Some(SignupInvite {
+                owner: Some("dev@lexe.app".to_owned()),
+                created_at: NOW - 172_800,
+            }),
+            stripe_customer: Some("cus_1".to_owned()),
+            balance_micro: 25_000_000,
+            spendable_micro: 30_000_000,
+            plan: Some(PlanDetail {
+                status: PlanStatus {
+                    name: "lexe.bot".to_owned(),
+                    paid_until: NOW + 2_592_000,
+                    renews: true,
+                    renews_by: Some(PayMethod::Card),
+                    state: PlanState::Active,
+                    method: PayMethod::Card,
+                    card_saved: true,
+                    allowance: Some(Allowance {
+                        micro: 5_000_000,
+                        used_micro: 0,
+                        resets_at: NOW + 3_600,
+                    }),
+                    comeback: None,
+                },
+                chain_start: NOW - 86_400,
+                price_cents: 2_500,
+                stripe_subscription: Some("sub_1".to_owned()),
+            }),
+            wallet: None,
+            router_hold: RouterHold::Released,
+            router_unsure_until: None,
+            log_bytes: 512,
+            log_quota: 1_024,
+            blob_bytes: 0,
+            blob_quota: 2_048,
+            last_record_at: Some(NOW),
+            homes: vec![HomeRow {
+                home,
+                kind: HomeKind::Cloud,
+                name: "Cloud".to_owned(),
+                created_at: NOW - 86_400,
+                connected: false,
+                cloud_user_pk: Some(UserPk::from_array([7; 32])),
+                held_at: None,
+                deleted: None,
+                alarm: None,
+            }],
+            router_keys: vec![RouterKeyRow {
+                id: 3,
+                home,
+                key_id: Some(40),
+                created_at: NOW - 3_600,
+                revoked_at: Some(NOW),
+                gone_at: None,
+            }],
+            auth_keys: vec![AuthKeyRow {
+                pk: pk(),
+                scope: Scope::Account,
+                created_at: NOW - 86_400,
+                token_expires_at: Some(NOW + 600),
+            }],
+            payments: vec![PaymentRow {
+                id: 1,
+                purpose: PaymentPurpose::Plan,
+                method: PayMethod::Card,
+                state: PaymentState::Paid,
+                periods: 1,
+                cents: 2_500,
+                tax_cents: 0,
+                sats: None,
+                provider_ref: Some("cs_1".to_owned()),
+                created_at: NOW - 86_400,
+                paid_at: Some(NOW - 86_340),
+                expires_at: Some(NOW - 1_800),
+                failure: None,
+                granted: Some(Grant::Months(Period {
+                    from: NOW - 86_340,
+                    to: NOW + 2_592_000,
+                })),
+            }],
+            entries: vec![LedgerRow {
+                id: 2,
+                kind: CreditKind::Adjustment,
+                micro: 25_000_000,
+                note: Some("Goodwill".to_owned()),
+                payment_id: None,
+                created_at: NOW - 60,
+            }],
+            days: vec![LedgerDayRow {
+                day_start: 1_699_920_000,
+                kind: CreditKind::Models,
+                micro: 0,
+                total_micro: -10_700,
+                latest_at: NOW - 30,
+            }],
+            lapse_mails: vec![LapseMailRow {
+                ended_at: NOW - 172_800,
+                mail: LapseMailKind::Ended,
+                sent_at: NOW - 172_700,
+            }],
+        };
+        assert_round_trips(
+            &detail,
+            json!({
+                "account": 1_234_567_894,
+                "email": "user@example.com",
+                "created_at": NOW - 86_400,
+                "deleted_at": null,
+                "purged_at": null,
+                "invite": {
+                    "owner": "dev@lexe.app",
+                    "created_at": NOW - 172_800,
+                },
+                "stripe_customer": "cus_1",
+                "balance_micro": 25_000_000,
+                "spendable_micro": 30_000_000,
+                "plan": {
+                    "status": {
+                        "name": "lexe.bot",
+                        "paid_until": NOW + 2_592_000,
+                        "renews": true,
+                        "renews_by": "card",
+                        "state": "active",
+                        "method": "card",
+                        "card_saved": true,
+                        "allowance": {
+                            "micro": 5_000_000,
+                            "used_micro": 0,
+                            "resets_at": NOW + 3_600,
+                        },
+                        "comeback": null,
+                    },
+                    "chain_start": NOW - 86_400,
+                    "price_cents": 2_500,
+                    "stripe_subscription": "sub_1",
+                },
+                "wallet": null,
+                "router_hold": "released",
+                "router_unsure_until": null,
+                "log_bytes": 512,
+                "log_quota": 1_024,
+                "blob_bytes": 0,
+                "blob_quota": 2_048,
+                "last_record_at": NOW,
+                "homes": [{
+                    "home": "01".repeat(16),
+                    "kind": "cloud",
+                    "name": "Cloud",
+                    "created_at": NOW - 86_400,
+                    "connected": false,
+                    "cloud_user_pk": "07".repeat(32),
+                    "held_at": null,
+                    "deleted": null,
+                    "alarm": null,
+                }],
+                "router_keys": [{
+                    "id": 3,
+                    "home": "01".repeat(16),
+                    "key_id": 40,
+                    "created_at": NOW - 3_600,
+                    "revoked_at": NOW,
+                    "gone_at": null,
+                }],
+                "auth_keys": [{
+                    "pk": pk().to_string(),
+                    "scope": "account",
+                    "created_at": NOW - 86_400,
+                    "token_expires_at": NOW + 600,
+                }],
+                "payments": [{
+                    "id": 1,
+                    "purpose": "plan",
+                    "method": "card",
+                    "state": "paid",
+                    "periods": 1,
+                    "cents": 2_500,
+                    "tax_cents": 0,
+                    "sats": null,
+                    "provider_ref": "cs_1",
+                    "created_at": NOW - 86_400,
+                    "paid_at": NOW - 86_340,
+                    "expires_at": NOW - 1_800,
+                    "failure": null,
+                    "granted": {
+                        "months": {
+                            "from": NOW - 86_340,
+                            "to": NOW + 2_592_000,
+                        },
+                    },
+                }],
+                "entries": [{
+                    "id": 2,
+                    "kind": "adjustment",
+                    "micro": 25_000_000,
+                    "note": "Goodwill",
+                    "payment_id": null,
+                    "created_at": NOW - 60,
+                }],
+                "days": [{
+                    "day_start": 1_699_920_000,
+                    "kind": "models",
+                    "micro": 0,
+                    "total_micro": -10_700,
+                    "latest_at": NOW - 30,
+                }],
+                "lapse_mails": [{
+                    "ended_at": NOW - 172_800,
+                    "mail": "ended",
+                    "sent_at": NOW - 172_700,
+                }],
+            }),
+        );
+        assert_round_trips(
+            &Grant::Credit(25_000_000),
+            json!({ "credit": 25_000_000 }),
         );
     }
 
