@@ -21,6 +21,9 @@ in
   systemd.services."lexe-cloud-service-lexe-bot@".serviceConfig.IPAddressAllow = [
     "${proxyAddress}/32"
   ];
+  # Each home calls its model provider through the proxy, at this address.
+  systemd.services."lexe-cloud-service-lexe-bot@".environment.LEXE_BOT_PROVIDER_URL =
+    "http://${proxyAddress}:${toString proxyPort}/v1";
 
   # Every home on the host signs in from its address, which lexe.bot's
   # backend allows only so many sign-ins a minute, one per start. So a home
