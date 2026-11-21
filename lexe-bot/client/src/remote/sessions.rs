@@ -14,7 +14,7 @@ use futures_channel::{
 };
 use futures_util::{StreamExt, future, stream};
 use lexe_bot_core::{
-    api::{BotErrorKind, DesktopState, Empty, HomeStatus, TokenMessage},
+    api::{BotErrorKind, DesktopState, Empty, TokenMessage},
     ids::{AccountNumber, HomeId},
     log::{Body, HomeKind},
     session::{
@@ -146,8 +146,8 @@ impl Ctx {
     /// the read does, and shows what acting on it failed with.
     pub(super) async fn read_homes(&self) -> Result<(), TaskError> {
         let found = self.read_bot_account().await?;
-        self.lock().listed_homes = found.homes.clone();
-        if let Err(e) = self.show_homes(found.homes).await {
+        self.lock().listed_homes = Some(found.homes);
+        if let Err(e) = self.show_homes().await {
             self.error(e);
         }
         Ok(())
@@ -203,22 +203,18 @@ impl Ctx {
         }
     }
 
-    /// Acts again on what the server last said of the homes, once the
-    /// replica is up to date: a home that the log names only now, as after
-    /// a sign-in, waits for no other read.
-    pub(super) async fn relist_homes(&self) -> Result<(), TaskError> {
-        let listed = self.lock().listed_homes.clone();
-        self.show_homes(listed).await
-    }
-
-    /// Connects to the homes that `homes` says are up, and shows the rest.
-    async fn show_homes(
-        &self,
-        homes: Vec<HomeStatus>,
-    ) -> Result<(), TaskError> {
+    /// Acts on what the server last said of the homes: connects to those it
+    /// says are up, and shows the rest.
+    pub(super) async fn show_homes(&self) -> Result<(), TaskError> {
         if let Err(e) = self.repair_home().await {
             self.error(e);
         }
+        // A read may list the homes anew while the repair waits on the
+        // store, and an older listing acted on after it would undo what it
+        // did, as forget a home it deleted. So the listing is taken only now.
+        let Some(homes) = self.lock().listed_homes.clone() else {
+            return Ok(());
+        };
         self.update_account(|account| {
             let alarms = homes.iter().filter_map(|status| {
                 let outcome = status.alarm.as_ref()?.outcome.clone()?;

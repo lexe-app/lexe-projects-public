@@ -2300,6 +2300,16 @@ struct TestPlatform {
     /// Entries appended to the replica as its last entry is next read, as a
     /// task of a dropped client might append them.
     late_appends: Mutex<Vec<Kept>>,
+    held_load: Mutex<Option<HeldLoad>>,
+}
+
+/// The next load of `key`, which [`TestPlatform`] holds until `release` is
+/// sent or dropped, as a slow store answers one late. It tells `asked` once
+/// the load is asked.
+struct HeldLoad {
+    key: &'static str,
+    asked: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
 }
 
 /// What other tabs do to [`TestPlatform`]'s storage, as on the web.
@@ -2512,7 +2522,16 @@ impl Platform for TestPlatform {
         if self.tabs.blocking.load(Ordering::SeqCst) {
             return Box::pin(async { Err(PlatformError::Blocked) });
         }
-        self.native.load(key)
+        let held = self.held_load.lock().unwrap().take_if(|l| l.key == key);
+        let load = self.native.load(key);
+        let Some(HeldLoad { asked, release, .. }) = held else {
+            return load;
+        };
+        let _ = asked.send(());
+        Box::pin(async move {
+            let _ = release.await;
+            load.await
+        })
     }
 
     fn store(
@@ -2772,6 +2791,7 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
         tabs: OtherTabs::default(),
         written: Mutex::default(),
         late_appends: Mutex::default(),
+        held_load: Mutex::default(),
     });
     (Client::new(config, platform.clone()), platform)
 }
@@ -2818,6 +2838,22 @@ async fn sign_up(client: &Client, watch: &mut Watch) -> Secret {
 impl TestPlatform {
     fn servers(&self) -> MutexGuard<'_, Servers> {
         self.servers.lock().unwrap()
+    }
+
+    /// Holds the next load of `key`: told by the receiver once it is asked,
+    /// it waits until the sender is used or dropped.
+    fn hold_load(
+        &self,
+        key: &'static str,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (asked, asked_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        *self.held_load.lock().unwrap() = Some(HeldLoad {
+            key,
+            asked,
+            release: release_rx,
+        });
+        (asked_rx, release)
     }
 }
 
@@ -2878,6 +2914,7 @@ async fn sign_in_elsewhere_with(
         tabs: OtherTabs::default(),
         written: Mutex::default(),
         late_appends: Mutex::default(),
+        held_load: Mutex::default(),
     });
     let client = Client::new(config, platform.clone());
     let mut watch = Watch::new(&client);
@@ -3735,7 +3772,9 @@ async fn a_late_listing_deletes_a_home_once() {
 }
 
 /// A restart forgets what the session deleted, so a retired home that the
-/// server lists still, as when its deletion didn't take, is deleted once.
+/// server lists still, as when its deletion didn't take, is deleted once,
+/// though the homes are acted on as the log goes live, before any read,
+/// and the store answers that late.
 #[tokio::test]
 async fn a_restart_deletes_a_listed_home_once() {
     let (client, platform, mut watch, laptop) = laptop_shown().await;
@@ -3748,13 +3787,21 @@ async fn a_restart_deletes_a_listed_home_once() {
     drop(watch);
     drop(client);
 
+    // Acting on the homes as the log goes live starts with a repair, whose
+    // load is held until a read of the homes has deleted the home again.
+    platform.servers().hold_homes = true;
+    let (asked, release) = platform.hold_load(Ctx::MADE_HOME);
     let client = Client::new(config(), platform.clone());
     let mut watch = Watch::new(&client);
+    let asked = tokio::time::timeout(WAIT, asked).await;
+    asked.expect("No repair").unwrap();
+    platform.servers().hold_homes = false;
     watch.until("ready", Watch::ready).await;
     servers_hold(&platform, "the deletion again", |s| {
         s.deleted_homes == [laptop, laptop]
     })
     .await;
+    drop(release);
     let reads = platform.servers().homes_reads;
     servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
     assert_eq!(platform.servers().deleted_homes, [laptop, laptop]);
@@ -7571,6 +7618,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         tabs: OtherTabs::default(),
         written: Mutex::default(),
         late_appends: Mutex::default(),
+        held_load: Mutex::default(),
     });
     {
         let mut servers = other.servers();
@@ -8296,6 +8344,7 @@ async fn resets_a_store_a_newer_build_laid_out() {
         tabs: OtherTabs::default(),
         written: Mutex::default(),
         late_appends: Mutex::default(),
+        held_load: Mutex::default(),
     });
     let client = Client::new(config(), platform.clone());
     let mut watch = Watch::new(&client);
@@ -8856,6 +8905,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         tabs: OtherTabs::default(),
         written: Mutex::default(),
         late_appends: Mutex::default(),
+        held_load: Mutex::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);
@@ -9145,6 +9195,7 @@ async fn one_client_at_a_time() {
         tabs: OtherTabs::default(),
         written: Mutex::default(),
         late_appends: Mutex::default(),
+        held_load: Mutex::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);

@@ -128,8 +128,8 @@ struct Shared {
     /// Each cloud home's tenant follower, by the token it holds while it is
     /// the home's one.
     following: BTreeMap<HomeId, Arc<()>>,
-    /// What the server last said of the homes.
-    listed_homes: Vec<HomeStatus>,
+    /// What the server last said of the homes, once a read has.
+    listed_homes: Option<Vec<HomeStatus>>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the outbox's keeper that the outbox changed.
@@ -892,7 +892,7 @@ impl Ctx {
             shared.start_retries.clear();
             shared.failed_starts.clear();
             shared.following.clear();
-            shared.listed_homes.clear();
+            shared.listed_homes = None;
             shared.outbox = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };

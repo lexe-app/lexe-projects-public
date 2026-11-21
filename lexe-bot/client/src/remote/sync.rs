@@ -393,7 +393,9 @@ impl Ctx {
         let _ = tx.unbounded_send(SocketMessage::Text(start));
         self.set_sync(SyncState::Live);
         self.refresh_credit();
-        if let Err(e) = self.relist_homes().await {
+        // A home that the log names only now, as after a sign-in, is acted on
+        // at once, not at the next read of the homes.
+        if let Err(e) = self.show_homes().await {
             self.error(e);
         }
 
