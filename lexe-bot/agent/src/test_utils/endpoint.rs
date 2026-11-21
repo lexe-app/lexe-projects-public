@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
     task::JoinHandle,
 };
 
@@ -33,6 +34,8 @@ struct Shared {
     keys: Mutex<Vec<Option<String>>>,
     /// Stalled responses whose client has gone.
     hangups: AtomicUsize,
+    /// A permit for each held response that may go on.
+    released: Semaphore,
 }
 
 /// What the endpoint answers a request with.
@@ -43,6 +46,12 @@ pub enum Reply {
     /// Streams these chunks, then holds the response open until the client
     /// goes.
     Stall(Vec<Value>),
+    /// Streams the first chunks, then the rest and `[DONE]` once
+    /// [`ScriptedEndpoint::release`] lets it.
+    Held(Vec<Value>, Vec<Value>),
+    /// Streams these chunks, then closes the connection, as one that drops
+    /// mid-stream.
+    Cut(Vec<Value>),
     /// Fails with this status and body.
     Status(u16, String),
 }
@@ -122,8 +131,23 @@ impl Reply {
 
     /// A response of `text` that is cut off, and never ends.
     pub fn stall(text: &str) -> Self {
-        let role = delta(json!({ "role": "assistant" }));
-        Self::Stall(vec![role, delta(json!({ "content": text }))])
+        Self::Stall(partial(text))
+    }
+
+    /// A response's headers, and then nothing, until the client goes.
+    pub fn silent() -> Self {
+        Self::Stall(Vec::new())
+    }
+
+    /// A response of `text` whose connection then drops.
+    pub fn cut(text: &str) -> Self {
+        Self::Cut(partial(text))
+    }
+
+    /// A response of `first`, and of `rest` once released.
+    pub fn held(first: &str, rest: &str) -> Self {
+        let rest = delta(json!({ "content": rest }));
+        Self::Held(partial(first), vec![rest, finish("stop"), usage(100, 10)])
     }
 
     /// The same, with its usage set: `input` tokens in, `output` out.
@@ -135,6 +159,20 @@ impl Reply {
         chunks.push(usage(input, output));
         Self::Stream(chunks)
     }
+}
+
+/// The chunks of a response that has written `text` so far.
+fn partial(text: &str) -> Vec<Value> {
+    let role = delta(json!({ "role": "assistant" }));
+    vec![role, delta(json!({ "content": text }))]
+}
+
+/// `chunks` as server-sent events.
+fn events(chunks: &[Value]) -> String {
+    chunks
+        .iter()
+        .map(|chunk| format!("data: {chunk}\n\n"))
+        .collect()
 }
 
 /// A chunk with `delta`.
@@ -170,6 +208,7 @@ impl ScriptedEndpoint {
             requests: Mutex::new(Vec::new()),
             keys: Mutex::new(Vec::new()),
             hangups: AtomicUsize::new(0),
+            released: Semaphore::new(0),
         });
         let server = tokio::spawn({
             let shared = shared.clone();
@@ -213,6 +252,11 @@ impl ScriptedEndpoint {
         self.shared.replies.lock().unwrap().extend(replies);
     }
 
+    /// Lets the next held response, or the next to come, go on.
+    pub fn release(&self) {
+        self.shared.released.add_permits(1);
+    }
+
     /// Waits until the clients of `n` stalled responses have hung up.
     pub async fn hangups(&self, n: usize) {
         while self.shared.hangups.load(Ordering::SeqCst) < n {
@@ -245,9 +289,37 @@ async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
             .unwrap_or(Reply::Status(500, "No reply left".into())),
     };
 
-    let (chunks, stall) = match reply {
-        Reply::Stream(chunks) => (chunks, false),
-        Reply::Stall(chunks) => (chunks, true),
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                connection: close\r\n\r\n";
+    match reply {
+        Reply::Stream(chunks) => {
+            let sse = format!("{head}{}data: [DONE]\n\n", events(&chunks));
+            let _ = stream.write_all(sse.as_bytes()).await;
+        }
+        Reply::Stall(chunks) => {
+            let sse = format!("{head}{}", events(&chunks));
+            if stream.write_all(sse.as_bytes()).await.is_err() {
+                return;
+            }
+            // Hold on until the client hangs up.
+            let mut buf = [0; 64];
+            while matches!(stream.read(&mut buf).await, Ok(1..)) {}
+            shared.hangups.fetch_add(1, Ordering::SeqCst);
+        }
+        Reply::Held(first, rest) => {
+            let sse = format!("{head}{}", events(&first));
+            if stream.write_all(sse.as_bytes()).await.is_err() {
+                return;
+            }
+            shared.released.acquire().await.unwrap().forget();
+            let sse = format!("{}data: [DONE]\n\n", events(&rest));
+            let _ = stream.write_all(sse.as_bytes()).await;
+        }
+        // Dropping the stream closes the connection.
+        Reply::Cut(chunks) => {
+            let sse = format!("{head}{}", events(&chunks));
+            let _ = stream.write_all(sse.as_bytes()).await;
+        }
         Reply::Status(status, body) => {
             let len = body.len();
             let head = format!(
@@ -257,25 +329,8 @@ async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
             );
             let _ = stream.write_all(head.as_bytes()).await;
             let _ = stream.write_all(body.as_bytes()).await;
-            return;
         }
-    };
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                connection: close\r\n\r\n";
-    let mut sse = head.to_owned();
-    for chunk in chunks {
-        sse.push_str(&format!("data: {chunk}\n\n"));
     }
-    if !stall {
-        sse.push_str("data: [DONE]\n\n");
-    }
-    if stream.write_all(sse.as_bytes()).await.is_err() || !stall {
-        return;
-    }
-    // Hold on until the client hangs up.
-    let mut buf = [0; 64];
-    while matches!(stream.read(&mut buf).await, Ok(1..)) {}
-    shared.hangups.fetch_add(1, Ordering::SeqCst);
 }
 
 /// The refusal of a request with a call whose arguments aren't JSON, if it
