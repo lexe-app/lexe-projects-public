@@ -479,6 +479,9 @@ Waking it follows its tenant on its host until its disk is open, then marks
 the disk as seen on this device. A blank disk where this device saw one open
 is refused as the home's missing; otherwise the host may format it. A tenant
 that fails shows `failed`, with its host's words.
+A wake whose tenant the relay says was provisioned already, by an earlier
+wake or another device's, and hasn't failed, provisions nothing, and leaves
+the home to start as above.
 A cloud home whose computer was deleted is made a new one, at step `placing`,
 by a wake of the user's: `wake`, `focus`, or a request other than a
 disconnect or a routine. A disconnect, turning `unattended` on and saving a

@@ -314,13 +314,21 @@ impl Ctx {
             return Ok(());
         }
 
-        step(WakeStep::Verifying);
-        let attested = self.verify_host(&desktop).await?;
+        // A tenant provisioned already, by this device or another, has the
+        // host secret and starts by itself. Provisioning it again would find
+        // its disk only as its start left it, blank if the start formatted
+        // it, which reads as the home's disk gone missing.
+        let (instance, tenant) = (desktop.instance_id, placement.tenant_id);
+        if !self.provisioned(instance, tenant).await {
+            step(WakeStep::Verifying);
+            let attested = self.verify_host(&desktop).await?;
 
-        step(WakeStep::Provisioning);
-        self.provision(home, &desktop, &placement, &attested)
-            .await?;
-        self.check_current()?;
+            step(WakeStep::Provisioning);
+            self.provision(home, &desktop, &placement, &attested)
+                .await?;
+            self.check_current()?;
+        }
+        self.follow_tenant(home, instance, tenant, desktop.data_disk_id);
         self.expect_start(home);
 
         // `lexebot` starts now: its session follows once it is up.
@@ -578,9 +586,26 @@ impl Ctx {
         self.cloud
             .post::<_, serde_json::Value>(&path, &sealed, Some(&token))
             .await?;
-        let (tenant, disk) = (placement.tenant_id, desktop.data_disk_id);
-        self.follow_tenant(home, instance, tenant, disk);
         Ok(())
+    }
+
+    /// Whether desktop `instance`'s host has `tenant` provisioned, and not
+    /// failed, as the relay says.
+    async fn provisioned(
+        &self,
+        instance: InstanceId,
+        tenant: TenantId,
+    ) -> bool {
+        let status = self.tenant(instance).await;
+        status.is_ok_and(|status| {
+            status.tenant_id == tenant
+                && matches!(
+                    status.state,
+                    TenantState::WaitingForDisk
+                        | TenantState::Starting
+                        | TenantState::Running
+                )
+        })
     }
 
     /// Follows `home`'s tenant, provisioned to wait only for its claim,
@@ -651,9 +676,9 @@ impl Ctx {
 
     /// The tenant of desktop `instance` on its host, through the relay. The
     /// relay's word alone, unlike all else it relays: a lying relay can make
-    /// a home look failed, or keep this device from knowing its disk, but
-    /// what this decides is only what the device remembers and shows, never
-    /// what is sealed to a host.
+    /// a home look failed, keep this device from knowing its disk, or keep a
+    /// wake from provisioning, but what this decides is only what the device
+    /// remembers and shows, and whether it seals anything, never what.
     async fn tenant(
         &self,
         instance: InstanceId,

@@ -9765,7 +9765,7 @@ async fn formats_a_disk_no_device_saw_open() {
 }
 
 /// Where this device saw the home's disk open, a blank disk in its place is
-/// refused as the home's missing.
+/// refused as the home's missing, by the next wake that provisions it.
 #[tokio::test]
 async fn refuses_a_blank_disk_it_knew() {
     let (client, platform) = client();
@@ -9783,7 +9783,12 @@ async fn refuses_a_blank_disk_it_knew() {
     platform.servers().attach_blank_disk();
     until_disk_known(&platform).await;
 
-    platform.servers().disk = Some(DataDiskState::Blank);
+    // Slept, its host has no tenant, and finds a blank disk at the next.
+    {
+        let mut servers = platform.servers();
+        servers.tenant = None;
+        servers.disk = Some(DataDiskState::Blank);
+    }
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -9792,6 +9797,79 @@ async fn refuses_a_blank_disk_it_knew() {
         _ => false,
     };
     watch.until("refused", missing).await;
+    assert_eq!(platform.servers().provisioned.len(), 1);
+}
+
+/// A wake of a home whose tenant its host runs already, as when the wake
+/// before ran it but its `lexebot` never connected, leaves it to start:
+/// it provisions nothing, though the host finds the disk blank, as the
+/// tenant's start formatted it. The home connects, or says it didn't.
+#[tokio::test]
+async fn leaves_a_running_tenant_to_start() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(wake());
+    provisioned(&platform, 1).await;
+    platform.servers().attach_blank_disk();
+    until_disk_known(&platform).await;
+    let unconnected = |w: &Watch| {
+        let found = w.homes.iter().find(|h| h.id == home.to_string());
+        found.is_some_and(|found| match &found.state {
+            HomeState::Failed { error } =>
+                error.message == "The home started but did not connect",
+            _ => false,
+        })
+    };
+    watch.until("unconnected", unconnected).await;
+
+    platform.servers().disk = Some(DataDiskState::Blank);
+    client.dispatch(wake());
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    watch.until("starting", state_is(home, starting)).await;
+    watch.until("unconnected again", unconnected).await;
+
+    client.dispatch(wake());
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+    assert_eq!(platform.servers().provisioned.len(), 1);
+}
+
+/// Another device's wake, while the tenant the first provisioned waits for
+/// its disk, leaves it to start: the tenant is provisioned once, and both
+/// devices know its disk once it runs.
+#[tokio::test]
+async fn a_second_devices_wake_leaves_the_start_alone() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let (other, mut other_watch, other_platform) =
+        sign_in_elsewhere_with(&platform, number, config()).await;
+    let wake = || Intent::Wake {
+        home: home.to_string(),
+    };
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(wake());
+    provisioned(&platform, 1).await;
+
+    other.dispatch(wake());
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    other_watch
+        .until("starting", state_is(home, starting))
+        .await;
+    platform.servers().attach_blank_disk();
+    until_disk_known(&platform).await;
+    until_disk_known(&other_platform).await;
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+    other_watch.until("online", state_is(home, ONLINE)).await;
     assert_eq!(platform.servers().provisioned.len(), 1);
 }
 
