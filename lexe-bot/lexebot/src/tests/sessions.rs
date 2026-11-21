@@ -139,7 +139,7 @@ fn device_seed() -> [u8; 32] {
     SysRng::new().gen_bytes()
 }
 
-/// Whether `socket` closes by `deadline`.
+/// Whether `socket` is seen to close before `deadline`.
 async fn closes(
     socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     deadline: tokio::time::Instant,
@@ -152,7 +152,10 @@ async fn closes(
             }
         }
     };
+    // `timeout_at` polls its future before checking the deadline, so a
+    // test that runs late would count a close that came after `deadline`.
     tokio::time::timeout_at(deadline, closed).await.is_ok()
+        && tokio::time::Instant::now() < deadline
 }
 
 /// The relay's sessions are bounded: once 16 haven't passed their `Auth`,
@@ -169,9 +172,9 @@ async fn relay_sessions_are_bounded() {
     }
 
     // A session's deadline starts at its `Open`, so none ends before
-    // `AUTH_DEADLINE` has passed since `opened`, and a socket closed by
-    // then was turned away by the cap. The backend may forward the `Open`s
-    // out of order, so that can be any one of them.
+    // `AUTH_DEADLINE` has passed since `opened`, and a socket seen closed
+    // by then was turned away by the cap. The backend may forward the
+    // `Open`s out of order, so that can be any one of them.
     let by = opened + relay::AUTH_DEADLINE;
     assert!(tokio::time::Instant::now() < by, "Opening took too long");
     let turned_away =
