@@ -325,14 +325,14 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `cancel_email_change` | | an `awaiting_code` or `refused` `email_change`: null |
 | `remove_email` | | with an email: `email_change` `removing`, then `email` and `email_change` null, or `refused` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
-| `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block |
+| `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block; wakes the chat's cloud home as `focus` does |
 | `stop` | chat | a `turn_end` block |
-| `rewind` | chat, node of a `user` block | `composer` with its text, then `blocks` |
-| `edit` | chat, node of a `user` block, text | a new branch |
-| `regenerate` | chat, node | a new branch |
-| `show_branch` | chat, node from `branches` | the other branch's `blocks` |
-| `fork` | chat, node or null | a new chat, which opens |
-| `rename`, `set_model` | chat, title or model | `chats`, `chat` |
+| `rewind` | chat, node of a `user` block | `composer` with its text, then `blocks`; wakes the chat's cloud home as `focus` does |
+| `edit` | chat, node of a `user` block, text | a new branch; wakes the chat's cloud home as `focus` does |
+| `regenerate` | chat, node | a new branch; wakes the chat's cloud home as `focus` does |
+| `show_branch` | chat, node from `branches` | the other branch's `blocks`; wakes the chat's cloud home as `focus` does |
+| `fork` | chat, node or null | a new chat, which opens; wakes the chat's cloud home as `focus` does |
+| `rename`, `set_model` | chat, title or model | `chats`, `chat`; wakes the chat's cloud home as `focus` does |
 | `delete` | chat | `chats` |
 | `approve` | chat, call, allow | the `approval` block: asked, answering, answered; wakes the chat's cloud home as `focus` does, which takes the answer once up |
 | `focus`, `typing` | chat, or null | hints: `focus` wakes the cloud home |
@@ -372,7 +372,11 @@ An intent that names an unknown chat, node, home or routine gives an `error`
 update.
 Where the server asks for an invite, `sign_up` without a good one ends
 `signed_out` with an error of kind `invite`.
-Focus, an answer or a routine wakes a cloud home only once a read of the
+A request of the user's to a cloud home wakes it, as none takes effect
+until the home has answered, and makes it a computer if it has none. A
+disconnect wakes it too, and a routine does while it is on and unattended
+wakes are, but neither makes a computer.
+Focus, a request or a routine wakes a cloud home only once a read of the
 credit found the account may spend, as the server refuses a wake otherwise.
 Before the first read, and while it may spend nothing, each reads the credit
 again instead, at most once every 10 s, and wakes the home if the read finds
@@ -383,9 +387,9 @@ error of kind `no_credit`, which paying mends, not trying again. Nothing but
 home then shows `asleep` again.
 A read that finds the account may spend, where the read before found it
 couldn't, as once a plan is paid, wakes the home that focus wakes, the open
-chat's or where a new chat goes, and each cloud home that a request of the
-user's waits on, as a send made meanwhile does. So does a read that ends a
-refusal that failed such a home.
+chat's or where a new chat goes, and each cloud home that a turn or an
+answer of the user's waits on, as a send made meanwhile does. So does a read
+that ends a refusal that failed such a home.
 The error, and a turn that ended `no_credit`, say why in words, as the
 account stands at each render: `credits.why_out`.
 A sign-up whose answer was lost may have gone through: `signed_out`'s
@@ -473,9 +477,10 @@ the disk as seen on this device. A blank disk where this device saw one open
 is refused as the home's missing; otherwise the host may format it. A tenant
 that fails shows `failed`, with its host's words.
 A cloud home whose computer was deleted is made a new one, at step `placing`,
-by a wake of the user's: `wake`, `focus` or an answer. Turning `unattended`
-on and saving a routine wake no such home. The new computer's disk is one no
-device saw open, so its host formats it, and the key is left again for it.
+by a wake of the user's: `wake`, `focus`, or a request other than a
+disconnect or a routine. A disconnect, turning `unattended` on and saving a
+routine wake no such home. The new computer's disk is one no device saw open,
+so its host formats it, and the key is left again for it.
 A make refused for want of credit is a wake refused for it, and one that
 lexe.cloud failed is a failed wake. One that another device's is under way
 for waits it out a few seconds, then fails the wake, saying so.

@@ -1977,7 +1977,7 @@ impl Ctx {
         let mut wakes = false;
         client.update_account(|account| {
             self.read_credit(&mut account.state, credits);
-            wakes = account.state.wakes_on_focus();
+            wakes = account.state.wakes_on_ready();
         });
         if wakes {
             self.wake(home, make).await;

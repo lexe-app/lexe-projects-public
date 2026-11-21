@@ -65,7 +65,8 @@ pub enum RefusedWake {
     At(i64),
 }
 
-/// What focus, an answer or a routine does about waking a cloud home.
+/// What focus, a request of the user's, or a routine does about waking a
+/// cloud home.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ReadyWake {
     /// Wakes it.
@@ -199,8 +200,8 @@ pub(crate) struct AccountState {
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until the account may spend more.
     pub refused_wake: Option<RefusedWake>,
-    /// When focus, an answer or a routine last had the credit read again,
-    /// in unix milliseconds.
+    /// When focus, a request of the user's, or a routine last had the credit
+    /// read again, in unix milliseconds.
     credit_rechecked: Option<u64>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
@@ -286,6 +287,12 @@ pub(crate) struct Outgoing {
     /// Stored on the device, so that it may be sent.
     #[serde(skip)]
     pub kept: bool,
+}
+
+/// Whether the user waits for its home to answer `request`: one that starts
+/// or joins a turn, or answers an approval.
+fn awaits_answer(request: &Request) -> bool {
+    request.is_turn() || matches!(request, Request::Approve { .. })
 }
 
 /// The text of a send in `body`, for the composer it came from.
@@ -1269,13 +1276,14 @@ impl AccountState {
         deleted.is_some_and(|deleted| !deleted.replaced)
     }
 
-    /// What focus, an answer or a routine does about waking a cloud home, at
-    /// `now`, in unix milliseconds. It wakes the home once a read found the
-    /// account may spend, unless a wake refused for want of credit stands.
-    /// Otherwise the server would refuse the wake, so it has the credit read
-    /// again instead, at most once every [`Self::CREDIT_RECHECK_MS`].
+    /// What focus, a request of the user's, or a routine does about waking
+    /// a cloud home, at `now`, in unix milliseconds. It wakes the home
+    /// once a read found the account may spend, unless a wake refused for
+    /// want of credit stands. Otherwise the server would refuse the wake, so
+    /// it has the credit read again instead, at most once every
+    /// [`Self::CREDIT_RECHECK_MS`].
     pub fn ready_wake(&mut self, now: u64) -> ReadyWake {
-        if self.wakes_on_focus() {
+        if self.wakes_on_ready() {
             return ReadyWake::Now;
         }
         let recent = self
@@ -1288,10 +1296,10 @@ impl AccountState {
         ReadyWake::AfterRead
     }
 
-    /// Whether focus, an answer or a routine may wake a cloud home: once a
-    /// read found the account may spend, and not while a wake refused for
-    /// want of credit stands.
-    pub fn wakes_on_focus(&self) -> bool {
+    /// Whether focus, a request of the user's, or a routine may wake a cloud
+    /// home: once a read found the account may spend, and not while a
+    /// wake refused for want of credit stands.
+    pub fn wakes_on_ready(&self) -> bool {
         let spends = self.credits.as_ref().is_some_and(Credits::spends);
         spends && self.refused_wake.is_none()
     }
@@ -1351,23 +1359,21 @@ impl AccountState {
         CreditRead { asleep, wake }
     }
 
-    /// The cloud homes whose answer a request of the user's waits on: one
-    /// that starts or joins a turn, or answers an approval.
+    /// The cloud homes whose answer a request of the user's waits on.
     fn awaited_homes(&self) -> Vec<HomeId> {
-        let awaits = |request: &Request| {
-            request.is_turn() || matches!(request, Request::Approve { .. })
-        };
         let logged = self
             .model
             .homes()
             .flat_map(|home| self.model.pending(&home.home))
-            .filter(|pending| pending.run.is_none() && awaits(&pending.request))
+            .filter(|pending| {
+                pending.run.is_none() && awaits_answer(&pending.request)
+            })
             .map(|pending| pending.home);
         let outbox = self.outbox.iter().filter_map(|mine| {
             let Body::Request { home, request, .. } = &mine.record.body else {
                 return None;
             };
-            awaits(request).then_some(*home)
+            awaits_answer(request).then_some(*home)
         });
         let cloud = |home: &HomeId| {
             let found = self.home(home);

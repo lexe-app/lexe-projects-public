@@ -76,11 +76,11 @@ pub(crate) enum Effect {
         message: ToHome,
     },
     Wake(HomeId),
-    /// Wakes `home` for a turn the user may soon start, or answers, or for
-    /// its routines, if it is a cloud home that isn't up: unlike the user's
-    /// own wake, not while a wake refused for want of credit stands. If the
-    /// home has no computer, it is made one only if `make`, as for the
-    /// user's use of it.
+    /// Wakes `home` for a request of the user's, a turn the user may soon
+    /// start, or its routines, if it is a cloud home that isn't up: unlike
+    /// the user's own wake, not while a wake refused for want of credit
+    /// stands. If the home has no computer, it is made one only if `make`,
+    /// as for the user's use of it.
     Ready {
         home: HomeId,
         make: bool,
@@ -689,16 +689,7 @@ impl Account {
                     attachments: Vec::new(),
                     model: model.map(ModelId),
                 };
-                let body = Body::Request {
-                    home,
-                    chat: None,
-                    request,
-                    run: None,
-                };
-                let record = state.write(now, body, &self.keys)?;
-                let mut effects = state.open_chat(Some(chat));
-                effects.push(Effect::Append(vec![record]));
-                return Ok(effects);
+                (home, None, request)
             }
             Intent::Send {
                 chat: Some(chat),
@@ -768,16 +759,7 @@ impl Account {
                     from_chat,
                     head,
                 };
-                let body = Body::Request {
-                    home,
-                    chat: None,
-                    request,
-                    run: None,
-                };
-                let record = state.write(now, body, &self.keys)?;
-                let mut effects = state.open_chat(Some(chat));
-                effects.push(Effect::Append(vec![record]));
-                return Ok(effects);
+                (home, None, request)
             }
             Intent::Rename { chat, title } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
@@ -1049,12 +1031,23 @@ impl Account {
             | Intent::CancelEmailChange
             | Intent::RemoveEmail => unreachable!("The session's intents"),
         };
-        // The answer a turn waits for wakes its home, as does a disconnect,
-        // which only its home can do. So does a routine on while unattended
-        // wakes are, for its home to leave its alarm. Only the answer is the
-        // user's use, which makes a computer.
+        // A request of the user's takes effect only once its home has
+        // answered, so it wakes the home, and is the user's use, which makes
+        // a computer.
+        // A disconnect, which only its home can do, wakes it too, as does a
+        // routine on while unattended wakes are, for its home to leave its
+        // alarm, but neither makes a computer.
         let ready = match &request {
-            Request::Approve { .. } => Some(Effect::Ready { home, make: true }),
+            Request::NewChat { .. }
+            | Request::Send { .. }
+            | Request::SetHead { .. }
+            | Request::Edit { .. }
+            | Request::Regenerate { .. }
+            | Request::Fork { .. }
+            | Request::Rename { .. }
+            | Request::SetModel { .. }
+            | Request::Approve { .. } =>
+                Some(Effect::Ready { home, make: true }),
             Request::Disconnect { .. } =>
                 Some(Effect::Ready { home, make: false }),
             Request::Routine(routine)
@@ -1062,8 +1055,9 @@ impl Account {
                     && !routine.deleted
                     && state.unattended() =>
                 Some(Effect::Ready { home, make: false }),
-            _ => None,
+            Request::Routine(_) | Request::Unknown => None,
         };
+        let creates = request.creates();
         let body = Body::Request {
             home,
             chat,
@@ -1071,7 +1065,10 @@ impl Account {
             run: None,
         };
         let record = state.write(now, body, &self.keys)?;
-        let mut effects = vec![Effect::Append(vec![record])];
+        // A new chat or fork opens the chat it creates.
+        let mut effects =
+            creates.map_or_else(Vec::new, |chat| state.open_chat(Some(chat)));
+        effects.push(Effect::Append(vec![record]));
         effects.extend(ready);
         Ok(effects)
     }

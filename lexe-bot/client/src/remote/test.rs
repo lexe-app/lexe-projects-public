@@ -2190,9 +2190,10 @@ impl Writer {
         servers.push(self.account, vec![sealed], now.as_secs())
     }
 
-    /// Answers `home`'s pending requests as the home would: a new chat or
-    /// a send gets the user's message and a reply, or ends for want of
-    /// credit while the account has none.
+    /// Answers `home`'s pending requests as the home would: a new chat, a
+    /// send or an edit gets the user's message and a reply, and a
+    /// regeneration a new reply, unless the turn ends for want of credit
+    /// while the account has none.
     fn answer(&self, servers: &mut Servers, home: HomeId) {
         let model = self.read(servers);
         let pending = model.pending(&home).cloned().collect::<Vec<_>>();
@@ -2201,7 +2202,9 @@ impl Writer {
         } in pending
         {
             let chat = chat.expect("About a chat");
-            let text = match request {
+            // The node the turn goes on from, the message it answers, and
+            // whether it writes that message.
+            let (mut parent, text, writes_user) = match request {
                 Request::NewChat { text, .. } => {
                     let title = text.clone();
                     let body = Body::Chat {
@@ -2212,11 +2215,32 @@ impl Writer {
                         re: None,
                     };
                     self.write(servers, home.into(), body);
-                    text
+                    (None, text, true)
                 }
-                Request::Send { text, .. } => text,
+                Request::Send { text, .. } => {
+                    let head = self.read(servers).chat(&chat).unwrap().head;
+                    (head, text, true)
+                }
+                Request::Edit { node, text, .. } =>
+                    (model.node(&node).unwrap().node.parent, text, true),
+                Request::Regenerate { node } => {
+                    let payload = &model.node(&node).unwrap().node.payload;
+                    let Payload::User { text, .. } = payload else {
+                        panic!("Not a user's message");
+                    };
+                    (Some(node), text.clone(), false)
+                }
                 _ => panic!("Not asked for"),
             };
+            // A new branch starts with a step back to where it goes on from.
+            if self.read(servers).chat(&chat).unwrap().head != parent {
+                let body = Body::Head {
+                    chat,
+                    head: parent,
+                    re: None,
+                };
+                self.write(servers, home.into(), body);
+            }
             let user = Payload::User {
                 text: text.clone(),
                 attachments: Vec::new(),
@@ -2229,12 +2253,14 @@ impl Writer {
                 model: ModelId::from("glm-5.3"),
                 usage: None,
             };
-            let (payloads, outcome) = match servers.spendable() {
-                ..=0 => (vec![user], Outcome::NoCredit),
-                _ => (vec![user, reply], Outcome::Done),
+            let spends = servers.spendable() > 0;
+            let outcome = match spends {
+                true => Outcome::Done,
+                false => Outcome::NoCredit,
             };
-            for payload in payloads {
-                let parent = self.read(servers).chat(&chat).unwrap().head;
+            let user = writes_user.then_some(user);
+            let reply = spends.then_some(reply);
+            for payload in user.into_iter().chain(reply) {
                 let node = Node {
                     id: NodeId::from_rng(&mut SysRng::new()),
                     chat,
@@ -2244,6 +2270,7 @@ impl Writer {
                     payload,
                     harness: None,
                 };
+                parent = Some(node.id);
                 self.write(servers, home.into(), Body::Node(node));
             }
             self.write(servers, home.into(), Body::Ack { re, outcome });
@@ -2681,6 +2708,17 @@ impl Watch {
                 _ => None,
             });
         messages.collect()
+    }
+
+    /// The node of the open chat's last reply.
+    fn last_reply(&self) -> Option<&str> {
+        self.blocks
+            .iter()
+            .rev()
+            .find_map(|block| match &block.content {
+                BlockContent::Assistant { node, .. } => Some(node.as_str()),
+                _ => None,
+            })
     }
 
     fn signed_out_with(&self, kind: ErrorKind) -> bool {
@@ -4359,6 +4397,242 @@ async fn an_answer_wakes_its_home() {
         allow: true,
     });
     servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+}
+
+/// A chat on `home`, open on this device, that another device started and
+/// the home answered: the chat, its message's node and the reply's.
+async fn an_answered_chat(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+    home: HomeId,
+) -> (ChatId, NodeId, NodeId) {
+    let writer = Writer::of(client);
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let request = Request::NewChat {
+        chat,
+        text: "Hi".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+    };
+    let body = Body::Request {
+        home,
+        chat: None,
+        request,
+        run: None,
+    };
+    let path = {
+        let mut servers = platform.servers();
+        writer.write(&mut servers, Writer::device(), body);
+        writer.answer(&mut servers, home);
+        let model = writer.read(&servers);
+        model
+            .path(&chat)
+            .iter()
+            .map(|node| node.id)
+            .collect::<Vec<_>>()
+    };
+    let [user, reply] = path[..] else {
+        unreachable!("A message and its reply");
+    };
+    let id = chat.to_string();
+    watch
+        .until("the chat", |w| w.chats.iter().any(|c| c.id == id))
+        .await;
+    client.dispatch(Intent::OpenChat { chat: Some(id) });
+    let shown = reply.to_string();
+    watch
+        .until("the reply", |w| w.last_reply() == Some(shown.as_str()))
+        .await;
+    (chat, user, reply)
+}
+
+/// A new chat, a send, an edit and a regeneration each wake the asleep
+/// cloud home, with no focus first, and are answered.
+#[tokio::test]
+async fn a_turn_wakes_its_home() {
+    for turn in 0..4 {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        let (chat, user, reply) =
+            an_answered_chat(&client, &platform, &mut watch, home).await;
+        let chat = chat.to_string();
+        client.dispatch(match turn {
+            0 => Intent::Send {
+                chat: None,
+                text: "New".to_owned(),
+                model: None,
+            },
+            1 => Intent::Send {
+                chat: Some(chat),
+                text: "More".to_owned(),
+                model: None,
+            },
+            2 => Intent::Edit {
+                chat,
+                node: user.to_string(),
+                text: "Hello".to_owned(),
+            },
+            _ => Intent::Regenerate {
+                chat,
+                node: reply.to_string(),
+            },
+        });
+        servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+        provisioned(&platform, 1).await;
+
+        Writer::of(&client).answer(&mut platform.servers(), home);
+        let reply = reply.to_string();
+        let answered = |w: &Watch| w.last_reply().is_some_and(|r| r != reply);
+        watch
+            .until(&format!("the answer to {turn}"), answered)
+            .await;
+        assert_eq!(platform.servers().wakes, 1, "{turn}");
+    }
+}
+
+/// A send while the account may spend nothing wakes nothing, as the server
+/// would refuse. Once a read finds that it may, the home is woken once,
+/// though a send then asks too.
+#[tokio::test]
+async fn a_send_wakes_its_home_once_the_account_may_spend() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().spendable_micro = Some(0);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let out = |out: bool| {
+        move |w: &Watch| {
+            w.credits.as_ref().is_some_and(|c| c.out_of_credit == out)
+        }
+    };
+    watch.until("no credit", out(true)).await;
+    let send = |text: &str| Intent::Send {
+        chat: None,
+        text: text.to_owned(),
+        model: None,
+    };
+
+    client.dispatch(send("Hi"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    {
+        let servers = platform.servers();
+        assert_eq!((servers.refused_wakes, servers.wakes), (0, 0));
+    }
+
+    platform.servers().spendable_micro = Some(5_000_000);
+    watch.until("credit", out(false)).await;
+    client.dispatch(send("Again"));
+    provisioned(&platform, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let servers = platform.servers();
+    assert_eq!(servers.wakes, 1);
+    assert_eq!(servers.provisioned.len(), 1);
+}
+
+/// A send whose read of the credit finds that the account may spend again
+/// wakes the cloud home once: the read wakes it for the send, which asks to
+/// wake it too.
+#[tokio::test]
+async fn a_send_that_finds_credit_wakes_once() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().spendable_micro = Some(0);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let out = |w: &Watch| w.credits.as_ref().is_some_and(|c| c.out_of_credit);
+    watch.until("no credit", out).await;
+
+    platform.servers().spendable_micro = Some(5_000_000);
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    provisioned(&platform, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let servers = platform.servers();
+    assert_eq!(servers.wakes, 1);
+    assert_eq!(servers.provisioned.len(), 1);
+}
+
+/// A send while the cloud home wakes joins that wake, and the home never
+/// shows asleep on its way up.
+#[tokio::test]
+async fn a_send_joins_the_wake_under_way() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    platform.servers().hold_wakes = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let state = |w: &Watch| {
+        let shown = w.homes.iter().find(|h| h.id == home.to_string());
+        shown.map(|h| h.state.clone())
+    };
+    let waking = |w: &Watch| matches!(state(w), Some(HomeState::Waking { .. }));
+    watch.until("waking", waking).await;
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    platform.servers().hold_wakes = false;
+    provisioned(&platform, 1).await;
+    lexebot_up(&platform, &client, home);
+    let asleep = std::cell::Cell::new(false);
+    watch
+        .until("online", |w| {
+            asleep.set(asleep.get() || state(w) == Some(HomeState::Asleep));
+            online(home)(w)
+        })
+        .await;
+    assert!(!asleep.get());
+    let servers = platform.servers();
+    assert_eq!(servers.wakes, 1);
+    assert_eq!(servers.provisioned.len(), 1);
+}
+
+/// A rename, a model, a rewind, a branch shown or a fork each wake the
+/// asleep cloud home, as none takes effect before the home has answered.
+#[tokio::test]
+async fn a_chat_change_wakes_its_home() {
+    for change in 0..5 {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        let (chat, user, reply) =
+            an_answered_chat(&client, &platform, &mut watch, home).await;
+        let chat = chat.to_string();
+        client.dispatch(match change {
+            0 => Intent::Rename {
+                chat,
+                title: "Cats".to_owned(),
+            },
+            1 => Intent::SetModel {
+                chat,
+                model: "kimi-k3".to_owned(),
+            },
+            2 => Intent::Rewind {
+                chat,
+                node: user.to_string(),
+            },
+            3 => Intent::ShowBranch {
+                chat,
+                node: user.to_string(),
+            },
+            _ => Intent::Fork {
+                chat,
+                node: Some(reply.to_string()),
+            },
+        });
+        let what = format!("the wake for {change}");
+        servers_hold(&platform, &what, |s| s.wakes == 1).await;
+        provisioned(&platform, 1).await;
+    }
 }
 
 /// A routine waits for a device while the user wants unattended wakes and

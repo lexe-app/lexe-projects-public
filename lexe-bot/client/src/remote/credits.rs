@@ -35,7 +35,7 @@ impl Ctx {
         if self.read_bot_account().await.is_err() {
             return;
         }
-        let wakes = self.read_account(|a| a.state.wakes_on_focus());
+        let wakes = self.read_account(|a| a.state.wakes_on_ready());
         if wakes.unwrap_or(false) {
             self.wake_unless_starting(home, make).await;
         }
