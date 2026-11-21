@@ -764,6 +764,23 @@ async fn a_stop_ends_the_turn_between_steps_or_during_one() {
     assert!(computer.execs().is_empty());
 }
 
+/// A response that fails mid-answer keeps what it said, as a stopped one
+/// does, and the turn fails in words.
+#[tokio::test]
+async fn a_failed_answer_keeps_what_it_said() {
+    let endpoint = ScriptedEndpoint::start([Reply::cut("Thinking")]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let turn = turn(&harness, asked("Go"), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    let Err(HarnessError::Provider(words)) = end else {
+        panic!("Not failed: {end:?}");
+    };
+    assert_eq!(words, "The model's answer was cut off. Try again.");
+    assert_eq!(payloads(&sink), [answer("Thinking", None, None)]);
+}
+
 /// A steer that arrives during a call halts the response's calls after it:
 /// each gets a result that says the user sent a message, the message
 /// follows, and the model plans again.

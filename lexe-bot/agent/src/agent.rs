@@ -618,9 +618,14 @@ impl Run<'_> {
         let mut call_items = Vec::new();
         let response = loop {
             let event = match self.ctl.until_stopped(stream.next()).await {
-                Some(Some(event)) => event.map_err(helpers::provider)?,
-                Some(None) =>
-                    return Err(helpers::provider(ProviderError::EndedEarly)),
+                Some(Some(Ok(event))) => event,
+                // The stream failed, or ended before the whole response.
+                Some(failed) => {
+                    self.keep_said(item, text, reasoning).await?;
+                    let error = failed.and_then(Result::err);
+                    let error = error.unwrap_or(ProviderError::EndedEarly);
+                    return Err(helpers::provider(error));
+                }
                 None => {
                     self.keep_said(item, text, reasoning).await?;
                     return Ok(Some(TurnEnd::Stopped));
@@ -667,7 +672,8 @@ impl Run<'_> {
         Ok(None)
     }
 
-    /// Stores what a stopped response said before the stop, if anything.
+    /// Stores what a response that stopped or failed said before it did, if
+    /// anything.
     async fn keep_said(
         &mut self,
         item: NodeId,
