@@ -102,7 +102,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use tokio::{runtime::Handle, time::timeout_at};
 
-use super::{Ctx, KeptError, Outdated, StoredAccount, payments::KeptTopUp};
+use super::{
+    Ctx, KeptError, Outdated, StoredAccount, credits::KeptCredit,
+    payments::KeptTopUp,
+};
 use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
@@ -5919,6 +5922,215 @@ async fn focus_waits_for_the_first_read() {
 
     platform.servers().hold_homes = false;
     servers_hold(&platform, "woken", |s| s.wakes == 1).await;
+}
+
+/// The credit the device keeps, if any.
+async fn kept_credit(platform: &TestPlatform) -> Option<KeptCredit> {
+    let kept = platform.load(Ctx::CREDIT.to_owned()).await.unwrap();
+    kept.map(|json| serde_json::from_slice(&json).unwrap())
+}
+
+/// Waits until the device keeps a credit for which `done` holds.
+async fn kept_until(
+    platform: &TestPlatform,
+    what: &str,
+    done: impl Fn(&KeptCredit) -> bool,
+) {
+    let kept = async || kept_credit(platform).await.is_some_and(|k| done(&k));
+    poll_until(what, kept).await;
+}
+
+/// Holds the reads of the account, which carry its credit, and locks.
+async fn lock_unread(
+    client: &Client,
+    watch: &mut Watch,
+    platform: &TestPlatform,
+) {
+    platform.servers().hold_homes = true;
+    client.dispatch(Intent::Lock);
+    watch
+        .until("locked", |w| {
+            let locked = matches!(w.session, Some(SessionView::Locked { .. }));
+            locked && w.credits.is_none()
+        })
+        .await;
+}
+
+fn unlock(client: &Client) {
+    client.dispatch(Intent::Unlock {
+        password: Secret::new(PASSWORD),
+    });
+}
+
+fn shows_balance(micro: i64) -> impl Fn(&Watch) -> bool {
+    move |w| w.credits.as_ref().map(|c| c.balance_micro) == Some(micro)
+}
+
+fn out_of_credit(out: bool) -> impl Fn(&Watch) -> bool {
+    move |w| w.credits.as_ref().is_some_and(|c| c.out_of_credit == out)
+}
+
+/// An unlock shows the credit the device kept before a read of it is
+/// answered. A read that differs replaces it, and is kept in its place.
+#[tokio::test]
+async fn shows_the_kept_credit_until_a_read() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().balance_micro = 12_345_678;
+    sign_up(&client, &mut watch).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let kept = |micro| {
+        move |k: &KeptCredit| (k.account, k.balance_micro) == (number, micro)
+    };
+    kept_until(&platform, "kept", kept(12_345_678)).await;
+
+    lock_unread(&client, &mut watch, &platform).await;
+    let reads = platform.servers().homes_reads;
+    unlock(&client);
+    watch
+        .until("the kept credit", |w| {
+            w.ready() && shows_balance(12_345_678)(w)
+        })
+        .await;
+    assert_eq!(platform.servers().homes_reads, reads);
+
+    {
+        let mut servers = platform.servers();
+        servers.balance_micro = -1;
+        servers.hold_homes = false;
+    }
+    watch.until("the credit read", shows_balance(-1)).await;
+    kept_until(&platform, "the read kept", kept(-1)).await;
+}
+
+/// A kept credit of another account, as a sign-out whose clear failed may
+/// leave, or one that doesn't parse, shows nothing before the first read.
+#[tokio::test]
+async fn ignores_a_kept_credit_of_another_account() {
+    let (client, platform, mut watch) = signed_up().await;
+    kept_until(&platform, "kept", |_| true).await;
+    let json = platform
+        .load(Ctx::CREDIT.to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut other = serde_json::from_slice::<Value>(&json).unwrap();
+    other["account"] = json!(AccountNumber::from_rng(&mut SysRng::new()));
+    other["balance_micro"] = json!(1);
+    let other = serde_json::to_vec(&other).unwrap();
+    platform.servers().balance_micro = 7_000_000;
+
+    for kept in [other, b"{\"account\":".to_vec()] {
+        lock_unread(&client, &mut watch, &platform).await;
+        let credit = Ctx::CREDIT.to_owned();
+        platform.native.store(credit, Some(kept)).await.unwrap();
+        unlock(&client);
+        watch.until("unlocked", Watch::ready).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        platform.servers().hold_homes = false;
+        let read = shows_balance(7_000_000);
+        watch
+            .until("the credit read", |w| {
+                assert!(w.credits.is_none() || read(w));
+                read(w)
+            })
+            .await;
+    }
+}
+
+/// Signing out and deleting the account each forget the kept credit, with
+/// everything else the device keeps.
+#[tokio::test]
+async fn forgets_the_kept_credit_with_the_account() {
+    let (client, platform, mut watch) = signed_up().await;
+    kept_until(&platform, "kept", |_| true).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    assert!(kept_credit(&platform).await.is_none());
+
+    sign_up(&client, &mut watch).await;
+    kept_until(&platform, "kept again", |_| true).await;
+    client.dispatch(Intent::DeleteAccount {
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("deleted", forgotten(ErrorView::account_deleted_here(&[])))
+        .await;
+    assert!(kept_credit(&platform).await.is_none());
+}
+
+/// A kept credit that may spend wakes nothing: focus and a send wait for
+/// this session's read, which wakes the home if it finds the account may
+/// spend, and nothing if it can't.
+#[tokio::test]
+async fn a_kept_credit_wakes_nothing() {
+    for spends in [true, false] {
+        let (client, platform, mut watch) = signed_up().await;
+        kept_until(&platform, "kept", |k| k.spendable_micro > 0).await;
+        lock_unread(&client, &mut watch, &platform).await;
+        unlock(&client);
+        watch.until("the kept credit", out_of_credit(false)).await;
+
+        client.dispatch(Intent::Focus { chat: None });
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        {
+            let mut servers = platform.servers();
+            assert_eq!((servers.refused_wakes, servers.wakes), (0, 0));
+            if !spends {
+                servers.spendable_micro = Some(0);
+            }
+            servers.hold_homes = false;
+        }
+
+        if spends {
+            servers_hold(&platform, "woken", |s| s.wakes == 1).await;
+        } else {
+            watch.until("no credit", out_of_credit(true)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let servers = platform.servers();
+            assert_eq!((servers.refused_wakes, servers.wakes), (0, 0));
+        }
+    }
+}
+
+/// This session's first read, finding the account may spend where the kept
+/// credit found it couldn't, wakes the home that focus wakes, once, as a
+/// read after a payment does, whether or not focus asked first.
+#[tokio::test]
+async fn a_read_that_may_spend_after_a_kept_one_that_couldnt_wakes() {
+    for focus in [false, true] {
+        let (client, platform) = client();
+        let mut watch = Watch::new(&client);
+        platform.servers().spendable_micro = Some(0);
+        sign_up(&client, &mut watch).await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        watch.until("the cloud home", shows(home)).await;
+        kept_until(&platform, "kept", |k| k.spendable_micro == 0).await;
+        lock_unread(&client, &mut watch, &platform).await;
+        unlock(&client);
+        watch.until("the kept credit", out_of_credit(true)).await;
+        if focus {
+            client.dispatch(Intent::Focus { chat: None });
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(platform.servers().wakes, 0);
+
+        {
+            let mut servers = platform.servers();
+            servers.spendable_micro = Some(5_000_000);
+            servers.hold_homes = false;
+        }
+        servers_hold(&platform, "woken", |s| s.wakes == 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let servers = platform.servers();
+        assert_eq!((servers.refused_wakes, servers.wakes), (0, 1));
+    }
 }
 
 /// A cloud home refused for want of credit, but not the one focus wakes,

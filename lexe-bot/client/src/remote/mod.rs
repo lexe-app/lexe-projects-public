@@ -775,6 +775,8 @@ impl Ctx {
             if let Some(top_up) = ctx.kept_top_up(account.number).await? {
                 account.state.kept_top_up(top_up);
             }
+            account.state.kept_credits =
+                ctx.kept_credit(account.number).await?;
             Ok(account)
         };
         let session = match read.await {

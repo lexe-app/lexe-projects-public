@@ -1,9 +1,14 @@
 //! The account's credit: its balance, which the homes' poll reads and some
 //! events read at once, and its history, which a UI reads a page at a time.
 
-use lexe_bot_core::api::{
-    Account as BotAccount, CreditsQuery, CreditsResponse,
+use lexe_bot_core::{
+    api::{
+        Account as BotAccount, CreditsQuery, CreditsResponse, Offer,
+        PlanStatus, WalletStatus,
+    },
+    ids::AccountNumber,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     account::{CreditRead, Credits},
@@ -11,7 +16,13 @@ use crate::{
 };
 
 impl Ctx {
+    /// What the device keeps of the account's credit, as its last read
+    /// found it, to show from the next unlock until that session's first
+    /// read.
+    pub(super) const CREDIT: &str = "credit";
+
     /// Reads the account from the server, and shows its credit and email.
+    /// A credit that differs from the one shown is kept.
     pub(super) async fn read_bot_account(
         &self,
     ) -> Result<BotAccount, TaskError> {
@@ -22,10 +33,39 @@ impl Ctx {
         let read = self.update_account(|account| {
             // The email follows lexe.bot's, which another device may change.
             account.email = found.email.clone();
-            account.state.read_credit(credits)
+            let changed = account.state.shown_credits() != Some(&credits);
+            let keep = changed.then_some(account.number);
+            (keep, account.state.read_credit(credits))
         });
-        self.credit_read(read.unwrap_or_default());
+        let Some((keep, read)) = read else {
+            return Ok(found);
+        };
+        self.credit_read(read);
+        if let Some(number) = keep {
+            let kept = KeptCredit::of(number, &found);
+            if let Err(e) = self.keep_json(Self::CREDIT, Some(&kept)).await {
+                tracing::warn!("Couldn't keep the credit: {e}");
+            }
+        }
         Ok(found)
+    }
+
+    /// The credit the device kept for `account`, if any. One that doesn't
+    /// parse, or another account's, is as if none was kept.
+    pub(super) async fn kept_credit(
+        &self,
+        account: AccountNumber,
+    ) -> Result<Option<Credits>, TaskError> {
+        let Some(json) = self.platform.load(Self::CREDIT.into()).await? else {
+            return Ok(None);
+        };
+        match serde_json::from_slice::<KeptCredit>(&json) {
+            Ok(kept) if kept.account == account =>
+                return Ok(Some(kept.into())),
+            Ok(_) => tracing::warn!("Ignored another account's kept credit"),
+            Err(e) => tracing::warn!("Ignored an unreadable kept credit: {e}"),
+        }
+        Ok(None)
     }
 
     /// Reads the credit again, then wakes each cloud home that asked for the
@@ -91,6 +131,44 @@ impl Ctx {
             self.spawn_task(Box::pin(async move {
                 ctx.wake_unless_starting(home, true).await
             }));
+        }
+    }
+}
+
+/// The account's credit as a read found it, which the device keeps with
+/// the account it is of.
+#[derive(Serialize, Deserialize)]
+pub(super) struct KeptCredit {
+    pub account: AccountNumber,
+    pub balance_micro: i64,
+    pub spendable_micro: i64,
+    pub plan: Option<PlanStatus>,
+    pub offer: Offer,
+    pub wallet: Option<WalletStatus>,
+}
+
+impl KeptCredit {
+    fn of(account: AccountNumber, found: &BotAccount) -> Self {
+        Self {
+            account,
+            balance_micro: found.balance_micro,
+            spendable_micro: found.spendable_micro,
+            plan: found.plan.clone(),
+            offer: found.offer.clone(),
+            wallet: found.wallet.clone(),
+        }
+    }
+}
+
+impl From<KeptCredit> for Credits {
+    fn from(kept: KeptCredit) -> Self {
+        Self {
+            balance_micro: kept.balance_micro,
+            spendable_micro: kept.spendable_micro,
+            plan: kept.plan,
+            offer: kept.offer,
+            wallet: kept.wallet,
+            card_subscription: false,
         }
     }
 }

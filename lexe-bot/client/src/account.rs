@@ -158,8 +158,12 @@ pub(crate) struct AccountState {
     pub open: Option<ChatId>,
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
-    /// The account's credit and plan, once read.
+    /// The account's credit and plan, once this session read them.
     pub credits: Option<Credits>,
+    /// The credit as this device kept it from an earlier session, until
+    /// this session's first read. It shows, but decides no wake and no
+    /// payment.
+    pub kept_credits: Option<Credits>,
     /// The payment this device started, until dismissed.
     pub paying: Option<Paying>,
     /// How many payments this device started, which names the last.
@@ -398,6 +402,7 @@ impl AccountState {
             open: None,
             selected: None,
             credits: None,
+            kept_credits: None,
             paying: None,
             payments: 0,
             portal: None,
@@ -1305,7 +1310,7 @@ impl AccountState {
     /// When a cloud home with no computer gets a new one: by the plan, not
     /// by what is left to spend.
     fn next_computer(&self) -> NextComputer {
-        match self.credits.as_ref().is_some_and(Credits::plan_active) {
+        match self.shown_credits().is_some_and(Credits::plan_active) {
             true => NextComputer::WhenUsed,
             false => NextComputer::WithPlan,
         }
@@ -1320,11 +1325,11 @@ impl AccountState {
 
     /// What focus, a request of the user's, or a routine does about waking
     /// cloud home `home`, at `now`, in unix milliseconds, making it a
-    /// computer if `make`. It wakes the home once a read found the account
-    /// may spend, unless a wake refused for want of credit stands. Otherwise
-    /// the server would refuse the wake, so it has the credit read again
-    /// instead, at most once every [`Self::CREDIT_RECHECK_MS`], for the read
-    /// to wake the home.
+    /// computer if `make`. It wakes the home once a read this session found
+    /// the account may spend, unless a wake refused for want of credit
+    /// stands. Otherwise the server would refuse the wake, so it has the
+    /// credit read again instead, at most once every
+    /// [`Self::CREDIT_RECHECK_MS`], for the read to wake the home.
     pub fn ready_wake(
         &mut self,
         now: u64,
@@ -1364,8 +1369,8 @@ impl AccountState {
     }
 
     /// Whether focus, a request of the user's, or a routine may wake a cloud
-    /// home: once a read found the account may spend, and not while a
-    /// wake refused for want of credit stands.
+    /// home: once a read this session found the account may spend, and not
+    /// while a wake refused for want of credit stands.
     pub fn wakes_on_ready(&self) -> bool {
         let spends = self.credits.as_ref().is_some_and(Credits::spends);
         spends && self.refused_wake.is_none()
@@ -1379,12 +1384,14 @@ impl AccountState {
     /// Once the account may spend and no refusal stands, the home focus
     /// wakes is woken, as are the cloud homes a request of the user's waits
     /// on, as a send while the account could spend nothing does: each if a
-    /// refusal that failed it just ended, or all if the read before found
-    /// the account could spend nothing, as before its plan was paid.
+    /// refusal that failed it just ended, or all if the read before, or the
+    /// kept one, found the account could spend nothing, as before its plan
+    /// was paid.
     pub fn read_credit(&mut self, credits: Credits) -> CreditRead {
         let spendable = credits.spendable_micro;
         let spends = credits.spends();
-        let was_out = self.credits.as_ref().is_some_and(|c| !c.spends());
+        let was_out = self.shown_credits().is_some_and(|c| !c.spends());
+        self.kept_credits = None;
         self.credits = Some(credits);
         if let Some(paying) = &mut self.paying {
             paying.credit_read();
@@ -1458,19 +1465,24 @@ impl AccountState {
     /// What a refusal for want of credit tells the user, as the account
     /// stands now. Each refusal has the credit read again, which says why.
     pub fn no_credit(&self) -> ErrorView {
-        ErrorView::no_credit(self.credits.as_ref().and_then(Credits::why_out))
+        ErrorView::no_credit(self.shown_credits().and_then(Credits::why_out))
     }
 
-    /// The account's credit and plan, once read, with the payment, the
-    /// portal's page and the flow that connects a wallet shown.
+    /// The account's credit and plan, once read or as kept, with the
+    /// payment, the portal's page and the flow that connects a wallet shown.
     pub fn credits_view(&self) -> Option<CreditsView> {
-        let credits = self.credits.as_ref()?;
+        let credits = self.shown_credits()?;
         Some(CreditsView {
             payment: self.paying.as_ref().map(Paying::view),
             portal: self.portal.clone(),
             connect: self.connecting.as_ref().map(Connecting::view),
             ..credits.view()
         })
+    }
+
+    /// The credit to show: this session's last read, or else the kept one.
+    pub fn shown_credits(&self) -> Option<&Credits> {
+        self.credits.as_ref().or(self.kept_credits.as_ref())
     }
 
     /// Shows a flow that connects a wallet `by`, as `state`, in the place of
@@ -2033,7 +2045,7 @@ impl Connecting {
 }
 
 /// The account's credit and plan, as the server last said them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Credits {
     pub balance_micro: i64,
     /// What the account may spend: nothing without an active plan, else
