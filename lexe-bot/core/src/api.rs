@@ -81,6 +81,7 @@
 //! - `POST /v1/admin/invites/{id}/revoke`, account (an admin's): → nothing
 //!   (204).
 //! - `GET /v1/admin/feeds`, account (an admin's): → [`FeedsResponse`].
+//! - `GET /v1/admin/status`, account (an admin's): → [`StatusResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
 //! - `GET /v1/relay/client?home=<id>`, account: a WebSocket of
@@ -1423,6 +1424,15 @@ pub struct PaymentRow {
     pub granted: Option<Grant>,
 }
 
+impl PaymentRow {
+    /// Whether it was paid for something and granted nothing.
+    pub fn granted_nothing(&self) -> bool {
+        self.state == PaymentState::Paid
+            && self.granted.is_none()
+            && self.cents != 0
+    }
+}
+
 /// What a paid payment granted.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1554,6 +1564,35 @@ pub struct FeedStatus {
     /// What its entries the plan includes, lexe.cloud's disk, charged
     /// lexe.bot: USD micro-dollars.
     pub plan_micro: i64,
+}
+
+/// `GET /v1/admin/status`: what is wrong right now, as the backend sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StatusResponse {
+    pub checks: Vec<StatusCheck>,
+}
+
+/// One check the backend makes of itself.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StatusCheck {
+    /// Stable, such as `task.credits` or `partner.lexerouter`.
+    pub name: String,
+    pub level: StatusLevel,
+    /// What it found, in a sentence.
+    pub summary: String,
+    /// What the level was judged from, by name: times in UNIX seconds,
+    /// counts, and why each failure failed.
+    pub facts: Map<String, Value>,
+}
+
+/// How a check went, from best to worst.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusLevel {
+    Ok,
+    Warn,
+    Fail,
 }
 
 /// `POST /v1/admin/invites`: a new invite, which signups may use until it
