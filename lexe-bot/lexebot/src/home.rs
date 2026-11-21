@@ -177,8 +177,11 @@ impl Home {
     }
 
     /// Prefills the provider's cache for `chat`'s next turn, in the
-    /// background.
+    /// background, unless the home halted, which asks its model nothing.
     pub fn prefill(self: &Arc<Self>, chat: ChatId) {
+        if self.log.halted().is_some() {
+            return;
+        }
         let request = self.log.read(|model| {
             model.chat(&chat)?;
             self.harness.request(&self.turn(model, &chat, None))

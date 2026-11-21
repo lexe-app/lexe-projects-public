@@ -140,11 +140,11 @@ impl Seen {
 
     /// Whether the record at `seq`, whose ciphertext's hash is `hash`, is
     /// the model's next. A record read again must be the last one read, or
-    /// the mark, or the backend changed it, which is returned.
-    fn next(&self, seq: u64, hash: [u8; 32]) -> Result<bool, String> {
+    /// the mark, or the backend changed it, which is the error.
+    fn next(&self, seq: u64, hash: [u8; 32]) -> Result<bool, ()> {
         let mut read = self.last.into_iter().chain(self.mark);
         if read.any(|(read, theirs)| seq == read && hash != theirs) {
-            return Err(format!("The backend changed record {seq}"));
+            return Err(());
         }
         Ok(seq == self.model.seq() + 1)
     }
@@ -207,8 +207,11 @@ impl HomeLog {
     } else {
         Duration::from_secs(30)
     };
-    const SHORTER_LOG: &str =
-        "The backend's log is shorter than this home read";
+    /// Why a home halts, as its user reads it.
+    pub const SHORTER_LOG: &str =
+        "The server's log is shorter than what this home last read";
+    pub const CHANGED_LOG: &str =
+        "The server's log differs from what this home last read";
 
     /// Reads the log from the replica, if any, and then the backend, as
     /// writer `me`, which signs with `signer`. A home with a replica halts
@@ -336,13 +339,14 @@ impl HomeLog {
         let _ = halted.wait_for(Option::is_some).await;
     }
 
-    /// Halts the home: it runs nothing more.
-    fn halt(&self, why: &str) {
+    /// Halts the home for `why`, which its user reads, and `detail`, which
+    /// only its own log says: it runs nothing more.
+    fn halt(&self, why: &str, detail: &str) {
         match self.replica {
             Some(_) => tracing::error!(
-                "Halted: {why}. Remove the replica to start over."
+                "Halted: {why}: {detail}. Remove the replica to start over."
             ),
-            None => tracing::error!("Halted: {why}"),
+            None => tracing::error!("Halted: {why}: {detail}"),
         }
         self.halted.send_if_modified(|halted| {
             let first = halted.is_none();
@@ -744,7 +748,10 @@ impl HomeLog {
             };
             self.check_epoch(read.epoch)?;
             if read.latest < after {
-                self.halt(Self::SHORTER_LOG);
+                let latest = read.latest;
+                let detail =
+                    format!("its last is {latest}, but the home read {after}");
+                self.halt(Self::SHORTER_LOG, &detail);
                 return Ok(());
             }
             let seqs = read.records.iter().map(|entry| entry.seq);
@@ -768,8 +775,12 @@ impl HomeLog {
             if self.halted().is_some() || last >= read.latest {
                 // A rebuilt replica's log must reach the old one's end too.
                 let mark = self.seen.read().unwrap().mark;
-                if mark.is_some_and(|(seq, _)| read.latest < seq) {
-                    self.halt(Self::SHORTER_LOG);
+                let latest = read.latest;
+                if let Some((seq, _)) = mark.filter(|(seq, _)| latest < *seq) {
+                    let detail = format!(
+                        "its last is {latest}, but the replica's mark is {seq}"
+                    );
+                    self.halt(Self::SHORTER_LOG, &detail);
                 }
                 self.note_broken(None);
                 return Ok(());
@@ -794,9 +805,10 @@ impl HomeLog {
         match seen.next(seq, hash) {
             Ok(true) if self.halted().is_none() => (),
             Ok(_) => return,
-            Err(why) => {
+            Err(()) => {
                 drop(seen);
-                return self.halt(&why);
+                let detail = format!("record {seq} changed");
+                return self.halt(Self::CHANGED_LOG, &detail);
             }
         }
         let authentic = match self.key.open_record(data) {
@@ -819,9 +831,10 @@ impl HomeLog {
                 drop(seen);
                 let max = self.max_replica_bytes;
                 let why = format!(
-                    "Record {seq} would take the replica past {max} bytes"
+                    "The server's log would take this home's replica past \
+                     {max} bytes"
                 );
-                return self.halt(&why);
+                return self.halt(&why, &format!("at record {seq}"));
             }
             if let Err(error) = replica.append(seq, &kept) {
                 tracing::warn!("Failed to keep record {seq}: {error}");
@@ -894,10 +907,13 @@ impl HomeLog {
         if self.replica.is_some() && unauthentic > self.max_unauthentic {
             let max = self.max_unauthentic;
             let why = format!(
-                "Read {unauthentic} records that no writer signed or that \
-                 don't open, more than {max}"
+                "The server's log has more than {max} records that this \
+                 account didn't write"
             );
-            self.halt(&why);
+            let detail = format!(
+                "read {unauthentic} that no writer signed or that don't open"
+            );
+            self.halt(&why, &detail);
         }
         self.applied.send_replace(seq);
     }

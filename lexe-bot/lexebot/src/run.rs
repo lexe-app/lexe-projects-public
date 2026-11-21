@@ -416,6 +416,7 @@ impl Running {
         serving.push(Task::spawn(relay::run(home.clone())));
         serving.push(Task::spawn(helpers::watch_computer(home.clone())));
         serving.push(Task::spawn(helpers::watch_log(home.clone())));
+        serving.push(Task::spawn(helpers::watch_halt(home.clone())));
         serving.push(Task::spawn(helpers::watch_requests(home.clone())));
         serving.push(Task::spawn(helpers::report_busy(home.clone())));
         serving.push(Task::spawn(helpers::watch_connections(home.clone())));
@@ -754,6 +755,14 @@ mod helpers {
             if state.changed().await.is_err() {
                 return;
             }
+        }
+    }
+
+    /// Tells the clients once the home halts.
+    pub(super) async fn watch_halt(home: Arc<Home>) {
+        home.log.halts().await;
+        if let Some(why) = home.log.halted() {
+            home.hub.set_halted(why);
         }
     }
 

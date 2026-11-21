@@ -1996,6 +1996,7 @@ async fn lexebot(
                     runs: Vec::new(),
                     sandbox: None,
                     lexebot: None,
+                    halted: None,
                 };
                 session.send(&status).unwrap();
             }

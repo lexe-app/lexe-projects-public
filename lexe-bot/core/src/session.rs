@@ -141,6 +141,13 @@ pub enum ToClient {
         // compat: Absent before 0.1.0, as from staging's older builds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lexebot: Option<Software>,
+        /// Why the home halted, if it has, in words for its user. A halted
+        /// home found the server's log other than it read, or past one of
+        /// its limits, so it runs and writes nothing, and the requests to
+        /// it wait. Absent while it runs, and from a home older than the
+        /// field, which says nothing of a halt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        halted: Option<String>,
     },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
@@ -1447,6 +1454,7 @@ mod test {
                 why: "bwrap can't run".to_owned(),
             }),
             lexebot: Some(lexebot()),
+            halted: Some("The server's log differs".to_owned()),
         }
     }
 
@@ -2039,6 +2047,7 @@ mod test {
                     }],
                     sandbox: Some(SandboxState::Unknown),
                     lexebot: None,
+                    halted: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -2081,7 +2090,7 @@ mod test {
         );
     }
 
-    /// An older home's status, without the sandbox, still parses.
+    /// An older home's status, without the sandbox or a halt, still parses.
     #[test]
     fn an_older_homes_status_parses() {
         let older =
@@ -2091,6 +2100,7 @@ mod test {
             runs: Vec::new(),
             sandbox: None,
             lexebot: None,
+            halted: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
     }
@@ -2248,6 +2258,7 @@ mod test {
                     }],
                     "sandbox": { "state": "off", "why": "bwrap can't run" },
                     "lexebot": "lexebot/0.1.0 (linux)",
+                    "halted": "The server's log differs",
                 }),
             ),
             (
@@ -2256,6 +2267,7 @@ mod test {
                     runs: Vec::new(),
                     sandbox: Some(SandboxState::InForce),
                     lexebot: None,
+                    halted: None,
                 },
                 json!({
                     "kind": "status",

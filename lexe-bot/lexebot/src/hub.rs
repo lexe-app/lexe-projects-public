@@ -59,6 +59,8 @@ struct HubState {
     sandbox: Option<SandboxState>,
     /// Why the log is unavailable now, which every run's error says.
     log: Option<String>,
+    /// Why the home halted, once it has.
+    halted: Option<String>,
     /// The latest answers. A client learns its request's name only once
     /// the request is in the log, by when it may be answered, so it may ask
     /// after an answer already sent.
@@ -113,6 +115,7 @@ impl Hub {
             computer,
             sandbox,
             log: None,
+            halted: None,
             answered: VecDeque::new(),
             connections: ConnectionsState::Unavailable {
                 why: "Connections are starting".to_owned(),
@@ -315,6 +318,13 @@ impl Hub {
         state.send_status();
     }
 
+    /// The home halted, for `why`, which every status says from now.
+    pub fn set_halted(&self, why: String) {
+        let mut state = self.state.lock().unwrap();
+        state.halted = Some(why);
+        state.send_status();
+    }
+
     pub fn set_computer(&self, computer: ComputerState) {
         let mut state = self.state.lock().unwrap();
         if state.computer != computer {
@@ -384,6 +394,7 @@ impl HubState {
             runs: self.runs.values().map(|run| self.shown(run)).collect(),
             sandbox: self.sandbox.clone(),
             lexebot: Some(Backend::software()),
+            halted: self.halted.clone(),
         }
     }
 
@@ -499,6 +510,7 @@ mod test {
             runs,
             sandbox: Some(SandboxState::InForce),
             lexebot: Some(Backend::software()),
+            halted: None,
         };
         let connections = ToClient::Connections {
             state: ConnectionsState::Unavailable {

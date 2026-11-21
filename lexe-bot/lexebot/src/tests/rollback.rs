@@ -6,11 +6,14 @@ use std::fs;
 use lexe_bot_core::{
     api::SealedRecord,
     log::{Body, HomeKind, REPLICA_VERSION},
+    session::ToHome,
 };
 
 use super::*;
 use crate::{
     cli::Connection,
+    local::ToCli,
+    log::HomeLog,
     start::MachineFiles,
     test_utils::{Device, TestWiring},
 };
@@ -179,8 +182,40 @@ async fn a_rollback_while_away_halts_the_home() {
     }
     let log = &running.home.log;
     let why = world.until("the halt", |_| log.halted()).await;
-    assert!(why.contains("changed record"), "{why}");
+    assert_eq!(why, HomeLog::CHANGED_LOG);
     running.stop().await;
+}
+
+/// A halted home tells every client why, in words for its user, and a
+/// keystroke asks its model nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_home_says_why() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (c, _) = a_finished_turn(&mut world).await;
+    world.backend.truncate(world.backend.log().len() - 1);
+    let (running, _) = world.start(Vec::new()).await;
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let mut local = Connection::open(&socket).await.unwrap();
+    let halted = Some(HomeLog::SHORTER_LOG.to_owned());
+    assert_eq!(local.about.halted, halted);
+    // The connection takes a client of the hub, told the status, once it
+    // says something.
+    local.send(ToHome::Typing { chat: c }).await.unwrap();
+    let status = async {
+        loop {
+            if let Some(ToCli::Session(ToClient::Status {
+                halted: said, ..
+            })) = local.recv().await.unwrap()
+                && said == halted
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(PATIENCE, status).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    running.stop().await;
+    assert!(world.backend.usage().is_empty());
 }
 
 /// A log that would take a machine home's replica past its bound halts the

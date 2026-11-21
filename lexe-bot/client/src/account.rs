@@ -656,6 +656,7 @@ impl AccountState {
                 runs,
                 sandbox,
                 lexebot,
+                halted: _,
             } => {
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
