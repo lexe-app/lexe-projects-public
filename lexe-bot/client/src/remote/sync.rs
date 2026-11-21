@@ -343,14 +343,19 @@ impl Ctx {
     }
 
     /// One connection to the server's log, until its socket closes: a
-    /// `rejoin` if not the sync's first.
+    /// `rejoin` if not the sync's first. A sync offline stays so, with its
+    /// words, until a connection goes live.
     async fn connect_log(
         &self,
         sync: &mut Sync,
         inputs: &mut (impl Stream<Item = Input> + Unpin),
         rejoin: bool,
     ) -> Result<Ended, TaskError> {
-        self.set_sync(SyncState::Connecting);
+        self.update_account(|account| {
+            if !matches!(account.state.sync, SyncState::Offline { .. }) {
+                account.state.set_sync(SyncState::Connecting);
+            }
+        });
         let token = self.token().await?;
 
         if let Some(error) = self.too_unsigned().or_else(|| self.too_big(0)) {

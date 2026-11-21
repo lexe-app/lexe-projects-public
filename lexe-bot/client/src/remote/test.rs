@@ -3716,6 +3716,37 @@ async fn says_lexe_bot_cant_be_reached_in_plain_words() {
     }
 }
 
+/// While lexe.bot can't be reached, the sync stays offline, with its words,
+/// through each try it makes, and goes live once a try succeeds.
+#[tokio::test]
+async fn stays_offline_while_the_sync_tries_again() {
+    let (_client, platform, mut watch) = signed_up().await;
+    tokio::time::pause();
+    platform.servers().kill_bot(Down::Unanswered);
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    let tries = || {
+        let servers = platform.servers();
+        let reads = servers.unanswered.iter();
+        reads.filter(|url| url.contains("/log/read")).count()
+    };
+    let before = tries();
+    // Tries 1, 2, 4 and 8 s apart, give or take half, in 20 s.
+    let left = Cell::new(false);
+    let watching = watch.until("nothing", |w| {
+        left.set(left.get() || !offline(w));
+        false
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(20), watching).await;
+    assert!(tries() >= before + 3, "{} tries", tries() - before);
+    assert!(!left.get());
+
+    platform.servers().bot_down = None;
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live", live).await;
+}
+
 /// While lexe.bot can't be reached, no home is failed for it: an open
 /// session's home shows connecting as the session tries again, and a wake
 /// that lexe.bot's absence ends leaves the home asleep, as it was.
