@@ -3709,6 +3709,58 @@ async fn says_lexe_bot_cant_be_reached_in_plain_words() {
     }
 }
 
+/// While lexe.bot can't be reached, no home is failed for it: an open
+/// session's home shows connecting as the session tries again, and a wake
+/// that lexe.bot's absence ends leaves the home asleep, as it was.
+#[tokio::test]
+async fn fails_no_home_for_lexe_bots_absence() {
+    let failed = |home: HomeId| {
+        move |w: &Watch| {
+            let found = w.homes.iter().find(|h| h.id == home.to_string());
+            found.is_some_and(|h| matches!(h.state, HomeState::Failed { .. }))
+        }
+    };
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+    platform.servers().kill_bot(Down::Unanswered);
+    let connecting = state_is(home, HomeState::Connecting);
+    watch.until("connecting", &connecting).await;
+    // The session tries again twice in 3 s, and fails each time.
+    let seen = Cell::new(false);
+    let watching = watch.until("nothing", |w| {
+        seen.set(seen.get() || failed(home)(w));
+        false
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(3), watching).await;
+    assert!(!seen.get());
+    assert!(connecting(&watch));
+
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    platform.servers().hold_wakes = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let placing = HomeState::Waking {
+        step: WakeStep::Placing,
+    };
+    watch.until("waking", state_is(home, placing)).await;
+    {
+        let mut servers = platform.servers();
+        servers.kill_bot(Down::Unanswered);
+        servers.hold_wakes = false;
+    }
+    watch
+        .until("asleep", |w| {
+            seen.set(seen.get() || failed(home)(w));
+            state_is(home, HomeState::Asleep)(w)
+        })
+        .await;
+    assert!(!seen.get());
+}
+
 /// Connects the cloud home's `lexebot`, and waits until the client reaches
 /// it through the relay.
 async fn relay_to_lexebot(client: &Client, platform: &TestPlatform) {

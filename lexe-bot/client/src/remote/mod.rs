@@ -53,7 +53,7 @@ use crate::{
     platform::{BoxFuture, DEVICE_SECRET, Lease, Platform, PlatformError},
     remote::{
         accounts::{AwaitingCode, EmailFlow},
-        http::{ApiError, Http},
+        http::{ApiError, Http, Server},
         outbox::Keep,
         sessions::Command,
     },
@@ -1137,6 +1137,16 @@ impl TaskError {
     /// so: see [`ApiError::unanswered`].
     fn unanswered(&self) -> bool {
         matches!(self, Self::Api(e) if e.unanswered())
+    }
+
+    /// Whether lexe.bot can't be reached, which says nothing of a home.
+    fn bot_unreachable(&self) -> bool {
+        matches!(
+            self,
+            Self::Api(ApiError::Network {
+                server: Server::Bot
+            })
+        )
     }
 
     /// `e`, from a request that sent an address typed in a field of kind

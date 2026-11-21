@@ -220,6 +220,15 @@ impl Ctx {
             {
                 let _ = self.read_homes().await;
             }
+            // lexe.bot's absence, which the sync says, is no failure of the
+            // home's: it shows as before its state was known, until the
+            // homes are read again.
+            Err(e) if e.bot_unreachable() => {
+                self.lock().starting.remove(&home);
+                self.update_account(|account| {
+                    account.state.home_states.remove(&home);
+                });
+            }
             Err(e) => {
                 self.lock().starting.remove(&home);
                 // lexe.cloud's relay passes on the host's own error, whose

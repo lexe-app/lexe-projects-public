@@ -472,6 +472,9 @@ A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
 its `lexebot` starts; past that, it shows `failed`, as does a wake that failed,
 with why, until another wake or its session opens.
+Not reaching lexe.bot fails no home, as `sync` says it: a session that can't
+shows `connecting` as it tries again, and a wake that can't leaves the home
+`asleep`, as it was before.
 Waking it follows its tenant on its host until its disk is open, then marks
 the disk as seen on this device. A blank disk where this device saw one open
 is refused as the home's missing; otherwise the host may format it. A tenant

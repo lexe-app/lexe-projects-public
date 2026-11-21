@@ -487,6 +487,8 @@ impl Ctx {
                     backoff = Duration::from_secs(1);
                 }
                 Ok(Ended::Closed { useful: false }) => (),
+                // The sync says so, and the home shows as it did.
+                Err(e) if e.bot_unreachable() => (),
                 Err(e) if !self.lock().failed_starts.contains(&home) => self
                     .set_home_state(
                         home,
