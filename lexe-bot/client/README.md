@@ -489,8 +489,8 @@ other than it read or past one of its limits, shows `halted` in place of
 home's words for why, then what starting over does, the `action` that starts
 it over, and the `confirm` a UI asks first. A request sent before it halted
 waits, and its chat's `run` shows `halted`. The device forgets a halt as the
-session ends, so a cloud home asleep shows `asleep`, halted or not, until it
-wakes.
+session ends, which shows the home `connecting`, never `online`, so a cloud
+home asleep shows `asleep`, halted or not, until it wakes.
 Once `sync` is `live` again, the homes are read at once, and each cloud home
 that a send or an approval waits on, unless listed connected, is woken as
 `focus` would; one nobody waits on stays `asleep`.

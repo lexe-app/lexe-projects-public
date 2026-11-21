@@ -824,10 +824,13 @@ impl AccountState {
         self.live.retain(|live| live.chat != chat);
     }
 
-    /// Forgets what `home`'s session said, once it ends.
+    /// Forgets what `home`'s session said, once it ends. A halted home
+    /// shows connecting in the same update, never online.
     pub fn session_ended(&mut self, home: HomeId) {
         self.connectable.remove(&home);
-        self.halts.remove(&home);
+        if self.halts.remove(&home).is_some() {
+            self.home_states.insert(home, HomeState::Connecting);
+        }
         let chats = self.model.chats().filter(|chat| chat.home == home);
         for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
             self.runs.remove(&chat);

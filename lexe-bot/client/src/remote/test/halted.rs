@@ -120,6 +120,28 @@ async fn shows_a_home_that_wakes_halted() {
     }
 }
 
+/// A halted home whose session closes never shows online: the update that
+/// forgets its halt shows it connecting.
+#[tokio::test]
+async fn never_shows_a_halted_home_online_as_it_closes() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (_, sends) = lexebot_heard(&platform, &client, cloud);
+    sends.lock().unwrap().push(status(Some(CHANGED_LOG)));
+    watch.until("halted", state_is(cloud, halted_home())).await;
+
+    platform.servers().lexebots.remove(&cloud);
+    let (online, asleep) = (online(cloud), state_is(cloud, HomeState::Asleep));
+    let shown_online = Cell::new(false);
+    watch
+        .until("asleep", |w| {
+            shown_online.set(shown_online.get() || online(w));
+            asleep(w)
+        })
+        .await;
+    assert!(!shown_online.get());
+}
+
 /// `start_over` goes on the halted home's open session, and the home shows
 /// connecting until it is up again, not asleep while its `lexebot` starts
 /// again. A message sent before the halt then runs.
