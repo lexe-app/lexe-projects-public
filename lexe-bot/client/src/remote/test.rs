@@ -5162,6 +5162,9 @@ async fn deposits_again_for_another_config() {
     client.dispatch(unattended(true));
     watch.until("kept", kept).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
+    // Both checking, the devices would take turns leaving their own.
+    drop(watch);
+    drop(client);
 
     let config = Config {
         cloud_provider_url: "http://127.0.0.1:8081/v1".to_owned(),
