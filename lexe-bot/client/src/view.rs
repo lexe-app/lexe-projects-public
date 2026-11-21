@@ -623,6 +623,9 @@ pub enum RunView {
     WaitingApproval,
     /// The computer is starting for a tool call.
     Waking,
+    /// A request waits for its home, which halted. The home's `halt` says
+    /// why.
+    Halted,
 }
 
 /// A block of the open chat. Its `key` is stable for as long as it is
@@ -1058,9 +1061,49 @@ pub enum HomeState {
     Online {
         computer: ComputerView,
     },
+    /// Its session is open, but it refused the server's log, so it runs and
+    /// writes nothing until `start_over`, as `halt` says. Unlike `failed`,
+    /// a wake doesn't help.
+    Halted {
+        halt: HaltView,
+    },
     Failed {
         error: ErrorView,
     },
+}
+
+/// Why a home halted, and starting it over, in words for the user.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct HaltView {
+    pub title: String,
+    /// The home's words for why it halted, then what starting over does.
+    pub body: String,
+    /// The label of the act that sends `start_over`.
+    pub action: String,
+    /// What the UI asks before it sends `start_over`.
+    pub confirm: String,
+}
+
+impl HaltView {
+    /// The view of a home that halted for `why`, which it may end with a
+    /// period or not.
+    pub(crate) fn new(why: &str) -> Self {
+        let why = why.trim_end_matches('.');
+        Self {
+            title: "This home has stopped".to_owned(),
+            body: format!(
+                "{why}. It runs nothing until it is started over, which has \
+                 it read the log again as the server now gives it."
+            ),
+            action: "Start over".to_owned(),
+            confirm: "Start this home over? It will take the server's log \
+                      as it is now. Do this only if you know why the log \
+                      changed."
+                .to_owned(),
+        }
+    }
 }
 
 /// When a cloud home with no computer gets a new one.

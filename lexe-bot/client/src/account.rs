@@ -45,13 +45,13 @@ use crate::{
         ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
         CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
         DeletionState, DeletionView, DepositView, DrawnFrom,
-        EarlierDepositView, ErrorKind, ErrorView, HomeKind, HomeState,
-        HomeView, MissedView, ModelView, NextComputer, NotKeptReason,
-        OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
-        PeriodView, PlanAction, PlanState, PlanView, PortalView, RenewsBy,
-        RoutineView, RunView, SandboxView, ScheduleView, SettingsView,
-        SyncState, SyncView, TurnOutcome, WaitingView, WalletKind,
-        WalletStanding, WalletView, WhyOut,
+        EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
+        HomeState, HomeView, MissedView, ModelView, NextComputer,
+        NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
+        PaymentView, PeriodView, PlanAction, PlanState, PlanView, PortalView,
+        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
+        SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
+        WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -158,6 +158,9 @@ pub(crate) struct AccountState {
     /// Each home's state: whether its session is open, as the backend
     /// reports it, with the computer an online home's session reports.
     pub home_states: BTreeMap<HomeId, HomeState>,
+    /// Why each home whose session is open halted, as its status says. The
+    /// device knows nothing of a halt while the session is closed.
+    halts: BTreeMap<HomeId, String>,
     pub open: Option<ChatId>,
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
@@ -402,6 +405,7 @@ impl AccountState {
             live: Vec::new(),
             runs: BTreeMap::new(),
             home_states: BTreeMap::new(),
+            halts: BTreeMap::new(),
             open: None,
             selected: None,
             credits: None,
@@ -656,7 +660,7 @@ impl AccountState {
                 runs,
                 sandbox,
                 lexebot,
-                halted: _,
+                halted,
             } => {
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
@@ -665,6 +669,10 @@ impl AccountState {
                 match lexebot {
                     Some(lexebot) => self.lexebots.insert(home, lexebot),
                     None => self.lexebots.remove(&home),
+                };
+                match halted {
+                    Some(why) => self.halts.insert(home, why),
+                    None => self.halts.remove(&home),
                 };
                 if let Some(HomeState::Online { computer: shown }) =
                     self.home_states.get_mut(&home)
@@ -812,6 +820,7 @@ impl AccountState {
     /// Forgets what `home`'s session said, once it ends.
     pub fn session_ended(&mut self, home: HomeId) {
         self.connectable.remove(&home);
+        self.halts.remove(&home);
         let chats = self.model.chats().filter(|chat| chat.home == home);
         for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
             self.runs.remove(&chat);
@@ -949,6 +958,11 @@ impl AccountState {
             })
     }
 
+    /// Whether `home`'s open session says it halted.
+    pub fn halted(&self, home: &HomeId) -> bool {
+        self.halts.contains_key(home)
+    }
+
     /// What the agent is doing in `chat`: as its home reports it, or else
     /// as the log has its turn, which may wait for the user at a gated call
     /// while its home sleeps.
@@ -963,7 +977,10 @@ impl AccountState {
         let turn = self
             .unanswered()
             .any(|asked| asked.request.is_turn() && asked.chat == Some(*chat));
+        let halted = self.chat_home(chat).is_some_and(|h| self.halted(&h));
         match (reported, turn) {
+            // A halted home runs nothing, whatever it reported before.
+            (Some(_), _) | (None, true) if halted => RunView::Halted,
             (Some(run), _) => run,
             (None, true) if self.waiting_call(chat).is_some() =>
                 RunView::WaitingApproval,
@@ -1171,7 +1188,10 @@ impl AccountState {
                 home: asked.home.to_string(),
                 title,
                 updated_at: asked.at,
-                run: RunView::Queued,
+                run: match self.halted(&asked.home) {
+                    true => RunView::Halted,
+                    false => RunView::Queued,
+                },
                 pending: true,
             })
         });
@@ -1850,15 +1870,20 @@ impl AccountState {
                     LogHomeKind::Machine => HomeKind::Machine,
                     LogHomeKind::Unknown => return None,
                 };
-                let state = match self.home_states.get(&home.home) {
-                    Some(HomeState::Failed { error })
+                let halt = self.halts.get(&home.home);
+                let state = match (self.home_states.get(&home.home), halt) {
+                    (Some(HomeState::Online { .. }), Some(why)) =>
+                        HomeState::Halted {
+                            halt: HaltView::new(why),
+                        },
+                    (Some(HomeState::Failed { error }), _)
                         if error.kind == ErrorKind::NoCredit =>
                         HomeState::Failed {
                             error: self.no_credit(),
                         },
-                    Some(state) => state.clone(),
-                    None if kind == HomeKind::Cloud => HomeState::Asleep,
-                    None => HomeState::Offline,
+                    (Some(state), _) => state.clone(),
+                    (None, _) if kind == HomeKind::Cloud => HomeState::Asleep,
+                    (None, _) => HomeState::Offline,
                 };
                 let deleted = self.deleted_desktops.get(&home.home);
                 let state = match (state, deleted) {

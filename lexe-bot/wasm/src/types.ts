@@ -616,6 +616,23 @@ path: string, state: FolderState, };
 export type Grant = "mail" | "calendar";
 
 /**
+ * Why a home halted, and starting it over, in words for the user.
+ */
+export type HaltView = { title: string, 
+/**
+ * The home's words for why it halted, then what starting over does.
+ */
+body: string, 
+/**
+ * The label of the act that sends `start_over`.
+ */
+action: string, 
+/**
+ * What the UI asks before it sends `start_over`.
+ */
+confirm: string, };
+
+/**
  * What a home can connect, and the flow this device runs on it.
  */
 export type HomeConnectView = { 
@@ -647,7 +664,7 @@ export type HomeKind = "cloud" | "machine";
 /**
  * How a home is, tagged by its `kind`.
  */
-export type HomeState = { "kind": "asleep" } | { "kind": "no_computer", deleted_at: number, next: NextComputer, } | { "kind": "waking", step: WakeStep, } | { "kind": "offline" } | { "kind": "connecting" } | { "kind": "unpaired", pairing: PairingState, } | { "kind": "online", computer: ComputerView, } | { "kind": "failed", error: ErrorView, };
+export type HomeState = { "kind": "asleep" } | { "kind": "no_computer", deleted_at: number, next: NextComputer, } | { "kind": "waking", step: WakeStep, } | { "kind": "offline" } | { "kind": "connecting" } | { "kind": "unpaired", pairing: PairingState, } | { "kind": "online", computer: ComputerView, } | { "kind": "halted", halt: HaltView, } | { "kind": "failed", error: ErrorView, };
 
 /**
  * A home: one `lexebot`, on the cloud desktop or the user's machine.
@@ -1021,7 +1038,7 @@ waits_for_device: boolean, };
 /**
  * What the agent is doing in a chat.
  */
-export type RunView = "idle" | "queued" | "thinking" | "tool" | "waiting_approval" | "waking";
+export type RunView = "idle" | "queued" | "thinking" | "tool" | "waiting_approval" | "waking" | "halted";
 
 /**
  * Whether a machine home runs the agent's programs in a sandbox, tagged by
