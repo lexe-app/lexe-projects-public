@@ -30,7 +30,10 @@ use lexe_bot_core::{
     vault::MAX_VAULT_LEN,
     version::{self, Software},
 };
-use lexe_crypto::ed25519;
+use lexe_crypto::{
+    ed25519,
+    rng::{RngExt, SysRng},
+};
 use reqwest::{
     Method, StatusCode,
     header::{HeaderMap, HeaderValue},
@@ -93,7 +96,7 @@ struct Refusal {
     /// What the backend said.
     why: String,
     until: Instant,
-    /// How long it waits until then.
+    /// How long it waits until then, at most.
     wait: Duration,
 }
 
@@ -786,7 +789,9 @@ impl Backend {
 impl Refusal {
     /// How long the key waits after a first refusal. After each refusal
     /// that follows, it waits twice as long, up to `MAX_WAIT`: a deleted
-    /// account's keys are refused for good, and its machine asks on.
+    /// account's keys are refused for good, and its machine asks on. Each
+    /// wait lasts a random time from half that to all of it, so that homes
+    /// refused together offer their keys again apart.
     const FIRST_WAIT: Duration = if cfg!(test) {
         Duration::from_millis(10)
     } else {
@@ -806,19 +811,21 @@ impl Refusal {
         });
         Self {
             why,
-            until: now + wait,
+            until: now + Backoff::jittered(wait),
             wait,
         }
     }
 }
 
-/// Waits between tries of something that keeps failing, from its first wait,
-/// twice as long each time up to its longest. After its longest without a
-/// wait, it starts short again.
+/// Waits between tries of something that keeps failing, in steps from its
+/// first wait, twice as long each time up to its longest. Each wait lasts a
+/// random time from half its step to all of it, so that homes that failed
+/// together try again apart. After its longest without a wait, it starts
+/// short again.
 pub struct Backoff {
     first: Duration,
     max: Duration,
-    next: Duration,
+    step: Duration,
     /// When the last wait ended.
     last: Instant,
 }
@@ -834,18 +841,24 @@ impl Backoff {
         Self {
             first,
             max,
-            next: first,
+            step: first,
             last: Instant::now(),
         }
     }
 
     pub async fn wait(&mut self) {
         if self.last.elapsed() > self.max {
-            self.next = self.first;
+            self.step = self.first;
         }
-        tokio::time::sleep(self.next).await;
-        self.next = (self.next * 2).min(self.max);
+        tokio::time::sleep(Self::jittered(self.step)).await;
+        self.step = (self.step * 2).min(self.max);
         self.last = Instant::now();
+    }
+
+    /// A random time from half of `step` to all of it.
+    fn jittered(step: Duration) -> Duration {
+        let half = step / 2;
+        half + half.mul_f64(SysRng::new().gen_f64())
     }
 }
 
@@ -902,7 +915,11 @@ impl Unreachable {
 
 #[cfg(test)]
 mod test {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        collections::BTreeSet,
+        iter,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use futures_util::FutureExt;
     use lexe_bot_core::ids::AccountNumber;
@@ -953,7 +970,8 @@ mod test {
     }
 
     /// A refused key waits twice as long after each refusal that follows
-    /// another, up to the longest wait.
+    /// another, up to the longest wait, each wait cut short at random by up
+    /// to half.
     #[test]
     fn refusals_wait_ever_longer() {
         let now = Instant::now();
@@ -961,11 +979,37 @@ mod test {
         let waits = (0..6)
             .map(|_| {
                 let refused = Refusal::at(now, last.as_ref(), String::new());
-                assert_eq!(refused.until, now + refused.wait);
+                let (waited, wait) = (refused.until - now, refused.wait);
+                assert!(wait / 2 <= waited && waited <= wait, "{waited:?}");
                 last.insert(refused).wait.as_millis()
             })
             .collect::<Vec<_>>();
         assert_eq!(waits, [10, 20, 40, 40, 40, 40]);
+    }
+
+    /// Each wait lasts a random time from half its step to all of it, the
+    /// steps doubling up to the longest, and after the longest without a
+    /// wait the steps start short again. The clock is tokio's, paused.
+    #[tokio::test(start_paused = true)]
+    async fn backoff_waits_at_random_within_its_step() {
+        let first = Duration::from_secs(1);
+        let max = Duration::from_secs(8);
+        let mut backoff = Backoff::between(first, max);
+        let steps = [1, 2, 4].into_iter().chain(iter::repeat_n(8, 200));
+        let mut waits = BTreeSet::new();
+        for step in steps.map(Duration::from_secs) {
+            let start = tokio::time::Instant::now();
+            backoff.wait().await;
+            let waited = start.elapsed();
+            assert!(step / 2 <= waited && waited <= step, "{waited:?}");
+            waits.insert(waited);
+        }
+        assert!(waits.len() > 1, "{waits:?}");
+
+        backoff.last = Instant::now().checked_sub(max * 2).unwrap();
+        let start = tokio::time::Instant::now();
+        backoff.wait().await;
+        assert!(start.elapsed() <= first);
     }
 
     /// Once the backend says the account was deleted, every call and socket

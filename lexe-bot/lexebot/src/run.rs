@@ -98,8 +98,8 @@ impl Running {
     /// out within this of the home's coming into use.
     const BUSY_CHECK: Duration = Duration::from_secs(10);
     const COMPUTER_POLL: Duration = Duration::from_secs(1);
-    /// How long a home whose account has no credit left first waits to try
-    /// its start again.
+    /// How long, at most, a home whose account has no credit left first
+    /// waits to try its start again.
     const CREDIT_RETRY: Duration = if cfg!(test) {
         Duration::from_millis(10)
     } else {
@@ -849,8 +849,9 @@ mod test {
     }
 
     /// While the account has no credit left, the start is tried again after
-    /// 5 seconds, then twice as long each time up to a minute, said once as
-    /// the wait begins and once as it ends. The clock is tokio's, paused.
+    /// 5 seconds, then twice as long each time up to a minute, each wait cut
+    /// short at random by up to half. It is said once as the wait begins and
+    /// once as it ends. The clock is tokio's, paused.
     #[tokio::test(start_paused = true)]
     async fn a_start_waits_for_credit() {
         let lines = Lines::default();
@@ -867,7 +868,7 @@ mod test {
         let tries = Mutex::new(Vec::new());
         let start = || {
             let mut tries = tries.lock().unwrap();
-            tries.push(begun.elapsed().as_secs());
+            tries.push(begun.elapsed());
             let refused = tries.len() <= 6;
             async move {
                 if refused {
@@ -881,9 +882,13 @@ mod test {
             .await
             .unwrap();
 
-        // Waits of 5, 10, 20, 40, 60 and 60 seconds.
         let tries = tries.into_inner().unwrap();
-        assert_eq!(tries, [0, 5, 15, 35, 75, 135, 195]);
+        let steps = [5, 10, 20, 40, 60, 60].map(Duration::from_secs);
+        assert_eq!(tries.len(), steps.len() + 1, "{tries:?}");
+        for (pair, step) in tries.windows(2).zip(steps) {
+            let waited = pair[1] - pair[0];
+            assert!(step / 2 <= waited && waited <= step, "{tries:?}");
+        }
         let lines = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         let lines = lines.lines().collect::<Vec<_>>();
         assert_eq!(lines.len(), 2, "{lines:#?}");
