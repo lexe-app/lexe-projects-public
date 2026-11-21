@@ -1314,13 +1314,32 @@ pub struct FeedStatus {
     pub plan_micro: i64,
 }
 
-/// `POST /v1/admin/invites`: a new invite. Until it is revoked, one signup
-/// may use it, or any number if it has an owner.
+/// `POST /v1/admin/invites`: a new invite, which signups may use until it
+/// is used up or revoked.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InviteRequest {
     /// Who answers for the invite, an email address in practice: 1 to
     /// [`Self::MAX_OWNER_LEN`] characters, none of them a control character.
     pub owner: Option<String>,
+    /// How many signups may use it: one if not given.
+    #[serde(default)]
+    pub uses: InviteUses,
+}
+
+/// How many signups may use an invite.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InviteUses {
+    /// This many more, at least one for a new invite.
+    Count(u32),
+    /// Any number, as a developer's standing invite on staging.
+    NoLimit,
+}
+
+impl Default for InviteUses {
+    fn default() -> Self {
+        Self::Count(1)
+    }
 }
 
 impl InviteRequest {
@@ -1351,6 +1370,8 @@ pub struct InviteRow {
     pub revoked_at: Option<u64>,
     /// When a signup last used it, in unix seconds.
     pub used_at: Option<u64>,
+    /// How many more signups may use it.
+    pub uses_left: InviteUses,
     /// The accounts its signups made, oldest first.
     pub accounts: Vec<InvitedAccount>,
 }
@@ -2980,8 +3001,16 @@ mod test {
         assert_round_trips(
             &InviteRequest {
                 owner: Some("dev@lexe.app".to_owned()),
+                uses: InviteUses::NoLimit,
             },
-            json!({ "owner": "dev@lexe.app" }),
+            json!({ "owner": "dev@lexe.app", "uses": "no_limit" }),
+        );
+        assert_round_trips(
+            &InviteRequest {
+                owner: None,
+                uses: InviteUses::Count(3),
+            },
+            json!({ "owner": null, "uses": { "count": 3 } }),
         );
         assert_round_trips(
             &PlanRequest {
@@ -2990,8 +3019,10 @@ mod test {
             },
             json!({ "months": 3, "note": "Beta" }),
         );
+        // Ownerless, for one signup.
         let ownerless = serde_json::from_value::<InviteRequest>(json!({}));
         assert_eq!(ownerless.unwrap(), InviteRequest::default());
+        assert_eq!(InviteRequest::default().uses, InviteUses::Count(1));
         let invite = InviteResponse {
             code: "secret".to_owned(),
         };
@@ -3009,6 +3040,7 @@ mod test {
                     created_at: NOW - 60,
                     revoked_at: None,
                     used_at: Some(NOW),
+                    uses_left: InviteUses::Count(0),
                     accounts: vec![invited],
                 }],
             },
@@ -3019,6 +3051,7 @@ mod test {
                     "created_at": NOW - 60,
                     "revoked_at": null,
                     "used_at": NOW,
+                    "uses_left": { "count": 0 },
                     "accounts": [{
                         "account": 1_234_567_894,
                         "created_at": NOW,
