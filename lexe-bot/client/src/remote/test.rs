@@ -7875,7 +7875,13 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
         text: "Hi".to_owned(),
         model: None,
     });
-    log_holds(&platform, number, 2).await;
+    // The replica takes the send once the live log echoes it, after the
+    // server has it.
+    poll_until("the replica", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == 2)
+    })
+    .await;
     drop(client);
 
     let stamp = json!({ "version": REPLICA_VERSION + 1, "mark": null });
