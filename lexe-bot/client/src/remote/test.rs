@@ -9674,6 +9674,53 @@ async fn only_the_users_use_makes_a_computer() {
         .await;
 }
 
+/// A send while the credit is read again for a routine's wake, which makes
+/// no computer, has the read make the cloud home one once it finds the
+/// account may spend.
+#[tokio::test]
+async fn a_send_during_a_read_makes_a_computer() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().hold_homes = true;
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    platform.servers().delete_desktop(DELETED_AT);
+    let routine = Routine {
+        id: RoutineId::from_array([1; 16]),
+        home,
+        schedule: Schedule::At {
+            at: 4_000_000_000_000,
+        }
+        .into(),
+        prompt: "Water the plants".to_owned(),
+        chat: None,
+        enabled: true,
+        auto: false,
+        deleted: false,
+        rest: Map::new(),
+    };
+    let body = Body::Routine { routine, re: None };
+    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
+    watch.until("the routine", |w| w.routines.len() == 1).await;
+
+    client.dispatch(unattended(true));
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    {
+        let servers = platform.servers();
+        assert_eq!((servers.wakes, servers.makes), (0, 0));
+    }
+
+    platform.servers().hold_homes = false;
+    servers_hold(&platform, "a made wake", |s| s.makes == 1 && s.wakes == 1)
+        .await;
+}
+
 /// A cloud home with no computer says so in place of asleep, with when it
 /// was deleted, and when it gets a new one: with the plan, or, while the
 /// plan is active, even out of credit, when next used. On the new

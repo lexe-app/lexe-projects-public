@@ -1,9 +1,8 @@
 //! The account's credit: its balance, which the homes' poll reads and some
 //! events read at once, and its history, which a UI reads a page at a time.
 
-use lexe_bot_core::{
-    api::{Account as BotAccount, CreditsQuery, CreditsResponse},
-    ids::HomeId,
+use lexe_bot_core::api::{
+    Account as BotAccount, CreditsQuery, CreditsResponse,
 };
 
 use crate::{
@@ -29,15 +28,17 @@ impl Ctx {
         Ok(found)
     }
 
-    /// Reads the credit again, then wakes cloud home `home`, as
-    /// [`Ctx::wake_unless_starting`] with `make`, if the account may spend.
-    pub(super) async fn wake_after_read(&self, home: HomeId, make: bool) {
-        if self.read_bot_account().await.is_err() {
-            return;
-        }
-        let wakes = self.read_account(|a| a.state.wakes_on_ready());
-        if wakes.unwrap_or(false) {
-            self.wake_unless_starting(home, make).await;
+    /// Reads the credit again, then wakes each cloud home that asked for the
+    /// read or while it was under way, as [`Ctx::wake_unless_starting`], if
+    /// the account may spend.
+    pub(super) async fn wake_after_read(&self) {
+        let _ = self.read_bot_account().await;
+        let homes = self.update_account(|a| a.state.take_read_wakes());
+        for (home, make) in homes.unwrap_or_default() {
+            let ctx = self.clone();
+            self.spawn_task(Box::pin(async move {
+                ctx.wake_unless_starting(home, make).await
+            }));
         }
     }
 

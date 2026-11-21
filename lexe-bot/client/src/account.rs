@@ -203,6 +203,9 @@ pub(crate) struct AccountState {
     /// When focus, a request of the user's, or a routine last had the credit
     /// read again, in unix milliseconds.
     credit_rechecked: Option<u64>,
+    /// The cloud homes that the credit's read again under way wakes, if it
+    /// finds the account may spend, each with whether to make it a computer.
+    read_wakes: BTreeMap<HomeId, bool>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -406,6 +409,7 @@ impl AccountState {
             deleted_desktops: BTreeMap::new(),
             refused_wake: None,
             credit_rechecked: None,
+            read_wakes: BTreeMap::new(),
             sandboxes: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             deletions: BTreeMap::new(),
@@ -1277,23 +1281,48 @@ impl AccountState {
     }
 
     /// What focus, a request of the user's, or a routine does about waking
-    /// a cloud home, at `now`, in unix milliseconds. It wakes the home
-    /// once a read found the account may spend, unless a wake refused for
-    /// want of credit stands. Otherwise the server would refuse the wake, so
-    /// it has the credit read again instead, at most once every
-    /// [`Self::CREDIT_RECHECK_MS`].
-    pub fn ready_wake(&mut self, now: u64) -> ReadyWake {
+    /// cloud home `home`, at `now`, in unix milliseconds, making it a
+    /// computer if `make`. It wakes the home once a read found the account
+    /// may spend, unless a wake refused for want of credit stands. Otherwise
+    /// the server would refuse the wake, so it has the credit read again
+    /// instead, at most once every [`Self::CREDIT_RECHECK_MS`], for the read
+    /// to wake the home.
+    pub fn ready_wake(
+        &mut self,
+        now: u64,
+        home: HomeId,
+        make: bool,
+    ) -> ReadyWake {
         if self.wakes_on_ready() {
             return ReadyWake::Now;
         }
         let recent = self
             .credit_rechecked
             .is_some_and(|at| now.saturating_sub(at) < Self::CREDIT_RECHECK_MS);
+        let reading = !self.read_wakes.is_empty();
+        if recent && !reading {
+            return ReadyWake::Skip;
+        }
+
+        // The read under way, or the one this starts, wakes `home` too.
+        *self.read_wakes.entry(home).or_default() |= make;
         if recent {
             return ReadyWake::Skip;
         }
         self.credit_rechecked = Some(now);
         ReadyWake::AfterRead
+    }
+
+    /// Ends the credit's read again that [`Self::ready_wake`] started: the
+    /// cloud homes it wakes, each with whether to make it a computer, if the
+    /// account may spend.
+    pub fn take_read_wakes(&mut self) -> BTreeMap<HomeId, bool> {
+        let homes = std::mem::take(&mut self.read_wakes);
+        if self.wakes_on_ready() {
+            homes
+        } else {
+            BTreeMap::new()
+        }
     }
 
     /// Whether focus, a request of the user's, or a routine may wake a cloud
@@ -2401,7 +2430,8 @@ mod test {
 
     /// Focus wakes a cloud home once a read found the account may spend.
     /// Before that, and while it may spend nothing, it has the credit read
-    /// again instead, at most once every 10 s.
+    /// again instead, at most once every 10 s, and one asked meanwhile has
+    /// the read wake the home, making it a computer if any asks so.
     #[test]
     fn focus_wakes_once_the_credit_allows() {
         let account = Keys::from_seed_bytes([1; 32]).account;
@@ -2424,14 +2454,17 @@ mod test {
             card_subscription: false,
         };
 
-        assert_eq!(state.ready_wake(0), ReadyWake::AfterRead);
-        assert_eq!(state.ready_wake(9_999), ReadyWake::Skip);
+        let home = HomeId::from_array([3; 16]);
+        assert_eq!(state.ready_wake(0, home, false), ReadyWake::AfterRead);
+        assert_eq!(state.ready_wake(9_999, home, true), ReadyWake::Skip);
         state.read_credit(credits(0));
-        assert_eq!(state.ready_wake(9_999), ReadyWake::Skip);
-        assert_eq!(state.ready_wake(10_000), ReadyWake::AfterRead);
-        assert_eq!(state.ready_wake(10_001), ReadyWake::Skip);
+        assert_eq!(state.take_read_wakes(), BTreeMap::new());
+        assert_eq!(state.ready_wake(9_999, home, true), ReadyWake::Skip);
+        assert_eq!(state.ready_wake(10_000, home, false), ReadyWake::AfterRead);
+        assert_eq!(state.ready_wake(10_001, home, true), ReadyWake::Skip);
         state.read_credit(credits(1));
-        assert_eq!(state.ready_wake(10_002), ReadyWake::Now);
+        assert_eq!(state.take_read_wakes(), BTreeMap::from([(home, true)]));
+        assert_eq!(state.ready_wake(10_002, home, false), ReadyWake::Now);
     }
 
     /// A plan says how its last month was paid for, by wallet and invoice

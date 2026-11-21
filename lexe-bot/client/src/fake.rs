@@ -679,14 +679,13 @@ impl Backend for FakeBackend {
                 let now = ctx.platform.now_ms();
                 let mut ready = ReadyWake::Skip;
                 client.update_account(|account| {
-                    ready = account.state.ready_wake(now);
+                    ready = account.state.ready_wake(now, home, make);
                 });
                 match ready {
                     ReadyWake::Now =>
                         Box::pin(async move { ctx.wake(home, make).await }),
-                    ReadyWake::AfterRead => Box::pin(async move {
-                        ctx.wake_after_read(home, make).await
-                    }),
+                    ReadyWake::AfterRead =>
+                        Box::pin(async move { ctx.wake_after_read().await }),
                     ReadyWake::Skip => return,
                 }
             }
@@ -1966,20 +1965,20 @@ impl Ctx {
     }
 
     /// Reads the credit again, a while later, as the server answers, then
-    /// wakes cloud home `home`, as [`Self::wake`] with `make`, if the
-    /// account may spend.
-    async fn wake_after_read(&self, home: HomeId, make: bool) {
+    /// wakes each cloud home that asked for the read or while it was under
+    /// way, as [`Self::wake`], if the account may spend.
+    async fn wake_after_read(&self) {
         self.platform.sleep(Self::LATENCY).await;
         let Some(client) = self.client.upgrade() else {
             return;
         };
         let credits = self.lock().credits();
-        let mut wakes = false;
+        let mut homes = BTreeMap::new();
         client.update_account(|account| {
             self.read_credit(&mut account.state, credits);
-            wakes = account.state.wakes_on_ready();
+            homes = account.state.take_read_wakes();
         });
-        if wakes {
+        for (home, make) in homes {
             self.wake(home, make).await;
         }
     }
