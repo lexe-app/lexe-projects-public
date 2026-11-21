@@ -1721,17 +1721,31 @@ impl BooksCheck {
 }
 
 /// Stripe's charges against the card payments here, in USD cents, and
-/// what Stripe took back.
+/// what Stripe took back. A charge is lexe.bot's if it ties to a payment
+/// here or is of a customer lexe.bot made; the rest are another product's.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StripeCheck {
+    /// lexe.bot's charges against the payments here.
     #[serde(flatten)]
     pub matching: Matching,
-    /// Stripe's fees on the month's charges, and what is left of them, in
-    /// USD cents; `None` unless Stripe has booked every charge.
+    /// Stripe's fees on lexe.bot's charges of the month, and what is left
+    /// of them, in USD cents; `None` unless Stripe has booked every one.
     pub fees: Option<StripeFees>,
-    /// The month's refunds and disputes, whatever charge they are of.
+    /// The month's refunds and disputes of lexe.bot's charges.
     pub refunds: Vec<StripeReversal>,
     pub disputes: Vec<StripeReversal>,
+    /// What the month has of another product's.
+    pub not_ours: NotOurs,
+}
+
+/// How many of a month's charges are another product's, and their sum,
+/// and how many of its refunds and disputes are of another product's.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NotOurs {
+    pub charges: u64,
+    pub charges_cents: i64,
+    pub refunds: u64,
+    pub disputes: u64,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
