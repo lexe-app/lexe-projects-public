@@ -213,6 +213,9 @@ struct Servers {
     hold_appends: bool,
     /// The machine homes deleted, in order.
     deleted_homes: Vec<HomeId>,
+    /// Lists still each machine home it deletes, as when a deletion
+    /// didn't take.
+    keeps_deleted_homes: bool,
     /// The account's credit, in USD micro-dollars, and its history.
     balance_micro: i64,
     credit_history: Vec<CreditEntry>,
@@ -928,7 +931,9 @@ impl Servers {
             let error = "Only a machine home can be deleted";
             return Err(refused(400, BotErrorKind::Rejection, error));
         }
-        self.homes.remove(&home);
+        if !self.keeps_deleted_homes {
+            self.homes.remove(&home);
+        }
         self.deleted_homes.push(home);
         Ok(json!({}))
     }
@@ -3734,13 +3739,9 @@ async fn a_late_listing_deletes_a_home_once() {
 #[tokio::test]
 async fn a_restart_deletes_a_listed_home_once() {
     let (client, platform, mut watch, laptop) = laptop_shown().await;
+    platform.servers().keeps_deleted_homes = true;
     client.dispatch(delete_laptop(laptop));
     watch.until("gone", |w| !shows(laptop)(w)).await;
-    let put = PutHomeRequest {
-        kind: HomeKind::Machine,
-        name: "Laptop".to_owned(),
-    };
-    platform.servers().homes.insert(laptop, put);
     let reads = platform.servers().homes_reads;
     servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
     assert_eq!(platform.servers().deleted_homes, [laptop]);
@@ -7280,7 +7281,9 @@ async fn sets_and_removes_the_email() {
             email_of(w) == Some(Some(EMAIL)) && change(w).is_none()
         })
         .await;
-    assert_eq!(kept_email(&platform).await.as_deref(), Some(EMAIL));
+    // The view shows the email before the device has kept it.
+    let kept = async |email| kept_email(&platform).await.as_deref() == email;
+    poll_until("kept", async || kept(Some(EMAIL)).await).await;
 
     // The account's own address, and one taken once its code was mailed.
     client.dispatch(set(EMAIL));
@@ -7310,7 +7313,7 @@ async fn sets_and_removes_the_email() {
         .await;
     watch.until("removed", |w| email_of(w) == Some(None)).await;
     assert_eq!(change(&watch), None);
-    assert_eq!(kept_email(&platform).await, None);
+    poll_until("forgotten", async || kept(None).await).await;
     let number = *platform.servers().owners.values().next().unwrap();
     assert_eq!(platform.servers().accounts[&number].email, None);
 }
