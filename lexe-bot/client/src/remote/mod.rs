@@ -323,8 +323,9 @@ impl Backend for Remote {
                 let ready = ctx.update_account(|a| a.state.ready_wake(now));
                 let ctx = ctx.clone();
                 match ready {
-                    Some(ReadyWake::Now) =>
-                        Box::pin(async move { ctx.wake(home, make).await }),
+                    Some(ReadyWake::Now) => Box::pin(async move {
+                        ctx.wake_unless_starting(home, make).await
+                    }),
                     Some(ReadyWake::AfterRead) => Box::pin(async move {
                         ctx.wake_after_read(home, make).await
                     }),

@@ -170,6 +170,17 @@ impl Ctx {
         }
     }
 
+    /// Wakes `home` as [`Self::wake`] does, unless a wake by this client
+    /// ended and left it starting. Only the user's own wake places and
+    /// provisions such a home again.
+    pub(super) async fn wake_unless_starting(&self, home: HomeId, make: bool) {
+        let woken =
+            !self.lock().waking.contains_key(&home) && self.is_starting(home);
+        if !woken {
+            self.wake(home, make).await;
+        }
+    }
+
     /// Marks `home` waking, by this task: `false` if another wakes it
     /// already, which this one joins, asking it to make a computer if
     /// `make`.

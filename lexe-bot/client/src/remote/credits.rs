@@ -30,14 +30,14 @@ impl Ctx {
     }
 
     /// Reads the credit again, then wakes cloud home `home`, as
-    /// [`Ctx::wake`] with `make`, if the account may spend.
+    /// [`Ctx::wake_unless_starting`] with `make`, if the account may spend.
     pub(super) async fn wake_after_read(&self, home: HomeId, make: bool) {
         if self.read_bot_account().await.is_err() {
             return;
         }
         let wakes = self.read_account(|a| a.state.wakes_on_focus());
         if wakes.unwrap_or(false) {
-            self.wake(home, make).await;
+            self.wake_unless_starting(home, make).await;
         }
     }
 
@@ -87,9 +87,9 @@ impl Ctx {
         }
         for home in wake {
             let ctx = self.clone();
-            self.spawn_task(Box::pin(
-                async move { ctx.wake(home, true).await },
-            ));
+            self.spawn_task(Box::pin(async move {
+                ctx.wake_unless_starting(home, true).await
+            }));
         }
     }
 }

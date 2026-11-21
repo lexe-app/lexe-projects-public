@@ -1205,9 +1205,9 @@ impl Ctx {
         let homes = live.iter().map(|(home, _)| *home).collect::<BTreeSet<_>>();
         for home in homes {
             let ctx = self.clone();
-            self.spawn_task(Box::pin(
-                async move { ctx.wake(home, false).await },
-            ));
+            self.spawn_task(Box::pin(async move {
+                ctx.wake_unless_starting(home, false).await
+            }));
         }
 
         let ids = live.iter().map(|(_, id)| *id).collect::<Vec<_>>();

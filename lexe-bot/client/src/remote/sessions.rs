@@ -378,7 +378,7 @@ impl Ctx {
     }
 
     /// Whether `home` is still starting, after this client woke it.
-    fn is_starting(&self, home: HomeId) -> bool {
+    pub(super) fn is_starting(&self, home: HomeId) -> bool {
         let by = self.lock().starting.get(&home).copied();
         by.is_some_and(|by| self.platform.now_ms() < by)
     }

@@ -9732,6 +9732,30 @@ async fn a_wake_asked_during_one_that_fails_runs_after_it() {
     provisioned(&platform, 1).await;
 }
 
+/// Focus on a cloud home that this client's wake left starting wakes it no
+/// more, and its session opens once `lexebot` is up.
+#[tokio::test]
+async fn focus_leaves_a_woken_home_to_start() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wakes = platform.servers().wakes;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    watch.until("starting", state_is(home, starting)).await;
+
+    client.dispatch(Intent::Focus { chat: None });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    lexebot_up(&platform, &client, home);
+    watch.until("online", online(home)).await;
+    let servers = platform.servers();
+    assert_eq!(servers.wakes, wakes + 1);
+    assert_eq!(servers.provisioned.len(), 1);
+}
+
 /// The cloud home's session is ready, as its `lexebot` is up.
 const ONLINE: HomeState = HomeState::Online {
     computer: ComputerView::Ready,
