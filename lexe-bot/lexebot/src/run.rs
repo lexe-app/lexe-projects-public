@@ -12,10 +12,12 @@ use std::{
 
 use anyhow::{Context, bail};
 use futures_util::future;
+use lexe_bot_agent::computer::Computer;
 use lexe_bot_core::{
     api::{BotErrorKind, HomeConfig, HomeStartResponse, UsageReport},
     ids::{HomeId, WriterId},
-    log::Body,
+    mark::MarkKey,
+    session::ComputerState,
     vault::VaultKey,
 };
 use lexe_hex::hex;
@@ -36,6 +38,7 @@ use crate::{
     local::{self, LocalReply},
     log::{HomeLog, Replica},
     login::{self, Locked},
+    mark::Marks,
     pairing::Pairing,
     relay, schedule,
     secrets::Secrets,
@@ -197,6 +200,7 @@ impl Running {
         start: Start,
         wiring: &dyn Wiring,
     ) -> anyhow::Result<Self> {
+        let began = Instant::now();
         let Start {
             secret,
             config,
@@ -375,15 +379,24 @@ impl Running {
                 (walls.off().map(str::to_owned), Some(walls.state())),
             Site::Cloud(_) => (None, None),
         };
+        let marks = match &place {
+            Place::Machine { .. } => None,
+            Place::Cloud { .. } => {
+                let key = MarkKey::derive(&secret, &id);
+                Some(Marks::new(key, computer.clone()))
+            }
+        };
+        let hub = Hub::new(helpers::computer_shown(&log, &*computer), sandbox);
         let home = Arc::new(Home {
             psk: secret.derive_session_psk(&id),
             config,
             place,
             backend,
             log,
-            hub: Hub::new(computer.state(), sandbox),
+            hub,
             harness,
             computer,
+            marks,
             tap,
             prompt,
             pairing,
@@ -400,19 +413,8 @@ impl Running {
         let mut serving = vec![
             Task::spawn(home.log.clone().follow()),
             Task::spawn(home.log.clone().write()),
+            Task::spawn(helpers::check_mark(home.clone(), began)),
         ];
-        // What a new chat starts from, if it changed.
-        if home
-            .log
-            .read(|model| model.prompt(&id) != Some(&home.prompt))
-            && home.log.halted().is_none()
-        {
-            home.log
-                .append(vec![Body::Prompt(home.prompt.clone())])
-                .await
-                .context("Failed to save the opening prompt")?;
-        }
-
         serving.push(Task::spawn(relay::run(home.clone())));
         serving.push(Task::spawn(helpers::watch_computer(home.clone())));
         serving.push(Task::spawn(helpers::watch_log(home.clone())));
@@ -420,10 +422,15 @@ impl Running {
         serving.push(Task::spawn(helpers::watch_requests(home.clone())));
         serving.push(Task::spawn(helpers::report_busy(home.clone())));
         serving.push(Task::spawn(helpers::watch_connections(home.clone())));
-        // Squaring the vault needs the log caught up, as it was at open.
+        // Squaring the vault needs the log caught up, as it was at open, and
+        // checked.
         serving.push(Task::spawn({
             let home = home.clone();
-            async move { home.connections.start().await }
+            async move {
+                if home.log.checked().await.is_ok() {
+                    home.connections.start().await;
+                }
+            }
         }));
         if let Some(socket) = socket {
             serving.push(Task::spawn(local::serve(home.clone(), socket)));
@@ -459,7 +466,7 @@ impl Running {
 
     /// Stops cleanly: stops the turns without answering them, so that the
     /// next start goes on with them, leaves the alarm and reports the
-    /// usage, then ends every task.
+    /// usage, writes a cloud home's mark, then ends every task.
     pub async fn stop(mut self) {
         tracing::info!("Stopping");
         self.home.shutdown.send_replace(true);
@@ -474,6 +481,7 @@ impl Running {
                 "Turns didn't stop in time; they go on at the next start"
             );
         }
+        self.home.write_mark(Marks::AT_STOP).await;
 
         // An aborted task is dropped later, on the runtime, so wait until
         // it is: the socket is removed by a drop.
@@ -741,8 +749,37 @@ mod helpers {
         let mut interval = tokio::time::interval(Running::COMPUTER_POLL);
         loop {
             interval.tick().await;
-            home.hub.set_computer(home.computer.state());
+            home.hub
+                .set_computer(computer_shown(&home.log, &*home.computer));
         }
+    }
+
+    /// The computer's state as the clients see it: starting until the log
+    /// is checked against the home's mark, which every turn waits for.
+    pub(super) fn computer_shown(
+        log: &HomeLog,
+        computer: &dyn Computer,
+    ) -> ComputerState {
+        match log.is_checked() {
+            true => computer.state(),
+            false => ComputerState::Starting,
+        }
+    }
+
+    /// Checks a cloud home's log against the mark on its computer, once the
+    /// computer answers, saying how long that took from the start `began`.
+    pub(super) async fn check_mark(home: Arc<Home>, began: Instant) {
+        let Some(marks) = &home.marks else { return };
+        let mark = marks.read().await;
+        home.log.check(mark);
+        let seq = mark.map_or(0, |mark| mark.seq);
+        let waited = began.elapsed();
+        tracing::info!(
+            "Checked the log against the mark at {seq}, {waited:?} into \
+             the start"
+        );
+        home.hub
+            .set_computer(computer_shown(&home.log, &*home.computer));
     }
 
     /// Tells the clients what their connections let them do, as it

@@ -507,6 +507,7 @@ async fn requests_about_a_running_turn() {
         vec![say("Busy"), Step::Wait],
     ];
     let (running, _) = world.start(scripts).await;
+    world.prompt_saved(&running).await;
     let c = chat_id();
     let last_is = |chat, text: &'static str| {
         move |model: &Model| {
@@ -620,6 +621,7 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     let ended = Arc::new(tokio::sync::Notify::new());
     let harness = Arc::new(Ends(scripted, ended.clone()));
     let running = world.start_with(harness).await;
+    world.prompt_saved(&running).await;
 
     // The chat and its message go in; the reply waits.
     world.backend.hold_after(world.backend.appended() + 2);
@@ -729,6 +731,7 @@ async fn requests_while_an_append_is_held() {
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![vec![say("Partly"), say("Never")], vec![say("In b")]];
     let (running, _) = world.start(scripts).await;
+    world.prompt_saved(&running).await;
     let (a, b) = (chat_id(), chat_id());
 
     // Chat a and its message go in; its reply waits.

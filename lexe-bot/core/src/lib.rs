@@ -8,6 +8,7 @@
 //! - [`keys`]: the password, the seeds, every key derived from them, and a
 //!   home's key.
 //! - [`log`]: the signed records of an account's log, and the model they build.
+//! - [`mark`]: how far a cloud home read the log, signed for its computer.
 //! - [`seal`]: sealing records and blobs under the log key.
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.
@@ -19,6 +20,7 @@ pub mod deploy;
 pub mod ids;
 pub mod keys;
 pub mod log;
+pub mod mark;
 pub mod seal;
 pub mod session;
 pub mod vault;

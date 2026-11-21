@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use lexe_bot_agent::{computer::Computer, harness::Turn};
@@ -28,6 +28,7 @@ use crate::{
     in_use::InUse,
     lanes::LaneKey,
     log::{AppendError, HomeLog},
+    mark::Marks,
     pairing::Pairing,
     plan::{Answers, Rules},
     secrets::Secrets,
@@ -44,6 +45,8 @@ pub struct Home {
     pub hub: Hub,
     pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
+    /// A cloud home's mark on its computer; `None` on a machine.
+    pub marks: Option<Marks>,
     pub tap: Arc<Tap>,
     /// What a new chat on this home starts from.
     pub prompt: Prompt,
@@ -107,6 +110,28 @@ impl Home {
             Place::Machine { .. } =>
                 "This computer's lexebot is too old for that: update \
                  lexebot here, then try again",
+        }
+    }
+
+    /// Writes what a new chat starts from, if the log has another.
+    pub async fn save_prompt(&self) -> Result<(), AppendError> {
+        let id = self.id();
+        if self
+            .log
+            .read(|model| model.prompt(&id) == Some(&self.prompt))
+        {
+            return Ok(());
+        }
+        let body = Body::Prompt(self.prompt.clone());
+        self.log.append(vec![body]).await.map(drop)
+    }
+
+    /// Writes a cloud home's mark where its log is now, waiting at most
+    /// `wait` for its computer, unless the log isn't checked yet or the
+    /// home halted.
+    pub async fn write_mark(&self, wait: Duration) {
+        if let (Some(marks), Some(mark)) = (&self.marks, self.log.mark()) {
+            marks.write(mark, wait).await;
         }
     }
 
@@ -177,9 +202,10 @@ impl Home {
     }
 
     /// Prefills the provider's cache for `chat`'s next turn, in the
-    /// background, unless the home halted, which asks its model nothing.
+    /// background, unless the home halted or its log isn't checked yet:
+    /// then it asks its model nothing.
     pub fn prefill(self: &Arc<Self>, chat: ChatId) {
-        if self.log.halted().is_some() {
+        if self.log.halted().is_some() || !self.log.is_checked() {
             return;
         }
         let request = self.log.read(|model| {

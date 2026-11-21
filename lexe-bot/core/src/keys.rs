@@ -19,6 +19,8 @@
 //!                ├─ "session psk" || home → SessionPsk
 //!                ├─ "vault key" || home   → VaultKey: seals the cloud
 //!                │                          home's vault (`vault.rs`)
+//!                ├─ "mark key" || home    → MarkKey: signs the cloud
+//!                │                          home's mark (`mark.rs`)
 //!                └─ "cache secret"        → CacheSecret
 //! ```
 //!

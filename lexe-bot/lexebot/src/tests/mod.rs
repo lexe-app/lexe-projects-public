@@ -218,6 +218,17 @@ impl World {
         }
     }
 
+    /// Waits until the home has saved what a new chat starts from, which a
+    /// cloud home does once its computer answers, so that the appends
+    /// counted from then on are the test's.
+    async fn prompt_saved(&self, running: &Running) {
+        let (home, prompt) = (self.home, &running.home.prompt);
+        self.until("the opening prompt", |model| {
+            (model.prompt(&home) == Some(prompt)).then_some(())
+        })
+        .await;
+    }
+
     /// Waits until nothing is left pending, as a turn's acks follow its
     /// last node, then checks that every record took and nothing was
     /// answered twice.

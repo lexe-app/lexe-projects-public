@@ -12,7 +12,11 @@
 //! The log only grows. A backend that shows a shorter log than the home
 //! read, or another record where the home read one, could reopen what the
 //! home finished, so the home halts: it runs nothing more, and keeps its
-//! replica. Removing the replica by hand starts it over.
+//! replica. A machine home's replica holds what it read before it last
+//! stopped. A cloud home's mark, on its computer, holds how far it read,
+//! and the chained hash through there (`mark`): the home keeps that hash
+//! for each record it reads until it checks the mark, and runs and writes
+//! nothing before. Removing the replica by hand starts it over.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -33,6 +37,7 @@ use lexe_bot_core::{
         Body, REPLICA_EPOCH, REPLICA_VERSION, Record, RecordRef, SignedRecord,
         model::{Model, NotApplied, Rejection},
     },
+    mark::Mark,
     seal::{LogKey, TooLong},
 };
 use lexe_byte_array::ByteArray;
@@ -73,6 +78,9 @@ pub struct HomeLog {
     max_replica_bytes: u64,
     /// Why the home halted, once it has.
     halted: watch::Sender<Option<String>>,
+    /// Set once the log is checked against the home's mark, as a machine
+    /// home's is from the start.
+    checked: watch::Sender<bool>,
     /// Set once the home stops, which ends every wait for the log.
     closed: watch::Sender<bool>,
     /// Why the log is unavailable now, if it is.
@@ -112,7 +120,18 @@ struct Seen {
     /// The same of the replica's last record before it was rebuilt, which
     /// the log must still hold.
     mark: Option<(u64, [u8; 32])>,
+    /// A cloud home's chained hashes; `None` on a machine.
+    chain: Option<Chain>,
     unauthentic: Unauthentic,
+}
+
+/// The chained hashes of what a cloud home read ([`Mark::chain`]).
+struct Chain {
+    /// Through the last record read.
+    last: [u8; 32],
+    /// Through each record read, from the first, until the log is checked
+    /// against the home's mark.
+    unchecked: Option<Vec<[u8; 32]>>,
 }
 
 /// The records read that no writer signed, or that don't open.
@@ -127,6 +146,7 @@ impl Seen {
     fn new(
         account_pk: ed25519::PublicKey,
         mark: Option<(u64, [u8; 32])>,
+        chain: Option<Chain>,
     ) -> Self {
         Self {
             model: Model::new(account_pk, REPLICA_EPOCH),
@@ -134,7 +154,20 @@ impl Seen {
             changed: BTreeMap::new(),
             last: None,
             mark,
+            chain,
             unauthentic: Unauthentic::default(),
+        }
+    }
+
+    /// Notes that the record at `seq`, whose ciphertext's hash is `hash`,
+    /// is the last read.
+    fn note_read(&mut self, seq: u64, hash: [u8; 32]) {
+        self.last = Some((seq, hash));
+        if let Some(chain) = &mut self.chain {
+            chain.last = Mark::chain(&chain.last, &hash);
+            if let Some(unchecked) = &mut chain.unchecked {
+                unchecked.push(chain.last);
+            }
         }
     }
 
@@ -232,14 +265,20 @@ impl HomeLog {
             max_replica_bytes,
         } = limits;
         let (writes, writer) = mpsc::channel(Self::WRITES);
+        let chain = replica.is_none().then(|| Chain {
+            last: Mark::START,
+            unchecked: Some(Vec::new()),
+        });
         let log = Self {
             me,
             signer,
             key,
             backend,
+            checked: watch::channel(chain.is_none()).0,
             seen: RwLock::new(Seen::new(
                 account_pk,
                 replica.as_ref().and_then(|replica| replica.mark),
+                chain,
             )),
             applied: watch::channel(0).0,
             writes,
@@ -300,6 +339,62 @@ impl HomeLog {
     /// Why the home halted, if it has.
     pub fn halted(&self) -> Option<String> {
         self.halted.borrow().clone()
+    }
+
+    /// Checks the log against a cloud home's `mark`, from its computer: the
+    /// log must reach the mark, and hash to it there, or the home halts.
+    /// With no mark, the home reads the log anew. Either way the hashes
+    /// kept for the check go, and the home runs.
+    pub fn check(&self, mark: Option<Mark>) {
+        let mut seen = self.seen.write().unwrap();
+        let chain = seen.chain.as_mut();
+        let Some(read) = chain.and_then(|chain| chain.unchecked.take()) else {
+            return;
+        };
+        drop(seen);
+        if let Some(Mark { seq, hash }) = mark
+            && self.halted().is_none()
+        {
+            let read_to = read.len() as u64;
+            if read_to < seq {
+                let detail =
+                    format!("it reads to {read_to}, but the mark is at {seq}");
+                self.halt(Self::SHORTER_LOG, &detail);
+            } else if seq > 0 && read[seq as usize - 1] != hash {
+                let detail =
+                    format!("its records to {seq} don't hash to the mark");
+                self.halt(Self::CHANGED_LOG, &detail);
+            }
+        }
+        self.checked.send_replace(true);
+    }
+
+    /// Resolves once the log is checked against the home's mark, or fails
+    /// once the home stops or halts.
+    pub async fn checked(&self) -> Result<(), AppendError> {
+        let mut checked = self.checked.subscribe();
+        tokio::select! {
+            biased;
+            error = self.ended() => Err(error),
+            _ = checked.wait_for(|checked| *checked) => Ok(()),
+        }
+    }
+
+    /// Whether the log is checked against the home's mark.
+    pub fn is_checked(&self) -> bool {
+        *self.checked.borrow()
+    }
+
+    /// How far a cloud home read the log, to mark on its computer: `None`
+    /// on a machine, before the check, once halted, or before any record.
+    pub fn mark(&self) -> Option<Mark> {
+        if !self.is_checked() || self.halted().is_some() {
+            return None;
+        }
+        let seen = self.seen.read().unwrap();
+        let (seq, _) = seen.last?;
+        let hash = seen.chain.as_ref()?.last;
+        Some(Mark { seq, hash })
     }
 
     /// Ends every wait for the log, as the home stops.
@@ -418,12 +513,16 @@ impl HomeLog {
             .map_err(|_| AppendError::Stopped)
     }
 
-    /// The writer: sends the records handed to it, in order, for as long as
-    /// the home runs. It alone counts this home's records. Run once.
-    /// When the home stops or halts, it says what it leaves unsent: the
-    /// next start writes it again from the log, as after a kill.
+    /// The writer: sends the records handed to it, in order, from when the
+    /// log is checked for as long as the home runs. It alone counts this
+    /// home's records. Run once. When the home stops or halts, it says what
+    /// it leaves unsent: the next start writes it again from the log, as
+    /// after a kill.
     pub async fn write(self: Arc<Self>) {
         let mut writes = self.writer.lock().unwrap().take().expect("Once");
+        if self.checked().await.is_err() {
+            return self.leave_unsent(&mut writes, &[]);
+        }
         let mut next_n = 0;
         loop {
             let Batch {
@@ -819,7 +918,7 @@ impl HomeLog {
                 false
             }
         };
-        seen.last = Some((seq, hash));
+        seen.note_read(seq, hash);
         if keep && let Some(replica) = &self.replica {
             let kept = match authentic {
                 true => Kept::Record(data.to_vec()),
@@ -855,7 +954,7 @@ impl HomeLog {
             return;
         }
         let _ = seen.model.apply_unreadable(seq);
-        seen.last = Some((seq, hash));
+        seen.note_read(seq, hash);
         seen.unauthentic.note(seq);
         drop(seen);
         self.after_apply(seq);

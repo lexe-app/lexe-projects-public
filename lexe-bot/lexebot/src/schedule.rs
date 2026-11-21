@@ -112,8 +112,9 @@ pub fn due(routines: &[(Routine, u64)], now: u64) -> Due {
     Due { runs, alarm }
 }
 
-/// Runs each of the home's routines as it comes due, for as long as the
-/// home runs, and on a cloud home leaves the next alarm with the backend.
+/// Runs each of the home's routines as it comes due, from when the log is
+/// checked for as long as the home runs, and on a cloud home leaves the
+/// next alarm with the backend.
 pub async fn run(home: Arc<Home>) {
     /// The wall clock may jump, as when the machine sleeps, so the schedule
     /// looks at it at least this often.
@@ -124,6 +125,9 @@ pub async fn run(home: Arc<Home>) {
     } else {
         Duration::from_secs(5)
     };
+    if home.log.checked().await.is_err() {
+        return;
+    }
     let cloud = matches!(home.place, Place::Cloud { .. });
     let mut applied = home.log.subscribe();
     // The occurrence each routine last tried to run, which isn't tried again

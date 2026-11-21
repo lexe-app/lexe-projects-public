@@ -480,6 +480,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
     };
     world.device.write(&world.backend, new_chat);
     let (running, _) = world.start(Vec::new()).await;
+    world.prompt_saved(&running).await;
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let mut local = Connection::open(&socket).await.unwrap();
     let records = world.backend.log().len();

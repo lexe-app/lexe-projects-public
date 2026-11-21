@@ -33,6 +33,7 @@ use crate::{
     connections::tools,
     home::Home,
     log::AppendError,
+    mark::Marks,
     plan::{self, Answers, Plan, Rules, TurnPlan},
     schedule,
     secrets::Streamed,
@@ -42,9 +43,18 @@ use crate::{
 /// A lane: a chat's, or `None` for the requests about no chat.
 pub type LaneKey = Option<ChatId>;
 
-/// Starts a lane for each lane with pending work, for as long as the home
-/// runs, then waits for the lanes to finish.
+/// Starts a lane for each lane with pending work, from when the log is
+/// checked for as long as the home runs, then waits for the lanes to
+/// finish. First it saves what a new chat starts from.
 pub async fn dispatch(home: Arc<Home>) {
+    if home.log.checked().await.is_err() {
+        return;
+    }
+    match home.save_prompt().await {
+        Ok(()) | Err(AppendError::Halted(_) | AppendError::Stopped) => (),
+        Err(error) =>
+            tracing::warn!("Failed to save the opening prompt: {error}"),
+    }
     let mut applied = home.log.subscribe();
     let mut tasks = JoinSet::new();
     while !home.stopping() && home.log.halted().is_none() {
@@ -572,6 +582,7 @@ impl TurnSink for ChatSink {
                 re = Some(approve),
             _ => (),
         }
+        let runs_a_tool = helpers::runs_a_tool(&payload);
         let run = self.run_after(&payload);
         let parent = self
             .home
@@ -609,6 +620,11 @@ impl TurnSink for ChatSink {
         if let Some(run) = run {
             self.home.hub.set_run(self.chat, run, None);
         }
+        // A cloud home's tool runs once the mark on its computer has its
+        // call, as a machine home's runs once its replica has it.
+        if runs_a_tool {
+            self.home.write_mark(Marks::AT_TOOL).await;
+        }
         Ok(())
     }
 }
@@ -616,21 +632,29 @@ impl TurnSink for ChatSink {
 impl ChatSink {
     /// The run's state once `payload` is stored, if it changes.
     fn run_after(&self, payload: &Payload) -> Option<RunState> {
-        let runs_a_tool = match payload {
-            Payload::ToolCall { gate, .. } => gate.is_none(),
-            Payload::Approval { allow, .. } => *allow,
-            Payload::ToolResult { .. } => return Some(RunState::Thinking),
-            _ => false,
-        };
-        runs_a_tool.then(|| match self.home.computer.state() {
-            ComputerState::Ready => RunState::Tool,
-            _ => RunState::Waking,
+        if matches!(payload, Payload::ToolResult { .. }) {
+            return Some(RunState::Thinking);
+        }
+        helpers::runs_a_tool(payload).then(|| {
+            match self.home.computer.state() {
+                ComputerState::Ready => RunState::Tool,
+                _ => RunState::Waking,
+            }
         })
     }
 }
 
 mod helpers {
     use super::*;
+
+    /// Whether the harness runs a tool once `payload` is stored.
+    pub(super) fn runs_a_tool(payload: &Payload) -> bool {
+        match payload {
+            Payload::ToolCall { gate, .. } => gate.is_none(),
+            Payload::Approval { allow, .. } => *allow,
+            _ => false,
+        }
+    }
 
     /// Tells `chat`'s watchers of `item`, a stopped turn's node on its way,
     /// once the log shows it, unless the home stops first.

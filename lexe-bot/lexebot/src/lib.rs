@@ -13,7 +13,9 @@
 //! (`connections`).
 //!
 //! It keeps nothing the log doesn't have, except a machine home's paired
-//! devices (`pairing`) and a replica of the log's ciphertext, as a cache.
+//! devices (`pairing`) and a replica of the log's ciphertext, as a cache,
+//! and a cloud home's mark of how far it read the log, on its computer
+//! (`mark`).
 
 pub mod agent;
 mod backend;
@@ -29,6 +31,7 @@ pub mod local;
 mod log;
 pub mod logging;
 pub mod login;
+mod mark;
 mod memory;
 mod pairing;
 mod plan;

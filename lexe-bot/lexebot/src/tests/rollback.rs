@@ -1,11 +1,13 @@
-//! A backend that rolls the log back or changes a record halts a machine
-//! home, which runs nothing more and keeps its replica.
+//! A backend that rolls the log back or changes a record halts the home,
+//! which runs nothing more: a machine home, which keeps its replica, and a
+//! cloud home, by its mark on its computer, across a restart too.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use lexe_bot_core::{
     api::SealedRecord,
     log::{Body, HomeKind, REPLICA_VERSION},
+    mark::{Mark, MarkKey},
     session::ToHome,
 };
 
@@ -14,6 +16,7 @@ use crate::{
     cli::Connection,
     local::ToCli,
     log::HomeLog,
+    mark::Marks,
     start::MachineFiles,
     test_utils::{Device, TestWiring},
 };
@@ -240,4 +243,252 @@ async fn a_log_too_large_for_the_replica_halts_the_home() {
     running.stop().await;
     let replica = world.dir.path().join(MachineFiles::REPLICA);
     assert!(fs::metadata(replica).unwrap().len() <= 50_000);
+}
+
+// --- A cloud home's mark --- //
+
+/// Runs a turn on a cloud home and stops it, which marks how far it read
+/// on its computer, returning the chat.
+async fn a_cloud_turn(world: &mut World) -> ChatId {
+    let (running, _) = world.start(vec![vec![say("Hi")]]).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    running.stop().await;
+    c
+}
+
+/// The mark's slots on the world's computer.
+fn slots(world: &World) -> [Option<Vec<u8>>; 2] {
+    Marks::SLOTS.map(|slot| world.computer.file(slot))
+}
+
+/// The status a client that connects to the home now is told, and the
+/// client's id.
+fn status(running: &Running) -> (ToClient, ClientId) {
+    let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+    let client = running.home.hub.connect(tx);
+    match rx.try_recv() {
+        Ok((_, Outbound::Session(status))) => (status, client),
+        _ => panic!("No status"),
+    }
+}
+
+/// Starts a cloud home again, and checks that it halts for `why` and
+/// stays halted: it writes nothing, to the log or to its mark.
+async fn assert_cloud_halts(world: &World, why: &str) {
+    let (records, marked) = (world.backend.log().len(), slots(world));
+    let (running, _) = world.start(vec![vec![say("Again")]]).await;
+    let log = &running.home.log;
+    assert_eq!(world.until("the halt", |_| log.halted()).await, why);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    running.stop().await;
+    assert_eq!(world.backend.log().len(), records);
+    assert_eq!(slots(world), marked);
+}
+
+/// A log rolled back while a cloud home slept, here by the turn's ack,
+/// would reopen the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_halts_on_a_shorter_log() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    a_cloud_turn(&mut world).await;
+    world.backend.truncate(world.backend.log().len() - 1);
+    assert_cloud_halts(&world, HomeLog::SHORTER_LOG).await;
+}
+
+/// A log rolled back while a cloud home slept and regrown to the length it
+/// had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_halts_on_a_regrown_log() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    a_cloud_turn(&mut world).await;
+    let records = world.backend.log().len();
+    world.backend.truncate(records - 2);
+    for _ in 0..2 {
+        let chat = chat_id();
+        world.device.write(&world.backend, Body::Delete { chat });
+    }
+    assert_eq!(world.backend.log().len(), records);
+    assert_cloud_halts(&world, HomeLog::CHANGED_LOG).await;
+}
+
+/// A cloud home marks a gated call's approval before the call runs. So,
+/// killed before it could mark its stop, it halts on a log rolled back to
+/// the call still waiting, where a second approval would run it twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_halts_on_an_approval_taken_back() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let script = vec![gated("c1", "echo hi"), say("Done")];
+    let (running, _) = world.start(vec![script]).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.path_is(c, &["user: hi", "call c1 (gated)"]).await;
+    let waiting = world.backend.log().len() as u64;
+    let call = head(&world.model(), &c).unwrap();
+    world.approve(c, call, true);
+    world.answered(new).await;
+    assert_eq!(world.computer.execs().len(), 1);
+
+    // Its one mark is the tool's, past the approval and before the end.
+    let secret = world.account.agent_secret();
+    let key = MarkKey::derive(&secret, &world.home);
+    let [Some(signed), None] = slots(&world) else {
+        panic!("One mark");
+    };
+    let seq = key.verify(&signed).unwrap().seq;
+    assert!(waiting < seq && seq < world.backend.log().len() as u64);
+
+    drop(running);
+    world.backend.truncate(waiting as usize);
+    assert_cloud_halts(&world, HomeLog::SHORTER_LOG).await;
+    assert_eq!(world.computer.execs().len(), 1);
+}
+
+/// A log that only grew while a cloud home slept is what it read, and
+/// more, so the home goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_goes_on_with_a_grown_log() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let c = a_cloud_turn(&mut world).await;
+    let send = world.send(c, "again");
+    let (running, _) = world.start(vec![vec![say("Again")]]).await;
+    world.answered(send).await;
+    let expected = [
+        "user: hi",
+        "assistant: Hi",
+        "user: again",
+        "assistant: Again",
+    ];
+    world.path_is(c, &expected).await;
+    world.assert_clean().await;
+    assert_eq!(running.home.log.halted(), None);
+    running.stop().await;
+}
+
+/// A computer without a valid mark, one never written, cut short, or not
+/// signed by the home, starts a cloud home as a new reader, which takes the
+/// log as it finds it, here rolled back.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_valid_mark_reads_the_log_anew() {
+    let spoils: [fn(&[u8]) -> Option<Vec<u8>>; 3] = [
+        |_| None,
+        |signed| Some(signed[..Mark::LEN - 1].to_vec()),
+        |signed| {
+            let mut changed = signed.to_vec();
+            changed[7] ^= 1;
+            Some(changed)
+        },
+    ];
+    for spoil in spoils {
+        let mut world = World::new(HomeKind::Cloud).await;
+        a_cloud_turn(&mut world).await;
+        let [Some(signed), None] = slots(&world) else {
+            panic!("One mark");
+        };
+        world.computer = Arc::new(MemoryComputer::new(ComputerState::Ready));
+        if let Some(spoiled) = spoil(&signed) {
+            let slot = Path::new(Marks::SLOTS[0]);
+            world.computer.write(slot, &spoiled).await.unwrap();
+        }
+        world.backend.truncate(world.backend.log().len() - 1);
+
+        let (running, _) = world.start(vec![vec![say("Again")]]).await;
+        let log = &running.home.log;
+        world
+            .until("the check", |_| log.is_checked().then_some(()))
+            .await;
+        world.assert_clean().await;
+        assert_eq!(log.halted(), None);
+        running.stop().await;
+    }
+}
+
+/// Of two marks, the newer cut short, the older counts: a log that reaches
+/// it goes on, and one that doesn't halts the home.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_valid_slot_wins() {
+    for (cut, halted) in [(0, None), (1, Some(HomeLog::SHORTER_LOG))] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        let c = a_cloud_turn(&mut world).await;
+        let older = world.backend.log().len();
+        let send = world.send(c, "again");
+        let (running, _) = world.start(vec![vec![say("Again")]]).await;
+        world.answered(send).await;
+        running.stop().await;
+        let [Some(_), Some(newer)] = slots(&world) else {
+            panic!("Two marks");
+        };
+        let slot = Path::new(Marks::SLOTS[1]);
+        world.computer.write(slot, &newer[..40]).await.unwrap();
+
+        world.backend.truncate(older - cut);
+        let (running, _) = world.start(Vec::new()).await;
+        let log = &running.home.log;
+        world
+            .until("the check", |_| log.is_checked().then_some(()))
+            .await;
+        assert_eq!(log.halted().as_deref(), halted);
+        running.stop().await;
+    }
+}
+
+/// A cloud home runs nothing before its computer answers, as it can't
+/// check its log before: a send waits, the computer shows as starting, and
+/// a keystroke asks the model nothing. Then the send runs, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_waits_for_its_computer() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let c = a_cloud_turn(&mut world).await;
+    world.computer.set_state(ComputerState::Starting);
+    let (running, harness) = world.start(vec![vec![say("Again")]]).await;
+    let send = world.send(c, "again");
+    let records = world.backend.log().len();
+    let (status, client) = status(&running);
+    let ToClient::Status { computer, .. } = status else {
+        panic!("{status:?}");
+    };
+    assert_eq!(computer, ComputerState::Starting);
+    running.home.take(client, ToHome::Typing { chat: c });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(world.backend.log().len(), records);
+    assert!(harness.turns().is_empty());
+
+    world.computer.set_state(ComputerState::Ready);
+    world.answered(send).await;
+    let expected = [
+        "user: hi",
+        "assistant: Hi",
+        "user: again",
+        "assistant: Again",
+    ];
+    world.path_is(c, &expected).await;
+    world.assert_clean().await;
+    assert_eq!(harness.turns().len(), 1);
+    running.stop().await;
+    assert!(world.backend.usage().is_empty());
+}
+
+/// A halted cloud home tells its clients why, and a keystroke asks its
+/// model nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_cloud_home_says_why() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let c = a_cloud_turn(&mut world).await;
+    world.backend.truncate(world.backend.log().len() - 1);
+    let (running, _) = world.start(Vec::new()).await;
+    let said = world
+        .until("the halt in the status", |_| match status(&running) {
+            (ToClient::Status { halted, .. }, client) =>
+                halted.map(|why| (why, client)),
+            _ => None,
+        })
+        .await;
+    let (why, client) = said;
+    assert_eq!(why, HomeLog::SHORTER_LOG);
+
+    running.home.take(client, ToHome::Typing { chat: c });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    running.stop().await;
+    assert!(world.backend.usage().is_empty());
 }

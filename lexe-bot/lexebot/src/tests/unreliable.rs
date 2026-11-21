@@ -187,6 +187,7 @@ async fn a_backend_that_sends_too_much() {
 async fn an_append_the_log_never_shows() {
     let mut world = World::new(HomeKind::Cloud).await;
     let (running, _) = world.start(vec![vec![say("Lost"), say("Never")]]).await;
+    world.prompt_saved(&running).await;
     let c = chat_id();
     let mut watcher = Watcher::new(&running, c);
     world.backend.hold_after(world.backend.appended() + 2);
