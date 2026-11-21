@@ -4,7 +4,7 @@
 //! `lexebot` wraps a [`Provider`] to choose the model, set the cache key and
 //! secret and count tokens, so the harness holds one as a trait object.
 
-use std::{fmt, future, pin::Pin};
+use std::{fmt, future, pin::Pin, time::Duration};
 
 use async_trait::async_trait;
 use futures_core::Stream;
@@ -145,6 +145,12 @@ pub enum ProviderError {
     /// The connection broke.
     #[error("The model's connection broke. Try again.")]
     Transport(String),
+    /// The response said nothing for this long before its answer began.
+    #[error("The model didn't answer. Try again, or pick another model.")]
+    FirstTimeout(Duration),
+    /// The response said nothing for this long once its answer had begun.
+    #[error("The model stopped answering. Try again, or pick another model.")]
+    IdleTimeout(Duration),
     /// The endpoint refused the request.
     #[error("{}", Self::status_words(*.status, .message))]
     Status { status: u16, message: String },

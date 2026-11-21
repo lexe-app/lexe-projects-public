@@ -250,6 +250,10 @@ impl Tap {
             ProviderError::Unreachable(_) | ProviderError::Transport(_) => true,
             ProviderError::Status { status, .. } =>
                 *status == 429 || *status >= 500,
+            // The user has waited minutes already, and would wait as long
+            // again for each try.
+            ProviderError::FirstTimeout(_) | ProviderError::IdleTimeout(_) =>
+                false,
             ProviderError::TooLong(_)
             | ProviderError::AtCap(_)
             | ProviderError::NoCredit
@@ -403,6 +407,23 @@ mod test {
             };
             let events = [Ok(Event::Done(response))];
             Ok(ResponseStream::new(stream::iter(events)))
+        }
+    }
+
+    /// Fails every request with `error`, counting each.
+    struct Failing {
+        error: ProviderError,
+        sent: Mutex<u32>,
+    }
+
+    #[async_trait]
+    impl Provider for Failing {
+        async fn stream(
+            &self,
+            _: Request,
+        ) -> Result<ResponseStream, ProviderError> {
+            *self.sent.lock().unwrap() += 1;
+            Err(self.error.clone())
         }
     }
 
@@ -593,6 +614,29 @@ mod test {
         let response = tap.stream(request("glm-5-3", None)).await.unwrap();
         assert_eq!(response.response().await.unwrap().text, "Hi");
         assert_eq!(*funds.asked.lock().unwrap(), 0);
+    }
+
+    /// A request that couldn't connect, or whose connection broke, is tried
+    /// [`Tap::TRIES`] times in all, and one that timed out only once.
+    #[tokio::test]
+    async fn a_timeout_isnt_tried_again() {
+        let tries = async |error: ProviderError| {
+            let inner = Arc::new(Failing {
+                error: error.clone(),
+                sent: Mutex::new(0),
+            });
+            let funds = Arc::new(Funds::new(true));
+            let tap = capped_tap(fixed(inner.clone()), funds);
+            let failed = tap.stream(request("glm-5-3", None)).await.err();
+            assert_eq!(failed, Some(error));
+            *inner.sent.lock().unwrap()
+        };
+        let detail = || "Connection refused".to_owned();
+        let unreachable = ProviderError::Unreachable(detail());
+        assert_eq!(tries(unreachable).await, Tap::TRIES);
+        assert_eq!(tries(ProviderError::Transport(detail())).await, Tap::TRIES);
+        let timeout = ProviderError::FirstTimeout(Duration::from_secs(300));
+        assert_eq!(tries(timeout).await, 1);
     }
 
     const NEW_KEY: &str = "tk_new_0123456789abcdef";

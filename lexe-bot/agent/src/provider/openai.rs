@@ -39,13 +39,22 @@ pub struct OpenAi {
     client: reqwest::Client,
     url: String,
     key: Option<SecretString>,
+    /// [`Self::FIRST_TIMEOUT`], but in tests.
+    first_timeout: Duration,
+    /// [`Self::IDLE_TIMEOUT`], but in tests.
+    idle_timeout: Duration,
 }
 
 impl OpenAi {
     /// How long a connection may take to open.
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-    /// How long a response may go quiet.
-    const READ_TIMEOUT: Duration = Duration::from_secs(300);
+    /// How long a response may go quiet before its answer begins: from the
+    /// request to its headers, and then between reads until a chunk carries
+    /// text, reasoning or a call. A model may think in silence for minutes.
+    const FIRST_TIMEOUT: Duration = Duration::from_secs(300);
+    /// How long a response may go quiet once its answer has begun: a model
+    /// still answering sends its next chunk within seconds.
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
     /// How much of an error body goes in the error.
     const MAX_ERROR_LEN: usize = 500;
 
@@ -56,13 +65,18 @@ impl OpenAi {
     pub fn new(base_url: &str, key: Option<SecretString>) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Self::CONNECT_TIMEOUT)
-            .read_timeout(Self::READ_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("The client's TLS backend is built in");
         let base_url = base_url.trim_end_matches('/');
         let url = format!("{base_url}/chat/completions");
-        Self { client, url, key }
+        Self {
+            client,
+            url,
+            key,
+            first_timeout: Self::FIRST_TIMEOUT,
+            idle_timeout: Self::IDLE_TIMEOUT,
+        }
     }
 
     /// The request's body.
@@ -230,11 +244,16 @@ impl Provider for OpenAi {
         if let Some(key) = &self.key {
             http = http.bearer_auth(key.expose_secret());
         }
-        let response = http.send().await.map_err(Self::send_error)?;
+        let first = self.first_timeout;
+        let sent = tokio::time::timeout(first, http.send()).await;
+        let response = sent
+            .map_err(|_| ProviderError::FirstTimeout(first))?
+            .map_err(Self::send_error)?;
 
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
+            let body = tokio::time::timeout(first, response.text()).await;
+            let body = body.ok().and_then(Result::ok).unwrap_or_default();
             return Err(Self::refusal(status.as_u16(), &body));
         }
 
@@ -243,6 +262,9 @@ impl Provider for OpenAi {
             parser: Parser::new(request.model),
             events: VecDeque::new(),
             done: false,
+            begun: false,
+            first_timeout: first,
+            idle_timeout: self.idle_timeout,
         };
         Ok(ResponseStream::new(futures_util::stream::unfold(
             reading,
@@ -258,6 +280,11 @@ struct Reading<S> {
     events: VecDeque<Event>,
     /// Set once the response is whole or has failed.
     done: bool,
+    /// Set once a chunk has carried some of the answer, after which a read
+    /// may wait `idle_timeout` rather than `first_timeout`.
+    begun: bool,
+    first_timeout: Duration,
+    idle_timeout: Duration,
 }
 
 impl<S, B> Reading<S>
@@ -273,14 +300,26 @@ where
             if self.done {
                 return None;
             }
-            let parsed = match self.bytes.next().await {
-                Some(Ok(bytes)) => self.parser.push(bytes.as_ref()),
-                Some(Err(e)) =>
+            let wait = match self.begun {
+                true => self.idle_timeout,
+                false => self.first_timeout,
+            };
+            let read = tokio::time::timeout(wait, self.bytes.next());
+            let parsed = match read.await {
+                Ok(Some(Ok(bytes))) => self.parser.push(bytes.as_ref()),
+                Ok(Some(Err(e))) =>
                     Err(ProviderError::Transport(OpenAi::detail(&e))),
-                None => self.parser.end(),
+                Ok(None) => self.parser.end(),
+                Err(_) if self.begun => Err(ProviderError::IdleTimeout(wait)),
+                Err(_) => Err(ProviderError::FirstTimeout(wait)),
             };
             match parsed {
-                Ok(events) => self.events.extend(events),
+                Ok(events) => {
+                    // A chunk with only the role makes no event, so the
+                    // answer has begun only once one carries some of it.
+                    self.begun |= !events.is_empty();
+                    self.events.extend(events);
+                }
                 Err(e) => {
                     self.done = true;
                     return Some((Err(e), self));
@@ -1044,5 +1083,48 @@ mod test {
         let error = OpenAi::new(&url, None).stream(request()).await.err();
         let broken = matches!(error, Some(ProviderError::Transport(_)));
         assert!(broken, "{error:?}");
+    }
+
+    /// A response fails once quiet for too long: for the first timeout
+    /// while its headers don't come, or it sends nothing or only its role;
+    /// for the idle timeout once its answer has begun.
+    #[tokio::test]
+    async fn quiet_responses_time_out() {
+        use tokio::{net::TcpListener, time::Instant};
+
+        use crate::test_utils::endpoint::ScriptedEndpoint;
+
+        let first = Duration::from_millis(300);
+        let idle = Duration::from_millis(100);
+        let quiet = |url: &str| {
+            let mut openai = OpenAi::new(url, None);
+            openai.first_timeout = first;
+            openai.idle_timeout = idle;
+            openai
+        };
+
+        // Its connection is taken, and never answered.
+        let mute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", mute.local_addr().unwrap());
+        let started = Instant::now();
+        let error = quiet(&url).stream(request()).await.err();
+        assert_eq!(error, Some(ProviderError::FirstTimeout(first)));
+        assert!(started.elapsed() >= first);
+
+        let replies = [Reply::silent(), Reply::stall(""), Reply::stall("Hi")];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let openai = quiet(endpoint.url());
+        let timeouts = [
+            (ProviderError::FirstTimeout(first), first),
+            (ProviderError::FirstTimeout(first), first),
+            (ProviderError::IdleTimeout(idle), idle),
+        ];
+        for (timeout, wait) in timeouts {
+            let started = Instant::now();
+            let stream = openai.stream(request()).await.unwrap();
+            let error = stream.response().await.unwrap_err();
+            assert_eq!(error, timeout);
+            assert!(started.elapsed() >= wait);
+        }
     }
 }
