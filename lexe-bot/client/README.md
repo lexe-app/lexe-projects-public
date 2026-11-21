@@ -584,6 +584,8 @@ A server that can't be reached, or whose proxy answers in its place, is an
 error of kind `network` that names the server and nothing of the network:
 "Can't reach lexe.bot. Trying again." while `offline`, and "Can't reach
 lexe.bot. Try again." where nothing tries again, as for a sign-in.
+An `offline` sync tries again at once on focus or a request of the user's,
+though no sooner than 5 s after the last try they made sooner.
 The log is refused when the server's lost or changed records this device had
 read, when this device's own records come back out of the order it wrote
 them in, or in other bytes, when the log holds more than 10,000 records

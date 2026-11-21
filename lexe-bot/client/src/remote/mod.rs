@@ -134,6 +134,8 @@ struct Shared {
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the outbox's keeper that the outbox changed.
     outbox: Option<UnboundedSender<Keep>>,
+    /// Tells the sync that the user acted.
+    sync_retries: Option<UnboundedSender<()>>,
     /// The account's intents, which one task runs in turn.
     intents: Option<UnboundedSender<Job>>,
     /// Asks the task that reads the last payment started to read it now.
@@ -315,7 +317,10 @@ impl Backend for Remote {
                 ctx.command(home, Command::Send(message));
                 return;
             }
-            Effect::Ready { home, make } => return ctx.make_ready(home, make),
+            Effect::Ready { home, make } => {
+                ctx.retry_sync();
+                return ctx.make_ready(home, make);
+            }
             Effect::DeleteHome(home) => {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.delete_home(home).await })
@@ -777,11 +782,13 @@ impl Ctx {
         };
         let (outbox, changed) = mpsc::unbounded();
         let (kept, sendable) = mpsc::unbounded();
+        let (sync_retries, retries) = mpsc::unbounded();
         let mut shared = self.lock();
         if shared.epoch != me.epoch {
             return;
         }
         shared.outbox = Some(outbox);
+        shared.sync_retries = Some(sync_retries);
         shared.unlocked = Some(me);
         drop(shared);
 
@@ -789,7 +796,8 @@ impl Ctx {
         let keeper = async move { ctx.keep_outbox(changed, kept).await };
         self.spawn_task(Box::pin(keeper));
         let ctx = self.clone();
-        self.spawn_task(Box::pin(async move { ctx.sync(sendable).await }));
+        let sync = async move { ctx.sync(sendable, retries).await };
+        self.spawn_task(Box::pin(sync));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move { ctx.watch_homes().await }));
         let ctx = self.clone();
@@ -878,6 +886,7 @@ impl Ctx {
             shared.following.clear();
             shared.listed_homes = None;
             shared.outbox = None;
+            shared.sync_retries = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };
         for task in &tasks {

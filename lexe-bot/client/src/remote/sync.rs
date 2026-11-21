@@ -54,6 +54,8 @@ enum Input {
     Closed,
     /// This device wrote to the outbox.
     Outbox,
+    /// The user acted, as by focus or a request.
+    Retry,
     /// The account is no longer unlocked.
     Stop,
 }
@@ -124,6 +126,9 @@ impl Ctx {
     const MAX_READ_RESPONSE: usize =
         (8 * 1024 * 1024 + seal::MAX_RECORD_LEN).div_ceil(3) * 4
             + Self::READ_PAGE as usize * 128;
+    /// The least time between two connections to the log that the user's
+    /// acts make sooner.
+    const RETRY_GAP: Duration = Duration::from_secs(5);
     /// About how long the log's records are worked on before the platform's
     /// other work gets a turn: on the web, a UI on the same thread.
     const SLICE_MS: u64 = 10;
@@ -241,8 +246,13 @@ impl Ctx {
 
     /// Keeps the replica in step with the server's log, and appends the
     /// outbox, while the account is unlocked. `kept` says when what the
-    /// device keeps of the outbox changed.
-    pub(super) async fn sync(&self, kept: UnboundedReceiver<()>) {
+    /// device keeps of the outbox changed, and `retries` when the user
+    /// acted.
+    pub(super) async fn sync(
+        &self,
+        kept: UnboundedReceiver<()>,
+        retries: UnboundedReceiver<()>,
+    ) {
         let Ok(log_key) = self.with_keys(|keys| keys.agent.derive_log_key())
         else {
             return;
@@ -258,13 +268,16 @@ impl Ctx {
             sent: 0,
             replica: 0,
         };
-        let inputs = kept
+        let kept = kept
             .map(|()| Input::Outbox)
             .chain(stream::once(async { Input::Stop }));
+        let inputs = stream::select(kept, retries.map(|()| Input::Retry));
         let mut inputs = Box::pin(inputs);
 
         let mut backoff = Duration::from_secs(1);
         let mut rejoin = false;
+        // When, in unix milliseconds, a wait may next end for the user.
+        let mut retry_at = 0;
         while self.check_current().is_ok() {
             let connected = self.connect_log(&mut sync, &mut inputs, rejoin);
             rejoin = true;
@@ -292,17 +305,40 @@ impl Ctx {
             }
 
             // Wait to connect again: what this device writes meanwhile is
-            // kept, and sent then.
-            let mut wait = self.platform.sleep(Self::jittered(backoff));
+            // kept, and sent then. An act of the user's ends the wait sooner,
+            // though no sooner than RETRY_GAP after the last wait one ended.
+            let millis = |duration: Duration| duration.as_millis() as u64;
+            let mut until =
+                self.platform.now_ms() + millis(Self::jittered(backoff));
             loop {
-                match future::select(wait, inputs.next()).await {
+                let now = self.platform.now_ms();
+                let left = until.saturating_sub(now);
+                if left == 0 {
+                    break;
+                }
+                let sleep = self.platform.sleep(Duration::from_millis(left));
+                match future::select(sleep, inputs.next()).await {
                     Either::Left(((), _)) => break,
-                    Either::Right((Some(Input::Outbox), sleeping)) =>
-                        wait = sleeping,
+                    Either::Right((Some(Input::Outbox), _)) => (),
+                    Either::Right((Some(Input::Retry), _)) => {
+                        let at = retry_at.max(now);
+                        if at < until {
+                            until = at;
+                            retry_at = at + millis(Self::RETRY_GAP);
+                        }
+                    }
                     Either::Right(_) => return,
                 }
             }
             backoff = (backoff * 2).min(Self::MAX_BACKOFF);
+        }
+    }
+
+    /// Has the sync, if it waits to connect again, connect sooner, as the
+    /// user acted.
+    pub(super) fn retry_sync(&self) {
+        if let Some(retries) = &self.lock().sync_retries {
+            let _ = retries.unbounded_send(());
         }
     }
 
@@ -466,7 +502,7 @@ impl Ctx {
                             return Ok(Ended::Refused(error)),
                     }
                 }
-                Some(Input::Outbox) => (),
+                Some(Input::Outbox | Input::Retry) => (),
                 Some(Input::Closed) => return Ok(Ended::Closed { useful }),
                 Some(Input::Stop) | None => return Ok(Ended::Stopped),
             }

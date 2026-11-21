@@ -324,6 +324,8 @@ struct Servers {
     /// lexe.bot is down, and how its requests fail: its sockets fail to
     /// open either way.
     bot_down: Option<Down>,
+    /// The URLs of the requests lexe.bot failed while down, in order.
+    unanswered: Vec<String>,
 }
 
 /// How a request to lexe.bot fails while it is down.
@@ -2454,6 +2456,7 @@ impl Platform for TestPlatform {
             }
             let mut servers = servers.lock().unwrap();
             if let Some(down) = Servers::down(url, servers.bot_down) {
+                servers.unanswered.push(request.url.clone());
                 return down;
             }
             servers.requests += 1;
@@ -3830,6 +3833,43 @@ async fn a_session_tries_again_once_lexe_bot_is_back() {
     tokio::time::timeout(Duration::from_secs(1), online)
         .await
         .expect("Online at once");
+}
+
+/// While lexe.bot is out of reach, focus has the sync try again at once,
+/// though no sooner than 5 s after the last try it made sooner, and the
+/// sync's own tries keep their pace.
+#[tokio::test]
+async fn focus_has_the_sync_try_again_sooner() {
+    let (client, platform, mut watch) = signed_up().await;
+    tokio::time::pause();
+    platform.servers().kill_bot(Down::Unanswered);
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    let tries = || {
+        let servers = platform.servers();
+        let reads = servers.unanswered.iter();
+        reads.filter(|url| url.contains("/log/read")).count()
+    };
+    // Past a try of the sync's own, once it waits 30 s or more between.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    let before = tries();
+    while tries() == before {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let before = tries();
+
+    let focus = || client.dispatch(Intent::Focus { chat: None });
+    focus();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tries(), before + 1);
+    focus();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(tries(), before + 1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(tries(), before + 2);
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert_eq!(tries(), before + 2);
 }
 
 /// Connects the cloud home's `lexebot`, and waits until the client reaches
