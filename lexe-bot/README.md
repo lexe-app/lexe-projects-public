@@ -138,14 +138,27 @@ The log only grows.
 Every read of the backend's log, at start and at each reconnect, starts
 again at the last record the home read: a backend whose log no longer
 reaches it, or has another record there, makes the home halt.
-It runs nothing then, says so in `lexebot status` and its log, and keeps its
-replica.
-Removing the replica by hand (`rm ~/.lexe-bot/replica`) starts it over from
-the backend's log.
+It runs nothing then, and keeps its replica.
+It says why in its log, and in words for its user in `lexebot status` and
+the `status` it sends its clients.
+A client's `start_over` starts a halted home over, and a home that hasn't
+halted refuses it: the home stops, forgets what it read, and starts again
+in the same process, reading the backend's log anew and taking it as it is.
+Removing the replica by hand (`rm ~/.lexe-bot/replica`) starts a machine
+home over too, at its next start.
 A replica is stamped with the version of the reader that wrote it: a
 `lexebot` that reads the log differently, newer or older, starts it over
 too, but holds the backend to the last record the old one had.
-A cloud home keeps no replica, so it can tell only while it runs.
+A cloud home keeps no replica, but a mark on its computer of how far it
+read, in `~/.lexe-bot/log-mark-0` and `-1`, written in turn: the last
+record's sequence number and a hash chained through every record to it,
+signed with a key derived from the agent secret.
+It writes the mark before it runs a tool, as a machine home's replica holds
+the call by then, and as it stops; starting over writes both slots empty.
+As it starts, it runs nothing, and shows its computer as starting, until
+the computer answers: then it halts unless the log reaches the mark and
+hashes to it there.
+A computer with no mark that verifies starts it as a new reader.
 A backend whose reads don't go on from that record without a gap, or whose
 live log sends what isn't a record or a keepalive, is broken: the home
 says so in `lexebot status`, and reconnects with backoff.
