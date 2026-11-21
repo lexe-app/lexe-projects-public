@@ -455,6 +455,12 @@ impl ErrorView {
         }
     }
 
+    /// An act refused, as its home halted, in the words of `halt`.
+    pub(crate) fn halted(halt: &HaltView) -> Self {
+        let HaltView { title, body, .. } = halt;
+        Self::new(ErrorKind::Other, format!("{title}. {body}"))
+    }
+
     /// A checkout refused, as a Stripe subscription pays for the plan.
     pub(crate) fn card_subscription() -> Self {
         let message = "Your plan already renews on Stripe. Manage it there.";

@@ -970,6 +970,15 @@ impl AccountState {
         self.halts.contains_key(home)
     }
 
+    /// Refuses an act of the user's on `home` while its open session says
+    /// it halted, in the halt's words.
+    pub fn refuse_halted(&self, home: &HomeId) -> Result<(), ErrorView> {
+        match self.halts.get(home) {
+            Some(why) => Err(ErrorView::halted(&HaltView::new(why))),
+            None => Ok(()),
+        }
+    }
+
     /// What the agent is doing in `chat`: as its home reports it, or else
     /// as the log has its turn, which may wait for the user at a gated call
     /// while its home sleeps.

@@ -666,6 +666,8 @@ impl Account {
         if matches!(intent, Intent::Focus { .. } | Intent::Send { .. }) {
             state.arm_typing();
         }
+        // A rewind's text for its composer, unless the rewind is refused.
+        let mut composer = None;
         let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
                 let chat = chat.as_deref().map(|chat| state.known_chat(chat));
@@ -712,7 +714,7 @@ impl Account {
                 let Payload::User { text, .. } = &node.payload else {
                     unreachable!("A user node");
                 };
-                once.push(Update::Composer {
+                composer = Some(Update::Composer {
                     chat: chat.to_string(),
                     text: text.clone(),
                 });
@@ -995,6 +997,7 @@ impl Account {
                 grants,
             } => {
                 let home = state.known_home(&home)?;
+                state.refuse_halted(&home)?;
                 return state.connect_home(home, provider, grants);
             }
             Intent::DismissConnection { home } => {
@@ -1039,6 +1042,12 @@ impl Account {
             | Intent::CancelEmailChange
             | Intent::RemoveEmail => unreachable!("The session's intents"),
         };
+        // A halted home runs nothing until it starts over, so it is asked
+        // nothing but to disconnect.
+        if !matches!(request, Request::Disconnect { .. }) {
+            state.refuse_halted(&home)?;
+        }
+        once.extend(composer);
         // A request of the user's takes effect only once its home has
         // answered, so it wakes the home, and is the user's use, which makes
         // a computer.

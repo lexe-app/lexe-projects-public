@@ -372,6 +372,10 @@ more.
 
 An intent that names an unknown chat, node, home or routine gives an `error`
 update.
+While a home is `halted`, `connect` on it, and each intent that would write
+a request to it but `disconnect`, give an `error` update in its `halt`'s
+words, the `title` then the `body`, and write nothing. `stop`, `focus`,
+`typing`, `open_chat` and its files still go to it.
 Where the server asks for an invite, `sign_up` without a good one ends
 `signed_out` with an error of kind `invite`.
 A request of the user's to a cloud home wakes it, as none takes effect
@@ -483,9 +487,10 @@ A home whose session's status says it halted, having found the server's log
 other than it read or past one of its limits, shows `halted` in place of
 `online`, with `halt` in the core's words: a `title`, a `body` that gives the
 home's words for why, then what starting over does, the `action` that starts
-it over, and the `confirm` a UI asks first. A request sent to it waits, and
-its chat's `run` shows `halted`. The device forgets a halt as the session
-ends, so a cloud home asleep shows `asleep`, halted or not, until it wakes.
+it over, and the `confirm` a UI asks first. A request sent before it halted
+waits, and its chat's `run` shows `halted`. The device forgets a halt as the
+session ends, so a cloud home asleep shows `asleep`, halted or not, until it
+wakes.
 Once `sync` is `live` again, the homes are read at once, and each cloud home
 that a send or an approval waits on, unless listed connected, is woken as
 `focus` would; one nobody waits on stays `asleep`.

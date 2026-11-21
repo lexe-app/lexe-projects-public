@@ -1,5 +1,5 @@
-//! A home that halted: how it and what waits for it show, and starting it
-//! over.
+//! A home that halted: how it and what waits for it show, starting it over,
+//! and what the client refuses it.
 
 use super::*;
 use crate::view::HaltView;
@@ -192,4 +192,141 @@ async fn shows_a_refused_start_over_as_the_home_is() {
         .until("asleep", state_is(cloud, HomeState::Asleep))
         .await;
     assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// Each act that would ask something new of a halted home is refused in the
+/// halt's words, and writes nothing; a watch, a stop, a listing of its files
+/// and a disconnect still go.
+#[tokio::test]
+async fn refuses_new_acts_on_a_halted_home() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let (chat, call) = writer.routine_waits(&mut platform.servers(), cloud);
+    let model = writer.read(&platform.servers());
+    let user = model.node(&call).unwrap().node.parent.unwrap();
+    let routine = model.routines().next().unwrap().id;
+    let connection = Connection {
+        id: ConnectionId::from_array([1; 16]),
+        home: cloud,
+        provider: WireProvider::Google,
+        address: "user@gmail.com".to_owned(),
+        grants: vec![WireGrant::Mail],
+        state: WireConnectionState::Connected,
+    };
+    let body = Body::Connection {
+        connection: connection.clone(),
+        re: None,
+    };
+    writer.write(&mut platform.servers(), cloud.into(), body);
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    sends.lock().unwrap().push(status(Some(CHANGED_LOG)));
+    let halted = state_is(cloud, halted_home());
+    let connected = |w: &Watch| {
+        let home = w.homes.iter().find(|h| h.id == cloud.to_string());
+        home.is_some_and(|home| !home.connections.is_empty())
+    };
+    watch.until("halted", |w| halted(w) && connected(w)).await;
+
+    let logged = || platform.servers().logs[&writer.account].len();
+    let before = logged();
+    let errors = watch.errors.len();
+    let (home, chat_id) = (cloud.to_string(), chat.to_string());
+    let refused = [
+        send(Some(chat)),
+        send(None),
+        Intent::Edit {
+            chat: chat_id.clone(),
+            node: user.to_string(),
+            text: "Edited".to_owned(),
+        },
+        Intent::Regenerate {
+            chat: chat_id.clone(),
+            node: call.to_string(),
+        },
+        Intent::Rewind {
+            chat: chat_id.clone(),
+            node: user.to_string(),
+        },
+        Intent::ShowBranch {
+            chat: chat_id.clone(),
+            node: call.to_string(),
+        },
+        Intent::Fork {
+            chat: chat_id.clone(),
+            node: None,
+        },
+        Intent::Rename {
+            chat: chat_id.clone(),
+            title: "Renamed".to_owned(),
+        },
+        Intent::SetModel {
+            chat: chat_id.clone(),
+            model: "glm-5.3".to_owned(),
+        },
+        Intent::Approve {
+            chat: chat_id.clone(),
+            call: call.to_string(),
+            allow: true,
+        },
+        Intent::SaveRoutine {
+            id: Some(routine.to_string()),
+            home: home.clone(),
+            schedule: ScheduleView::At {
+                at: 1_800_000_000_000,
+            },
+            prompt: "Later".to_owned(),
+            chat: None,
+            enabled: false,
+            auto: false,
+        },
+        Intent::DeleteRoutine {
+            id: routine.to_string(),
+        },
+        Intent::Connect {
+            home: home.clone(),
+            provider: ConnectionProvider::Google,
+            grants: vec![Grant::Mail],
+        },
+    ];
+    let n = refused.len();
+    for intent in refused {
+        client.dispatch(intent);
+    }
+    watch
+        .until("refused", |w| w.errors.len() >= errors + n)
+        .await;
+    let HaltView { title, body, .. } = halt();
+    let words = ErrorView::new(ErrorKind::Other, format!("{title}. {body}"));
+    assert_eq!(watch.errors[errors..], vec![words; n]);
+
+    client.dispatch(Intent::OpenChat {
+        chat: Some(chat_id.clone()),
+    });
+    client.dispatch(Intent::Stop { chat: chat_id });
+    client.dispatch(Intent::ListFiles {
+        home: home.clone(),
+        path: String::new(),
+    });
+    client.dispatch(Intent::Disconnect {
+        home,
+        connection: connection.id.to_string(),
+    });
+    let went = || {
+        let received = received.lock().unwrap();
+        received.contains(&ToHome::Watch { chat: Some(chat) })
+            && received.contains(&ToHome::Stop { chat })
+            && received
+                .iter()
+                .any(|message| matches!(message, ToHome::ListFiles { .. }))
+    };
+    poll_until("sent", async || went()).await;
+    poll_until("the disconnect", async || logged() > before).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(logged(), before + 1);
+    let model = writer.read(&platform.servers());
+    let disconnect = model
+        .pending(&cloud)
+        .any(|pending| matches!(pending.request, Request::Disconnect { .. }));
+    assert!(disconnect);
 }
