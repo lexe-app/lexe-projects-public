@@ -343,8 +343,11 @@ impl Ctx {
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {
             ctx.keep_session(home, epoch, rx).await;
+            // Its sender is closed, unless another session took its place.
             let mut shared = ctx.lock();
-            if shared.epoch == epoch {
+            let ended =
+                shared.sessions.get(&home).is_some_and(|tx| tx.is_closed());
+            if ended {
                 shared.sessions.remove(&home);
             }
         }));
@@ -381,6 +384,24 @@ impl Ctx {
     pub(super) fn is_starting(&self, home: HomeId) -> bool {
         let by = self.lock().starting.get(&home).copied();
         by.is_some_and(|by| self.platform.now_ms() < by)
+    }
+
+    /// Ends `home`'s session of `epoch`, which didn't connect, and returns
+    /// whether this client had started the home, or `None` if the home is
+    /// still starting. A wake on another thread may expect the home to start
+    /// and connect it at any moment, so its start is read and the session
+    /// ended under one lock. The wake then finds either the home starting,
+    /// for this session to try again, or no session, and opens one.
+    fn end_unconnected(&self, home: HomeId, epoch: u64) -> Option<bool> {
+        let now = self.platform.now_ms();
+        let mut shared = self.lock();
+        if shared.starting.get(&home).is_some_and(|&by| now < by) {
+            return None;
+        }
+        if shared.epoch == epoch {
+            shared.sessions.remove(&home);
+        }
+        Some(shared.starting.remove(&home).is_some())
     }
 
     /// Shows `state` for `home`, whose session ended for good, unless a wake
@@ -437,23 +458,21 @@ impl Ctx {
             self.update_account(|account| account.state.session_ended(home));
             match ended {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
-                Ok(Ended::NotConnected) if self.is_starting(home) => {
-                    let retry = start_retry
-                        .map_or(Self::START_RETRY, |retry| {
-                            (retry * 2).min(Self::START_RETRY_MAX)
-                        });
-                    start_retry = Some(retry);
-                    self.wait_for_start(home, retry).await;
-                    continue;
-                }
                 Ok(Ended::NotConnected) => {
+                    let Some(started) = self.end_unconnected(home, epoch)
+                    else {
+                        let retry = start_retry
+                            .map_or(Self::START_RETRY, |retry| {
+                                (retry * 2).min(Self::START_RETRY_MAX)
+                            });
+                        start_retry = Some(retry);
+                        self.wait_for_start(home, retry).await;
+                        continue;
+                    };
                     // One this client started, whose session never opened
                     // in the time it had, failed to start, unless it shows
                     // a reason already.
-                    let started = self.lock().starting.remove(&home);
-                    if started.is_some()
-                        && !self.lock().failed_starts.contains(&home)
-                    {
+                    if started && !self.lock().failed_starts.contains(&home) {
                         let error = "The home started but did not connect";
                         let error = ErrorView::new(ErrorKind::Other, error);
                         return self.fail_start(home, error);
