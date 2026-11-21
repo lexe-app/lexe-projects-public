@@ -38,7 +38,10 @@ use lexe_bot_core::{
     keys::{KdfParams, SealedSeed},
     log::HomeKind,
 };
-use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_crypto::{
+    ed25519,
+    rng::{RngExt, SysRng},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -439,6 +442,13 @@ impl Ctx {
     /// How long a socket may say nothing before it is taken for dead: two of
     /// the backend's keepalives.
     const READ_IDLE: Duration = Duration::from_secs(60);
+
+    /// A random wait from half of `backoff` to all of it, so that clients
+    /// that lost the server together connect again apart.
+    fn jittered(backoff: Duration) -> Duration {
+        let half = backoff / 2;
+        half + half.mul_f64(SysRng::new().gen_f64())
+    }
 
     // --- The lease --- //
 

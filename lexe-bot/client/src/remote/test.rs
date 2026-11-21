@@ -7686,6 +7686,18 @@ fn keeps_an_error_apart_from_its_view() {
     assert_eq!(later.view(), ErrorView::new(ErrorKind::Other, "Later"));
 }
 
+/// A wait to connect again lasts a random time from half its backoff to
+/// all of it.
+#[test]
+fn reconnects_wait_at_random() {
+    let backoff = Duration::from_secs(8);
+    let waits = (0..200)
+        .map(|_| Ctx::jittered(backoff))
+        .collect::<BTreeSet<_>>();
+    assert!(waits.iter().all(|w| backoff / 2 <= *w && *w <= backoff));
+    assert!(waits.len() > 1, "{waits:?}");
+}
+
 /// Every sample log of the core's reads, through this client's sync, to
 /// the summary beside it, and again from the replica, which kept only the
 /// hashes of the records that were dropped or not counted.

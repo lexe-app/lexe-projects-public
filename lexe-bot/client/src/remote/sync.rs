@@ -277,7 +277,7 @@ impl Ctx {
 
             // Wait to connect again: what this device writes meanwhile is
             // kept, and sent then.
-            let mut wait = self.platform.sleep(backoff);
+            let mut wait = self.platform.sleep(Self::jittered(backoff));
             loop {
                 match future::select(wait, inputs.next()).await {
                     Either::Left(((), _)) => break,

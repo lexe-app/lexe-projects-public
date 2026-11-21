@@ -480,7 +480,7 @@ impl Ctx {
                 Err(_) => (),
             }
             start_retry = None;
-            self.platform.sleep(backoff).await;
+            self.platform.sleep(Self::jittered(backoff)).await;
             backoff = (backoff * 2).min(Self::MAX_BACKOFF);
         }
     }
