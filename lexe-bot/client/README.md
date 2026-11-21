@@ -453,6 +453,8 @@ One client at a time has the account on a device, a tab or a window, so that
 no two write as the same device: another shows `open_elsewhere`, and does
 nothing until `use_here`, which on the web asks the one that has it to lock
 and let go. Natively, where processes can't ask, it only tries again.
+A client that let go, as a dropped one does, keeps nothing more on the
+device.
 A client that can't read what the device keeps, a browser without Web Locks,
 which can't keep the account to one tab, or a native client that failed on a
 bug shows `failed`, with the error, and ignores every intent; restarting it,

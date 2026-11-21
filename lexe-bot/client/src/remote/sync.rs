@@ -235,7 +235,7 @@ impl Ctx {
         let mark = stamp.mark.into_iter().chain(last).max_by_key(|m| m.seq);
         let kept = Stamp { mark, ..stamp };
         self.keep_json(Self::REPLICA, Some(&kept)).await?;
-        self.platform.clear_log().await?;
+        self.write(|p| p.clear_log()).await?;
         let stamp = Stamp {
             version: REPLICA_VERSION,
             mark,
@@ -623,10 +623,7 @@ impl Ctx {
             .skip_while(|kept| kept.seq <= sync.replica)
             .collect::<Vec<_>>();
         let replica = unkept.last().map_or(sync.replica, |kept| kept.seq);
-        // A client that's gone, or an account signed out, appends nothing,
-        // as the replica may be another account's by now.
-        self.check_current()?;
-        self.platform.append_log(unkept).await?;
+        self.write(|p| p.append_log(unkept)).await?;
         sync.replica = replica;
         self.update_account(|account| account.state.replica_bytes += bytes);
         // The log may have taken records of the outbox, which the device then

@@ -137,20 +137,23 @@ impl Ctx {
         writes.push((Self::OUTBOX.to_owned(), Some(json)));
         let taken = stored.ns.iter().filter(|n| !index.ns.contains(n));
         writes.extend(taken.map(|n| (helpers::key(*n), None)));
-        if let Err(e) = self.platform.store_all(writes).await {
-            let message = match new.first() {
-                Some(mine) => {
-                    let what = account::describe(&mine.record.body);
-                    format!("Not saved yet, so not sent: {what}: {e}")
-                }
-                None => format!("Not saved: {e}"),
-            };
-            return Err(TaskError::Other(ErrorView::new(
-                ErrorKind::Other,
-                message,
-            )));
+        match self.write(|p| p.store_all(writes)).await {
+            Ok(()) => *stored = index,
+            Err(TaskError::Stopped) => return Err(TaskError::Stopped),
+            Err(e) => {
+                let message = match new.first() {
+                    Some(mine) => {
+                        let what = account::describe(&mine.record.body);
+                        format!("Not saved yet, so not sent: {what}: {e}")
+                    }
+                    None => format!("Not saved: {e}"),
+                };
+                return Err(TaskError::Other(ErrorView::new(
+                    ErrorKind::Other,
+                    message,
+                )));
+            }
         }
-        *stored = index;
 
         self.update_account(|account| {
             let outbox = account.state.outbox.iter_mut();
@@ -184,7 +187,8 @@ impl Ctx {
         };
         let records = index.ns.iter().map(|n| (helpers::key(*n), None));
         let deletes = records.chain([(Self::OUTBOX.to_owned(), None)]);
-        self.platform.store_all(deletes.collect()).await?;
+        let deletes = deletes.collect();
+        self.write(|p| p.store_all(deletes)).await?;
         Ok(index.ns.len())
     }
 

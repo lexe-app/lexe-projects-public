@@ -539,7 +539,7 @@ impl Ctx {
         let json =
             unfinished.map(|u| serde_json::to_vec(u).expect("Serializes"));
         let some = json.is_some();
-        self.platform.store(Self::SIGN_UP.into(), json).await?;
+        self.write(|p| p.store(Self::SIGN_UP.into(), json)).await?;
         self.update(|state| state.sign_up_unfinished = some);
         Ok(())
     }
@@ -977,8 +977,8 @@ impl Ctx {
             });
             return;
         };
-        let deleted = self.platform.store_secret(Self::SEED.into(), None);
-        let error = deleted.await.err().map(|e| TaskError::from(e).view());
+        let deleted = self.write(|p| p.store_secret(Self::SEED.into(), None));
+        let error = deleted.await.err().map(|e| e.view());
         self.set_session(Session::Locked {
             number: account.number,
             error,

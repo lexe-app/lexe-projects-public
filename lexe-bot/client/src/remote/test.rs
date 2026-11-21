@@ -8533,6 +8533,42 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
     watch.until("refused", refused).await;
 }
 
+/// A client dropped while it unlocks keeps nothing after: the replica it
+/// was to rebuild, which the next client reads, stays as it was.
+#[tokio::test]
+async fn a_dropped_unlock_keeps_nothing() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    poll_until("the replica", async || {
+        platform.native.last_log().await.unwrap().is_some()
+    })
+    .await;
+    drop(watch);
+    drop(client);
+
+    // A stamp of another version has the unlock rebuild the replica, once
+    // the held load of the stamp is answered.
+    let stamp = json!({ "version": REPLICA_VERSION + 1, "mark": null });
+    let stamp = serde_json::to_vec(&stamp).unwrap();
+    let native = &platform.native;
+    native
+        .store("replica".into(), Some(stamp.clone()))
+        .await
+        .unwrap();
+    let last = native.last_log().await.unwrap();
+    let (asked, release) = platform.hold_load("replica");
+    let client = Client::new(config(), platform.clone());
+    let asked = tokio::time::timeout(WAIT, asked).await;
+    asked.expect("No unlock").unwrap();
+    drop(client);
+    release.send(()).unwrap();
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(native.load("replica".into()).await.unwrap(), Some(stamp));
+    assert_eq!(native.last_log().await.unwrap(), last);
+}
+
 /// An account kept that doesn't read, as a later build may write it, fails
 /// the client, which offers a reset; `reset_device` then forgets all that
 /// the device kept and signs out. Before that, a reset does nothing.

@@ -669,14 +669,14 @@ impl Ctx {
                     | TenantState::Starting
                     | TenantState::Unknown => continue,
                     TenantState::Running => {
-                        let stored = ctx
-                            .platform
-                            .store(Self::disk_key(disk), Some(vec![1]));
+                        let mark = Self::disk_key(disk);
+                        let stored =
+                            ctx.write(|p| p.store(mark, Some(vec![1])));
                         match stored.await {
                             // A check that ran before the disk opened found
                             // it never opened; the deposit may be left now.
                             Ok(()) => ctx.keep_deposit(),
-                            Err(e) => ctx.error(e.into()),
+                            Err(e) => ctx.error(e),
                         }
                     }
                     TenantState::Failed { message } => {
@@ -798,8 +798,7 @@ impl Ctx {
         floor: &Floor,
     ) -> Result<(), TaskError> {
         let json = serde_json::to_vec(floor).expect("A floor serializes");
-        self.platform.store(floor_key(log), Some(json)).await?;
-        Ok(())
+        self.write(|p| p.store(floor_key(log), Some(json))).await
     }
 
     /// Sets how `home` shows.

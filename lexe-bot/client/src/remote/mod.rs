@@ -633,8 +633,7 @@ impl Ctx {
     async fn new_device(&self) -> Result<Device, TaskError> {
         let device = Device::from_rng(&mut SysRng::new());
         let json = serde_json::to_vec(&device).expect("A device serializes");
-        self.platform
-            .store_secret(Self::DEVICE.into(), Some(json))
+        self.write(|p| p.store_secret(Self::DEVICE.into(), Some(json)))
             .await?;
         Ok(device)
     }
@@ -642,7 +641,7 @@ impl Ctx {
     /// Deletes everything the device keeps, then gives it a new identity, as
     /// the last was the account's.
     async fn clear_device(&self) -> Result<(), TaskError> {
-        self.platform.clear().await?;
+        self.write(|p| p.clear()).await?;
         let device = self.new_device().await?;
         self.lock().device = Some(device);
         Ok(())
@@ -667,8 +666,7 @@ impl Ctx {
         account: &StoredAccount,
     ) -> Result<(), TaskError> {
         let json = serde_json::to_vec(account).expect("Accounts serialize");
-        self.platform
-            .store(Self::ACCOUNT.into(), Some(json))
+        self.write(|p| p.store(Self::ACCOUNT.into(), Some(json)))
             .await?;
         self.lock().account = Some(account.clone());
         Ok(())
@@ -685,8 +683,7 @@ impl Ctx {
         self.check_epoch(epoch)?;
         if self.platform.keeps_secrets() {
             let seed = keys.seed_bytes().to_vec();
-            self.platform
-                .store_secret(Self::SEED.into(), Some(seed))
+            self.write(|p| p.store_secret(Self::SEED.into(), Some(seed)))
                 .await?;
         }
         self.check_epoch(epoch)
@@ -709,8 +706,30 @@ impl Ctx {
         value: Option<&T>,
     ) -> Result<(), TaskError> {
         let json = value.map(|value| serde_json::to_vec(value).expect("JSON"));
-        self.platform.store(key.to_owned(), json).await?;
-        Ok(())
+        self.write(|p| p.store(key.to_owned(), json)).await
+    }
+
+    /// Asks `ask` of what the device keeps while this client holds the
+    /// lease and this task's account, if any, is still unlocked. Letting
+    /// go, as a dropped client does, and a lock or a sign-out take the lock
+    /// this checks and asks under. So the next client's reads and clears,
+    /// and a sign-out's clear, are asked after every write that passed.
+    async fn write<T>(
+        &self,
+        ask: impl FnOnce(
+            &dyn Platform,
+        ) -> BoxFuture<'static, Result<T, PlatformError>>,
+    ) -> Result<T, TaskError> {
+        let asked = {
+            let shared = self.lock();
+            let overtaken =
+                self.me.as_ref().is_some_and(|me| me.epoch != shared.epoch);
+            if shared.lease.is_none() || overtaken {
+                return Err(TaskError::Stopped);
+            }
+            ask(self.platform.as_ref())
+        };
+        Ok(asked.await?)
     }
 
     // --- The client --- //
@@ -749,8 +768,11 @@ impl Ctx {
     ) {
         let read = async {
             let opened = self.open(account, keys, epoch)?;
-            let mut account = self.read_replica(opened).await?;
-            if let Some(top_up) = self.kept_top_up(account.number).await? {
+            // As the opened account's, the read keeps nothing once a lock
+            // or a sign-out overtakes the unlock.
+            let ctx = self.with_me(Some(Unlocked::of(&opened)));
+            let mut account = ctx.read_replica(opened).await?;
+            if let Some(top_up) = ctx.kept_top_up(account.number).await? {
                 account.state.kept_top_up(top_up);
             }
             Ok(account)
