@@ -2292,6 +2292,9 @@ struct TestPlatform {
     tabs: OtherTabs,
     /// Every value stored, secret or not, in order.
     written: Mutex<Vec<Vec<u8>>>,
+    /// Entries appended to the replica as its last entry is next read, as a
+    /// task of a dropped client might append them.
+    late_appends: Mutex<Vec<Kept>>,
 }
 
 /// What other tabs do to [`TestPlatform`]'s storage, as on the web.
@@ -2478,7 +2481,12 @@ impl Platform for TestPlatform {
     fn last_log(
         &self,
     ) -> BoxFuture<'static, Result<Option<Kept>, PlatformError>> {
-        self.native.last_log()
+        let late = std::mem::take(&mut *self.late_appends.lock().unwrap());
+        let native = self.native.clone();
+        Box::pin(async move {
+            native.append_log(late).await?;
+            native.last_log().await
+        })
     }
 
     fn append_log(
@@ -2758,6 +2766,7 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
         clearing: Clearing::default(),
         tabs: OtherTabs::default(),
         written: Mutex::default(),
+        late_appends: Mutex::default(),
     });
     (Client::new(config, platform.clone()), platform)
 }
@@ -2863,6 +2872,7 @@ async fn sign_in_elsewhere_with(
         clearing: Clearing::default(),
         tabs: OtherTabs::default(),
         written: Mutex::default(),
+        late_appends: Mutex::default(),
     });
     let client = Client::new(config, platform.clone());
     let mut watch = Watch::new(&client);
@@ -7557,6 +7567,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         clearing: Clearing::default(),
         tabs: OtherTabs::default(),
         written: Mutex::default(),
+        late_appends: Mutex::default(),
     });
     {
         let mut servers = other.servers();
@@ -7925,6 +7936,61 @@ async fn stays_refused_across_a_restart() {
     assert_eq!(platform.servers().logs[&number].len(), 1);
 }
 
+/// A client reads the log on from what its model read of the replica, so
+/// that it skips none of the entries that a dropped client's task appended
+/// to the replica in between.
+#[tokio::test]
+async fn reads_on_from_what_the_model_read() {
+    let (client, platform, watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let logged = platform.servers().logs[&number].len() as u64;
+    poll_until("the replica", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == logged)
+    })
+    .await;
+    drop(watch);
+    drop(client);
+
+    // A chat, answered, that the server took after the replica was read.
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let request = Request::NewChat {
+        chat,
+        text: "Hi".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+    };
+    let body = Body::Request {
+        home,
+        chat: None,
+        request,
+        run: None,
+    };
+    let late = {
+        let mut servers = platform.servers();
+        servers.live.clear();
+        writer.write(&mut servers, Writer::device(), body);
+        writer.answer(&mut servers, home);
+        let late = servers.logs[&number][logged as usize..].iter();
+        late.map(|entry| Kept {
+            seq: entry.seq,
+            at: entry.at,
+            data: KeptData::Signed(entry.data.0.clone()),
+        })
+        .collect::<Vec<_>>()
+    };
+    *platform.late_appends.lock().unwrap() = late;
+
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let id = chat.to_string();
+    watch
+        .until("the chat", |w| w.chats.iter().any(|c| c.id == id))
+        .await;
+}
+
 /// A refusal that a later build kept, of a kind this one doesn't know,
 /// loads as `other`: the log stays refused, and nothing stops.
 #[tokio::test]
@@ -8226,6 +8292,7 @@ async fn resets_a_store_a_newer_build_laid_out() {
         clearing: Clearing::default(),
         tabs: OtherTabs::default(),
         written: Mutex::default(),
+        late_appends: Mutex::default(),
     });
     let client = Client::new(config(), platform.clone());
     let mut watch = Watch::new(&client);
@@ -8785,6 +8852,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         clearing: Clearing::default(),
         tabs: OtherTabs::default(),
         written: Mutex::default(),
+        late_appends: Mutex::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);
@@ -9073,6 +9141,7 @@ async fn one_client_at_a_time() {
         clearing: Clearing::default(),
         tabs: OtherTabs::default(),
         written: Mutex::default(),
+        late_appends: Mutex::default(),
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);

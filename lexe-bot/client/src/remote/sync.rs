@@ -93,6 +93,9 @@ struct Sync {
     log_key: LogKey,
     /// The `n` after this device's last appended record.
     sent: u64,
+    /// The replica's last entry's sequence number, as this task last read
+    /// or appended it.
+    replica: u64,
 }
 
 impl Ctx {
@@ -250,7 +253,11 @@ impl Ctx {
                 return self.set_sync(SyncState::Refused { error: kept.view() }),
             Err(e) => return self.error(e),
         }
-        let mut sync = Sync { log_key, sent: 0 };
+        let mut sync = Sync {
+            log_key,
+            sent: 0,
+            replica: 0,
+        };
         let inputs = kept
             .map(|()| Input::Outbox)
             .chain(stream::once(async { Input::Stop }));
@@ -306,9 +313,17 @@ impl Ctx {
         // The server's log must hold the replica's last entry, unchanged, or
         // while the replica is rebuilt, the last of the one it replaced.
         let last = self.platform.last_log().await?;
-        let mut seq = last.as_ref().map_or(0, |last| last.seq);
-        let mark = self.read_account(|account| account.state.mark)?;
+        sync.replica = last.as_ref().map_or(0, |last| last.seq);
+        let (model, mark) = self.read_account(|account| {
+            (account.state.model.seq(), account.state.mark)
+        })?;
         let anchor = mark.or_else(|| last.as_ref().map(helpers::mark));
+
+        // A task of a client before this one on the device may have appended
+        // to the replica after the model read it, and an append that failed
+        // leaves the replica behind the model. So read on from where both
+        // reach.
+        let mut seq = model.min(sync.replica);
         let after = anchor.map_or(0, |anchor| anchor.seq.saturating_sub(1));
         let path = format!("/log/read?after={after}&limit=1");
         let read = self
@@ -447,7 +462,7 @@ impl Ctx {
     /// log refused stays out of the replica, with what follows it.
     async fn take_entries(
         &self,
-        sync: &Sync,
+        sync: &mut Sync,
         mut seq: u64,
         latest: u64,
         entries: Vec<LogEntry>,
@@ -548,7 +563,15 @@ impl Ctx {
         let kept = kept.collect::<Vec<_>>();
         let bytes =
             kept.iter().map(|kept| kept.data.size() as u64).sum::<u64>();
-        self.platform.append_log(kept).await?;
+        // Those the replica holds already, as a client before this one
+        // appended them, count but aren't appended again.
+        let unkept = kept
+            .into_iter()
+            .skip_while(|kept| kept.seq <= sync.replica)
+            .collect::<Vec<_>>();
+        let replica = unkept.last().map_or(sync.replica, |kept| kept.seq);
+        self.platform.append_log(unkept).await?;
+        sync.replica = replica;
         self.update_account(|account| account.state.replica_bytes += bytes);
         // The log may have taken records of the outbox, which the device then
         // keeps no more.
@@ -895,7 +918,11 @@ mod bench {
         client
             .inner()
             .update(|state| state.session = Session::Ready(account()));
-        let sync = Sync { log_key, sent: 0 };
+        let mut sync = Sync {
+            log_key,
+            sent: 0,
+            replica: 0,
+        };
         let ctx = ctx.with_me(Some(Unlocked {
             epoch: 0,
             keys: Arc::new(Keys::from_seed_bytes(SEED)),
@@ -904,7 +931,8 @@ mod bench {
         let start = js_sys::Date::now();
         let mut seq = 0;
         for batch in entries.chunks(Ctx::LIVE_BATCH) {
-            let took = ctx.take_entries(&sync, seq, RECORDS, batch.to_vec());
+            let batch = batch.to_vec();
+            let took = ctx.take_entries(&mut sync, seq, RECORDS, batch);
             let Ok(Took::Up(up)) = took.await else {
                 panic!("Not taken");
             };
