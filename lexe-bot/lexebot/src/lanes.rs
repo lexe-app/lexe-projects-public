@@ -382,7 +382,7 @@ impl ChatLane {
             Ok(TurnEnd::Stopped) => Outcome::Stopped,
             Err(HarnessError::NoCredit) => Outcome::NoCredit,
             Err(error) => {
-                tracing::warn!("A turn of chat {chat} failed: {error}");
+                tracing::warn!("A turn of chat {chat} failed: {error:?}");
                 let message = error.to_string();
                 Outcome::Failed { message }
             }

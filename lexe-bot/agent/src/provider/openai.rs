@@ -15,6 +15,8 @@
 
 use std::{
     collections::{HashSet, VecDeque},
+    error::Error as _,
+    iter,
     pin::Pin,
     time::Duration,
 };
@@ -172,14 +174,20 @@ impl OpenAi {
     /// body itself, shortened.
     fn error_message(body: &str) -> String {
         let json = serde_json::from_str::<Value>(body).ok();
-        let message = json.as_ref().and_then(|json| {
-            let error = json.get("error").unwrap_or(json);
-            error
-                .get("message")
-                .and_then(Value::as_str)
-                .or_else(|| error.as_str())
-        });
-        let message = message.unwrap_or(body).trim();
+        let error = json.as_ref().map(|json| json.get("error").unwrap_or(json));
+        let message = error.and_then(Self::message_in).unwrap_or(body);
+        Self::shorten(message)
+    }
+
+    /// The message in an error object: its `message`, or the error itself.
+    fn message_in(error: &Value) -> Option<&str> {
+        let message = error.get("message").and_then(Value::as_str);
+        message.or_else(|| error.as_str())
+    }
+
+    /// `message`, trimmed and cut at [`Self::MAX_ERROR_LEN`] characters.
+    fn shorten(message: &str) -> String {
+        let message = message.trim();
         match message.char_indices().nth(Self::MAX_ERROR_LEN) {
             Some((end, _)) => {
                 let kept = &message[..end];
@@ -187,6 +195,22 @@ impl OpenAi {
             }
             None => message.to_owned(),
         }
+    }
+
+    /// Why a request couldn't be sent: no connection was made, or the one
+    /// made broke.
+    fn send_error(e: reqwest::Error) -> ProviderError {
+        match e.is_connect() {
+            true => ProviderError::Unreachable(Self::detail(&e)),
+            false => ProviderError::Transport(Self::detail(&e)),
+        }
+    }
+
+    /// `e` and its causes, such as a refused connection, which reqwest's own
+    /// words leave out.
+    fn detail(e: &reqwest::Error) -> String {
+        let causes = iter::successors(e.source(), |&cause| cause.source());
+        causes.fold(e.to_string(), |detail, cause| format!("{detail}: {cause}"))
     }
 }
 
@@ -206,9 +230,7 @@ impl Provider for OpenAi {
         if let Some(key) = &self.key {
             http = http.bearer_auth(key.expose_secret());
         }
-        let transport =
-            |e: reqwest::Error| ProviderError::Transport(e.to_string());
-        let response = http.send().await.map_err(transport)?;
+        let response = http.send().await.map_err(Self::send_error)?;
 
         let status = response.status();
         if !status.is_success() {
@@ -253,7 +275,8 @@ where
             }
             let parsed = match self.bytes.next().await {
                 Some(Ok(bytes)) => self.parser.push(bytes.as_ref()),
-                Some(Err(e)) => Err(ProviderError::Transport(e.to_string())),
+                Some(Err(e)) =>
+                    Err(ProviderError::Transport(OpenAi::detail(&e))),
                 None => self.parser.end(),
             };
             match parsed {
@@ -328,10 +351,7 @@ impl Parser {
         match self.response.take() {
             Some(response) if response.stop.is_some() =>
                 events.push(Event::Done(response.finish())),
-            Some(_) =>
-                return Err(ProviderError::Response(
-                    "It ended early".to_owned(),
-                )),
+            Some(_) => return Err(ProviderError::EndedEarly),
             None => (),
         }
         Ok(events)
@@ -374,8 +394,7 @@ impl Parser {
             "[DONE]" => {
                 let response = self.response.take().expect("Checked above");
                 if response.stop.is_none() {
-                    let msg = "It ended without a stop reason";
-                    return Err(ProviderError::Response(msg.to_owned()));
+                    return Err(ProviderError::EndedEarly);
                 }
                 events.push(Event::Done(response.finish()));
                 Ok(())
@@ -407,8 +426,9 @@ impl Assembler {
             ProviderError::Response(format!("A chunk doesn't parse: {e}"))
         })?;
         if let Some(error) = chunk.error {
-            let message = OpenAi::error_message(&error.to_string());
-            return Err(ProviderError::Response(message));
+            let message = OpenAi::message_in(&error).map(OpenAi::shorten);
+            let message = message.filter(|message| !message.is_empty());
+            return Err(ProviderError::Failed(message));
         }
         if let Some(usage) = chunk.usage {
             self.usage = Some(usage.into());
@@ -645,6 +665,20 @@ mod test {
         })
     }
 
+    fn request() -> Request {
+        Request {
+            model: ModelId::from("glm-5-3"),
+            messages: vec![Message::User {
+                text: "Hi".to_owned(),
+            }],
+            tools: Vec::new(),
+            max_tokens: None,
+            cache_key: None,
+            cache_secret: None,
+            params: Map::new(),
+        }
+    }
+
     /// Responses recorded from Tinfoil, to a request with one tool and then
     /// to the same request with the call's result.
     #[test]
@@ -730,19 +764,31 @@ mod test {
         let model = || ModelId::from("m");
         let chunk = |data: &str| format!("data: {data}\n\n");
 
-        // An error mid-stream.
+        // An error mid-stream, with a message and without.
         let mut parser = Parser::new(model());
         let error = chunk(r#"{"error":{"message":"Overloaded"}}"#);
         assert_eq!(
             parser.push(error.as_bytes()),
-            Err(ProviderError::Response("Overloaded".to_owned())),
+            Err(ProviderError::Failed(Some("Overloaded".to_owned()))),
+        );
+        let mut parser = Parser::new(model());
+        let error = chunk(r#"{"error":{"code":500}}"#);
+        assert_eq!(
+            parser.push(error.as_bytes()),
+            Err(ProviderError::Failed(None)),
         );
 
-        // An end with no stop reason.
-        let mut parser = Parser::new(model());
+        // An end with no stop reason, by `[DONE]` or the stream's end.
         let text = chunk(r#"{"choices":[{"delta":{"content":"Hi"}}]}"#);
+        let mut parser = Parser::new(model());
+        let done = format!("{text}{}", chunk("[DONE]"));
+        assert_eq!(
+            parser.push(done.as_bytes()),
+            Err(ProviderError::EndedEarly)
+        );
+        let mut parser = Parser::new(model());
         assert_eq!(parser.push(text.as_bytes()).unwrap().len(), 1);
-        assert!(parser.end().is_err());
+        assert_eq!(parser.end(), Err(ProviderError::EndedEarly));
 
         // A second call before the first.
         let mut parser = Parser::new(model());
@@ -959,19 +1005,8 @@ mod test {
             "HTTP/1.1 500 Internal Server Error".to_owned(),
         ));
 
-        let request = Request {
-            model: ModelId::from("glm-5-3"),
-            messages: vec![Message::User {
-                text: "Hi".to_owned(),
-            }],
-            tools: Vec::new(),
-            max_tokens: None,
-            cache_key: None,
-            cache_secret: None,
-            params: Map::new(),
-        };
         let key = Some(SecretString::new("sk-test".to_owned()));
-        let refused = OpenAi::new(&url, key).stream(request).await.err();
+        let refused = OpenAi::new(&url, key).stream(request()).await.err();
         let Some(ProviderError::Status { status, message }) = refused else {
             panic!("Not refused");
         };
@@ -979,5 +1014,35 @@ mod test {
         assert!(!message.contains("secret"), "{message}");
         assert!(!elsewhere.is_finished());
         elsewhere.abort();
+    }
+
+    /// A connection never made is unreachable, and one closed before the
+    /// response came is broken.
+    #[tokio::test]
+    async fn a_connection_never_made_isnt_a_broken_one() {
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+
+        // Nothing listens on a port just freed.
+        let freed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", freed.local_addr().unwrap());
+        drop(freed);
+        let error = OpenAi::new(&url, None).stream(request()).await.err();
+        let Some(ProviderError::Unreachable(detail)) = error else {
+            panic!("Not unreachable: {error:?}");
+        };
+        assert!(detail.contains("Connection refused"), "{detail}");
+
+        // Each connection is closed once its request is read.
+        let closing = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", closing.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = closing.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+            }
+        });
+        let error = OpenAi::new(&url, None).stream(request()).await.err();
+        let broken = matches!(error, Some(ProviderError::Transport(_)));
+        assert!(broken, "{error:?}");
     }
 }

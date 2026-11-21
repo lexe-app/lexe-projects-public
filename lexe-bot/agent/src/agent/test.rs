@@ -1938,7 +1938,26 @@ async fn a_request_too_long_is_compacted_and_made_again() {
     let Err(HarnessError::Provider(e)) = end else {
         panic!("Not refused: {end:?}");
     };
-    assert!(e.starts_with("Too long"), "{e}");
+    assert!(
+        e.starts_with("This chat is too long for the model: "),
+        "{e}"
+    );
+
+    // A summary that calls a tool fails the turn, in words of its own.
+    let call = Reply::calls("", &[("c1", "shell", "{}")]);
+    let endpoint = ScriptedEndpoint::start([Reply::too_long(), call]).await;
+    let harness = self::harness(&endpoint);
+    let summarized = turn(&harness, asked("Hi"), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, _, _) = run(&harness, summarized, &computer, sink, nothing).await;
+    let Err(error @ HarnessError::Summary(_)) = end else {
+        panic!("Not a failed summary: {end:?}");
+    };
+    assert_eq!(
+        error.to_string(),
+        "This chat got too long and couldn't be summarized. Try again, or \
+         start a new chat."
+    );
 }
 
 /// A short real turn with one tool call, against Tinfoil. Takes the key

@@ -188,12 +188,9 @@ impl AgentHarness {
         let response = stream.map_err(helpers::provider)?.response().await;
         let response = response.map_err(helpers::provider)?;
         match response.stop {
-            Stop::Length => Err(HarnessError::Provider(
-                "The summary was cut off".to_owned(),
-            )),
-            _ if !response.calls.is_empty() => Err(HarnessError::Provider(
-                "The summary called a tool".to_owned(),
-            )),
+            Stop::Length => Err(HarnessError::Summary("It was cut off")),
+            _ if !response.calls.is_empty() =>
+                Err(HarnessError::Summary("It called a tool")),
             _ => Ok(response.text),
         }
     }
@@ -622,10 +619,8 @@ impl Run<'_> {
         let response = loop {
             let event = match self.ctl.until_stopped(stream.next()).await {
                 Some(Some(event)) => event.map_err(helpers::provider)?,
-                Some(None) => {
-                    let msg = "The response ended early";
-                    return Err(HarnessError::Provider(msg.to_owned()));
-                }
+                Some(None) =>
+                    return Err(helpers::provider(ProviderError::EndedEarly)),
                 None => {
                     self.keep_said(item, text, reasoning).await?;
                     return Ok(Some(TurnEnd::Stopped));

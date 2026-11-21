@@ -184,14 +184,20 @@ pub struct Approval {
 /// Why a turn failed. What it finished before stays on the path.
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
-    /// The model provider failed.
-    #[error("Provider: {0}")]
+    /// The model provider failed, in the user's words.
+    #[error("{0}")]
     Provider(String),
     /// The provider refused the key at its cap, and no refill lifted it.
     #[error(
         "The account is out of credit. The Credits page shows how to go on."
     )]
     NoCredit,
+    /// The path's summary failed, for the reason given, which is for logs.
+    #[error(
+        "This chat got too long and couldn't be summarized. Try again, or \
+         start a new chat."
+    )]
+    Summary(&'static str),
     #[error("Computer: {0}")]
     Computer(#[from] ComputerError),
     #[error(transparent)]

@@ -135,17 +135,21 @@ pub enum Stop {
     Other(String),
 }
 
-/// Why a model call failed.
+/// Why a model call failed. Its words are the user's, and its fields hold the
+/// detail a developer needs, for logs.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ProviderError {
-    /// The endpoint couldn't be reached, or the connection broke.
-    #[error("Transport: {0}")]
+    /// No connection to the endpoint could be made.
+    #[error("The model couldn't be reached. Try again.")]
+    Unreachable(String),
+    /// The connection broke.
+    #[error("The model's connection broke. Try again.")]
     Transport(String),
     /// The endpoint refused the request.
-    #[error("Status {status}: {message}")]
+    #[error("{}", Self::status_words(*.status, .message))]
     Status { status: u16, message: String },
     /// The model refused the request as longer than its context.
-    #[error("Too long: {0}")]
+    #[error("This chat is too long for the model: {0}")]
     TooLong(String),
     /// The endpoint refused the key as at its cap, which a refill may lift,
     /// with the endpoint's words, which are for logs alone.
@@ -156,9 +160,52 @@ pub enum ProviderError {
         "The account is out of credit. The Credits page shows how to go on."
     )]
     NoCredit,
-    /// The response failed, or isn't one.
-    #[error("Bad response: {0}")]
+    /// The provider failed mid-response, with its message if it gave one.
+    #[error("{}", Self::failed_words(.0.as_deref()))]
+    Failed(Option<String>),
+    /// The response ended before it was whole.
+    #[error("The model's answer was cut off. Try again.")]
+    EndedEarly,
+    /// The response can't be read.
+    #[error(
+        "The model's answer couldn't be read. Try again, or pick another \
+         model."
+    )]
     Response(String),
+}
+
+impl ProviderError {
+    /// The words for a refusal with `status`. Only a refusal of the request
+    /// itself gives the endpoint's `message`.
+    fn status_words(status: u16, message: &str) -> String {
+        match status {
+            300..=399 => format!(
+                "The model couldn't be reached ({status}: a redirect). Try \
+                 again."
+            ),
+            429 => "The model is busy. Try again in a moment, or pick another \
+                    model."
+                .to_owned(),
+            500..=599 => format!(
+                "The model's provider failed ({status}). Try again, or pick \
+                 another model."
+            ),
+            _ => format!("The model refused the request ({status}): {message}"),
+        }
+    }
+
+    /// The words for a failure mid-response, with the provider's `message`.
+    fn failed_words(message: Option<&str>) -> String {
+        match message {
+            Some(message) => format!(
+                "The model's provider failed ({message}). Try again, or pick \
+                 another model."
+            ),
+            None => "The model's provider failed. Try again, or pick another \
+                     model."
+                .to_owned(),
+        }
+    }
 }
 
 impl ResponseStream {
@@ -181,6 +228,48 @@ impl ResponseStream {
                 return Ok(response);
             }
         }
-        Err(ProviderError::Response("It ended early".to_owned()))
+        Err(ProviderError::EndedEarly)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// A refusal blames the provider for its own failures, and else gives
+    /// the endpoint's reason; a failure mid-response gives the provider's.
+    #[test]
+    fn failures_say_whose_they_are() {
+        let words = |status| {
+            let message = "Bad key".to_owned();
+            ProviderError::Status { status, message }.to_string()
+        };
+        assert_eq!(
+            words(307),
+            "The model couldn't be reached (307: a redirect). Try again."
+        );
+        assert_eq!(
+            words(429),
+            "The model is busy. Try again in a moment, or pick another model."
+        );
+        assert_eq!(
+            words(503),
+            "The model's provider failed (503). Try again, or pick another \
+             model."
+        );
+        assert_eq!(words(400), "The model refused the request (400): Bad key");
+
+        let failed = |message: Option<&str>| {
+            ProviderError::Failed(message.map(str::to_owned)).to_string()
+        };
+        assert_eq!(
+            failed(Some("Overloaded")),
+            "The model's provider failed (Overloaded). Try again, or pick \
+             another model."
+        );
+        assert_eq!(
+            failed(None),
+            "The model's provider failed. Try again, or pick another model."
+        );
     }
 }

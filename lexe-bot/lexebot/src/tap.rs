@@ -184,7 +184,7 @@ impl Tap {
             Err(error) => Err(error),
         };
         if let Err(error) = response {
-            tracing::debug!("Prefill failed: {error}");
+            tracing::debug!("Prefill failed: {error:?}");
         }
     }
 
@@ -247,12 +247,14 @@ impl Tap {
     /// provider failed, rather than the request.
     fn retryable(error: &ProviderError) -> bool {
         match error {
-            ProviderError::Transport(_) => true,
+            ProviderError::Unreachable(_) | ProviderError::Transport(_) => true,
             ProviderError::Status { status, .. } =>
                 *status == 429 || *status >= 500,
             ProviderError::TooLong(_)
             | ProviderError::AtCap(_)
             | ProviderError::NoCredit
+            | ProviderError::Failed(_)
+            | ProviderError::EndedEarly
             | ProviderError::Response(_) => false,
         }
     }
@@ -261,12 +263,14 @@ impl Tap {
 #[async_trait]
 impl Provider for Tap {
     /// Sends `request`, waiting a while for a refill if the key is at its
-    /// cap. Dropping it, as a stop does, stops the wait.
+    /// cap. Dropping it, as a stop does, stops the wait. Logs the detail of
+    /// a failure, whose words are the user's.
     async fn stream(
         &self,
         request: Request,
     ) -> Result<ResponseStream, ProviderError> {
-        self.send(request, true).await
+        let stream = self.send(request, true).await;
+        stream.inspect_err(|e| tracing::warn!("A model request failed: {e:?}"))
     }
 }
 
@@ -323,7 +327,7 @@ impl Tap {
                 Err(error)
                     if tries < Self::TRIES && Self::retryable(&error) =>
                 {
-                    tracing::debug!("Retrying a model request: {error}");
+                    tracing::debug!("Retrying a model request: {error:?}");
                     tokio::time::sleep(wait).await;
                     wait *= 2;
                     tries += 1;
@@ -332,11 +336,15 @@ impl Tap {
             }
         };
 
-        // Counts the usage the final response reports.
+        // Logs a failure's detail, and counts the usage the final response
+        // reports.
         let state = (inner, self.usage.clone(), model);
         let events =
             stream::unfold(state, |(mut inner, usage, model)| async move {
                 let event = inner.next().await?;
+                if let Err(e) = &event {
+                    tracing::warn!("A model response failed: {e:?}");
+                }
                 if let Ok(Event::Done(response)) = &event
                     && let Some(used) = response.usage
                 {
@@ -377,8 +385,8 @@ mod test {
             let mut sent = self.0.lock().unwrap();
             sent.push(request.clone());
             if sent.len() % 2 == 1 {
-                let down = "Unreachable".to_owned();
-                return Err(ProviderError::Transport(down));
+                let down = "Connection refused".to_owned();
+                return Err(ProviderError::Unreachable(down));
             }
             let usage = Usage {
                 input_tokens: 10,
