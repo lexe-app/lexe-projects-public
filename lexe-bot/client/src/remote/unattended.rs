@@ -149,6 +149,9 @@ impl Ctx {
             Err(TaskError::Stopped) => return false,
             Err(e) => Some(e.view()),
         };
+        if self.check_current().is_err() {
+            return false;
+        }
         let at = self.now_secs();
         let last = LastCheck {
             at,

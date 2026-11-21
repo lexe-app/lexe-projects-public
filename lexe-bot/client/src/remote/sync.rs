@@ -268,6 +268,9 @@ impl Ctx {
             match self.connect_log(&mut sync, &mut inputs).await {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
                 Ok(Ended::Refused(error)) => {
+                    if self.check_current().is_err() {
+                        return;
+                    }
                     let kept = KeptError::of(&error);
                     if let Err(e) =
                         self.keep_json(Self::REFUSED, Some(&kept)).await
@@ -570,6 +573,9 @@ impl Ctx {
             .skip_while(|kept| kept.seq <= sync.replica)
             .collect::<Vec<_>>();
         let replica = unkept.last().map_or(sync.replica, |kept| kept.seq);
+        // A client that's gone, or an account signed out, appends nothing,
+        // as the replica may be another account's by now.
+        self.check_current()?;
         self.platform.append_log(unkept).await?;
         sync.replica = replica;
         self.update_account(|account| account.state.replica_bytes += bytes);
