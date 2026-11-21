@@ -45,8 +45,9 @@ use serde::Deserialize;
 use x509_cert::Certificate;
 
 use crate::{
-    account::RefusedWake,
+    account::{ReadyWake, RefusedWake},
     config::Environment,
+    platform::BoxFuture,
     remote::{
         Ctx, TaskError, Token, fresh,
         http::{ApiError, Server},
@@ -168,6 +169,29 @@ impl Ctx {
                 _ => return,
             }
         }
+    }
+
+    /// Has cloud home `home` ready for what the user does next: unless it
+    /// is online, wakes it, making it a computer if `make`, once a read
+    /// finds the account may spend.
+    pub(super) fn make_ready(&self, home: HomeId, make: bool) {
+        if self.is_online(home) || !self.is_cloud(home) {
+            return;
+        }
+        let now = self.platform.now_ms();
+        let ready =
+            self.update_account(|a| a.state.ready_wake(now, home, make));
+        let ctx = self.clone();
+        let task: BoxFuture<'static, ()> = match ready {
+            Some(ReadyWake::Now) =>
+                Box::pin(
+                    async move { ctx.wake_unless_starting(home, make).await },
+                ),
+            Some(ReadyWake::AfterRead) =>
+                Box::pin(async move { ctx.wake_after_read().await }),
+            Some(ReadyWake::Skip) | None => return,
+        };
+        self.spawn_task(task);
     }
 
     /// Wakes `home` as [`Self::wake`] does, unless a wake by this client

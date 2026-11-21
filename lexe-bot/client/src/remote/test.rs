@@ -3761,6 +3761,77 @@ async fn fails_no_home_for_lexe_bots_absence() {
     assert!(!seen.get());
 }
 
+/// Once lexe.bot is back, a wake its absence ended is made again if a send
+/// waits on the home, and the home comes up to answer it. One that nobody
+/// waits on is not, and the home stays asleep.
+#[tokio::test]
+async fn wakes_again_for_a_send_once_lexe_bot_is_back() {
+    for sent in [true, false] {
+        let (client, platform, mut watch) = signed_up_with_credit().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        platform.servers().hold_wakes = true;
+        client.dispatch(match sent {
+            true => Intent::Send {
+                chat: None,
+                text: "Hi".to_owned(),
+                model: None,
+            },
+            false => Intent::Wake {
+                home: home.to_string(),
+            },
+        });
+        let waking = |w: &Watch| {
+            let found = w.homes.iter().find(|h| h.id == home.to_string());
+            found.is_some_and(|h| matches!(h.state, HomeState::Waking { .. }))
+        };
+        watch.until("waking", waking).await;
+        {
+            let mut servers = platform.servers();
+            servers.kill_bot(Down::Unanswered);
+            servers.hold_wakes = false;
+        }
+        watch
+            .until("asleep", state_is(home, HomeState::Asleep))
+            .await;
+
+        platform.servers().bot_down = None;
+        let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+        watch.until("live", live).await;
+        if !sent {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(platform.servers().provisioned.is_empty());
+            assert!(state_is(home, HomeState::Asleep)(&watch));
+            continue;
+        }
+        provisioned(&platform, 1).await;
+        lexebot_up(&platform, &client, home);
+        watch.until("online", state_is(home, ONLINE)).await;
+    }
+}
+
+/// A session that lexe.bot's absence left waiting to try again tries at once
+/// when a read lists its home connected, not after its wait.
+#[tokio::test]
+async fn a_session_tries_again_once_lexe_bot_is_back() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+    tokio::time::pause();
+    platform.servers().kill_bot(Down::Unanswered);
+    watch
+        .until("connecting", state_is(home, HomeState::Connecting))
+        .await;
+    // Long enough that the session waits 30 s or more to try again.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+
+    platform.servers().bot_down = None;
+    let online = watch.until("online", state_is(home, ONLINE));
+    tokio::time::timeout(Duration::from_secs(1), online)
+        .await
+        .expect("Online at once");
+}
+
 /// Connects the cloud home's `lexebot`, and waits until the client reaches
 /// it through the relay.
 async fn relay_to_lexebot(client: &Client, platform: &TestPlatform) {

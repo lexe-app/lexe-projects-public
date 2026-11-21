@@ -1389,7 +1389,7 @@ impl AccountState {
     }
 
     /// The cloud homes whose answer a request of the user's waits on.
-    fn awaited_homes(&self) -> Vec<HomeId> {
+    pub fn awaited_homes(&self) -> Vec<HomeId> {
         let logged = self
             .model
             .homes()

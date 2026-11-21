@@ -45,7 +45,7 @@ use lexe_crypto::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    account::{AccountState, Paying, ReadyWake},
+    account::{AccountState, Paying},
     client::{Account, Backend, Client, Effect, Inner, Session, State},
     config::Config,
     intent::Intent,
@@ -119,9 +119,9 @@ struct Shared {
     /// The cloud homes this client woke, by when, in unix milliseconds,
     /// their `lexebot` should be up.
     starting: BTreeMap<HomeId, u64>,
-    /// The sessions that wait to try a starting home again, each until told
-    /// that the home is up.
-    start_retries: BTreeMap<HomeId, oneshot::Sender<()>>,
+    /// The sessions that wait to try their home again, each until told that
+    /// the home is up.
+    session_retries: BTreeMap<HomeId, oneshot::Sender<()>>,
     /// The cloud homes whose start failed, which show why until a wake or
     /// their session opens.
     failed_starts: BTreeSet<HomeId>,
@@ -315,23 +315,7 @@ impl Backend for Remote {
                 ctx.command(home, Command::Send(message));
                 return;
             }
-            Effect::Ready { home, make } => {
-                if ctx.is_online(home) || !ctx.is_cloud(home) {
-                    return;
-                }
-                let now = ctx.platform.now_ms();
-                let ready =
-                    ctx.update_account(|a| a.state.ready_wake(now, home, make));
-                let ctx = ctx.clone();
-                match ready {
-                    Some(ReadyWake::Now) => Box::pin(async move {
-                        ctx.wake_unless_starting(home, make).await
-                    }),
-                    Some(ReadyWake::AfterRead) =>
-                        Box::pin(async move { ctx.wake_after_read().await }),
-                    Some(ReadyWake::Skip) | None => return,
-                }
-            }
+            Effect::Ready { home, make } => return ctx.make_ready(home, make),
             Effect::DeleteHome(home) => {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.delete_home(home).await })
@@ -889,7 +873,7 @@ impl Ctx {
             shared.sessions.clear();
             shared.waking.clear();
             shared.starting.clear();
-            shared.start_retries.clear();
+            shared.session_retries.clear();
             shared.failed_starts.clear();
             shared.following.clear();
             shared.listed_homes = None;

@@ -264,8 +264,11 @@ impl Ctx {
         let mut inputs = Box::pin(inputs);
 
         let mut backoff = Duration::from_secs(1);
+        let mut rejoin = false;
         while self.check_current().is_ok() {
-            match self.connect_log(&mut sync, &mut inputs).await {
+            let connected = self.connect_log(&mut sync, &mut inputs, rejoin);
+            rejoin = true;
+            match connected.await {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
                 Ok(Ended::Refused(error)) => {
                     if self.check_current().is_err() {
@@ -303,11 +306,13 @@ impl Ctx {
         }
     }
 
-    /// One connection to the server's log, until its socket closes.
+    /// One connection to the server's log, until its socket closes: a
+    /// `rejoin` if not the sync's first.
     async fn connect_log(
         &self,
         sync: &mut Sync,
         inputs: &mut (impl Stream<Item = Input> + Unpin),
+        rejoin: bool,
     ) -> Result<Ended, TaskError> {
         self.set_sync(SyncState::Connecting);
         let token = self.token().await?;
@@ -399,7 +404,10 @@ impl Ctx {
         self.refresh_credit();
         // A home that the log names only now, as after a sign-in, is acted on
         // at once, not at the next read of the homes.
-        if let Err(e) = self.show_homes().await {
+        if rejoin {
+            let ctx = self.clone();
+            self.spawn_task(Box::pin(async move { ctx.rejoined().await }));
+        } else if let Err(e) = self.show_homes().await {
             self.error(e);
         }
 
@@ -548,10 +556,10 @@ impl Ctx {
         if credit_spent {
             self.refresh_credit();
         }
-        // A home that wrote is up, so a session that waits for it to start
+        // A home that wrote is up, so its session, if it waits to try again,
         // tries at once.
         for home in heard {
-            self.retry_start(home);
+            self.retry_session(home);
         }
 
         let kept = entries.into_iter().zip(verdicts).map(|(entry, verdict)| {

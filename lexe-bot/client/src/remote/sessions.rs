@@ -142,6 +142,27 @@ impl Ctx {
         }
     }
 
+    /// Once the sync is live again, after lexe.bot was away and may have
+    /// ended a wake: reads the homes at once, and has each cloud home that a
+    /// request of the user's waits on ready, unless listed connected.
+    pub(super) async fn rejoined(&self) {
+        // A failed read leaves the last listing to go by.
+        let _ = self.read_homes().await;
+        let listed = self.lock().listed_homes.clone().unwrap_or_default();
+        let connected =
+            |home| listed.iter().any(|h| h.home == home && h.connected);
+        let Ok(awaited) = self.read_account(|a| a.state.awaited_homes()) else {
+            return;
+        };
+        let awaited = awaited
+            .into_iter()
+            .filter(|home| !connected(*home))
+            .collect::<BTreeSet<_>>();
+        for home in awaited {
+            self.make_ready(home, true);
+        }
+    }
+
     /// Reads what the server says of the homes, and acts on it: it fails if
     /// the read does, and shows what acting on it failed with.
     pub(super) async fn read_homes(&self) -> Result<(), TaskError> {
@@ -324,13 +345,13 @@ impl Ctx {
     }
 
     /// Opens a session with `home`, unless one is open, and keeps it open
-    /// while the account is unlocked. One that waits for the home to start
-    /// tries at once.
+    /// while the account is unlocked. One that waits to try again tries at
+    /// once.
     pub(super) fn connect(&self, home: HomeId) {
         let mut shared = self.lock();
         if shared.sessions.contains_key(&home) {
             drop(shared);
-            return self.retry_start(home);
+            return self.retry_session(home);
         }
         let (tx, rx) = mpsc::unbounded();
         shared.sessions.insert(home, tx);
@@ -359,21 +380,21 @@ impl Ctx {
         self.lock().starting.insert(home, by);
     }
 
-    /// Has `home`'s session, if it waits for the home to start, try again at
-    /// once. For when this client learns that the home is up.
-    pub(super) fn retry_start(&self, home: HomeId) {
-        if let Some(retry) = self.lock().start_retries.remove(&home) {
+    /// Has `home`'s session, if it waits to try again, try at once. For
+    /// when this client learns that the home is up.
+    pub(super) fn retry_session(&self, home: HomeId) {
+        if let Some(retry) = self.lock().session_retries.remove(&home) {
             let _ = retry.send(());
         }
     }
 
-    /// Waits `wait` before a session with starting `home` is tried again,
-    /// or less if [`Self::retry_start`] says the home is up.
-    async fn wait_for_start(&self, home: HomeId, wait: Duration) {
+    /// Waits `wait` before a session with `home` is tried again, or less if
+    /// [`Self::retry_session`] says the home is up.
+    async fn wait_to_retry(&self, home: HomeId, wait: Duration) {
         let (retry, up) = oneshot::channel();
-        self.lock().start_retries.insert(home, retry);
+        self.lock().session_retries.insert(home, retry);
         future::select(self.platform.sleep(wait), up).await;
-        self.lock().start_retries.remove(&home);
+        self.lock().session_retries.remove(&home);
     }
 
     /// Whether `home` is still starting, after this client woke it.
@@ -462,7 +483,7 @@ impl Ctx {
                                 (retry * 2).min(Self::START_RETRY_MAX)
                             });
                         start_retry = Some(retry);
-                        self.wait_for_start(home, retry).await;
+                        self.wait_to_retry(home, retry).await;
                         continue;
                     };
                     // One this client started, whose session never opened
@@ -497,7 +518,7 @@ impl Ctx {
                 Err(_) => (),
             }
             start_retry = None;
-            self.platform.sleep(Self::jittered(backoff)).await;
+            self.wait_to_retry(home, Self::jittered(backoff)).await;
             backoff = (backoff * 2).min(Self::MAX_BACKOFF);
         }
     }
