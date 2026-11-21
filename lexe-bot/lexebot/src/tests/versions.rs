@@ -1,7 +1,7 @@
 //! A home names its lexebot to the backend, and one the backend says is too
 //! old waits, running nothing, until the backend takes it.
 
-use std::{collections::BTreeSet, fs, future, path::Path, pin::Pin};
+use std::{collections::BTreeSet, fs, future, path::Path};
 
 use lexe_bot_core::version;
 
@@ -165,17 +165,6 @@ async fn a_home_meeting_another_epoch_stops_but_stays_up() {
         before_end(&mut run, wait).await;
         assert_eq!(fs::read(&replica).unwrap(), kept, "{met:?}");
         assert_eq!(world.backend.log().len(), logged + 1, "{met:?}");
-    }
-}
-
-/// `future`'s output, unless `run` ends first or it takes too long.
-async fn before_end<T>(
-    run: &mut Pin<&mut impl Future<Output = anyhow::Result<()>>>,
-    future: impl Future<Output = T>,
-) -> T {
-    tokio::select! {
-        ran = run.as_mut() => panic!("Ran: {:?}", ran.err()),
-        done = tokio::time::timeout(PATIENCE, future) => done.unwrap(),
     }
 }
 

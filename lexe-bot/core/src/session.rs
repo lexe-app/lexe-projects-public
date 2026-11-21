@@ -120,6 +120,12 @@ pub enum ToHome {
     /// Read the file at `path`, resolved as for `list_files`. The answer,
     /// `file`, echoes `request`.
     ReadFile { request: u64, path: String },
+    /// Take the server's log as it is now: the halted home forgets what it
+    /// read, a machine home's replica or a cloud home's mark, and starts
+    /// again, reading the log anew. Its sessions close as it stops, and the
+    /// clients connect again. A home that hasn't halted answers
+    /// `start_over_refused`, and one older than the message ignores it.
+    StartOver,
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -197,6 +203,9 @@ pub enum ToClient {
     Files { request: u64, outcome: FilesOutcome },
     /// The answer to `read_file` `request`, to the client that asked alone.
     File { request: u64, outcome: FileOutcome },
+    /// Why the home didn't start over, as `start_over` asked, in words for
+    /// its user, to the client that asked alone. The home changed nothing.
+    StartOverRefused { why: String },
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
     Unknown,
@@ -498,8 +507,8 @@ impl ClientSession {
             | ToHome::Connect { .. }
             | ToHome::ConnectCancel { .. }
             | ToHome::ListFiles { .. }
-            | ToHome::ReadFile { .. } =>
-                channel.send(message, &mut self.outgoing),
+            | ToHome::ReadFile { .. }
+            | ToHome::StartOver => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
@@ -2236,6 +2245,7 @@ mod test {
                     "path": "companies/acme/brief.md",
                 }),
             ),
+            (ToHome::StartOver, json!({ "kind": "start_over" })),
         ];
         for (message, json) in to_home {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -2509,6 +2519,15 @@ mod test {
                     "kind": "file",
                     "request": 10,
                     "outcome": { "kind": "failed", "why": "No such file." },
+                }),
+            ),
+            (
+                ToClient::StartOverRefused {
+                    why: "This home hasn't halted".to_owned(),
+                },
+                json!({
+                    "kind": "start_over_refused",
+                    "why": "This home hasn't halted",
                 }),
             ),
         ];

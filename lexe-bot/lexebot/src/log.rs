@@ -16,7 +16,8 @@
 //! stopped. A cloud home's mark, on its computer, holds how far it read,
 //! and the chained hash through there (`mark`): the home keeps that hash
 //! for each record it reads until it checks the mark, and runs and writes
-//! nothing before. Removing the replica by hand starts it over.
+//! nothing before. A client can start a halted home over, which forgets
+//! its replica or its mark and reads the log anew.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -437,12 +438,9 @@ impl HomeLog {
     /// Halts the home for `why`, which its user reads, and `detail`, which
     /// only its own log says: it runs nothing more.
     fn halt(&self, why: &str, detail: &str) {
-        match self.replica {
-            Some(_) => tracing::error!(
-                "Halted: {why}: {detail}. Remove the replica to start over."
-            ),
-            None => tracing::error!("Halted: {why}: {detail}"),
-        }
+        tracing::error!(
+            "Halted: {why}: {detail}. A client can start the home over."
+        );
         self.halted.send_if_modified(|halted| {
             let first = halted.is_none();
             halted.get_or_insert_with(|| why.to_owned());

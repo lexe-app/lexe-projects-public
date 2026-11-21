@@ -1,6 +1,7 @@
 //! A backend that rolls the log back or changes a record halts the home,
 //! which runs nothing more: a machine home, which keeps its replica, and a
-//! cloud home, by its mark on its computer, across a restart too.
+//! cloud home, by its mark on its computer, across a restart too. A client
+//! can start a halted home over.
 
 use std::{fs, path::Path};
 
@@ -10,10 +11,15 @@ use lexe_bot_core::{
     mark::{Mark, MarkKey},
     session::ToHome,
 };
+use tokio::sync::oneshot;
 
-use super::*;
+use super::{
+    sessions::{RelayClient, device_key},
+    *,
+};
 use crate::{
     cli::Connection,
+    home::Home,
     local::ToCli,
     log::HomeLog,
     mark::Marks,
@@ -491,4 +497,139 @@ async fn a_halted_cloud_home_says_why() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     running.stop().await;
     assert!(world.backend.usage().is_empty());
+}
+
+// --- Starting over --- //
+
+/// Runs a turn on the home, then has it read a record of the device's, and
+/// stops it, returning the chat. A log cut by that record halts the home,
+/// and taken as it is, reopens no turn.
+async fn a_turn_then_a_record(world: &mut World) -> ChatId {
+    let (running, _) = world.start(vec![vec![say("Hi")]]).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    let chat = chat_id();
+    world.device.write(&world.backend, Body::Delete { chat });
+    let records = world.backend.log().len() as u64;
+    let log = &running.home.log;
+    world
+        .until("the record", |_| {
+            (log.read(|model| model.seq()) == records).then_some(())
+        })
+        .await;
+    running.stop().await;
+    c
+}
+
+/// Asks the home to start over once it halts, as a client does, and waits
+/// until it takes the request: a machine home through its socket, which it
+/// closes as it stops, and a cloud home through the relay, until it clears
+/// its mark.
+async fn start_over(world: &World) {
+    match world.kind {
+        HomeKind::Machine => {
+            let socket = world.dir.path().join(MachineFiles::SOCKET);
+            let mut local = loop {
+                match Connection::open(&socket).await {
+                    Ok(local) if local.about.halted.is_some() => break local,
+                    _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            };
+            local.send(ToHome::StartOver).await.unwrap();
+            while let Ok(Some(_)) = local.recv().await {}
+        }
+        _ => {
+            let mut client = RelayClient::connect(world, device_key()).await;
+            let halted = |message: &ToClient| match message {
+                ToClient::Status { halted, .. } =>
+                    halted.is_some().then_some(()),
+                _ => None,
+            };
+            client.message(halted).await;
+            client.send(ToHome::StartOver).await;
+            let cleared = [Some(Vec::new()), Some(Vec::new())];
+            world
+                .until("the cleared mark", |_| {
+                    (slots(world) == cleared).then_some(())
+                })
+                .await;
+        }
+    }
+}
+
+/// A halted home that a client asks to start over forgets what it read,
+/// and starts again in the same process, taking the log as it is: it runs
+/// again, and a cloud home marks its computer anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_home_starts_over() {
+    for kind in [HomeKind::Machine, HomeKind::Cloud] {
+        let mut world = World::new(kind).await;
+        let c = a_turn_then_a_record(&mut world).await;
+        world.backend.truncate(world.backend.log().len() - 1);
+
+        let harness = ScriptedHarness::new(vec![vec![say("Again")]]);
+        let wiring = world.wiring(Arc::new(harness));
+        let (stop, stopped) = oneshot::channel();
+        let run = Running::run(world.start_config().await, &wiring, async {
+            stopped.await.unwrap();
+            Ok(())
+        });
+        tokio::pin!(run);
+        before_end(&mut run, start_over(&world)).await;
+
+        let send = world.send(c, "again");
+        let expected = [
+            "user: hi",
+            "assistant: Hi",
+            "user: again",
+            "assistant: Again",
+        ];
+        before_end(&mut run, world.answered(send)).await;
+        before_end(&mut run, world.path_is(c, &expected)).await;
+        stop.send(()).unwrap();
+        run.await.unwrap();
+
+        if kind == HomeKind::Cloud {
+            let secret = world.account.agent_secret();
+            let key = MarkKey::derive(&secret, &world.home);
+            let [Some(signed), Some(cleared)] = slots(&world) else {
+                panic!("Two slots");
+            };
+            let seq = world.backend.log().len() as u64;
+            assert_eq!(key.verify(&signed).map(|mark| mark.seq), Some(seq));
+            assert!(cleared.is_empty());
+        }
+    }
+}
+
+/// A home that hasn't halted refuses to start over, telling the client
+/// that asks why, and changes nothing: it runs on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_home_refuses_to_start_over() {
+    for kind in [HomeKind::Machine, HomeKind::Cloud] {
+        let mut world = World::new(kind).await;
+        let (running, _) = world.start(vec![vec![say("Hi")]]).await;
+        let log = &running.home.log;
+        world
+            .until("the check", |_| log.is_checked().then_some(()))
+            .await;
+
+        let (tx, mut told) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let client = running.home.hub.connect(tx);
+        running.home.take(client, ToHome::StartOver);
+        let refused = std::iter::from_fn(|| told.try_recv().ok()).find_map(
+            |(_, told)| match told {
+                Outbound::Session(ToClient::StartOverRefused { why }) =>
+                    Some(why),
+                _ => None,
+            },
+        );
+        assert_eq!(refused.as_deref(), Some(Home::NOT_HALTED));
+        assert!(!*running.home.starting_over.borrow());
+
+        let new = world.new_chat(chat_id(), "hi");
+        world.answered(new).await;
+        running.stop().await;
+    }
 }

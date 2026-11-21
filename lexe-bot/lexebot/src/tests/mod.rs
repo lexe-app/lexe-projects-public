@@ -23,7 +23,7 @@ mod sessions;
 mod unreliable;
 mod versions;
 
-use std::{sync::Arc, time::Duration};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 use lexe_bot_agent::{
     computer::{Computer, Exec, ExitStatus},
@@ -442,4 +442,15 @@ fn gated(call: &str, command: &str) -> Step {
 
 fn chat_id() -> ChatId {
     ChatId::from_rng(&mut SysRng::new())
+}
+
+/// `future`'s output, unless `run` ends first or it takes too long.
+async fn before_end<T>(
+    run: &mut Pin<&mut impl Future<Output = anyhow::Result<()>>>,
+    future: impl Future<Output = T>,
+) -> T {
+    tokio::select! {
+        ran = run.as_mut() => panic!("Ran: {:?}", ran.err()),
+        done = tokio::time::timeout(PATIENCE, future) => done.unwrap(),
+    }
 }

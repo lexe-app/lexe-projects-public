@@ -766,6 +766,7 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
+            | ToClient::StartOverRefused { .. }
             | ToClient::Unknown => (),
         }
     }

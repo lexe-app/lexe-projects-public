@@ -15,7 +15,7 @@ use lexe_bot_core::{
         Body, Mode, Prompt, RecordRef, Request,
         model::{Model, PendingRequest},
     },
-    session::ToHome,
+    session::{ToClient, ToHome},
 };
 use tokio::sync::{mpsc, watch};
 
@@ -71,9 +71,16 @@ pub struct Home {
     pub files: InFlight,
     /// Set once the home starts to stop.
     pub shutdown: watch::Sender<bool>,
+    /// Set once a client asks the halted home to start over, which it does
+    /// once it stops.
+    pub starting_over: watch::Sender<bool>,
 }
 
 impl Home {
+    /// Why a home refuses to start over.
+    pub const NOT_HALTED: &str =
+        "This home hasn't halted, so it has nothing to start over";
+
     pub fn id(&self) -> HomeId {
         self.config.home
     }
@@ -176,6 +183,12 @@ impl Home {
         let _ = shutdown.wait_for(|stopping| *stopping).await;
     }
 
+    /// Resolves once a client asks the halted home to start over.
+    pub async fn starts_over(&self) {
+        let mut starting_over = self.starting_over.subscribe();
+        let _ = starting_over.wait_for(|starting| *starting).await;
+    }
+
     /// What a turn of `chat` runs from now: the open turn of `opener`, or
     /// with `None` the next.
     pub fn turn(
@@ -245,6 +258,7 @@ impl Home {
                 | ToHome::ConnectCancel { .. }
                 | ToHome::ListFiles { .. }
                 | ToHome::ReadFile { .. }
+                | ToHome::StartOver
         );
         if acted {
             self.in_use.person_acted(Instant::now());
@@ -263,6 +277,7 @@ impl Home {
                 files::list(self, client, request, path),
             ToHome::ReadFile { request, path } =>
                 files::read(self, client, request, path),
+            ToHome::StartOver => self.start_over(client),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::Auth { .. }
@@ -270,5 +285,17 @@ impl Home {
             | ToHome::PairConfirm { .. }
             | ToHome::Unknown => (),
         }
+    }
+
+    /// Starts the halted home over, as `client` asks, or tells it why not:
+    /// see [`ToHome::StartOver`].
+    fn start_over(&self, client: ClientId) {
+        if self.log.halted().is_none() {
+            let why = Self::NOT_HALTED.to_owned();
+            self.hub.send_to(client, ToClient::StartOverRefused { why });
+            return;
+        }
+        tracing::warn!("Starting over, as a client asks");
+        self.starting_over.send_replace(true);
     }
 }

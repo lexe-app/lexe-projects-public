@@ -75,6 +75,8 @@ enum Ended {
     Outdated,
     /// The account's log is of another epoch: a later release reset it.
     Reset,
+    /// A client asked the halted home to start over.
+    StartOver,
 }
 
 /// A task that ends when dropped.
@@ -132,7 +134,8 @@ impl Running {
     /// A machine home whose account was deleted then forgets its secrets and
     /// what it made. A home the backend says is too old stops, and starts
     /// again, which waits until the backend takes it; one whose log a later
-    /// release reset waits for good.
+    /// release reset waits for good. A halted home that a client asks to
+    /// start over stops, forgets what it read, and starts again.
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
@@ -170,8 +173,10 @@ impl Running {
                 () = running.home.backend.deleted() => Ended::Deleted,
                 () = running.home.backend.outdated() => Ended::Outdated,
                 () = running.home.backend.reset() => Ended::Reset,
+                () = running.home.starts_over() => Ended::StartOver,
                 never = &mut reset => match never {},
             };
+            let home = running.home.clone();
             running.stop().await;
             match ended {
                 Ended::Stopped => return Ok(()),
@@ -188,6 +193,21 @@ impl Running {
                         never = waiting => match never? {},
                         stopped = &mut stop => stopped,
                     };
+                }
+                Ended::StartOver => {
+                    let forgot = tokio::select! {
+                        forgot = helpers::forget_read(&home) => forgot,
+                        stopped = &mut stop => return stopped,
+                    };
+                    match forgot {
+                        Ok(()) => tracing::info!(
+                            "Forgot what the home read; starting again"
+                        ),
+                        Err(e) => tracing::error!(
+                            "Failed to forget what the home read, so it \
+                             starts again as it was: {e:#}"
+                        ),
+                    }
                 }
             }
         }
@@ -408,6 +428,7 @@ impl Running {
             in_use: InUse::default(),
             files: InFlight::default(),
             shutdown: watch::channel(false).0,
+            starting_over: watch::channel(false).0,
         });
 
         let mut serving = vec![
@@ -671,6 +692,18 @@ mod helpers {
         );
         let locked = Locked::take(state_dir, *vault)?;
         login::forget_home(&locked, config)
+    }
+
+    /// Forgets what a halted home read, so that it starts over: a machine
+    /// home's replica, or a cloud home's mark.
+    pub(super) async fn forget_read(home: &Home) -> anyhow::Result<()> {
+        if let Place::Machine { state_dir, .. } = &home.place {
+            start::remove_file(&state_dir.join(MachineFiles::REPLICA))?;
+        }
+        if let Some(marks) = &home.marks {
+            marks.clear().await.context("Failed to clear the mark")?;
+        }
+        Ok(())
     }
 
     /// Says at warn, with the backend's URL, that `error` keeps the home

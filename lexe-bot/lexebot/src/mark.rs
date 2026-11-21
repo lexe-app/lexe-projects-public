@@ -127,6 +127,18 @@ impl Marks {
         }
     }
 
+    /// Writes both slots empty, once the computer answers, so that the next
+    /// start reads the log anew.
+    pub async fn clear(&self) -> Result<(), ComputerError> {
+        let mut written = self.written.lock().await;
+        self.computer.ready().await?;
+        for slot in Self::SLOTS {
+            self.computer.write(Path::new(slot), &[]).await?;
+        }
+        *written = Written::default();
+        Ok(())
+    }
+
     /// Each slot's mark, or why it holds none.
     async fn read_slots(
         &self,
