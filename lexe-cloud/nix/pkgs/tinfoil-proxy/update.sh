@@ -16,18 +16,26 @@ tag="$(curl -fsSL \
 version="${tag#v}"
 echo "Latest version: $version" >&2
 
-# Source hash: NAR hash of the unpacked tag tarball, which is
+# The tag's commit, which the build fetches, as a tag can be moved. The
+# commits endpoint dereferences an annotated tag.
+rev="$(curl -fsSL \
+  "https://api.github.com/repos/$OWNER/$REPO/commits/$tag" \
+  | jq -r '.sha')"
+echo "Commit: $rev" >&2
+
+# Source hash: NAR hash of the unpacked commit tarball, which is
 # exactly what fetchFromGitHub produces.
 hash="$(nix hash convert --hash-algo sha256 --to sri \
   "$(nix-prefetch-url --unpack \
-    "https://github.com/$OWNER/$REPO/archive/refs/tags/$tag.tar.gz")")"
+    "https://github.com/$OWNER/$REPO/archive/$rev.tar.gz")")"
 
 # Vendor hash: write a placeholder, let the build fail on the mismatch,
 # and take the hash it reports. The build is expected to fail, so
 # capture its output before parsing rather than piping under pipefail.
 write_source() {
-  jq -n --arg version "$version" --arg hash "$hash" --arg vendor "$1" \
-    '{version: $version, hash: $hash, vendorHash: $vendor}' \
+  jq -n --arg version "$version" --arg rev "$rev" --arg hash "$hash" \
+    --arg vendor "$1" \
+    '{version: $version, rev: $rev, hash: $hash, vendorHash: $vendor}' \
     > "$SOURCE_FILE"
 }
 write_source "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="

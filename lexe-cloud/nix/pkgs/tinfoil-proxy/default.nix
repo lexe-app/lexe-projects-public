@@ -8,7 +8,8 @@
 #
 # Built from source rather than the upstream release binary: the proxy is
 # the one component that decides whether a connection is verified, so its
-# provenance should be as good as the enclave's. Pinned to a release tag.
+# provenance should be as good as the enclave's. Pinned to the commit of a
+# release tag, as a tag can be moved.
 # Update with `./update.sh`.
 {
   buildGoModule,
@@ -25,8 +26,7 @@ buildGoModule {
   src = fetchFromGitHub {
     owner = "tinfoilsh";
     repo = "tinfoil-proxy";
-    rev = "v${source.version}";
-    inherit (source) hash;
+    inherit (source) rev hash;
   };
 
   # The menu-bar app under app/ is Electron and not part of the Go build.
