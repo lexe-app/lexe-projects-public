@@ -207,7 +207,8 @@ async fn a_refused_key_waits_and_forgets_nothing() {
     });
     tokio::pin!(run);
 
-    // Three refusals take the first wait and twice that.
+    // Three refusals take the first wait and twice that, each cut by up to
+    // half at random, so from 15 ms to 30 ms.
     let refused = async {
         world.backend.wait_refused_keys(3).await;
         let elapsed = begun.elapsed();
@@ -217,7 +218,7 @@ async fn a_refused_key_waits_and_forgets_nothing() {
         ran = &mut run => panic!("Ran: {:?}", ran.err()),
         refused = refused => refused,
     };
-    assert!(elapsed >= Duration::from_millis(30), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(15), "{elapsed:?}");
     let waiting = "Waiting: the backend refuses this home's key.";
     assert_eq!(error.to_string(), waiting);
 
