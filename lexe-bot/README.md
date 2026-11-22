@@ -241,6 +241,45 @@ proxy passes it through.
 A model `lexebot` knows answers in up to 16k tokens, and its chats compact at
 96k; any other, 4k and 24k.
 
+A machine home whose provider is Tinfoil's, `https://inference.tinfoil.sh/v1`,
+which `lexebot login` names unless given another, checks the enclave that
+serves the model before a turn reaches it, as a cloud home's host does.
+It runs Tinfoil's `tinfoil-proxy`, unchanged and of the version lexe.cloud's
+image pins, as a child process with an empty environment, so a machine that
+reaches the internet only through an HTTP proxy can't use a Tinfoil home
+yet.
+The proxy checks the enclave's hardware evidence, that its code is
+Tinfoil's signed release, and that the TLS key it answers with is the
+attested one; then it listens on a loopback port of its own choosing, and
+passes each request on, sealed to the enclave.
+Every turn goes through it, and none reaches Tinfoil otherwise.
+A turn sent as the proxy starts waits for its check; while the check has
+failed, each turn fails at once, saying "The model's enclave couldn't be
+checked:" and why.
+`lexebot` runs the program that `LEXEBOT_TINFOIL_PROXY` names, or else the
+`tinfoil-proxy` beside its own executable, never one on the `PATH`.
+It refuses a program, or a directory that holds it, that a user other than
+its own or root owns, or that the user's group or others can write.
+It starts the proxy as it starts, waits up to a minute for its check, and
+starts it again whenever it exits, with a backoff that grows while its
+starts fail.
+The provider's key stays in `lexebot`'s requests, so the proxy holds nothing
+of the user's: the agent's commands can reach its port, but gain from it
+only a way to Tinfoil, which they have anyway.
+The proxy stops with the home, and on Linux dies with `lexebot`, however
+that dies.
+macOS has no such signal: launchd kills the proxy as the service's
+`lexebot` exits, however it exits, as a terminal's Ctrl-C does with one run
+by hand; but a `lexebot` run by hand and killed with SIGKILL leaves it
+running, idle, until it next writes a line to its log.
+A home on any other provider runs no proxy, and nor does a cloud home, whose
+host runs it as a service.
+`lexebot status` says which: "the model's enclave is checked by
+tinfoil-proxy 0.2.3", or why not.
+That is the version the proxy says it is, once it has checked the enclave.
+A proxy that says another version, or none, isn't used, and each turn fails
+saying so.
+
 Clients reach it through the backend's relay, in agent sessions, or on a
 machine through the local socket.
 A home holds at most 64 relay sessions, of which at most 16 may not yet
@@ -256,6 +295,24 @@ The CLI: `lexebot login`, `logout`, `install`, `uninstall`, `status`, `pair`,
 `RUST_LOG` sets the daemon's log levels.
 
 ### On a machine
+
+`lexebot` goes with `tinfoil-proxy` and the proxy's licence files beside it,
+as lexe.cloud's `lexebot` package puts them in its `bin/`.
+From the repo root, this builds the package for this machine into
+`result/`:
+
+```sh
+nix build --impure --expr 'let lock = builtins.fromJSON (builtins.readFile ./public/lexe-cloud/flake.lock); in (import ./public/lexe-cloud/nix/pkgs { pkgs = import (builtins.fetchTree lock.nodes.nixpkgs.locked) { }; }).lexebot'
+```
+
+Install the four files together: the service, too, runs the proxy beside
+`lexebot`, as `LEXEBOT_TINFOIL_PROXY` doesn't reach it.
+The proxy is Tinfoil's, under Apache-2.0, and builds in Tinfoil's verifier,
+under AGPL-3.0; it is a program of its own, which `lexebot` runs and never
+links.
+`tinfoil-proxy.LICENSE` holds the licence texts of the proxy and of each Go
+module it builds in, and `tinfoil-proxy.SOURCE` names its repository and
+the exact commit it is built from.
 
 `lexebot login` makes the machine a home of the account, as a device of the
 account would.
@@ -589,6 +646,15 @@ do; without, it writes a machine home's state directory for it, with its
 secrets in files, which only Linux's `lexebot` reads.
 No model answers unless the environment has `TINFOIL_API_KEY`, and
 optionally `PROVIDER_URL` and `TINFOIL_MODEL`, for the fake to give out.
+Tinfoil's turns go through `tinfoil-proxy`, which `cargo build` doesn't
+make: build it once, from the repo root, and name it in
+`LEXEBOT_TINFOIL_PROXY`.
+
+```sh
+nix build --impure --expr 'let lock = builtins.fromJSON (builtins.readFile ./public/lexe-cloud/flake.lock); in (import ./public/lexe-cloud/nix/pkgs { pkgs = import (builtins.fetchTree lock.nodes.nixpkgs.locked) { }; }).tinfoil-proxy'
+export LEXEBOT_TINFOIL_PROXY=$PWD/result/bin/tinfoil-proxy
+```
+
 The agent acts in `$HOME`, so give `lexebot run` a scratch one (on Linux):
 
 ```sh
@@ -599,7 +665,8 @@ HOME=/tmp/lexebot-home target/debug/lexebot --state-dir /tmp/lexebot run  # anot
 target/debug/lexebot --state-dir /tmp/lexebot chat                        # and another
 ```
 
-An ignored test runs a turn the same way, with a real model:
+An ignored test runs a turn the same way, with a real model, through the
+proxy that `LEXEBOT_TINFOIL_PROXY` names:
 `cargo test -p lexebot real_model -- --ignored`.
 
 ### Checks by hand
