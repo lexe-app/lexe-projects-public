@@ -1017,7 +1017,7 @@ another, of the same key or the other.
 
 | Key | Domain | Then | Signs |
 |---|---|---|---|
-| user | `lexe.cloud/signup/v1`, `lexe.cloud/auth/v1`, `lexe.cloud/sponsor_grant/v1` | the payload's JSON | the control plane's signed requests |
+| user | `lexe.cloud/signup/v1`, `lexe.cloud/auth/v1`, `lexe.cloud/sponsor_grant/v1`, `lexe.cloud/sponsor_succession/v1` | the payload's JSON | the control plane's signed requests |
 | user | `lexe.cloud/session/v1` | nonce, tenant id, the client's session key | a desktop session |
 | user | `lexe.cloud/deposit/v1` | the deposit transcript, then the deposit's JSON | a deposit or withdrawal, inside its sealed plaintext |
 | user | `lexe.cloud/records/v1` | nonce, owner | a records request |

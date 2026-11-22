@@ -4,7 +4,8 @@
 //! ([`RootSecret::derive_user_key_pair`]): a signed signup creates the
 //! account, and a signed auth request mints a short-lived bearer token,
 //! which every other endpoint takes as `Authorization: Bearer <token>`. A
-//! signed sponsor grant lets a sponsor create the user's desktop.
+//! signed sponsor grant lets a sponsor create the user's desktop, and a
+//! signed sponsor succession moves a sponsor to a new key.
 //!
 //! Signatures cover plain bytes, not a canonical serialization, so that any
 //! language can produce them: an ed25519 signature over the payload's
@@ -29,8 +30,9 @@ use crate::{
 
 // --- Signed requests --- //
 
-/// The body of `POST /api/v1/signup` and `POST /api/v1/auth`, and a
-/// sponsor's grant: a [`SignedPayload`] and the user's signature over it.
+/// The body of `POST /api/v1/signup` and `POST /api/v1/auth`, a sponsor's
+/// grant, and a sponsor's successor: a [`SignedPayload`] and the user's
+/// signature over it.
 #[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SignedRequest {
@@ -50,6 +52,7 @@ pub enum SignedPayload {
     Signup(SignupRequest),
     Auth(AuthRequest),
     SponsorGrant(SponsorGrant),
+    SponsorSuccession(SponsorSuccession),
 }
 
 /// Creates the account for `user_pk`.
@@ -78,6 +81,18 @@ pub struct AuthRequest {
 /// `POST /api/v1/sponsor/desktops`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SponsorGrant {
+    pub user_pk: UserPk,
+    /// Unix seconds.
+    pub issued_at: u64,
+    pub sponsor_pk: UserPk,
+}
+
+/// Agrees that `user_pk`, a key with no account, takes over the sponsor
+/// `sponsor_pk`, proving that its secret is held. The sponsor sends it with
+/// `POST /api/v1/sponsor/rotate`, or an admin, for a sponsor whose secret
+/// leaked.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SponsorSuccession {
     pub user_pk: UserPk,
     /// Unix seconds.
     pub issued_at: u64,
@@ -134,6 +149,8 @@ impl SignedRequest {
             SignedPayload::Auth(req) => (req.user_pk, req.issued_at),
             SignedPayload::SponsorGrant(grant) =>
                 (grant.user_pk, grant.issued_at),
+            SignedPayload::SponsorSuccession(succession) =>
+                (succession.user_pk, succession.issued_at),
         };
         if user_pk != self.user_pk {
             return Err(InvalidRequest::SignerMismatch);
@@ -153,6 +170,7 @@ impl SignedPayload {
             Self::Signup(_) => b"lexe.cloud/signup/v1",
             Self::Auth(_) => b"lexe.cloud/auth/v1",
             Self::SponsorGrant(_) => b"lexe.cloud/sponsor_grant/v1",
+            Self::SponsorSuccession(_) => b"lexe.cloud/sponsor_succession/v1",
         }
     }
 
@@ -569,6 +587,15 @@ pub struct SponsoredDesktopRequest {
     pub grant: SignedRequest,
 }
 
+/// `POST /api/v1/sponsor/rotate` and
+/// `POST /api/v1/admin/accounts/{pk}/sponsor/rotate`: moves the sponsor to
+/// the key that signed `successor`. Both return the new [`Sponsor`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RotateSponsorRequest {
+    /// A [`SignedPayload::SponsorSuccession`] that names the sponsor.
+    pub successor: SignedRequest,
+}
+
 /// `POST /api/v1/sponsor/desktops/{user_pk}/wake`'s body.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SponsoredWakeRequest {
@@ -971,6 +998,36 @@ mod test {
              3e2ddc4e065615374cf5cac5f1ea2ef929102908cf7a7469cbec767133646e03",
         );
         assert_eq!(req.verify(NOW).unwrap(), grant);
+    }
+
+    /// Pins a sponsor succession's signed bytes: the new key's, under its
+    /// own domain, naming the sponsor it takes over. Verified independently
+    /// with Python's `cryptography`.
+    #[test]
+    fn sponsor_successions_verify() {
+        let succession = SignedPayload::SponsorSuccession(SponsorSuccession {
+            user_pk: user_pk(),
+            issued_at: NOW,
+            sponsor_pk: UserPk::new([1; 32]),
+        });
+        let req = SignedRequest::sign(&key_pair(), &succession);
+        assert_eq!(
+            req.payload,
+            format!(
+                "{{\"kind\":\"sponsor_succession\",\"user_pk\":\"{}\",\
+                 \"issued_at\":{NOW},\"sponsor_pk\":\"{}\"}}",
+                user_pk(),
+                "01".repeat(32),
+            ),
+        );
+        let message = succession.signed_message(&req.payload);
+        assert!(message.starts_with(b"lexe.cloud/sponsor_succession/v1{"));
+        assert_eq!(
+            req.sig.to_string(),
+            "30779a2c633af78561408134739e7cf25fd3a74db0e11b3477a9e32bd0cc67fd\
+             4b5f41ccc931a995165247dda99071a12eb4756ea383bc4ade7c8bc2f943030f",
+        );
+        assert_eq!(req.verify(NOW).unwrap(), succession);
     }
 
     #[test]
