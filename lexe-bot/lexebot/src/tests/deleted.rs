@@ -45,7 +45,7 @@ async fn a_running_home_forgets_its_deleted_account() {
     let run =
         Running::run(world.start_config().await, &wiring, future::pending());
     tokio::pin!(run);
-    until_open(&world, &mut run, &[Route::Live, Route::Relay]).await;
+    until_idle(&world, &mut run, &[Route::Live, Route::Relay]).await;
     for name in FORGOTTEN.iter().chain(&KEPT) {
         assert!(dir.join(name).exists(), "{name}");
     }
@@ -87,7 +87,7 @@ async fn either_close_tells_the_home() {
         let start = world.start_config().await;
         let run = Running::run(start, &wiring, future::pending());
         tokio::pin!(run);
-        until_open(&world, &mut run, &[closed, spared]).await;
+        until_idle(&world, &mut run, &[closed, spared]).await;
 
         world.backend.delete_account_sparing(spared);
         let ran = tokio::time::timeout(PATIENCE, run).await;
@@ -108,7 +108,7 @@ async fn a_cloud_home_forgets_nothing() {
     let run =
         Running::run(world.start_config().await, &wiring, future::pending());
     tokio::pin!(run);
-    until_open(&world, &mut run, &[Route::Live, Route::Relay]).await;
+    until_idle(&world, &mut run, &[Route::Live, Route::Relay]).await;
 
     world.backend.delete_account();
     tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
@@ -278,25 +278,36 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-/// Runs `run` until the home holds each of `sockets` open, failing if it
-/// ends first.
-async fn until_open(
+/// Runs `run` until the home holds each of `sockets` open and has made each
+/// call of its start, failing if it ends first. From then on the home calls
+/// the backend only as something happens, so no call of its own is still on
+/// its way when a test deletes the account.
+async fn until_idle(
     world: &World,
     run: &mut Pin<&mut impl Future<Output = anyhow::Result<()>>>,
     sockets: &[Route],
 ) {
+    let home = world.home;
     let is_open = |route: &Route| match route {
         Route::Live => world.backend.calls(Route::Live) > 0,
-        Route::Relay => world.backend.relay_connected(&world.home),
+        Route::Relay => world.backend.relay_connected(&home),
         Route::Read => unreachable!("Not a socket"),
     };
-    let open = async {
-        while !sockets.iter().all(is_open) {
+    // A home saves its opening prompt, and a cloud home also leaves its
+    // alarm and reads its vault.
+    let started = || {
+        let cloud = matches!(world.kind, HomeKind::Cloud);
+        let cloud_started = world.backend.alarm(&home).is_some()
+            && world.backend.vault_reads() > 0;
+        world.model().prompt(&home).is_some() && (!cloud || cloud_started)
+    };
+    let idle = async {
+        while !(sockets.iter().all(is_open) && started()) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
     tokio::select! {
         ran = run.as_mut() => panic!("Ran: {:?}", ran.err()),
-        opened = tokio::time::timeout(PATIENCE, open) => opened.unwrap(),
+        waited = tokio::time::timeout(PATIENCE, idle) => waited.unwrap(),
     }
 }
