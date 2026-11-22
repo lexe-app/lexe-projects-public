@@ -1629,6 +1629,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "chrono",
  "clap",
  "dcap-qvl",
  "der 0.8.3",

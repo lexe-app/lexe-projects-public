@@ -17,6 +17,7 @@ default = ["cli"]
 cli = ["fetch", "dep:clap", "tokio/macros", "tokio/rt"]
 fetch = [
     "dep:anyhow",
+    "dep:chrono",
     "dep:percent-encoding",
     "dep:reqwest",
     "dep:tokio",
@@ -38,6 +39,8 @@ lexe-sha256 = { workspace = true }
 
 anyhow = { workspace = true, optional = true }
 base64 = { workspace = true }
+# The dates in Intel's collateral, which are RFC 3339.
+chrono = { workspace = true, optional = true, features = ["std"] }
 clap = { workspace = true, optional = true }
 dcap-qvl = { workspace = true }
 der = { workspace = true }

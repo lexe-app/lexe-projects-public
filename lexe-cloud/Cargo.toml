@@ -11,6 +11,7 @@ axum = { version = "0.8" }
 # `-no-provider`: rustls with ring rather than aws-lc-rs, which is C.
 axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 base64 = "0.23"
+chrono = { version = "0.4", default-features = false }
 clap = { version = "4", features = ["derive"] }
 # Offline verifier only: no collateral fetcher (`report` pulls aws-lc) and the
 # pure-Rust crypto backend, so it builds for wasm32.
