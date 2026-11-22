@@ -158,14 +158,11 @@ async fn a_backend_that_sends_too_much() {
     // Each reply too long cost a call more.
     let home = world.home;
     world
-        .until("the relay again", |_| {
-            let calls = world.backend.calls(Route::Relay);
-            (calls >= 3 && world.backend.relay_connected(&home)).then_some(())
+        .until("each route's third call", |_| {
+            let called = routes.iter().all(|&r| world.backend.calls(r) >= 3);
+            (called && world.backend.relay_connected(&home)).then_some(())
         })
         .await;
-    for route in routes {
-        assert!(world.backend.calls(route) >= 3, "{route:?}");
-    }
     running.stop().await;
 
     // A backend whose reads are too long even for one record is broken.
