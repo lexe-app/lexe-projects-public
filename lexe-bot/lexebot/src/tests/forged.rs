@@ -1,18 +1,21 @@
 //! What a cloud host can write: it holds the agent secret, so it can sign
-//! as the cloud home, and as nothing else. It can't make a machine home act.
+//! as the cloud home, and as nothing else. It can't make a machine home act,
+//! nor let a cloud home's agent send unasked.
 
 use lexe_bot_agent::test_utils::NOT_APPROVED;
 use lexe_bot_core::{
     ids::RoutineId,
-    log::{Body, HomeKind, Mode, Routine, Schedule, Settings},
+    log::{Body, Gate, HomeKind, Mode, Routine, Schedule, SendMode, Settings},
 };
 use lexe_crypto::ed25519;
 use secrecy::ExposeSecret;
-use serde_json::Map;
+use serde_json::{Map, json};
 
 use super::*;
 use crate::{
     cli::Connection,
+    connections::tools,
+    home::Home,
     local::{LocalReply, LocalRequest, ToCli},
     start::MachineFiles,
     test_utils::Device,
@@ -152,5 +155,53 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
         )
         .await;
     assert!(world.computer.execs().is_empty());
+    running.stop().await;
+}
+
+/// Settings that turn `send` on, which a cloud host signs with the cloud
+/// home's key as the user's device or as a cloud home, are dropped or
+/// rejected: the home keeps the account key's `send: ask`, and a mail in
+/// `auto` mode still waits for a signed approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_send_changes_no_gate() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let cloud = HomeId::from_rng(&mut SysRng::new());
+    world
+        .device
+        .add_home(&world.backend, cloud, HomeKind::Cloud, "Cloud");
+    let settings = |send: SendMode| {
+        Body::Settings(Settings {
+            model: None,
+            mode: Mode::Auto.into(),
+            send: send.into(),
+            unattended: false,
+            wallet_budget: None,
+            rest: Map::new(),
+        })
+    };
+    world.device.write(&world.backend, settings(SendMode::Ask));
+    let (running, _) = world.start(Vec::new()).await;
+
+    let host_key = world.account.home_key(&home, HomeKind::Cloud);
+    let host_key = ed25519::KeyPair::from_seed(host_key.expose_secret());
+    let mut as_device =
+        Device::with_signer(&world.account, world.device.writer, host_key);
+    let mut as_cloud = Device::as_home(&world.account, cloud, HomeKind::Cloud);
+    as_device.write(&world.backend, settings(SendMode::Auto));
+    as_cloud.write(&world.backend, settings(SendMode::Auto));
+    world.read_by(&running).await;
+
+    let model = world.model();
+    assert_eq!(model.dropped().count, 1);
+    assert_eq!(model.rejected().len(), 1);
+    assert_eq!(running.home.log.read(Home::send_mode), SendMode::Ask);
+    let tools = tools::tools(running.home.connections.clone());
+    let send = tools
+        .iter()
+        .find(|tool| tool.name() == "send_mail")
+        .unwrap();
+    let signed = Some(Gate::SignedApproval);
+    assert_eq!(send.gate(Mode::Auto, &json!({})), signed);
     running.stop().await;
 }

@@ -1,16 +1,19 @@
 //! Approvals, end to end: a call waits as the account's mode says, and a
 //! call that pays waits for an approval that the account key signed over
-//! what it does.
+//! what it does, as one that reaches other people does unless the account
+//! lets it go ahead unasked.
 
 use async_trait::async_trait;
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::log::{
-    Body, Gate, HomeKind, Mode, Outcome, Request as LogRequest, Settings,
+    Body, Gate, HomeKind, Mode, Outcome, Request as LogRequest, SendMode,
+    Settings, model::PendingRequest,
 };
 use lexe_crypto::ed25519;
-use serde_json::Map;
+use serde_json::{Map, Value, json};
 
 use super::*;
+use crate::{connections::tools, home::Home};
 
 /// A harness whose turn asks to pay, behind a signed gate, then says
 /// whether it paid.
@@ -263,4 +266,119 @@ async fn an_account_on_ask_is_asked() {
     world.path_is(chat, &ran).await;
     world.assert_clean().await;
     running.stop().await;
+}
+
+// --- Sending without asking --- //
+
+/// At the home, a mail, and an event change that reaches other people,
+/// wait for a signed approval unless the turn asks nothing and the latest
+/// settings say `send: auto`. A turn asks nothing in `auto` mode and in an
+/// `auto` routine's run, whatever the mode. A change of the user's alone
+/// asks as the turn does, whatever `send` is. `send: ask` is written as an
+/// older device writes no `send`, and a value this version doesn't know is
+/// `ask`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_asks_unless_the_turn_asks_nothing_and_send_is_on() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let home = running.home.clone();
+    let tools = tools::tools(home.connections.clone());
+    let gate = |name: &str, mode: Mode, input: &Value| {
+        let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+        tool.gate(mode, input)
+    };
+    let reaching = [
+        ("send_mail", json!({})),
+        ("create_event", json!({ "attendees": "bob@example.com" })),
+        ("update_event", json!({ "with_others": true })),
+        ("delete_event", json!({ "with_others": true })),
+    ];
+    let alone = [
+        ("create_event", json!({ "title": "Run" })),
+        ("update_event", json!({ "with_others": false })),
+        ("delete_event", json!({ "with_others": false })),
+    ];
+    // A chat's turn, and the runs of a routine with `auto` and without.
+    let chat = chat_id();
+    let turns = [
+        ("a chat", None),
+        ("an auto routine", Some(routine_run(&world, true))),
+        ("a routine", Some(routine_run(&world, false))),
+    ];
+    let check = |mode: Mode, send: SendMode| {
+        for (turn, opener) in &turns {
+            let asks_nothing = mode == Mode::Auto
+                || opener.as_ref().is_some_and(|opener| opener.auto);
+            let turn_mode =
+                home.log.read(|m| home.turn(m, &chat, opener.as_ref()).mode);
+            let expected = match asks_nothing {
+                true => Mode::Auto,
+                false => Mode::Ask,
+            };
+            assert_eq!(turn_mode, expected, "{mode:?} {turn}");
+
+            let unasked = asks_nothing && send == SendMode::Auto;
+            let signed = (!unasked).then_some(Gate::SignedApproval);
+            let changes = (!asks_nothing).then_some(Gate::Approval);
+            let cases =
+                reaching.iter().map(|(name, input)| (name, input, signed));
+            let cases = cases.chain(
+                alone.iter().map(|(name, input)| (name, input, changes)),
+            );
+            for (name, input, expected) in cases {
+                let why = format!("{mode:?} {send:?} {turn}: {name} {input}");
+                assert_eq!(gate(name, turn_mode, input), expected, "{why}");
+            }
+        }
+    };
+
+    // A new account: `auto` mode, and `send` off.
+    check(Mode::Auto, SendMode::Ask);
+    let sends = [
+        (None, SendMode::Ask),
+        (Some("ask"), SendMode::Ask),
+        (Some("auto"), SendMode::Auto),
+        (Some("drafts_only"), SendMode::Ask),
+    ];
+    for (mode, name) in [(Mode::Ask, "ask"), (Mode::Auto, "auto")] {
+        for (written, send) in sends {
+            let mut settings = json!({
+                "kind": "settings",
+                "model": null,
+                "mode": name,
+                "unattended": false,
+                "wallet_budget": null,
+            });
+            if let Some(written) = written {
+                settings["send"] = json!(written);
+            }
+            world.device.write_json(&world.backend, settings);
+            world.read_by(&running).await;
+            assert_eq!(home.log.read(Home::send_mode), send, "{written:?}");
+            check(mode, send);
+        }
+    }
+    running.stop().await;
+}
+
+/// The opener of a routine's run, with `auto` or without, as far as the
+/// turn's mode reads it.
+fn routine_run(world: &World, auto: bool) -> PendingRequest {
+    PendingRequest {
+        re: RecordRef {
+            writer: world.device.writer,
+            n: 0,
+        },
+        seq: 0,
+        at: 0,
+        home: world.home,
+        chat: None,
+        request: LogRequest::Send {
+            text: String::new(),
+            attachments: Vec::new(),
+        },
+        run: None,
+        auto,
+        user_node: None,
+    }
 }

@@ -12,7 +12,7 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId},
     keys::SessionPsk,
     log::{
-        Body, Mode, Prompt, RecordRef, Request,
+        Body, Mode, Prompt, RecordRef, Request, SendMode,
         model::{Model, PendingRequest},
     },
     session::{ToClient, ToHome},
@@ -169,6 +169,15 @@ impl Home {
         match settings.map_or(Mode::default(), |settings| *settings.mode) {
             Mode::Auto => Mode::Auto,
             Mode::Ask | Mode::Unknown => Mode::Ask,
+        }
+    }
+
+    /// Whether the account's settings let the agent reach other people
+    /// without asking. Absent or unknown, it is `ask`.
+    pub fn send_mode(model: &Model) -> SendMode {
+        match model.settings().map(|settings| *settings.send) {
+            Some(SendMode::Auto) => SendMode::Auto,
+            _ => SendMode::Ask,
         }
     }
 

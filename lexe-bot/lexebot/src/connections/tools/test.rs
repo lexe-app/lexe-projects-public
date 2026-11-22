@@ -271,11 +271,12 @@ fn ids(found: &Value, list: &str) -> Vec<String> {
 // --- Every tool --- //
 
 /// Reading never asks; a draft and an event of the user's alone ask in
-/// `ask`; a mail, and an event with others, always ask, signed, as in a
-/// routine's run, whose mode is `auto` or `ask`.
+/// `ask`; a mail, and an event with others, ask, signed, unless the turn
+/// asks nothing and the account's `send` is `auto`.
 #[test]
 fn each_gate_follows_its_input() {
-    let tools = tools(Arc::new(FakeConnections::new("http://127.0.0.1:1")));
+    let connections = Arc::new(FakeConnections::new("http://127.0.0.1:1"));
+    let tools = tools(connections.clone());
     let gate = |name: &str, mode: Mode, input: Value| {
         let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
         tool.gate(mode, &input)
@@ -326,12 +327,18 @@ fn each_gate_follows_its_input() {
             signed,
         ),
     ];
-    for (name, input, in_ask, in_auto) in cases {
-        let gates = (
-            gate(name, Mode::Ask, input.clone()),
-            gate(name, Mode::Auto, input.clone()),
-        );
-        assert_eq!(gates, (in_ask, in_auto), "{name} {input}");
+    for send in [SendMode::Ask, SendMode::Auto] {
+        connections.set_send_mode(send);
+        for (name, input, in_ask, mut in_auto) in cases.clone() {
+            if send == SendMode::Auto && in_auto == signed {
+                in_auto = None;
+            }
+            let gates = (
+                gate(name, Mode::Ask, input.clone()),
+                gate(name, Mode::Auto, input.clone()),
+            );
+            assert_eq!(gates, (in_ask, in_auto), "{name} {input} {send:?}");
+        }
     }
 }
 

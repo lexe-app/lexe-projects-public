@@ -24,7 +24,7 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId},
     log::{
         Connection, ConnectionProvider, ConnectionState, Gate, Grant, Mode,
-        Payload, Request, model::Model,
+        Payload, Request, SendMode, model::Model,
     },
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -234,6 +234,25 @@ impl Reach {
             .build()
             .expect("A client builds");
         Self { source, http }
+    }
+
+    /// The gate of a call that reaches other people: a signed approval,
+    /// unless the turn asks nothing and the account's `send`, read now, is
+    /// `auto`.
+    fn others_gate(&self, mode: Mode) -> Option<Gate> {
+        match (mode, self.source.send_mode()) {
+            (Mode::Auto, SendMode::Auto) => None,
+            _ => Some(Gate::SignedApproval),
+        }
+    }
+
+    /// The gate of a change of an event: as [`Self::others_gate`] if
+    /// `with_others`, else as `changes`.
+    fn event_gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
+        match input["with_others"].as_bool() {
+            Some(true) => self.others_gate(mode),
+            _ => helpers::changes(mode),
+        }
     }
 
     /// The connection that grants `grant`, at `account` if named.
@@ -933,7 +952,8 @@ impl Tool for SendMail {
 
     fn description(&self) -> &str {
         "Send a mail from the user's account. The user approves it on their \
-         device first, every time. Returns the sent mail's id."
+         device first, unless they turned that off. Returns the sent mail's \
+         id."
     }
 
     fn schema(&self) -> Value {
@@ -941,15 +961,15 @@ impl Tool for SendMail {
     }
 
     fn snippet(&self) -> Option<&str> {
-        Some("Send a mail, once the user approves it on their device")
+        Some("Send a mail from the user's account")
     }
 
     fn guidelines(&self) -> &[&str] {
         GUIDELINES
     }
 
-    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
-        Some(Gate::SignedApproval)
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+        self.0.others_gate(mode)
     }
 
     fn exposure(&self) -> Exposure {
@@ -1242,7 +1262,8 @@ impl Tool for CreateEvent {
     fn description(&self) -> &str {
         "Create an event in one of the user's calendars. With attendees \
          besides the user, they are invited, and the user approves it on \
-         their device first. Returns the event."
+         their device first, unless they turned that off. Returns the \
+         event."
     }
 
     fn schema(&self) -> Value {
@@ -1277,7 +1298,7 @@ impl Tool for CreateEvent {
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         match Self::with_others(input) {
-            true => Some(Gate::SignedApproval),
+            true => self.0.others_gate(mode),
             false => helpers::changes(mode),
         }
     }
@@ -1402,8 +1423,9 @@ impl Tool for UpdateEvent {
          to an invitation. Set `with_others` to whether the change reaches \
          anyone besides the user: the event has, or will have, attendees \
          besides them, or someone else organizes it. They are told of the \
-         change, and the user approves it on their device first. A call \
-         whose `with_others` is wrong is refused before anything changes."
+         change, and the user approves it on their device first, unless \
+         they turned that off. A call whose `with_others` is wrong is \
+         refused before anything changes."
     }
 
     fn schema(&self) -> Value {
@@ -1444,7 +1466,7 @@ impl Tool for UpdateEvent {
     }
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
-        helpers::with_others_gate(mode, input)
+        self.0.event_gate(mode, input)
     }
 
     fn exposure(&self) -> Exposure {
@@ -1518,8 +1540,9 @@ impl Tool for DeleteEvent {
     fn description(&self) -> &str {
         "Delete an event from one of the user's calendars. Set `with_others` \
          to whether anyone besides the user organizes or attends it: they \
-         are told, and the user approves it on their device first. A call \
-         whose `with_others` is wrong is refused before anything changes."
+         are told, and the user approves it on their device first, unless \
+         they turned that off. A call whose `with_others` is wrong is \
+         refused before anything changes."
     }
 
     fn schema(&self) -> Value {
@@ -1544,7 +1567,7 @@ impl Tool for DeleteEvent {
     }
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
-        helpers::with_others_gate(mode, input)
+        self.0.event_gate(mode, input)
     }
 
     fn exposure(&self) -> Exposure {
@@ -1789,14 +1812,6 @@ mod helpers {
         }
     }
 
-    /// A change of an event: signed if `with_others`, else as `changes`.
-    pub(super) fn with_others_gate(mode: Mode, input: &Value) -> Option<Gate> {
-        match input["with_others"].as_bool() {
-            Some(true) => Some(Gate::SignedApproval),
-            _ => changes(mode),
-        }
-    }
-
     /// Refuses a call whose `with_others`, `claimed`, isn't whether the
     /// change reaches anyone besides the account, `address`: `others`.
     pub(super) fn check_others(
@@ -1808,8 +1823,7 @@ mod helpers {
             (true, false) => Err(format!(
                 "Nothing was changed: the event is organized by, or has or \
                  would have attendees, besides {address}, who would be told. \
-                 Call again with `with_others` true, for the user to approve \
-                 on their device"
+                 Call again with `with_others` true"
             )),
             (false, true) => Err(format!(
                 "Nothing was changed: nobody besides {address} organizes or \

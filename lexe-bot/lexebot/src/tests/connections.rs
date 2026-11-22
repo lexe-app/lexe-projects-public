@@ -15,7 +15,10 @@ use lexe_bot_core::{
         VaultResponse,
     },
     ids::{ConnectFlowId, ConnectionId},
-    log::{Connection, ConnectionProvider, ConnectionState, Grant},
+    log::{
+        Connection, ConnectionProvider, ConnectionState, Gate, GateReason,
+        Grant, Mode, SendMode, Settings,
+    },
     session::{ConnectOutcome, ConnectionsState, ToHome},
     vault::{OAuthEntry, Vault, VaultEntry, VaultKey},
 };
@@ -25,11 +28,13 @@ use serde_json::json;
 use super::*;
 use crate::{
     connections::{ConnectionSource, Connections, TokenError},
+    home::Home,
     log::{AppendError, HomeLog},
-    test_utils::google::{Consent, FakeGoogle, GoogleAccount},
+    test_utils::google::{Consent, FakeGoogle, GoogleAccount, gmail::FakeMail},
 };
 
 const MAIL: &str = "https://www.googleapis.com/auth/gmail.readonly";
+const SEND: &str = "https://www.googleapis.com/auth/gmail.send";
 const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
 
 // --- The vault --- //
@@ -803,6 +808,139 @@ async fn without_a_provider_an_offer_says_so() {
     running.stop().await;
 }
 
+// --- Sending without asking --- //
+
+/// A `send_mail` call to Bob.
+const TO_BOB: &str = "{\"to\": [\"bob@example.com\"], \"subject\": \"Lunch\", \"text\": \"Yes\"}";
+
+/// With `send: auto` in `auto` mode, a chat exposed by a stranger's mail
+/// sends to Bob without a gate, and the send is written as its effect, as
+/// a send that was asked for is. `shell` still asks there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exposed_chat_sends_unasked_with_send_on() {
+    let (mut world, google) = sending().await;
+    let replies = [
+        Reply::calls("", &[("r1", "search_mail", "{}")]),
+        Reply::calls("", &[("m1", "send_mail", TO_BOB)]),
+        Reply::calls("", &[("s1", "shell", "{\"command\": \"ls\"}")]),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Answer Bob");
+    let model = world
+        .until("the shell's gate", |model| {
+            let last = path(model, &chat).last()?.clone();
+            (last == "call s1 (gated)").then(|| model.clone())
+        })
+        .await;
+
+    let path = path(&model, &chat);
+    let sent = path.iter().position(|node| node == "call m1").unwrap();
+    assert!(path[sent + 1].starts_with("result m1: "), "{path:?}");
+    assert_eq!(path[sent + 2], "effect: Sent a mail");
+    assert_eq!(google.sent(&ada()).len(), 1);
+    let (_, reason) = gate_of(&model, &chat, "s1");
+    assert_eq!(reason, Some(GateReason::Exposed));
+    assert!(world.computer.execs().is_empty());
+    running.stop().await;
+}
+
+/// `send` turned off mid-turn holds the turn's next send at its gate,
+/// signed, though the first went ahead unasked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_turned_off_mid_turn_asks_next() {
+    let (mut world, google) = sending().await;
+    // The second send's call, held after its first chunk.
+    let Reply::Stream(second) =
+        Reply::calls("", &[("m2", "send_mail", TO_BOB)])
+    else {
+        unreachable!()
+    };
+    let (first, rest) = second.split_at(1);
+    let replies = [
+        Reply::calls("", &[("m1", "send_mail", TO_BOB)]),
+        Reply::Held(first.to_vec(), rest.to_vec()),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Tell Bob twice");
+    let sent = |model: &Model| {
+        let path = path(model, &chat);
+        path.iter()
+            .any(|node| node == "effect: Sent a mail")
+            .then_some(())
+    };
+    world.until("the first send", sent).await;
+
+    world.device.write(&world.backend, sends(SendMode::Ask));
+    let log = &running.home.log;
+    world
+        .until("the home to read `send` off", |_| {
+            (log.read(Home::send_mode) == SendMode::Ask).then_some(())
+        })
+        .await;
+    endpoint.release();
+    let model = world
+        .until("the second send's gate", |model| {
+            let last = path(model, &chat).last()?.clone();
+            (last == "call m2 (gated)").then(|| model.clone())
+        })
+        .await;
+    let (gate, _) = gate_of(&model, &chat, "m2");
+    assert_eq!(gate, Some(Gate::SignedApproval));
+    assert_eq!(google.sent(&ada()).len(), 1);
+    running.stop().await;
+}
+
+/// Settings in `auto` mode with `send` as given.
+fn sends(send: SendMode) -> Body {
+    Body::Settings(Settings {
+        model: None,
+        mode: Mode::Auto.into(),
+        send: send.into(),
+        unattended: false,
+        wallet_budget: None,
+        rest: Default::default(),
+    })
+}
+
+/// A cloud home's world in `auto` mode with `send: auto`, where Ada's mail
+/// is connected, able to send, and holds a mail from Bob.
+async fn sending() -> (World, FakeGoogle) {
+    let (mut world, google) = world().await;
+    let (entry, record) = world.grant_scopes(&google, &ada(), &[MAIL, SEND]);
+    world.set_vault(1, &vault_of(&[&entry]));
+    world.write_as_home(vec![record]);
+    world.device.write(&world.backend, sends(SendMode::Auto));
+    let lunch = FakeMail::new("b1", "Bob <bob@example.com>", "Lunch?", "Hi");
+    google.add_mail(&ada(), lunch);
+    (world, google)
+}
+
+/// The gate of `chat`'s call `call`, and why it waits.
+fn gate_of(
+    model: &Model,
+    chat: &ChatId,
+    call: &str,
+) -> (Option<Gate>, Option<GateReason>) {
+    let gate =
+        model
+            .path(chat)
+            .into_iter()
+            .find_map(|node| match &node.payload {
+                Payload::ToolCall {
+                    call: id,
+                    gate,
+                    reason,
+                    ..
+                } if id == call => Some((*gate, *reason)),
+                _ => None,
+            });
+    gate.expect("No such call")
+}
+
 // --- Helpers --- //
 
 /// A cloud home's world, whose backend gives Google's client, and whose
@@ -1038,12 +1176,22 @@ impl World {
         google: &FakeGoogle,
         account: &GoogleAccount,
     ) -> (OAuthEntry, Body) {
+        self.grant_scopes(google, account, &[MAIL])
+    }
+
+    /// The same, the token granting `scopes`.
+    fn grant_scopes(
+        &self,
+        google: &FakeGoogle,
+        account: &GoogleAccount,
+        scopes: &[&str],
+    ) -> (OAuthEntry, Body) {
         let entry = OAuthEntry {
             connection: ConnectionId::from_rng(&mut SysRng::new()),
             provider: ConnectionProvider::Google,
             subject: account.subject.clone(),
-            refresh_token: google.grant(account, &[MAIL]),
-            scopes: vec![MAIL.to_owned()],
+            refresh_token: google.grant(account, scopes),
+            scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
             rest: Default::default(),
         };
         let connection = Connection {

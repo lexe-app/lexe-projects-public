@@ -43,7 +43,7 @@ use lexe_bot_core::{
     ids::{ConnectFlowId, ConnectionId, HomeId},
     log::{
         Body, Connection, ConnectionProvider, ConnectionState, Grant, Outcome,
-        RecordRef,
+        RecordRef, SendMode,
     },
     seal::TooLong,
     session::ConnectionsState,
@@ -56,13 +56,15 @@ use tokio::{sync::watch, task::AbortHandle};
 use self::google::Google;
 use crate::{
     backend::{Backend, BackendError, Backoff, Unreachable},
+    home::Home,
     log::{AppendError, HomeLog},
     plan::Answers,
     secrets::Secrets,
 };
 
 /// What the agent's tools reach the user's mail and calendar through: the
-/// home's connections, and a live access token for each.
+/// home's connections, a live access token for each, and whether the
+/// account lets them reach other people without asking.
 #[async_trait]
 pub trait ConnectionSource: Send + Sync {
     /// The home's connections that the log doesn't show disconnected.
@@ -91,6 +93,9 @@ pub trait ConnectionSource: Send + Sync {
     /// Why the home connects nothing now, if it doesn't: a machine home, one
     /// whose vault is unavailable, or one with no provider to connect.
     fn unavailable(&self) -> Option<String>;
+
+    /// The account's `send` setting as the log holds it now.
+    fn send_mode(&self) -> SendMode;
 
     /// The connection for `grant`: the one at `account`, an address, or else
     /// the only working one that grants it. A broken connection grants
@@ -1078,6 +1083,10 @@ impl ConnectionSource for Connections {
             let why = "This lexe.bot can't connect mail or calendar yet";
             self.providers.is_empty().then(|| why.to_owned())
         })
+    }
+
+    fn send_mode(&self) -> SendMode {
+        self.log.read(Home::send_mode)
     }
 }
 

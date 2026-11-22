@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 use async_trait::async_trait;
 use lexe_bot_core::{
     ids::ConnectionId,
-    log::{Connection, ConnectionProvider, Grant},
+    log::{Connection, ConnectionProvider, Grant, SendMode},
 };
 
 use crate::connections::{AccessToken, ConnectionSource, TokenError};
@@ -21,6 +21,7 @@ pub struct FakeConnections {
     invalidated: Mutex<Vec<ConnectionId>>,
     /// Why the home connects nothing, if it doesn't.
     unavailable: Mutex<Option<String>>,
+    send_mode: Mutex<SendMode>,
 }
 
 impl FakeConnections {
@@ -31,7 +32,13 @@ impl FakeConnections {
             tokens: Mutex::new(BTreeMap::new()),
             invalidated: Mutex::new(Vec::new()),
             unavailable: Mutex::new(None),
+            send_mode: Mutex::new(SendMode::Ask),
         }
+    }
+
+    /// Sets the account's `send` setting.
+    pub fn set_send_mode(&self, send: SendMode) {
+        *self.send_mode.lock().unwrap() = send;
     }
 
     /// Has the home connect nothing, as `why` says.
@@ -99,5 +106,9 @@ impl ConnectionSource for FakeConnections {
 
     fn unavailable(&self) -> Option<String> {
         self.unavailable.lock().unwrap().clone()
+    }
+
+    fn send_mode(&self) -> SendMode {
+        *self.send_mode.lock().unwrap()
     }
 }

@@ -259,6 +259,16 @@ impl World {
         .await;
     }
 
+    /// Waits until `running`'s home has read every record of the log.
+    async fn read_by(&self, running: &Running) {
+        let log = &running.home.log;
+        self.until("the home to read the log", |_| {
+            let records = self.backend.log().len() as u64;
+            (log.read(Model::seq) == records).then_some(())
+        })
+        .await;
+    }
+
     /// Waits until `chat`'s path is `expected`.
     async fn path_is(&self, chat: ChatId, expected: &[&str]) {
         self.until(&format!("the path {expected:?}"), |model| {
