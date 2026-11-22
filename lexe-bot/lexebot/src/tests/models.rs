@@ -18,6 +18,7 @@ fn settings(model: Option<&str>) -> Body {
     Body::Settings(Settings {
         model: model.map(ModelId::from),
         mode: Mode::Ask.into(),
+        send: Default::default(),
         unattended: false,
         wallet_budget: None,
         rest: Map::new(),

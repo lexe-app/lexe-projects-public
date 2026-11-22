@@ -3248,6 +3248,7 @@ impl World {
             Body::Settings(Settings {
                 model: None,
                 mode: Mode::default().into(),
+                send: Default::default(),
                 unattended: true,
                 wallet_budget: None,
                 rest: Map::new(),
@@ -3406,6 +3407,7 @@ impl World {
         let settings = Settings {
             model: None,
             mode: Mode::default().into(),
+            send: Default::default(),
             unattended: false,
             wallet_budget: None,
             rest: Map::new(),
@@ -3445,6 +3447,7 @@ impl World {
         let settings = Settings {
             model: None,
             mode: Mode::Ask.into(),
+            send: Default::default(),
             unattended: true,
             wallet_budget: None,
             rest: Map::new(),
@@ -4541,8 +4544,9 @@ mod test {
             MissedView, ModelView, NotKeptReason, NwcWallet, OfferState,
             PayMethod, PaymentState, PaymentView, PlanAction, PlanState,
             PortalView, RenewsBy, RoutineView, RunView, SandboxView,
-            ScheduleView, SessionView, SettingsView, ToolStatus, TurnOutcome,
-            WaitingView, WalletKind, WalletStanding, WhyOut,
+            ScheduleView, SendMode, SendView, SessionView, SettingsView,
+            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
+            WhyOut,
         },
     };
 
@@ -5691,6 +5695,7 @@ mod test {
         let set = |unattended| Intent::SetSettings {
             model: None,
             mode: ApprovalMode::Ask,
+            send: SendMode::Ask,
             unattended,
         };
         client.dispatch(set(false));
@@ -6920,6 +6925,7 @@ mod test {
         client.dispatch(Intent::SetSettings {
             model: None,
             mode: ApprovalMode::Ask,
+            send: SendMode::Ask,
             unattended: true,
         });
         ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
@@ -7407,6 +7413,7 @@ mod test {
         let asking = SettingsView {
             model: Some("glm-5.3".to_owned()),
             mode: ApprovalMode::Ask,
+            send: SendView::new(SendMode::Ask),
             unattended: true,
             deposit: DepositView::NotKept {
                 reason: NotKeptReason::Waiting,
@@ -7416,6 +7423,7 @@ mod test {
         client.dispatch(Intent::SetSettings {
             model: asking.model.clone(),
             mode: asking.mode,
+            send: asking.send.mode,
             unattended: asking.unattended,
         });
         assert_eq!(Mirror::snapshot(&client).settings, Some(asking));

@@ -146,6 +146,7 @@ async fn unattended_off() {
         Body::Settings(Settings {
             model: None,
             mode: Mode::Ask.into(),
+            send: Default::default(),
             unattended,
             wallet_budget: None,
             rest: Map::new(),
@@ -275,6 +276,7 @@ async fn only_an_auto_routines_run_goes_ahead_unasked() {
     let settings = Settings {
         model: None,
         mode: Mode::Ask.into(),
+        send: Default::default(),
         unattended: true,
         wallet_budget: None,
         rest: Map::new(),

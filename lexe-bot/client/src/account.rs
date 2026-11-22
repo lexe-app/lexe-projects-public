@@ -15,9 +15,9 @@ use lexe_bot_core::{
     },
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
-        Body, Deposit, Home, HomeKind as LogHomeKind, Mode, Node, Outcome,
-        Payload, REPLICA_EPOCH, Record, RecordRef, Request, Routine, Schedule,
-        Settings, SignedRecord,
+        Body, Deposit, Home, HomeKind as LogHomeKind, Lossless, Mode, Node,
+        Outcome, Payload, REPLICA_EPOCH, Record, RecordRef, Request, Routine,
+        Schedule, SendMode as LogSendMode, Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
@@ -49,8 +49,8 @@ use crate::{
         HomeState, HomeView, MissedView, ModelView, NextComputer,
         NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
         PaymentView, PeriodView, PlanAction, PlanState, PlanView, PortalView,
-        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
-        SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
+        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView, SendMode,
+        SendView, SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
         WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
@@ -1311,34 +1311,33 @@ impl AccountState {
         written.or(self.model.settings())
     }
 
-    /// The `settings` record that sets `model`, `mode` and `unattended`. It
-    /// is the latest with those changed, so that the rest, and what this
-    /// version doesn't know, is written back as it was read.
+    /// The `settings` record that sets `model`, `mode`, `send` and
+    /// `unattended`. It is the latest with those changed, so that the rest,
+    /// and what this version doesn't know, is written back as it was read.
     pub fn new_settings(
         &self,
         model: Option<ModelId>,
         mode: Mode,
+        send: LogSendMode,
         unattended: bool,
     ) -> Settings {
         let Some(latest) = self.settings() else {
             return Settings {
                 model,
                 mode: mode.into(),
+                send: send.into(),
                 unattended,
                 wallet_budget: None,
                 rest: Map::new(),
             };
         };
-        // A mode this version doesn't know shows as `ask`, so if the user
-        // leaves it so, it stays as it was read.
-        let shown = helpers::approval_mode(*latest.mode);
-        let mode = match shown == helpers::approval_mode(mode) {
-            true => latest.mode.clone(),
-            false => mode.into(),
-        };
+        let mode =
+            helpers::rewritten(&latest.mode, mode, helpers::approval_mode);
+        let send = helpers::rewritten(&latest.send, send, helpers::send_mode);
         Settings {
             model,
             mode,
+            send,
             unattended,
             ..latest.clone()
         }
@@ -1730,9 +1729,11 @@ impl AccountState {
         let settings = self.settings();
         let model = settings.and_then(|s| s.model.as_ref());
         let mode = settings.map_or(Mode::default(), |s| *s.mode);
+        let send = settings.map_or(LogSendMode::default(), |s| *s.send);
         SettingsView {
             model: model.map(|model| model.0.clone()),
             mode: helpers::approval_mode(mode),
+            send: SendView::new(helpers::send_mode(send)),
             unattended: settings.is_some_and(|s| s.unattended),
             deposit,
             earlier_deposits,
@@ -2540,6 +2541,29 @@ mod helpers {
         match mode {
             Mode::Auto => ApprovalMode::Auto,
             Mode::Ask | Mode::Unknown => ApprovalMode::Ask,
+        }
+    }
+
+    /// What a setting set to `value` writes: `read` as it was, if it shows
+    /// as `value` does. So a value this version doesn't know, which shows
+    /// as `ask`, stays as it was read while the user leaves it so.
+    pub(super) fn rewritten<T: Copy, S: PartialEq>(
+        read: &Lossless<T>,
+        value: T,
+        show: fn(T) -> S,
+    ) -> Lossless<T> {
+        match show(**read) == show(value) {
+            true => read.clone(),
+            false => value.into(),
+        }
+    }
+
+    /// How the settings show `send`: one this version doesn't know as
+    /// `ask`.
+    pub(super) fn send_mode(send: LogSendMode) -> SendMode {
+        match send {
+            LogSendMode::Auto => SendMode::Auto,
+            LogSendMode::Ask | LogSendMode::Unknown => SendMode::Ask,
         }
     }
 

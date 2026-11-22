@@ -2120,6 +2120,7 @@ mod test {
             Body::Settings(Settings {
                 model: None,
                 mode: Mode::Auto.into(),
+                send: Default::default(),
                 unattended: true,
                 wallet_budget: None,
                 rest: Map::new(),
@@ -2504,6 +2505,7 @@ mod test {
         let settings = Body::Settings(Settings {
             model: None,
             mode: Mode::Ask.into(),
+            send: Default::default(),
             unattended: false,
             wallet_budget: None,
             rest: Map::new(),

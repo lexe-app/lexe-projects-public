@@ -124,9 +124,9 @@ use crate::{
         DeletionState, DepositView, EmailChange, ErrorKind, ErrorView, Grant,
         HomeConnectView, HomeState, MissedView, NextComputer, NotKeptReason,
         NwcWallet, PairingState, PayMethod, PaymentState, PlanAction,
-        PortalView, RenewsBy, RunView, ScheduleView, SessionStep, SessionTask,
-        SessionView, SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
-        WalletStanding, WalletView, WhyOut,
+        PortalView, RenewsBy, RunView, ScheduleView, SendMode, SessionStep,
+        SessionTask, SessionView, SyncState, TurnOutcome, WaitingView,
+        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -4164,7 +4164,8 @@ fn machine_home(
 
 /// A setting the user changes leaves the rest of the latest settings, which
 /// a later device wrote, as it was read: fields this version doesn't know,
-/// and a mode it shows as `ask`, until the user picks another.
+/// and a mode and a `send` it shows as `ask`, until the user picks another.
+/// A `send` turned back to `ask` is written as an older device writes it.
 #[tokio::test]
 async fn a_setting_changed_keeps_what_a_later_device_wrote() {
     let (client, platform) = client();
@@ -4174,6 +4175,7 @@ async fn a_setting_changed_keeps_what_a_later_device_wrote() {
     let mut later = json!({
         "model": "glm-5.3",
         "mode": "yolo",
+        "send": "drafts_only",
         "unattended": false,
         "wallet_budget": { "per_day_sat": 10, "per_week_sat": 50 },
         "theme": "dark",
@@ -4188,26 +4190,43 @@ async fn a_setting_changed_keeps_what_a_later_device_wrote() {
         }
     };
     watch.until("the later settings", model_is("glm-5.3")).await;
+    let shown = watch.settings.as_ref().unwrap();
+    assert_eq!(shown.mode, ApprovalMode::Ask);
+    assert_eq!(shown.send.mode, SendMode::Ask);
     let written = |servers: &Servers| {
         let settings = writer.read(servers).settings().cloned();
         serde_json::to_value(settings).unwrap()
     };
 
-    let set = |model: &str, mode| Intent::SetSettings {
+    let set = |model: &str, mode, send| Intent::SetSettings {
         model: Some(model.to_owned()),
         mode,
+        send,
         unattended: false,
     };
-    client.dispatch(set("kimi-k2.5", ApprovalMode::Ask));
+    let ask = SendMode::Ask;
+    client.dispatch(set("kimi-k2.5", ApprovalMode::Ask, ask));
     let kimi = |s: &Servers| written(s)["model"] == "kimi-k2.5";
     servers_hold(&platform, "the new model", kimi).await;
     later["model"] = json!("kimi-k2.5");
     assert_eq!(written(&platform.servers()), later);
 
-    client.dispatch(set("kimi-k2.5", ApprovalMode::Auto));
+    client.dispatch(set("kimi-k2.5", ApprovalMode::Auto, ask));
     let auto = |s: &Servers| written(s)["mode"] == "auto";
     servers_hold(&platform, "auto", auto).await;
     later["mode"] = json!("auto");
+    assert_eq!(written(&platform.servers()), later);
+
+    client.dispatch(set("kimi-k2.5", ApprovalMode::Auto, SendMode::Auto));
+    let sends = |s: &Servers| written(s)["send"] == "auto";
+    servers_hold(&platform, "send auto", sends).await;
+    later["send"] = json!("auto");
+    assert_eq!(written(&platform.servers()), later);
+
+    client.dispatch(set("kimi-k2.5", ApprovalMode::Auto, ask));
+    let asks = |s: &Servers| written(s).get("send").is_none();
+    servers_hold(&platform, "send ask", asks).await;
+    later.as_object_mut().unwrap().remove("send");
     assert_eq!(written(&platform.servers()), later);
 }
 
@@ -4339,6 +4358,7 @@ fn unattended(on: bool) -> Intent {
     Intent::SetSettings {
         model: None,
         mode: ApprovalMode::Ask,
+        send: SendMode::Ask,
         unattended: on,
     }
 }

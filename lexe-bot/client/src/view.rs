@@ -302,6 +302,7 @@ pub struct SettingsView {
     /// default model.
     pub model: Option<String>,
     pub mode: ApprovalMode,
+    pub send: SendView,
     /// Whether homes may work with nobody present, as routines need.
     pub unattended: bool,
     /// The copy of the cloud home's key that lets lexe.cloud wake it with
@@ -368,6 +369,75 @@ pub enum ApprovalMode {
     Ask,
     /// Calls run without asking.
     Auto,
+}
+
+/// Whether the agent sends mail and invites people to events without
+/// asking, with the words a UI shows for it beside the approval mode.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct SendView {
+    pub mode: SendMode,
+    pub label: String,
+    /// What it does, set to `mode`.
+    pub detail: String,
+    /// What a UI asks before it turns it on, as for an act that can't be
+    /// undone. Turning it off asks nothing.
+    pub confirm: ConfirmView,
+}
+
+/// Whether the agent's calls that reach other people, a mail it sends or
+/// an event that involves them, wait for the user's signed approval.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    /// They wait, in every mode.
+    Ask,
+    /// They go ahead without asking where the rest does: in `auto` mode,
+    /// and in the run of a routine with `auto`.
+    Auto,
+}
+
+/// What a UI asks before an act that can't be undone.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConfirmView {
+    pub title: String,
+    pub body: String,
+    /// The label of the act.
+    pub action: String,
+}
+
+impl SendView {
+    pub(crate) fn new(mode: SendMode) -> Self {
+        let detail = match mode {
+            SendMode::Ask =>
+                "The agent asks before each mail it sends and each event \
+                 that involves other people, even when it goes ahead without \
+                 asking for the rest.",
+            SendMode::Auto =>
+                "The agent sends mail from your address and invites people \
+                 to events without showing you first.",
+        };
+        Self {
+            mode,
+            label: "Send mail and invites without asking".to_owned(),
+            detail: detail.to_owned(),
+            confirm: ConfirmView {
+                title: "Send without asking?".to_owned(),
+                body: "The agent will send mail from your address and invite \
+                       people to events without showing you first. A mail \
+                       you receive can be written to trick it into sending \
+                       something you wouldn't, such as your own mail to a \
+                       stranger. A sent mail can't be taken back."
+                    .to_owned(),
+                action: "Send without asking".to_owned(),
+            },
+        }
+    }
 }
 
 /// A prompt that a home runs on a schedule.

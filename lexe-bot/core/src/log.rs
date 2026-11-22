@@ -275,6 +275,10 @@ pub struct Settings {
     /// for the provider's default.
     pub model: Option<ModelId>,
     pub mode: Lossless<Mode>,
+    // compat: An older device's settings lack it, and are `ask`, which
+    // serializes as before it existed.
+    #[serde(default, skip_serializing_if = "Lossless::is_default")]
+    pub send: Lossless<SendMode>,
     /// Whether homes may work with nobody present: routines, and waking
     /// the cloud home for them.
     pub unattended: bool,
@@ -297,6 +301,24 @@ pub enum Mode {
     #[default]
     Auto,
     /// A mode this version doesn't know, which it reads as `ask`.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Whether the agent's calls that reach other people wait for the user's
+/// signed approval: a mail it sends, and an event's change that its other
+/// attendees or its organizer hear of.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    /// They wait, in every mode. The default.
+    #[default]
+    Ask,
+    /// They go ahead without asking in a turn that asks nothing else: in
+    /// `auto` mode, or in the run of a routine with `auto`.
+    Auto,
+    /// A value this version doesn't know, which it reads as `ask`.
     #[serde(other)]
     Unknown,
 }
@@ -789,6 +811,19 @@ impl<T> From<T> for Lossless<T> {
     }
 }
 
+impl<T: Default> Default for Lossless<T> {
+    fn default() -> Self {
+        T::default().into()
+    }
+}
+
+impl<T: Default + PartialEq> Lossless<T> {
+    /// Whether it writes back as `T`'s default, so a field may leave it out.
+    fn is_default(&self) -> bool {
+        self.read.is_none() && self.value == T::default()
+    }
+}
+
 impl<T> Deref for Lossless<T> {
     type Target = T;
 
@@ -1006,6 +1041,7 @@ mod test {
                 Body::Settings(Settings {
                     model: Some(ModelId::from("glm-5.3")),
                     mode: Mode::Ask.into(),
+                    send: SendMode::Auto.into(),
                     unattended: true,
                     wallet_budget: Some(
                         WalletBudget {
@@ -1019,6 +1055,7 @@ mod test {
                     "kind": "settings",
                     "model": "glm-5.3",
                     "mode": "ask",
+                    "send": "auto",
                     "unattended": true,
                     "wallet_budget": { "per_day_sat": 10_000 },
                 }),
@@ -1394,6 +1431,28 @@ mod test {
         }
     }
 
+    /// An older device's settings, which have no `send`, read as `ask`, and
+    /// a copy leaves it out, as does one of settings set to `ask`.
+    #[test]
+    fn settings_without_send_ask() {
+        let older = json!({
+            "model": null,
+            "mode": "auto",
+            "unattended": false,
+            "wallet_budget": null,
+        });
+        let settings = serde_json::from_value::<Settings>(older.clone());
+        let settings = settings.unwrap();
+        assert_eq!(*settings.send, SendMode::Ask);
+        assert_eq!(serde_json::to_value(&settings).unwrap(), older);
+
+        let mut asked = older.clone();
+        asked["send"] = json!("ask");
+        let settings = serde_json::from_value::<Settings>(asked).unwrap();
+        assert_eq!(*settings.send, SendMode::Ask);
+        assert_eq!(serde_json::to_value(&settings).unwrap(), older);
+    }
+
     /// A copy of a record that a later writer extended, with fields and
     /// kinds this version doesn't know, writes back what it read, while
     /// this version reads those kinds as unknown.
@@ -1421,12 +1480,14 @@ mod test {
         let later = json!({
             "model": null,
             "mode": "yolo",
+            "send": "drafts_only",
             "unattended": true,
             "wallet_budget": { "per_day_sat": 10, "per_week_sat": 50 },
             "theme": "dark",
         });
         let settings = copy::<Settings>(&later);
         assert_eq!(*settings.mode, Mode::Unknown);
+        assert_eq!(*settings.send, SendMode::Unknown);
         let budget = settings.wallet_budget.as_deref();
         assert_eq!(budget, Some(&WalletBudget { per_day_sat: 10 }));
 
@@ -1457,6 +1518,7 @@ mod test {
         }
         assert_eq!(future::<HomeKind>(json!("satellite")), HomeKind::Unknown);
         assert_eq!(future::<Mode>(json!("yolo")), Mode::Unknown);
+        assert_eq!(future::<SendMode>(json!("later")), SendMode::Unknown);
         assert_eq!(future::<Gate>(json!("biometric")), Gate::Unknown);
         assert_eq!(
             future::<GateReason>(json!("forwarded")),

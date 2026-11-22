@@ -77,6 +77,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
         Body::Settings(Settings {
             model: None,
             mode: Mode::Auto.into(),
+            send: Default::default(),
             unattended: true,
             wallet_budget: None,
             rest: Map::new(),

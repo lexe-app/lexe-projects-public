@@ -285,6 +285,15 @@ software: string,
 max_replica_bytes: number, };
 
 /**
+ * What a UI asks before an act that can't be undone.
+ */
+export type ConfirmView = { title: string, body: string, 
+/**
+ * The label of the act.
+ */
+action: string, };
+
+/**
  * How a flow connects a wallet, tagged by its `kind`.
  */
 export type ConnectBy = { "kind": "lexe" } | { "kind": "nwc", wallet: NwcWallet | null, } | { "kind": "pasted" };
@@ -784,7 +793,7 @@ code: Secret, } | { "kind": "cancel_email_change" } | { "kind": "remove_email" }
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
 
 /**
  * An item of a list.
@@ -1094,6 +1103,27 @@ export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", exp
 export type Secret = string;
 
 /**
+ * Whether the agent's calls that reach other people, a mail it sends or
+ * an event that involves them, wait for the user's signed approval.
+ */
+export type SendMode = "ask" | "auto";
+
+/**
+ * Whether the agent sends mail and invites people to events without
+ * asking, with the words a UI shows for it beside the approval mode.
+ */
+export type SendView = { mode: SendMode, label: string, 
+/**
+ * What it does, set to `mode`.
+ */
+detail: string, 
+/**
+ * What a UI asks before it turns it on, as for an act that can't be
+ * undone. Turning it off asks nothing.
+ */
+confirm: ConfirmView, };
+
+/**
  * How far a `SessionTask` is.
  */
 export type SessionStep = "contacting" | "stretching" | "unlocking" | "syncing" | "clearing";
@@ -1160,7 +1190,7 @@ export type SettingsView = {
  * The model a chat uses unless it names its own; `None` for the
  * default model.
  */
-model: string | null, mode: ApprovalMode, 
+model: string | null, mode: ApprovalMode, send: SendView, 
 /**
  * Whether homes may work with nobody present, as routines need.
  */

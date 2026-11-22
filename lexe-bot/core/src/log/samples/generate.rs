@@ -1822,6 +1822,7 @@ fn settings(
     Body::Settings(Settings {
         model: model.map(ModelId::from),
         mode: mode.into(),
+        send: Default::default(),
         unattended,
         wallet_budget: per_day_sat
             .map(|per_day_sat| WalletBudget { per_day_sat }.into()),

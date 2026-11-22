@@ -243,6 +243,7 @@ async fn an_account_on_ask_is_asked() {
     let settings = Settings {
         model: None,
         mode: Mode::Ask.into(),
+        send: Default::default(),
         unattended: false,
         wallet_budget: None,
         rest: Map::new(),

@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::view::{
-    ApprovalMode, ConnectionProvider, Grant, NwcWallet, PayMethod, ScheduleView,
+    ApprovalMode, ConnectionProvider, Grant, NwcWallet, PayMethod,
+    ScheduleView, SendMode,
 };
 
 /// Something the user did, tagged by its `kind`. Ids are those the views
@@ -276,9 +277,12 @@ pub enum Intent {
     DisconnectWallet,
 
     // --- Settings and routines --- //
+    /// Writes the account's settings. A UI asks before it turns `send` on,
+    /// as `settings.send.confirm` words it.
     SetSettings {
         model: Option<String>,
         mode: ApprovalMode,
+        send: SendMode,
         unattended: bool,
     },
     /// Asks `home` to create a routine, or to change routine `id`, which

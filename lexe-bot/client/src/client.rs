@@ -22,7 +22,7 @@ use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
-        Routine, Schedule,
+        Routine, Schedule, SendMode as LogSendMode,
     },
     session::ToHome,
 };
@@ -40,7 +40,8 @@ use crate::{
         ChatView, CodeTask, ConnectBy, ConnectState, CreditHistoryView,
         CreditsView, EmailChange, ErrorKind, ErrorView, HomeView, ModelView,
         NwcWallet, PayMethod, PaymentState, PortalView, RoutineView,
-        ScheduleView, SessionStep, SessionTask, SessionView, SettingsView,
+        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
+        SettingsView,
     },
 };
 
@@ -905,14 +906,20 @@ impl Account {
             Intent::SetSettings {
                 model,
                 mode,
+                send,
                 unattended,
             } => {
                 let mode = match mode {
                     ApprovalMode::Ask => Mode::Ask,
                     ApprovalMode::Auto => Mode::Auto,
                 };
+                let send = match send {
+                    SendMode::Ask => LogSendMode::Ask,
+                    SendMode::Auto => LogSendMode::Auto,
+                };
+                let model = model.map(ModelId);
                 let settings =
-                    state.new_settings(model.map(ModelId), mode, unattended);
+                    state.new_settings(model, mode, send, unattended);
                 let changed = state.unattended() != unattended;
                 let record =
                     state.write(now, Body::Settings(settings), &self.keys)?;
