@@ -10706,8 +10706,9 @@ async fn reads_the_desktop_often_only_early_in_a_wake() {
             .await;
         tokio::time::resume();
 
-        let reads = platform.servers().desktop_reads.clone();
-        assert_eq!(reads.len(), 24);
+        // The wake's reads, as the home's start, once provisioned, may read
+        // the desktop too.
+        let reads = platform.servers().desktop_reads[..24].to_vec();
         // The gaps between reads, to the nearest 100 ms: the paused clock's
         // timers and readings are a millisecond or two off.
         let gaps = reads.windows(2).map(|pair| pair[1] - pair[0]);
@@ -10976,6 +10977,28 @@ async fn a_wake_that_finds_its_computer_going_to_sleep_asks_again() {
     let servers = platform.servers();
     assert_eq!(servers.wakes, wakes + 2);
     assert_eq!(servers.provisioned.len(), 1);
+}
+
+/// A cloud home whose computer goes to sleep while it starts, before its
+/// session opens, shows asleep, not failed to start.
+#[tokio::test]
+async fn a_home_that_sleeps_while_it_starts_shows_asleep() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    watch.until("starting", state_is(home, starting)).await;
+
+    platform.servers().asleep = true;
+    let shown = shown_until(&mut watch, home, asleep).await;
+    tokio::time::resume();
+    assert!(!shown.iter().any(failed), "{shown:?}");
 }
 
 /// Puts the cloud home's computer to sleep during the wake under way, whose

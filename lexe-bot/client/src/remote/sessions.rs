@@ -425,6 +425,34 @@ impl Ctx {
         Some(shared.starting.remove(&home).is_some())
     }
 
+    /// Whether `home`, which is starting, is a cloud home whose computer
+    /// went to sleep since, so that it can't connect, and no wake expects it
+    /// to start. If so, its start and its session of `epoch` end, under one
+    /// lock, as in [`Self::end_unconnected`].
+    async fn start_slept(&self, home: HomeId, epoch: u64) -> bool {
+        if !self.is_cloud(home) {
+            return false;
+        }
+        let by = self.lock().starting.get(&home).copied();
+        let read = self.read_desktop().await;
+        if !read.is_ok_and(|desktop| desktop.is_none_or(|d| d.asleep())) {
+            return false;
+        }
+        // A wake under way, or one that ran while the desktop was read,
+        // expects the home to start.
+        let mut shared = self.lock();
+        if shared.waking.contains_key(&home)
+            || shared.starting.get(&home).copied() != by
+        {
+            return false;
+        }
+        shared.starting.remove(&home);
+        if shared.epoch == epoch {
+            shared.sessions.remove(&home);
+        }
+        true
+    }
+
     /// Shows `state` for `home`, whose session ended for good, unless a wake
     /// under way shows its steps.
     fn leave_session(&self, home: HomeId, state: HomeState) {
@@ -491,6 +519,9 @@ impl Ctx {
                 Ok(Ended::NotConnected) => {
                     let Some(started) = self.end_unconnected(home, epoch)
                     else {
+                        if self.start_slept(home, epoch).await {
+                            return self.show_slept(home);
+                        }
                         let retry = start_retry
                             .map_or(Self::START_RETRY, |retry| {
                                 (retry * 2).min(Self::START_RETRY_MAX)

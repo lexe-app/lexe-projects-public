@@ -396,6 +396,9 @@ A wake refused for want of credit leaves the cloud home `failed` with an
 error of kind `no_credit`, which paying mends, not trying again. Nothing but
 `wake` asks again until a read finds the account may spend more, and the
 home then shows `asleep` again.
+A cloud home whose computer goes to sleep before the home connects, as a
+hold sleeps it, shows `asleep`, not `failed`, and its wake ends there. A
+wake asked meanwhile then runs as one of its own.
 A read that finds the account may spend, where the read before found it
 couldn't, as once a plan is paid, wakes the home that focus wakes, the open
 chat's or where a new chat goes, and each cloud home that a turn or an

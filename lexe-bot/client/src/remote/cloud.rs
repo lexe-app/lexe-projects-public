@@ -791,7 +791,7 @@ impl Ctx {
 
     /// The cloud home's desktop, or `None` if lexe.cloud has none, as once
     /// it is deleted.
-    async fn read_desktop(
+    pub(super) async fn read_desktop(
         &self,
     ) -> Result<Option<Desktop>, TaskError> {
         let token = self.cloud_token().await?;
