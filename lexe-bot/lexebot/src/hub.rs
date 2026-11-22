@@ -1,6 +1,6 @@
-//! What the home tells its clients, through every session: the computer and
-//! each chat's run, the items still being made, which a client that starts
-//! watching mid-run gets so far, and what it can connect and how each
+//! What the home tells its clients, through every session: the computer, its
+//! disk and each chat's run, the items still being made, which a client that
+//! starts watching mid-run gets so far, and what it can connect and how each
 //! connect flow ended. None of it lasts; the log has everything that must.
 //!
 //! Each client has a queue of its own. A delta that finds it full is
@@ -20,11 +20,11 @@ use lexe_bot_core::{
     ids::{ChatId, ConnectFlowId, NodeId},
     log::{Outcome, RecordRef},
     session::{
-        ComputerState, ConnectOutcome, ConnectionsState, DeltaField, Run,
-        RunState, SandboxState, ToClient,
+        ComputerState, ConnectOutcome, ConnectionsState, DeltaField, DiskUse,
+        Run, RunState, SandboxState, ToClient,
     },
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::backend::Backend;
 
@@ -47,6 +47,8 @@ pub enum Outbound {
 pub struct Hub {
     state: Mutex<HubState>,
     next_id: AtomicU64,
+    /// Notified as each run ends.
+    run_ended: Notify,
 }
 
 struct HubState {
@@ -56,6 +58,8 @@ struct HubState {
     /// Each chat's items still being made, in the order they began.
     items: BTreeMap<ChatId, Vec<OpenItem>>,
     computer: ComputerState,
+    /// The computer's disk, as last measured.
+    disk: Option<DiskUse>,
     sandbox: Option<SandboxState>,
     /// Why the log is unavailable now, which every run's error says.
     log: Option<String>,
@@ -113,6 +117,7 @@ impl Hub {
             runs: BTreeMap::new(),
             items: BTreeMap::new(),
             computer,
+            disk: None,
             sandbox,
             log: None,
             halted: None,
@@ -125,6 +130,7 @@ impl Hub {
         Self {
             state: Mutex::new(state),
             next_id: AtomicU64::new(0),
+            run_ended: Notify::new(),
         }
     }
 
@@ -290,7 +296,9 @@ impl Hub {
         }
         match run.state {
             RunState::Idle => {
-                state.runs.remove(&chat);
+                if state.runs.remove(&chat).is_some() {
+                    self.run_ended.notify_one();
+                }
                 state.items.remove(&chat);
             }
             _ => {
@@ -331,6 +339,23 @@ impl Hub {
             state.computer = computer;
             state.send_status();
         }
+    }
+
+    /// The computer's disk measures `disk`. A status says so at the first
+    /// measure, and as the disk crosses into almost full or out of it; any
+    /// other change rides the next status.
+    pub fn set_disk(&self, disk: DiskUse) {
+        let mut state = self.state.lock().unwrap();
+        let last = state.disk.replace(disk);
+        if last.is_none_or(|last| last.almost_full() != disk.almost_full()) {
+            state.send_status();
+        }
+    }
+
+    /// Returns once a run ends: at once if one ended since the last return,
+    /// however many did.
+    pub async fn run_ended(&self) {
+        self.run_ended.notified().await;
     }
 
     /// Tells `client` alone `message`, returning whether it was there to
@@ -395,6 +420,7 @@ impl HubState {
             sandbox: self.sandbox.clone(),
             lexebot: Some(Backend::software()),
             halted: self.halted.clone(),
+            disk: self.disk,
         }
     }
 
@@ -511,6 +537,7 @@ mod test {
             sandbox: Some(SandboxState::InForce),
             lexebot: Some(Backend::software()),
             halted: None,
+            disk: None,
         };
         let connections = ToClient::Connections {
             state: ConnectionsState::Unavailable {
@@ -529,6 +556,44 @@ mod test {
             status(vec![]),
         ];
         assert_eq!(recv_all(&mut rx), expected);
+    }
+
+    /// A status goes out at the disk's first measure, and as the disk
+    /// crosses into almost full or out of it; a smaller change rides the
+    /// next status.
+    #[test]
+    fn a_disk_measure_says_only_what_matters() {
+        const GIB: u64 = 1 << 30;
+        let hub = Hub::new(ComputerState::Ready, None);
+        let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        hub.connect(tx);
+        recv_all(&mut rx);
+        let mut disks = || {
+            let statuses = recv_all(&mut rx).into_iter();
+            let disks = statuses.filter_map(|message| match message {
+                ToClient::Status { disk, .. } => Some(disk),
+                _ => None,
+            });
+            disks.collect::<Vec<_>>()
+        };
+        let used = |used_bytes| DiskUse {
+            total_bytes: 40 * GIB,
+            used_bytes,
+        };
+
+        hub.set_disk(used(13 * GIB));
+        assert_eq!(disks(), [Some(used(13 * GIB))]);
+        hub.set_disk(used(14 * GIB));
+        assert_eq!(disks(), []);
+        hub.set_disk(used(37 * GIB));
+        assert_eq!(disks(), [Some(used(37 * GIB))]);
+        hub.set_disk(used(38 * GIB));
+        assert_eq!(disks(), []);
+        hub.set_disk(used(20 * GIB));
+        assert_eq!(disks(), [Some(used(20 * GIB))]);
+        hub.set_disk(used(21 * GIB));
+        hub.set_computer(ComputerState::Starting);
+        assert_eq!(disks(), [Some(used(21 * GIB))]);
     }
 
     /// A late watcher gets the tail of a long item, marked as cut.

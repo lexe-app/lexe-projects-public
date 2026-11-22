@@ -3949,6 +3949,7 @@ impl FakeHome {
             sandbox: self.sandbox.clone(),
             lexebot: None,
             halted: self.halted.clone(),
+            disk: None,
         }
     }
 }

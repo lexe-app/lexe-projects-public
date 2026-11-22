@@ -154,6 +154,14 @@ pub enum ToClient {
         /// field, which says nothing of a halt.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         halted: Option<String>,
+        /// The computer's disk, as the cloud home last measured it. Absent
+        /// from a machine home, whose disk is its user's own, and until the
+        /// first measure. A status goes out for the first measure and as the
+        /// disk crosses into [`DiskUse::almost_full`] or out of it; any other
+        /// change waits for the next.
+        // compat: Absent from a home older than the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk: Option<DiskUse>,
     },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
@@ -223,6 +231,14 @@ pub enum ComputerState {
     /// A state this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+/// The computer's disk: the filesystem that holds the agent's home.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DiskUse {
+    pub total_bytes: u64,
+    /// The total less what an unprivileged user may still write.
+    pub used_bytes: u64,
 }
 
 /// Whether a machine home's commands run in its sandbox, tagged by its
@@ -990,6 +1006,23 @@ impl fmt::Debug for ConnectUrl {
     }
 }
 
+// --- Disk --- //
+
+impl DiskUse {
+    /// The share used, in percent, from which a disk is almost full.
+    const FULL_PERCENT: u128 = 90;
+    /// The bytes free under which a disk is almost full, however large.
+    const FULL_FREE_BYTES: u64 = 1 << 30;
+
+    /// Whether it is almost full: 90 % used, or under 1 GiB free.
+    pub fn almost_full(&self) -> bool {
+        let free = self.total_bytes.saturating_sub(self.used_bytes);
+        let used = u128::from(self.used_bytes) * 100;
+        let full = u128::from(self.total_bytes) * Self::FULL_PERCENT;
+        free < Self::FULL_FREE_BYTES || used >= full
+    }
+}
+
 // --- Pairing code --- //
 
 /// The code a machine home shows to pair a device: 8 random digits, shown
@@ -1464,6 +1497,10 @@ mod test {
             }),
             lexebot: Some(lexebot()),
             halted: Some("The server's log differs".to_owned()),
+            disk: Some(DiskUse {
+                total_bytes: 40 << 30,
+                used_bytes: 12 << 30,
+            }),
         }
     }
 
@@ -2057,6 +2094,7 @@ mod test {
                     sandbox: Some(SandboxState::Unknown),
                     lexebot: None,
                     halted: None,
+                    disk: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -2099,7 +2137,8 @@ mod test {
         );
     }
 
-    /// An older home's status, without the sandbox or a halt, still parses.
+    /// An older home's status, without the sandbox, a halt or a disk, still
+    /// parses.
     #[test]
     fn an_older_homes_status_parses() {
         let older =
@@ -2110,6 +2149,7 @@ mod test {
             sandbox: None,
             lexebot: None,
             halted: None,
+            disk: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
     }
@@ -2132,6 +2172,26 @@ mod test {
             panic!("Not a status");
         };
         assert_eq!(lexebot.unwrap().to_string(), "lexebot/9.0.0 (linux)");
+    }
+
+    /// A disk is almost full from 90 % used, or with under 1 GiB free,
+    /// whichever comes first.
+    #[test]
+    fn a_disk_is_almost_full_past_either_line() {
+        const GIB: u64 = 1 << 30;
+        let full = |total_bytes, used_bytes| {
+            DiskUse {
+                total_bytes,
+                used_bytes,
+            }
+            .almost_full()
+        };
+        assert!(!full(40 * GIB, 36 * GIB - 1));
+        assert!(full(40 * GIB, 36 * GIB));
+        assert!(!full(5 * GIB, 4 * GIB));
+        assert!(full(5 * GIB, 4 * GIB + 1));
+        assert!(full(1024 * GIB, 1023 * GIB + 1));
+        assert!(full(0, 0));
     }
 
     /// An auth that names its client, from a client that says more beside
@@ -2269,6 +2329,10 @@ mod test {
                     "sandbox": { "state": "off", "why": "bwrap can't run" },
                     "lexebot": "lexebot/0.1.0 (linux)",
                     "halted": "The server's log differs",
+                    "disk": {
+                        "total_bytes": 40u64 << 30,
+                        "used_bytes": 12u64 << 30,
+                    },
                 }),
             ),
             (
@@ -2278,6 +2342,7 @@ mod test {
                     sandbox: Some(SandboxState::InForce),
                     lexebot: None,
                     halted: None,
+                    disk: None,
                 },
                 json!({
                     "kind": "status",

@@ -7,6 +7,7 @@ mod connections;
 mod copies;
 mod credit;
 mod deleted;
+mod disk;
 mod files;
 mod forged;
 mod in_use;

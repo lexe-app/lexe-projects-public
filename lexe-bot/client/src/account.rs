@@ -668,6 +668,7 @@ impl AccountState {
                 sandbox,
                 lexebot,
                 halted,
+                disk: _,
             } => {
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),

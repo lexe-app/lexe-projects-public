@@ -1998,6 +1998,7 @@ async fn lexebot(
                     sandbox: None,
                     lexebot: None,
                     halted: None,
+                    disk: None,
                 };
                 session.send(&status).unwrap();
             }

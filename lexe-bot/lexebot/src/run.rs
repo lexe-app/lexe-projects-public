@@ -12,12 +12,12 @@ use std::{
 
 use anyhow::{Context, bail};
 use futures_util::future;
-use lexe_bot_agent::computer::Computer;
+use lexe_bot_agent::computer::{Computer, Disk};
 use lexe_bot_core::{
     api::{BotErrorKind, HomeConfig, HomeStartResponse, UsageReport},
     ids::{HomeId, WriterId},
     mark::MarkKey,
-    session::ComputerState,
+    session::{ComputerState, DiskUse},
     vault::VaultKey,
 };
 use lexe_hex::hex;
@@ -103,6 +103,12 @@ impl Running {
     /// out within this of the home's coming into use.
     const BUSY_CHECK: Duration = Duration::from_secs(10);
     const COMPUTER_POLL: Duration = Duration::from_secs(1);
+    /// How often, at most, a cloud home measures its computer's disk.
+    pub(crate) const DISK_EVERY: Duration = if cfg!(test) {
+        Duration::from_millis(200)
+    } else {
+        Duration::from_secs(60)
+    };
     /// How long, at most, a home whose account has no credit left first
     /// waits to try its start again.
     const CREDIT_RETRY: Duration = if cfg!(test) {
@@ -444,6 +450,10 @@ impl Running {
         serving.push(Task::spawn(helpers::watch_requests(home.clone())));
         serving.push(Task::spawn(helpers::report_busy(home.clone())));
         serving.push(Task::spawn(helpers::watch_connections(home.clone())));
+        // A machine home's disk is its user's own.
+        if matches!(home.place, Place::Cloud { .. }) {
+            serving.push(Task::spawn(helpers::measure_disk(home.clone())));
+        }
         // Squaring the vault needs the log caught up, as it was at open, and
         // checked.
         serving.push(Task::spawn({
@@ -814,6 +824,31 @@ mod helpers {
         );
         home.hub
             .set_computer(computer_shown(&home.log, &*home.computer));
+    }
+
+    /// Measures a cloud computer's disk once the computer first answers,
+    /// then as runs end, at most once per [`Running::DISK_EVERY`]. Each
+    /// measure is a call of its own, which no tool call waits behind.
+    pub(super) async fn measure_disk(home: Arc<Home>) {
+        while home.computer.ready().await.is_err() {
+            tokio::time::sleep(Running::DISK_EVERY).await;
+        }
+        loop {
+            match home.computer.disk().await {
+                Ok(Disk {
+                    total_bytes,
+                    free_bytes,
+                }) => home.hub.set_disk(DiskUse {
+                    total_bytes,
+                    used_bytes: total_bytes.saturating_sub(free_bytes),
+                }),
+                // As from a tool server older than the call
+                Err(error) =>
+                    tracing::debug!("Couldn't measure the disk: {error}"),
+            }
+            tokio::time::sleep(Running::DISK_EVERY).await;
+            home.hub.run_ended().await;
+        }
     }
 
     /// Tells the clients what their connections let them do, as it

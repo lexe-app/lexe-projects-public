@@ -17,6 +17,7 @@ fn status(why: Option<&str>) -> ToClient {
         sandbox: None,
         lexebot: None,
         halted: why.map(str::to_owned),
+        disk: None,
     }
 }
 
