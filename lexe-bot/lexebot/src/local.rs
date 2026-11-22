@@ -34,6 +34,7 @@ use crate::{
     home::Home,
     hub::{ClientId, Hub, Outbound},
     logging,
+    proxy::{self, Proxied},
     start::{MachineFiles, RunLock},
     time,
 };
@@ -147,6 +148,11 @@ pub struct About {
     // compat: Absent before 0.1.0.
     #[serde(default)]
     pub version: Option<String>,
+    /// How the model's enclave is checked, if the home's turns go through
+    /// `tinfoil-proxy`.
+    // compat: Absent from a daemon older than the field.
+    #[serde(default)]
+    pub enclave: Option<proxy::State>,
 }
 
 /// A chat, as `chats` lists it.
@@ -299,6 +305,7 @@ impl Conn {
             unauthentic: unauthentic.count,
             unauthentic_last: unauthentic.last.into(),
             version: Some(version::VERSION.to_owned()),
+            enclave: home.proxy.as_ref().map(Proxied::state),
         });
         if Self::write(&mut write, &ToCli::Local(about)).await.is_err() {
             return;

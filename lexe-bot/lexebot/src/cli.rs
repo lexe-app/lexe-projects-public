@@ -35,6 +35,7 @@ use crate::{
     },
     login::{self, Found, Leaving, Locked, Login, SignInBy, Unfinished},
     memory,
+    proxy::State,
     service::{Service, Unit},
     start::{self, MachineConfig, MachineFiles, RunLock},
     time,
@@ -465,6 +466,7 @@ pub async fn status(
         unauthentic,
         unauthentic_last,
         version: running,
+        enclave,
         ..
     } = &conn.about;
     // The daemon runs the program it started with, which an update may
@@ -490,6 +492,7 @@ pub async fn status(
             println!("          so commands and searches always ask");
         }
     }
+    helpers::print_enclave(enclave.as_ref(), &config);
     if let Some(why) = halted {
         println!("HALTED    {}", helpers::shown(why));
     }
@@ -842,6 +845,37 @@ mod helpers {
             )
     }
 
+    /// Says where the turns go: through `tinfoil-proxy` once it has checked
+    /// the model's enclave, as `enclave` says, or else to the provider
+    /// `config` names.
+    pub(super) fn print_enclave(enclave: Option<&State>, config: &HomeConfig) {
+        let Some(state) = enclave else {
+            let provider = config.provider_url.as_deref().unwrap_or_default();
+            let provider = shown(provider);
+            println!("model     {provider}, unchecked");
+            return;
+        };
+        match state {
+            State::Ready { version, .. } => {
+                let version = shown(version);
+                println!(
+                    "model     the model's enclave is checked by tinfoil-proxy \
+                     {version}"
+                );
+            }
+            State::Starting => println!(
+                "model     tinfoil-proxy is checking the model's enclave"
+            ),
+            State::Failed(why) => {
+                let why = shown(why);
+                println!(
+                    "MODEL     the model's enclave couldn't be checked: {why}"
+                );
+                println!("          so each turn fails");
+            }
+        }
+    }
+
     /// `text` as the terminal may show it: newlines and tabs as they are,
     /// and every other control character as its escape, so that no text
     /// from the model, a tool, a title or the daemon can drive the
@@ -930,6 +964,7 @@ mod test {
             unauthentic: 0,
             unauthentic_last: Vec::new(),
             version: None,
+            enclave: None,
         };
         let re = RecordRef {
             writer: WriterId::from_array([2; 16]),
