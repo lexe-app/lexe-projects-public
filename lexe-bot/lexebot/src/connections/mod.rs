@@ -309,7 +309,9 @@ pub struct Connections {
     /// The providers it connects: those the backend gave a client for that
     /// this version implements.
     providers: Vec<Arc<dyn OAuthProvider>>,
-    /// Held across a write, so that writes go one at a time.
+    /// Held across a write and the records that go with it, so that writes
+    /// go one at a time, and a connection's state read under it agrees with
+    /// its entry.
     vault: tokio::sync::Mutex<VaultState>,
     /// What its clients are told.
     state: watch::Sender<ConnectionsState>,
@@ -663,6 +665,25 @@ impl Connections {
         }
     }
 
+    /// Connection `id`, if the log shows it this home's and connected, or
+    /// else why it has no token.
+    fn connected(&self, id: &ConnectionId) -> Result<Connection, TokenError> {
+        let connection = self.log.read(|model| model.connection(id).cloned());
+        let connection = connection
+            .filter(|connection| connection.home == self.home)
+            .ok_or(TokenError::NotConnected)?;
+        match &connection.state {
+            ConnectionState::Connected => Ok(connection),
+            ConnectionState::Broken { why } =>
+                Err(TokenError::Broken { why: why.clone() }),
+            ConnectionState::Disconnected { .. } =>
+                Err(TokenError::NotConnected),
+            ConnectionState::Unknown => Err(TokenError::Unavailable {
+                why: "A newer lexebot set this connection's state".to_owned(),
+            }),
+        }
+    }
+
     /// Keeps the connection that `redeemed`, at `provider`, makes with
     /// `grants`, those its token grants: as the connection this home already
     /// has to the account, unless disconnected, which keeps its id, or as a
@@ -930,6 +951,9 @@ impl Connections {
     ) -> Result<Access, TokenError> {
         let refresh_token = {
             let held = self.vault.lock().await;
+            // A disconnect may have dropped the entry and written its record
+            // while this waited for the lock, so read the state again.
+            self.connected(id)?;
             let entry = match &*held {
                 VaultState::Open { vault, .. } =>
                     helpers::entries(vault).find(|e| e.connection == *id),
@@ -1000,22 +1024,7 @@ impl ConnectionSource for Connections {
         &self,
         id: &ConnectionId,
     ) -> Result<AccessToken, TokenError> {
-        let connection = self.log.read(|model| model.connection(id).cloned());
-        let connection = connection
-            .filter(|connection| connection.home == self.home)
-            .ok_or(TokenError::NotConnected)?;
-        match &connection.state {
-            ConnectionState::Connected => (),
-            ConnectionState::Broken { why } =>
-                return Err(TokenError::Broken { why: why.clone() }),
-            ConnectionState::Disconnected { .. } =>
-                return Err(TokenError::NotConnected),
-            ConnectionState::Unknown =>
-                return Err(TokenError::Unavailable {
-                    why: "A newer lexebot set this connection's state"
-                        .to_owned(),
-                }),
-        }
+        let connection = self.connected(id)?;
         let provider = self.provider(connection.provider).ok_or_else(|| {
             TokenError::Unavailable {
                 why: "This home can't reach the connection's provider"

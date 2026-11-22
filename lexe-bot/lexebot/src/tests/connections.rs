@@ -63,6 +63,35 @@ async fn a_disconnect_revokes_the_token() {
     running.stop().await;
 }
 
+/// A token asked for while a disconnect is under way, as by a tool's call,
+/// is refused as not connected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_asked_during_a_disconnect_is_not_connected() {
+    let (mut world, google) = world().await;
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    let (running, _) = world.start(Vec::new()).await;
+    Client::ready(&running).await;
+
+    // The backend refuses the disconnect's first write of the vault, so the
+    // disconnect waits to try it again before the log shows it.
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    world.backend.refuse_vault_puts(1, status, BotErrorKind::Server);
+    let re = world.disconnect(ada.connection);
+    let backend = &world.backend;
+    world
+        .until("a refused write", |_| {
+            (backend.vault_puts() == 1).then_some(())
+        })
+        .await;
+    let connections = &running.home.connections;
+    let error = connections.access_token(&ada.connection).await;
+    assert_eq!(error.unwrap_err(), TokenError::NotConnected);
+    world.answered(re).await;
+    running.stop().await;
+}
+
 /// At start, the home revokes and drops an entry whose connection the log
 /// doesn't show, as a crash between the vault and the record leaves; and
 /// writes a connection whose entry the vault lost disconnected, unrevoked.
