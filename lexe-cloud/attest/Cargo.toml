@@ -21,6 +21,7 @@ fetch = [
     "dep:reqwest",
     "dep:tokio",
     "serde_json/raw_value",
+    "tokio/macros",
 ]
 
 [dependencies]

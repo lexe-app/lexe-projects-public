@@ -40,31 +40,35 @@ pub async fn fetch_collateral(
     let fmspc = hex::encode(&fmspc).to_ascii_uppercase();
     let ca = intel::quote_ca_with::<RustCryptoConfig>(&quote)?.as_id_str();
     let base = pcs_url.trim_end_matches('/');
+    let pck_crl_url =
+        format!("{base}/sgx/certification/v4/pckcrl?ca={ca}&encoding=der");
+    let tcb_info_url = format!("{base}/tdx/certification/v4/tcb?fmspc={fmspc}");
+    let qe_identity_url = format!("{base}/tdx/certification/v4/qe/identity");
 
-    let (pck_crl, pck_crl_issuer_chain) = get_signed(
-        client,
-        &format!("{base}/sgx/certification/v4/pckcrl?ca={ca}&encoding=der"),
-        &["SGX-PCK-CRL-Issuer-Chain"],
-    )
-    .await?;
-    let (tcb_info, tcb_info_issuer_chain) = get_signed(
-        client,
-        &format!("{base}/tdx/certification/v4/tcb?fmspc={fmspc}"),
-        &["TCB-Info-Issuer-Chain", "SGX-TCB-Info-Issuer-Chain"],
-    )
-    .await?;
-    let (qe_identity, qe_identity_issuer_chain) = get_signed(
-        client,
-        &format!("{base}/tdx/certification/v4/qe/identity"),
-        &["SGX-Enclave-Identity-Issuer-Chain"],
-    )
-    .await?;
-    let root_ca_crl = get(client, INTEL_ROOT_CA_CRL_URL)
-        .await?
-        .bytes()
-        .await
-        .context("Couldn't read the root CA CRL")?
-        .to_vec();
+    // All four at once: they don't depend on each other.
+    let (
+        (pck_crl, pck_crl_issuer_chain),
+        (tcb_info, tcb_info_issuer_chain),
+        (qe_identity, qe_identity_issuer_chain),
+        root_ca_crl,
+    ) = tokio::try_join!(
+        get_signed(client, &pck_crl_url, &["SGX-PCK-CRL-Issuer-Chain"]),
+        get_signed(
+            client,
+            &tcb_info_url,
+            &["TCB-Info-Issuer-Chain", "SGX-TCB-Info-Issuer-Chain"],
+        ),
+        get_signed(
+            client,
+            &qe_identity_url,
+            &["SGX-Enclave-Identity-Issuer-Chain"],
+        ),
+        async {
+            let response = get(client, INTEL_ROOT_CA_CRL_URL).await?;
+            let crl = response.bytes().await;
+            anyhow::Ok(crl.context("Couldn't read the root CA CRL")?.to_vec())
+        },
+    )?;
 
     let tcb_info = serde_json::from_slice::<SignedJson>(&tcb_info)
         .context("Bad TCB info")?;
