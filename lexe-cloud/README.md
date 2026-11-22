@@ -32,8 +32,9 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/base-disk.nix`: the mutable layout of Lexe's Gen2 base image,
   for a machine switched in place onto it, as lexe.cloud's control VMs are.
 - `nix/modules/host.nix`: `lexe-cloud.tenantSlots.<slot>` becomes a container
-  with its own uid range, veth, egress policy, bandwidth ceiling and cgroup
-  limits, which hostd starts for a provisioned tenant, and
+  with its own uid range, veth, egress policy, ceilings on bandwidth and new
+  connections, and cgroup limits, which hostd starts for a provisioned
+  tenant, and
   `lexe-cloud.tenantServices.<name>` a template unit that hostd starts for
   a tenant that asks for it (see "Tenant services").
 - `nix/modules/warm-store.nix`: once hostd answers, reads what a tenant's
@@ -383,7 +384,13 @@ server, no outbound mail (ports 25, 465 and 587), and DNS only through the
 host's resolver at its gateway, `10.231.<n>.1` (DNS over HTTPS looks like
 any other HTTPS, so it gets through). Its traffic is capped at the slot's
 `bandwidth`, 20 Mbit/s each way by default, except its desktop's
-streams to hostd, its screen and its sound. `lexe-cloud/proto/egress-test.sh` probes all of it on a host.
+streams to hostd, its screen and its sound. It opens at most the slot's
+`connectionRate` new connections a second to the internet, 50 by default,
+after a burst of 4 seconds' worth (200, enough for a page load): the host
+drops the rest, which bounds how fast a tenant scans from our addresses.
+Only new connections through the host count, not its desktop's streams to
+hostd nor the packets of connections already open.
+`lexe-cloud/proto/egress-test.sh` probes all of it on a host.
 
 The `lexe-cloud` CLI (`client/`) provisions tenants without a browser.
 Every host command first fetches `/attest` with a fresh nonce over TLS

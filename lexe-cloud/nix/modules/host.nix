@@ -2,13 +2,13 @@
 # (systemd-nspawn) declared under `lexe-cloud.tenantSlots.<slot>`. Each slot
 # gets its own user namespace (container root is an unprivileged 65536-wide
 # host uid range), a private veth with NAT, an egress policy that lets it
-# reach the internet and nothing else, a bandwidth ceiling, and cgroup
-# limits. hostd (hostd.nix) puts a provisioned tenant in a free slot: it
-# opens the tenant's two LUKS2 volumes, mounts the instance volume as the
-# container's root and the data disk at /run/lexe-cloud/homes/<slot>, which
-# the container binds at /home/agent, then starts the container. Nothing
-# starts a slot at boot. What runs inside comes from
-# `lexe-cloud.tenantModule`.
+# reach the internet and nothing else, ceilings on its bandwidth and on its
+# new connections, and cgroup limits. hostd (hostd.nix) puts a provisioned
+# tenant in a free slot: it opens the tenant's two LUKS2 volumes, mounts the
+# instance volume as the container's root and the data disk at
+# /run/lexe-cloud/homes/<slot>, which the container binds at /home/agent,
+# then starts the container. Nothing starts a slot at boot. What runs inside
+# comes from `lexe-cloud.tenantModule`.
 #
 # A tenant service, `lexe-cloud.tenantServices.<name>`, is a program that
 # hostd runs for one tenant, on the host and outside its container: the
@@ -65,6 +65,19 @@ let
     lib.mapAttrsToList (name: s: ''"ve-${name}" . ${gateway s}'') cfg.tenantSlots
   );
 
+  # Each slot's ceiling on new connections, on its veth: each rule's `limit`
+  # is a token bucket of its own.
+  connectionLimits = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (
+      name: s:
+      let
+        rate = toString s.connectionRate;
+        burst = toString (4 * s.connectionRate);
+      in
+      ''iifname "ve-${name}" ct state new limit rate over ${rate}/second burst ${burst} packets drop''
+    ) cfg.tenantSlots
+  );
+
   slotOptions = {
     options = {
       uidBase = mkOption {
@@ -94,6 +107,11 @@ let
         type = types.ints.positive;
         default = 20;
         description = "Ceiling on the slot's traffic each way, in Mbit/s; its desktop's streams to hostd are exempt.";
+      };
+      connectionRate = mkOption {
+        type = types.ints.positive;
+        default = 50;
+        description = "Ceiling on the new connections a second the slot opens to the internet, after a burst of 4 seconds' worth; those beyond it are dropped.";
       };
     };
   };
@@ -427,8 +445,9 @@ in
         family = "inet";
         content = ''
           # Tenants reach the internet, except outbound mail and DNS
-          # resolvers other than the host's. Nothing reaches a tenant through
-          # the host but replies. No IPv6 is routed to them.
+          # resolvers other than the host's, opening at most their slot's
+          # `connectionRate` new connections a second. Nothing reaches a
+          # tenant through the host but replies. No IPv6 is routed to them.
           chain forward {
             type filter hook forward priority filter - 10; policy accept;
             iifname "ve-*" oifname "ve-*" drop
@@ -438,6 +457,7 @@ in
             iifname "ve-*" tcp dport { 25, 465, 587 } drop
             iifname "ve-*" meta l4proto { tcp, udp } th dport { 53, 853 } drop
             iifname "ve-*" meta nfproto ipv6 drop
+            ${connectionLimits}
           }
 
           # The host serves tenants DNS, each at its gateway address, and
