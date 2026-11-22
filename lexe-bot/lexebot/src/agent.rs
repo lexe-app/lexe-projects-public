@@ -578,18 +578,35 @@ mod helpers {
     pub(super) fn remote(addr: SocketAddr) -> Arc<dyn Computer> {
         /// How often the tool server is asked whether it is up.
         const EVERY: Duration = Duration::from_secs(2);
+        /// How often it is asked while the computer starts, which each turn
+        /// waits for.
+        const STARTING_EVERY: Duration = Duration::from_millis(250);
+        /// How long a ping may take while the computer starts.
+        const STARTING_TIMEOUT: Duration = Duration::from_secs(1);
         let remote =
             Arc::new(RemoteComputer::new(addr, ComputerState::Starting));
         let weak = Arc::downgrade(&remote);
         tokio::spawn(async move {
             while let Some(remote) = weak.upgrade() {
-                let state = match remote.ping().await {
-                    Ok(()) => ComputerState::Ready,
-                    Err(_) => ComputerState::Starting,
+                // A ping sent before the computer's network is up can hang,
+                // its connect unanswered, so one sent while the computer
+                // starts is cut short.
+                let up = match remote.state() {
+                    ComputerState::Ready => remote.ping().await.is_ok(),
+                    _ => {
+                        let ping = remote.ping();
+                        let pinged =
+                            tokio::time::timeout(STARTING_TIMEOUT, ping);
+                        matches!(pinged.await, Ok(Ok(())))
+                    }
+                };
+                let (state, next) = match up {
+                    true => (ComputerState::Ready, EVERY),
+                    false => (ComputerState::Starting, STARTING_EVERY),
                 };
                 remote.set_state(state);
                 drop(remote);
-                tokio::time::sleep(EVERY).await;
+                tokio::time::sleep(next).await;
             }
         });
         remote
@@ -824,5 +841,23 @@ mod test {
         assert!(first.starts_with(b"a.txt\x001:"));
         let rest = &whole[first.len()..];
         assert_eq!(rest, b"\nb.txt\x002:short\nc.t");
+    }
+
+    /// A ping that hangs while the computer starts, as one sent before the
+    /// computer's network is up can, is cut short, and the next finds the
+    /// computer ready. Uncut, the hung ping would wait 15 s for its reply.
+    #[tokio::test]
+    async fn a_hung_ping_doesnt_hold_a_starting_computer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let computer = helpers::remote(listener.local_addr().unwrap());
+        let (_hung, _) = listener.accept().await.unwrap();
+        let served = Arc::new(MemoryComputer::new(ComputerState::Ready));
+        tokio::spawn(server::serve(listener, served));
+
+        let ready = computer.ready();
+        tokio::time::timeout(Duration::from_secs(10), ready)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
