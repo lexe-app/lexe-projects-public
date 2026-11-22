@@ -34,7 +34,7 @@ subscription.close();
 
 `Client.staging(deviceName)` makes a client of staging's servers, at the
 backend URL that staging's app takes too, and
-`Client.dev(backendUrl, cloudUrl, providerUrl, deviceName)` one of a dev stack.
+`Client.dev(backendUrl, cloudUrl, deviceName)` one of a dev stack.
 In a browser, the client keeps its replica and the device's identity in
 IndexedDB, and the account's seed in memory only: after a reload, the account
 is `locked` until the password unlocks it.

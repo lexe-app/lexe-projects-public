@@ -23,10 +23,6 @@ pub struct Config {
     /// is refused elsewhere.
     #[cfg_attr(feature = "ts", ts(type = "unknown"))]
     pub release_log: Option<LogPolicy>,
-    /// Where the cloud home's agent reaches the model provider: the
-    /// verifying proxy that its host's image serves. The client writes it
-    /// into the home's config.
-    pub cloud_provider_url: String,
     /// This device's name, for the user to tell their devices apart, e.g.
     /// "Phone" or "Firefox on Linux".
     pub device_name: String,
@@ -65,7 +61,6 @@ impl Config {
     pub fn dev(
         backend_url: String,
         cloud_url: String,
-        cloud_provider_url: String,
         device_name: String,
         software: Software,
     ) -> Self {
@@ -74,7 +69,6 @@ impl Config {
             backend_url,
             cloud_url,
             release_log: None,
-            cloud_provider_url,
             device_name,
             software,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
@@ -94,7 +88,6 @@ impl Config {
             release_log: Some(
                 serde_json::from_str(release_log).expect("A log policy"),
             ),
-            cloud_provider_url: "http://127.0.0.1:7445/v1".to_owned(),
             device_name,
             software,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,

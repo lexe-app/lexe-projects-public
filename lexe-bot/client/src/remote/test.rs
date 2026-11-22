@@ -2819,7 +2819,6 @@ fn config() -> Config {
     Config::dev(
         "http://bot.test".to_owned(),
         "http://cloud.test".to_owned(),
-        "http://127.0.0.1:8080/v1".to_owned(),
         "Test".to_owned(),
         Software::this_build(Software::APP, "test"),
     )
@@ -5188,36 +5187,6 @@ async fn deposits_only_with_a_key_host_its_log_proves() {
     assert_eq!(platform.servers().deposits, 0);
 }
 
-/// A device that provisions the cloud home with another config than the
-/// deposit's leaves it again, so that a release starts `lexebot` as that
-/// device would.
-#[tokio::test]
-async fn deposits_again_for_another_config() {
-    let (client, platform, mut watch) = signed_up().await;
-    saw_the_disk_open(&platform).await;
-    client.dispatch(unattended(true));
-    watch.until("kept", kept).await;
-    let number = *platform.servers().accounts.keys().next().unwrap();
-    // Both checking, the devices would take turns leaving their own.
-    drop(watch);
-    drop(client);
-
-    let config = Config {
-        cloud_provider_url: "http://127.0.0.1:8081/v1".to_owned(),
-        ..config()
-    };
-    let (_other, _watch, other) =
-        sign_in_elsewhere_with(&platform, number, config).await;
-    saw_the_disk_open(&other).await;
-    servers_hold(&platform, "a deposit of the new config", |s| {
-        let config = s.key_host.held.as_ref().and_then(|(_, c)| c.as_ref());
-        let url = config.and_then(|c| c["provider_url"].as_str());
-        url == Some("http://127.0.0.1:8081/v1")
-    })
-    .await;
-    assert_eq!(platform.servers().deposits, 2);
-}
-
 /// A device leaves a deposit whose config a later build laid out while the
 /// key host holds it, though its config digests otherwise.
 #[tokio::test]
@@ -5239,18 +5208,32 @@ async fn leaves_a_later_builds_deposit() {
 /// which, laid out before versions, digests otherwise.
 #[tokio::test]
 async fn replaces_a_deposit_from_before_versions() {
+    replaces_an_older_deposit(0).await;
+}
+
+/// A device replaces a deposit of version 1, so that a release starts
+/// `lexebot` with a config that names no provider.
+#[tokio::test]
+async fn replaces_a_deposit_of_version_1() {
+    replaces_an_older_deposit(1).await;
+}
+
+/// A device replaces a deposit an older build left of the same config at
+/// `version`, which named its provider.
+async fn replaces_an_older_deposit(version: u32) {
     let (client, platform, _watch, pin) = deposited().await;
     let (_, config) = platform.servers().key_host.held.clone().unwrap();
     let config = serde_json::from_value::<HomeConfig>(config.unwrap());
     let config = HomeConfig {
-        config_version: 0,
+        config_version: version,
+        provider_url: Some("http://127.0.0.1:7445/v1".to_owned()),
         ..config.unwrap()
     };
     let config = serde_json::to_vec(&config).unwrap();
     let held = pin.held.clone().unwrap();
     let older = HeldDeposit {
         config_digest: Sha256Digest::new(sha256::digest(&config).to_array()),
-        config_version: 0,
+        config_version: version,
         ..held.clone()
     };
     pin_elsewhere(&client, &platform, &pin, older).await;
@@ -7952,7 +7935,6 @@ async fn wakes_and_provisions_the_cloud_home() {
         json!({
             "config_version": HomeConfig::VERSION,
             "backend_url": "http://bot.test",
-            "provider_url": "http://127.0.0.1:8080/v1",
             "home": home,
             "account": number,
             "account_pk": keys.1,

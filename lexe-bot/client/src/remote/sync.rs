@@ -1065,7 +1065,6 @@ mod bench {
             config: Arc::new(Config::dev(
                 "http://bot.test".to_owned(),
                 "http://cloud.test".to_owned(),
-                "http://provider.test".to_owned(),
                 "Bench".to_owned(),
                 Software::this_build(Software::APP, "test"),
             )),

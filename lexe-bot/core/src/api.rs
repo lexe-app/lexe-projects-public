@@ -1128,8 +1128,10 @@ pub struct HomeConfig {
     pub backend_url: String,
     /// A machine home's provider, an OpenAI-style chat completions
     /// endpoint, as `lexebot login` wrote it. Every turn's plaintext goes
-    /// there, so it is never the server's to give. A cloud home ignores
-    /// one: its host's image names its proxy, in `LEXE_BOT_PROVIDER_URL`.
+    /// there, so it is never the server's to give. A cloud home's config
+    /// has none: its host's image names its proxy, in
+    /// `LEXE_BOT_PROVIDER_URL`.
+    // compat: Cloud configs of version 1 name one, which is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_url: Option<String>,
     pub home: HomeId,
@@ -1150,7 +1152,7 @@ pub struct HomeConfig {
 impl HomeConfig {
     /// How this build's clients lay a cloud home's config out, which a
     /// release raises whenever it changes that.
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
     /// The value a cloud home's service is provisioned and deposited with.
     /// A deposit digests its JSON, keys in declared order.
@@ -2960,8 +2962,8 @@ mod test {
             default_model: ModelId::from("glm-5.3"),
         };
         assert!(!format!("{provider:?}").contains("sk-secret"));
-        // A config without `connect_url`, or a version, is as it was before
-        // they existed.
+        // A machine home's config, without `connect_url` or a version, is as
+        // it was before they existed.
         let config = HomeConfig {
             config_version: 0,
             backend_url: "https://app.lexe.bot".to_owned(),
@@ -2979,11 +2981,14 @@ mod test {
             "account_pk": pk().to_string(),
         });
         assert_round_trips(&config, config_json.clone());
+        // A cloud home's names no provider.
         let mut versioned = config_json.clone();
         versioned["config_version"] = json!(HomeConfig::VERSION);
+        versioned.as_object_mut().unwrap().remove("provider_url");
         assert_round_trips(
             &HomeConfig {
                 config_version: HomeConfig::VERSION,
+                provider_url: None,
                 ..config.clone()
             },
             versioned,
@@ -3125,7 +3130,7 @@ mod test {
         let config = HomeConfig {
             config_version: HomeConfig::VERSION,
             backend_url: "https://app.lexe.bot".to_owned(),
-            provider_url: Some("http://127.0.0.1:8080/v1".to_owned()),
+            provider_url: None,
             home: HomeId::from_array([1; 16]),
             account: account(),
             account_pk: pk(),
@@ -3146,9 +3151,8 @@ mod test {
         let (json, digest) = digested(&config);
         assert_eq!(
             json,
-            "{\"config_version\":1,\
+            "{\"config_version\":2,\
              \"backend_url\":\"https://app.lexe.bot\",\
-             \"provider_url\":\"http://127.0.0.1:8080/v1\",\
              \"home\":\"01010101010101010101010101010101\",\
              \"account\":1234567894,\
              \"account_pk\":\"761f1c1391ffe51656d2e0755c0492f1\
@@ -3156,15 +3160,14 @@ mod test {
         );
         assert_eq!(
             digest,
-            "c807b2e049909a4ffd473d738929124fc499632b927199599534f05544a07073",
+            "6e246b2bd44ab0cb99c6e8e00e345d9594dc8fc98acea50b569d4655b016c33a",
         );
 
         let (json, digest) = digested(&dev);
         assert_eq!(
             json,
-            "{\"config_version\":1,\
+            "{\"config_version\":2,\
              \"backend_url\":\"https://app.lexe.bot\",\
-             \"provider_url\":\"http://127.0.0.1:8080/v1\",\
              \"home\":\"01010101010101010101010101010101\",\
              \"account\":1234567894,\
              \"account_pk\":\"761f1c1391ffe51656d2e0755c0492f1\
@@ -3173,7 +3176,33 @@ mod test {
         );
         assert_eq!(
             digest,
-            "73203278d05af7378d4e4791a8bf391bfc4117881eee4b2e0714a437a0a6dd15",
+            "e06e56303f72652e7d6a8d04dc808c010132bcc3e07353396a857694ce26dd21",
+        );
+    }
+
+    /// A cloud home's config of version 1, which named its provider, still
+    /// parses, as a host may start the home with a deposit of one.
+    #[test]
+    fn home_config_of_version_1_parses() {
+        let json = "{\"config_version\":1,\
+                    \"backend_url\":\"https://app.lexe.bot\",\
+                    \"provider_url\":\"http://127.0.0.1:8080/v1\",\
+                    \"home\":\"01010101010101010101010101010101\",\
+                    \"account\":1234567894,\
+                    \"account_pk\":\"761f1c1391ffe51656d2e0755c0492f1\
+                    152813c8aa005bfedc1fa7b4bd080e83\"}";
+        let config = serde_json::from_str::<HomeConfig>(json).unwrap();
+        assert_eq!(
+            config,
+            HomeConfig {
+                config_version: 1,
+                backend_url: "https://app.lexe.bot".to_owned(),
+                provider_url: Some("http://127.0.0.1:8080/v1".to_owned()),
+                home: HomeId::from_array([1; 16]),
+                account: account(),
+                account_pk: pk(),
+                connect_url: None,
+            },
         );
     }
 

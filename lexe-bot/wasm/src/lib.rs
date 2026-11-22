@@ -35,22 +35,15 @@ impl Client {
     }
 
     /// A client of a dev stack: lexe.bot's backend and lexe.cloud's at these
-    /// URLs, and the provider the cloud home's agent is configured with.
+    /// URLs.
     #[cfg(target_arch = "wasm32")]
     pub fn dev(
         backend_url: String,
         cloud_url: String,
-        provider_url: String,
         device_name: String,
     ) -> Client {
         use lexe_bot_client::config::Config;
-        let config = Config::dev(
-            backend_url,
-            cloud_url,
-            provider_url,
-            device_name,
-            web(),
-        );
+        let config = Config::dev(backend_url, cloud_url, device_name, web());
         Self::with_config(config)
     }
 

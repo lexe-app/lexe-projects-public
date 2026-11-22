@@ -267,12 +267,6 @@ cloud_url: string,
  */
 release_log: unknown, 
 /**
- * Where the cloud home's agent reaches the model provider: the
- * verifying proxy that its host's image serves. The client writes it
- * into the home's config.
- */
-cloud_provider_url: string, 
-/**
  * This device's name, for the user to tell their devices apart, e.g.
  * "Phone" or "Firefox on Linux".
  */
