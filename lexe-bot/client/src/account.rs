@@ -21,8 +21,8 @@ use lexe_bot_core::{
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
-        ComputerState, ConnectionsState, DeltaField, RunState, SandboxState,
-        ToClient,
+        ComputerState, ConnectionsState, DeltaField, DiskUse, RunState,
+        SandboxState, ToClient,
     },
     version::Software,
 };
@@ -44,7 +44,7 @@ use crate::{
         AllowanceView, ApprovalMode, CanView, ChatSummary, ChatView,
         ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
         CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
-        DeletionState, DeletionView, DepositView, DrawnFrom,
+        DeletionState, DeletionView, DepositView, DiskView, DrawnFrom,
         EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
         HomeState, HomeView, MissedView, ModelView, NextComputer,
         NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
@@ -161,6 +161,9 @@ pub(crate) struct AccountState {
     /// Why each home whose session is open halted, as its status says. The
     /// device knows nothing of a halt while the session is closed.
     halts: BTreeMap<HomeId, String>,
+    /// Each cloud home's disk, as its status last said, through sleep and
+    /// offline, until it starts over or gets a new computer.
+    pub disks: BTreeMap<HomeId, DiskUse>,
     /// The homes asked to `start_over`, each by when it was asked, in unix
     /// milliseconds. An ask ends as its home refuses it, as its session
     /// closes after sending it, once the start's grace passes without
@@ -412,6 +415,7 @@ impl AccountState {
             runs: BTreeMap::new(),
             home_states: BTreeMap::new(),
             halts: BTreeMap::new(),
+            disks: BTreeMap::new(),
             starting_over: BTreeMap::new(),
             open: None,
             selected: None,
@@ -668,7 +672,7 @@ impl AccountState {
                 sandbox,
                 lexebot,
                 halted,
-                disk: _,
+                disk,
             } => {
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
@@ -682,6 +686,9 @@ impl AccountState {
                     Some(why) => self.halts.insert(home, why),
                     None => self.halts.remove(&home),
                 };
+                if let Some(disk) = disk {
+                    self.disks.insert(home, disk);
+                }
                 if let Some(HomeState::Online { computer: shown }) =
                     self.home_states.get_mut(&home)
                 {
@@ -1939,6 +1946,10 @@ impl AccountState {
                 let files_gone_before = deleted
                     .filter(|deleted| deleted.replaced)
                     .map(|deleted| deleted.at);
+                let disk = self.disks.get(&home.home).filter(|_| {
+                    kind == HomeKind::Cloud
+                        && !matches!(state, HomeState::NoComputer { .. })
+                });
                 let deletion =
                     (kind == HomeKind::Machine).then(|| DeletionView {
                         warning: helpers::deletion_warning(&home.name),
@@ -1951,6 +1962,7 @@ impl AccountState {
                     name: home.name.clone(),
                     selected: selected == Some(home.home),
                     state,
+                    disk: disk.copied().map(DiskView::new),
                     deletion,
                     sandbox: sandbox.map(helpers::sandbox_view),
                     files_gone_before,

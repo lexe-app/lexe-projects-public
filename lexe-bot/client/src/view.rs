@@ -5,7 +5,10 @@
 
 use std::fmt;
 
-use lexe_bot_core::api::{ModelPrice, ModelsResponse};
+use lexe_bot_core::{
+    api::{ModelPrice, ModelsResponse},
+    session::DiskUse,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
@@ -856,6 +859,10 @@ pub struct HomeView {
     /// Where a new chat goes.
     pub selected: bool,
     pub state: HomeState,
+    /// A cloud home's disk, as this device last heard, through sleep and
+    /// offline; `None` for a machine home, until a measure, and while it has
+    /// no computer.
+    pub disk: Option<DiskView>,
     /// What deleting it does, and how far a deletion is; `None` for a home
     /// that can't be deleted, as the cloud home, which stays with the
     /// account's desktop.
@@ -1110,6 +1117,92 @@ impl HaltView {
                       changed."
                 .to_owned(),
         }
+    }
+}
+
+/// A cloud computer's disk: the filesystem that holds the agent's home.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct DiskView {
+    /// "Disk".
+    pub label: String,
+    /// e.g. "12 GB of 40 GB used".
+    pub usage: String,
+    /// e.g. "12 GB".
+    pub used: String,
+    /// e.g. "40 GB".
+    pub total: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+    /// The share used, from 0 to 1, for a bar.
+    pub fraction: f64,
+    /// Once it is almost full: 90 % used, or under 1 GiB free.
+    pub warning: Option<DiskWarningView>,
+}
+
+/// That a disk is almost full, in words for the user. Nothing is refused.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct DiskWarningView {
+    pub title: String,
+    pub body: String,
+}
+
+impl DiskView {
+    pub(crate) fn new(disk: DiskUse) -> Self {
+        let DiskUse {
+            total_bytes,
+            used_bytes,
+        } = disk;
+        let (used, total) = (Self::size(used_bytes), Self::size(total_bytes));
+        let warning = disk.almost_full().then(|| DiskWarningView {
+            title: "This computer's disk is almost full".to_owned(),
+            body: format!(
+                "{used} of {total} is used. Commands and saved files fail \
+                 once it is full. Ask the agent to delete files you don't \
+                 need."
+            ),
+        });
+        let fraction = match total_bytes {
+            0 => 0.0,
+            _ => (used_bytes as f64 / total_bytes as f64).min(1.0),
+        };
+        Self {
+            label: "Disk".to_owned(),
+            usage: format!("{used} of {total} used"),
+            used,
+            total,
+            used_bytes,
+            total_bytes,
+            fraction,
+            warning,
+        }
+    }
+
+    /// `bytes` in words, as the web's Files page says a file's size: in
+    /// units of 1024, to one decimal under 10, e.g. "1.5 GB" or "12 GB".
+    fn size(bytes: u64) -> String {
+        const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+        match bytes {
+            1 => return "1 byte".to_owned(),
+            ..1024 => return format!("{bytes} bytes"),
+            _ => (),
+        }
+        let mut size = bytes as f64 / 1024.0;
+        let mut unit = 0;
+        while size >= 1024.0 && unit < UNITS.len() - 1 {
+            size /= 1024.0;
+            unit += 1;
+        }
+        let unit = UNITS[unit];
+        if size >= 10.0 {
+            return format!("{} {unit}", size.round());
+        }
+        let shown = format!("{size:.1}");
+        let shown = shown.strip_suffix(".0").unwrap_or(&shown);
+        format!("{shown} {unit}")
     }
 }
 
@@ -1792,5 +1885,63 @@ mod test {
             views.collect::<Vec<_>>(),
             [("glm-5.3", false, None), ("kimi-k3", true, None)]
         );
+    }
+
+    /// A disk's words and bar, and its warning at 90 % used or under
+    /// 1 GiB free, whichever comes first; none below both.
+    #[test]
+    fn a_disk_says_its_use_and_warns_once_almost_full() {
+        const GIB: u64 = 1 << 30;
+        let view = |total_bytes, used_bytes| {
+            DiskView::new(DiskUse {
+                total_bytes,
+                used_bytes,
+            })
+        };
+
+        let third = view(30 * GIB, 10 * GIB);
+        assert_eq!(third.label, "Disk");
+        assert_eq!(third.usage, "10 GB of 30 GB used");
+        assert_eq!(
+            (third.used.as_str(), third.total.as_str()),
+            ("10 GB", "30 GB")
+        );
+        assert_eq!((third.used_bytes, third.total_bytes), (10 * GIB, 30 * GIB));
+        assert!((third.fraction - 1.0 / 3.0).abs() < 1e-9);
+        assert_eq!(third.warning, None);
+
+        let warning = DiskWarningView {
+            title: "This computer's disk is almost full".to_owned(),
+            body: "36 GB of 40 GB is used. Commands and saved files fail \
+                   once it is full. Ask the agent to delete files you \
+                   don't need."
+                .to_owned(),
+        };
+        assert_eq!(view(40 * GIB, 36 * GIB).warning, Some(warning));
+        assert_eq!(view(40 * GIB, 36 * GIB - 1).warning, None);
+        // Under 1 GiB free on a large disk, and on one under 10 GiB before
+        // it is 90 % used
+        assert!(view(1 << 40, (1 << 40) - GIB / 2).warning.is_some());
+        assert!(view(8 * GIB, 7 * GIB + 1).warning.is_some());
+        assert_eq!(view(8 * GIB, 7 * GIB).warning, None);
+    }
+
+    /// Sizes in words, as the web's Files page says a file's.
+    #[test]
+    fn sizes_read_as_on_the_files_page() {
+        let cases = [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (1023, "1023 bytes"),
+            (1024, "1 KB"),
+            (1536, "1.5 KB"),
+            (10 * 1024 - 1, "10 KB"),
+            (5 << 30, "5 GB"),
+            ((39 << 30) + (1 << 29), "40 GB"),
+            (2 << 40, "2 TB"),
+        ];
+        for (bytes, words) in cases {
+            assert_eq!(DiskView::size(bytes), words, "{bytes}");
+        }
     }
 }

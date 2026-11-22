@@ -2057,6 +2057,7 @@ impl Ctx {
             if let Some(client) = self.client.upgrade() {
                 client.update_account(|account| {
                     account.state.deleted_desktops.insert(home, deleted);
+                    account.state.disks.remove(&home);
                 });
             }
         }
@@ -2220,6 +2221,7 @@ impl Ctx {
             client.update_account(|account| {
                 account.state.session_ended(home);
                 account.state.starting_over.remove(&home);
+                account.state.disks.remove(&home);
             });
         }
         let ctx = self.clone();

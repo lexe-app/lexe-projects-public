@@ -130,6 +130,7 @@ use crate::{
     },
 };
 
+mod disk;
 mod files;
 mod halted;
 

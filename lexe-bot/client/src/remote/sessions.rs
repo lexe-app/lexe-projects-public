@@ -517,6 +517,7 @@ impl Ctx {
                     self.set_home_state(home, HomeState::Connecting);
                     self.update_account(|account| {
                         account.state.starting_over.remove(&home);
+                        account.state.disks.remove(&home);
                     });
                     self.expect_start(home);
                     backoff = Duration::from_secs(1);

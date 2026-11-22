@@ -395,6 +395,7 @@ impl Ctx {
         if let Some(deleted) = status.deleted {
             self.update_account(|account| {
                 account.state.deleted_desktops.insert(home, deleted);
+                account.state.disks.remove(&home);
             });
         }
         Ok(())

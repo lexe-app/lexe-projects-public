@@ -498,6 +498,40 @@ state: DeletionState | null, };
 export type DepositView = { "kind": "off" } | { "kind": "kept", expires_at: number, } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
 
 /**
+ * A cloud computer's disk: the filesystem that holds the agent's home.
+ */
+export type DiskView = { 
+/**
+ * "Disk".
+ */
+label: string, 
+/**
+ * e.g. "12 GB of 40 GB used".
+ */
+usage: string, 
+/**
+ * e.g. "12 GB".
+ */
+used: string, 
+/**
+ * e.g. "40 GB".
+ */
+total: string, used_bytes: number, total_bytes: number, 
+/**
+ * The share used, from 0 to 1, for a bar.
+ */
+fraction: number, 
+/**
+ * Once it is almost full: 90 % used, or under 1 GiB free.
+ */
+warning: DiskWarningView | null, };
+
+/**
+ * That a disk is almost full, in words for the user. Nothing is refused.
+ */
+export type DiskWarningView = { title: string, body: string, };
+
+/**
  * What paid for a day's usage, tagged by its `kind`: the week's
  * allowance, which is drawn on first, the credit, or both.
  */
@@ -672,6 +706,12 @@ name: string,
  * Where a new chat goes.
  */
 selected: boolean, state: HomeState, 
+/**
+ * A cloud home's disk, as this device last heard, through sleep and
+ * offline; `None` for a machine home, until a measure, and while it has
+ * no computer.
+ */
+disk: DiskView | null, 
 /**
  * What deleting it does, and how far a deletion is; `None` for a home
  * that can't be deleted, as the cloud home, which stays with the
