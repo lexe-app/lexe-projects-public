@@ -381,7 +381,7 @@ tenants, private or link-local ranges (the VNet, IMDS) or Azure's wire
 server, no outbound mail (ports 25, 465 and 587), and DNS only through the
 host's resolver at its gateway, `10.231.<n>.1` (DNS over HTTPS looks like
 any other HTTPS, so it gets through). Its traffic is capped at the slot's
-`bandwidth`, 100 Mbit/s each way by default, except its desktop's
+`bandwidth`, 20 Mbit/s each way by default, except its desktop's
 streams to hostd, its screen and its sound. `lexe-cloud/proto/egress-test.sh` probes all of it on a host.
 
 The `lexe-cloud` CLI (`client/`) provisions tenants without a browser.

@@ -92,7 +92,7 @@ let
       };
       bandwidth = mkOption {
         type = types.ints.positive;
-        default = 100;
+        default = 20;
         description = "Ceiling on the slot's traffic each way, in Mbit/s; its desktop's streams to hostd are exempt.";
       };
     };
