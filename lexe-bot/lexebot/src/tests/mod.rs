@@ -199,6 +199,16 @@ impl World {
         refs
     }
 
+    /// Writes `bodies` as the home, which doesn't run.
+    fn write_as_home(&self, bodies: Vec<Body>) {
+        let (account, backend) = (&self.account, &self.backend);
+        let mut home =
+            Device::as_home_after(account, self.home, self.kind, backend);
+        for body in bodies {
+            home.write(&self.backend, body);
+        }
+    }
+
     /// Waits until `f` finds what it looks for in the log.
     async fn until<T>(&self, what: &str, f: impl Fn(&Model) -> Option<T>) -> T {
         let deadline = tokio::time::Instant::now() + self.patience;

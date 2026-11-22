@@ -232,18 +232,16 @@ async fn a_routine_written_as_the_home_stops() {
 /// has the run, so the home started again runs nothing more.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_woken_home_fires_what_came_due() {
-    let mut world = World::new(HomeKind::Cloud).await;
+    let world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    let (running, _) = world.start(Vec::new()).await;
-    let at = time::now_ms() + 300;
+    // The home's routine, due before the home runs.
+    let at = time::now_ms();
     let once = routine(home, Schedule::At { at }, "While you slept");
-    let re = world.request(None, Request::Routine(once.clone()));
-    world.answered(re).await;
-    running.stop().await;
-
-    // Down when it came due.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(chat_starting(&world.model(), "While you slept").is_none());
+    let body = Body::Routine {
+        routine: once.clone(),
+        re: None,
+    };
+    world.write_as_home(vec![body]);
 
     let (running, _) = world.start(vec![vec![say("Caught up")]]).await;
     let chat = world
