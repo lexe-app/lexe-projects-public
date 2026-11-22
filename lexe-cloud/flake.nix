@@ -208,7 +208,9 @@
             units = image.nixos.config.environment.etc."systemd/system".source;
             tenant = image.nixos.config.containers.slot1.config;
             tenantUnits = tenant.environment.etc."systemd/system".source;
-            running = pkgs.testers.runNixOSTest (import ./nix/tests/lexebot-network.nix { inherit hostModules; });
+            running = pkgs.testers.runNixOSTest (
+              import ./nix/tests/lexebot-network.nix { inherit hostModules; }
+            );
           in
           pkgs.runCommand "lexe-cloud-lexebot-check" { } ''
             has() {
