@@ -27,6 +27,13 @@ let
   '';
   listener =
     address: port: "${pkgs.python3}/bin/python3 -m http.server ${toString port} --bind ${address}";
+  # The real proxy verifies the provider's enclave before it listens, seconds
+  # after it starts; this one listens 3 s after. socat, as Python takes
+  # long enough to start on an emulated VM to near the 30 s its unit waits.
+  slowProxy = pkgs.writeShellScript "lexe-cloud-slow-proxy" ''
+    ${pkgs.coreutils}/bin/sleep 3
+    exec ${pkgs.socat}/bin/socat TCP-LISTEN:7445,bind=127.0.0.1,reuseaddr,fork /dev/null
+  '';
 in
 {
   name = "lexe-cloud-lexebot-network";
@@ -40,9 +47,7 @@ in
     lexe-cloud.tenantServices.lexe-bot.command = lib.mkForce "${probe}";
     lexe-cloud.tenantServices.sample.command = "${probe}";
     systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart = lib.mkForce (listener "0.0.0.0" 7443);
-    systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart = lib.mkForce (
-      listener "127.0.0.1" 7445
-    );
+    systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart = lib.mkForce "${slowProxy}";
     environment.systemPackages = [ pkgs.python3 ];
   };
 
@@ -109,8 +114,17 @@ in
     host.wait_for_unit("lexe-cloud-hostd.service")
     host.wait_for_unit("lexe-bot-provider-proxy.service")
     host.wait_for_unit("systemd-resolved.service")
-    for address, port in (hostd, proxy):
-        host.wait_until_succeeds(f"bash -c 'exec 3<>/dev/tcp/{address}/{port}'")
+    host.wait_until_succeeds(f"bash -c 'exec 3<>/dev/tcp/{hostd[0]}/{hostd[1]}'")
+
+    with subtest("the proxy counts as started once it listens"):
+        host.succeed(f"bash -c 'exec 3<>/dev/tcp/{proxy[0]}/{proxy[1]}'")
+        # Its unit's wait, under the unit's confinement, saw the port open,
+        # rather than giving up after 30 s.
+        host.fail(
+            "journalctl -u lexe-bot-provider-proxy.service -o cat"
+            " | grep -q 'Not listening'"
+        )
+
     for slot, net in tenants.items():
         netns(slot, (f"{net}.1", f"ve-{slot}"), f"{net}.2", "default")
     netns("outside", ("192.0.2.1", "ext0"), "192.0.2.2", "10.231.0.0/16")
@@ -163,5 +177,10 @@ in
         assert not reaches("slot1", gateway[0], 7445)
         assert not reaches("slot1", gateway[0], 7443)
         assert not reaches("slot1", "127.0.0.1", 7445)
+
+    with subtest("a home started with the proxy reaches it on its first try"):
+        host.succeed("systemctl restart --no-block lexe-bot-provider-proxy.service")
+        first = probe("lexe-bot", "slot1", [proxy])
+        assert first["127.0.0.1:7445"] == "yes", first
   '';
 }

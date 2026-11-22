@@ -24,6 +24,9 @@ in
   # Each home calls its model provider through the proxy, at this address.
   systemd.services."lexe-cloud-service-lexe-bot@".environment.LEXE_BOT_PROVIDER_URL =
     "http://${proxyAddress}:${toString proxyPort}/v1";
+  # And starts once the proxy has, so its first turn after boot finds it.
+  systemd.services."lexe-cloud-service-lexe-bot@".wants = [ "lexe-bot-provider-proxy.service" ];
+  systemd.services."lexe-cloud-service-lexe-bot@".after = [ "lexe-bot-provider-proxy.service" ];
 
   # Every home on the host signs in from its address, which lexe.bot's
   # backend allows only so many sign-ins a minute, one per start. So a home
@@ -51,6 +54,19 @@ in
         "--bind ${proxyAddress}"
         "--port ${toString proxyPort}"
       ];
+      # It verifies the provider's enclave before it listens, seconds after
+      # it starts. It counts as started once it listens, so the homes
+      # ordered after it find it, or after 30 s, as a home does more than
+      # call its model. The wait never fails, so a slow proxy is not
+      # restarted for it.
+      ExecStartPost = pkgs.writeShellScript "lexe-bot-provider-proxy-listening" ''
+        # `timeout` bounds even a connection attempt that hangs.
+        listening='until (exec 3<>/dev/tcp/${proxyAddress}/${toString proxyPort}) 2>/dev/null; do
+          ${pkgs.coreutils}/bin/sleep 0.1
+        done'
+        ${pkgs.coreutils}/bin/timeout 30 ${pkgs.bash}/bin/bash -c "$listening" ||
+          echo "Not listening after 30 s; started anyway"
+      '';
       Restart = "always";
       RestartSec = 2;
 

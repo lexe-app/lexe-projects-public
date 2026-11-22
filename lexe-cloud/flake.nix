@@ -201,8 +201,9 @@
             touch $out
           '';
         # lexe.bot's home (`nix/modules/lexebot.nix`): the image's units as
-        # built, and what listens on a host and who reaches it and a
-        # tenant's tool server, on a VM (`nix/tests/lexebot-network.nix`).
+        # built, and on a VM (`nix/tests/lexebot-network.nix`) what listens
+        # on a host and who reaches it and a tenant's tool server, and that a
+        # home starts once the proxy listens.
         lexebot =
           let
             units = image.nixos.config.environment.etc."systemd/system".source;
@@ -216,11 +217,18 @@
             has() {
               grep -qxF "$2" "$1" || { echo "Not in $1: $2"; exit 1; }
             }
+            # A setting whose value is a space-separated list, as `After=`.
+            lists() {
+              sed -n "s/^$2=//p" "$1" | tr ' ' '\n' | grep -qxF "$3" ||
+                { echo "Not in $1's $2=: $3"; exit 1; }
+            }
             service=${units}/lexe-cloud-service-lexe-bot@.service
             grep -qE '^ExecStart=/nix/store/[a-z0-9]+-lexebot-[^/]+/bin/lexebot run$' "$service"
             has "$service" IPAddressAllow=127.0.0.1/32
             has "$service" IPAddressDeny=localhost
             has "$service" IPAddressDeny=10.0.0.0/8
+            lists "$service" Wants lexe-bot-provider-proxy.service
+            lists "$service" After lexe-bot-provider-proxy.service
             grep -qF -- '--service lexe-bot' ${units}/lexe-cloud-hostd.service
 
             proxy=${units}/lexe-bot-provider-proxy.service
@@ -229,6 +237,10 @@
               IPAddressDeny=10.0.0.0/8 IPAddressDeny=169.254.0.0/16; do
               has "$proxy" "$line"
             done
+            # It counts as started once its port answers, or after 30 s.
+            listening=$(sed -n 's/^ExecStartPost=//p' "$proxy")
+            grep -qF /dev/tcp/127.0.0.1/7445 "$listening"
+            grep -qE '/bin/timeout 30 ' "$listening"
 
             computer=${tenantUnits}/lexebot-computer.service
             has "$computer" User=agent
