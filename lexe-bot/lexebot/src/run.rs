@@ -830,9 +830,16 @@ mod helpers {
     }
 
     /// Checks a cloud home's log against the mark on its computer, once the
-    /// computer answers, saying how long that took from the start `began`.
+    /// computer answers, saying how far into the start `began` the computer
+    /// answered and the check ended.
     pub(super) async fn check_mark(home: Arc<Home>, began: Instant) {
         let Some(marks) = &home.marks else { return };
+        if home.computer.ready().await.is_ok() {
+            let answered = began.elapsed();
+            tracing::info!(
+                "The computer answered, {answered:?} into the start"
+            );
+        }
         let mark = marks.read().await;
         home.log.check(mark);
         let seq = mark.map_or(0, |mark| mark.seq);
