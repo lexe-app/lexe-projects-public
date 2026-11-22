@@ -309,6 +309,11 @@ pub enum Scenario {
     /// that connects the user's mail or calendar, so each expires a few
     /// seconds after it opens.
     ConnectionExpires,
+    /// Signed in, with the cloud home awake and halted, as it refused the
+    /// server's log for being shorter than what it last read, and a chat on
+    /// it holding a request sent before the halt: a `start_over` has it
+    /// start over, then run the request.
+    HomeHalted,
 }
 
 impl FromStr for Scenario {
@@ -482,6 +487,10 @@ impl Client {
                 let cloud = world.wake_cloud();
                 world.offer_waits(cloud, now);
             }
+            Scenario::HomeHalted => {
+                let cloud = world.wake_cloud();
+                world.halts(cloud, now);
+            }
             Scenario::SandboxInForce | Scenario::SandboxOff => {
                 let laptops = world.homes.values_mut();
                 let laptops = laptops.filter(|h| h.kind == HomeKind::Machine);
@@ -617,6 +626,9 @@ struct FakeHome {
     /// The flow it runs for this device, which connects the user's mail or
     /// calendar.
     flow: Option<ConnectFlowId>,
+    /// Why it halted, which its status says: it runs nothing until it
+    /// starts over.
+    halted: Option<String>,
 }
 
 /// `stop` interrupted the turn.
@@ -764,10 +776,14 @@ impl Ctx {
     /// How long after it starts the account is deleted elsewhere, in
     /// [`Scenario::DeletedElsewhere`].
     const DELETED_AFTER: Duration = Duration::from_secs(3);
-    /// Why a home refuses `start_over`, as `lexebot` says it: the fake's
-    /// never halt.
+    /// Why a home that hasn't halted refuses `start_over`, as `lexebot`
+    /// says it.
     const NOT_HALTED: &str =
         "This home hasn't halted, so it has nothing to start over";
+    /// Why the cloud home halted in [`Scenario::HomeHalted`], as `lexebot`
+    /// says it: its `HomeLog::SHORTER_LOG`.
+    const SHORTER_LOG: &str =
+        "The server's log is shorter than what this home last read";
 
     /// Takes the lease, asking the client that holds it to let go if
     /// `ask`, then shows the account as it starts; or shows that another
@@ -1320,7 +1336,8 @@ impl Ctx {
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
             | Scenario::ConnectionFails
-            | Scenario::ConnectionExpires => {
+            | Scenario::ConnectionExpires
+            | Scenario::HomeHalted => {
                 let world = self.lock();
                 let mut account = self.scenario_account(&world);
                 account.email_change = world.new_email.clone().map(|email| {
@@ -1420,7 +1437,8 @@ impl Ctx {
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
             | Scenario::ConnectionFails
-            | Scenario::ConnectionExpires => (),
+            | Scenario::ConnectionExpires
+            | Scenario::HomeHalted => (),
             Scenario::ConnectionFlowOpen => {
                 let flows = world.homes.values();
                 let flows =
@@ -1534,13 +1552,16 @@ impl Ctx {
     }
 
     /// Starts each home on the requests it can take now. A cloud home takes
-    /// none while asleep, as the client alone wakes it.
+    /// none while asleep, as the client alone wakes it, and a halted home
+    /// none until it starts over.
     fn poke(&self) {
         let mut world = self.lock();
         self.run_missed(&mut world);
         let mut work = Vec::new();
-        let homes = world.homes.values_mut();
-        for home in homes.filter(|h| h.kind != HomeKind::Cloud || h.awake) {
+        let homes = world.homes.values_mut().filter(|h| {
+            (h.kind != HomeKind::Cloud || h.awake) && h.halted.is_none()
+        });
+        for home in homes {
             let pending = home.model.pending(&home.id).cloned();
             for pending in pending.collect::<Vec<_>>() {
                 let chat = pending.chat;
@@ -2099,7 +2120,7 @@ impl Ctx {
     }
 
     /// Opens this device's session with `home`: it is online, says what it
-    /// can connect, refuses a start over, watches the open chat, starts the
+    /// can connect, answers a start over, watches the open chat, starts the
     /// flow this device started while it was out of reach, and answers what
     /// it asks of its files.
     fn open_session(&self, home: HomeId) {
@@ -2132,7 +2153,7 @@ impl Ctx {
         self.send(&mut world, home, status);
         self.send(&mut world, home, connections);
         if start_over {
-            self.refuse_start_over(&mut world, home);
+            self.start_over(&mut world, home);
         }
         if let Some(chat) = open {
             self.watch(&mut world, home, Some(chat));
@@ -2181,15 +2202,32 @@ impl Ctx {
                 fake.flow = None,
             ToHome::ListFiles { .. } | ToHome::ReadFile { .. } =>
                 self.answer_files(home, message),
-            ToHome::StartOver => self.refuse_start_over(&mut world, home),
+            ToHome::StartOver => self.start_over(&mut world, home),
             _ => (),
         }
     }
 
-    /// Refuses this device's `start_over` of `home`.
-    fn refuse_start_over(&self, world: &mut World, home: HomeId) {
-        let why = Self::NOT_HALTED.to_owned();
-        self.send(world, home, ToClient::StartOverRefused { why });
+    /// Answers this device's `start_over` of `home` as `lexebot` does: a
+    /// halted home closes its session and opens it again a while later, no
+    /// longer halted, then runs what waits; any other refuses.
+    fn start_over(&self, world: &mut World, home: HomeId) {
+        if world.home(home).halted.take().is_none() {
+            let why = Self::NOT_HALTED.to_owned();
+            return self.send(world, home, ToClient::StartOverRefused { why });
+        }
+        world.home(home).session = false;
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                account.state.session_ended(home);
+                account.state.starting_over.remove(&home);
+            });
+        }
+        let ctx = self.clone();
+        self.platform.spawn(Box::pin(async move {
+            ctx.platform.sleep(Self::LATENCY).await;
+            ctx.open_session(home);
+            ctx.poke();
+        }));
     }
 
     /// Streams `chat` to this device, first all of each item so far.
@@ -3479,6 +3517,22 @@ impl World {
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval));
     }
 
+    /// Halts `home`, as [`Scenario::HomeHalted`] has it, with a chat from a
+    /// few minutes before `now` holding a request sent just before.
+    fn halts(&mut self, home: HomeId, now: u64) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, "Any quick tips for packing light?", "Packing");
+        seed.assistant(None, script::QUICK_REPLY);
+        seed.ack(Outcome::Done);
+        let send = Request::Send {
+            text: "And a quick one for shoes?".to_owned(),
+            attachments: Vec::new(),
+        };
+        seed.request(device, Some(seed.chat), send);
+        self.home(home).halted = Some(Ctx::SHORTER_LOG.to_owned());
+    }
+
     /// Takes cards alone, as a server without Lightning does, such as
     /// staging: no wallet may be connected.
     fn cards_only(&mut self) {
@@ -3859,6 +3913,7 @@ impl FakeHome {
                 },
             },
             flow: None,
+            halted: None,
         }
     }
 
@@ -3893,7 +3948,7 @@ impl FakeHome {
             runs: runs.collect(),
             sandbox: self.sandbox.clone(),
             lexebot: None,
-            halted: None,
+            halted: self.halted.clone(),
         }
     }
 }
@@ -5799,6 +5854,7 @@ mod test {
             ("offer_waiting", Scenario::OfferWaiting),
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),
+            ("home_halted", Scenario::HomeHalted),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -7399,6 +7455,65 @@ mod test {
         .await;
         assert_eq!(ui.mirror.chats[0].run, RunView::Idle);
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// A halted home shows halted, in its words, and the run of the request
+    /// it holds as halted. Started over, it shows connecting until its
+    /// session opens again, then online, and runs the request. No longer
+    /// halted, it refuses another start over, which shows nothing.
+    #[tokio::test(start_paused = true)]
+    async fn starts_a_halted_home_over() {
+        let client = client(Scenario::HomeHalted);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| {
+            let cloud = m.homes.iter().find(|home| home.name == "Cloud");
+            cloud.expect("Seeded").clone()
+        };
+        let packing = |m: &Mirror| {
+            let chat = m.chats.iter().find(|chat| chat.title == "Packing");
+            chat.expect("Seeded").clone()
+        };
+        let home = cloud(&ui.mirror);
+        match &home.state {
+            HomeState::Halted { halt } =>
+                assert!(halt.body.starts_with(Ctx::SHORTER_LOG)),
+            state => panic!("Halted: {state:?}"),
+        }
+        let chat = packing(&ui.mirror);
+        assert_eq!(chat.run, RunView::Halted);
+        client.dispatch(Intent::OpenChat {
+            chat: Some(chat.id),
+        });
+        let replies = |m: &Mirror| {
+            let quick = |b: &BlockContent| finished_with(b, "quick answer");
+            m.blocks
+                .iter()
+                .filter(|block| quick(&block.content))
+                .count()
+        };
+        ui.until("the chat", |m| replies(m) == 1).await;
+
+        client.dispatch(Intent::StartOver {
+            home: home.id.clone(),
+        });
+        let connecting = |m: &Mirror| cloud(m).state == HomeState::Connecting;
+        ui.until("connecting", connecting).await;
+        let online =
+            |m: &Mirror| matches!(cloud(m).state, HomeState::Online { .. });
+        ui.until("online", |m| {
+            assert!(online(m) || connecting(m), "{:?}", cloud(m).state);
+            online(m)
+        })
+        .await;
+        ui.until("the request run", |m| replies(m) == 2).await;
+        ui.until("idle", |m| packing(m).run == RunView::Idle).await;
+
+        client.dispatch(Intent::StartOver { home: home.id });
+        tokio::time::sleep(Ctx::LATENCY * 4).await;
+        ui.drain();
+        assert!(online(&ui.mirror), "{:?}", cloud(&ui.mirror).state);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
     }
 
     #[test]
