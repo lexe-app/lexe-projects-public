@@ -103,6 +103,7 @@ struct Inner {
     expires_in: Option<u64>,
     /// How many more refreshes replace the refresh token.
     replacing: usize,
+    redemptions: usize,
     refreshes: usize,
     revocations: usize,
     /// Each account's address, by subject.
@@ -218,6 +219,11 @@ impl FakeGoogle {
     /// Whether `token` still works.
     pub fn is_live(&self, token: &str) -> bool {
         self.state.inner.lock().unwrap().tokens.contains_key(token)
+    }
+
+    /// How many codes it was asked to redeem.
+    pub fn redemptions(&self) -> usize {
+        self.state.inner.lock().unwrap().redemptions
     }
 
     /// How many refreshes it answered.
@@ -489,6 +495,7 @@ async fn token(
     let expires_in = inner.expires_in.unwrap_or(3599);
     match param("grant_type") {
         Some("authorization_code") => {
+            inner.redemptions += 1;
             let code = param("code").unwrap_or_default();
             let Some(code) = inner.codes.remove(code) else {
                 let why = "Malformed auth code.";

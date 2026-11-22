@@ -21,6 +21,7 @@ use crate::{
     backend::{BackendError, Unreachable},
     home::Home,
     hub::ClientId,
+    log::AppendError,
     time,
 };
 
@@ -34,7 +35,7 @@ const POLL: Duration = if cfg!(test) {
 };
 
 /// Starts flow `flow` for client `client`: connecting `grants` at
-/// `provider`, unless it is open already.
+/// `provider`, unless it is open already or the home halted.
 pub(crate) fn begin(
     home: &Arc<Home>,
     client: ClientId,
@@ -42,6 +43,10 @@ pub(crate) fn begin(
     provider: ConnectionProvider,
     grants: Vec<Grant>,
 ) {
+    if let Some(outcome) = halted(home) {
+        home.hub.connect_ended(flow, outcome);
+        return;
+    }
     let mut flows = home.connections.flows.lock().unwrap();
     if flows.contains_key(&flow) {
         return;
@@ -59,7 +64,8 @@ pub(crate) fn begin(
 }
 
 /// Runs flow `flow` to its end, which every client hears of, unless the
-/// home stops first, keeping the home in use meanwhile.
+/// home stops first, keeping the home in use meanwhile. If the home
+/// halts, the flow ends there, failed.
 async fn run(
     home: Arc<Home>,
     client: ClientId,
@@ -70,8 +76,13 @@ async fn run(
     let outcome = {
         let _open = home.in_use.flow();
         tokio::select! {
-            outcome = connect(&home, client, flow, provider, grants) => outcome,
+            // In order, so that a halted home's flow goes no further.
+            biased;
             () = home.stopped() => None,
+            // A token redeemed and not yet kept is dropped, so the user
+            // connects again once the home starts over.
+            () = home.log.halts() => halted(&home),
+            outcome = connect(&home, client, flow, provider, grants) => outcome,
         }
     };
     home.connections.flows.lock().unwrap().remove(&flow);
@@ -211,4 +222,10 @@ async fn connect(
             failed(&why)
         }
     }
+}
+
+/// How a flow ends on a halted home; `None` on one that hasn't halted.
+fn halted(home: &Home) -> Option<ConnectOutcome> {
+    let why = AppendError::Halted(home.log.halted()?).to_string();
+    Some(ConnectOutcome::Failed { why })
 }

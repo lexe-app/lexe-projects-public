@@ -10,7 +10,10 @@ use std::{
 use futures_util::future;
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
-    api::{BotErrorKind, ConnectClients, SealedVault, VaultResponse},
+    api::{
+        BotErrorKind, ConnectClients, LogEntry, SealedRecord, SealedVault,
+        VaultResponse,
+    },
     ids::{ConnectFlowId, ConnectionId},
     log::{Connection, ConnectionProvider, ConnectionState, Grant},
     session::{ConnectOutcome, ConnectionsState, ToHome},
@@ -22,7 +25,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     connections::{ConnectionSource, Connections, TokenError},
-    log::HomeLog,
+    log::{AppendError, HomeLog},
     test_utils::google::{Consent, FakeGoogle, GoogleAccount},
 };
 
@@ -541,6 +544,43 @@ async fn a_failed_flow_says_why() {
 
 // --- A halted home --- //
 
+/// A flow open as the home halts ends there, failed, in the halt's words:
+/// the code that arrives after is never redeemed, and the vault isn't
+/// written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_open_at_a_halt_ends_there() {
+    let (world, google) = world().await;
+    google.consent(give(ada()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+    let (flow, url) = client.open(&[Grant::Mail]).await;
+
+    let refused = halt(&world, &running).await;
+    browse(&url).await;
+    assert_eq!(client.ended(flow).await, refused);
+    // Long enough for a flow still open to find the code.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(google.redemptions(), 0);
+    assert_eq!(world.backend.vault_puts(), 0);
+    assert_eq!(world.vault().0, 0);
+    running.stop().await;
+}
+
+/// A halted home ends a flow at once, failed, in the halt's words, and
+/// opens none at the backend.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_home_opens_no_flow() {
+    let (world, _google) = world().await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+    let refused = halt(&world, &running).await;
+
+    let flow = client.begin(&[Grant::Mail]);
+    assert_eq!(client.ended(flow).await, refused);
+    assert_eq!(world.backend.open_flows(), 0);
+    running.stop().await;
+}
+
 /// A halted home writes no vault, whichever writer asks: a start that
 /// prunes it, a refresh whose token Google replaced, and a disconnect.
 #[tokio::test(flavor = "multi_thread")]
@@ -779,6 +819,33 @@ async fn browse(url: &str) {
     let redirect = FakeGoogle::sign_in(url).await;
     let page = reqwest::get(redirect).await.unwrap();
     assert!(page.status().is_success());
+}
+
+/// Halts the running home, as a backend that changes a record would: once
+/// the home has read the log, the live log sends its last record again,
+/// changed. Returns how the halted home ends a flow.
+async fn halt(world: &World, running: &Running) -> ConnectOutcome {
+    world.prompt_saved(running).await;
+    let log = &running.home.log;
+    let seq = world
+        .until("the home to read the log", |_| {
+            let seq = log.read(Model::seq);
+            (seq == world.backend.log().len() as u64).then_some(seq)
+        })
+        .await;
+    let changed = LogEntry {
+        seq,
+        at: 0,
+        data: SealedRecord(vec![7; 100]),
+    };
+    let changed = serde_json::to_string(&changed).unwrap();
+    world.backend.open_live_with(&[&changed]);
+    // The silent socket is dropped for one that sends it.
+    world.backend.stall_live();
+    let why = world.until("the halt", |_| log.halted()).await;
+    assert_eq!(why, HomeLog::CHANGED_LOG);
+    let why = AppendError::Halted(why).to_string();
+    ConnectOutcome::Failed { why }
 }
 
 /// A device in the home's session.
