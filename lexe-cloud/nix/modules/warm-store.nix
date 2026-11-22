@@ -36,7 +36,8 @@
 }:
 let
   # Every slot runs the same tenant system.
-  tenant = (lib.head (lib.attrValues config.containers)).config;
+  tenants = lib.attrValues config.containers;
+  tenant = (lib.head tenants).config;
 
   # The tenant's applications (`right`) and its other packages (`wrong`).
   packages = lib.partition (
@@ -54,7 +55,7 @@ let
       "vim"
     ]
   ) tenant.environment.systemPackages;
-  browser = lib.findFirst (p: lib.getName p == "brave") (throw "no browser") packages.right;
+  browser = lib.findFirst (p: lib.getName p == "brave") null packages.right;
 
   # What a start runs. The services' commands are strings, so a file of
   # them carries their store paths into the closure.
@@ -152,7 +153,8 @@ let
       '';
 in
 {
-  systemd.services.lexe-cloud-warm-store = {
+  # A host whose tenant has no browser, as a test's may, warms nothing.
+  systemd.services.lexe-cloud-warm-store = lib.mkIf (tenants != [ ] && browser != null) {
     description = "Read what a tenant's start reads from the store";
     wantedBy = [ "multi-user.target" ];
     after = [ "lexe-cloud-hostd.service" ];
