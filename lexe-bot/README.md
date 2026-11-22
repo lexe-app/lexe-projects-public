@@ -308,8 +308,8 @@ nix build --impure --expr 'let lock = builtins.fromJSON (builtins.readFile ./pub
 Install the four files together: the service, too, runs the proxy beside
 `lexebot`, as `LEXEBOT_TINFOIL_PROXY` doesn't reach it.
 The proxy is Tinfoil's, under Apache-2.0, and builds in Tinfoil's verifier,
-under AGPL-3.0; it is a program of its own, which `lexebot` runs and never
-links.
+under AGPL-3.0-or-later; it is a program of its own, which `lexebot` runs and
+never links.
 `tinfoil-proxy.LICENSE` holds the licence texts of the proxy and of each Go
 module it builds in, and `tinfoil-proxy.SOURCE` names its repository and
 the exact commit it is built from.

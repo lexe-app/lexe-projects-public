@@ -20,7 +20,8 @@ let
     https://github.com/tinfoilsh/tinfoil-proxy at tag v${proxyVersion},
     commit ${tinfoil-proxy.src.rev}, with the Go modules its go.sum pins.
     tinfoil-proxy.LICENSE holds its licence, Apache-2.0, then each module's.
-    Its verifier, github.com/tinfoilsh/tinfoil-go/verifier, is AGPL-3.0.
+    Its verifier, github.com/tinfoilsh/tinfoil-go/verifier, is
+    AGPL-3.0-or-later.
   '';
 in
 rustPlatform.buildRustPackage {
