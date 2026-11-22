@@ -346,6 +346,16 @@ enum WriteError {
     Conflicts,
 }
 
+/// The retries of one write of the vault, which end
+/// [`Connections::RETRY_FOR`] after its first transient failure.
+struct Retries<'a> {
+    log: &'a HomeLog,
+    backoff: Backoff,
+    unreachable: Unreachable,
+    /// When the retries end, set at the first failure.
+    until: Option<tokio::time::Instant>,
+}
+
 impl AccessToken {
     pub fn new(token: String) -> Self {
         Self(Secret::new(token))
@@ -447,6 +457,14 @@ impl Connections {
     /// How many times a write of the vault reads it again after another
     /// write came first.
     const WRITE_TRIES: usize = 3;
+    /// How long a write of the vault tries the backend again, from its
+    /// first failure. Every tool that refreshes a token waits behind the
+    /// write, so this is bounded.
+    pub(crate) const RETRY_FOR: Duration = if cfg!(test) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(120)
+    };
 
     /// The connections of home `home`, which keeps its vault at the backend
     /// unless `absent` says why it keeps none.
@@ -766,11 +784,13 @@ impl Connections {
     /// Writes `change` of the vault as its next version. If another write
     /// came first, reads the vault again and applies `change` to it, at
     /// most [`Self::WRITE_TRIES`] times, so `change` must be idempotent.
+    /// Tries the backend again while it fails transiently ([`Retries`]).
     async fn write(
         &self,
         held: &mut VaultState,
         change: impl Fn(&mut Vault),
     ) -> Result<(), WriteError> {
+        let mut retries = Retries::new(self);
         for _ in 0..Self::WRITE_TRIES {
             let VaultState::Open { version, vault } = &*held else {
                 return Err(WriteError::Unavailable);
@@ -784,7 +804,7 @@ impl Connections {
                 version,
                 sealed: SealedVault(sealed),
             };
-            match self.backend.put_vault(&put).await {
+            match retries.call(|| self.backend.put_vault(&put)).await {
                 Ok(()) => {
                     *held = VaultState::Open {
                         version,
@@ -793,7 +813,8 @@ impl Connections {
                     return Ok(());
                 }
                 Err(e) if e.kind() == Some(BotErrorKind::Conflict) => {
-                    let read = self.backend.vault(self.home).await?;
+                    let read =
+                        retries.call(|| self.backend.vault(self.home)).await?;
                     *held = self.open(read);
                     self.show(held);
                 }
@@ -1036,6 +1057,43 @@ impl ConnectionSource for Connections {
             let why = "This lexe.bot can't connect mail or calendar yet";
             self.providers.is_empty().then(|| why.to_owned())
         })
+    }
+}
+
+impl<'a> Retries<'a> {
+    fn new(connections: &'a Connections) -> Self {
+        Self {
+            log: &connections.log,
+            backoff: Backoff::new(),
+            unreachable: Unreachable::new("the vault", &connections.backend),
+            until: None,
+        }
+    }
+
+    /// Calls `call` again while it fails transiently, until the tries end
+    /// or the home stops, and returns its last answer.
+    async fn call<T, F>(
+        &mut self,
+        mut call: impl FnMut() -> F,
+    ) -> Result<T, BackendError>
+    where
+        F: Future<Output = Result<T, BackendError>>,
+    {
+        loop {
+            let error = match call().await {
+                Err(e) if e.is_transient() => e,
+                answer => return answer,
+            };
+            self.unreachable.failed(&error);
+            let until = *self.until.get_or_insert_with(|| {
+                tokio::time::Instant::now() + Connections::RETRY_FOR
+            });
+            tokio::select! {
+                () = self.backoff.wait() => (),
+                () = tokio::time::sleep_until(until) => return Err(error),
+                _ = self.log.ended() => return Err(error),
+            }
+        }
     }
 }
 

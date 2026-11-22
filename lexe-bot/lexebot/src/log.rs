@@ -578,7 +578,7 @@ impl HomeLog {
     }
 
     /// Resolves once the home stops or halts, with the error that says so.
-    async fn ended(&self) -> AppendError {
+    pub async fn ended(&self) -> AppendError {
         let mut closed = self.closed.subscribe();
         let mut halted = self.halted.subscribe();
         tokio::select! {

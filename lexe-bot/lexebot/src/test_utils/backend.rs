@@ -11,6 +11,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    iter,
     net::SocketAddr,
     sync::{
         Arc, Mutex,
@@ -158,8 +159,10 @@ struct Fake {
     mix_up_accounts: AtomicBool,
     /// The OAuth clients `home/start` gives.
     connect: Mutex<ConnectClients>,
-    /// How many writes of a vault to refuse, as a failing server would.
-    refuse_vault_puts: AtomicUsize,
+    /// How to refuse each of the next writes of a vault.
+    vault_refusals: Mutex<VecDeque<(StatusCode, BotErrorKind)>>,
+    /// How many writes of a vault to keep but answer 503.
+    lose_vault_answers: AtomicUsize,
     /// How to refuse the next flow opened, if at all.
     refuse_flow: Mutex<Option<(StatusCode, BotErrorKind)>>,
 }
@@ -273,7 +276,8 @@ impl FakeBackend {
             lack_deletes: AtomicBool::new(false),
             mix_up_accounts: AtomicBool::new(false),
             connect: Mutex::new(ConnectClients::default()),
-            refuse_vault_puts: AtomicUsize::new(0),
+            vault_refusals: Mutex::default(),
+            lose_vault_answers: AtomicUsize::new(0),
             refuse_flow: Mutex::new(None),
         });
         let router = Router::new()
@@ -620,10 +624,21 @@ impl FakeBackend {
         self.state.inner.lock().unwrap().vault(home)
     }
 
-    /// Refuses the next `puts` writes of a vault, as a failing server
-    /// would.
-    pub fn refuse_vault_puts(&self, puts: usize) {
-        self.state.refuse_vault_puts.store(puts, Ordering::SeqCst);
+    /// Refuses the next `puts` writes of a vault with `status` and `kind`.
+    pub fn refuse_vault_puts(
+        &self,
+        puts: usize,
+        status: StatusCode,
+        kind: BotErrorKind,
+    ) {
+        let refusals = iter::repeat_n((status, kind), puts);
+        *self.state.vault_refusals.lock().unwrap() = refusals.collect();
+    }
+
+    /// Keeps the next `puts` writes of a vault but answers each 503, as a
+    /// backend that restarts before it answers would.
+    pub fn lose_vault_answers(&self, puts: usize) {
+        self.state.lose_vault_answers.store(puts, Ordering::SeqCst);
     }
 
     /// Replaces `home`'s vault with `vault`, as another writer, or a server
@@ -1351,8 +1366,9 @@ async fn put_vault(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
-    if take(&fake.refuse_vault_puts) {
-        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    let refusal = fake.vault_refusals.lock().unwrap().pop_front();
+    if let Some((status, kind)) = refusal {
+        return error(status, kind);
     }
     let mut inner = fake.inner.lock().unwrap();
     if request.version != inner.vault(&request.home).version + 1 {
@@ -1363,6 +1379,9 @@ async fn put_vault(
         sealed: Some(request.sealed),
     };
     inner.vaults.insert(request.home, vault);
+    if take(&fake.lose_vault_answers) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    }
     Json(Empty {}).into_response()
 }
 

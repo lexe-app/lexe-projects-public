@@ -2,7 +2,10 @@
 //! disconnecting; access tokens; and the flow, against the fake backend and
 //! the fake of Google's OAuth.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 
 use futures_util::future;
 use lexe_bot_agent::test_utils::endpoint::Reply;
@@ -18,7 +21,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    connections::{ConnectionSource, TokenError},
+    connections::{ConnectionSource, Connections, TokenError},
     test_utils::google::{Consent, FakeGoogle, GoogleAccount},
 };
 
@@ -199,8 +202,116 @@ async fn access_tokens_refresh_and_break() {
     running.stop().await;
 }
 
+/// A write that the backend refuses a few times, as with 429s, is tried
+/// again until it lands, so a flow connects, a replaced refresh token is
+/// saved, and the vault loses nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_outlasts_a_few_429s() {
+    let (world, google) = world().await;
+    let (bob, record) = world.grant(&google, &bob());
+    world.set_vault(1, &vault_of(&[&bob]));
+    world.write_as_home(vec![record]);
+    google.consent(give(ada()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+    let refuse_two = || {
+        let status = StatusCode::TOO_MANY_REQUESTS;
+        let kind = BotErrorKind::RateLimited;
+        world.backend.refuse_vault_puts(2, status, kind);
+    };
+
+    refuse_two();
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let (version, vault) = world.vault();
+    assert_eq!(version, 2);
+    let ada = entries(&vault).into_iter().find(|e| e.connection == id);
+    let first = ada.unwrap().refresh_token.clone();
+
+    google.replace_refresh_tokens(1);
+    refuse_two();
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    connections.access_token(&id).await.unwrap();
+    let (version, vault) = world.vault();
+    assert_eq!(version, 3);
+    let entries = entries(&vault);
+    assert!(entries.iter().any(|e| e.connection == bob.connection));
+    let ada = entries.iter().find(|e| e.connection == id).unwrap();
+    assert_ne!(ada.refresh_token, first);
+    assert!(google.is_live(&ada.refresh_token));
+    running.stop().await;
+}
+
+/// A write that lands but whose answer is lost is tried again and meets a
+/// conflict, so it applies its change again to the vault that holds it,
+/// which changes nothing: a flow's entry isn't doubled, and a replaced
+/// refresh token stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_whose_answer_is_lost_lands_once() {
+    let (world, google) = world().await;
+    let (bob, record) = world.grant(&google, &bob());
+    world.set_vault(1, &vault_of(&[&bob]));
+    world.write_as_home(vec![record]);
+    google.consent(give(ada()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+    let ada_of = |vault: &Vault, id: ConnectionId| {
+        let ada = entries(vault).into_iter().find(|e| e.connection == id);
+        ada.unwrap().clone()
+    };
+
+    // Version 2 lands unanswered, and version 3 adds Ada again.
+    world.backend.lose_vault_answers(1);
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let (version, vault) = world.vault();
+    assert_eq!(version, 3);
+    let ada = ada_of(&vault, id);
+    assert_eq!(vault, vault_of(&[&bob, &ada]));
+
+    // Version 4 lands unanswered, and version 5 saves the token again.
+    google.replace_refresh_tokens(1);
+    world.backend.lose_vault_answers(1);
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    connections.access_token(&id).await.unwrap();
+    let (version, vault) = world.vault();
+    assert_eq!(version, 5);
+    let rotated = ada_of(&vault, id);
+    assert_ne!(rotated.refresh_token, ada.refresh_token);
+    assert!(google.is_live(&rotated.refresh_token));
+    assert_eq!(vault, vault_of(&[&bob, &rotated]));
+    running.stop().await;
+}
+
+/// A write that the backend keeps refusing, transiently, fails once
+/// [`Connections::RETRY_FOR`] has passed: a disconnect still writes the
+/// connection disconnected, leaving its entry for the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_refused_past_its_retries_fails() {
+    let (mut world, google) = world().await;
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    let (running, _) = world.start(Vec::new()).await;
+    Client::ready(&running).await;
+
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    let kind = BotErrorKind::Server;
+    world.backend.refuse_vault_puts(100, status, kind);
+    let started = Instant::now();
+    let re = world.disconnect(ada.connection);
+    world.answered(re).await;
+    assert!(started.elapsed() >= Connections::RETRY_FOR);
+    world
+        .connection(ada.connection, ConnectionState::is_disconnected)
+        .await;
+    assert_eq!(world.vault().0, 1);
+    running.stop().await;
+}
+
 /// A refresh token that the provider replaced, but whose save the backend
-/// refused, still serves the next refresh, and the next write saves it.
+/// refused for good, still serves the next refresh, and the next write
+/// saves it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replaced_refresh_token_outlives_a_failed_save() {
     let (mut world, google) = world().await;
@@ -213,9 +324,12 @@ async fn a_replaced_refresh_token_outlives_a_failed_save() {
     let connections = &running.home.connections;
 
     google.replace_refresh_tokens(1);
-    world.backend.refuse_vault_puts(1);
+    let status = StatusCode::BAD_REQUEST;
+    let kind = BotErrorKind::Rejection;
+    world.backend.refuse_vault_puts(1, status, kind);
     connections.access_token(&ada.connection).await.unwrap();
     assert!(!google.is_live(&ada.refresh_token));
+    // Only one put was refused, so the save wasn't tried again.
     assert_eq!(world.vault().0, 1);
 
     // Ada's old token is dead, so this refresh sends the new one.
