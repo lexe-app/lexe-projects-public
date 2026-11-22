@@ -1306,6 +1306,9 @@ pub struct AccountDetail {
     pub stripe_customer: Option<String>,
     /// As [`CreditsResponse::balance_micro`].
     pub balance_micro: i64,
+    /// What of the balance was bought: from 0 to the balance, or 0 in debt.
+    /// The rest of a positive balance was given.
+    pub bought_micro: i64,
     /// As [`CreditsResponse::spendable_micro`].
     pub spendable_micro: i64,
     pub plan: Option<PlanDetail>,
@@ -3772,6 +3775,7 @@ mod test {
             }),
             stripe_customer: Some("cus_1".to_owned()),
             balance_micro: 25_000_000,
+            bought_micro: 0,
             spendable_micro: 30_000_000,
             plan: Some(PlanDetail {
                 status: PlanStatus {
@@ -3881,6 +3885,7 @@ mod test {
                 },
                 "stripe_customer": "cus_1",
                 "balance_micro": 25_000_000,
+                "bought_micro": 0,
                 "spendable_micro": 30_000_000,
                 "plan": {
                     "status": {
