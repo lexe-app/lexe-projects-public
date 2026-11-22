@@ -259,7 +259,8 @@ impl Tap {
             | ProviderError::NoCredit
             | ProviderError::Failed(_)
             | ProviderError::EndedEarly
-            | ProviderError::Response(_) => false,
+            | ProviderError::Response(_)
+            | ProviderError::Unchecked(_) => false,
         }
     }
 }

@@ -31,6 +31,7 @@ use secrecy::{ExposeSecret, Secret};
 
 use crate::{
     memory,
+    proxy::Proxy,
     vault::{self, Kept, Vault, VaultKind},
 };
 
@@ -59,6 +60,9 @@ pub struct Start {
     pub config: HomeConfig,
     /// The model provider's endpoint, which sees every turn's plaintext.
     pub provider_url: String,
+    /// A machine home's `tinfoil-proxy`, if its provider is Tinfoil's, which
+    /// every turn then goes through in place of `provider_url`.
+    pub tinfoil_proxy: Option<Proxy>,
     /// Signs the home's records.
     pub home_key: HomeKey,
     pub place: Place,
@@ -191,6 +195,7 @@ impl Start {
             secret,
             config,
             provider_url,
+            tinfoil_proxy: None,
             home_key,
             place,
             limits: Limits::default(),
@@ -211,6 +216,7 @@ impl Start {
         ensure_socket_fits(state_dir)?;
         let MachineConfig { config, json } = read_machine_config(state_dir)?;
         let provider_url = machine_provider_url(&config)?.to_owned();
+        let tinfoil_proxy = Proxy::of(&provider_url);
         let lock = RunLock::try_take(state_dir)?
             .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
         let Kept { secret, home_key } =
@@ -223,6 +229,7 @@ impl Start {
             secret,
             config,
             provider_url,
+            tinfoil_proxy,
             home_key,
             place,
             limits: Limits::default(),
@@ -240,6 +247,7 @@ impl Start {
             secret: AgentSecret::new(secret),
             config: self.config.clone(),
             provider_url: self.provider_url.clone(),
+            tinfoil_proxy: self.tinfoil_proxy.clone(),
             home_key: HomeKey::new(home_key),
             place: self.place.clone(),
             limits: self.limits,
@@ -522,6 +530,7 @@ mod test {
         let start = cloud(dir.path(), "10.231.2.2", 3300).unwrap();
         assert_eq!(start.config, config());
         assert_eq!(start.provider_url, PROXY);
+        assert_eq!(start.tinfoil_proxy, None);
         assert_eq!(start.secret.expose_secret(), &[0xab; 32]);
         let derived = start.secret.derive_home_key(&config().home);
         assert_eq!(start.home_key.public_key(), derived.public_key());
@@ -572,6 +581,7 @@ mod test {
         let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
         assert_eq!(start.config, config());
         assert_eq!(start.provider_url, "https://inference.example/v1");
+        assert_eq!(start.tinfoil_proxy, None);
         assert_eq!(start.secret.expose_secret(), &[0xcd; 32]);
         assert_eq!(start.home_key.expose_secret(), &[0xef; 32]);
         let state_dir = dir.path().to_owned();
@@ -585,6 +595,26 @@ mod test {
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
         write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o644);
         assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
+    }
+
+    /// A machine home whose provider is Tinfoil's sends its turns through
+    /// `tinfoil-proxy`.
+    #[test]
+    fn a_machine_home_on_tinfoil_runs_the_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = HomeConfig {
+            provider_url: Some(Proxy::TINFOIL_URL.to_owned()),
+            ..config()
+        };
+        let config_json = serde_json::to_string(&config).unwrap();
+        write(dir.path(), MachineFiles::CONFIG, &config_json, 0o644);
+        write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
+        write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
+
+        let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
+        let proxy = start.tinfoil_proxy.clone().expect("A proxy");
+        assert_eq!(proxy.path, "/v1");
+        assert_eq!(start.again().tinfoil_proxy, Some(proxy));
     }
 
     /// A socket binds at a path of up to [`LongSocket::MAX`] bytes, which a

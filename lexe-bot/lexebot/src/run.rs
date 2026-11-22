@@ -231,6 +231,7 @@ impl Running {
             secret,
             config,
             provider_url,
+            tinfoil_proxy,
             home_key,
             place,
             limits,
@@ -239,6 +240,17 @@ impl Running {
             notify_socket: _,
         } = start;
         let id = config.home;
+        // Started first, so that it checks the enclave while the home signs
+        // in, and killed should the start fail.
+        let proxy_program = tinfoil_proxy
+            .as_ref()
+            .and_then(|proxy| proxy.program.clone().ok());
+        let (proxy, proxy_task) = tinfoil_proxy
+            .map(|proxy| {
+                let (proxied, running) = proxy.run();
+                (proxied, Task::spawn(async move { match running.await {} }))
+            })
+            .unzip();
         let backend = Arc::new(Backend::new(
             &config.backend_url,
             secret.derive_agent_key_pair(),
@@ -375,7 +387,10 @@ impl Running {
             connections::providers(&config, &started.connect),
         ));
 
-        let connect = wiring.connect(&provider_url);
+        let connect = match &proxy {
+            Some(proxied) => proxied.connect(),
+            None => wiring.connect(&provider_url),
+        };
         let cache = secret.derive_cache_secret();
         let funding = StartFunding {
             backend: backend.clone(),
@@ -394,8 +409,10 @@ impl Running {
             .chain(schedule::tools(log.clone(), id))
             .collect();
         let site = match &place {
-            Place::Machine { state_dir, .. } =>
-                Site::Machine(wiring.walls(state_dir).await),
+            Place::Machine { state_dir, .. } => {
+                let walls = wiring.walls(state_dir, proxy_program.as_deref());
+                Site::Machine(walls.await)
+            }
             Place::Cloud { computer } => Site::Cloud(*computer),
         };
         let harness = wiring.harness(tap.clone(), tools, &site);
@@ -425,6 +442,7 @@ impl Running {
             computer,
             marks,
             tap,
+            proxy,
             prompt,
             pairing,
             secrets,
@@ -443,6 +461,7 @@ impl Running {
             Task::spawn(home.log.clone().write()),
             Task::spawn(helpers::check_mark(home.clone(), began)),
         ];
+        serving.extend(proxy_task);
         serving.push(Task::spawn(relay::run(home.clone())));
         serving.push(Task::spawn(helpers::watch_computer(home.clone())));
         serving.push(Task::spawn(helpers::watch_log(home.clone())));

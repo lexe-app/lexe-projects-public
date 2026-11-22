@@ -38,7 +38,8 @@ use serde_json::{Map, Value, json};
 
 use self::backend::{FakeBackend, Password};
 use crate::{
-    agent::{self, Agent, Site, Wiring},
+    agent::{self, Agent, RealWiring, Site, Wiring},
+    proxy::Proxy,
     sandbox::{Sandbox, Walls},
     start::MachineFiles,
     tap::{Connect, Tap},
@@ -335,7 +336,7 @@ fn home_key(agent: &AgentSecret, home: &HomeId, kind: HomeKind) -> HomeKey {
 pub fn real_provider() -> Option<(String, api::Provider)> {
     let key = env::var("TINFOIL_API_KEY").ok()?;
     let url = env::var("PROVIDER_URL")
-        .unwrap_or_else(|_| "https://inference.tinfoil.sh/v1".to_owned());
+        .unwrap_or_else(|_| Proxy::TINFOIL_URL.to_owned());
     let model = env::var("TINFOIL_MODEL");
     let model = ModelId::from(model.as_deref().unwrap_or("glm-5-3"));
     let provider = api::Provider {
@@ -359,7 +360,7 @@ impl Wiring for TestWiring {
         Arc::new(|_| Arc::new(FixedProvider))
     }
 
-    async fn walls(&self, _: &Path) -> Walls {
+    async fn walls(&self, _: &Path, _: Option<&Path>) -> Walls {
         no_walls()
     }
 
@@ -390,7 +391,7 @@ impl Wiring for EndpointWiring {
         Arc::new(|_| Arc::new(FixedProvider))
     }
 
-    async fn walls(&self, _: &Path) -> Walls {
+    async fn walls(&self, _: &Path, _: Option<&Path>) -> Walls {
         no_walls()
     }
 
@@ -404,6 +405,39 @@ impl Wiring for EndpointWiring {
         let tools = tools.into_iter().chain(tools::builtin()).collect();
         let models = agent::models(&[]);
         Arc::new(AgentHarness::new(provider, tools, models))
+    }
+
+    fn computer(&self, _: &Site) -> Arc<dyn Computer> {
+        self.computer.clone()
+    }
+}
+
+/// Gives a home the agent crate's own harness, with the home's tools, which
+/// calls the model through the home's tap, as `lexebot run`'s does, and a
+/// computer of the test's.
+pub struct TapWiring {
+    pub computer: Arc<dyn Computer>,
+}
+
+#[async_trait]
+impl Wiring for TapWiring {
+    fn connect(&self, url: &str) -> Connect {
+        RealWiring::default().connect(url)
+    }
+
+    async fn walls(&self, _: &Path, _: Option<&Path>) -> Walls {
+        no_walls()
+    }
+
+    fn harness(
+        &self,
+        tap: Arc<Tap>,
+        tools: Vec<Arc<dyn Tool>>,
+        _: &Site,
+    ) -> Arc<dyn Agent> {
+        let tools = tools.into_iter().chain(tools::builtin()).collect();
+        let models = agent::models(tap.models());
+        Arc::new(AgentHarness::new(tap, tools, models))
     }
 
     fn computer(&self, _: &Site) -> Arc<dyn Computer> {

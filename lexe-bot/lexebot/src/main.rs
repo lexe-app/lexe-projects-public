@@ -10,6 +10,7 @@ use lexebot::{
     agent::{self, RealWiring},
     cli, logging,
     login::Login,
+    proxy::Proxy,
     run::Running,
     start::{
         self, AnotherRuns, Limits, LongSocket, MachineFiles, NoHome, Start,
@@ -75,7 +76,7 @@ enum Command {
         backend: String,
         /// The model provider's OpenAI-style endpoint, which sees every
         /// turn's plaintext.
-        #[arg(long, default_value = "https://inference.tinfoil.sh/v1")]
+        #[arg(long, default_value = Proxy::TINFOIL_URL)]
         provider: String,
         /// What your devices call this machine; its host name unless given.
         #[arg(long)]

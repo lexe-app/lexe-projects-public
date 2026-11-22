@@ -1,0 +1,540 @@
+//! A machine home on Tinfoil sends its turns through `tinfoil-proxy`, here a
+//! script that says it checked the enclave, as the proxy logs it, and gives
+//! the address of a [`Listener`] as the one it listens at.
+
+use std::{
+    env, fs, io,
+    net::{SocketAddr, TcpListener},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+};
+
+use lexe_bot_agent::test_utils::endpoint::Reply;
+use lexe_bot_core::log::Outcome;
+use serde_json::json;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    task::JoinHandle,
+};
+
+use super::*;
+use crate::{
+    proxy::{Proxy, State},
+    test_utils::TapWiring,
+};
+
+/// What the fake proxy does once started.
+enum Acts {
+    /// Says it listens at this address, and runs until killed.
+    Ready(SocketAddr),
+    /// Says why its checks failed, and exits.
+    Fails,
+    /// Fails its first starts, this many, then acts as `Ready`.
+    FailsThenReady(usize, SocketAddr),
+    /// Runs until killed, saying nothing.
+    Hangs,
+}
+
+/// A fake `tinfoil-proxy` in a directory of its own, which records each of
+/// its starts.
+struct FakeProxy {
+    dir: TempDir,
+}
+
+impl FakeProxy {
+    fn new(acts: Acts) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let shown = dir.path().display();
+        let sleep = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("sleep"))
+            .find(|sleep| sleep.is_file())
+            .expect("sleep is on PATH");
+        let sleep = sleep.display();
+        let ready = |address: SocketAddr| {
+            format!(
+                "echo '{{\"address\":\"{address}\",\"level\":\"info\",\
+                 \"msg\":\"starting HTTP proxy server\"}}' >&2\n\
+                 exec '{sleep}' 3600"
+            )
+        };
+        let fails = "echo '{\"error\":\"the measurement is not the \
+                     release'\"'\"'s\",\"level\":\"error\",\
+                     \"msg\":\"failed to create HTTP client\"}' >&2\n\
+                     exit 1";
+        let acts = match acts {
+            Acts::Ready(address) => ready(address),
+            Acts::Fails => fails.to_owned(),
+            Acts::FailsThenReady(n, address) => format!(
+                "if [ $(wc -l < '{shown}/pids') -le {n} ]; then\n\
+                 {fails}\n\
+                 fi\n\
+                 {ready}",
+                ready = ready(address),
+            ),
+            Acts::Hangs => format!("exec '{sleep}' 3600"),
+        };
+        let script = format!(
+            "#!/bin/sh\n\
+             echo $$ >> '{shown}/pids'\n\
+             printf '%s\\n' \"$@\" > '{shown}/args'\n\
+             /usr/bin/env > '{shown}/env'\n\
+             {acts}\n"
+        );
+        let fake = Self { dir };
+        fs::write(fake.program(), script).unwrap();
+        fs::set_permissions(fake.program(), fs::Permissions::from_mode(0o700))
+            .unwrap();
+        fake
+    }
+
+    fn program(&self) -> PathBuf {
+        self.dir.path().join(Proxy::PROGRAM)
+    }
+
+    /// The proxy of `program`, which has `ready_within` to get ready.
+    fn proxy(program: PathBuf, ready_within: Duration) -> Proxy {
+        Proxy {
+            program: Ok(program),
+            path: "/v1".to_owned(),
+            ready_within,
+        }
+    }
+
+    /// The process ids of its starts, in order.
+    fn pids(&self) -> Vec<i32> {
+        let pids = fs::read_to_string(self.dir.path().join("pids"));
+        let pids = pids.unwrap_or_default();
+        pids.lines().map(|pid| pid.parse().unwrap()).collect()
+    }
+
+    /// Waits until it has started `n` times, each start within [`PATIENCE`]
+    /// of the one before.
+    async fn started(&self, n: usize) -> Vec<i32> {
+        let mut seen = 0;
+        let mut deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let pids = self.pids();
+            if pids.len() >= n {
+                return pids;
+            }
+            if pids.len() > seen {
+                seen = pids.len();
+                deadline = tokio::time::Instant::now() + PATIENCE;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "Not started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// What it was last started with: its arguments and its environment.
+    fn started_with(&self) -> (String, String) {
+        let read = |name| fs::read_to_string(self.dir.path().join(name));
+        (read("args").unwrap(), read("env").unwrap())
+    }
+}
+
+/// The fake proxy's listener. As the real one's, it answers
+/// `GET /verification-document` with a document that gives its version, and
+/// passes every other request on, here to a scripted endpoint.
+struct Listener {
+    address: SocketAddr,
+    version: String,
+    endpoint: ScriptedEndpoint,
+    server: JoinHandle<()>,
+}
+
+impl Listener {
+    /// Starts a listener that says it is `version`, in front of an endpoint
+    /// that answers with `replies`.
+    async fn start(
+        version: &str,
+        replies: impl IntoIterator<Item = Reply>,
+    ) -> Self {
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let to = endpoint.url().split('/').nth(2).unwrap();
+        let to = to.parse::<SocketAddr>().unwrap();
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let software = json!({ "name": "tinfoil-proxy", "version": version });
+        let document = json!({ "runtime": { "software": software } });
+        let document = Arc::<str>::from(document.to_string());
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(Self::answer(stream, document.clone(), to));
+            }
+        });
+        Self {
+            address,
+            version: version.to_owned(),
+            endpoint,
+            server,
+        }
+    }
+
+    /// The state of a proxy that is ready at this listener.
+    fn ready(&self) -> State {
+        State::Ready {
+            address: self.address,
+            version: self.version.clone(),
+        }
+    }
+
+    /// Answers the request on `stream` with `document`, or passes it on to
+    /// the endpoint at `to`.
+    async fn answer(mut stream: TcpStream, document: Arc<str>, to: SocketAddr) {
+        // Up to the end of the request line.
+        let mut read = Vec::new();
+        let mut buf = [0; 4096];
+        while !read.contains(&b'\n') {
+            let Ok(n @ 1..) = stream.read(&mut buf).await else {
+                return;
+            };
+            read.extend_from_slice(&buf[..n]);
+        }
+
+        if read.starts_with(b"GET /verification-document ") {
+            let len = document.len();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                 content-length: {len}\r\nconnection: close\r\n\r\n\
+                 {document}"
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            return;
+        }
+        let Ok(mut endpoint) = TcpStream::connect(to).await else {
+            return;
+        };
+        if endpoint.write_all(&read).await.is_ok() {
+            let _ =
+                tokio::io::copy_bidirectional(&mut stream, &mut endpoint).await;
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// Stands for Tinfoil, which a home that runs the proxy never dials.
+struct Tinfoil(TcpListener);
+
+impl Tinfoil {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Self(listener)
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/v1", self.0.local_addr().unwrap())
+    }
+
+    fn assert_undialed(&self) {
+        let accepted = self.0.accept().map(|_| ());
+        let error = accepted.expect_err("Tinfoil was dialed");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+}
+
+impl World {
+    /// Starts the machine home with the agent crate's harness, its turns
+    /// through `proxy` in place of `tinfoil`.
+    async fn start_proxied(&self, proxy: Proxy, tinfoil: &Tinfoil) -> Running {
+        let mut start = self.start_config().await;
+        start.provider_url = tinfoil.url();
+        start.tinfoil_proxy = Some(proxy);
+        let wiring = TapWiring {
+            computer: self.computer.clone(),
+        };
+        Running::start(start, &wiring).await.unwrap()
+    }
+
+    /// The outcome the home acked request `re` with.
+    fn outcome(&self, re: RecordRef) -> Option<Outcome> {
+        let records = test_utils::records(&self.backend, &self.account);
+        records.into_iter().find_map(|record| match record.body {
+            Body::Ack { re: of, outcome } if of == re => Some(outcome),
+            _ => None,
+        })
+    }
+}
+
+/// The proxy's state, once it isn't starting.
+async fn settled(running: &Running) -> State {
+    state_where(running, |state| *state != State::Starting).await
+}
+
+/// The proxy's state, once `done` holds of it.
+async fn state_where(
+    running: &Running,
+    done: impl Fn(&State) -> bool,
+) -> State {
+    let proxied = running.home.proxy.as_ref().expect("A proxy");
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let state = proxied.state();
+        if done(&state) {
+            return state;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "Still {state:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether process `pid`, a child of the test's, runs or awaits its reaping.
+fn alive(pid: i32) -> bool {
+    // SAFETY: Signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Waits until process `pid`, a child of the test's, has exited and been
+/// reaped.
+async fn gone(pid: i32) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while alive(pid) {
+        assert!(tokio::time::Instant::now() < deadline, "Still running");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Each turn goes through the proxy, which holds no credential and gets
+/// nothing of the user's environment, and none to Tinfoil itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn turns_go_through_the_proxy_alone() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let listener = Listener::start(Proxy::VERSION, [Reply::text("Hi")]).await;
+    let fake = FakeProxy::new(Acts::Ready(listener.address));
+    let tinfoil = Tinfoil::new();
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let running = world.start_proxied(proxy, &tinfoil).await;
+
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let asked = world.new_chat(chat, "Hello");
+    world.answered(asked).await;
+    world.path_is(chat, &["user: Hello", "assistant: Hi"]).await;
+    assert_eq!(settled(&running).await, listener.ready());
+    let (args, env) = fake.started_with();
+    let args = args.lines().collect::<Vec<_>>();
+    let want = ["--bind", "127.0.0.1", "--port", "0", "--log-format", "json"];
+    assert_eq!(args, want);
+    assert!(!env.lines().any(|line| line.starts_with("HOME=")), "{env}");
+    // The key went in the request, as `home/start` gave it.
+    let keys = listener.endpoint.keys();
+    assert_eq!(keys, [Some("fake-provider-key".to_owned())]);
+    tinfoil.assert_undialed();
+    running.stop().await;
+}
+
+/// A proxy that can't be run, or fails its checks, or doesn't finish them
+/// in time, or is of another version or of none, fails each turn in words
+/// that say why, while the home runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_that_cant_check_fails_each_turn() {
+    let missing = tempfile::tempdir().unwrap();
+    let missing = missing.path().join(Proxy::PROGRAM);
+    let fails = FakeProxy::new(Acts::Fails);
+    let hangs = FakeProxy::new(Acts::Hangs);
+    let open = FakeProxy::new(Acts::Hangs);
+    fs::set_permissions(open.program(), fs::Permissions::from_mode(0o777))
+        .unwrap();
+    let open_shown = open.program().display().to_string();
+    let quick = Duration::from_millis(500);
+    let older = Listener::start("0.2.2", []).await;
+    let older_fake = FakeProxy::new(Acts::Ready(older.address));
+    let devel = Listener::start("devel", []).await;
+    let devel_fake = FakeProxy::new(Acts::Ready(devel.address));
+    let other_version = |fake: &FakeProxy, is: &str| {
+        let expected = Proxy::VERSION;
+        let shown = fake.program().display().to_string();
+        let said = format!(
+            "tinfoil-proxy {is}, and lexebot runs {expected}; put \
+             tinfoil-proxy {expected} at {shown}, or name one in \
+             LEXEBOT_TINFOIL_PROXY, as lexebot's README says"
+        );
+        (fake.program(), PATIENCE, said)
+    };
+    let cases = [
+        (
+            missing.clone(),
+            PATIENCE,
+            format!(
+                "there is no {}. lexebot's package puts tinfoil-proxy {} \
+                 beside lexebot; or name one in LEXEBOT_TINFOIL_PROXY, as \
+                 lexebot's README says",
+                missing.display(),
+                Proxy::VERSION,
+            ),
+        ),
+        (
+            fails.program(),
+            PATIENCE,
+            "tinfoil-proxy failed (exit status: 1): failed to create HTTP \
+             client: the measurement is not the release's"
+                .to_owned(),
+        ),
+        (
+            hangs.program(),
+            quick,
+            "tinfoil-proxy didn't finish its checks within 500ms".to_owned(),
+        ),
+        (
+            open.program(),
+            PATIENCE,
+            format!("{open_shown} is writable by others"),
+        ),
+        other_version(&older_fake, "is 0.2.2"),
+        other_version(&devel_fake, "was built without a version"),
+    ];
+    for (program, ready_within, said) in cases {
+        let mut world = World::new(HomeKind::Machine).await;
+        let tinfoil = Tinfoil::new();
+        let killed = [&hangs, &older_fake, &devel_fake]
+            .into_iter()
+            .find(|fake| fake.program() == program);
+        let proxy = FakeProxy::proxy(program, ready_within);
+        let running = world.start_proxied(proxy, &tinfoil).await;
+
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        let asked = world.new_chat(chat, "Hello");
+        world.answered(asked).await;
+        let Some(Outcome::Failed { message }) = world.outcome(asked) else {
+            panic!("The turn didn't fail");
+        };
+        let checked = "The model's enclave couldn't be checked: ";
+        assert!(message.starts_with(checked), "{message}");
+        assert!(message.contains(&said), "{message}");
+        let state = settled(&running).await;
+        assert!(matches!(state, State::Failed(why) if why.contains(&said)));
+        tinfoil.assert_undialed();
+        if let Some(fake) = killed {
+            // Killed, and started again.
+            let pids = fake.started(2).await;
+            gone(pids[0]).await;
+        }
+        running.stop().await;
+    }
+    // No turn went through a proxy of another version.
+    assert!(older.endpoint.requests().is_empty());
+    assert!(devel.endpoint.requests().is_empty());
+}
+
+/// A proxy that dies is started again, and the next turn goes through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_that_dies_is_started_again() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let replies = [Reply::text("One"), Reply::text("Two")];
+    let listener = Listener::start(Proxy::VERSION, replies).await;
+    let fake = FakeProxy::new(Acts::Ready(listener.address));
+    let tinfoil = Tinfoil::new();
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let running = world.start_proxied(proxy, &tinfoil).await;
+
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let asked = world.new_chat(chat, "First");
+    world.answered(asked).await;
+    let [first] = fake.started(1).await[..] else {
+        panic!("Started more than once");
+    };
+    // SAFETY: Only signals a process of the test's.
+    assert_eq!(unsafe { libc::kill(first, libc::SIGKILL) }, 0);
+    let pids = fake.started(2).await;
+    assert_eq!(settled(&running).await, listener.ready());
+
+    let sent = world.send(chat, "Second");
+    world.answered(sent).await;
+    let path = [
+        "user: First",
+        "assistant: One",
+        "user: Second",
+        "assistant: Two",
+    ];
+    world.path_is(chat, &path).await;
+    running.stop().await;
+    gone(pids[1]).await;
+    tinfoil.assert_undialed();
+}
+
+/// A proxy that dies once it got ready starts again within the backoff's
+/// first step, however many starts failed before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_that_was_ready_starts_the_backoff_over() {
+    let world = World::new(HomeKind::Machine).await;
+    let listener = Listener::start(Proxy::VERSION, []).await;
+    // Five failed starts double the backoff's step from 250 ms to 8 s, whose
+    // waits last at least 4 s.
+    let fake = FakeProxy::new(Acts::FailsThenReady(5, listener.address));
+    let tinfoil = Tinfoil::new();
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let running = world.start_proxied(proxy, &tinfoil).await;
+    let pids = fake.started(6).await;
+    let ready = listener.ready();
+    state_where(&running, |state| *state == ready).await;
+
+    let killed = tokio::time::Instant::now();
+    // SAFETY: Only signals a process of the test's.
+    assert_eq!(unsafe { libc::kill(pids[5], libc::SIGKILL) }, 0);
+    fake.started(7).await;
+    let waited = killed.elapsed();
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
+    running.stop().await;
+}
+
+/// A home that stops kills its proxy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_that_stops_kills_its_proxy() {
+    let world = World::new(HomeKind::Machine).await;
+    let listener = Listener::start(Proxy::VERSION, []).await;
+    let fake = FakeProxy::new(Acts::Ready(listener.address));
+    let tinfoil = Tinfoil::new();
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let running = world.start_proxied(proxy, &tinfoil).await;
+    assert_eq!(settled(&running).await, listener.ready());
+    let [pid] = fake.started(1).await[..] else {
+        panic!("Started more than once");
+    };
+    assert!(alive(pid));
+
+    running.stop().await;
+    gone(pid).await;
+}
+
+/// A cloud home, and a machine home on another provider, run no proxy, and
+/// send their turns to the provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_homes_run_no_proxy() {
+    for kind in [HomeKind::Machine, HomeKind::Cloud] {
+        let mut world = World::new(kind).await;
+        let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
+        world.account.provider_url = endpoint.url().to_owned();
+        match kind {
+            HomeKind::Machine => world.account.write_state_dir(
+                world.dir.path(),
+                &world.backend.url,
+                world.home,
+            ),
+            _ => world.account.write_credentials(
+                world.dir.path(),
+                &world.backend.url,
+                world.home,
+            ),
+        }
+        let start = world.start_config().await;
+        assert_eq!(start.tinfoil_proxy, None);
+        let wiring = TapWiring {
+            computer: world.computer.clone(),
+        };
+        let running = Running::start(start, &wiring).await.unwrap();
+        assert!(running.home.proxy.is_none());
+
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        let asked = world.new_chat(chat, "Hello");
+        world.answered(asked).await;
+        world.path_is(chat, &["user: Hello", "assistant: Hi"]).await;
+        running.stop().await;
+    }
+}

@@ -50,8 +50,9 @@ pub struct Machine {
     /// The user's home directory.
     pub home: PathBuf,
     pub state_dir: PathBuf,
-    /// `lexebot`'s binaries: this one, and the one its service runs, as the
-    /// service names it, which may be a link.
+    /// `lexebot`'s binaries: this one, the one its service runs, as the
+    /// service names it, which may be a link, and the `tinfoil-proxy` it
+    /// runs, if any.
     pub programs: Vec<PathBuf>,
     /// Where the user's tmux servers listen: `/tmp/tmux-<uid>`, and the
     /// same under `$TMUX_TMPDIR`.
@@ -216,7 +217,8 @@ pub fn protected(machine: &Machine) -> Vec<Protected> {
         // `lexebot`'s keys, and its socket, which answers approvals.
         (machine.state_dir.clone(), Access::None),
     ];
-    // `lexebot` itself, replaced, would run with the keys at its next start.
+    // `lexebot` itself, replaced, would run with the keys at its next start,
+    // and its `tinfoil-proxy` would see every turn unchecked.
     let programs = machine.programs.iter().cloned();
     places.extend(programs.map(|program| (program, Access::Read)));
     // The sockets of the user's tmux servers, whose shells would run what a

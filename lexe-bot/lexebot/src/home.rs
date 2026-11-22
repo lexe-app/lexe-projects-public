@@ -31,6 +31,7 @@ use crate::{
     mark::Marks,
     pairing::Pairing,
     plan::{Answers, Rules},
+    proxy::Proxied,
     secrets::Secrets,
     start::Place,
     tap::Tap,
@@ -48,6 +49,8 @@ pub struct Home {
     /// A cloud home's mark on its computer; `None` on a machine.
     pub marks: Option<Marks>,
     pub tap: Arc<Tap>,
+    /// A machine home's `tinfoil-proxy`, if its turns go through one.
+    pub proxy: Option<Proxied>,
     /// What a new chat on this home starts from.
     pub prompt: Prompt,
     pub psk: SessionPsk,

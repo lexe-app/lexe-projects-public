@@ -50,8 +50,9 @@ pub trait Wiring: Send + Sync {
     /// for it.
     fn connect(&self, url: &str) -> Connect;
 
-    /// The walls of a machine home whose state is in `state_dir`.
-    async fn walls(&self, state_dir: &Path) -> Walls;
+    /// The walls of a machine home whose state is in `state_dir`, and whose
+    /// turns go through the `tinfoil-proxy` at `proxy`, if any.
+    async fn walls(&self, state_dir: &Path, proxy: Option<&Path>) -> Walls;
 
     /// The harness of a home at `site`, calling the model through `tap`,
     /// with `tools` ahead of its own, so that the prompt opens with them.
@@ -115,8 +116,9 @@ impl Wiring for RealWiring {
         })
     }
 
-    async fn walls(&self, state_dir: &Path) -> Walls {
-        let machine = Machine::of(&self.home, state_dir);
+    async fn walls(&self, state_dir: &Path, proxy: Option<&Path>) -> Walls {
+        let mut machine = Machine::of(&self.home, state_dir);
+        machine.programs.extend(proxy.map(Path::to_owned));
         Walls::build(&machine, self.sandbox).await
     }
 

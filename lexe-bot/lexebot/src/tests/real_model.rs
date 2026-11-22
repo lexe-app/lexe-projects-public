@@ -1,13 +1,17 @@
-//! A turn against a real model, ignored as it needs a key:
+//! A turn against a real model, ignored as it needs a key, and for Tinfoil
+//! `tinfoil-proxy`, which the README says how to build:
 //!
 //! ```sh
-//! cargo test -p lexebot real_model -- --ignored
+//! LEXEBOT_TINFOIL_PROXY=<path> cargo test -p lexebot real_model -- --ignored
 //! ```
 
 use std::fs;
 
 use super::*;
-use crate::agent::RealWiring;
+use crate::{
+    agent::RealWiring,
+    proxy::{Proxy, State},
+};
 
 /// A machine home runs a turn with the real harness, its provider and a
 /// computer in a temporary home, reading a file with a tool. Takes the
@@ -42,6 +46,16 @@ async fn a_real_model_reads_a_file() {
     let text = "What does notes.txt say? Read it, and answer in a few words.";
     let asked = world.new_chat(chat, text);
     world.answered(asked).await;
+    // A turn to Tinfoil went through the proxy, once it checked the enclave
+    // and said its version.
+    if let Some(proxied) = &running.home.proxy {
+        let state = proxied.state();
+        let ready = matches!(
+            &state,
+            State::Ready { version, .. } if version == Proxy::VERSION
+        );
+        assert!(ready, "{state:?}");
+    }
     running.stop().await;
 
     let log = world.model();
