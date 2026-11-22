@@ -63,8 +63,8 @@ impl AzureCvm {
         instance/compute/storageProfile?api-version=2021-02-01";
     const IMDS_TIMEOUT: Duration = Duration::from_secs(30);
     /// How long one listing of the VM's data disks serves every caller:
-    /// with every slot's tenant waiting for its disk, a second apart, hostd
-    /// stays well under IMDS's limit of 5 requests a second.
+    /// however often the tenants waiting for their disks look, hostd stays
+    /// well under IMDS's limit of 5 requests a second.
     const DATA_DISKS_TTL: Duration = Duration::from_secs(2);
 
     /// `ca_bundle_pem`: the Azure vTPM root and intermediates.

@@ -38,7 +38,13 @@ use crate::{
 /// in seconds (8 s on staging, `lexe-cloud/doc/EXPERIMENTS.md`), but the
 /// control plane waits up to 10 minutes for an Azure operation.
 const DATA_DISK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How often a tenant waiting for its data disk looks for it.
+/// How often a tenant waiting for its data disk looks for it: every
+/// [`DATA_DISK_POLL_EARLY`] in the wait's first [`DATA_DISK_EARLY`], within
+/// which an attach ends, and every [`DATA_DISK_POLL`] after, or after a
+/// failed look-up in the cloud. A look probes each attached disk with
+/// `blkid`, which takes a few milliseconds.
+const DATA_DISK_EARLY: Duration = Duration::from_secs(30);
+const DATA_DISK_POLL_EARLY: Duration = Duration::from_millis(100);
 const DATA_DISK_POLL: Duration = Duration::from_secs(1);
 /// How many slept tenants hostd remembers, to refuse: far more than a host
 /// has wakes in flight.
@@ -301,25 +307,29 @@ impl Tenants {
         req: &ProvisionRequest,
     ) -> Result<DataDisk, TenantError> {
         let id = &req.data_disk_id;
-        let deadline = tokio::time::Instant::now() + DATA_DISK_TIMEOUT;
+        let waited = tokio::time::Instant::now();
         loop {
             if !self.holds(slot, claim) {
                 return Err(TenantError::Slept(req.tenant_id));
             }
-            match self.runner.find_data_disk(id).await {
+            let poll = match self.runner.find_data_disk(id).await {
                 Ok(Some(disk)) => return Ok(disk),
-                Ok(None) => (),
-                Err(TenantError::DiskLookup(e)) =>
-                    tracing::warn!("Data disk {id}: {e:#}"),
+                Ok(None) if waited.elapsed() < DATA_DISK_EARLY =>
+                    DATA_DISK_POLL_EARLY,
+                Ok(None) => DATA_DISK_POLL,
+                Err(TenantError::DiskLookup(e)) => {
+                    tracing::warn!("Data disk {id}: {e:#}");
+                    DATA_DISK_POLL
+                }
                 Err(e) => return Err(e),
-            }
-            if tokio::time::Instant::now() >= deadline {
+            };
+            if waited.elapsed() >= DATA_DISK_TIMEOUT {
                 let minutes = DATA_DISK_TIMEOUT.as_secs() / 60;
                 let err =
                     anyhow!("Data disk {id} not attached in {minutes} min");
                 return Err(err.into());
             }
-            tokio::time::sleep(DATA_DISK_POLL).await;
+            tokio::time::sleep(poll).await;
         }
     }
 
@@ -1032,6 +1042,28 @@ mod test {
         let err = provision(&tenants, &request(1, 1)).await.unwrap_err();
         assert!(matches!(err, TenantError::Failed(_)), "{err}");
         assert_failed(&tenants, "not attached in 10 min").await;
+    }
+
+    /// A disk is found a poll after it arrives: a short one while an attach
+    /// would end, a longer one after.
+    #[tokio::test(start_paused = true)]
+    async fn finds_the_disk_a_poll_after_it_arrives() {
+        for (after, poll) in [
+            (Duration::from_secs(5), DATA_DISK_POLL_EARLY),
+            (Duration::from_secs(60), DATA_DISK_POLL),
+        ] {
+            let tenants = Arc::new(tenants(&["slot1"]));
+            tenants.fake_runner().detach_all();
+            let req = request(1, 1);
+            let id = req.data_disk_id;
+            let (_, task) = provision_claimed(&tenants, req).await;
+
+            tokio::time::sleep(after).await;
+            let attached = tokio::time::Instant::now();
+            tenants.fake_runner().attach(id);
+            task.await.unwrap().unwrap();
+            assert!(attached.elapsed() <= poll, "{:?}", attached.elapsed());
+        }
     }
 
     /// A request for a tenant that another provisions waits for it to end,
