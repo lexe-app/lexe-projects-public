@@ -15,6 +15,9 @@
 //! - [`vault`]: the secrets of a home's connections, sealed for the backend.
 //! - [`version`]: lexe.bot's version, and what each of its programs says it is.
 
+// The account detail's JSON snapshot nests deeper than `json!` may by default.
+#![cfg_attr(test, recursion_limit = "256")]
+
 pub mod api;
 pub mod deploy;
 pub mod ids;

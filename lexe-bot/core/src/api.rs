@@ -1454,6 +1454,8 @@ pub struct LedgerRow {
     pub kind: CreditKind,
     /// Credit, or a debit below zero.
     pub micro: i64,
+    /// What of `micro` moved the bought part of the balance.
+    pub bought_micro: i64,
     pub note: Option<String>,
     /// The payment it records, written as it was marked paid.
     pub payment_id: Option<i64>,
@@ -1653,17 +1655,23 @@ pub struct BooksUsage {
     pub charged: Charged,
 }
 
-/// Compute and inference charged, in USD micro-dollars: the whole, and what
-/// of it came out of the balance.
+/// Compute and inference charged, in USD micro-dollars: the whole; what of
+/// it the plan's allowance paid; what came out of the balance, and of that
+/// what was bought, the rest given. The rest of the whole went unpaid.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Charged {
     pub compute_micro: i64,
+    pub compute_allowance_micro: i64,
     pub compute_balance_micro: i64,
+    pub compute_bought_micro: i64,
     pub inference_micro: i64,
+    pub inference_allowance_micro: i64,
     pub inference_balance_micro: i64,
+    pub inference_bought_micro: i64,
 }
 
-/// The month's totals, each the sum of its rows but `credit_at_end_micro`.
+/// The month's totals, each the sum of its rows but the credit at its
+/// edges.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BooksSummary {
     /// The payments by method and purpose, a cell for each pair paid.
@@ -1672,22 +1680,38 @@ pub struct BooksSummary {
     pub plan_months_sold: u64,
     /// The months of the plan granted for $0, as comps are.
     pub plan_months_given: u64,
-    /// Credit that top-ups granted, in USD micro-dollars.
+    /// Credit that top-ups granted, in USD micro-dollars, and what of it was
+    /// bought: the rest paid off debts.
     pub top_up_micro: i64,
+    pub top_up_bought_micro: i64,
     /// Adjustments' credits, and their debits below zero, in USD
-    /// micro-dollars.
+    /// micro-dollars, and what the debits took off bought credit, below
+    /// zero.
     pub adjustment_credit_micro: i64,
     pub adjustment_debit_micro: i64,
+    pub adjustment_bought_micro: i64,
     pub usage: Charged,
-    /// Once the month has ended: the sum of the positive balances then of
-    /// the accounts not deleted by then, bought and given credit together,
-    /// in USD micro-dollars.
-    pub credit_at_end_micro: Option<i64>,
+    /// The credit at the month's start, and once it has ended, at its end.
+    pub credit_at_start: CreditAt,
+    pub credit_at_end: Option<CreditAt>,
     /// The payments that were paid for something and granted nothing, as
     /// [`PaymentRow::granted_nothing`] has it, and what they charged with
     /// tax, in USD cents.
     pub granted_nothing: u64,
     pub granted_nothing_cents: i64,
+}
+
+/// The credit at a moment, as the ledger sums then, in USD micro-dollars.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CreditAt {
+    /// On the accounts not deleted by then: their positive balances'
+    /// bought and given parts, and the sum of their negative balances,
+    /// below zero.
+    pub bought_micro: i64,
+    pub given_micro: i64,
+    pub debt_micro: i64,
+    /// The bought credit on the accounts deleted by then.
+    pub deleted_bought_micro: i64,
 }
 
 /// The payments of a method and purpose.
@@ -3825,6 +3849,7 @@ mod test {
                 id: 2,
                 kind: CreditKind::Adjustment,
                 micro: 25_000_000,
+                bought_micro: 0,
                 note: Some("Goodwill".to_owned()),
                 payment_id: None,
                 created_at: NOW - 60,
@@ -3935,6 +3960,7 @@ mod test {
                     "id": 2,
                     "kind": "adjustment",
                     "micro": 25_000_000,
+                    "bought_micro": 0,
                     "note": "Goodwill",
                     "payment_id": null,
                     "created_at": NOW - 60,
