@@ -36,7 +36,7 @@
 //! A failed request answers with a 4xx or 5xx status and an
 //! [`ErrorResponse`] whose code is a [`HostdErrorKind`].
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use lexe_crypto::rng::{Crng, RngExt};
@@ -145,6 +145,11 @@ pub struct TenantStatus {
     /// When the tenant entered `state`, in milliseconds since the Unix
     /// epoch.
     pub since: u64,
+    /// How long each step of its start took, once the start has ended,
+    /// running or failed. Empty before, and from hosts on releases from
+    /// before it was reported.
+    #[serde(default)]
+    pub start_steps: StartSteps,
 }
 
 /// Serialized as a `state` field beside [`TenantStatus`]'s others, plus
@@ -163,6 +168,43 @@ pub enum TenantState {
     Failed {
         message: String,
     },
+}
+
+/// The steps of a tenant's start, in order, each timed from the end of the
+/// one before, so that together they time the start from its request.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StartSteps(pub Vec<StepTime>);
+
+/// One step of a tenant's start, and how long it took.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StepTime {
+    pub step: StartStep,
+    pub ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartStep {
+    /// Waiting for the host's other starts and stops, claiming a slot, and
+    /// starting the tenant's service, after which its request is answered
+    /// if it asked for [`ProvisionWait::Claimed`].
+    Claim,
+    /// Waiting for its data disk to be attached.
+    Disk,
+    /// Waiting for the host's other starts and stops again.
+    Queue,
+    /// Opening its data disk, formatting it if it is blank, and mounting it.
+    Home,
+    /// Making, opening and mounting its instance volume.
+    Root,
+    /// Starting its container, which ends once the container has booted.
+    Container,
+    /// Waiting for its desktop to listen.
+    Desktop,
+    /// One a host on a later release reports.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What the host and its tenants' containers use, as the kernel counts it.
@@ -376,6 +418,39 @@ impl TryFrom<UncheckedTenantService> for TenantService {
         unchecked: UncheckedTenantService,
     ) -> Result<Self, Self::Error> {
         Self::new(unchecked.name, unchecked.config)
+    }
+}
+
+impl StartSteps {
+    /// How long the steps took in all.
+    pub fn total(&self) -> Duration {
+        Duration::from_millis(self.0.iter().map(|step| step.ms).sum())
+    }
+}
+
+/// As `claim 2 ms, disk 1873 ms, ...`.
+impl fmt::Display for StartSteps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, StepTime { step, ms }) in self.0.iter().enumerate() {
+            let sep = if i == 0 { "" } else { ", " };
+            write!(f, "{sep}{step} {ms} ms")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for StartStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Claim => "claim",
+            Self::Disk => "disk",
+            Self::Queue => "queue",
+            Self::Home => "home",
+            Self::Root => "root",
+            Self::Container => "container",
+            Self::Desktop => "desktop",
+            Self::Unknown => "unknown",
+        })
     }
 }
 
@@ -602,6 +677,18 @@ mod test {
 
     #[test]
     fn tenant_status_json_snapshot() {
+        let start_steps = StartSteps(vec![
+            StepTime {
+                step: StartStep::Claim,
+                ms: 2,
+            },
+            StepTime {
+                step: StartStep::Disk,
+                ms: 1873,
+            },
+        ]);
+        assert_eq!(start_steps.to_string(), "claim 2 ms, disk 1873 ms");
+        assert_eq!(start_steps.total(), Duration::from_millis(1875));
         let status = |state| TenantStatus {
             tenant_id: TenantId::from_array([1; 16]),
             instance_id: InstanceId::from_array([2; 16]),
@@ -613,6 +700,7 @@ mod test {
             }),
             state,
             since: 1_762_473_600_000,
+            start_steps: start_steps.clone(),
         };
         let json = |extra: serde_json::Value| {
             let mut json = serde_json::json!({
@@ -622,6 +710,10 @@ mod test {
                 "slot": "slot1",
                 "service": { "name": "lexebot", "running": true },
                 "since": 1_762_473_600_000_u64,
+                "start_steps": [
+                    { "step": "claim", "ms": 2 },
+                    { "step": "disk", "ms": 1873 },
+                ],
             });
             json.as_object_mut()
                 .unwrap()
@@ -655,8 +747,38 @@ mod test {
         for (state, json) in cases {
             let status = status(state);
             assert_eq!(serde_json::to_value(&status).unwrap(), json);
-            let parsed = serde_json::from_value::<TenantStatus>(json);
+            let parsed = serde_json::from_value::<TenantStatus>(json.clone());
             assert_eq!(parsed.unwrap(), status);
+
+            // A host on an older release reports no steps.
+            let mut older = json.clone();
+            older.as_object_mut().unwrap().remove("start_steps");
+            let parsed = serde_json::from_value::<TenantStatus>(older).unwrap();
+            assert_eq!(parsed.start_steps, StartSteps::default());
+
+            // And a reader on one passes over them, even as its state, which
+            // takes the fields its status doesn't name, is a flattened enum.
+            #[derive(Deserialize)]
+            struct OlderStatus {
+                #[serde(flatten)]
+                state: TenantState,
+                since: u64,
+            }
+            let parsed = serde_json::from_value::<OlderStatus>(json).unwrap();
+            assert_eq!(parsed.state, status.state);
+            assert_eq!(parsed.since, status.since);
         }
+    }
+
+    /// A step that a host on a later release reports reads as unknown.
+    #[test]
+    fn unknown_start_steps_parse() {
+        let json = serde_json::json!([{ "step": "later", "ms": 1 }]);
+        let steps = serde_json::from_value::<StartSteps>(json).unwrap();
+        let unknown = StepTime {
+            step: StartStep::Unknown,
+            ms: 1,
+        };
+        assert_eq!(steps.0, [unknown]);
     }
 }

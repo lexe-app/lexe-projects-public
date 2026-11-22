@@ -9,7 +9,9 @@ use std::{
 };
 
 use lexe_cloud_core::{
-    hostd_api::ProvisionRequest, ids::DataDiskId, provision::DataDiskState,
+    hostd_api::{ProvisionRequest, StartStep},
+    ids::DataDiskId,
+    provision::DataDiskState,
 };
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
@@ -21,7 +23,7 @@ use crate::{
     desktop::{self, Vnc},
     services::{ChildServices, ServiceStart, SystemdServices},
     storage::{self, DataDisk, OpenError},
-    tenants::TenantError,
+    tenants::{StartTimer, TenantError},
 };
 
 /// How long starting or stopping a container may take.
@@ -115,15 +117,17 @@ impl Runner {
 
     /// Opens the volumes of `req`'s tenant, its data disk being `disk`, as
     /// [`Self::find_data_disk`] found it, and starts its container in `slot`,
-    /// which must be stopped.
+    /// which must be stopped, timing each step with `timer`.
     pub async fn start(
         &self,
         slot: &str,
         req: &ProvisionRequest,
         disk: &DataDisk,
+        timer: &mut StartTimer,
     ) -> Result<(), TenantError> {
         match self {
-            Self::Systemd(systemd) => systemd.start(slot, req, disk).await,
+            Self::Systemd(systemd) =>
+                systemd.start(slot, req, disk, timer).await,
             Self::Fake(fake) => {
                 fake.open(req)?;
                 fake.containers.lock().unwrap().insert(slot.to_owned());
@@ -237,6 +241,7 @@ impl SystemdRunner {
         slot: &str,
         req: &ProvisionRequest,
         found: &DataDisk,
+        timer: &mut StartTimer,
     ) -> Result<(), TenantError> {
         // The data disk first: whether it opens is what shows a wrong root
         // secret, before anything else is touched. It is looked for where it
@@ -255,14 +260,18 @@ impl SystemdRunner {
         };
         let key = req.host_secret.derive_data_disk_key(id);
         storage::open_home(slot, &disk, id, &key).await?;
+        timer.done(StartStep::Home);
 
         let key = req.host_secret.derive_instance_key(&req.instance_id);
         storage::open_root(slot, &req.instance_id, &key).await?;
+        timer.done(StartStep::Root);
 
         systemctl("start", &[container_unit(slot)]).await?;
+        timer.done(StartStep::Container);
         // The container is up before its desktop is; the tenant runs once
         // its client can open the desktop.
         desktop::wait_for_desktop(Vnc::Containers, slot).await?;
+        timer.done(StartStep::Desktop);
         Ok(())
     }
 

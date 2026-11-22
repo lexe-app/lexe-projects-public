@@ -17,8 +17,8 @@ use std::{
 use anyhow::anyhow;
 use lexe_cloud_core::{
     hostd_api::{
-        ProvisionRequest, ServiceStatus, TenantService, TenantState,
-        TenantStatus,
+        ProvisionRequest, ServiceStatus, StartStep, StartSteps, StepTime,
+        TenantService, TenantState, TenantStatus,
     },
     ids::{DataDiskId, InstanceId, TenantId},
     keys::UserPk,
@@ -26,7 +26,10 @@ use lexe_cloud_core::{
 };
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
-use tokio::sync::{oneshot, watch};
+use tokio::{
+    sync::{oneshot, watch},
+    time::Instant,
+};
 
 use crate::{
     runner::{self, Runner},
@@ -189,6 +192,7 @@ impl Tenants {
             return Err(TenantError::UnknownService(service.name().to_owned()));
         }
 
+        let mut timer = StartTimer::new();
         let mut claimed = Some(claimed);
         let mut changed = self.changed.subscribe();
         let (slot, claim) = loop {
@@ -232,13 +236,14 @@ impl Tenants {
                 }
             }
         };
+        timer.done(StartStep::Claim);
 
         if let Some(claimed) = claimed
             && let Some(status) = self.claimed_status(&slot, claim)
         {
             let _ = claimed.send(status);
         }
-        self.start(&slot, claim, req).await
+        self.start(&slot, claim, req, timer).await
     }
 
     /// Stops whatever a failed tenant left in `slot`, then starts `req`'s
@@ -267,18 +272,25 @@ impl Tenants {
     }
 
     /// Waits for the data disk of the tenant `claim` put in `slot`, then
-    /// opens its volumes and starts its container.
+    /// opens its volumes and starts its container. Its status gets the
+    /// steps `timer` timed once the start ends.
     async fn start(
         &self,
         slot: &str,
         claim: u64,
         req: &ProvisionRequest,
+        mut timer: StartTimer,
     ) -> Result<TenantStatus, TenantError> {
         let found = self.wait_for_disk(slot, claim, req).await;
+        timer.done(StartStep::Disk);
         let _ops = self.ops.lock().await;
+        timer.done(StartStep::Queue);
         let disk = match found {
             Ok(disk) => disk,
-            Err(err) => return Err(self.fail(slot, claim, err).await),
+            Err(err) => {
+                self.set_steps(slot, claim, timer.steps);
+                return Err(self.fail(slot, claim, err).await);
+            }
         };
         if !self.holds(slot, claim) {
             return Err(TenantError::Slept(req.tenant_id));
@@ -288,12 +300,16 @@ impl Tenants {
         if let DataDisk::Blank(_) = disk {
             self.with_tenant(slot, |tenant| tenant.formatted = true);
         }
-        if let Err(err) = self.runner.start(slot, req, &disk).await {
+        let started = self.runner.start(slot, req, &disk, &mut timer).await;
+        self.set_steps(slot, claim, timer.steps);
+        if let Err(err) = started {
             return Err(self.fail(slot, claim, err).await);
         }
-        tracing::info!("Tenant {} runs in {slot}", req.tenant_id);
         self.set_owner(slot, req.owner);
-        Ok(self.set_state(slot, TenantState::Running))
+        let status = self.set_state(slot, TenantState::Running);
+        let (tenant_id, steps) = (&req.tenant_id, &status.start_steps);
+        tracing::info!("Tenant {tenant_id} runs in {slot}: {steps}");
+        Ok(status)
     }
 
     /// Waits until the data disk of `req`'s tenant, which `claim` put in
@@ -307,7 +323,7 @@ impl Tenants {
         req: &ProvisionRequest,
     ) -> Result<DataDisk, TenantError> {
         let id = &req.data_disk_id;
-        let waited = tokio::time::Instant::now();
+        let waited = Instant::now();
         loop {
             if !self.holds(slot, claim) {
                 return Err(TenantError::Slept(req.tenant_id));
@@ -558,6 +574,7 @@ impl Tenants {
             service,
             state: TenantState::WaitingForDisk,
             since: now_ms(),
+            start_steps: StartSteps::default(),
         };
         slot.tenant = Some(Tenant {
             status,
@@ -620,6 +637,16 @@ impl Tenants {
             .expect("Only called for occupied slots");
         self.changed.send_replace(());
         status
+    }
+
+    /// Sets the start steps of the tenant `claim` put in `slot`, unless it has
+    /// slept.
+    fn set_steps(&self, slot: &str, claim: u64, steps: StartSteps) {
+        self.with_tenant(slot, |tenant| {
+            if tenant.claim == claim {
+                tenant.status.start_steps = steps;
+            }
+        });
     }
 
     /// Records whether the service of the tenant in `slot` runs.
@@ -722,6 +749,29 @@ fn find_slot(
 fn now_ms() -> u64 {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
     since_epoch.map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Times a tenant's start, from its request, step by step.
+pub struct StartTimer {
+    last: Instant,
+    steps: StartSteps,
+}
+
+impl StartTimer {
+    fn new() -> Self {
+        Self {
+            last: Instant::now(),
+            steps: StartSteps::default(),
+        }
+    }
+
+    /// Ends `step`, which began when the step before it ended.
+    pub fn done(&mut self, step: StartStep) {
+        let now = Instant::now();
+        let ms = (now - self.last).as_millis() as u64;
+        self.steps.0.push(StepTime { step, ms });
+        self.last = now;
+    }
 }
 
 #[cfg(test)]
@@ -1042,6 +1092,16 @@ mod test {
         let err = provision(&tenants, &request(1, 1)).await.unwrap_err();
         assert!(matches!(err, TenantError::Failed(_)), "{err}");
         assert_failed(&tenants, "not attached in 10 min").await;
+
+        // Its status times its start until then.
+        let steps = tenants.list().await.remove(0).start_steps.0;
+        let [claim, disk, queue] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(claim.step, StartStep::Claim);
+        assert_eq!(disk.step, StartStep::Disk);
+        assert!(disk.ms >= DATA_DISK_TIMEOUT.as_millis() as u64, "{disk:?}");
+        assert_eq!(queue.step, StartStep::Queue);
     }
 
     /// A disk is found a poll after it arrives: a short one while an attach
@@ -1059,11 +1119,43 @@ mod test {
             let (_, task) = provision_claimed(&tenants, req).await;
 
             tokio::time::sleep(after).await;
-            let attached = tokio::time::Instant::now();
+            let attached = Instant::now();
             tenants.fake_runner().attach(id);
             task.await.unwrap().unwrap();
             assert!(attached.elapsed() <= poll, "{:?}", attached.elapsed());
         }
+    }
+
+    /// A tenant's status times the steps of its start once it runs. A fake
+    /// host's runner has none of its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_reports_its_steps() {
+        let tenants = Arc::new(tenants(&["slot1"]));
+        tenants.fake_runner().detach_all();
+        let req = request(1, 1);
+        let id = req.data_disk_id;
+        let (claimed, task) = provision_claimed(&tenants, req).await;
+        assert_eq!(claimed.start_steps, StartSteps::default());
+
+        // The disk arrives after 5.05 s and is found at the next poll, at
+        // 5.1 s, while another start holds the host until 7.05 s.
+        tokio::time::sleep(Duration::from_millis(5050)).await;
+        let ops = tenants.hold_ops().await;
+        tenants.fake_runner().attach(id);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(ops);
+        let status = task.await.unwrap().unwrap();
+        let steps = |status: &TenantStatus| {
+            let steps = status.start_steps.0.iter();
+            steps.map(|t| (t.step, t.ms)).collect::<Vec<_>>()
+        };
+        let timed = [
+            (StartStep::Claim, 0),
+            (StartStep::Disk, 5100),
+            (StartStep::Queue, 1950),
+        ];
+        assert_eq!(steps(&status), timed);
+        assert_eq!(tenants.list().await, [status]);
     }
 
     /// A request for a tenant that another provisions waits for it to end,

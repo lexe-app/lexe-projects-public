@@ -66,7 +66,9 @@ use lexe_cloud_core::{
         SignedPayload as CloudPayload, SignedRequest as CloudSignedRequest,
         Tier,
     },
-    hostd_api::{HostdErrorKind, ProvisionRequest, TenantState, TenantStatus},
+    hostd_api::{
+        HostdErrorKind, ProvisionRequest, StartSteps, TenantState, TenantStatus,
+    },
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     key_service::{
         CertKey, DepositKey, DepositKeyRequest, DepositResponse, DepositState,
@@ -1711,6 +1713,7 @@ impl Servers {
             service: None,
             state: state.clone(),
             since: 0,
+            start_steps: StartSteps::default(),
         });
         if self.later_hostd {
             let fields = status.as_object_mut().unwrap();
