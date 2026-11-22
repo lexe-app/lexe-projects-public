@@ -43,7 +43,12 @@ buildGoModule {
   meta = {
     description = "Verified local proxy to Tinfoil secure enclaves";
     homepage = "https://github.com/tinfoilsh/tinfoil-proxy";
-    license = lib.licenses.mit;
+    license = [
+      lib.licenses.asl20
+      # github.com/tinfoilsh/tinfoil-go/verifier, the enclave verifier it
+      # builds in. Its other Go modules are MIT, BSD or Apache-2.0.
+      lib.licenses.agpl3Plus
+    ];
     mainProgram = "tinfoil-proxy";
   };
 }
