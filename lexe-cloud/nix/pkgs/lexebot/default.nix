@@ -3,9 +3,25 @@
 # `attest` and `core`. One binary: the image runs it as the tenant service
 # `lexe-bot` (`lexebot run`) and as each tenant's tool server
 # (`lexebot computer`).
-{ lib, rustPlatform }:
+#
+# Beside it is `tinfoil-proxy`, the image's own derivation, which a machine
+# home runs to check the model's enclave, with its licences and source.
+{
+  callPackage,
+  lib,
+  rustPlatform,
+}:
 let
   public = ../../../..;
+  tinfoil-proxy = callPackage ../tinfoil-proxy { };
+  proxyVersion = tinfoil-proxy.version;
+  proxySource = builtins.toFile "tinfoil-proxy.SOURCE" ''
+    tinfoil-proxy ${proxyVersion}, unmodified, built from
+    https://github.com/tinfoilsh/tinfoil-proxy at tag v${proxyVersion},
+    commit ${tinfoil-proxy.src.rev}, with the Go modules its go.sum pins.
+    tinfoil-proxy.LICENSE holds its licence, Apache-2.0, then each module's.
+    Its verifier, github.com/tinfoilsh/tinfoil-go/verifier, is AGPL-3.0.
+  '';
 in
 rustPlatform.buildRustPackage {
   pname = "lexebot";
@@ -34,6 +50,22 @@ rustPlatform.buildRustPackage {
   ];
   # The workspace's CI runs the tests (`just lexe-bot public cargo-test`).
   doCheck = false;
+
+  # `lexebot` runs the `tinfoil-proxy` beside its executable.
+  postInstall = ''
+    ln -s ${lib.getExe tinfoil-proxy} $out/bin/tinfoil-proxy
+    cp ${proxySource} $out/bin/tinfoil-proxy.SOURCE
+    modules=${tinfoil-proxy.goModules}
+    {
+      cat ${tinfoil-proxy.src}/LICENSE
+      find "$modules" -type f ! -name '*.go' \
+        \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) |
+        sort | while read -r file; do
+        printf '\n==== %s ====\n\n' "''${file#"$modules"/}"
+        cat "$file"
+      done
+    } > $out/bin/tinfoil-proxy.LICENSE
+  '';
 
   meta = {
     description = "lexe.bot: the home daemon, and its tool server";
