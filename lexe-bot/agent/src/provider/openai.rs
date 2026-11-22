@@ -17,6 +17,7 @@ use std::{
     collections::{HashSet, VecDeque},
     error::Error as _,
     iter,
+    net::IpAddr,
     pin::Pin,
     time::Duration,
 };
@@ -63,9 +64,16 @@ impl OpenAi {
     /// It follows no redirect, which would send the request's prompt and
     /// key on to wherever the endpoint names, in the clear if it says so.
     pub fn new(base_url: &str, key: Option<SecretString>) -> Self {
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(Self::CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none());
+        // A variable such as `HTTP_PROXY` would send a request for an
+        // endpoint on this machine, prompt and key, through that proxy.
+        let builder = match Self::on_loopback(base_url) {
+            true => builder.no_proxy(),
+            false => builder,
+        };
+        let client = builder
             .build()
             .expect("The client's TLS backend is built in");
         let base_url = base_url.trim_end_matches('/');
@@ -77,6 +85,17 @@ impl OpenAi {
             first_timeout: Self::FIRST_TIMEOUT,
             idle_timeout: Self::IDLE_TIMEOUT,
         }
+    }
+
+    /// Whether `base_url`'s host is this machine.
+    fn on_loopback(base_url: &str) -> bool {
+        let Ok(url) = reqwest::Url::parse(base_url) else {
+            return false;
+        };
+        let host = url.host_str().unwrap_or_default();
+        let ip = host.trim_start_matches('[').trim_end_matches(']');
+        host == "localhost"
+            || ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
     }
 
     /// The request's body.
@@ -645,6 +664,28 @@ impl From<WireUsage> for Usage {
 mod test {
     use super::*;
     use crate::test_utils::endpoint::Reply;
+
+    #[test]
+    fn loopback_endpoints_are_this_machine() {
+        let on_loopback = [
+            "http://127.0.0.1:7445/v1",
+            "http://127.1.2.3/v1",
+            "http://[::1]:8080/v1",
+            "http://localhost:3000",
+        ];
+        for url in on_loopback {
+            assert!(OpenAi::on_loopback(url), "{url}");
+        }
+        let elsewhere = [
+            "https://inference.tinfoil.sh/v1",
+            "http://10.0.0.1/v1",
+            "http://localhost.example/v1",
+            "not a url",
+        ];
+        for url in elsewhere {
+            assert!(!OpenAi::on_loopback(url), "{url}");
+        }
+    }
 
     /// Reads `sse` in pieces of `size` bytes, returning its events.
     fn parse(sse: &str, model: &str, size: usize) -> Vec<Event> {
