@@ -95,8 +95,17 @@ in
     fsType = "tmpfs";
     options = [ "mode=0755" ];
   };
-  # /usr is the read-only store image.
-  system.activationScripts.usrbinenv = lib.mkForce "";
+  # /usr is the read-only store image, so no /usr/bin/env.
+  environment.usrbinenv = null;
+
+  # Activation in Rust rather than Perl and bash, which spent 13 s of each
+  # boot reading themselves from the store: nixos-init readies the system
+  # in the initrd, /etc is an overlay of an erofs image built with the
+  # system, and userborn makes the users.
+  system.nixos-init.enable = true;
+  system.etc.overlay.enable = true;
+  services.userborn.enable = true;
+
   # The ESP only holds the UKI. Mounting it read-only here also keeps
   # systemd's GPT auto-generator from mounting it writable.
   fileSystems."/boot" = {
