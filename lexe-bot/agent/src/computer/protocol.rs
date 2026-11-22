@@ -7,6 +7,8 @@
 //! - `ping`, `write`: `ok`.
 //! - `read`: `data`.
 //! - `list`: `entries`.
+//! - `disk`: `disk`, the filesystem that holds the agent's home. A server older
+//!   than the call hangs up on it, as on any call it can't read.
 //! - `exec`: `ok` once the command has started, then `stdout` and `stderr` as
 //!   it prints, then `exit`. The client hangs up to kill the command, and the
 //!   server kills it once the client has gone.
@@ -26,7 +28,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::computer::{
-    ComputerError, DirEntry, EntryKind, Exec, ExecEvent, ExitStatus, MAX_WRITE,
+    ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent, ExitStatus,
+    MAX_WRITE,
 };
 
 /// The longest frame: a read's data, base64, with room to spare.
@@ -71,6 +74,7 @@ pub(super) enum Call {
     List {
         path: PathBuf,
     },
+    Disk,
 }
 
 /// What the server answers, tagged by its `kind`.
@@ -86,6 +90,11 @@ pub(super) enum Reply {
     },
     Entries {
         entries: Vec<Entry>,
+    },
+    /// In bytes; free is what an unprivileged user may still write.
+    Disk {
+        total_bytes: u64,
+        free_bytes: u64,
     },
     Stdout {
         #[serde(with = "lexe_serde::base64_or_bytes")]
@@ -185,6 +194,15 @@ impl Reply {
             })
             .collect();
         Self::Entries { entries }
+    }
+}
+
+impl From<Disk> for Reply {
+    fn from(disk: Disk) -> Self {
+        Self::Disk {
+            total_bytes: disk.total_bytes,
+            free_bytes: disk.free_bytes,
+        }
     }
 }
 

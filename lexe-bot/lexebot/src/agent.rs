@@ -17,7 +17,7 @@ use futures_util::stream;
 use lexe_bot_agent::{
     agent::{AgentHarness, ModelConfig, Models},
     computer::{
-        Computer, ComputerError, DirEntry, Exec, ExecEvent, ExecStream,
+        Computer, ComputerError, DirEntry, Disk, Exec, ExecEvent, ExecStream,
         local::{Access, LocalComputer},
         remote::RemoteComputer,
         server,
@@ -507,6 +507,10 @@ impl Computer for Excluding<'_> {
 
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         self.computer.list(path).await
+    }
+
+    async fn disk(&self) -> Result<Disk, ComputerError> {
+        self.computer.disk().await
     }
 }
 

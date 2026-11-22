@@ -10,6 +10,7 @@ use std::{
     pin::Pin,
     sync::Mutex,
     task::{Context, Poll},
+    time::Instant,
 };
 
 use async_trait::async_trait;
@@ -29,7 +30,7 @@ pub mod endpoint;
 
 use crate::{
     computer::{
-        Computer, ComputerError, DirEntry, EntryKind, Exec, ExecEvent,
+        Computer, ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent,
         ExecStream, ExitStatus,
     },
     harness::{
@@ -476,9 +477,9 @@ impl Tool for Inbox {
 
 // --- Computer --- //
 
-/// A computer held in memory: files in a map, and commands answered by a
-/// handler, each kept for the test to read. As a real one, it acts once it
-/// is ready.
+/// A computer held in memory: files in a map, commands answered by a
+/// handler, each kept for the test to read, and a disk the test sets. As a
+/// real one, it acts once it is ready.
 pub struct MemoryComputer(Mutex<Memory>);
 
 struct Memory {
@@ -486,6 +487,9 @@ struct Memory {
     files: BTreeMap<PathBuf, Vec<u8>>,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
+    disk: Option<Disk>,
+    /// When its disk was measured, in order.
+    measured: Vec<Instant>,
     /// Woken when the state leaves `starting`.
     waiters: Vec<oneshot::Sender<()>>,
 }
@@ -508,6 +512,8 @@ impl MemoryComputer {
             files: BTreeMap::new(),
             execs: Vec::new(),
             handler: None,
+            disk: None,
+            measured: Vec::new(),
             waiters: Vec::new(),
         }))
     }
@@ -535,6 +541,17 @@ impl MemoryComputer {
     /// The commands run, in order.
     pub fn execs(&self) -> Vec<Exec> {
         self.0.lock().unwrap().execs.clone()
+    }
+
+    /// Has each measure of its disk give `disk`. While `None`, as at first,
+    /// each fails, as on a tool server older than the call.
+    pub fn set_disk(&self, disk: Option<Disk>) {
+        self.0.lock().unwrap().disk = disk;
+    }
+
+    /// When its disk was measured, in order.
+    pub fn measured(&self) -> Vec<Instant> {
+        self.0.lock().unwrap().measured.clone()
     }
 
     pub fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
@@ -655,6 +672,14 @@ impl Computer for MemoryComputer {
             size: 0,
         }));
         Ok(entries)
+    }
+
+    async fn disk(&self) -> Result<Disk, ComputerError> {
+        self.ready().await?;
+        let mut memory = self.0.lock().unwrap();
+        memory.measured.push(Instant::now());
+        let hung_up = || "The tool server hung up".to_owned();
+        memory.disk.ok_or_else(|| ComputerError::Other(hung_up()))
     }
 }
 

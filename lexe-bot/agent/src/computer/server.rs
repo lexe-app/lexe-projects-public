@@ -80,6 +80,9 @@ async fn answer(
         Call::List { path } => beating(&mut stream, computer.list(&path))
             .await?
             .map(Reply::entries),
+        Call::Disk => beating(&mut stream, computer.disk())
+            .await?
+            .map(Reply::from),
     };
     let reply = reply.unwrap_or_else(|error| Reply::Error {
         error: error.into(),

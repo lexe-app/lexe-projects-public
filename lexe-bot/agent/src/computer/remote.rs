@@ -7,7 +7,7 @@ use lexe_bot_core::session::ComputerState;
 use tokio::{net::TcpStream, sync::watch};
 
 use crate::computer::{
-    Computer, ComputerError, DirEntry, Exec, ExecStream,
+    Computer, ComputerError, DirEntry, Disk, Exec, ExecStream,
     protocol::{self, Call, Reply},
 };
 
@@ -129,6 +129,19 @@ impl Computer for RemoteComputer {
             other => Err(helpers::unexpected(other)),
         }
     }
+
+    async fn disk(&self) -> Result<Disk, ComputerError> {
+        match self.call_once(&Call::Disk).await? {
+            Reply::Disk {
+                total_bytes,
+                free_bytes,
+            } => Ok(Disk {
+                total_bytes,
+                free_bytes,
+            }),
+            other => Err(helpers::unexpected(other)),
+        }
+    }
 }
 
 mod helpers {
@@ -246,6 +259,10 @@ mod test {
         async fn list(&self, _: &Path) -> Result<Vec<DirEntry>, ComputerError> {
             Err(ComputerError::Unavailable)
         }
+
+        async fn disk(&self) -> Result<Disk, ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
     }
 
     /// A call, or a command, that runs longer than a client waits to hear
@@ -292,6 +309,22 @@ mod test {
             tokio::io::AsyncReadExt::read(&mut stream, &mut buf),
         );
         assert_eq!(read.await.unwrap().unwrap(), 0);
+    }
+
+    /// A tool server older than the disk's measure hangs up on it, as on
+    /// any call it can't read, which fails the measure.
+    #[tokio::test]
+    async fn an_older_tool_server_fails_the_measure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = protocol::recv::<serde_json::Value>(&mut stream).await;
+            }
+        });
+        let remote = RemoteComputer::new(addr, ComputerState::Ready);
+        let disk = remote.disk().await;
+        assert!(matches!(disk, Err(ComputerError::Other(_))), "{disk:?}");
     }
 
     /// Its state is its owner's to set, and a call made before it is ready

@@ -130,6 +130,11 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
         }]
     );
     assert!(computer.list(Path::new("nowhere")).await.is_err());
+
+    // The filesystem that holds the home.
+    let disk = computer.disk().await.unwrap();
+    assert!(disk.total_bytes > 0, "{disk:?}");
+    assert!(disk.free_bytes <= disk.total_bytes, "{disk:?}");
 }
 
 /// Checks what happens to what a command starts: it keeps running once the

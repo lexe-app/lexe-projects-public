@@ -30,8 +30,8 @@ use tokio::{
 };
 
 use crate::computer::{
-    Computer, ComputerError, DirEntry, EntryKind, Exec, ExecEvent, ExecStream,
-    ExitStatus,
+    Computer, ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent,
+    ExecStream, ExitStatus,
 };
 
 /// This machine. Commands run with `lexebot`'s environment, under the agent's
@@ -204,6 +204,17 @@ impl Computer for LocalComputer {
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         let fence = self.fence.clone();
         helpers::blocking(self.path(path), move |path| fence.list(path)).await
+    }
+
+    async fn disk(&self) -> Result<Disk, ComputerError> {
+        helpers::blocking(self.home.clone(), |home| {
+            let stat = rustix::fs::statvfs(home)?;
+            Ok(Disk {
+                total_bytes: stat.f_blocks * stat.f_frsize,
+                free_bytes: stat.f_bavail * stat.f_frsize,
+            })
+        })
+        .await
     }
 }
 

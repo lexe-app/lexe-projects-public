@@ -55,6 +55,9 @@ pub trait Computer: Send + Sync {
 
     /// What the directory at `path` holds.
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError>;
+
+    /// The filesystem that holds the agent's home directory.
+    async fn disk(&self) -> Result<Disk, ComputerError>;
 }
 
 /// A command to run.
@@ -106,6 +109,14 @@ pub enum EntryKind {
     Dir,
     Symlink,
     Other,
+}
+
+/// A filesystem's size and what of it is free, in bytes.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Disk {
+    pub total_bytes: u64,
+    /// What an unprivileged user may still write.
+    pub free_bytes: u64,
 }
 
 /// Why the computer couldn't do something.
