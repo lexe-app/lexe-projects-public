@@ -535,8 +535,8 @@ the internet (the host forwards nothing to a container but replies). The
 host's own daemons, root's, still can.
 
 The home's model calls leave through `tinfoil-proxy` on the host, at
-`http://127.0.0.1:7445/v1`, the provider URL a client puts in the home's
-config. It verifies the provider's enclave and seals each request to it. A
+`http://127.0.0.1:7445/v1`, which the image gives `lexebot` as
+`LEXE_BOT_PROVIDER_URL` (`nix/modules/lexebot.nix`). It verifies the provider's enclave and seals each request to it. A
 proxy in the container would be the agent's to rewrite. It runs as a
 dynamic user, sandboxed as tenant services are, reaches the internet and
 none of the host's neighbours, and keeps no key: `lexebot` sends the home's
