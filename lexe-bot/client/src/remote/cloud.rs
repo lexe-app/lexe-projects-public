@@ -251,6 +251,7 @@ impl Ctx {
                 self.lock().starting.remove(&home);
                 self.update_account(|account| {
                     account.state.home_states.remove(&home);
+                    account.state.starting_over.remove(&home);
                 });
             }
             Err(e) => {
@@ -368,7 +369,7 @@ impl Ctx {
             let shown = account.state.home_states.get(&home);
             if !matches!(shown, Some(HomeState::Online { .. })) {
                 let waking = HomeState::Waking { step };
-                account.state.home_states.insert(home, waking);
+                account.state.set_home_state(home, waking);
             }
         });
     }
@@ -803,7 +804,7 @@ impl Ctx {
     /// Sets how `home` shows.
     pub(super) fn set_home_state(&self, home: HomeId, state: HomeState) {
         self.update_account(|account| {
-            account.state.home_states.insert(home, state);
+            account.state.set_home_state(home, state);
         });
     }
 

@@ -161,9 +161,12 @@ pub(crate) struct AccountState {
     /// Why each home whose session is open halted, as its status says. The
     /// device knows nothing of a halt while the session is closed.
     halts: BTreeMap<HomeId, String>,
-    /// The homes asked to `start_over`, until the home refuses, or its
-    /// session closes after sending it.
-    pub starting_over: BTreeSet<HomeId>,
+    /// The homes asked to `start_over`, each by when it was asked, in unix
+    /// milliseconds. An ask ends as its home refuses it, as its session
+    /// closes after sending it, once the start's grace passes without
+    /// either, or as the home shows no session coming: see
+    /// [`Self::set_home_state`].
+    pub starting_over: BTreeMap<HomeId, u64>,
     pub open: Option<ChatId>,
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
@@ -409,7 +412,7 @@ impl AccountState {
             runs: BTreeMap::new(),
             home_states: BTreeMap::new(),
             halts: BTreeMap::new(),
-            starting_over: BTreeSet::new(),
+            starting_over: BTreeMap::new(),
             open: None,
             selected: None,
             credits: None,
@@ -829,13 +832,29 @@ impl AccountState {
     pub fn session_ended(&mut self, home: HomeId) {
         self.connectable.remove(&home);
         if self.halts.remove(&home).is_some() {
-            self.home_states.insert(home, HomeState::Connecting);
+            self.set_home_state(home, HomeState::Connecting);
         }
         let chats = self.model.chats().filter(|chat| chat.home == home);
         for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
             self.runs.remove(&chat);
             self.forget_live(chat);
         }
+    }
+
+    /// Stores how `home` shows. A start over asked of it rides the session,
+    /// wake or connection under way, so a home that shows none coming, as
+    /// asleep, offline or failed, starts over no more.
+    pub fn set_home_state(&mut self, home: HomeId, state: HomeState) {
+        let coming = matches!(
+            state,
+            HomeState::Waking { .. }
+                | HomeState::Connecting
+                | HomeState::Online { .. }
+        );
+        if !coming {
+            self.starting_over.remove(&home);
+        }
+        self.home_states.insert(home, state);
     }
 
     /// A record of this device's, sealed with `keys`, for the outbox and the
@@ -1892,7 +1911,7 @@ impl AccountState {
                 let halt = self.halts.get(&home.home);
                 let state = match (self.home_states.get(&home.home), halt) {
                     (Some(HomeState::Online { .. }), _)
-                        if self.starting_over.contains(&home.home) =>
+                        if self.starting_over.contains_key(&home.home) =>
                         HomeState::Connecting,
                     (Some(HomeState::Online { .. }), Some(why)) =>
                         HomeState::Halted {

@@ -216,6 +216,61 @@ async fn shows_a_refused_start_over_as_the_home_is() {
     assert!(watch.errors.is_empty(), "{:?}", watch.errors);
 }
 
+/// A start over asked of a cloud home asleep rides the wake that it asks
+/// for: once that wake fails, a later one, by a focus, sends none.
+#[tokio::test]
+async fn drops_a_start_over_whose_wake_failed() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let full = ErrorResponse::new(BotErrorKind::AtCapacity, "unavailable");
+    platform.servers().refuse_provision = Some((503, full));
+    client.dispatch(Intent::StartOver {
+        home: cloud.to_string(),
+    });
+    let failed = |w: &Watch| {
+        let shown = w.homes.iter().find(|h| h.id == cloud.to_string());
+        matches!(shown.map(|h| &h.state), Some(HomeState::Failed { .. }))
+    };
+    watch.until("failed", failed).await;
+
+    platform.servers().refuse_provision = None;
+    client.dispatch(Intent::Focus { chat: None });
+    provisioned(&platform, 1).await;
+    let (received, _) = lexebot_heard(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let received = received.lock().unwrap();
+    assert!(!received.contains(&ToHome::StartOver), "{received:?}");
+}
+
+/// A start over that its home neither refuses nor acts on, as a `lexebot`
+/// that doesn't know it, shows connecting for the start's grace, then the
+/// home as its status says.
+#[tokio::test]
+async fn ends_a_start_over_its_home_ignores() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    sends.lock().unwrap().push(status(Some(CHANGED_LOG)));
+    let halted = state_is(cloud, halted_home());
+    watch.until("halted", &halted).await;
+
+    client.dispatch(Intent::StartOver {
+        home: cloud.to_string(),
+    });
+    let connecting = state_is(cloud, HomeState::Connecting);
+    watch.until("starting over", &connecting).await;
+    start_over_sent(&received).await;
+    let left = Cell::new(false);
+    let waits = watch.until("never", |w| {
+        left.set(left.get() || !connecting(w));
+        false
+    });
+    let _ = tokio::time::timeout(Duration::from_millis(1500), waits).await;
+    assert!(!left.get(), "{:?}", watch.homes);
+    watch.until("halted again", &halted).await;
+}
+
 /// Each act that would ask something new of a halted home is refused in the
 /// halt's words, and writes nothing; a watch, a stop, a listing of its files
 /// and a disconnect still go.

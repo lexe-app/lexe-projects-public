@@ -897,7 +897,7 @@ impl Account {
             // Its session sends it now if open, else once it opens.
             Intent::StartOver { home } => {
                 let home = state.known_home(&home)?;
-                state.starting_over.insert(home);
+                state.starting_over.insert(home, now);
                 let message = ToHome::StartOver;
                 let session = Effect::Session { home, message };
                 return Ok(vec![session, Effect::Ready { home, make: false }]);

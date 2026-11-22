@@ -2123,7 +2123,7 @@ impl Ctx {
                         .filter(|chat| state.chat_home(chat) == Some(home));
                     let start = state.home_flow_start(home);
                     let files = state.files_to_send(home);
-                    let start_over = state.starting_over.contains(&home);
+                    let start_over = state.starting_over.contains_key(&home);
                     opened = Some((open, start, files, start_over));
                 });
                 opened
@@ -2226,7 +2226,7 @@ impl Ctx {
         let _world = self.lock();
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                account.state.home_states.insert(home, state);
+                account.state.set_home_state(home, state);
             });
         }
     }

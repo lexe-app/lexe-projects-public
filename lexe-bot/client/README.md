@@ -339,7 +339,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `focus`, `typing` | chat, or null | hints: `focus` wakes the cloud home |
 | `select_home` | home | `homes`: where a new chat goes |
 | `wake` | home | `homes`: the cloud home's wake steps |
-| `start_over` | home | `homes`: the halted home `connecting` until it is up again, having read the log anew. It goes once the home's session is open, which a cloud home asleep wakes for as `focus` does, but makes no computer. A home that hasn't halted refuses it, which shows nothing: the home shows as its next status says |
+| `start_over` | home | `homes`: the halted home `connecting` until it is up again, having read the log anew. It goes once the home's session is open, which a cloud home asleep wakes for as `focus` does, but makes no computer, and is dropped if the home shows asleep, offline or failed first. A home that hasn't halted refuses it, which shows nothing: the home shows as its next status says, as it does 60 s after a start over that it neither refuses nor acts on |
 | `pair` | home, code | `homes`: the machine home's pairing |
 | `delete_home` | machine home, its name as typed | `homes`: its `deletion` asked, working, then the home gone, or failed |
 | `set_settings` | model or null, mode, unattended | `settings`; turning `unattended` on wakes, as `focus` does, each cloud home with a routine on, which leaves no alarm while it is off |

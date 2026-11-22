@@ -83,8 +83,8 @@ enum Ended {
     /// The relay said the home isn't connected: connect again once the
     /// server says it is, or a wake.
     NotConnected,
-    /// The socket closed after the session sent `start_over`, which the
-    /// home didn't refuse, so it starts over: connect again once it is up.
+    /// The socket closed while a `start_over` that the session sent still
+    /// held, so the home starts over: connect again once it is up.
     StartedOver,
     /// The account is no longer unlocked.
     Stopped,
@@ -582,8 +582,8 @@ impl Ctx {
         // The start of the flow this device runs on the home, as sent when
         // the session opened.
         let mut flow_sent = None;
-        // Whether this session sent `start_over`, unrefused.
-        let mut started_over = false;
+        // When the start over that this session sent was asked.
+        let mut sent_start_over = None;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
@@ -606,23 +606,11 @@ impl Ctx {
                             event,
                             ClientEvent::Open | ClientEvent::Paired
                         );
-                        started_over &= !matches!(
-                            event,
-                            ClientEvent::Message(
-                                ToClient::StartOverRefused { .. }
-                            )
-                        );
                         self.on_event(home, &mut session, event);
                         // A start over asked while the session was closed.
-                        if opened
-                            && self
-                                .read_account(|a| {
-                                    a.state.starting_over.contains(&home)
-                                })
-                                .unwrap_or(false)
-                            && session.send(&ToHome::StartOver).is_ok()
-                        {
-                            started_over = true;
+                        if opened && sent_start_over.is_none() {
+                            sent_start_over =
+                                self.send_start_over(home, &mut session);
                         }
                         // A flow started while the home was out of reach.
                         if opened
@@ -658,16 +646,25 @@ impl Ctx {
                         ) => return Ok(Ended::Stopped),
                         _ => (),
                     },
-                Input::Closed if started_over => return Ok(Ended::StartedOver),
-                Input::Closed => return Ok(Ended::Closed { useful }),
+                Input::Closed => {
+                    let started_over = sent_start_over
+                        .is_some_and(|asked| self.starts_over(home, asked));
+                    return Ok(match started_over {
+                        true => Ended::StartedOver,
+                        false => Ended::Closed { useful },
+                    });
+                }
+                Input::Command(Command::Send(ToHome::StartOver)) =>
+                    sent_start_over = self
+                        .send_start_over(home, &mut session)
+                        .or(sent_start_over),
                 // A message the session doesn't take now is dropped: it
                 // matters only to the session it was meant for. A flow's
                 // start that went as the session opened goes once.
                 Input::Command(Command::Send(message))
                     if flow_sent.as_ref() != Some(&message) =>
                 {
-                    let sent = session.send(&message).is_ok();
-                    started_over |= sent && message == ToHome::StartOver;
+                    let _ = session.send(&message);
                 }
                 Input::Command(Command::Send(_)) => (),
                 Input::Command(Command::Pair(code)) => {
@@ -691,6 +688,40 @@ impl Ctx {
             send(&mut session);
         }
         Ok(Ended::Stopped)
+    }
+
+    /// Sends on `session` the start over asked of `home`, if any, and
+    /// returns when it was asked. The ask ends after [`Self::START_GRACE`]
+    /// if the home has neither refused it nor closed by then.
+    fn send_start_over(
+        &self,
+        home: HomeId,
+        session: &mut ClientSession,
+    ) -> Option<u64> {
+        let asked = self
+            .read_account(|a| a.state.starting_over.get(&home).copied())
+            .ok()
+            .flatten()?;
+        session.send(&ToHome::StartOver).ok()?;
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            ctx.platform.sleep(Self::START_GRACE).await;
+            // A home that neither refused it nor closed, as a `lexebot` that
+            // doesn't know it, shows as its status says again.
+            ctx.update_account(|account| {
+                let starting_over = &mut account.state.starting_over;
+                if starting_over.get(&home) == Some(&asked) {
+                    starting_over.remove(&home);
+                }
+            });
+        }));
+        Some(asked)
+    }
+
+    /// Whether the start over asked of `home` at `asked` still holds.
+    fn starts_over(&self, home: HomeId, asked: u64) -> bool {
+        self.read_account(|a| a.state.starting_over.get(&home) == Some(&asked))
+            .unwrap_or(false)
     }
 
     /// Fails `home`'s file request `request` if it is still unanswered after
