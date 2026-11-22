@@ -36,6 +36,8 @@ buildGoModule {
   ldflags = [
     "-s"
     "-w"
+    # The version its verification document reports; unset, "devel".
+    "-X main.buildVersion=v${source.version}"
   ];
 
   passthru.updateScript = ./update.sh;
