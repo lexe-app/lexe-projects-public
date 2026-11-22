@@ -17,7 +17,6 @@ use lexe_bot_core::{
     ids::{AccountNumber, ChatId, NodeId},
     log::{Mode, Node, Outcome, Part, Payload, RecordRef, Request},
     session::{DeltaField, Run, RunState, ToClient, ToHome},
-    version,
 };
 use lexe_crypto::rng::SysRng;
 use secrecy::SecretString;
@@ -475,7 +474,7 @@ pub async fn status(
         .as_deref()
         .map_or("before 0.1.0".into(), helpers::shown);
     println!("version   {shown}");
-    let this = version::VERSION;
+    let this = crate::VERSION.as_str();
     if running.as_deref() != Some(this) {
         println!("          this lexebot is {this}: `lexebot install` runs it");
     }

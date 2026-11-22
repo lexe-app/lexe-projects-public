@@ -20,7 +20,6 @@ use lexe_bot_core::{
         model::{Chat, Model},
     },
     session::{ToClient, ToHome},
-    version,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -144,7 +143,7 @@ pub struct About {
     pub unauthentic: u64,
     /// The sequence numbers of the last few.
     pub unauthentic_last: Vec<u64>,
-    /// The daemon's version.
+    /// The daemon's [`VERSION`](crate::VERSION).
     // compat: Absent before 0.1.0.
     #[serde(default)]
     pub version: Option<String>,
@@ -304,7 +303,7 @@ impl Conn {
             sandbox_off: home.sandbox_off.clone(),
             unauthentic: unauthentic.count,
             unauthentic_last: unauthentic.last.into(),
-            version: Some(version::VERSION.to_owned()),
+            version: Some(crate::VERSION.clone()),
             enclave: home.proxy.as_ref().map(Proxied::state),
         });
         if Self::write(&mut write, &ToCli::Local(about)).await.is_err() {

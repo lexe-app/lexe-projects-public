@@ -25,7 +25,10 @@ use tokio::signal::{self, unix::SignalKind};
 const VAULT_KIND: VaultKind = VaultKind::Platform;
 
 #[derive(Parser)]
-#[command(version, about = "lexe.bot's agent daemon, and its CLI")]
+#[command(
+    version = lexebot::VERSION.as_str(),
+    about = "lexe.bot's agent daemon, and its CLI"
+)]
 struct Args {
     /// A machine home's state directory.
     #[arg(long, global = true)]

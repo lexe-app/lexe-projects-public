@@ -18,6 +18,10 @@
 //! and a cloud home's mark of how far it read the log, on its computer
 //! (`mark`).
 
+use std::sync::LazyLock;
+
+use lexe_bot_core::version;
+
 pub mod agent;
 mod backend;
 pub mod cli;
@@ -51,6 +55,21 @@ pub mod test_utils;
 mod tests;
 mod time;
 pub mod vault;
+
+/// This build's version, as `--version` and `lexebot status` say it:
+/// lexe.bot's, then the first 12 hex digits of the commit that
+/// `LEXEBOT_BUILD_COMMIT` named at compile time, if set, as
+/// `0.1.0 (0123456789ab)`.
+pub static VERSION: LazyLock<String> = LazyLock::new(|| {
+    let version = version::VERSION;
+    match option_env!("LEXEBOT_BUILD_COMMIT") {
+        Some(commit) => {
+            let commit = commit.get(..12).unwrap_or(commit);
+            format!("{version} ({commit})")
+        }
+        None => version.to_owned(),
+    }
+});
 
 /// Installs ring as rustls' crypto provider, for TLS to the backend.
 pub fn install_crypto() {
