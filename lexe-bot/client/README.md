@@ -193,6 +193,7 @@ those of the real client.
 - Deleting a machine home takes a moment, then the home is gone. The cloud
   home can't be deleted.
 - Only the cloud home of `home_halted` halts; each other refuses `start_over`.
+- Only the cloud home of a `disk_*` scenario says its disk.
 - A checkout or a top-up opens a page on `checkout.invalid`, which resolves
   to nothing, and stays `ready` until the page closes unpaid an hour later,
   unless a `checkout_*` scenario settles it. With the plan's card saved, a
@@ -290,6 +291,8 @@ takes by name, through the same reducers and views as the real client:
 | `connection_fails` | signed in, with the cloud home awake, where each flow that connects mail or calendar `failed` 3 s after it opens with "You said no at Google, so nothing was connected", or at Microsoft for a Microsoft flow |
 | `connection_expires` | signed in, with the cloud home awake, where nobody finishes a flow that connects mail or calendar: `expired` 3 s after it opens |
 | `home_halted` | signed in, with the cloud home awake and `halted`, as it refused the server's log for being shorter than what it last read, and a chat on it, "Packing", holding a request sent before the halt: its run `halted`. A `start_over` shows the cloud home `connecting` for 250 ms, then `online`, and the request runs; then it refuses another, as a home that hasn't halted does in every scenario |
+| `disk_third_used` | signed in, with the cloud home awake and its `disk` a third used: "13 GB of 40 GB used", no `warning` |
+| `disk_almost_full` | signed in, with the cloud home awake and its `disk` almost full: "37 GB of 40 GB used", past 90 %, with its `warning` |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,

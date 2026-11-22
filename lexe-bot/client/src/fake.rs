@@ -69,7 +69,7 @@ use lexe_bot_core::{
     },
     session::{
         ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
-        DeltaField, Run, RunState, SandboxState, ToClient, ToHome,
+        DeltaField, DiskUse, Run, RunState, SandboxState, ToClient, ToHome,
     },
 };
 use lexe_byte_array::ByteArray;
@@ -314,6 +314,12 @@ pub enum Scenario {
     /// it holding a request sent before the halt: a `start_over` has it
     /// start over, then run the request.
     HomeHalted,
+    /// Signed in, with the cloud home awake and its disk a third used: 13 GB
+    /// of 40 GB.
+    DiskThirdUsed,
+    /// Signed in, with the cloud home awake and its disk almost full: 37 GB
+    /// of 40 GB, past the warning at 90 %.
+    DiskAlmostFull,
 }
 
 impl FromStr for Scenario {
@@ -491,6 +497,17 @@ impl Client {
                 let cloud = world.wake_cloud();
                 world.halts(cloud, now);
             }
+            Scenario::DiskThirdUsed | Scenario::DiskAlmostFull => {
+                let cloud = world.wake_cloud();
+                let used_gib = match scenario {
+                    Scenario::DiskThirdUsed => 13,
+                    _ => 37,
+                };
+                world.home(cloud).disk = Some(DiskUse {
+                    total_bytes: 40 << 30,
+                    used_bytes: used_gib << 30,
+                });
+            }
             Scenario::SandboxInForce | Scenario::SandboxOff => {
                 let laptops = world.homes.values_mut();
                 let laptops = laptops.filter(|h| h.kind == HomeKind::Machine);
@@ -629,6 +646,8 @@ struct FakeHome {
     /// Why it halted, which its status says: it runs nothing until it
     /// starts over.
     halted: Option<String>,
+    /// A cloud home's disk, which its status says.
+    disk: Option<DiskUse>,
 }
 
 /// `stop` interrupted the turn.
@@ -1337,7 +1356,9 @@ impl Ctx {
             | Scenario::OfferWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
-            | Scenario::HomeHalted => {
+            | Scenario::HomeHalted
+            | Scenario::DiskThirdUsed
+            | Scenario::DiskAlmostFull => {
                 let world = self.lock();
                 let mut account = self.scenario_account(&world);
                 account.email_change = world.new_email.clone().map(|email| {
@@ -1438,7 +1459,9 @@ impl Ctx {
             | Scenario::OfferWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
-            | Scenario::HomeHalted => (),
+            | Scenario::HomeHalted
+            | Scenario::DiskThirdUsed
+            | Scenario::DiskAlmostFull => (),
             Scenario::ConnectionFlowOpen => {
                 let flows = world.homes.values();
                 let flows =
@@ -3916,6 +3939,7 @@ impl FakeHome {
             },
             flow: None,
             halted: None,
+            disk: None,
         }
     }
 
@@ -3951,7 +3975,7 @@ impl FakeHome {
             sandbox: self.sandbox.clone(),
             lexebot: None,
             halted: self.halted.clone(),
-            disk: None,
+            disk: self.disk,
         }
     }
 }
@@ -5858,6 +5882,8 @@ mod test {
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),
             ("home_halted", Scenario::HomeHalted),
+            ("disk_third_used", Scenario::DiskThirdUsed),
+            ("disk_almost_full", Scenario::DiskAlmostFull),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -7458,6 +7484,27 @@ mod test {
         .await;
         assert_eq!(ui.mirror.chats[0].run, RunView::Idle);
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// The cloud home's disk shows as its status says, with the warning only
+    /// once it is almost full.
+    #[tokio::test(start_paused = true)]
+    async fn shows_the_cloud_homes_disk() {
+        for (scenario, usage, warns) in [
+            (Scenario::DiskThirdUsed, "13 GB of 40 GB used", false),
+            (Scenario::DiskAlmostFull, "37 GB of 40 GB used", true),
+        ] {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            let disk = |m: &Mirror| {
+                let cloud = m.homes.iter().find(|home| home.name == "Cloud");
+                cloud.and_then(|cloud| cloud.disk.clone())
+            };
+            ui.until("the disk", |m| disk(m).is_some()).await;
+            let disk = disk(&ui.mirror).unwrap();
+            assert_eq!(disk.usage, usage);
+            assert_eq!(disk.warning.is_some(), warns, "{scenario:?}");
+        }
     }
 
     /// A halted home shows halted, in its words, and the run of the request
