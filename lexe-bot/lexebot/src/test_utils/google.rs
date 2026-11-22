@@ -33,7 +33,7 @@ use lexe_hex::hex;
 use lexe_sha256::sha256;
 use reqwest::Url;
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
 use self::{calendar::FakeCalendar, gmail::FakeMailbox};
 use crate::time;
@@ -87,6 +87,10 @@ struct Fake {
     /// The ID tokens' `iss`: its URL, then `/google`.
     issuer: String,
     inner: Mutex<Inner>,
+    /// Whether refreshes wait to be answered.
+    holding: watch::Sender<bool>,
+    /// How many refreshes came to wait.
+    held: watch::Sender<usize>,
 }
 
 #[derive(Default)]
@@ -141,6 +145,8 @@ impl FakeGoogle {
             client: client.clone(),
             issuer: format!("{url}/google"),
             inner: Mutex::new(Inner::default()),
+            holding: watch::channel(false).0,
+            held: watch::channel(0).0,
         });
         let router = Router::new()
             .route("/google/o/oauth2/v2/auth", get(authorize))
@@ -208,6 +214,22 @@ impl FakeGoogle {
     /// refreshes, ending the old one, as Microsoft does.
     pub fn replace_refresh_tokens(&self, refreshes: usize) {
         self.state.inner.lock().unwrap().replacing = refreshes;
+    }
+
+    /// Has each refresh wait until [`Self::release_refreshes`].
+    pub fn hold_refreshes(&self) {
+        self.state.holding.send_replace(true);
+    }
+
+    /// Lets the held refreshes go on, and holds no more.
+    pub fn release_refreshes(&self) {
+        self.state.holding.send_replace(false);
+    }
+
+    /// Waits until a refresh is held.
+    pub async fn refresh_held(&self) {
+        let mut held = self.state.held.subscribe();
+        let _ = held.wait_for(|held| *held > 0).await;
     }
 
     /// Ends every grant of the account `subject`, as its user would in
@@ -490,6 +512,11 @@ async fn token(
             "invalid_client",
             "Unauthorized",
         );
+    }
+    if param("grant_type") == Some("refresh_token") && *fake.holding.borrow() {
+        fake.held.send_modify(|held| *held += 1);
+        let mut holding = fake.holding.subscribe();
+        let _ = holding.wait_for(|holding| !holding).await;
     }
     let mut inner = fake.inner.lock().unwrap();
     let expires_in = inner.expires_in.unwrap_or(3599);

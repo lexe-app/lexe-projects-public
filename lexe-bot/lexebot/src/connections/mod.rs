@@ -920,20 +920,25 @@ impl Connections {
         }
     }
 
-    /// Writes connection `id` broken, as `why` says, unless the log shows
-    /// it disconnected meanwhile.
-    async fn break_connection(&self, id: &ConnectionId, why: &str) {
+    /// Writes connection `id` broken, as `why` says, if the log still shows
+    /// it connected, and returns why it has no token.
+    async fn break_connection(
+        &self,
+        id: &ConnectionId,
+        why: String,
+    ) -> TokenError {
         self.tokens.lock().unwrap().remove(id);
-        let connection = self.log.read(|model| model.connection(id).cloned());
-        let Some(connection) = connection else { return };
-        if connection.state.is_disconnected() {
-            return;
-        }
+        // A disconnect holds the vault from its revocation through its
+        // record, so a refusal that its revocation caused finds the
+        // connection disconnected under the lock.
+        let _held = self.vault.lock().await;
+        let connection = match self.connected(id) {
+            Ok(connection) => connection,
+            Err(e) => return e,
+        };
         let body = Body::Connection {
             connection: Connection {
-                state: ConnectionState::Broken {
-                    why: why.to_owned(),
-                },
+                state: ConnectionState::Broken { why: why.clone() },
                 ..connection
             },
             re: None,
@@ -941,6 +946,7 @@ impl Connections {
         if let Err(e) = self.log.append(vec![body]).await {
             tracing::warn!("Failed to write connection {id} broken: {e}");
         }
+        TokenError::Broken { why }
     }
 
     /// Refreshes connection `id`'s access token, at `provider`.
@@ -973,10 +979,8 @@ impl Connections {
         };
         let refreshed = match provider.refresh(&refresh_token).await {
             Ok(refreshed) => refreshed,
-            Err(OAuthError::Refused(why)) => {
-                self.break_connection(id, &why).await;
-                return Err(TokenError::Broken { why });
-            }
+            Err(OAuthError::Refused(why)) =>
+                return Err(self.break_connection(id, why).await),
             Err(OAuthError::Failed(why)) =>
                 return Err(TokenError::Failed { why }),
         };

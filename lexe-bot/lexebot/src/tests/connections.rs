@@ -77,7 +77,9 @@ async fn a_token_asked_during_a_disconnect_is_not_connected() {
     // The backend refuses the disconnect's first write of the vault, so the
     // disconnect waits to try it again before the log shows it.
     let status = StatusCode::SERVICE_UNAVAILABLE;
-    world.backend.refuse_vault_puts(1, status, BotErrorKind::Server);
+    world
+        .backend
+        .refuse_vault_puts(1, status, BotErrorKind::Server);
     let re = world.disconnect(ada.connection);
     let backend = &world.backend;
     world
@@ -89,6 +91,36 @@ async fn a_token_asked_during_a_disconnect_is_not_connected() {
     let error = connections.access_token(&ada.connection).await;
     assert_eq!(error.unwrap_err(), TokenError::NotConnected);
     world.answered(re).await;
+    running.stop().await;
+}
+
+/// A refresh that a disconnect's revocation refuses breaks nothing, and
+/// its token is refused as not connected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_that_a_disconnect_refuses_breaks_nothing() {
+    let (mut world, google) = world().await;
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    let (running, _) = world.start(Vec::new()).await;
+    Client::ready(&running).await;
+
+    google.hold_refreshes();
+    let (connections, id) = (running.home.connections.clone(), ada.connection);
+    let token =
+        tokio::spawn(async move { connections.access_token(&id).await });
+    google.refresh_held().await;
+    let re = world.disconnect(id);
+    world
+        .until("the revocation", |_| {
+            (google.revocations() == 1).then_some(())
+        })
+        .await;
+    google.release_refreshes();
+    let error = token.await.unwrap().unwrap_err();
+    assert_eq!(error, TokenError::NotConnected);
+    world.answered(re).await;
+    world.assert_clean().await;
     running.stop().await;
 }
 
