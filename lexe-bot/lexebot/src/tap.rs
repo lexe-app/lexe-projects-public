@@ -555,8 +555,9 @@ mod test {
     #[tokio::test]
     async fn a_key_at_its_cap_is_waited_on_a_while() {
         let inner = Arc::new(Capped::new(u32::MAX));
+        let delay = Duration::from_secs(1);
         let funds = Funds {
-            delay: Duration::from_secs(1),
+            delay,
             ..Funds::new(true)
         };
         let tap = capped_tap(fixed(inner.clone()), Arc::new(funds));
@@ -565,7 +566,7 @@ mod test {
         assert_eq!(err, Some(ProviderError::NoCredit));
         let waited = started.elapsed();
         assert!(waited >= Tap::CAP_WAIT, "{waited:?}");
-        assert!(waited < Tap::CAP_WAIT * 2, "{waited:?}");
+        assert!(waited < delay, "{waited:?}");
         assert!(inner.sent() > 1);
     }
 
