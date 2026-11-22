@@ -64,7 +64,7 @@ use lexe_bot_core::{
         Body, Connection, ConnectionProvider, ConnectionState, Deposit, Gate,
         Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node, Outcome, Part,
         Payload, REPLICA_EPOCH, Record, RecordRef, Request, Routine,
-        RoutineRun, Schedule, Settings, SignedRecord, Usage,
+        RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     session::{
@@ -289,6 +289,9 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and the user's mail at Google
     /// connected to it.
     MailConnected,
+    /// As `MailConnected`, in `auto` mode with mail and invites sent
+    /// without asking, and a chat where the agent sent a mail unasked.
+    SendAuto,
     /// Signed in, with the cloud home awake and the user's mail and
     /// calendar at Google connected to it, broken: Google refused the grant.
     ConnectionBroken,
@@ -462,12 +465,15 @@ impl Client {
             | Scenario::ConnectionExpires => {
                 world.wake_cloud();
             }
-            Scenario::MailConnected => {
+            Scenario::MailConnected | Scenario::SendAuto => {
                 let cloud = world.wake_cloud();
                 let google = ConnectionProvider::Google;
                 let state = ConnectionState::Connected;
                 let mail = vec![Grant::Mail];
                 world.connect(cloud, now - day * 1000, google, mail, state);
+                if scenario == Scenario::SendAuto {
+                    world.sends_unasked(cloud, now);
+                }
             }
             Scenario::ConnectionBroken => {
                 let cloud = world.wake_cloud();
@@ -1350,6 +1356,7 @@ impl Ctx {
             | Scenario::InvoiceExpires
             | Scenario::ConnectionsNone
             | Scenario::MailConnected
+            | Scenario::SendAuto
             | Scenario::ConnectionBroken
             | Scenario::ConnectionFlowOpen
             | Scenario::ConnectionsUnavailable
@@ -1454,6 +1461,7 @@ impl Ctx {
             | Scenario::InvoiceExpires
             | Scenario::ConnectionsNone
             | Scenario::MailConnected
+            | Scenario::SendAuto
             | Scenario::ConnectionBroken
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
@@ -3545,6 +3553,41 @@ impl World {
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval));
     }
 
+    /// `auto` mode with `send: auto`, and a chat on `home` from a few minutes
+    /// before `now` where the agent sent a mail without asking.
+    fn sends_unasked(&mut self, home: HomeId, now: u64) {
+        let at = now - 5 * 60 * 1000;
+        let settings = Settings {
+            model: None,
+            mode: Mode::Auto.into(),
+            send: SendMode::Auto.into(),
+            unattended: false,
+            wallet_budget: None,
+            rest: Map::new(),
+        };
+        self.write(self.device, at, Body::Settings(settings));
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, at);
+        seed.new_chat(device, script::LATE_ASK, "Running late");
+        seed.assistant(None, "");
+        let send = seed.tool_call("send_mail", &script::late_mail(), None);
+        let sent = json!({ "account": EMAIL, "sent": "m-late" });
+        seed.tool_result(&send, &sent.to_string(), false);
+        seed.node(Payload::Effect {
+            what: "Sent a mail".to_owned(),
+            detail: json!({
+                "account": EMAIL,
+                "to": ["sam@example.com"],
+                "cc": [],
+                "bcc": [],
+                "subject": "Running late",
+                "id": "m-late",
+            }),
+        });
+        seed.assistant(None, script::LATE_REPLY);
+        seed.ack(Outcome::Done);
+    }
+
     /// Halts `home`, as [`Scenario::HomeHalted`] has it, with a chat from a
     /// few minutes before `now` holding a request sent just before.
     fn halts(&mut self, home: HomeId, now: u64) {
@@ -4287,6 +4330,11 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const NOT_NOW_REPLY: &str =
         "Alright, I'll do without it. Tell me when you'd like to connect it.";
 
+    pub(super) const LATE_ASK: &str = "Tell Sam I'm ten minutes late";
+
+    pub(super) const LATE_REPLY: &str =
+        "Sent Sam a note that you're ten minutes late.";
+
     pub(super) const QUICK_REPLY: &str = "Sure! Here is a quick answer, with \
                                          a [link](https://lexe.app) and some \
                                          `code`.";
@@ -4430,6 +4478,16 @@ I'll email this to the team.";
             "to": "team@example.com",
             "subject": "Weekly report",
             "body": body,
+        })
+        .to_string()
+    }
+
+    /// The mail to Sam of [`LATE_ASK`].
+    pub(super) fn late_mail() -> String {
+        json!({
+            "to": ["sam@example.com"],
+            "subject": "Running late",
+            "text": "Hi Sam, I'm running ten minutes late. See you soon.",
         })
         .to_string()
     }
@@ -5277,6 +5335,36 @@ mod test {
         })
     }
 
+    /// With `send` on, a chat shows the mail the agent sent unasked: its
+    /// call, with no approval, and what it did.
+    #[tokio::test(start_paused = true)]
+    async fn shows_a_mail_sent_unasked() {
+        let client = client(Scenario::SendAuto);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let sends = |m: &Mirror| {
+            let settings = m.settings.as_ref();
+            settings.is_some_and(|s| s.send.mode == SendMode::Auto)
+        };
+        ui.until("send on", sends).await;
+        let chat = ui.mirror.chats.iter().find(|c| c.title == "Running late");
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let effect = |b: &BlockContent| matches!(b, BlockContent::Effect { what, .. } if what == "Sent a mail");
+        ui.until("the effect", |m| has(m, effect)).await;
+        let call = |b: &BlockContent| {
+            matches!(
+                b,
+                BlockContent::ToolCall { name: Some(name), .. }
+                    if name == "send_mail"
+            )
+        };
+        assert!(has(&ui.mirror, call));
+        let approval =
+            |b: &BlockContent| matches!(b, BlockContent::Approval { .. });
+        assert!(!has(&ui.mirror, approval));
+    }
+
     /// Opens the chat waiting at the agent's offer, in
     /// [`Scenario::OfferWaiting`]; returns the cloud home's id.
     async fn open_offer(client: &Client, ui: &mut Ui) -> String {
@@ -5880,6 +5968,7 @@ mod test {
             ("invoice_expires", Scenario::InvoiceExpires),
             ("connections_none", Scenario::ConnectionsNone),
             ("mail_connected", Scenario::MailConnected),
+            ("send_auto", Scenario::SendAuto),
             ("connection_broken", Scenario::ConnectionBroken),
             ("connection_flow_open", Scenario::ConnectionFlowOpen),
             ("connections_unavailable", Scenario::ConnectionsUnavailable),

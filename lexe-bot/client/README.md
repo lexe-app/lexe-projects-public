@@ -284,6 +284,7 @@ takes by name, through the same reducers and views as the real client:
 | `invoice_expires` | signed in, where each invoice expires unpaid 3 s after it shows |
 | `connections_none` | signed in, with the cloud home awake and nothing connected to it: its `connect.can` offers Google and Microsoft |
 | `mail_connected` | signed in, with the cloud home awake and the user's mail at Google connected to it |
+| `send_auto` | as `mail_connected`, in `auto` mode with `send` `auto`, so mail and invites go out without asking, and a chat on the cloud home, "Running late", where the agent sent a mail unasked: its call, with no approval, its result, and the effect "Sent a mail" |
 | `connection_broken` | signed in, with the cloud home awake and the user's mail and calendar at Google connected to it, `broken` with "Google refused the grant: connect the account again": an offer of either waits, and connecting Google again repairs it |
 | `connection_flow_open` | signed in, with the cloud home awake and a flow open on it that connects the user's mail at Google, which nobody finishes |
 | `connections_unavailable` | signed in, with the cloud home awake and its connections `unavailable` with "This home's connections don't open", as its vault doesn't open: `connect` fails at once |
