@@ -392,11 +392,23 @@ impl Ctx {
         }
     }
 
-    /// Waits `wait` before a session with `home` is tried again, or less if
-    /// [`Self::retry_session`] says the home is up.
-    async fn wait_to_retry(&self, home: HomeId, wait: Duration) {
+    /// Lets [`Self::retry_session`], from now on, cut short the next wait of
+    /// `home`'s session to try again.
+    fn hear_retry(&self, home: HomeId) -> oneshot::Receiver<()> {
         let (retry, up) = oneshot::channel();
         self.lock().session_retries.insert(home, retry);
+        up
+    }
+
+    /// Waits `wait` before a session with `home` is tried again, or less if
+    /// [`Self::retry_session`] said the home is up since
+    /// [`Self::hear_retry`] made `up`.
+    async fn wait_to_retry(
+        &self,
+        home: HomeId,
+        up: oneshot::Receiver<()>,
+        wait: Duration,
+    ) {
         future::select(self.platform.sleep(wait), up).await;
         self.lock().session_retries.remove(&home);
     }
@@ -512,6 +524,9 @@ impl Ctx {
             if start_retry.is_none() && !self.is_starting(home) && !failed {
                 self.set_home_state(home, HomeState::Connecting);
             }
+            // A starting home heard from during the try is up, so the wait
+            // after the try ends at once.
+            let up = self.hear_retry(home);
             let ended = self.session(home, &mut commands).await;
             self.update_account(|account| account.state.session_ended(home));
             match ended {
@@ -527,7 +542,7 @@ impl Ctx {
                                 (retry * 2).min(Self::START_RETRY_MAX)
                             });
                         start_retry = Some(retry);
-                        self.wait_to_retry(home, retry).await;
+                        self.wait_to_retry(home, up, retry).await;
                         continue;
                     };
                     // One this client started, whose session never opened
@@ -573,7 +588,10 @@ impl Ctx {
                 Err(_) => (),
             }
             start_retry = None;
-            self.wait_to_retry(home, Self::jittered(backoff)).await;
+            // A home may write all through a session that opened, so only
+            // what it writes from here on cuts the backoff short.
+            let up = self.hear_retry(home);
+            self.wait_to_retry(home, up, Self::jittered(backoff)).await;
             backoff = (backoff * 2).min(Self::MAX_BACKOFF);
         }
     }

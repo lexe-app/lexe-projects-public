@@ -211,6 +211,9 @@ struct Servers {
     hold_wakes: bool,
     /// Holds the relay's reads of the cloud home's tenant until cleared.
     hold_tenant_reads: bool,
+    /// Holds the relay's refusals of a home whose `lexebot` isn't connected
+    /// until cleared, though it may connect meanwhile.
+    hold_refusals: bool,
     provisioned: Vec<ProvisionRequest>,
     /// The homes whose `lexebot` is connected, as each knows the account.
     lexebots: BTreeMap<HomeId, FakeLexebot>,
@@ -1944,7 +1947,7 @@ async fn lexebot(
         return;
     };
     let first = serde_json::from_str::<TokenMessage>(&first).unwrap();
-    let (mut session, received, sends) = {
+    let connected = {
         let mut servers = servers.lock().unwrap();
         servers.clients.push(("/v1/relay".to_owned(), first.client));
         let token = first.token;
@@ -1957,19 +1960,26 @@ async fn lexebot(
             return;
         }
         *servers.relayed.entry(home).or_default() += 1;
-        if !servers.lexebots.contains_key(&home) {
-            let refused = close_refused(BotErrorKind::NotConnected, "No");
-            let _ = to_client.try_send(refused);
-            return;
+        let connected = servers.lexebots.get(&home).map(|lexebot| {
+            let session = HomeSession::new(
+                &mut SysRng::new(),
+                &lexebot.psk,
+                lexebot.config.clone(),
+            );
+            (session, lexebot.received.clone(), lexebot.sends.clone())
+        });
+        if connected.is_some() {
+            servers.relays.push((account, to_client.clone()));
         }
-        servers.relays.push((account, to_client.clone()));
-        let lexebot = &servers.lexebots[&home];
-        let session = HomeSession::new(
-            &mut SysRng::new(),
-            &lexebot.psk,
-            lexebot.config.clone(),
-        );
-        (session, lexebot.received.clone(), lexebot.sends.clone())
+        connected
+    };
+    let Some((mut session, received, sends)) = connected else {
+        while servers.lock().unwrap().hold_refusals {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let refused = close_refused(BotErrorKind::NotConnected, "No");
+        let _ = to_client.try_send(refused);
+        return;
     };
     // Text a later relay may send, which the client ignores.
     let later = r#"{"notice":{"kind":"later"}}"#.to_owned();
@@ -10767,6 +10777,56 @@ async fn opens_a_starting_homes_session_once_it_is_up() {
         );
         assert_eq!(platform.servers().relayed[&home], 5, "{by_record}");
     }
+}
+
+/// A starting cloud home heard from during a try of its session, before the
+/// relay says that its `lexebot` isn't connected, has the session try again
+/// at once.
+#[tokio::test]
+async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    // Its `lexebot` isn't up, so the session would wait 250 ms after its
+    // fourth try, which the relay holds.
+    let tries =
+        |n| move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n;
+    servers_hold(&platform, "three tries", tries(3)).await;
+    {
+        let mut servers = platform.servers();
+        // Reads of the homes wait, so that only the record tells the
+        // client that the home is up.
+        servers.hold_homes = true;
+        servers.hold_refusals = true;
+    }
+    servers_hold(&platform, "a fourth try", tries(4)).await;
+
+    // The home comes up and writes, and the client keeps the record, while
+    // the relay's refusal waits.
+    lexebot_up(&platform, &client, home);
+    let prompt = Prompt {
+        system: "Be brief".to_owned(),
+        tools: Vec::new(),
+    };
+    let writer = Writer::of(&client);
+    writer.write(&mut platform.servers(), home.into(), Body::Prompt(prompt));
+    let seq = platform.servers().logs[&writer.account].last().unwrap().seq;
+    poll_until("the record kept", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|kept| kept.seq >= seq)
+    })
+    .await;
+
+    platform.servers().hold_refusals = false;
+    let refused = tokio::time::Instant::now();
+    watch.until("online", online(home)).await;
+    let waited = refused.elapsed();
+    tokio::time::resume();
+    assert!(waited < Duration::from_millis(100), "{waited:?}");
+    assert_eq!(platform.servers().relayed[&home], 5);
 }
 
 /// A wake of a cloud home whose session is open changes nothing: lexe.bot

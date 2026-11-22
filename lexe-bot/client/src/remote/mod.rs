@@ -119,8 +119,8 @@ struct Shared {
     /// The cloud homes this client woke, by when, in unix milliseconds,
     /// their `lexebot` should be up.
     starting: BTreeMap<HomeId, u64>,
-    /// The sessions that wait to try their home again, each until told that
-    /// the home is up.
+    /// The sessions that try their home or wait to try it again, each until
+    /// told that the home is up.
     session_retries: BTreeMap<HomeId, oneshot::Sender<()>>,
     /// The cloud homes whose start failed, which show why until a wake or
     /// their session opens.
