@@ -22,6 +22,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     connections::{ConnectionSource, Connections, TokenError},
+    log::HomeLog,
     test_utils::google::{Consent, FakeGoogle, GoogleAccount},
 };
 
@@ -535,6 +536,47 @@ async fn a_failed_flow_says_why() {
 
     assert_eq!(world.model().connections().count(), 0);
     assert_eq!(world.vault().0, 0);
+    running.stop().await;
+}
+
+// --- A halted home --- //
+
+/// A halted home writes no vault, whichever writer asks: a start that
+/// prunes it, a refresh whose token Google replaced, and a disconnect.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_home_writes_no_vault() {
+    let (mut world, google) = world().await;
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    let (running, _) = world.start(vec![vec![say("Hi")]]).await;
+    let new = world.new_chat(chat_id(), "hi");
+    world.answered(new).await;
+    running.stop().await;
+
+    // Rolled back by the turn's ack, below the mark, so the next start
+    // halts at its check. Bob's entry, which the log doesn't show, is one
+    // for the start to prune.
+    world.backend.truncate(world.backend.log().len() - 1);
+    let (bob, _) = world.grant(&google, &bob());
+    world.set_vault(2, &vault_of(&[&ada, &bob]));
+    let (running, _) = world.start(Vec::new()).await;
+    let log = &running.home.log;
+    let why = world.until("the halt", |_| log.halted()).await;
+    assert_eq!(why, HomeLog::SHORTER_LOG);
+
+    // A halted home never starts its connections, so each writer runs here
+    // as one under way at the halt would.
+    let connections = &running.home.connections;
+    connections.start().await;
+    google.replace_refresh_tokens(1);
+    connections.access_token(&ada.connection).await.unwrap();
+    assert_eq!(google.refreshes(), 1);
+    let re = world.disconnect(ada.connection);
+    let disconnected = connections.disconnect(re, ada.connection).await;
+    assert!(disconnected.is_err());
+    assert_eq!(world.backend.vault_puts(), 0);
+    assert_eq!(world.vault(), (2, vault_of(&[&ada, &bob])));
     running.stop().await;
 }
 

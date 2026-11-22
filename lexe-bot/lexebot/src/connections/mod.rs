@@ -6,7 +6,8 @@
 //! disk of its own.
 //!
 //! The log says which connections exist, and the vault holds their secrets.
-//! The home writes its vault only while it holds one that opened. One it
+//! The home writes its vault only while it holds one that opened, and
+//! never once it halted, when the log refuses its records. One it
 //! can't read, for a format it doesn't know or because it doesn't open, it
 //! never overwrites: it connects nothing, and answers each `disconnect`
 //! unrevoked, until the log shows none of its connections left, when it
@@ -338,6 +339,8 @@ enum VaultState {
 enum WriteError {
     #[error("This home's connections are unavailable")]
     Unavailable,
+    #[error("The home halted: {0}")]
+    Halted(String),
     #[error("The vault is full: {0}")]
     TooLong(#[from] TooLong),
     #[error("Saving the vault failed: {0}")]
@@ -619,7 +622,8 @@ impl Connections {
                 });
             };
             if let Err(e) = self.write(&mut held, drop_entry).await {
-                // The next start drops it, as the log shows it disconnected.
+                // The record below has the next start drop it; a halted
+                // home writes neither.
                 tracing::warn!("Failed to drop a connection's token: {e}");
             }
         }
@@ -781,10 +785,11 @@ impl Connections {
         }
     }
 
-    /// Writes `change` of the vault as its next version. If another write
-    /// came first, reads the vault again and applies `change` to it, at
-    /// most [`Self::WRITE_TRIES`] times, so `change` must be idempotent.
-    /// Tries the backend again while it fails transiently ([`Retries`]).
+    /// Writes `change` of the vault as its next version, unless the home
+    /// halted. If another write came first, reads the vault again and
+    /// applies `change` to it, at most [`Self::WRITE_TRIES`] times, so
+    /// `change` must be idempotent. Tries the backend again while it fails
+    /// transiently ([`Retries`]).
     async fn write(
         &self,
         held: &mut VaultState,
@@ -792,6 +797,9 @@ impl Connections {
     ) -> Result<(), WriteError> {
         let mut retries = Retries::new(self);
         for _ in 0..Self::WRITE_TRIES {
+            if let Some(why) = self.log.halted() {
+                return Err(WriteError::Halted(why));
+            }
             let VaultState::Open { version, vault } = &*held else {
                 return Err(WriteError::Unavailable);
             };

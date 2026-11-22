@@ -163,6 +163,8 @@ struct Fake {
     vault_refusals: Mutex<VecDeque<(StatusCode, BotErrorKind)>>,
     /// How many writes of a vault to keep but answer 503.
     lose_vault_answers: AtomicUsize,
+    /// How many writes of a vault came, answered or not.
+    vault_puts: AtomicUsize,
     /// How to refuse the next flow opened, if at all.
     refuse_flow: Mutex<Option<(StatusCode, BotErrorKind)>>,
 }
@@ -278,6 +280,7 @@ impl FakeBackend {
             connect: Mutex::new(ConnectClients::default()),
             vault_refusals: Mutex::default(),
             lose_vault_answers: AtomicUsize::new(0),
+            vault_puts: AtomicUsize::new(0),
             refuse_flow: Mutex::new(None),
         });
         let router = Router::new()
@@ -639,6 +642,11 @@ impl FakeBackend {
     /// backend that restarts before it answers would.
     pub fn lose_vault_answers(&self, puts: usize) {
         self.state.lose_vault_answers.store(puts, Ordering::SeqCst);
+    }
+
+    /// How many writes of a vault came, answered or not.
+    pub fn vault_puts(&self) -> usize {
+        self.state.vault_puts.load(Ordering::SeqCst)
     }
 
     /// Replaces `home`'s vault with `vault`, as another writer, or a server
@@ -1366,6 +1374,7 @@ async fn put_vault(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
+    fake.vault_puts.fetch_add(1, Ordering::SeqCst);
     let refusal = fake.vault_refusals.lock().unwrap().pop_front();
     if let Some((status, kind)) = refusal {
         return error(status, kind);
