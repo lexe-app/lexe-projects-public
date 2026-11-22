@@ -469,6 +469,15 @@ in
             iifname . ip daddr { ${dnsListeners} } meta l4proto { tcp, udp } th dport 53 accept
             iifname "ve-*" drop
           }
+
+          # What a tenant sends another slot is dropped silently if the
+          # slot runs (`forward`), but answered with an error by the slots'
+          # unreachable route if it is empty. That error is dropped too, so
+          # no tenant learns which slots are empty.
+          chain output {
+            type filter hook output priority filter - 10; policy accept;
+            oifname "ve-*" icmp type destination-unreachable icmp code host-unreachable drop
+          }
         '';
       };
     };
@@ -480,6 +489,21 @@ in
     systemd.network.networks."10-lexe-cloud-tenants" = {
       matchConfig.Name = "ve-*";
       linkConfig.Unmanaged = true;
+    };
+
+    # An empty slot's tenant address has no route of its own, so the host
+    # would send what connects to it out its default route. This route
+    # refuses it at once instead (EHOSTUNREACH), and a running slot's own,
+    # a /32 to its veth, outranks it. networkd sets it from the loopback's
+    # `.network`, as the loopback is always there and has none of its own.
+    systemd.network.networks."10-lexe-cloud-slots" = {
+      matchConfig.Name = "lo";
+      routes = [
+        {
+          Type = "unreachable";
+          Destination = "10.231.0.0/16";
+        }
+      ];
     };
 
     # Tenants resolve through the host's resolver at their gateway, which

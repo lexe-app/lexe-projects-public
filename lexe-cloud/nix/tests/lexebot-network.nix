@@ -6,7 +6,8 @@
 # does. The `lexe-bot` service's unit runs a probe in place of `lexebot run`,
 # and hostd's and the proxy's units a listener on their own addresses, as
 # hostd needs a vTPM and the proxy the provider: the units' confinement is
-# unchanged.
+# unchanged. An empty slot's tenant address is refused at once, and to a
+# tenant, as a running slot's.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -24,6 +25,23 @@ let
       done
     echo probed
     exec sleep infinity
+  '';
+  # Connects to `<address> <port>`, giving up after 1 s, and reports how it
+  # ended and in how long: `connected|timeout|<errno name> <ms>`.
+  connect = pkgs.writeScript "lexe-cloud-connect" ''
+    #!${pkgs.python3}/bin/python3
+    import errno, socket, sys, time
+    s = socket.socket()
+    s.settimeout(1)
+    began = time.monotonic()
+    try:
+        s.connect((sys.argv[1], int(sys.argv[2])))
+        ended = "connected"
+    except TimeoutError:
+        ended = "timeout"
+    except OSError as e:
+        ended = errno.errorcode[e.errno]
+    print(ended, int((time.monotonic() - began) * 1000))
   '';
   listener =
     address: port: "${pkgs.python3}/bin/python3 -m http.server ${toString port} --bind ${address}";
@@ -59,19 +77,25 @@ in
     hostd = ("127.0.0.1", 7443)
     proxy = ("127.0.0.1", 7445)
     stub = ("127.0.0.53", 53)
+    connect = "${connect}"
     tenants = {"slot1": "10.231.2", "slot2": "10.231.3"}
 
 
+    # Each side's address is a /32 with a route to the other's, as
+    # nixos-containers addresses a container's veth.
     def netns(name, host_address, address, route):
+        gateway, veth = host_address
         host.succeed(
             f"ip netns add {name}",
-            f"ip link add {host_address[1]} type veth peer name eth0 netns {name}",
-            f"ip addr add {host_address[0]}/24 dev {host_address[1]}",
-            f"ip link set {host_address[1]} up",
-            f"ip -n {name} addr add {address}/24 dev eth0",
+            f"ip link add {veth} type veth peer name eth0 netns {name}",
+            f"ip link set {veth} up",
+            f"ip addr add {gateway} dev {veth}",
+            f"ip route add {address} dev {veth}",
             f"ip -n {name} link set eth0 up",
             f"ip -n {name} link set lo up",
-            f"ip -n {name} route add {route} via {host_address[0]}",
+            f"ip -n {name} addr add {address} dev eth0",
+            f"ip -n {name} route add {gateway} dev eth0",
+            f"ip -n {name} route add {route} via {gateway}",
         )
         host.execute(
             f"ip netns exec {name} python3 -m http.server {tools} --bind 0.0.0.0"
@@ -182,5 +206,29 @@ in
         host.succeed("systemctl restart --no-block lexe-bot-provider-proxy.service")
         first = probe("lexe-bot", "slot1", [proxy])
         assert first["127.0.0.1:7445"] == "yes", first
+
+    # A slot without a tenant, until the last subtest starts one.
+    slot, net = "slot3", "10.231.4"
+    address = f"{net}.2"
+
+    with subtest("an empty slot's tenant address is unreachable, at once"):
+        route = host.succeed(f"ip route get {address} 2>&1 || true")
+        assert "No route to host" in route, route
+        ended, ms = host.succeed(f"{connect} {address} {tools}").split()
+        assert ended == "EHOSTUNREACH" and int(ms) < 100, (ended, ms)
+
+    with subtest("and to a tenant, as a running slot's"):
+        def ends(to):
+            command = f"ip netns exec slot1 {connect} {to} {tools}"
+            return host.succeed(command).split()[0]
+
+        assert ends(address) == ends(other) == "timeout"
+
+    with subtest("once the slot runs, its own route outranks it"):
+        netns(slot, (f"{net}.1", f"ve-{slot}"), address, "default")
+        route = host.succeed(f"ip route get {address}")
+        assert f"dev ve-{slot} " in route, route
+        reached = probe("lexe-bot", slot, [(address, tools)])
+        assert reached[f"{address}:{tools}"] == "yes", reached
   '';
 }
