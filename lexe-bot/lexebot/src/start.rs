@@ -5,12 +5,13 @@
 //! - A lexe.cloud tenant service (a *cloud home*): hostd puts the secret and
 //!   the config in `$CREDENTIALS_DIRECTORY`, and the address of the tenant's
 //!   container, where the tool server runs, in `LEXE_CLOUD_TENANT_ADDR`. Its
-//!   key derives from `A`.
+//!   host's image names its provider in `LEXE_BOT_PROVIDER_URL`. Its key
+//!   derives from `A`.
 //! - The user's own machine (a *machine home*): the state directory that
-//!   `lexebot login` made, which holds the config and keeps the paired devices'
-//!   keys, the log's replica and the local socket, and the vault, which holds
-//!   `A` and its own key. Its key is random, so that nothing holding only `A`,
-//!   as a cloud host does, can write as it.
+//!   `lexebot login` made, which holds the config, which names its provider,
+//!   and keeps the paired devices' keys, the log's replica and the local
+//!   socket, and the vault, which holds `A` and its own key. Its key is random,
+//!   so that nothing holding only `A`, as a cloud host does, can write as it.
 
 use std::{
     cmp, env,
@@ -56,6 +57,8 @@ pub enum Place {
 pub struct Start {
     pub secret: AgentSecret,
     pub config: HomeConfig,
+    /// The model provider's endpoint, which sees every turn's plaintext.
+    pub provider_url: String,
     /// Signs the home's records.
     pub home_key: HomeKey,
     pub place: Place,
@@ -147,9 +150,12 @@ impl Start {
             Some(credentials) => {
                 let tenant_addr = env::var("LEXE_CLOUD_TENANT_ADDR")
                     .context("A tenant service needs LEXE_CLOUD_TENANT_ADDR")?;
+                let provider_url = env::var("LEXE_BOT_PROVIDER_URL")
+                    .context("A tenant service needs LEXE_BOT_PROVIDER_URL")?;
                 let port = env::var("LEXE_BOT_TOOL_SERVER_PORT").ok();
                 let port = helpers::tool_server_port(port.as_deref())?;
-                Self::cloud(Path::new(&credentials), &tenant_addr, port)?
+                let credentials = Path::new(&credentials);
+                Self::cloud(credentials, &tenant_addr, port, provider_url)?
             }
             None => {
                 let state_dir = match state_dir {
@@ -163,12 +169,15 @@ impl Start {
         Ok(start)
     }
 
-    /// A tenant service's start: `secret` and `config` in `credentials`, and
-    /// its container at `tenant_addr`, with the tool server on `tool_port`.
+    /// A tenant service's start: `secret` and `config` in `credentials`, its
+    /// container at `tenant_addr`, with the tool server on `tool_port`, and
+    /// the provider its host's image names, at `provider_url`, whatever its
+    /// config names.
     pub fn cloud(
         credentials: &Path,
         tenant_addr: &str,
         tool_port: u16,
+        provider_url: String,
     ) -> anyhow::Result<Self> {
         let secret =
             vault::read_hex::<AgentSecret>(&credentials.join("secret"))?;
@@ -181,6 +190,7 @@ impl Start {
         Ok(Self {
             secret,
             config,
+            provider_url,
             home_key,
             place,
             limits: Limits::default(),
@@ -192,13 +202,15 @@ impl Start {
     /// A machine home's start, from its state directory's `config.json`
     /// and its vault, of kind `vault_kind`. Fails first with [`LongSocket`]
     /// if its socket can't bind, then with [`NoHome`] without a home, then
-    /// with [`AnotherRuns`] if a daemon runs it, before it reads the vault.
+    /// if its config names no provider, then with [`AnotherRuns`] if a
+    /// daemon runs it, before it reads the vault.
     pub fn machine(
         state_dir: &Path,
         vault_kind: VaultKind,
     ) -> anyhow::Result<Self> {
         ensure_socket_fits(state_dir)?;
         let MachineConfig { config, json } = read_machine_config(state_dir)?;
+        let provider_url = machine_provider_url(&config)?.to_owned();
         let lock = RunLock::try_take(state_dir)?
             .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
         let Kept { secret, home_key } =
@@ -210,6 +222,7 @@ impl Start {
         Ok(Self {
             secret,
             config,
+            provider_url,
             home_key,
             place,
             limits: Limits::default(),
@@ -226,6 +239,7 @@ impl Start {
         Self {
             secret: AgentSecret::new(secret),
             config: self.config.clone(),
+            provider_url: self.provider_url.clone(),
             home_key: HomeKey::new(home_key),
             place: self.place.clone(),
             limits: self.limits,
@@ -310,6 +324,18 @@ pub fn read_machine_config(state_dir: &Path) -> anyhow::Result<MachineConfig> {
     }
     let (config, json) = helpers::read_config(&path)?;
     Ok(MachineConfig { config, json })
+}
+
+/// A machine home's provider, which its config names, as `lexebot login`
+/// wrote it.
+pub fn machine_provider_url(config: &HomeConfig) -> anyhow::Result<&str> {
+    let home = config.home;
+    config.provider_url.as_deref().with_context(|| {
+        format!(
+            "Home {home}'s config names no provider_url, which a machine \
+             home needs"
+        )
+    })
 }
 
 /// Refuses the state directory `state_dir` if its socket's path is too long
@@ -454,11 +480,14 @@ mod test {
 
     use super::*;
 
+    /// What a lexe.cloud host's image names as the provider.
+    const PROXY: &str = "http://127.0.0.1:7445/v1";
+
     fn config() -> HomeConfig {
         HomeConfig {
             config_version: 0,
             backend_url: "https://app.lexe.bot".to_owned(),
-            provider_url: "https://inference.example/v1".to_owned(),
+            provider_url: Some("https://inference.example/v1".to_owned()),
             home: HomeId::from_array([1; 16]),
             account: AccountNumber::new(1_234_567_894).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),
@@ -485,22 +514,40 @@ mod test {
         );
         write(dir.path(), "config", &config_json, 0o400);
 
-        let start = Start::cloud(dir.path(), "10.231.2.2", 3300).unwrap();
+        let cloud = |dir: &Path, addr: &str, port: u16| {
+            Start::cloud(dir, addr, port, PROXY.to_owned())
+        };
+
+        // Its provider is the image's, though its config names another.
+        let start = cloud(dir.path(), "10.231.2.2", 3300).unwrap();
         assert_eq!(start.config, config());
+        assert_eq!(start.provider_url, PROXY);
         assert_eq!(start.secret.expose_secret(), &[0xab; 32]);
         let derived = start.secret.derive_home_key(&config().home);
         assert_eq!(start.home_key.public_key(), derived.public_key());
         let computer = SocketAddr::from(([10, 231, 2, 2], TOOL_SERVER_PORT));
         assert_eq!(start.place, Place::Cloud { computer });
 
-        assert!(Start::cloud(dir.path(), "not an address", 3300).is_err());
+        assert!(cloud(dir.path(), "not an address", 3300).is_err());
         let missing = dir.path().join("missing");
-        assert!(Start::cloud(&missing, "10.0.0.1", 3300).is_err());
+        assert!(cloud(&missing, "10.0.0.1", 3300).is_err());
 
         // Elsewhere than the default port.
-        let start = Start::cloud(dir.path(), "127.0.0.1", 3302).unwrap();
+        let start = cloud(dir.path(), "127.0.0.1", 3302).unwrap();
         let computer = SocketAddr::from(([127, 0, 0, 1], 3302));
         assert_eq!(start.place, Place::Cloud { computer });
+
+        // A config that names none.
+        let unnamed = HomeConfig {
+            provider_url: None,
+            ..config()
+        };
+        let unnamed_json = serde_json::to_string(&unnamed).unwrap();
+        fs::remove_file(dir.path().join("config")).unwrap();
+        write(dir.path(), "config", &unnamed_json, 0o400);
+        let start = cloud(dir.path(), "10.231.2.2", 3300).unwrap();
+        assert_eq!(start.config, unnamed);
+        assert_eq!(start.provider_url, PROXY);
     }
 
     #[test]
@@ -524,6 +571,7 @@ mod test {
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
         let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
         assert_eq!(start.config, config());
+        assert_eq!(start.provider_url, "https://inference.example/v1");
         assert_eq!(start.secret.expose_secret(), &[0xcd; 32]);
         assert_eq!(start.home_key.expose_secret(), &[0xef; 32]);
         let state_dir = dir.path().to_owned();
@@ -591,6 +639,30 @@ mod test {
         let error = Start::machine(&dir, VaultKind::Files).err().unwrap();
         assert!(error.is::<LongSocket>(), "{error:#}");
         assert!(!dir.join(MachineFiles::RUN_LOCK).exists());
+    }
+
+    /// `lexebot run` refuses a machine home whose config names no provider,
+    /// before it takes the home's lock.
+    #[test]
+    fn run_refuses_a_machine_config_without_a_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = HomeConfig {
+            provider_url: None,
+            ..config()
+        };
+        let config_json = serde_json::to_string(&config).unwrap();
+        write(dir.path(), MachineFiles::CONFIG, &config_json, 0o644);
+        write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
+        write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
+
+        let error = Start::machine(dir.path(), VaultKind::Files).err().unwrap();
+        let home = config.home;
+        let said = format!(
+            "Home {home}'s config names no provider_url, which a machine \
+             home needs"
+        );
+        assert_eq!(error.to_string(), said);
+        assert!(!dir.path().join(MachineFiles::RUN_LOCK).exists());
     }
 
     /// `lexebot run` finds no home in a state directory without

@@ -224,6 +224,7 @@ impl Running {
         let Start {
             secret,
             config,
+            provider_url,
             home_key,
             place,
             limits,
@@ -368,7 +369,7 @@ impl Running {
             connections::providers(&config, &started.connect),
         ));
 
-        let connect = wiring.connect(&config.provider_url);
+        let connect = wiring.connect(&provider_url);
         let cache = secret.derive_cache_secret();
         let funding = StartFunding {
             backend: backend.clone(),

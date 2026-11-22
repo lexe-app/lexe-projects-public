@@ -304,7 +304,7 @@ pub async fn login(
             // Only a cloud home's config is deposited.
             config_version: 0,
             backend_url: login.backend_url.clone(),
-            provider_url: login.provider_url.clone(),
+            provider_url: Some(login.provider_url.clone()),
             home,
             account,
             account_pk: *account_key.public_key(),
@@ -345,7 +345,7 @@ pub async fn finish(
     password: &SecretString,
 ) -> anyhow::Result<HomeConfig> {
     let config = &unfinished.config;
-    ensure_private(&config.provider_url)?;
+    ensure_private(start::machine_provider_url(config)?)?;
     let (account_key, secret) = helpers::unlocked(config, password).await?;
     let json = helpers::config_json(config);
     let kept = locked.vault(config.home).load(&json)?;

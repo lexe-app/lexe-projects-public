@@ -188,8 +188,9 @@ It starts in one of two ways:
 - As a lexe.cloud tenant service (the cloud home), when hostd sets
   `$CREDENTIALS_DIRECTORY`.
   The agent secret is in `secret`, hex, and the config in `config`, JSON:
-  `backend_url`, `home`, `account`, `account_pk` and `provider_url`.
-  The provider's URL is the config's, never the server's.
+  `config_version`, `backend_url`, `home`, `account` and `account_pk`.
+  `LEXE_BOT_PROVIDER_URL` is the provider's URL, which the host's image
+  names, never a client or the server; without it, the home doesn't start.
   `LEXE_CLOUD_TENANT_ADDR` is the tenant's container, whose tool server
   (`lexebot computer --listen 0.0.0.0:3300`) is its computer.
   `LEXE_BOT_TOOL_SERVER_PORT` moves the tool server from 3300, as when the
@@ -198,7 +199,8 @@ It starts in one of two ways:
   told otherwise.
 - On the user's machine (a machine home), from its state directory,
   `~/.lexe-bot/` or `--state-dir`, which `lexebot login` makes (below):
-  `config.json`, `paired.json` (the paired devices), `replica`, `lexebot.sock`,
+  `config.json`, whose `provider_url` is the provider's URL,
+  `paired.json` (the paired devices), `replica`, `lexebot.sock`,
   the local socket, which only the machine's user may open, and the home's
   secrets, the agent secret and the home key.
   On macOS those are in the login keychain, else in `secret` and `home-key`

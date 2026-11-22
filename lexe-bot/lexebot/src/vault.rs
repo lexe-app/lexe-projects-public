@@ -568,7 +568,7 @@ mod test {
         HomeConfig {
             config_version: 0,
             backend_url: "https://app.lexe.bot".to_owned(),
-            provider_url: "https://inference.example/v1".to_owned(),
+            provider_url: Some("https://inference.example/v1".to_owned()),
             home,
             account: AccountNumber::new(1_234_567_894).unwrap(),
             account_pk: ed25519::PublicKey::new([2; 32]),

@@ -210,7 +210,7 @@ async fn logout_goes_through_a_changed_config() {
     drop(Start::machine(&dir, VaultKind::ItemFile).unwrap());
 
     let changed = HomeConfig {
-        provider_url: "https://elsewhere.example/v1".to_owned(),
+        provider_url: Some("https://elsewhere.example/v1".to_owned()),
         ..config.clone()
     };
     let path = dir.join(start::MachineFiles::CONFIG);

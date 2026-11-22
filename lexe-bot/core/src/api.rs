@@ -1126,10 +1126,12 @@ pub struct HomeConfig {
     #[serde(default, skip_serializing_if = "HomeConfig::unversioned")]
     pub config_version: u32,
     pub backend_url: String,
-    /// The provider's OpenAI-style chat completions endpoint: on a
-    /// lexe.cloud host, the image's `tinfoil-proxy`. Every turn's plaintext
-    /// goes there, so it is never the server's to give.
-    pub provider_url: String,
+    /// A machine home's provider, an OpenAI-style chat completions
+    /// endpoint, as `lexebot login` wrote it. Every turn's plaintext goes
+    /// there, so it is never the server's to give. A cloud home ignores
+    /// one: its host's image names its proxy, in `LEXE_BOT_PROVIDER_URL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_url: Option<String>,
     pub home: HomeId,
     pub account: AccountNumber,
     /// The account key's, which signs clients' sessions and approvals. If
@@ -1162,8 +1164,7 @@ impl HomeConfig {
     }
 }
 
-/// What the server gives a home to call the model provider at
-/// [`HomeConfig::provider_url`].
+/// What the server gives a home to call its model provider.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Provider {
     /// The home's own capped key. Secret.
@@ -2964,7 +2965,7 @@ mod test {
         let config = HomeConfig {
             config_version: 0,
             backend_url: "https://app.lexe.bot".to_owned(),
-            provider_url: "http://127.0.0.1:8080/v1".to_owned(),
+            provider_url: Some("http://127.0.0.1:8080/v1".to_owned()),
             home,
             account: account(),
             account_pk: pk(),
@@ -3124,7 +3125,7 @@ mod test {
         let config = HomeConfig {
             config_version: HomeConfig::VERSION,
             backend_url: "https://app.lexe.bot".to_owned(),
-            provider_url: "http://127.0.0.1:8080/v1".to_owned(),
+            provider_url: Some("http://127.0.0.1:8080/v1".to_owned()),
             home: HomeId::from_array([1; 16]),
             account: account(),
             account_pk: pk(),
@@ -3173,6 +3174,40 @@ mod test {
         assert_eq!(
             digest,
             "73203278d05af7378d4e4791a8bf391bfc4117881eee4b2e0714a437a0a6dd15",
+        );
+    }
+
+    /// Pins a machine home's config as `lexebot login` writes it, to
+    /// `config.json` and to an unfinished login, whose bytes the keychain's
+    /// item vouches for. Recomputed independently with Python's `json` and
+    /// `hashlib`.
+    ///
+    /// A failure means that a login an earlier release left unfinished
+    /// reads as changed.
+    #[test]
+    fn machine_config_bytes_snapshot() {
+        let config = HomeConfig {
+            config_version: 0,
+            backend_url: "https://app.lexe.bot".to_owned(),
+            provider_url: Some("https://inference.tinfoil.sh/v1".to_owned()),
+            home: HomeId::from_array([1; 16]),
+            account: account(),
+            account_pk: pk(),
+            connect_url: None,
+        };
+        let bytes = serde_json::to_vec_pretty(&config).unwrap();
+        assert_eq!(
+            String::from_utf8(bytes.clone()).unwrap(),
+            "{\n  \"backend_url\": \"https://app.lexe.bot\",\
+             \n  \"provider_url\": \"https://inference.tinfoil.sh/v1\",\
+             \n  \"home\": \"01010101010101010101010101010101\",\
+             \n  \"account\": 1234567894,\
+             \n  \"account_pk\": \"761f1c1391ffe51656d2e0755c0492f1\
+             152813c8aa005bfedc1fa7b4bd080e83\"\n}",
+        );
+        assert_eq!(
+            sha256::digest(&bytes).to_string(),
+            "7164ed6aaa24813688ba9eebb93ddbc9f4ae776881ba578fe1c70d29f1d74925",
         );
     }
 

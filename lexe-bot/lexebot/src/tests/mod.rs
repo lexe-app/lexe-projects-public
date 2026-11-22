@@ -111,8 +111,12 @@ impl World {
     async fn start_config(&self) -> Start {
         match self.kind {
             HomeKind::Machine => self.machine_start().await,
-            _ => Start::cloud(self.dir.path(), "127.0.0.1", TOOL_SERVER_PORT)
-                .unwrap(),
+            _ => {
+                let provider_url = self.account.provider_url.clone();
+                let port = TOOL_SERVER_PORT;
+                Start::cloud(self.dir.path(), "127.0.0.1", port, provider_url)
+                    .unwrap()
+            }
         }
     }
 

@@ -47,7 +47,8 @@ use crate::{
 /// The account of a test: its keys, all from a fixed seed.
 pub struct Account {
     pub number: AccountNumber,
-    /// The config's, which no provider listens at unless a test sets it.
+    /// Its homes' provider, which none listens at unless a test sets it: a
+    /// machine home's config names it.
     pub provider_url: String,
     /// The config's: where the fakes of the OAuth providers are, if any.
     pub connect_url: Option<String>,
@@ -104,7 +105,7 @@ impl Account {
         HomeConfig {
             config_version: HomeConfig::VERSION,
             backend_url: backend_url.to_owned(),
-            provider_url: self.provider_url.clone(),
+            provider_url: Some(self.provider_url.clone()),
             home,
             account: self.number,
             account_pk: *self.account_key().public_key(),
@@ -142,8 +143,12 @@ impl Account {
         home: HomeId,
     ) {
         fs::create_dir_all(dir).unwrap();
-        let config =
-            serde_json::to_vec(&self.config(backend_url, home)).unwrap();
+        // Its host's image names its provider.
+        let config = HomeConfig {
+            provider_url: None,
+            ..self.config(backend_url, home)
+        };
+        let config = serde_json::to_vec(&config).unwrap();
         fs::write(dir.join("config"), config).unwrap();
         let hex = lexe_hex::hex::encode(self.agent_secret().expose_secret());
         fs::write(dir.join("secret"), hex).unwrap();
