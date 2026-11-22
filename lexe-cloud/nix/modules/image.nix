@@ -127,6 +127,11 @@ in
   # into space added to the disk later, so VMs get a larger OS disk than
   # the image.
   boot.initrd.systemd.repart.enable = true;
+  # mke2fs would zero /var's 256 MB journal, 2.6 s of the boot, but the
+  # partition is space nothing has written, so it reads as zeros already.
+  # These replace the `-E` options systemd passes; mke2fs takes the last.
+  boot.initrd.systemd.services.systemd-repart.environment.SYSTEMD_REPART_MKFS_OPTIONS_EXT4 =
+    "-E discard,lazy_itable_init=1,lazy_journal_init=1";
   # repart finds the disk through the store's verity device, so it must run
   # after /sysusr/usr is mounted. Upstream orders it after this target,
   # which NixOS's initrd leaves out.
