@@ -254,6 +254,13 @@ async fn a_woken_home_fires_what_came_due() {
     world
         .path_is(chat, &["user: While you slept", "assistant: Caught up"])
         .await;
+    // A stop before the run's ack leaves its turn for the next start to
+    // end, so the home stops only once the run has ended.
+    world
+        .until("the run's end", |model| {
+            (!model.running(&chat)).then_some(())
+        })
+        .await;
     running.stop().await;
     assert_eq!(world.model().last_run(&once.id), Some(at));
 
