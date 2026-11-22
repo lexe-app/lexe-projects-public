@@ -110,6 +110,10 @@ pub enum TurnEnd {
 /// chat's head.
 #[async_trait]
 pub trait TurnSink: Send {
+    /// Called as the turn asks the model for a response, before the
+    /// response's items begin.
+    fn asking(&mut self) {}
+
     /// Starts an item, returning the id that its deltas and its node carry.
     fn begin(&mut self) -> NodeId;
 

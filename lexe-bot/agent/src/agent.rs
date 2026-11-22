@@ -593,6 +593,7 @@ impl Run<'_> {
                 self.cache_key.clone(),
                 self.config.max_tokens,
             );
+            self.out.asking();
             let stream = self.harness.provider.stream(request);
             let Some(stream) = self.ctl.until_stopped(stream).await else {
                 return Ok(Some(TurnEnd::Stopped));

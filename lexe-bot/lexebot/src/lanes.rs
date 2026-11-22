@@ -10,7 +10,7 @@ use std::{
     future::{self, Future},
     pin::Pin,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -279,6 +279,7 @@ impl ChatLane {
             stopped: handed.stopped.subscribe(),
             in_flight: None,
             streams: HashMap::new(),
+            first_token: FirstToken::Unasked,
         };
         let turn = home
             .log
@@ -520,6 +521,15 @@ struct ChatSink {
     in_flight: Option<(NodeId, Append)>,
     /// Each field of each item streaming, scrubbed as it goes.
     streams: HashMap<(NodeId, DeltaField), Streamed>,
+    first_token: FirstToken,
+}
+
+/// Where a turn is in its wait for the model's first token, so that the
+/// wait is traced once.
+enum FirstToken {
+    Unasked,
+    Asked(Instant),
+    Came,
 }
 
 /// A change being answered: the requests it answers, and how.
@@ -533,6 +543,14 @@ type Append =
 
 #[async_trait]
 impl TurnSink for ChatSink {
+    fn asking(&mut self) {
+        if let FirstToken::Unasked = self.first_token {
+            let chat = self.chat;
+            tracing::info!("Asked the model for chat {chat}");
+            self.first_token = FirstToken::Asked(Instant::now());
+        }
+    }
+
     fn begin(&mut self) -> NodeId {
         let item = NodeId::from_rng(&mut SysRng::new());
         self.home.hub.begin(self.chat, item);
@@ -540,6 +558,11 @@ impl TurnSink for ChatSink {
     }
 
     fn delta(&mut self, item: NodeId, field: DeltaField, text: &str) {
+        if let FirstToken::Asked(asked) = self.first_token {
+            let (chat, waited) = (self.chat, asked.elapsed());
+            tracing::info!("First token for chat {chat} after {waited:?}");
+            self.first_token = FirstToken::Came;
+        }
         let secrets = &self.home.secrets;
         let streamed = self.streams.entry((item, field)).or_default();
         let text = streamed.push(secrets, text);
