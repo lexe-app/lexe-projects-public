@@ -80,6 +80,33 @@ pub(super) struct Desktop {
     pub placement: Option<Placement>,
 }
 
+impl Desktop {
+    /// Whether it is asleep or going to sleep, which no placement follows
+    /// without a new wake.
+    pub fn asleep(&self) -> bool {
+        matches!(self.state, DesktopState::Asleep | DesktopState::Sleeping)
+    }
+}
+
+/// How a wake that didn't fail ended.
+enum Woken {
+    /// The home is starting, or its session is open.
+    Up,
+    /// The home's computer went to sleep, or was deleted, after the wake.
+    Slept,
+}
+
+/// How a wake's wait for its desktop's host ended.
+enum Placed {
+    /// The host is ready to be provisioned.
+    Ready(Desktop, Placement),
+    /// The desktop went to sleep, or was deleted, after it was woken.
+    Slept,
+    /// The wake found the desktop going to sleep, which woke nothing, and
+    /// it is asleep now.
+    Unwoken,
+}
+
 /// hostd's `TenantStatus`, as lexe.cloud's relay passes it: only the fields
 /// the client uses.
 #[derive(Deserialize)]
@@ -160,7 +187,7 @@ impl Ctx {
             self.lock().failed_starts.remove(&home);
             let woken = self.wake_cloud(home, make).await;
             let asked = self.lock().waking.remove(&home).flatten();
-            let done = matches!(woken, Ok(()) | Err(TaskError::Stopped));
+            let done = matches!(woken, Ok(Woken::Up) | Err(TaskError::Stopped));
             self.end_wake(home, make, woken).await;
 
             let again = asked.filter(|&asked| !done && !left(asked));
@@ -227,14 +254,15 @@ impl Ctx {
         &self,
         home: HomeId,
         make: bool,
-        woken: Result<(), TaskError>,
+        woken: Result<Woken, TaskError>,
     ) {
         match woken {
-            Ok(()) => {
+            Ok(Woken::Up) => {
                 self.update_account(|account| {
                     account.state.refused_wake = None;
                 });
             }
+            Ok(Woken::Slept) => self.show_slept(home),
             Err(TaskError::Stopped) => (),
             // A stale status hid that it has no computer, so it shows as the
             // server now says; a failed read, as the homes' poll's, shows
@@ -302,11 +330,11 @@ impl Ctx {
         &self,
         home: HomeId,
         make: bool,
-    ) -> Result<(), TaskError> {
-        let woke_at = self.platform.now_ms();
+    ) -> Result<Woken, TaskError> {
+        let mut woke_at = self.platform.now_ms();
         // A home whose session is open is up, as one that started meanwhile.
         if self.is_online(home) {
-            return Ok(());
+            return Ok(Woken::Up);
         }
         let step = |step| self.wake_step(home, step);
 
@@ -316,27 +344,49 @@ impl Ctx {
             self.make_computer(home, &token).await?;
         }
         let path = format!("/homes/{home}/wake");
-        let wake = || {
+        let post = || {
             self.bot
                 .post::<_, HomeStatus>(&path, &Empty {}, Some(&token))
         };
-        let woken = match wake().await {
-            // A stale status hid that it has no computer, so read it again,
-            // make it one and wake it once more.
-            Err(e)
-                if make && e.bot_kind() == Some(BotErrorKind::NoComputer) =>
-            {
-                self.read_homes().await?;
-                self.make_computer(home, &token).await?;
-                wake().await
+        let wake = async || -> Result<HomeStatus, TaskError> {
+            match post().await {
+                // A stale status hid that it has no computer, so read it
+                // again, make it one and wake it once more.
+                Err(e)
+                    if make
+                        && e.bot_kind() == Some(BotErrorKind::NoComputer) =>
+                {
+                    self.read_homes().await?;
+                    self.make_computer(home, &token).await?;
+                    Ok(post().await?)
+                }
+                woken => Ok(woken?),
             }
-            woken => woken,
         };
-        woken?;
+        let woken = wake().await?;
         self.expect_start(home);
-        let (desktop, placement) = self.placed(woke_at).await?;
+        let timeout = Self::PLACEMENT_TIMEOUT.as_millis() as u64;
+        let until = self.platform.now_ms() + timeout;
+
+        // A wake that finds the desktop going to sleep wakes nothing, so it
+        // asks again once the desktop is asleep. A sleep after that came
+        // after this wake, so ends it.
+        let mut woke = woken.desktop != Some(DesktopState::Sleeping);
+        let (desktop, placement) = loop {
+            match self.placed(woke_at, until, woke).await? {
+                Placed::Ready(desktop, placement) =>
+                    break (desktop, placement),
+                Placed::Slept => return Ok(Woken::Slept),
+                Placed::Unwoken => {
+                    woke_at = self.platform.now_ms();
+                    wake().await?;
+                    self.expect_start(home);
+                    woke = true;
+                }
+            }
+        };
         if self.is_online(home) {
-            return Ok(());
+            return Ok(Woken::Up);
         }
 
         // A tenant provisioned already, by this device or another, has the
@@ -359,7 +409,7 @@ impl Ctx {
         // `lexebot` starts now: its session follows once it is up.
         step(WakeStep::Starting);
         self.connect(home);
-        Ok(())
+        Ok(Woken::Up)
     }
 
     /// Shows `step` of a wake of `home`, unless its session is open, which
@@ -401,34 +451,46 @@ impl Ctx {
         Ok(())
     }
 
-    /// The desktop, once its host is ready to be provisioned, for a wake
-    /// that began at `woke_at`, in unix milliseconds. A state this version
-    /// doesn't know, as a later lexe.cloud may add, is not ready.
+    /// Waits until the desktop's host is ready to be provisioned, for a
+    /// wake that began at `woke_at`, until `until`, in unix milliseconds. A
+    /// state this version doesn't know, as a later lexe.cloud may add, is
+    /// not ready.
+    ///
+    /// `woke` is whether the wake woke the desktop, and a read that finds
+    /// it waking or awake shows it was woken since. Once it was, no host
+    /// follows a read that finds it asleep, going to sleep or deleted, so
+    /// that read ends the wait.
     async fn placed(
         &self,
         woke_at: u64,
-    ) -> Result<(Desktop, Placement), TaskError> {
+        until: u64,
+        mut woke: bool,
+    ) -> Result<Placed, TaskError> {
         let early_until = woke_at + Self::PLACEMENT_EARLY.as_millis() as u64;
-        let timeout = Self::PLACEMENT_TIMEOUT.as_millis() as u64;
-        let until = self.platform.now_ms() + timeout;
         let unknown = loop {
             self.check_current()?;
-            let token = self.cloud_token().await?;
-            let desktop =
-                self.cloud.get::<Desktop>("/desktop", Some(&token)).await?;
-            if desktop.state == DesktopState::ComingSoon {
-                return Err(TaskError::other(
-                    "No host can run the cloud home yet",
-                ));
-            }
-            let unknown = desktop.state == DesktopState::Unknown;
-            let ready = desktop.placement.clone().filter(|p| p.host_ready);
-            if let Some(placement) = ready.filter(|_| !unknown) {
-                return Ok((desktop, placement));
+            let Some(desktop) = self.read_desktop().await? else {
+                return Ok(Placed::Slept);
+            };
+            match desktop.state {
+                DesktopState::ComingSoon =>
+                    return Err(TaskError::other(
+                        "No host can run the cloud home yet",
+                    )),
+                _ if desktop.asleep() && woke => return Ok(Placed::Slept),
+                DesktopState::Asleep => return Ok(Placed::Unwoken),
+                DesktopState::Waking | DesktopState::Awake => {
+                    let ready = desktop.placement.clone();
+                    if let Some(placement) = ready.filter(|p| p.host_ready) {
+                        return Ok(Placed::Ready(desktop, placement));
+                    }
+                    woke = true;
+                }
+                DesktopState::Sleeping | DesktopState::Unknown => (),
             }
             let now = self.platform.now_ms();
             if now >= until {
-                break unknown;
+                break desktop.state == DesktopState::Unknown;
             }
             let poll = match now < early_until {
                 true => Self::PLACEMENT_POLL_EARLY,
@@ -725,6 +787,18 @@ impl Ctx {
     pub(super) fn fail_start(&self, home: HomeId, error: ErrorView) {
         self.lock().failed_starts.insert(home);
         self.set_home_state(home, HomeState::Failed { error });
+    }
+
+    /// The cloud home's desktop, or `None` if lexe.cloud has none, as once
+    /// it is deleted.
+    async fn read_desktop(
+        &self,
+    ) -> Result<Option<Desktop>, TaskError> {
+        let token = self.cloud_token().await?;
+        match self.cloud.get::<Desktop>("/desktop", Some(&token)).await {
+            Err(ApiError::Refused { status: 404, .. }) => Ok(None),
+            desktop => Ok(Some(desktop?)),
+        }
     }
 
     // --- Helpers --- //

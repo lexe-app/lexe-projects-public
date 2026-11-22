@@ -433,6 +433,15 @@ impl Ctx {
         }
     }
 
+    /// Shows cloud home `home` asleep, as its computer went to sleep after
+    /// this client woke it, unless a wake since shows its steps. A hold of
+    /// an account out of credit sleeps it too, so the credit is read again.
+    pub(super) fn show_slept(&self, home: HomeId) {
+        self.lock().starting.remove(&home);
+        self.leave_session(home, HomeState::Asleep);
+        self.refresh_credit();
+    }
+
     /// Shows `state` for `home`, which has no session open, unless it shows
     /// why its start failed: only a wake, or its session, says more.
     fn show_idle(&self, home: HomeId, state: HomeState) {

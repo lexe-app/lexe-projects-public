@@ -200,6 +200,12 @@ struct Servers {
     place_after: Option<u32>,
     /// When the desktop was read, in unix milliseconds by the test's clock.
     desktop_reads: Vec<u64>,
+    /// No host runs the desktop: it reads asleep until a wake places it.
+    asleep: bool,
+    /// How many more reads find the desktop going to sleep on its host, as
+    /// lexe.cloud's sleep does, before it is asleep. A wake meanwhile
+    /// places nothing.
+    sleeping_reads: u32,
     /// Holds wakes of the cloud home until cleared, as a server slow to
     /// answer would.
     hold_wakes: bool,
@@ -1376,14 +1382,21 @@ impl Servers {
             .parse::<HomeId>()
             .unwrap();
         let put = &self.homes[&home];
-        self.placing = self.place_after.unwrap_or(2);
+        let state = match self.sleeping_reads {
+            0 => {
+                self.asleep = false;
+                self.placing = self.place_after.unwrap_or(2);
+                DesktopState::Waking
+            }
+            _ => DesktopState::Sleeping,
+        };
         self.wakes += 1;
         Ok(json!(HomeStatus {
             home,
             kind: put.kind,
             name: put.name.clone(),
             connected: false,
-            desktop: None,
+            desktop: Some(state.into()),
             alarm: None,
             deleted: None,
         }))
@@ -1473,22 +1486,32 @@ impl Servers {
             return Err(refused(404, BotErrorKind::NotFound, "No desktop"));
         }
         let host = self.host.get_or_insert_with(FakeHost::new);
-        self.placing = self.placing.saturating_sub(1);
-        let ready = self.placing == 0;
+        let placement = |host_ready| Placement {
+            host_id: HostId::from_array([1; 16]),
+            tenant_id: host.tenant,
+            hostd_url: Some("https://hostd".to_owned()),
+            host_ready,
+        };
+        // lexe.cloud names the host of a desktop going to sleep, as ready.
+        let (state, placement) = if self.sleeping_reads > 0 {
+            self.sleeping_reads -= 1;
+            self.asleep = self.sleeping_reads == 0;
+            (DesktopState::Sleeping, Some(placement(true)))
+        } else if self.asleep {
+            (DesktopState::Asleep, None)
+        } else {
+            self.placing = self.placing.saturating_sub(1);
+            match self.placing {
+                0 => (DesktopState::Awake, Some(placement(true))),
+                _ => (DesktopState::Waking, Some(placement(false))),
+            }
+        };
         let mut desktop = json!(Desktop {
             instance_id: host.instance,
             data_disk_id: host.data_disk,
             tier: Tier::Shared,
-            state: match ready {
-                true => DesktopState::Awake,
-                false => DesktopState::Waking,
-            },
-            placement: Some(Placement {
-                host_id: HostId::from_array([1; 16]),
-                tenant_id: host.tenant,
-                hostd_url: Some("https://hostd".to_owned()),
-                host_ready: ready,
-            }),
+            state,
+            placement,
             sleeps_at: None,
             created_at: 0,
             sponsored_by: None,
@@ -10784,6 +10807,233 @@ async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
         .until("asleep", state_is(home, HomeState::Asleep))
         .await;
     assert!(platform.servers().provisioned.is_empty());
+}
+
+/// A wake whose computer goes to sleep before its host is ready ends at the
+/// next read of the desktop, whether it reads asleep or going to sleep: the
+/// home shows asleep, never failed, and nothing more is asked. The next
+/// wake then runs as its own.
+#[tokio::test]
+async fn a_sleep_during_a_wake_ends_it() {
+    for sleeping_reads in [0, 1] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        tokio::time::pause();
+        let wakes = platform.servers().wakes;
+        platform.servers().place_after = Some(u32::MAX);
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        watch.until("waking", waking(home)).await;
+
+        let reads = sleep_in_the_wake(&platform, sleeping_reads).await;
+        let shown = shown_until(&mut watch, home, asleep).await;
+        assert!(!shown.iter().any(failed), "{sleeping_reads}: {shown:?}");
+        assert_eq!(platform.servers().desktop_reads.len(), reads + 1);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        {
+            let servers = platform.servers();
+            assert_eq!(servers.desktop_reads.len(), reads + 1);
+            assert_eq!(servers.wakes, wakes + 1);
+        }
+
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        provisioned(&platform, 1).await;
+        tokio::time::resume();
+        assert_eq!(platform.servers().wakes, wakes + 2);
+    }
+}
+
+/// A wake that joined one its computer's sleep ended runs after it, as its
+/// own wake: lexe.bot is asked once more, and the home comes online. So
+/// does a routine's, which makes no computer.
+#[tokio::test]
+async fn a_wake_that_joined_one_a_sleep_ended_runs() {
+    for routine in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        if routine {
+            client.dispatch(unattended(true));
+            let on =
+                |w: &Watch| w.settings.as_ref().is_some_and(|s| s.unattended);
+            watch.until("unattended", on).await;
+        }
+        tokio::time::pause();
+        let wakes = platform.servers().wakes;
+        platform.servers().place_after = Some(u32::MAX);
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        watch.until("waking", waking(home)).await;
+        client.dispatch(match routine {
+            false => Intent::Wake {
+                home: home.to_string(),
+            },
+            true => Intent::SaveRoutine {
+                id: None,
+                home: home.to_string(),
+                schedule: ScheduleView::At {
+                    at: 4_000_000_000_000,
+                },
+                prompt: "Water the plants".to_owned(),
+                chat: None,
+                enabled: true,
+                auto: false,
+            },
+        });
+
+        sleep_in_the_wake(&platform, 0).await;
+        provisioned(&platform, 1).await;
+        lexebot_up(&platform, &client, home);
+        watch.until("online", online(home)).await;
+        tokio::time::resume();
+        assert_eq!(platform.servers().wakes, wakes + 2, "{routine}");
+    }
+}
+
+/// A hold of an account out of credit during a wake sleeps its computer:
+/// the home shows asleep, not failed, and the account out of credit. A wake
+/// then fails for want of credit, as one of a home asleep all along does.
+#[tokio::test]
+async fn a_hold_during_a_wake_shows_the_home_asleep() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    platform.servers().place_after = Some(u32::MAX);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    watch.until("waking", waking(home)).await;
+
+    platform.servers().spendable_micro = Some(0);
+    sleep_in_the_wake(&platform, 0).await;
+    let shown = shown_until(&mut watch, home, asleep).await;
+    assert!(!shown.iter().any(failed), "{shown:?}");
+    watch.until("out of credit", out_of_credit(true)).await;
+
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let refused = |state: &HomeState| {
+        matches!(
+            state,
+            HomeState::Failed { error } if error.kind == ErrorKind::NoCredit
+        )
+    };
+    shown_until(&mut watch, home, refused).await;
+    tokio::time::resume();
+}
+
+/// A wake whose desktop stays waking without a ready host fails once it
+/// has waited 5 minutes, and shows waking until then.
+#[tokio::test]
+async fn a_wake_whose_host_never_readies_times_out() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    platform.servers().place_after = Some(u32::MAX);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    watch.until("waking", waking(home)).await;
+
+    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+    let timed_out = HomeState::Failed {
+        error: ErrorView::new(
+            ErrorKind::Other,
+            "The cloud home's host took too long to start",
+        ),
+    };
+    let shown = shown_until(&mut watch, home, |s| *s == timed_out).await;
+    tokio::time::resume();
+    let is_waking = |s: &HomeState| matches!(s, HomeState::Waking { .. });
+    assert!(shown[..shown.len() - 1].iter().all(is_waking), "{shown:?}");
+}
+
+/// A wake that finds the desktop going to sleep wakes nothing, so it asks
+/// again once the desktop is asleep, and the home comes online, never
+/// showing asleep or failed.
+#[tokio::test]
+async fn a_wake_that_finds_its_computer_going_to_sleep_asks_again() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    let wakes = platform.servers().wakes;
+    platform.servers().sleeping_reads = 3;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    watch.until("waking", waking(home)).await;
+
+    provisioned(&platform, 1).await;
+    lexebot_up(&platform, &client, home);
+    let up = |state: &HomeState| matches!(state, HomeState::Online { .. });
+    let shown = shown_until(&mut watch, home, up).await;
+    tokio::time::resume();
+    assert!(!shown.iter().any(|s| failed(s) || asleep(s)), "{shown:?}");
+    let servers = platform.servers();
+    assert_eq!(servers.wakes, wakes + 2);
+    assert_eq!(servers.provisioned.len(), 1);
+}
+
+/// Puts the cloud home's computer to sleep during the wake under way, whose
+/// host is never ready, once that wake read the desktop: asleep at once, or
+/// after `sleeping_reads` reads that find it going to sleep. A wake after
+/// places it at once. Returns how many reads the desktop had by then.
+async fn sleep_in_the_wake(
+    platform: &TestPlatform,
+    sleeping_reads: u32,
+) -> usize {
+    // Each of the wake's reads counts `placing` down from `u32::MAX`.
+    let read = |s: &Servers| (1..u32::MAX).contains(&s.placing);
+    servers_hold(platform, "a read", read).await;
+    let mut servers = platform.servers();
+    servers.place_after = None;
+    servers.asleep = sleeping_reads == 0;
+    servers.sleeping_reads = sleeping_reads;
+    servers.desktop_reads.len()
+}
+
+/// Whether `home` shows a step of a wake.
+fn waking(home: HomeId) -> impl Fn(&Watch) -> bool {
+    move |w| {
+        let shown = w.homes.iter().find(|h| h.id == home.to_string());
+        matches!(shown.map(|h| &h.state), Some(HomeState::Waking { .. }))
+    }
+}
+
+fn asleep(state: &HomeState) -> bool {
+    *state == HomeState::Asleep
+}
+
+fn failed(state: &HomeState) -> bool {
+    matches!(state, HomeState::Failed { .. })
+}
+
+/// Applies updates until `home` shows a state `done` holds for, and returns
+/// what it showed on the way, that state last.
+async fn shown_until(
+    watch: &mut Watch,
+    home: HomeId,
+    done: impl Fn(&HomeState) -> bool,
+) -> Vec<HomeState> {
+    let shown = std::cell::RefCell::new(Vec::<HomeState>::new());
+    watch
+        .until("the home's state", |w| {
+            let home = w.homes.iter().find(|h| h.id == home.to_string());
+            let Some(state) = home.map(|h| &h.state) else {
+                return false;
+            };
+            let mut shown = shown.borrow_mut();
+            if shown.last() != Some(state) {
+                shown.push(state.clone());
+            }
+            done(state)
+        })
+        .await;
+    shown.into_inner()
 }
 
 /// A wake asked for while another runs joins it, and runs after it when
