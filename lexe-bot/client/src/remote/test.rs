@@ -209,6 +209,8 @@ struct Servers {
     /// Holds wakes of the cloud home until cleared, as a server slow to
     /// answer would.
     hold_wakes: bool,
+    /// Holds the relay's reads of the cloud home's tenant until cleared.
+    hold_tenant_reads: bool,
     provisioned: Vec<ProvisionRequest>,
     /// The homes whose `lexebot` is connected, as each knows the account.
     lexebots: BTreeMap<HomeId, FakeLexebot>,
@@ -2480,6 +2482,7 @@ impl Platform for TestPlatform {
                     || (url.ends_with("/v1/account/delete")
                         && servers.hold_delete)
                     || (url.ends_with("/wake") && servers.hold_wakes)
+                    || (url.ends_with("/tenant") && servers.hold_tenant_reads)
             };
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -10951,6 +10954,32 @@ async fn a_wake_whose_host_never_readies_times_out() {
     tokio::time::resume();
     let is_waking = |s: &HomeState| matches!(s, HomeState::Waking { .. });
     assert!(shown[..shown.len() - 1].iter().all(is_waking), "{shown:?}");
+}
+
+/// A wake attests the host while it reads whether the tenant is
+/// provisioned already, and provisions it once the read finds it isn't.
+#[tokio::test]
+async fn a_wake_attests_the_host_while_it_reads_the_tenant() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    platform.servers().hold_tenant_reads = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let attested = |s: &Servers| {
+        s.urls
+            .iter()
+            .any(|url| url.contains("/relay/") && url.contains("/attest?"))
+    };
+    servers_hold(&platform, "an attestation", attested).await;
+    assert!(platform.servers().provisioned.is_empty());
+
+    platform.servers().hold_tenant_reads = false;
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    shown_until(&mut watch, home, |s| *s == starting).await;
+    assert_eq!(platform.servers().provisioned.len(), 1);
 }
 
 /// A wake that finds the desktop going to sleep wakes nothing, so it asks

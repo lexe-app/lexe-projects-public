@@ -16,6 +16,7 @@ use std::{
 
 use dcap_qvl::QuoteCollateralV3;
 use der::Decode;
+use futures_util::future;
 use lexe_bot_core::{
     api::{
         BotErrorKind, DesktopState, Empty, HomeConfig, HomeStatus,
@@ -392,11 +393,20 @@ impl Ctx {
         // A tenant provisioned already, by this device or another, has the
         // host secret and starts by itself. Provisioning it again would find
         // its disk only as its start left it, blank if the start formatted
-        // it, which reads as the home's disk gone missing.
+        // it, which reads as the home's disk gone missing. Few wakes find
+        // one, so the host is attested while the tenant is read.
         let (instance, tenant) = (desktop.instance_id, placement.tenant_id);
-        if !self.provisioned(instance, tenant).await {
-            step(WakeStep::Verifying);
-            let attested = self.verify_host(&desktop).await?;
+        let provisioned = async {
+            let provisioned = self.provisioned(instance, tenant).await;
+            if !provisioned {
+                step(WakeStep::Verifying);
+            }
+            provisioned
+        };
+        let (provisioned, attested) =
+            future::join(provisioned, self.verify_host(&desktop)).await;
+        if !provisioned {
+            let attested = attested?;
 
             step(WakeStep::Provisioning);
             self.provision(home, &desktop, &placement, &attested)
