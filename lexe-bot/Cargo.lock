@@ -1970,6 +1970,8 @@ dependencies = [
  "lexe-bot-client",
  "lexe-bot-core",
  "serde_json",
+ "tracing",
+ "tracing-subscriber",
  "ts-rs",
  "wasm-bindgen",
  "wasm-bindgen-futures",

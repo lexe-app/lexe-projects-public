@@ -625,6 +625,8 @@ impl Ctx {
         let mut flow_sent = None;
         // When the start over that this session sent was asked.
         let mut sent_start_over = None;
+        // Whether the home has streamed anything this session.
+        let mut streamed = false;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
@@ -647,6 +649,14 @@ impl Ctx {
                             event,
                             ClientEvent::Open | ClientEvent::Paired
                         );
+                        let delta = matches!(
+                            event,
+                            ClientEvent::Message(ToClient::Delta { .. })
+                        );
+                        if delta && !streamed {
+                            streamed = true;
+                            tracing::info!("First words from home {home}");
+                        }
                         self.on_event(home, &mut session, event);
                         // A start over asked while the session was closed.
                         if opened && sent_start_over.is_none() {
@@ -799,6 +809,7 @@ impl Ctx {
         };
         match event {
             ClientEvent::Open | ClientEvent::Paired => {
+                tracing::info!("Opened the session with home {home}");
                 if self.is_cloud(home) {
                     self.keep_deposit();
                 }

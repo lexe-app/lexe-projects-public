@@ -9,10 +9,20 @@ use futures_util::StreamExt;
 use lexe_bot_client::{client, credit, intent::Intent, password, qr};
 use wasm_bindgen::prelude::*;
 
+#[cfg(target_arch = "wasm32")]
+mod logs;
+
 /// The types of every intent, update and view model, which a test generates
 /// from the Rust types and keeps current.
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = include_str!("types.ts");
+
+/// Runs as the module loads.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(start)]
+fn start() {
+    logs::init();
+}
 
 /// A client: send it the user's intents, and subscribe to its updates.
 #[wasm_bindgen]

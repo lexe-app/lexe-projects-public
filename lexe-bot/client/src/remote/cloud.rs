@@ -332,12 +332,13 @@ impl Ctx {
         home: HomeId,
         make: bool,
     ) -> Result<Woken, TaskError> {
-        let mut woke_at = self.platform.now_ms();
+        let began = self.platform.now_ms();
+        let mut woke_at = began;
         // A home whose session is open is up, as one that started meanwhile.
         if self.is_online(home) {
             return Ok(Woken::Up);
         }
-        let step = |step| self.wake_step(home, step);
+        let step = |step| self.wake_step(home, step, began);
 
         step(WakeStep::Placing);
         let token = self.token().await?;
@@ -422,12 +423,14 @@ impl Ctx {
         Ok(Woken::Up)
     }
 
-    /// Shows `step` of a wake of `home`, unless its session is open, which
-    /// says more.
-    fn wake_step(&self, home: HomeId, step: WakeStep) {
+    /// Shows `step` of a wake of `home` that began at `began`, in unix
+    /// milliseconds, unless its session is open, which says more.
+    fn wake_step(&self, home: HomeId, step: WakeStep, began: u64) {
+        let ms = self.platform.now_ms().saturating_sub(began);
         self.update_account(|account| {
             let shown = account.state.home_states.get(&home);
             if !matches!(shown, Some(HomeState::Online { .. })) {
+                tracing::info!("Waking home {home}: {step:?} at {ms} ms");
                 let waking = HomeState::Waking { step };
                 account.state.set_home_state(home, waking);
             }
