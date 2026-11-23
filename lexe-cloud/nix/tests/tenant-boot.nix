@@ -3,14 +3,16 @@
 # LUKS2 files here, made, opened and mounted as hostd does
 # (`hostd/src/storage.rs`), then its container's unit. Checks that the
 # start leaves the slot's routing in place and what the tenant serves
-# listening, and that the stop needs no SIGKILL, and prints how long each
-# step took, the CPU the start used, and the container's boot as its
-# systemd saw it.
+# listening, that a notification shows on its desktop, and that the stop
+# needs no SIGKILL, and prints how long each step took, the CPU the start
+# used, and the container's boot as its systemd saw it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
   cryptsetup = lib.getExe pkgs.cryptsetup;
   mkfs = lib.getExe' pkgs.e2fsprogs "mkfs.ext4";
+  notifySend = lib.getExe' pkgs.libnotify "notify-send";
+  xdotool = lib.getExe pkgs.xdotool;
 
   # Prints `<step> <ms>` for each step of the script.
   timer = ''
@@ -190,6 +192,22 @@ in
         print(host.succeed(f"{run} systemd-analyze critical-chain --no-pager"))
 
 
+    # The agent's notification shows on the desktop, sent from outside the
+    # session as its tools would, and no service of the session's bus has
+    # failed for want of the display.
+    def notify():
+        agent = (
+            f"lexe-cloud-tenant run {slot} --uid=agent --setenv=DISPLAY=:1"
+            " --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus --"
+        )
+        host.succeed(f"{agent} ${notifySend} lexe.cloud 'A notification'")
+        host.succeed(
+            f"{agent} timeout 30 ${xdotool} search --sync --onlyvisible --class xfce4-notifyd"
+        )
+        journal = host.succeed(f"lexe-cloud-tenant run {slot} -- journalctl -b --no-pager")
+        assert "cannot open display" not in journal
+
+
     # Stops it within its unit's TimeoutStopSec, 15 s, and so without
     # killing it, as hostd does as the tenant sleeps.
     def sleep(n):
@@ -205,6 +223,7 @@ in
 
     with subtest("a tenant boots on new volumes"):
         boot(1)
+        notify()
         sleep(1)
 
     with subtest("and again on the same ones"):

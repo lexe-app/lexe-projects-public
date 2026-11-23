@@ -42,30 +42,29 @@ let
     ];
   };
 
-  # Stops the session's programs while their display and session bus are
-  # up. systemd alone would signal every process at once, and again when
-  # the main script exits: Brave aborts as its bus goes away, or dies at the
-  # second SIGTERM before it has saved, and starts next time as after a
-  # crash. Each program gets one SIGTERM, and a SIGCONT in case it is
-  # stopped, then 5 s to exit before SIGKILL; systemd stops Xvnc and the
-  # bus after.
+  # Stops the session's programs while their display is still up; their
+  # bus is the user manager's, and outlives the unit. systemd alone would
+  # signal every process at once, and again when the main script exits:
+  # Brave dies at the second SIGTERM before it has saved, and starts next
+  # time as after a crash. Each program gets one SIGTERM, and a SIGCONT in
+  # case it is stopped, then 5 s to exit before SIGKILL; systemd stops Xvnc
+  # after.
   stopSession = pkgs.writeShellScript "lexe-cloud-desktop-stop" ''
     read -r cgroup < /proc/self/cgroup
     procs=/sys/fs/cgroup''${cgroup#0::}/cgroup.procs
 
-    # The unit's processes but Xvnc, the bus, the main script and this one.
+    # The unit's processes but Xvnc, the main script and this one.
     programs() {
       local pid pids comm
       mapfile -t pids < "$procs"
       for pid in "''${pids[@]}"; do
         case $pid in "$$" | "$BASHPID" | "$MAINPID") continue ;; esac
         read -r comm < "/proc/$pid/comm" || continue
-        case $comm in Xvnc | dbus-daemon) ;; *) echo "$pid" ;; esac
+        [[ $comm == Xvnc ]] || echo "$pid"
       done 2>/dev/null
     }
 
-    # Each is asked once, as are those that start meanwhile: the bus starts
-    # services on demand.
+    # Each is asked once, as are those that start meanwhile.
     declare -A asked
     for _ in {1..50}; do
       pids=$(programs)
@@ -159,10 +158,12 @@ in
   '';
 
   # Xvnc on :1 and port 5901, without authentication since only hostd
-  # reaches it, and an Xfce session on it. Xvnc shares the clipboard with
-  # the viewer, but not the primary selection: selecting text is not
-  # copying it. A paste from the viewer still sets both, for programs that
-  # paste the primary selection.
+  # reaches it, and an Xfce session on it. The session's bus is the agent's
+  # user bus, PipeWire's too: each of its services runs once, with the
+  # session's display, and the agent's programs outside the session reach
+  # them. Xvnc shares the clipboard with the viewer, but not the primary
+  # selection: selecting text is not copying it. A paste from the viewer
+  # still sets both, for programs that paste the primary selection.
   systemd.services.lexe-cloud-desktop = {
     description = "lexe.cloud desktop (Xvnc on :5901 + Xfce)";
     wantedBy = [ "multi-user.target" ];
@@ -186,6 +187,7 @@ in
       # The session needs a login shell's environment (PATH, XDG_*).
       . ${config.system.build.setEnvironment}
       export DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/${toString uid}
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 
       # A launcher on the desktop, put there once. Copies from before 0.0.12
       # get the keys for its busy pointer. Homes from 0.0.1 also have its
@@ -210,10 +212,10 @@ in
         ${lib.getExe pkgs.xdpyinfo} >/dev/null 2>&1 && break
         sleep 0.2
       done
-      # No `--exit-with-session`: the unit ends the bus with the rest, and
-      # the watcher it starts can hold a stop for 3 s.
-      ${lib.getExe' pkgs.dbus "dbus-launch"} \
-        ${lib.getExe' pkgs.xfce4-session "xfce4-session"} &
+      # The services the bus starts, xfce4-notifyd among them, run in the
+      # user manager, which has no display of its own.
+      ${lib.getExe' pkgs.dbus "dbus-update-activation-environment"} --systemd DISPLAY
+      ${lib.getExe' pkgs.xfce4-session "xfce4-session"} &
       wait "$xvnc"
     '';
   };
