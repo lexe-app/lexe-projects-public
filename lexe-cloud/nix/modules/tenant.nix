@@ -110,6 +110,11 @@ in
     linger = true;
   };
   security.sudo.wheelNeedsPassword = false;
+  # The users are made by userborn as the container boots, not by
+  # activation's Perl, which spent 1.4 s of each start in the tenant-boot
+  # check's VM, against userborn's 0.4 to 0.9 s. It makes no /etc/subuid,
+  # whose ranges, from uid 100000, the container's 65536 uids can't map.
+  services.userborn.enable = true;
 
   # eth0's static address comes from the host, and so does the nameserver
   # resolved uses: the host's resolver, at the gateway.
