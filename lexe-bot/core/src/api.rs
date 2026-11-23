@@ -46,6 +46,7 @@
 //! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
 //! - `PUT /v1/home/busy`, agent: a [`HomeStartRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
+//! - `POST /v1/home/timings`, agent alone: [`StartTimings`] → [`Empty`].
 //! - `POST /v1/home/connect`, agent: [`HomeConnectRequest`] →
 //!   [`HomeConnectResponse`].
 //! - `GET /v1/home/connect?home=<id>&state=<hex>` ([`HomeConnectQuery`]),
@@ -1229,6 +1230,51 @@ pub struct AlarmRequest {
 pub struct UsageReport {
     pub home: HomeId,
     pub models: BTreeMap<ModelId, Usage>,
+}
+
+/// `POST /v1/home/timings`: how long a cloud home's start took, which it
+/// reports once, for the backend to log, so that a slow wake can be
+/// explained. Each step is the milliseconds from the start to the step,
+/// under [`Self::MAX_MS`], or `None` if the report went before it.
+///
+/// It carries numbers only, nothing of a chat, a request or a response,
+/// and must never carry more.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StartTimings {
+    pub home: HomeId,
+    /// The log was open and caught up.
+    pub caught_up_ms: Option<u32>,
+    /// The backend answered `home/start`.
+    pub started_ms: Option<u32>,
+    /// The computer first answered.
+    pub computer_ms: Option<u32>,
+    /// The log was checked against the mark on the computer.
+    pub checked_ms: Option<u32>,
+    /// Whether the check found a mark.
+    pub mark_found: Option<bool>,
+    /// The start's first turn asked its model.
+    pub asked_ms: Option<u32>,
+    /// That turn's first token came.
+    pub first_token_ms: Option<u32>,
+}
+
+impl StartTimings {
+    /// Each step is under it: an hour.
+    pub const MAX_MS: u32 = 60 * 60 * 1000;
+
+    /// The report of `home` before any step.
+    pub fn new(home: HomeId) -> Self {
+        Self {
+            home,
+            caught_up_ms: None,
+            started_ms: None,
+            computer_ms: None,
+            checked_ms: None,
+            mark_found: None,
+            asked_ms: None,
+            first_token_ms: None,
+        }
+    }
 }
 
 // --- Admin --- //
