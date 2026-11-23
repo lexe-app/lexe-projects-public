@@ -484,11 +484,14 @@ directory whenever the user is logged in, and starts it again 30 s after it
 fails: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
 goes to `lexebot.log` in the state directory, and a systemd user unit in
 `~/.config/systemd/user` on Linux, whose output goes to the journal.
-The service runs `lexebot` by the path it was invoked as, made absolute with
-its links kept, so that it follows a package manager's link through an
-upgrade, and with the installer's `PATH`, so that the agent's commands find
-the user's tools; `lexebot status` says when that path is gone, and install
-again after moving `lexebot`.
+The service runs a release from lexe.bot's installer by its link,
+`~/.local/bin/lexebot`, which `lexebot update` moves to each release it
+installs, and any other `lexebot` by the path it was invoked as, made
+absolute with its links kept, so that it follows a package manager's link
+through an upgrade.
+It runs with the `PATH` that `lexebot install` ran with, so that the agent's
+commands find the user's tools; `lexebot status` says when its program is
+gone, and install again after moving `lexebot`.
 `--service` names it, `bot.lexe.lexebot` on macOS and `lexebot` on Linux
 unless given, so that two homes can have two; the state directory records
 the name, which `uninstall`, `logout` and `status` then use, and a new

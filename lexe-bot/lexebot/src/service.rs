@@ -14,7 +14,11 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 
-use crate::start::{self, MachineFiles};
+use crate::{
+    release,
+    start::{self, MachineFiles},
+    update::Layout,
+};
 
 /// A machine home's user service, by its name.
 pub struct Service {
@@ -263,18 +267,27 @@ impl Service {
 }
 
 impl Unit {
-    /// `lexebot run` of this binary, for the home at `state_dir`. The binary
-    /// is named as the user invoked it, made absolute with its links kept,
-    /// so that the service follows a package manager's link to whatever
-    /// version it points to after an upgrade.
+    /// `lexebot run` of this binary, for the home at `state_dir`.
+    ///
+    /// A release that runs from lexe.bot's installer's layout is named by
+    /// the installer's link, which `lexebot update` moves to each release
+    /// it installs. Any other binary is named as the user invoked it, made
+    /// absolute with its links kept, so that the service follows a package
+    /// manager's link to whatever version it points to after an upgrade.
     pub fn this(state_dir: &Path) -> anyhow::Result<Self> {
         let exe =
             env::current_exe().context("Failed to find lexebot's binary")?;
-        let path = env::var_os("PATH");
-        let invoked = env::args_os().next().and_then(|arg0| {
-            helpers::invoked(Path::new(&arg0), path.as_deref(), &exe)
+        let installed = release::this().and_then(|this| {
+            let layout = Layout::of_user().ok()?;
+            layout.runs(&exe, &this.name()).then_some(layout.link)
         });
-        Self::running(&invoked.unwrap_or(exe), state_dir)
+        let path = env::var_os("PATH");
+        let invoked = || {
+            let arg0 = env::args_os().next()?;
+            helpers::invoked(Path::new(&arg0), path.as_deref(), &exe)
+        };
+        let program = installed.or_else(invoked).unwrap_or(exe);
+        Self::running(&program, state_dir)
     }
 
     /// `lexebot run` of `program`, for the home at `state_dir`, with this
