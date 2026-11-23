@@ -27,7 +27,7 @@ use crate::{
     hub::{ClientId, Hub},
     in_use::InUse,
     lanes::LaneKey,
-    log::{AppendError, HomeLog},
+    log::{Append, AppendError, HomeLog},
     mark::Marks,
     pairing::Pairing,
     plan::{Answers, Rules},
@@ -123,17 +123,15 @@ impl Home {
         }
     }
 
-    /// Writes what a new chat starts from, if the log has another.
-    pub async fn save_prompt(&self) -> Result<(), AppendError> {
+    /// Hands the writer what a new chat starts from, if the log has
+    /// another, and returns the wait for the log to take it.
+    pub async fn save_prompt(&self) -> Result<Append, AppendError> {
         let id = self.id();
-        if self
+        let saved = self
             .log
-            .read(|model| model.prompt(&id) == Some(&self.prompt))
-        {
-            return Ok(());
-        }
-        let body = Body::Prompt(self.prompt.clone());
-        self.log.append(vec![body]).await.map(drop)
+            .read(|model| model.prompt(&id) == Some(&self.prompt));
+        let body = (!saved).then(|| Body::Prompt(self.prompt.clone()));
+        self.log.queue(body.into_iter().collect()).await
     }
 
     /// Writes a cloud home's mark where its log is now, waiting at most
@@ -231,8 +229,7 @@ impl Home {
     }
 
     /// Prefills the provider's cache for `chat`'s next turn, in the
-    /// background, unless the home halted or its log isn't checked yet:
-    /// then it asks its model nothing.
+    /// background, unless the home halted or its log isn't checked yet.
     pub fn prefill(self: &Arc<Self>, chat: ChatId) {
         if self.log.halted().is_some() || !self.log.is_checked() {
             return;

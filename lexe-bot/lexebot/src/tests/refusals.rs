@@ -25,7 +25,7 @@ fn ack(world: &World, re: RecordRef) -> Option<Outcome> {
     acks.into_iter().next()
 }
 
-fn refused(world: &World, re: RecordRef) -> bool {
+pub(super) fn refused(world: &World, re: RecordRef) -> bool {
     matches!(ack(world, re), Some(Outcome::Failed { .. }))
 }
 
@@ -207,7 +207,9 @@ async fn a_message_to_a_refused_fork_is_rejected() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_too_long_for_its_node_is_refused() {
     let mut world = World::new(HomeKind::Cloud).await;
-    let scripts = vec![vec![say("Hi")], vec![say("Still here")]];
+    // The long message's turn starts before the log refuses its node.
+    let scripts =
+        vec![vec![say("Hi")], vec![say("Lost")], vec![say("Still here")]];
     let (running, _) = world.start(scripts).await;
     let c = chat_id();
     let new = world.new_chat(c, "hi");

@@ -25,7 +25,7 @@ use lexe_bot_core::{
 use reqwest::{StatusCode, Url};
 use serde_json::json;
 
-use super::*;
+use super::{early::assert_marked_before, *};
 use crate::{
     connections::{ConnectionSource, Connections, TokenError},
     home::Home,
@@ -683,6 +683,111 @@ async fn a_halted_home_writes_no_vault() {
     assert!(disconnected.is_err());
     assert_eq!(world.backend.vault_puts(), 0);
     assert_eq!(world.vault(), (2, vault_of(&[&ada, &bob])));
+    running.stop().await;
+}
+
+// --- Before the check --- //
+
+/// A cloud home's world where Ada's mail is connected, whose computer is
+/// starting, and Ada's connection's entry.
+async fn waking() -> (World, FakeGoogle, OAuthEntry) {
+    let (world, google) = world().await;
+    let (entry, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&entry]));
+    world.write_as_home(vec![record]);
+    world.computer.set_state(ComputerState::Starting);
+    (world, google, entry)
+}
+
+/// A first request before the check waits for the home to learn its
+/// vault's tokens, so that neither it nor the words streamed carry one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_request_carries_no_vault_token() {
+    let (mut world, _google, entry) = waking().await;
+    let token = &entry.refresh_token;
+    world.backend.hold_vault_reads(true);
+    let reply = Reply::text(&format!("It is {token}"));
+    let endpoint = ScriptedEndpoint::start([reply]).await;
+    let running = world.start_tapped(&endpoint).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, &format!("My token is {token}"));
+    world
+        .until("the vault's read", |_| {
+            (world.backend.vault_reads() == 1).then_some(())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(endpoint.requests().is_empty());
+
+    let mut watcher = Watcher::new(&running, chat);
+    world.backend.hold_vault_reads(false);
+    world
+        .until("the first request", |_| {
+            (endpoint.requests().len() == 1).then_some(())
+        })
+        .await;
+    let request = endpoint.requests()[0].to_string();
+    assert!(!request.contains(token.as_str()));
+    assert!(request.contains("My token is [secret]"), "{request}");
+
+    world.computer.set_state(ComputerState::Ready);
+    world.answered(new).await;
+    assert_eq!(watcher.streamed(), "It is [secret]");
+    running.stop().await;
+}
+
+/// A first request goes with what the home knows when its vault's read
+/// fails, and the home goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_vault_read_holds_no_request() {
+    let (mut world, _google, _) = waking().await;
+    world.backend.refuse_vault_reads(1);
+    let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
+    let running = world.start_tapped(&endpoint).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "hi");
+    world
+        .until("the first request", |_| {
+            (endpoint.requests().len() == 1).then_some(())
+        })
+        .await;
+    assert_eq!(world.backend.vault_reads(), 1);
+
+    world.computer.set_state(ComputerState::Ready);
+    world.answered(new).await;
+    world.path_is(chat, &["user: hi", "assistant: Hi"]).await;
+    let mut client = Client::new(&running);
+    client.connections(ready()).await;
+    assert_eq!(world.backend.vault_reads(), 2);
+    running.stop().await;
+}
+
+/// A first response that calls a connection's tool before the check runs
+/// it only once checked, and after the home marks the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_mail_search_runs_once_checked() {
+    let (mut world, google, _) = waking().await;
+    let replies = [
+        Reply::calls("", &[("r1", "search_mail", "{}")]),
+        Reply::text("Searched"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "Any mail?");
+    world
+        .until("the first request", |_| {
+            (endpoint.requests().len() == 1).then_some(())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(google.calls().is_empty());
+    assert_eq!(endpoint.requests().len(), 1);
+
+    world.computer.set_state(ComputerState::Ready);
+    world.answered(new).await;
+    assert!(!google.calls().is_empty());
+    assert_marked_before(&world, &chat, "r1");
     running.stop().await;
 }
 

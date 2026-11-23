@@ -155,9 +155,11 @@ record's sequence number and a hash chained through every record to it,
 signed with a key derived from the agent secret.
 It writes the mark before it runs a tool, as a machine home's replica holds
 the call by then, and as it stops; starting over writes both slots empty.
-As it starts, it runs nothing, and shows its computer as starting, until
-the computer answers: then it halts unless the log reaches the mark and
-hashes to it there.
+As it starts, it writes nothing and runs no tool, and shows its computer
+as starting, until the computer answers: then it halts unless the log
+reaches the mark and hashes to it there.
+Meanwhile a turn may ask the model for its first response, built from the
+log as read, and stream the words, but stores none of it before the check.
 A computer with no mark that verifies starts it as a new reader.
 A backend whose reads don't go on from that record without a gap, or whose
 live log sends what isn't a record or a keepalive, is broken: the home

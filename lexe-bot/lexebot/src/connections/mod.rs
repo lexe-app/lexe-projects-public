@@ -326,6 +326,8 @@ pub struct Connections {
     refreshes: Mutex<BTreeMap<ConnectionId, Arc<tokio::sync::Mutex<()>>>>,
     /// The open flows, to cancel.
     flows: Mutex<BTreeMap<ConnectFlowId, AbortHandle>>,
+    /// Whether [`Self::learn_tokens`] has ended.
+    learned: watch::Sender<bool>,
 }
 
 /// The vault, as the home holds it.
@@ -487,6 +489,7 @@ impl Connections {
         key: VaultKey,
         providers: Vec<Arc<dyn OAuthProvider>>,
     ) -> Self {
+        let learned = watch::channel(absent.is_some()).0;
         let vault = match absent {
             Some(why) => VaultState::Absent { why },
             None => VaultState::Unread,
@@ -504,7 +507,31 @@ impl Connections {
             tokens: Mutex::new(BTreeMap::new()),
             refreshes: Mutex::new(BTreeMap::new()),
             flows: Mutex::new(BTreeMap::new()),
+            learned,
         }
+    }
+
+    /// Learns the tokens of the vault that `read` holds, read at the home's
+    /// start, so that a turn before [`Self::start`] sends none of them out.
+    /// It changes no connection. The read comes before the log is checked,
+    /// but a vault that the check would reject only widens the scrub, which
+    /// is harmless. If the read failed, the tokens stay unknown until the
+    /// start.
+    pub(crate) fn learn_tokens(&self, read: Result<VaultResponse, String>) {
+        let vault =
+            read.and_then(|read| self.unseal(read).map_err(|e| e.to_string()));
+        match vault {
+            Ok(vault) => self.learn(&vault),
+            Err(e) => tracing::warn!("Failed to learn the vault's tokens: {e}"),
+        }
+        self.learned.send_replace(true);
+    }
+
+    /// Resolves once the home has learned the vault's tokens, or failed to,
+    /// or keeps no vault.
+    pub(crate) async fn tokens_learned(&self) {
+        let mut learned = self.learned.subscribe();
+        let _ = learned.wait_for(|learned| *learned).await;
     }
 
     /// What clients are told, as it changes.
@@ -781,17 +808,10 @@ impl Connections {
 
     /// The vault `read` holds, learning its tokens as secrets.
     fn open(&self, read: VaultResponse) -> VaultState {
-        let VaultResponse { version, sealed } = read;
-        let opened = match sealed {
-            None if version == 0 => Ok(Vault::default()),
-            None => Err(VaultError::Malformed),
-            Some(SealedVault(sealed)) => self.key.open(version, &sealed),
-        };
-        match opened {
+        let version = read.version;
+        match self.unseal(read) {
             Ok(vault) => {
-                for entry in helpers::entries(&vault) {
-                    self.secrets.add(&entry.refresh_token);
-                }
+                self.learn(&vault);
                 VaultState::Open { version, vault }
             }
             Err(e) => {
@@ -808,6 +828,24 @@ impl Connections {
                     why: why.to_owned(),
                 }
             }
+        }
+    }
+
+    /// The vault that `read` holds.
+    fn unseal(&self, read: VaultResponse) -> Result<Vault, VaultError> {
+        let VaultResponse { version, sealed } = read;
+        match sealed {
+            None if version == 0 => Ok(Vault::default()),
+            None => Err(VaultError::Malformed),
+            Some(SealedVault(sealed)) => self.key.open(version, &sealed),
+        }
+    }
+
+    /// Learns `vault`'s tokens as secrets, which nothing the home sends out
+    /// carries.
+    fn learn(&self, vault: &Vault) {
+        for entry in helpers::entries(vault) {
+            self.secrets.add(&entry.refresh_token);
         }
     }
 

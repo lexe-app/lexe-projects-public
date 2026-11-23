@@ -165,6 +165,10 @@ struct Fake {
     lose_vault_answers: AtomicUsize,
     /// How many reads of a vault came.
     vault_reads: AtomicUsize,
+    /// Whether reads of a vault wait to go on.
+    vault_read_hold: watch::Sender<bool>,
+    /// How many reads of a vault to answer 503.
+    refuse_vault_reads: AtomicUsize,
     /// How many writes of a vault came, answered or not.
     vault_puts: AtomicUsize,
     /// How to refuse the next flow opened, if at all.
@@ -283,6 +287,8 @@ impl FakeBackend {
             vault_refusals: Mutex::default(),
             lose_vault_answers: AtomicUsize::new(0),
             vault_reads: AtomicUsize::new(0),
+            vault_read_hold: watch::channel(false).0,
+            refuse_vault_reads: AtomicUsize::new(0),
             vault_puts: AtomicUsize::new(0),
             refuse_flow: Mutex::new(None),
         });
@@ -650,6 +656,16 @@ impl FakeBackend {
     /// How many reads of a vault came.
     pub fn vault_reads(&self) -> usize {
         self.state.vault_reads.load(Ordering::SeqCst)
+    }
+
+    /// Holds each read of a vault, or with `false` lets them go on.
+    pub fn hold_vault_reads(&self, hold: bool) {
+        self.state.vault_read_hold.send_replace(hold);
+    }
+
+    /// Answers the next `reads` reads of a vault 503.
+    pub fn refuse_vault_reads(&self, reads: usize) {
+        self.state.refuse_vault_reads.store(reads, Ordering::SeqCst);
     }
 
     /// How many writes of a vault came, answered or not.
@@ -1371,6 +1387,11 @@ async fn vault(
         return unauthorized();
     }
     fake.vault_reads.fetch_add(1, Ordering::SeqCst);
+    let mut held = fake.vault_read_hold.subscribe();
+    let _ = held.wait_for(|held| !*held).await;
+    if take(&fake.refuse_vault_reads) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    }
     Json(fake.inner.lock().unwrap().vault(&home)).into_response()
 }
 

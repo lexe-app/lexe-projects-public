@@ -8,6 +8,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::{self, Future},
+    mem,
     pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -32,7 +33,7 @@ use tokio::{
 use crate::{
     connections::tools,
     home::Home,
-    log::AppendError,
+    log::{Append, AppendError},
     mark::Marks,
     plan::{self, Answers, Plan, Rules, TurnPlan},
     schedule,
@@ -43,20 +44,28 @@ use crate::{
 /// A lane: a chat's, or `None` for the requests about no chat.
 pub type LaneKey = Option<ChatId>;
 
-/// Starts a lane for each lane with pending work, from when the log is
-/// checked for as long as the home runs, then waits for the lanes to
-/// finish. First it saves what a new chat starts from.
+/// Starts a lane for each lane with pending work, for as long as the home
+/// runs, then waits for the lanes to finish. First it hands the writer what
+/// a new chat starts from, ahead of every lane's records.
+///
+/// A chat's lane starts at once, before the log is checked against the
+/// home's mark, so that a waking home asks its model while its computer
+/// starts. Until the check, a lane only starts a turn, and the turn stores
+/// nothing, runs no tool and moves no mark. Everything else waits for the
+/// check.
 pub async fn dispatch(home: Arc<Home>) {
-    if home.log.checked().await.is_err() {
+    let Ok(saving) = home.save_prompt().await else {
         return;
-    }
-    match home.save_prompt().await {
-        Ok(()) | Err(AppendError::Halted(_) | AppendError::Stopped) => (),
-        Err(error) =>
-            tracing::warn!("Failed to save the opening prompt: {error}"),
-    }
-    let mut applied = home.log.subscribe();
+    };
     let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        match saving.await {
+            Ok(_) | Err(AppendError::Halted(_) | AppendError::Stopped) => (),
+            Err(error) =>
+                tracing::warn!("Failed to save the opening prompt: {error}"),
+        }
+    });
+    let mut applied = home.log.subscribe();
     while !home.stopping() && home.log.halted().is_none() {
         let keys = home.log.read(|model| {
             model
@@ -99,8 +108,12 @@ pub async fn dispatch(home: Arc<Home>) {
     while tasks.join_next().await.is_some() {}
 }
 
-/// Answers the requests about no chat until none is pending.
+/// Answers the requests about no chat until none is pending, once the log
+/// is checked.
 async fn routine_lane(home: &Home) -> Result<(), AppendError> {
+    if home.log.checked().await.is_err() {
+        return Ok(());
+    }
     while !home.stopping() && home.log.halted().is_none() {
         let next = home.log.read(|model| {
             model
@@ -174,6 +187,16 @@ impl ChatLane {
     }
 
     async fn run(mut self) -> Result<(), AppendError> {
+        let ran = self.take_requests().await;
+        // However the lane ends, as at a halt mid-turn, it leaves no run
+        // shown, nor what the run streamed.
+        self.home.hub.set_run(self.chat, RunState::Idle, None);
+        ran
+    }
+
+    /// Takes the chat's requests until none is pending, or the home stops
+    /// or halts.
+    async fn take_requests(&mut self) -> Result<(), AppendError> {
         while !self.home.stopping() && self.home.log.halted().is_none() {
             let rules = Rules::of(&self.home);
             let next = self.home.log.read_moves(|model, moves| {
@@ -188,22 +211,26 @@ impl ChatLane {
                 self.wait(None).await?;
                 continue;
             }
+            // Before the log is checked, a step that writes waits for the
+            // check, then the lane plans again.
+            let checked = self.home.log.is_checked();
             let requests = next.requests();
             let result = match next {
                 Plan::Done => break,
                 Plan::Wait { suspended } => match self.offer_approval() {
+                    Some(_) if !checked => self.home.log.checked().await,
                     Some(approve) => {
                         let chat = Some(self.chat);
                         self.home.request(chat, approve).await.map(drop)
                     }
                     None => self.wait(suspended).await,
                 },
+                Plan::Answer(_) if !checked => self.home.log.checked().await,
                 Plan::Answer(answers) => self.home.answer(answers).await,
                 Plan::Turn(turn) => self.run_turn(*turn).await,
             };
             settle(&self.home, requests, result).await?;
         }
-        self.home.hub.set_run(self.chat, RunState::Idle, None);
         Ok(())
     }
 
@@ -239,31 +266,34 @@ impl ChatLane {
 
     /// Runs the chat's open turn to its end: prepares it, hands it the
     /// steers and the approval it takes, and stops it when asked.
+    ///
+    /// The preparation goes to the writer, and the turn starts at once on
+    /// what the preparation will leave, which its sink stores nothing
+    /// before.
     async fn run_turn(&mut self, plan: TurnPlan) -> Result<(), AppendError> {
+        let (home, chat) = (self.home.clone(), self.chat);
+        let rules = Rules::of(&home);
+        let turn = home
+            .log
+            .read(|model| plan.turn(model, &rules, chat, &home.prompt));
         let TurnPlan {
             opener,
             prepare,
             approval,
             steers,
         } = plan;
-        let (home, chat) = (self.home.clone(), self.chat);
         // In use until it ends, or waits at its gate.
         let _running = home.in_use.turn();
         // Stops sent before the turn began stop nothing.
         while self.stops.try_recv().is_ok() {}
-        if !prepare.is_empty() {
-            let nodes = prepare
-                .iter()
-                .filter_map(|body| match body {
-                    Body::Node(node) => Some(node.id),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            home.log.append(prepare).await?;
-            for node in nodes {
-                home.hub.finish(chat, node);
-            }
-        }
+        let nodes = prepare
+            .iter()
+            .filter_map(|body| match body {
+                Body::Node(node) => Some(node.id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let preparing = home.log.queue(prepare).await?;
         home.hub.set_run(chat, RunState::Thinking, None);
 
         let (mut ctl, handle) = TurnControl::new();
@@ -280,15 +310,13 @@ impl ChatLane {
             in_flight: None,
             streams: HashMap::new(),
             first_token: FirstToken::Unasked,
+            preparation: Preparation::Queued(preparing, nodes),
         };
-        let turn = home
-            .log
-            .read(|model| home.turn(model, &chat, Some(&opener)));
-        let rules = Rules::of(&home);
         let mut refused = BTreeSet::new();
         // A change being answered, polled beside the turn, so that neither
-        // waits on the other.
+        // waits on the other. A change waits for the check.
         let mut answering = None::<Answering>;
+        let mut checked = home.log.is_checked();
         let mut interrupted = false;
         let end = {
             let run =
@@ -306,6 +334,16 @@ impl ChatLane {
                         // Another change may wait already.
                         self.applied.mark_changed();
                     }
+                    passed = home.log.checked(), if !checked => {
+                        checked = true;
+                        match passed {
+                            // A change may have waited for the check.
+                            Ok(()) => self.applied.mark_changed(),
+                            // A halted home's turn stores nothing, so it
+                            // ends at once.
+                            Err(_) => handed.interrupt(),
+                        }
+                    }
                     _ = self.applied.changed() => {
                         let (more, deleted) = home.log.read(|model| {
                             let steered = &handed.steered;
@@ -313,7 +351,12 @@ impl ChatLane {
                             let more = plan::steers(
                                 model, &rules, chat, &opener, steered, rng,
                             );
-                            (more, model.chat(&chat).is_none())
+                            // A new chat is absent until its preparation
+                            // shows, but only a deletion cancels its opener.
+                            let open = model
+                                .pending(&home.id())
+                                .any(|pending| pending.re == opener.re);
+                            (more, model.chat(&chat).is_none() && !open)
                         });
                         // A deleted chat's turn writes nothing more.
                         if deleted {
@@ -329,7 +372,8 @@ impl ChatLane {
                                 !change.requests().any(|re| refused.contains(&re))
                             })
                         });
-                        if let Some(change) = change.filter(|_| answering.is_none()) {
+                        let free = checked && answering.is_none();
+                        if let Some(change) = change.filter(|_| free) {
                             let requests = change.requests().collect::<Vec<_>>();
                             let home = home.clone();
                             answering = Some(Box::pin(async move {
@@ -352,14 +396,25 @@ impl ChatLane {
         }
         // The user's stop, even one handed to a turn as it reached its gate,
         // stops it, and detaches its waits: the log takes what is on its
-        // way, if it ever shows, and the watchers hear of the stopped node
-        // then.
+        // way, if it ever shows, and the watchers hear of its nodes then.
         if *handed.stopped.borrow() {
             drop(answering);
-            if let Some((item, _)) = sink.in_flight.take() {
-                tokio::spawn(helpers::announce(home.clone(), chat, item));
+            let prepared = match sink.preparation {
+                Preparation::Queued(_, nodes) => nodes,
+                _ => Vec::new(),
+            };
+            let item = sink.in_flight.take().map(|(item, _)| item);
+            for node in prepared.into_iter().chain(item) {
+                tokio::spawn(helpers::announce(home.clone(), chat, node));
             }
             return self.end_stopped(opener.re).await;
+        }
+        // A turn whose preparation the log refused ends with the refusal.
+        // Its run goes idle first, so that watchers drop what it streamed.
+        sink.prepare().await;
+        if let Preparation::Refused(error) = sink.preparation {
+            home.hub.set_run(chat, RunState::Idle, None);
+            return Err(error);
         }
         // A change still being answered may be on its way to the log, ahead
         // of the turn's ack.
@@ -522,6 +577,15 @@ struct ChatSink {
     /// Each field of each item streaming, scrubbed as it goes.
     streams: HashMap<(NodeId, DeltaField), Streamed>,
     first_token: FirstToken,
+    preparation: Preparation,
+}
+
+/// What became of a turn's preparation.
+enum Preparation {
+    /// On its way to the log, with the nodes it writes.
+    Queued(Append, Vec<NodeId>),
+    Taken,
+    Refused(AppendError),
 }
 
 /// Where a turn is in its wait for the model's first token, so that the
@@ -537,16 +601,20 @@ type Answering = Pin<
     Box<dyn Future<Output = (Vec<RecordRef>, Result<(), AppendError>)> + Send>,
 >;
 
-/// An append, on its way.
-type Append =
-    Pin<Box<dyn Future<Output = Result<Vec<RecordRef>, AppendError>> + Send>>;
-
 #[async_trait]
 impl TurnSink for ChatSink {
+    /// Until the log is checked and has the turn's preparation, only the
+    /// turn's first ask for a response goes out, built from the log as
+    /// read. Every ask waits for the vault's tokens, so that the scrub
+    /// knows them.
     async fn asking(&mut self, ask: Ask) -> Result<(), SinkError> {
-        if ask == Ask::Response
-            && let FirstToken::Unasked = self.first_token
-        {
+        let first = ask == Ask::Response
+            && matches!(self.first_token, FirstToken::Unasked);
+        if !first {
+            self.ready().await?;
+        }
+        self.home.connections.tokens_learned().await;
+        if first {
             let chat = self.chat;
             tracing::info!("Asked the model for chat {chat}");
             self.first_token = FirstToken::Asked(Instant::now());
@@ -585,6 +653,10 @@ impl TurnSink for ChatSink {
         if self.home.stopping() {
             return Err(SinkError("The home is stopping".to_owned()));
         }
+        // Nothing of the turn is stored until the log is checked and has
+        // the turn's preparation, whose head is the node's parent. A stop
+        // before the check leaves the item unstored.
+        self.ready().await?;
         // What the item's streams held back goes out, and nothing of it
         // carries a secret.
         let secrets = &self.home.secrets;
@@ -641,7 +713,7 @@ impl TurnSink for ChatSink {
                 }
             }
         };
-        stored.map_err(|error| SinkError(error.to_string()))?;
+        stored.map_err(helpers::unstored)?;
         self.home.hub.finish(self.chat, item);
         if let Some(run) = run {
             self.home.hub.set_run(self.chat, run, None);
@@ -656,6 +728,50 @@ impl TurnSink for ChatSink {
 }
 
 impl ChatSink {
+    /// Waits until the log is checked and has taken the turn's
+    /// preparation. Fails as [`Self::checked`] does, or if the log refuses
+    /// the preparation.
+    async fn ready(&mut self) -> Result<(), SinkError> {
+        self.checked().await?;
+        self.prepare().await;
+        match &self.preparation {
+            Preparation::Refused(error) => Err(helpers::unstored(error)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Waits until the log is checked. Fails if the home halts or stops, or
+    /// the user stops the turn, first.
+    async fn checked(&mut self) -> Result<(), SinkError> {
+        let mut stopped = self.stopped.clone();
+        tokio::select! {
+            biased;
+            checked = self.home.log.checked() =>
+                checked.map_err(helpers::unstored),
+            _ = stopped.wait_for(|stopped| *stopped) =>
+                Err(SinkError("The turn was stopped".to_owned())),
+        }
+    }
+
+    /// Waits for the log to take the turn's preparation or refuse it, if
+    /// it hasn't yet, and tells the watchers of the nodes it took.
+    async fn prepare(&mut self) {
+        let Preparation::Queued(append, nodes) = &mut self.preparation else {
+            return;
+        };
+        let stored = append.await;
+        let nodes = mem::take(nodes);
+        self.preparation = match stored {
+            Ok(_) => {
+                for node in nodes {
+                    self.home.hub.finish(self.chat, node);
+                }
+                Preparation::Taken
+            }
+            Err(error) => Preparation::Refused(error),
+        };
+    }
+
     /// The run's state once `payload` is stored, if it changes.
     fn run_after(&self, payload: &Payload) -> Option<RunState> {
         if matches!(payload, Payload::ToolResult { .. }) {
@@ -672,6 +788,11 @@ impl ChatSink {
 
 mod helpers {
     use super::*;
+
+    /// Why the sink stores nothing: `error`, in the harness's terms.
+    pub(super) fn unstored(error: impl ToString) -> SinkError {
+        SinkError(error.to_string())
+    }
 
     /// Whether the harness runs a tool once `payload` is stored.
     pub(super) fn runs_a_tool(payload: &Payload) -> bool {

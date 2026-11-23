@@ -298,6 +298,13 @@ impl Running {
             .await
             .map_err(|e| helpers::failed_start(&backend, e))
             .context("Failed to sign in")?;
+        // A turn's first request may go before the log is checked, so a
+        // cloud home reads its vault beside the log's open, for the scrub to
+        // know the vault's tokens by then.
+        let reading = matches!(place, Place::Cloud { .. }).then(|| {
+            let backend = backend.clone();
+            tokio::spawn(async move { backend.vault(id).await })
+        });
 
         let pk = *home_key.public_key();
         let home_key_hex = hex::encode(home_key.expose_secret());
@@ -472,6 +479,22 @@ impl Running {
         // A machine home's disk is its user's own.
         if matches!(home.place, Place::Cloud { .. }) {
             serving.push(Task::spawn(helpers::measure_disk(home.clone())));
+        }
+        if let Some(reading) = reading {
+            serving.push(Task::spawn({
+                let home = home.clone();
+                async move {
+                    let read = match reading.await {
+                        Ok(read) => read.map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    home.connections.learn_tokens(read);
+                    let took = began.elapsed();
+                    tracing::info!(
+                        "The vault's read ended {took:?} into the start"
+                    );
+                }
+            }));
         }
         // Squaring the vault needs the log caught up, as it was at open, and
         // checked.
@@ -818,7 +841,7 @@ mod helpers {
     }
 
     /// The computer's state as the clients see it: starting until the log
-    /// is checked against the home's mark, which every turn waits for.
+    /// is checked against the home's mark, which every tool waits for.
     pub(super) fn computer_shown(
         log: &HomeLog,
         computer: &dyn Computer,

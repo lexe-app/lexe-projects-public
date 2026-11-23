@@ -8,6 +8,7 @@ mod copies;
 mod credit;
 mod deleted;
 mod disk;
+mod early;
 mod files;
 mod forged;
 mod in_use;
@@ -55,7 +56,8 @@ use crate::{
     run::Running,
     start::{AnotherRuns, Start, TOOL_SERVER_PORT},
     test_utils::{
-        self, Account, Device, EndpointWiring, TestWiring, backend::FakeBackend,
+        self, Account, Device, EndpointWiring, TapWiring, TestWiring,
+        backend::FakeBackend,
     },
     vault::VaultKind,
 };
@@ -163,6 +165,18 @@ impl World {
     async fn start_agent(&self, endpoint: &ScriptedEndpoint) -> Running {
         let wiring = EndpointWiring {
             url: endpoint.url().to_owned(),
+            computer: self.computer.clone(),
+        };
+        Running::start(self.start_config().await, &wiring)
+            .await
+            .unwrap()
+    }
+
+    /// Starts the cloud home with the agent crate's own harness, whose
+    /// model is `endpoint` through the home's tap, as `lexebot run`'s is.
+    async fn start_tapped(&mut self, endpoint: &ScriptedEndpoint) -> Running {
+        self.account.provider_url = endpoint.url().to_owned();
+        let wiring = TapWiring {
             computer: self.computer.clone(),
         };
         Running::start(self.start_config().await, &wiring)

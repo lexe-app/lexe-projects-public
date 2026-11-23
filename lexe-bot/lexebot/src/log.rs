@@ -15,16 +15,20 @@
 //! replica. A machine home's replica holds what it read before it last
 //! stopped. A cloud home's mark, on its computer, holds how far it read,
 //! and the chained hash through there (`mark`): the home keeps that hash
-//! for each record it reads until it checks the mark, and runs and writes
-//! nothing before. A client can start a halted home over, which forgets
-//! its replica or its mark and reads the log anew.
+//! for each record it reads until it checks the mark. Before the check, it
+//! writes nothing and runs no tool. It may only ask its model for a turn's
+//! first response, built from the log as read, and stream the words. A
+//! client can start a halted home over, which forgets its replica or its
+//! mark and reads the log anew.
 
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{File, OpenOptions},
+    future::Future,
     io::{self, Read, Write},
     ops::Range,
     path::Path,
+    pin::Pin,
     sync::{Arc, Mutex, RwLock, Weak},
     time::{Duration, Instant},
 };
@@ -105,7 +109,18 @@ struct Batch {
     sent: Option<Sent>,
 }
 
-type Sent = oneshot::Sender<Result<(Range<u64>, Vec<[u8; 32]>), AppendError>>;
+type Sent = oneshot::Sender<Written>;
+type Written = Result<(Range<u64>, Vec<[u8; 32]>), AppendError>;
+
+/// A batch handed to the writer, for its appender to wait on.
+struct Queued {
+    awaited: Arc<Awaited>,
+    taken: oneshot::Receiver<Written>,
+}
+
+/// An append, on its way.
+pub type Append =
+    Pin<Box<dyn Future<Output = Result<Vec<RecordRef>, AppendError>> + Send>>;
 
 /// What the home has read of the log.
 struct Seen {
@@ -454,8 +469,36 @@ impl HomeLog {
         &self,
         bodies: Vec<Body>,
     ) -> Result<Vec<RecordRef>, AppendError> {
+        match self.enqueue(bodies).await? {
+            Some(queued) => self.taken(queued).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Hands `bodies` to the writer as [`Self::append`] does, and returns
+    /// its wait for the model to take them, to await later.
+    pub async fn queue(
+        self: &Arc<Self>,
+        bodies: Vec<Body>,
+    ) -> Result<Append, AppendError> {
+        let queued = self.enqueue(bodies).await?;
+        let log = self.clone();
+        Ok(Box::pin(async move {
+            match queued {
+                Some(queued) => log.taken(queued).await,
+                None => Ok(Vec::new()),
+            }
+        }))
+    }
+
+    /// Hands `bodies` to the writer, if there are any, for
+    /// [`Self::taken`] to wait on.
+    async fn enqueue(
+        &self,
+        bodies: Vec<Body>,
+    ) -> Result<Option<Queued>, AppendError> {
         if bodies.is_empty() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let awaited = Arc::new(Awaited::default());
         let (sent, taken) = oneshot::channel();
@@ -468,6 +511,15 @@ impl HomeLog {
             .send(batch)
             .await
             .map_err(|_| AppendError::Stopped)?;
+        Ok(Some(Queued { awaited, taken }))
+    }
+
+    /// The names of a batch's records, once the model took them.
+    async fn taken(
+        &self,
+        queued: Queued,
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        let Queued { awaited, taken } = queued;
         let (ns, hashes) = taken.await.map_err(|_| AppendError::Stopped)??;
 
         // The model must take each, and not another record with its `n`.

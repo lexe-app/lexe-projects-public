@@ -19,10 +19,7 @@ use tokio::{
 };
 
 use super::*;
-use crate::{
-    proxy::{Proxy, State},
-    test_utils::TapWiring,
-};
+use crate::proxy::{Proxy, State};
 
 /// What the fake proxy does once started.
 enum Acts {

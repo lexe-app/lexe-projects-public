@@ -213,13 +213,14 @@ async fn signed_approvals() {
 }
 
 /// The model's replies: a `shell` call that lists files, then a word.
-fn lists() -> [Reply; 2] {
+pub(super) fn lists() -> [Reply; 2] {
     let ls = [("s1", "shell", "{\"command\": \"ls\"}")];
     [Reply::calls("", &ls), Reply::text("Listed")]
 }
 
 /// The path after the `shell` call runs.
-const LISTED: [&str; 2] = ["result s1: ran bash -c ls", "assistant: Listed"];
+pub(super) const LISTED: [&str; 2] =
+    ["result s1: ran bash -c ls", "assistant: Listed"];
 
 /// A new account, without settings, runs `shell` in its cloud home's first
 /// turn unasked.

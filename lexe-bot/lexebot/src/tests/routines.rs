@@ -11,7 +11,11 @@ use serde_json::Map;
 use super::*;
 use crate::{schedule, time};
 
-fn routine(home: HomeId, schedule: Schedule, prompt: &str) -> Routine {
+pub(super) fn routine(
+    home: HomeId,
+    schedule: Schedule,
+    prompt: &str,
+) -> Routine {
     Routine {
         id: RoutineId::from_rng(&mut SysRng::new()),
         home,
@@ -41,7 +45,7 @@ fn modes(harness: &ScriptedHarness) -> Vec<Mode> {
 }
 
 /// The chat whose first message is `text`.
-fn chat_starting(model: &Model, text: &str) -> Option<ChatId> {
+pub(super) fn chat_starting(model: &Model, text: &str) -> Option<ChatId> {
     let first = format!("user: {text}");
     model
         .chats()

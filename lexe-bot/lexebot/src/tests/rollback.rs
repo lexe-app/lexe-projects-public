@@ -255,7 +255,7 @@ async fn a_log_too_large_for_the_replica_halts_the_home() {
 
 /// Runs a turn on a cloud home and stops it, which marks how far it read
 /// on its computer, returning the chat.
-async fn a_cloud_turn(world: &mut World) -> ChatId {
+pub(super) async fn a_cloud_turn(world: &mut World) -> ChatId {
     let (running, _) = world.start(vec![vec![say("Hi")]]).await;
     let c = chat_id();
     let new = world.new_chat(c, "hi");
@@ -265,13 +265,13 @@ async fn a_cloud_turn(world: &mut World) -> ChatId {
 }
 
 /// The mark's slots on the world's computer.
-fn slots(world: &World) -> [Option<Vec<u8>>; 2] {
+pub(super) fn slots(world: &World) -> [Option<Vec<u8>>; 2] {
     Marks::SLOTS.map(|slot| world.computer.file(slot))
 }
 
 /// The status a client that connects to the home now is told, and the
 /// client's id.
-fn status(running: &Running) -> (ToClient, ClientId) {
+pub(super) fn status(running: &Running) -> (ToClient, ClientId) {
     let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
     let client = running.home.hub.connect(tx);
     match rx.try_recv() {
@@ -439,9 +439,10 @@ async fn the_valid_slot_wins() {
     }
 }
 
-/// A cloud home runs nothing before its computer answers, as it can't
-/// check its log before: a send waits, the computer shows as starting, and
-/// a keystroke asks the model nothing. Then the send runs, once.
+/// A cloud home writes nothing before its computer answers, as it can't
+/// check its log before: the computer shows as starting, a send's turn
+/// asks the model but stores nothing, and a keystroke prefills nothing.
+/// Then the send's turn is stored, once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_home_waits_for_its_computer() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -456,9 +457,12 @@ async fn a_cloud_home_waits_for_its_computer() {
     };
     assert_eq!(computer, ComputerState::Starting);
     running.home.take(client, ToHome::Typing { chat: c });
+    world
+        .until("the turn", |_| (!harness.turns().is_empty()).then_some(()))
+        .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(world.backend.log().len(), records);
-    assert!(harness.turns().is_empty());
+    assert_eq!(harness.turns().len(), 1);
 
     world.computer.set_state(ComputerState::Ready);
     world.answered(send).await;
