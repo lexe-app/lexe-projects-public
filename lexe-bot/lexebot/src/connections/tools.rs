@@ -368,6 +368,10 @@ impl Tool for ListConnections {
         Exposure::Neither
     }
 
+    async fn ready(&self) {
+        self.0.source.ready().await
+    }
+
     async fn run(
         &self,
         _: Value,
@@ -460,6 +464,10 @@ impl Tool for OfferConnection {
 
     fn exposure(&self) -> Exposure {
         Exposure::Neither
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
     }
 
     async fn run(

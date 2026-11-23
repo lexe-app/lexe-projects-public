@@ -417,6 +417,11 @@ impl Run<'_> {
                 return self.skip(index, &call, &why, Ended::Failed).await,
         };
 
+        // A gate may read what the tool waits for, as an offer's reads the
+        // connections, so the wait comes first.
+        if !self.ready(&*tool).await {
+            return self.stop().await.map(Some);
+        }
         let (gate, reason) = self.gate(&*tool, &input);
         let node = self.finish_call(index, &call, gate, reason).await?;
         match gate {
@@ -431,6 +436,15 @@ impl Run<'_> {
         let tool = self.harness.tool(name);
         let tool = tool.ok_or_else(|| format!("Tool {name} not found"))?;
         Ok((tool.clone(), call.arguments.input()?))
+    }
+
+    /// Waits until `tool` is ready, or returns false if a stop comes first,
+    /// even for a call that a stop can't cancel. A tool that doesn't wait
+    /// isn't raced against a stop.
+    async fn ready(&mut self, tool: &dyn Tool) -> bool {
+        let mut ready = tool.ready();
+        (&mut ready).now_or_never().is_some()
+            || self.ctl.until_stopped(ready).await.is_some()
     }
 
     /// What a call of `tool` with `input` waits for, and why if neither the
@@ -513,12 +527,7 @@ impl Run<'_> {
         tool: &dyn Tool,
         input: Value,
     ) -> Result<Option<TurnEnd>, HarnessError> {
-        // A stop ends a call's wait to run, even if it can't cancel the
-        // call. A call that doesn't wait isn't raced against a stop here.
-        let mut ready = tool.ready();
-        if (&mut ready).now_or_never().is_none()
-            && self.ctl.until_stopped(ready).await.is_none()
-        {
+        if !self.ready(tool).await {
             self.result(None, call, reason::TURN_STOPPED, Ended::Halted)
                 .await?;
             return self.stop().await.map(Some);

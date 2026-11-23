@@ -70,8 +70,9 @@ pub trait ConnectionSource: Send + Sync {
     /// The home's connections that the log doesn't show disconnected.
     fn connections(&self) -> Vec<Connection>;
 
-    /// Waits a bounded time for the home's connections to start. Until they
-    /// have, [`Self::access_token`] says they are starting.
+    /// Waits for the home's connections to start: for the log's check, then
+    /// a bounded time. Until they have, [`Self::access_token`] says they are
+    /// starting.
     async fn ready(&self);
 
     /// A live access token for `connection`, refreshed if it has less than
@@ -483,9 +484,9 @@ impl Connections {
     } else {
         Duration::from_secs(120)
     };
-    /// How long a tool waits for [`Self::start`] to end before it is told
-    /// that connections are starting. It covers the start's read of the
-    /// vault, the only call most starts make.
+    /// How long a tool waits for [`Self::start`] to end, once the log is
+    /// checked, before it is told that connections are starting. It covers
+    /// the start's read of the vault, the only call most starts make.
     pub(crate) const START_WAIT: Duration = if cfg!(test) {
         Duration::from_secs(2)
     } else {
@@ -557,6 +558,12 @@ impl Connections {
     async fn until_started(&self) {
         let mut started = self.started.subscribe();
         let _ = started.wait_for(|started| *started).await;
+    }
+
+    /// Whether a tool waits for the start.
+    #[cfg(test)]
+    pub(crate) fn waited_on(&self) -> bool {
+        self.started.receiver_count() > 0
     }
 
     /// What clients are told, as it changes.
@@ -635,10 +642,10 @@ impl Connections {
             }
         }
         self.restart_if_none_left(&mut held);
-        // Whoever is told the connections are ready may refresh a token at
-        // once, so this comes first.
-        self.started.send_replace(true);
+        // A tool that waited for the start reads what the clients are told,
+        // so this comes first.
         self.show(&held);
+        self.started.send_replace(true);
     }
 
     /// Answers request `re`, a `disconnect` of connection `id`: revokes its
@@ -1021,8 +1028,9 @@ impl Connections {
     ) -> Result<Access, TokenError> {
         let refresh_token = {
             // The start holds the vault until it ends, however long the
-            // backend takes, so a refresh doesn't wait for it.
-            if !*self.started.borrow() {
+            // backend takes, so a refresh doesn't wait for it, unless the
+            // start shows the connections ready, its last step.
+            if !*self.started.borrow() && self.closed().is_some() {
                 let why = Self::STARTING.to_owned();
                 return Err(TokenError::Unavailable { why });
             }
@@ -1094,8 +1102,12 @@ impl ConnectionSource for Connections {
     }
 
     async fn ready(&self) {
-        let started = self.until_started();
-        let _ = tokio::time::timeout(Self::START_WAIT, started).await;
+        // The start begins once the log is checked, which fails only once
+        // the home stops or halts.
+        if self.log.checked().await.is_ok() {
+            let started = self.until_started();
+            let _ = tokio::time::timeout(Self::START_WAIT, started).await;
+        }
     }
 
     async fn access_token(

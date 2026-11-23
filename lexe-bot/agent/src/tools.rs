@@ -69,8 +69,10 @@ pub trait Tool: Send + Sync {
         true
     }
 
-    /// Waits until a call may run. A stop ends the wait, and the turn,
-    /// whether or not the call is cancellable.
+    /// Waits until a call's gate may be read and the call run. It is
+    /// awaited before the gate and again before the run, so a wait that
+    /// ended should end at once the next time. A stop ends the wait, and the
+    /// turn, whether or not the call is cancellable.
     async fn ready(&self) {}
 
     /// Runs a call with `input`, returning what the model reads of it.

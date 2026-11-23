@@ -797,12 +797,10 @@ async fn a_first_mail_search_runs_once_checked() {
 /// `endpoint`. Once the home has learned its vault's tokens, as its first
 /// request shows, holds the vault's reads and lets the computer answer, so
 /// that the check starts the connections, whose start waits on its read.
-/// Returns once the chat's first call, `call`, is stored, to wait for the
-/// start.
+/// Returns once the chat's first call waits for the start.
 async fn starting(
     world: &mut World,
     endpoint: &ScriptedEndpoint,
-    call: &str,
 ) -> (Running, ChatId, RecordRef) {
     world.computer.set_state(ComputerState::Starting);
     let running = world.start_agent(endpoint).await;
@@ -816,16 +814,14 @@ async fn starting(
 
     world.backend.hold_vault_reads(true);
     world.computer.set_state(ComputerState::Ready);
-    let call = format!("call {call}");
-    world
-        .until("the call", |model| {
-            path(model, &chat).contains(&call).then_some(())
-        })
-        .await;
     world
         .until("the start's read", |_| {
             (world.backend.vault_reads() == 2).then_some(())
         })
+        .await;
+    let connections = &running.home.connections;
+    world
+        .until("the call's wait", |_| connections.waited_on().then_some(()))
         .await;
     (running, chat, new)
 }
@@ -840,7 +836,7 @@ async fn a_call_during_the_start_runs_once_it_ends() {
         Reply::text("Searched"),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;
-    let (running, chat, new) = starting(&mut world, &endpoint, "r1").await;
+    let (running, chat, new) = starting(&mut world, &endpoint).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(google.calls().is_empty());
 
@@ -863,17 +859,33 @@ async fn a_call_the_start_outlasts_is_told_so() {
         Reply::text("Later, then"),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;
-    let (running, chat, new) = starting(&mut world, &endpoint, "r1").await;
+    let (running, chat, new) = starting(&mut world, &endpoint).await;
     tokio::time::sleep(Connections::START_WAIT / 2).await;
     let before = path(&world.model(), &chat);
-    assert_eq!(before.last().unwrap(), "call r1");
+    assert_eq!(before.last().unwrap(), "assistant: ");
 
     world.answered(new).await;
     let after = path(&world.model(), &chat);
     let error = "error r1: Connections are starting; try again soon";
-    assert_eq!(after[before.len()..], [error, "assistant: Later, then"]);
+    let expected = ["call r1", error, "assistant: Later, then"];
+    assert_eq!(after[before.len()..], expected);
     assert!(google.calls().is_empty());
     world.backend.hold_vault_reads(false);
+    running.stop().await;
+}
+
+/// An offer during the start waits for it, then shows its card, as on a
+/// started home.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_during_the_start_shows_its_card() {
+    let (mut world, _google, _) = waking().await;
+    let offer = [("o1", "offer_connection", "{\"kind\": \"calendar\"}")];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &offer)]).await;
+    let (running, chat, _) = starting(&mut world, &endpoint).await;
+
+    world.backend.hold_vault_reads(false);
+    let offered = ["user: Go on", "assistant: ", "call o1 (gated)"];
+    world.path_is(chat, &offered).await;
     running.stop().await;
 }
 
@@ -884,7 +896,7 @@ async fn a_stop_ends_a_wait_for_the_start() {
     let (mut world, google) = sending().await;
     let replies = [Reply::calls("", &[("m1", "send_mail", TO_BOB)])];
     let endpoint = ScriptedEndpoint::start(replies).await;
-    let (running, chat, new) = starting(&mut world, &endpoint, "m1").await;
+    let (running, chat, new) = starting(&mut world, &endpoint).await;
     let stopped = Instant::now();
     running.home.stop(chat);
     world.answered(new).await;
@@ -905,7 +917,7 @@ async fn a_home_stop_ends_a_wait_for_the_start() {
     let (mut world, google) = sending().await;
     let replies = [Reply::calls("", &[("m1", "send_mail", TO_BOB)])];
     let endpoint = ScriptedEndpoint::start(replies).await;
-    let (running, _, _) = starting(&mut world, &endpoint, "m1").await;
+    let (running, _, _) = starting(&mut world, &endpoint).await;
     let stopping = Instant::now();
     running.stop().await;
     assert!(stopping.elapsed() < Connections::START_WAIT / 2);
