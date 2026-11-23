@@ -63,8 +63,8 @@ use lexe_bot_core::{
     log::{
         Body, Connection, ConnectionProvider, ConnectionState, Deposit, Gate,
         Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node, Outcome, Part,
-        Payload, REPLICA_EPOCH, Record, RecordRef, Request, Routine,
-        RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
+        Payload, Record, RecordRef, Request, Routine, RoutineRun, Schedule,
+        SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     session::{
@@ -549,6 +549,8 @@ struct FakeBackend {
 struct World {
     /// The log, from sequence number 1.
     log: Vec<SignedRecord>,
+    /// The log's epoch, which its writers write in.
+    epoch: u32,
     /// Each writer's count of its records.
     counts: BTreeMap<WriterId, u64>,
     homes: BTreeMap<HomeId, FakeHome>,
@@ -3118,7 +3120,7 @@ impl Ctx {
         let n = world.counts.get(&writer).copied().unwrap_or(0);
         let record = Record {
             v: Record::VERSION,
-            epoch: REPLICA_EPOCH,
+            epoch: world.epoch,
             writer,
             n,
             at: self.platform.now_ms(),
@@ -3200,6 +3202,7 @@ impl World {
         let seed = [0x5e; 32];
         Self {
             log: Vec::new(),
+            epoch: 0,
             counts: BTreeMap::new(),
             homes: BTreeMap::new(),
             uploads: Vec::new(),
@@ -3351,7 +3354,8 @@ impl World {
     }
 
     fn add_home(&mut self, home: HomeId, kind: HomeKind, name: &str, at: u64) {
-        let mut fake = FakeHome::new(home, kind, self.account_key.public_key());
+        let account_pk = self.account_key.public_key();
+        let mut fake = FakeHome::new(home, kind, account_pk, self.epoch);
         // The home reads the log from the start, as `lexebot` does.
         for (i, record) in self.log.iter().enumerate() {
             let _ = fake.model.apply(i as u64 + 1, record.clone());
@@ -3666,7 +3670,7 @@ impl World {
         let n = self.counts.get(&writer).copied().unwrap_or(0);
         let record = Record {
             v: Record::VERSION,
-            epoch: REPLICA_EPOCH,
+            epoch: self.epoch,
             writer,
             n,
             at,
@@ -3682,8 +3686,9 @@ impl World {
     /// reducer drops what it writes, as no `home` record names it.
     fn home(&mut self, home: HomeId) -> &mut FakeHome {
         let account_pk = self.account_key.public_key();
+        let epoch = self.epoch;
         self.homes.entry(home).or_insert_with(|| {
-            FakeHome::new(home, HomeKind::Machine, account_pk)
+            FakeHome::new(home, HomeKind::Machine, account_pk, epoch)
         })
     }
 
@@ -3915,8 +3920,8 @@ impl World {
 
     /// The account as a client that just read the whole log has it.
     fn account(&self) -> Account {
-        let account_pk = *self.account_key.public_key();
-        let mut state = AccountState::new(self.device, account_pk);
+        let model = Model::new(*self.account_key.public_key(), self.epoch);
+        let mut state = AccountState::new(self.device, model);
         state.device_name = Some(Self::DEVICE_NAME.to_owned());
         for (i, record) in self.log.iter().enumerate() {
             let _ =
@@ -3951,17 +3956,19 @@ impl World {
 }
 
 impl FakeHome {
-    /// A home of the account whose key is `account_pk`.
+    /// A home of the account whose key is `account_pk`, reading its log of
+    /// epoch `epoch`.
     fn new(
         id: HomeId,
         kind: HomeKind,
         account_pk: &ed25519::PublicKey,
+        epoch: u32,
     ) -> Self {
         Self {
             id,
             kind,
             key: HomeKey::from_rng(&mut SysRng::new()),
-            model: Model::new(*account_pk, REPLICA_EPOCH),
+            model: Model::new(*account_pk, epoch),
             taken: BTreeSet::new(),
             busy: BTreeSet::new(),
             stopping: BTreeSet::new(),
@@ -5925,6 +5932,32 @@ mod test {
 
         client.dispatch(Intent::RefreshCredits);
         ui.until("the first page again", loaded(50)).await;
+    }
+
+    /// The fake serves a log of any epoch: the client and the homes read
+    /// what is written in it.
+    #[test]
+    fn serves_a_log_of_another_epoch() {
+        let mut world = World::new(None, 0);
+        world.epoch = 2;
+        let home = HomeId::from_array([1; 16]);
+        world.add_home(home, HomeKind::Cloud, "Cloud", 0);
+        world.write(
+            world.device,
+            0,
+            Body::Delete {
+                chat: ChatId::from_array([2; 16]),
+            },
+        );
+
+        let account = world.account();
+        let model = &account.state.model;
+        assert_eq!(model.epoch(), Some(2));
+        assert!(model.home(&home).is_some());
+        assert_eq!(model.dropped().count, 0);
+        let home_model = &world.homes[&home].model;
+        assert_eq!(home_model.seq(), 2);
+        assert_eq!(home_model.dropped().count, 0);
     }
 
     /// Each scenario parses from its name, as a page's query string or an

@@ -30,7 +30,7 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, BotErrorKind, LiveMessage, LiveStart,
         LogEntry, ReadResponse, SealedRecord,
     },
-    log::{REPLICA_EPOCH, REPLICA_VERSION},
+    log::REPLICA_VERSION,
     seal::{self, LogKey},
 };
 use lexe_byte_array::ByteArray;
@@ -82,10 +82,13 @@ enum Took {
 }
 
 /// What the device keeps of its replica besides the entries.
-#[derive(Serialize, Deserialize)]
+#[derive(Copy, Clone, Serialize, Deserialize)]
 struct Stamp {
     /// The [`REPLICA_VERSION`] of the reader that laid it out.
     version: u32,
+    /// The log's epoch, unknown while the replica is empty until its first
+    /// read, unless its first writer named it.
+    epoch: Option<u32>,
     /// The last entry of the replica it replaced, if it was rebuilt.
     mark: Option<Mark>,
 }
@@ -146,7 +149,10 @@ impl Ctx {
         &self,
         mut account: Box<Account>,
     ) -> Result<Box<Account>, TaskError> {
-        let mark = self.stamp_replica().await?;
+        let stamp = self.stamp_replica().await?;
+        if let Some(epoch) = stamp.epoch {
+            account.state.model.adopt(epoch);
+        }
         let keys = account.keys.clone();
         let log_key = &keys.log;
         match self.load_outbox(log_key).await {
@@ -206,25 +212,31 @@ impl Ctx {
             self.keep_json(Self::REFUSED, Some(&kept)).await?;
         }
         account.state.first_sync = after == 0;
-        account.state.mark = mark.filter(|mark| mark.seq > after);
+        account.state.mark = stamp.mark.filter(|mark| mark.seq > after);
         Ok(account)
     }
 
     /// Drops the replica if a reader of another [`REPLICA_VERSION`] laid it
     /// out, so that the log is read again from the start, unless the log is
-    /// refused. The mark that the rebuilt replica must reach, if any.
-    async fn stamp_replica(&self) -> Result<Option<Mark>, TaskError> {
+    /// refused. The replica's stamp, with the mark a rebuilt replica must
+    /// reach.
+    async fn stamp_replica(&self) -> Result<Stamp, TaskError> {
         // compat: Replicas from before stamps are version 1's.
         let stamp = self.load_json::<Stamp>(Self::REPLICA).await?;
-        let stamp = stamp.unwrap_or(Stamp {
+        let mut stamp = stamp.unwrap_or(Stamp {
             version: 1,
+            epoch: None,
             mark: None,
         });
         if stamp.version == REPLICA_VERSION {
-            return Ok(stamp.mark);
-        }
-        if self.platform.load(Self::REFUSED.into()).await?.is_some() {
-            return Ok(None);
+            // compat: Those from before epochs are of epoch 0, unless they
+            // hold nothing.
+            if stamp.epoch.is_none() {
+                let last = self.platform.last_log().await?;
+                let holds = stamp.mark.is_some() || last.is_some();
+                stamp.epoch = holds.then_some(0);
+            }
+            return Ok(stamp);
         }
 
         // The mark is kept before the replica goes, so that a rebuild cut
@@ -233,15 +245,50 @@ impl Ctx {
         let last = self.platform.last_log().await.ok().flatten();
         let last = last.map(|last| helpers::mark(&last));
         let mark = stamp.mark.into_iter().chain(last).max_by_key(|m| m.seq);
-        let kept = Stamp { mark, ..stamp };
+        // compat: Of epoch 0, as above, if it held anything.
+        let epoch = stamp.epoch.or(mark.is_some().then_some(0));
+        if self.platform.load(Self::REFUSED.into()).await?.is_some() {
+            return Ok(Stamp {
+                epoch,
+                mark: None,
+                ..stamp
+            });
+        }
+        let kept = Stamp {
+            version: stamp.version,
+            epoch,
+            mark,
+        };
         self.keep_json(Self::REPLICA, Some(&kept)).await?;
         self.write(|p| p.clear_log()).await?;
         let stamp = Stamp {
             version: REPLICA_VERSION,
-            mark,
+            ..kept
         };
         self.keep_json(Self::REPLICA, Some(&stamp)).await?;
-        Ok(mark)
+        Ok(stamp)
+    }
+
+    /// Makes this device the first writer of `account`'s log, which names
+    /// its `epoch` without reading it, as a sign-up does.
+    pub(super) async fn first_writer(
+        &self,
+        account: &mut Account,
+        epoch: u32,
+    ) -> Result<(), TaskError> {
+        self.keep_epoch(epoch).await?;
+        account.state.model.adopt(epoch);
+        Ok(())
+    }
+
+    /// Keeps `epoch` as the empty replica's, before it takes any entry.
+    async fn keep_epoch(&self, epoch: u32) -> Result<(), TaskError> {
+        let stamp = Stamp {
+            version: REPLICA_VERSION,
+            epoch: Some(epoch),
+            mark: None,
+        };
+        self.keep_json(Self::REPLICA, Some(&stamp)).await
     }
 
     /// Keeps the replica in step with the server's log, and appends the
@@ -386,7 +433,7 @@ impl Ctx {
                 Self::MAX_ENTRY_LEN,
             )
             .await?;
-        if self.reset(read.epoch)? {
+        if self.reset(read.epoch).await? {
             return Ok(Ended::Stopped);
         }
         if let Some(anchor) = anchor {
@@ -413,7 +460,7 @@ impl Ctx {
                 Self::MAX_READ_RESPONSE,
             );
             let page = page.await?;
-            if self.reset(page.epoch)? {
+            if self.reset(page.epoch).await? {
                 return Ok(Ended::Stopped);
             }
             if page.records.is_empty() {
@@ -485,7 +532,7 @@ impl Ctx {
                     for message in helpers::live_messages(&messages)? {
                         match message {
                             LiveMessage::Epoch(said) => {
-                                if self.reset(said)? {
+                                if self.reset(said).await? {
                                     return Ok(Ended::Stopped);
                                 }
                                 epoch_said = true;
@@ -716,9 +763,12 @@ impl Ctx {
                     records.push(SealedRecord(mine.sealed.clone()));
                     next = mine.record.n + 1;
                 }
-                let epoch = account.state.model.epoch();
-                (epoch.unwrap_or(REPLICA_EPOCH), records, next)
+                (account.state.model.epoch(), records, next)
             })?;
+            // The first read names the epoch, before anything is sent.
+            let Some(epoch) = epoch else {
+                return Ok(());
+            };
             if records.is_empty() {
                 return Ok(());
             }
@@ -745,10 +795,16 @@ impl Ctx {
     /// Whether the server's log is of another epoch than the replica's, as
     /// it `said`: a later release reset the account's data, which only an
     /// update can follow. Then the client stops, as one too old, reading and
-    /// writing nothing more and keeping its replica.
-    fn reset(&self, said: u32) -> Result<bool, TaskError> {
+    /// writing nothing more and keeping its replica. An empty replica, whose
+    /// epoch is unknown, takes the one said.
+    async fn reset(&self, said: u32) -> Result<bool, TaskError> {
         let epoch = self.read_account(|account| account.state.model.epoch())?;
-        let epoch = epoch.unwrap_or(REPLICA_EPOCH);
+        let Some(epoch) = epoch else {
+            self.keep_epoch(said).await?;
+            self.update_account(|account| account.state.model.adopt(said))
+                .ok_or(TaskError::Stopped)?;
+            return Ok(false);
+        };
         if said == epoch {
             return Ok(false);
         }
@@ -880,7 +936,7 @@ mod bench {
 
     use lexe_bot_core::{
         ids::{AccountNumber, ChatId, HomeId, ModelId, NodeId, WriterId},
-        log::{Body, Home, HomeKind, Node, Payload, Record},
+        log::{Body, Home, HomeKind, Node, Payload, Record, model::Model},
         version::Software,
     };
     use lexe_crypto::{ed25519, rng::SysRng};
@@ -925,7 +981,10 @@ mod bench {
         console_log!("10,000 signature checks: {ms} ms");
 
         // Opening, then applying, with nothing else to run.
-        let mut state = AccountState::new(device(), *keys.account.public_key());
+        let mut state = AccountState::new(
+            device(),
+            Model::new(*keys.account.public_key(), 0),
+        );
         let start = js_sys::Date::now();
         let opened = entries
             .iter()
@@ -1078,7 +1137,10 @@ mod bench {
 
     fn account() -> Box<Account> {
         let keys = Keys::from_seed_bytes(SEED);
-        let state = AccountState::new(device(), *keys.account.public_key());
+        let state = AccountState::new(
+            device(),
+            Model::new(*keys.account.public_key(), 0),
+        );
         Box::new(Account {
             number: AccountNumber::new(1_234_567_894).unwrap(),
             email: None,

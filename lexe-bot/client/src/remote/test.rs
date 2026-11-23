@@ -49,7 +49,7 @@ use lexe_bot_core::{
         Grant as WireGrant, HeldDeposit, Home, HomeKind, Node, Outcome,
         Payload, Prompt, REPLICA_VERSION, Record, RecordRef, Request, Routine,
         RoutineRun, Schedule, Settings,
-        model::{Model, PendingRequest},
+        model::{DropCause, Model, PendingRequest},
         samples::Sample,
     },
     seal::LogKey,
@@ -2138,7 +2138,8 @@ impl Writer {
 
     /// The log, as its model reads it.
     fn read(&self, servers: &Servers) -> Model {
-        let mut model = Model::new(*self.account_key.public_key(), 0);
+        let pk = *self.account_key.public_key();
+        let mut model = Model::new(pk, servers.epochs.read);
         for entry in servers.logs.get(&self.account).into_iter().flatten() {
             match self.log_key.open_record(&entry.data.0) {
                 Ok(signed) => drop(model.apply(entry.seq, signed)),
@@ -2156,10 +2157,22 @@ impl Writer {
         writer: WriterId,
         body: Body,
     ) -> RecordRef {
+        let epoch = servers.epochs.read;
+        self.write_in(servers, epoch, writer, body)
+    }
+
+    /// [`Self::write`], in epoch `epoch`.
+    fn write_in(
+        &self,
+        servers: &mut Servers,
+        epoch: u32,
+        writer: WriterId,
+        body: Body,
+    ) -> RecordRef {
         let n = self.read(servers).next_n(&writer);
         let record = Record {
             v: Record::VERSION,
-            epoch: 0,
+            epoch,
             writer,
             n,
             at: 0,
@@ -2261,13 +2274,40 @@ impl Writer {
         (chat, id.expect("Written"))
     }
 
+    /// Makes the log one of `epoch`, as a reset leaves it, holding the
+    /// devices' records written again in it.
+    fn reset_to(&self, servers: &mut Servers, epoch: u32) {
+        let pk = *self.account_key.public_key();
+        let mut model = Model::new(pk, servers.epochs.read);
+        servers.epochs = Epochs {
+            read: epoch,
+            live: epoch,
+            append: epoch,
+        };
+        let entries = servers.logs.remove(&self.account).unwrap_or_default();
+        for entry in entries {
+            let signed = self.log_key.open_record(&entry.data.0).unwrap();
+            let accepted = model.apply(entry.seq, signed).unwrap();
+            let record = Record {
+                epoch,
+                ..accepted.record
+            };
+            let mut rng = SysRng::new();
+            let sealed =
+                self.log_key
+                    .seal_record(&mut rng, &self.account_key, &record);
+            let sealed = SealedRecord(sealed.unwrap());
+            servers.push(self.account, vec![sealed], entry.at);
+        }
+    }
+
     /// Appends a record as this account's other device, signed by a key that
     /// isn't the account's, and says its seq.
     fn forge(&self, servers: &mut Servers) -> u64 {
         let n = self.read(servers).next_n(&Self::device());
         let record = Record {
             v: Record::VERSION,
-            epoch: 0,
+            epoch: servers.epochs.read,
             writer: Self::device(),
             n,
             at: 0,
@@ -3655,6 +3695,144 @@ async fn stops_on_a_log_of_another_epoch() {
         assert_eq!(replica().await, before, "{met:?}");
         assert_eq!(logged(&platform.servers()), logged_before + 1, "{met:?}");
     }
+}
+
+/// A replica that a build before epochs kept, with no stamp or with the
+/// stamp it wrote on a rebuild, is of epoch 0 and keeps its records.
+#[tokio::test]
+async fn a_replica_kept_before_epochs_is_of_epoch_0() {
+    for stamp in [None, Some(r#"{"version":1,"mark":null}"#)] {
+        let (client, platform, watch) = signed_up().await;
+        poll_until("the replica", async || {
+            platform.native.last_log().await.unwrap().is_some()
+        })
+        .await;
+        drop(watch);
+        drop(client);
+
+        // Read with lexe.bot down, it has only the replica to go by.
+        let kept = stamp.map(|stamp| stamp.as_bytes().to_vec());
+        platform.native.store("replica".into(), kept).await.unwrap();
+        platform.servers().kill_bot(Down::Unanswered);
+        let client = Client::new(config(), platform.clone());
+        let mut watch = Watch::new(&client);
+        watch.until("ready", Watch::ready).await;
+        let read = client.inner().read(|state| {
+            let model = &state.session.account()?.state.model;
+            Some((model.epoch(), model.seq()))
+        });
+        assert_eq!(read, Some((Some(0), 1)), "{stamp:?}");
+    }
+}
+
+/// An empty replica, as a sign-in's, takes the epoch of the log it first
+/// reads: it keeps it, appends in it, and holds it after a restart.
+#[tokio::test]
+async fn an_empty_replica_takes_the_epoch_it_reads() {
+    let (client, mut watch, platform, writer) = signed_in_at(3).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    watch.until("the cloud home", shows(home)).await;
+    let stamp = async || {
+        let stamp = platform.native.load("replica".into()).await.unwrap();
+        serde_json::from_slice::<Value>(&stamp.unwrap()).unwrap()
+    };
+    assert_eq!(stamp().await["epoch"], 3);
+    assert_eq!(log_epoch(&client), Some(3));
+
+    let send = |client: &Client, text: &str| {
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+        })
+    };
+    send(&client, "Before");
+    log_holds(&platform, writer.account, 2).await;
+    drop(watch);
+    drop(client);
+
+    // Restarted with lexe.bot down, it has only the stamp to go by.
+    platform.servers().kill_bot(Down::Unanswered);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("ready again", Watch::ready).await;
+    assert_eq!(log_epoch(&client), Some(3));
+    platform.servers().bot_down = None;
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live", live).await;
+    send(&client, "After");
+    log_holds(&platform, writer.account, 3).await;
+
+    assert_eq!(stamp().await["epoch"], 3);
+    let model = writer.read(&platform.servers());
+    let requests = model.pending(&home).map(|pending| &pending.request);
+    let texts = requests.filter_map(|request| match request {
+        Request::NewChat { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(texts.collect::<Vec<_>>(), ["Before", "After"]);
+    assert_eq!(model.dropped().count, 0);
+}
+
+/// A record of another epoch than the replica's, though its writer signed
+/// it, is dropped as not of the log: in a replica of the epoch it was
+/// signed up in, and in one that took its epoch from its first read.
+#[tokio::test]
+async fn drops_a_record_of_another_epoch() {
+    for adopted in [false, true] {
+        let (client, platform) = match adopted {
+            false => {
+                let (client, platform, _) = signed_up().await;
+                (client, platform)
+            }
+            true => {
+                let (client, _, platform, _) = signed_in_at(3).await;
+                (client, platform)
+            }
+        };
+        let writer = Writer::of(&client);
+        let epoch = platform.servers().epochs.read;
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        let body = Body::Delete { chat };
+        let seq = {
+            let mut servers = platform.servers();
+            writer.write_in(&mut servers, epoch + 1, Writer::device(), body);
+            servers.logs[&writer.account].len() as u64
+        };
+
+        poll_until("the record dropped", async || {
+            client.inner().read(|state| {
+                let model = &state.session.account()?.state.model;
+                let last = model.dropped().last.back().copied();
+                Some(last == Some((seq, DropCause::Epoch)))
+            }) == Some(true)
+        })
+        .await;
+        assert_eq!(log_epoch(&client), Some(epoch), "adopted: {adopted}");
+    }
+}
+
+/// A device signed in to an account whose log is of `epoch`, as after a
+/// reset, its replica empty until it reads the log: the client, its watch
+/// and platform, and the log's writer.
+async fn signed_in_at(
+    epoch: u32,
+) -> (Client, Watch, Arc<TestPlatform>, Writer) {
+    let (client, platform, watch) = signed_up().await;
+    let writer = Writer::of(&client);
+    drop(watch);
+    drop(client);
+    writer.reset_to(&mut platform.servers(), epoch);
+    let (client, watch, platform) =
+        sign_in_elsewhere_with(&platform, writer.account, config()).await;
+    (client, watch, platform, writer)
+}
+
+/// The epoch of `client`'s model of the log.
+fn log_epoch(client: &Client) -> Option<u32> {
+    client
+        .inner()
+        .read(|state| state.session.account()?.state.model.epoch())
 }
 
 /// Waits until the client shows that it must be updated, saying `message`,

@@ -500,7 +500,7 @@ mod test {
         ids::{ConnectionId, HomeId, ModelId, WriterId},
         log::{
             Body, Connection, ConnectionProvider, ConnectionState, Grant, Home,
-            HomeKind, Outcome, Record, SignedRecord,
+            HomeKind, Outcome, Record, SignedRecord, model::Model,
         },
         session::{ComputerState, DeltaField, Run, RunState, ToClient},
     };
@@ -578,7 +578,10 @@ mod test {
         /// A log with a home, and a chat on it that this device asked for.
         fn new() -> Self {
             let mut log = Self {
-                state: AccountState::new(device(), *account_key().public_key()),
+                state: AccountState::new(
+                    device(),
+                    Model::new(*account_key().public_key(), 0),
+                ),
                 seq: 0,
                 counts: HashMap::new(),
             };
@@ -1569,8 +1572,10 @@ mod test {
             };
             asks(Some(chat()), send)
         };
-        let mut state =
-            AccountState::new(device(), *account_key().public_key());
+        let mut state = AccountState::new(
+            device(),
+            Model::new(*account_key().public_key(), 0),
+        );
         state.mark = Some(Mark {
             seq: 10,
             at: 0,
@@ -1583,8 +1588,10 @@ mod test {
         assert_eq!(state.write(0, request(), &keys()).unwrap().n, 7);
         assert_eq!(state.write(0, request(), &keys()).unwrap().n, 8);
 
-        let mut state =
-            AccountState::new(device(), *account_key().public_key());
+        let mut state = AccountState::new(
+            device(),
+            Model::new(*account_key().public_key(), 0),
+        );
         assert_eq!(state.write(0, request(), &keys()).unwrap().n, 0);
     }
 

@@ -16,8 +16,8 @@ use lexe_bot_core::{
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
         Body, Deposit, Home, HomeKind as LogHomeKind, Lossless, Mode, Node,
-        Outcome, Payload, REPLICA_EPOCH, Record, RecordRef, Request, Routine,
-        Schedule, SendMode as LogSendMode, Settings, SignedRecord,
+        Outcome, Payload, Record, RecordRef, Request, Routine, Schedule,
+        SendMode as LogSendMode, Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
@@ -27,7 +27,7 @@ use lexe_bot_core::{
     version::Software,
 };
 use lexe_byte_array::ByteArray;
-use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_crypto::rng::SysRng;
 use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
@@ -402,12 +402,12 @@ impl AccountState {
     /// it every 30 s besides.
     const CREDIT_RECHECK_MS: u64 = 10_000;
 
-    /// The state of an account whose key is `account_pk`, on device `device`.
-    pub fn new(device: WriterId, account_pk: ed25519::PublicKey) -> Self {
+    /// The state of an account on device `device`, whose log `model` reads.
+    pub fn new(device: WriterId, model: Model) -> Self {
         Self {
             device,
             device_name: None,
-            model: Model::new(account_pk, REPLICA_EPOCH),
+            model,
             outbox: Vec::new(),
             recent: VecDeque::new(),
             my_requests: BTreeSet::new(),
@@ -881,14 +881,18 @@ impl AccountState {
     }
 
     /// A record of this device's, sealed with `keys`, for the outbox and the
-    /// log, unless it is too long to seal, or the device can't yet number
-    /// it.
+    /// log, unless it is too long to seal, or the device can't yet name its
+    /// epoch or number it.
     pub fn write(
         &mut self,
         at: u64,
         body: Body,
         keys: &Keys,
     ) -> Result<Record, ErrorView> {
+        let Some(epoch) = self.model.epoch() else {
+            let message = "Not sent: this device hasn't read the log yet";
+            return Err(ErrorView::new(ErrorKind::Other, message));
+        };
         // While the replica is rebuilt, the model may not have this
         // device's records yet, but the outbox, or else the hashes of those
         // the log took lately, hold its count.
@@ -904,7 +908,7 @@ impl AccountState {
         };
         let record = Record {
             v: Record::VERSION,
-            epoch: self.model.epoch().unwrap_or(REPLICA_EPOCH),
+            epoch,
             writer: self.device,
             n: next_n,
             at,
@@ -2621,6 +2625,8 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use lexe_crypto::ed25519;
+
     use super::*;
 
     /// Focus wakes a cloud home once a read found the account may spend.
@@ -2631,7 +2637,8 @@ mod test {
     fn focus_wakes_once_the_credit_allows() {
         let account = Keys::from_seed_bytes([1; 32]).account;
         let device = WriterId::from_array([2; 16]);
-        let mut state = AccountState::new(device, *account.public_key());
+        let mut state =
+            AccountState::new(device, Model::new(*account.public_key(), 0));
 
         let home = HomeId::from_array([3; 16]);
         assert_eq!(state.ready_wake(0, home, false), ReadyWake::AfterRead);
@@ -2768,7 +2775,8 @@ mod test {
     fn with_homes() -> (AccountState, HomeId, HomeId) {
         let account = Keys::from_seed_bytes([1; 32]).account;
         let device = WriterId::from_array([2; 16]);
-        let mut state = AccountState::new(device, *account.public_key());
+        let mut state =
+            AccountState::new(device, Model::new(*account.public_key(), 0));
 
         // Each home as another device of the account logged it.
         let home = |byte| HomeId::from_array([byte; 16]);

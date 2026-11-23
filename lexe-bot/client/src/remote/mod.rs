@@ -36,7 +36,7 @@ use lexe_bot_core::{
     },
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
-    log::HomeKind,
+    log::{HomeKind, model::Model},
 };
 use lexe_crypto::{
     ed25519,
@@ -744,7 +744,8 @@ impl Ctx {
     ) -> Result<Box<Account>, TaskError> {
         let device = self.lock().device.clone().ok_or(TaskError::Stopped)?;
         let account_pk = *keys.account.public_key();
-        let mut state = AccountState::new(device.writer, account_pk);
+        let model = Model::awaiting_epoch(account_pk);
+        let mut state = AccountState::new(device.writer, model);
         state.device_name = Some(self.config.device_name.clone());
         Ok(Box::new(Account {
             number: account.number,

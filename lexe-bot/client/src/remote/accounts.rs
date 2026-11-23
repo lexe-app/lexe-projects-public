@@ -357,7 +357,10 @@ impl Ctx {
             self.keep_sign_up(None).await?;
             let code = keys.seed.recovery_code();
             let code = Secret::new(code.expose_secret().clone());
-            Ok::<_, TaskError>((self.open(&account, keys, epoch)?, code))
+            // A new account's log is of epoch 0.
+            let mut opened = self.open(&account, keys, epoch)?;
+            self.first_writer(&mut opened, 0).await?;
+            Ok::<_, TaskError>((opened, code))
         };
         let (mut account, code) = match opened.await {
             Ok(opened) => opened,
