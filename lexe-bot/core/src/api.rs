@@ -24,6 +24,7 @@
 //! - `POST /v1/reset/look`: [`LinkRequest`] → [`LinkResponse`].
 //! - `POST /v1/reset`, signed: [`SignedRequest`] of [`ResetRequest`] →
 //!   [`ResetResponse`].
+//! - `POST /v1/reset/renewal`: [`LinkRequest`] → [`Renewal`].
 //! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
 //! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
@@ -64,6 +65,7 @@
 //! - `GET /v1/credits` ([`CreditsQuery`]), account: → [`CreditsResponse`].
 //! - `POST /v1/plan/checkout`, account: [`PlanCheckoutRequest`] → [`Payment`].
 //! - `POST /v1/plan/portal`, account: → [`PortalResponse`].
+//! - `PUT /v1/plan/renewal`, account: [`RenewalRequest`] → [`Renewal`].
 //! - `POST /v1/topups`, account: [`TopUpRequest`] → [`Payment`].
 //! - `GET /v1/payments/{id}`, account: → [`Payment`].
 //! - `POST /v1/stripe/webhook`, signed by Stripe: an event → nothing.
@@ -719,6 +721,17 @@ pub struct PlanCheckoutRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PortalResponse {
     pub url: String,
+}
+
+/// `PUT /v1/plan/renewal`: stops or resumes the plan's renewal. A card's
+/// subscription is set to end with its period, or not, and a card saved for
+/// a subscription not yet made is dropped. The wallet stops renewing the
+/// plan, staying connected, or renews it again. Resuming is 409
+/// `NothingToResume` unless the plan is active and a card or a connected
+/// wallet can renew it, so that a checkout is the way then.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RenewalRequest {
+    pub renews: bool,
 }
 
 /// `POST /v1/topups`: buys credit, which never expires, and is spent once
@@ -2362,6 +2375,9 @@ pub enum BotErrorKind {
     /// The mailed link is unknown, expired or used. The page says so, and
     /// that the sign-in page can mail another.
     LinkGone = 125,
+    /// Nothing can renew the plan: it isn't active, or neither a card nor a
+    /// connected wallet can pay for it. A checkout pays, or saves a card.
+    NothingToResume = 126,
 }
 
 /// An empty body: `{}`.
@@ -2384,7 +2400,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 38] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -2422,6 +2438,7 @@ impl BotErrorKind {
         Self::WrongEpoch,
         Self::AccountReset,
         Self::LinkGone,
+        Self::NothingToResume,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -4345,6 +4362,7 @@ mod test {
         assert_eq!(BotErrorKind::WrongEpoch.code(), 123);
         assert_eq!(BotErrorKind::AccountReset.code(), 124);
         assert_eq!(BotErrorKind::LinkGone.code(), 125);
+        assert_eq!(BotErrorKind::NothingToResume.code(), 126);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
