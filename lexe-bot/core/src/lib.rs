@@ -2,13 +2,15 @@
 //! backend. No I/O and no async runtime, so that it builds for wasm32.
 //!
 //! - [`api`]: the backend's HTTP API models and its signed requests.
-//! - [`deploy`]: the origins of each deployment.
+//! - [`deploy`]: each deployment's origins and release keys.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
 //!   connections and blobs.
 //! - [`keys`]: the password, the seeds, every key derived from them, and a
 //!   home's key.
 //! - [`log`]: the signed records of an account's log, and the model they build.
 //! - [`mark`]: how far a cloud home read the log, signed for its computer.
+//! - [`release`]: which release of `lexebot` a build is, and the signed
+//!   manifest of each deployment's latest.
 //! - [`seal`]: sealing records and blobs under the log key.
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.
@@ -24,6 +26,7 @@ pub mod ids;
 pub mod keys;
 pub mod log;
 pub mod mark;
+pub mod release;
 pub mod seal;
 pub mod session;
 pub mod vault;
