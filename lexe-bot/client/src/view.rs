@@ -1344,6 +1344,9 @@ pub struct CreditsView {
     pub balance_micro: i64,
     /// The same, in words.
     pub balance: String,
+    /// What the account may spend now, in words: while the plan is active,
+    /// what is left of the week's allowance and the balance, else nothing.
+    pub spendable: String,
     /// The account can spend nothing, so turns end and wakes are refused.
     pub out_of_credit: bool,
     /// Why, while out of credit.

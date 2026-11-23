@@ -441,6 +441,11 @@ balance_micro: number,
  */
 balance: string, 
 /**
+ * What the account may spend now, in words: while the plan is active,
+ * what is left of the week's allowance and the balance, else nothing.
+ */
+spendable: string, 
+/**
  * The account can spend nothing, so turns end and wakes are refused.
  */
 out_of_credit: boolean, 

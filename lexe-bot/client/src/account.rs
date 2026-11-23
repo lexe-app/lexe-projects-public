@@ -2203,6 +2203,7 @@ impl Credits {
         CreditsView {
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
+            spendable: credit::words(self.spendable_micro),
             out_of_credit: why_out.is_some(),
             why_out,
             why_out_message: why_out.map(|why| why.message().to_owned()),
