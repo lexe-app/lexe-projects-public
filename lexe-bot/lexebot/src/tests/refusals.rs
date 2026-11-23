@@ -135,8 +135,8 @@ async fn a_later_kind_pending_at_a_start_is_refused_once() {
     let send = world.send(c, "still there?");
     world.answered(send).await;
 
-    let message = "This computer's lexebot is too old for that: update \
-                   lexebot here, then try again";
+    let message = "This computer's lexebot is too old for that: run \
+                   `lexebot update` here, then try again";
     for re in later {
         let failed = Outcome::Failed {
             message: message.to_owned(),

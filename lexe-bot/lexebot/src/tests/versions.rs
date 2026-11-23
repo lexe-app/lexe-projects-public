@@ -151,7 +151,7 @@ async fn a_home_meeting_another_epoch_stops_but_stays_up() {
             }
         };
         let why = "Waiting: This account was reset by a newer lexe.bot than \
-                   this lexebot knows: update it.";
+                   this lexebot knows: run `lexebot update`.";
         assert_eq!(before_end(&mut run, waiting).await, why, "{met:?}");
         let kept = fs::read(&replica).unwrap();
         if !matches!(met, Met::Append) {

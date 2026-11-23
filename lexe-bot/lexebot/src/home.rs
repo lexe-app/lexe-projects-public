@@ -121,8 +121,8 @@ impl Home {
                 "Your cloud computer's lexebot is too old for that. It \
                  updates by itself: try again later",
             Place::Machine { .. } =>
-                "This computer's lexebot is too old for that: update \
-                 lexebot here, then try again",
+                "This computer's lexebot is too old for that: run `lexebot \
+                 update` here, then try again",
         }
     }
 

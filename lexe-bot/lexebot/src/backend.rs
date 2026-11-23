@@ -146,7 +146,7 @@ pub enum BackendError {
     /// reset the account's data, which only an update can follow.
     #[error(
         "This account was reset by a newer lexe.bot than this lexebot \
-         knows: update it"
+         knows: run `lexebot update`"
     )]
     OtherEpoch,
 }
