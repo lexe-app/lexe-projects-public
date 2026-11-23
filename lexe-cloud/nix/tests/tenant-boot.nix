@@ -4,7 +4,8 @@
 # (`hostd/src/storage.rs`), then its container's unit. Checks that the
 # start leaves the slot's routing in place and what the tenant serves
 # listening, and that the stop needs no SIGKILL, and prints how long each
-# step took and the container's boot as its systemd saw it.
+# step took, the CPU the start used, and the container's boot as its
+# systemd saw it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -153,6 +154,7 @@ in
     def boot(n):
         open_volumes(n)
         started = timed(f"systemctl start {unit}")
+        cpu = int(host.succeed(f"systemctl show -P CPUUsageNSec {unit}")) // 1_000_000
         host.succeed(
             f"ip route show {address} | grep -q ve-{slot}",
             f"tc qdisc show dev ve-{slot} | grep -q cake",
@@ -173,7 +175,10 @@ in
             int(desktop["ActiveEnterTimestampMonotonic"])
             - int(desktop["InactiveExitTimestampMonotonic"])
         ) // 1000
-        print(f"boot {n}: systemctl start {started} ms, {desktop_ms} ms of it the desktop's")
+        print(
+            f"boot {n}: systemctl start {started} ms, {desktop_ms} ms of it the desktop's,"
+            f" {cpu} ms of CPU"
+        )
 
         agent = host.succeed(f"{run} id agent").strip()
         assert agent == "uid=1000(agent) gid=1000(agent) groups=1000(agent),1(wheel)", agent

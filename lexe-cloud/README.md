@@ -339,10 +339,10 @@ claims no slot, 503 `ShuttingDown`.
 with the options hostd uses, starts its container three times, and checks
 each time that the start leaves its slot's routes and traffic shaping in
 place, its tool server and desktop listening and its agent able to sudo,
-and that the stop needs no SIGKILL. It prints how long each step took and
-the container's boot as its systemd saw it. Its VM has no KVM and runs
-several times slower than a host, so the times are for comparing with
-each other.
+and that the stop needs no SIGKILL. It prints how long each step took, the
+CPU the start used, and the container's boot as its systemd saw it. Its VM
+has no KVM and runs several times slower than a host, so the times are for
+comparing with each other.
 
 ## Storage
 
