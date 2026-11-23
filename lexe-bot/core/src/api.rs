@@ -20,6 +20,8 @@
 //! - `POST /v1/login/finish`: [`LoginFinishRequest`] → [`LoginFinishResponse`].
 //! - `POST /v1/auth`, signed: [`SignedRequest`] of [`AuthRequest`] →
 //!   [`AuthResponse`].
+//! - `POST /v1/reset/start`: [`ResetStartRequest`] → [`Empty`].
+//! - `POST /v1/reset/look`: [`LinkRequest`] → [`LinkResponse`].
 //! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
 //! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
@@ -423,6 +425,59 @@ pub struct FlowResponse {
 pub struct MailedCode {
     pub flow: String,
     pub code: String,
+}
+
+// --- Resets --- //
+
+/// `POST /v1/reset/start`, signed out: if `email` is an account's address,
+/// mails it a link that resets the account and a link that only stops its
+/// plan's renewal. The answer is the same whether or not an account has the
+/// address, so the client says only that a mail goes to it if one does.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ResetStartRequest {
+    pub email: String,
+}
+
+/// A mailed link's token, for `POST /v1/reset/look` and the route of its
+/// [`LinkPurpose`]. A link is `{origin}/reset#<token>` or
+/// `{origin}/renewal#<token>`: its page reads the token from the fragment
+/// and clears it from the address bar at once, and never logs it.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LinkRequest {
+    pub token: String,
+}
+
+/// What a mailed link does. Each works once, for an hour.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkPurpose {
+    /// Resets the account, at `POST /v1/reset`.
+    Reset,
+    /// Stops the plan's renewal, at `POST /v1/reset/renewal`.
+    StopRenewal,
+}
+
+/// `POST /v1/reset/look`: what a link would do, for its page to show
+/// before it is used. Looking uses nothing up. A link that is unknown,
+/// expired or used is 404 `LinkGone`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LinkResponse {
+    pub purpose: LinkPurpose,
+    pub account: AccountNumber,
+    /// When the link stops working, in unix seconds.
+    pub expires_at: u64,
+    /// For a [`LinkPurpose::StopRenewal`] link: the plan's renewal now.
+    pub renewal: Option<Renewal>,
+}
+
+/// Whether an account's plan renews, and until when it is paid for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Renewal {
+    /// As [`PlanStatus::renews`]. False also for an account that has never
+    /// had a plan: the page then says that nothing renews.
+    pub renews: bool,
+    /// [`PlanStatus::paid_until`], if the account has had a plan.
+    pub paid_until: Option<u64>,
 }
 
 // --- Credits --- //
@@ -2270,6 +2325,9 @@ pub enum BotErrorKind {
     /// forgets the account's data and secrets, as for
     /// [`Self::AccountDeleted`], and says when it was reset; a home stops.
     AccountReset = 124,
+    /// The mailed link is unknown, expired or used. The page says so, and
+    /// that the sign-in page can mail another.
+    LinkGone = 125,
 }
 
 /// An empty body: `{}`.
@@ -2292,7 +2350,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 36] = [
+    const ALL: [Self; 37] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -2329,6 +2387,7 @@ impl BotErrorKind {
         Self::UpdateRequired,
         Self::WrongEpoch,
         Self::AccountReset,
+        Self::LinkGone,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -2349,6 +2408,13 @@ impl fmt::Debug for SignedRequest {
             .field("pk", &self.pk)
             .field("sig", &self.sig)
             .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the token.
+impl fmt::Debug for LinkRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkRequest").finish_non_exhaustive()
     }
 }
 
@@ -2917,6 +2983,52 @@ mod test {
             json!({ "flow": "flow", "code": "1234-5678" }),
         );
         assert_eq!(format!("{code:?}"), "MailedCode { .. }");
+    }
+
+    #[test]
+    fn reset_json_snapshots() {
+        assert_round_trips(
+            &ResetStartRequest {
+                email: "a@b.co".to_owned(),
+            },
+            json!({ "email": "a@b.co" }),
+        );
+        let link = LinkRequest {
+            token: "secret".to_owned(),
+        };
+        assert_round_trips(&link, json!({ "token": "secret" }));
+        assert_eq!(format!("{link:?}"), "LinkRequest { .. }");
+        assert_round_trips(
+            &LinkResponse {
+                purpose: LinkPurpose::Reset,
+                account: account(),
+                expires_at: NOW,
+                renewal: None,
+            },
+            json!({
+                "purpose": "reset",
+                "account": 1_234_567_894_u64,
+                "expires_at": NOW,
+                "renewal": null,
+            }),
+        );
+        assert_round_trips(
+            &LinkResponse {
+                purpose: LinkPurpose::StopRenewal,
+                account: account(),
+                expires_at: NOW,
+                renewal: Some(Renewal {
+                    renews: true,
+                    paid_until: Some(NOW),
+                }),
+            },
+            json!({
+                "purpose": "stop_renewal",
+                "account": 1_234_567_894_u64,
+                "expires_at": NOW,
+                "renewal": { "renews": true, "paid_until": NOW },
+            }),
+        );
     }
 
     #[test]
@@ -4130,6 +4242,7 @@ mod test {
         assert_eq!(BotErrorKind::UpdateRequired.code(), 122);
         assert_eq!(BotErrorKind::WrongEpoch.code(), 123);
         assert_eq!(BotErrorKind::AccountReset.code(), 124);
+        assert_eq!(BotErrorKind::LinkGone.code(), 125);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
