@@ -570,6 +570,12 @@ expires_at: number, };
  */
 export type EmailChange = { "kind": "sending" } | { "kind": "awaiting_code", email: string, 
 /**
+ * The server kept the mail at `/fake/mail` for anyone to read
+ * instead of sending it. The fake, which sends no mail, says so of
+ * each code.
+ */
+mail_kept: boolean, 
+/**
  * Why the last code was refused, as with kind `bad_code`.
  */
 error: ErrorView | null, } | { "kind": "confirming" } | { "kind": "removing" } | { "kind": "refused", error: ErrorView, };
@@ -1157,6 +1163,12 @@ sign_up_unfinished: boolean, } | { "kind": "working", task: SessionTask, step: S
  * The task's steps, in order, of which `step` is one.
  */
 steps: Array<SessionStep>, } | { "kind": "awaiting_code", task: CodeTask, email: string, 
+/**
+ * The server kept the mail at `/fake/mail` for anyone to read
+ * instead of sending it. The fake, which sends no mail, says so of
+ * each code.
+ */
+mail_kept: boolean, 
 /**
  * Why the last code was refused, as with kind `bad_code`.
  */

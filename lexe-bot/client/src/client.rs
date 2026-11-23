@@ -182,6 +182,7 @@ pub(crate) enum Session {
     AwaitingCode {
         task: CodeTask,
         email: String,
+        mail_kept: bool,
         error: Option<ErrorView>,
     },
     /// A new account, until its recovery code is saved.
@@ -534,12 +535,17 @@ impl State {
                 step: *step,
                 steps: task.steps().to_vec(),
             },
-            Session::AwaitingCode { task, email, error } =>
-                SessionView::AwaitingCode {
-                    task: *task,
-                    email: email.clone(),
-                    error: error.clone(),
-                },
+            Session::AwaitingCode {
+                task,
+                email,
+                mail_kept,
+                error,
+            } => SessionView::AwaitingCode {
+                task: *task,
+                email: email.clone(),
+                mail_kept: *mail_kept,
+                error: error.clone(),
+            },
             Session::RecoveryCode { code, account } =>
                 SessionView::RecoveryCode {
                     account: account.number.to_string(),

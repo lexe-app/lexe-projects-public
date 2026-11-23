@@ -49,6 +49,10 @@ pub enum SessionView {
     AwaitingCode {
         task: CodeTask,
         email: String,
+        /// The server kept the mail at `/fake/mail` for anyone to read
+        /// instead of sending it. The fake, which sends no mail, says so of
+        /// each code.
+        mail_kept: bool,
         /// Why the last code was refused, as with kind `bad_code`.
         error: Option<ErrorView>,
     },
@@ -198,6 +202,10 @@ pub enum EmailChange {
     /// Waiting for the code mailed to `email`, which `confirm_email` sends.
     AwaitingCode {
         email: String,
+        /// The server kept the mail at `/fake/mail` for anyone to read
+        /// instead of sending it. The fake, which sends no mail, says so of
+        /// each code.
+        mail_kept: bool,
         /// Why the last code was refused, as with kind `bad_code`.
         error: Option<ErrorView>,
     },

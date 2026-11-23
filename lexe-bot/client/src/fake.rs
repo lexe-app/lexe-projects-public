@@ -609,6 +609,7 @@ impl CodeFlow {
         Session::AwaitingCode {
             task: self.task,
             email: self.email.clone(),
+            mail_kept: true,
             error,
         }
     }
@@ -1186,7 +1187,11 @@ impl Ctx {
             }
             Ok(email) => {
                 self.lock().new_email = Some(email.clone());
-                EmailChange::AwaitingCode { email, error: None }
+                EmailChange::AwaitingCode {
+                    email,
+                    mail_kept: true,
+                    error: None,
+                }
             }
         };
         self.show_email_change(change);
@@ -1202,6 +1207,7 @@ impl Ctx {
         let change = match helpers::is_mailed_code(code.expose()) {
             false => EmailChange::AwaitingCode {
                 email,
+                mail_kept: true,
                 error: Some(ErrorView::bad_code()),
             },
             true if self.scenario == Scenario::EmailTaken => {
@@ -1369,7 +1375,11 @@ impl Ctx {
                 let world = self.lock();
                 let mut account = self.scenario_account(&world);
                 account.email_change = world.new_email.clone().map(|email| {
-                    EmailChange::AwaitingCode { email, error: None }
+                    EmailChange::AwaitingCode {
+                        email,
+                        mail_kept: true,
+                        error: None,
+                    }
                 });
                 Session::Ready(Box::new(account))
             }
@@ -4912,6 +4922,7 @@ mod test {
         let awaiting = SessionView::AwaitingCode {
             task,
             email: email.to_owned(),
+            mail_kept: true,
             error,
         };
         move |m| m.session.as_ref() == Some(&awaiting)
@@ -5112,6 +5123,7 @@ mod test {
         let awaiting = |error: Option<ErrorView>| {
             let change = EmailChange::AwaitingCode {
                 email: NEW_EMAIL.to_owned(),
+                mail_kept: true,
                 error,
             };
             email_is(Some(EMAIL), Some(change))
@@ -5154,6 +5166,7 @@ mod test {
     async fn starts_with_an_email_change() {
         let awaiting = EmailChange::AwaitingCode {
             email: NEW_EMAIL.to_owned(),
+            mail_kept: true,
             error: None,
         };
         let client = client(Scenario::EmailAdding);

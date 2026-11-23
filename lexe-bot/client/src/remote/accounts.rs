@@ -99,8 +99,8 @@ struct SignUpAttempt {
 pub(super) struct AwaitingCode {
     epoch: u64,
     email: String,
-    /// The flow that the request for the code answered.
-    flow: String,
+    /// The server's answer to the request for the code.
+    mailed: FlowResponse,
     attempt: CodeAttempt,
 }
 
@@ -121,10 +121,11 @@ impl CodeAttempt {
     }
 }
 
-/// The new email that a `set_email` mailed a code to, with its flow.
+/// The new email that a `set_email` mailed a code to, with the server's
+/// answer.
 pub(super) struct EmailFlow {
     email: String,
-    flow: String,
+    mailed: FlowResponse,
 }
 
 /// A sign-up begun on this device, as it keeps it until the sign-up
@@ -264,7 +265,7 @@ impl Ctx {
                         AwaitingCode {
                             epoch,
                             email,
-                            flow: mailed.flow,
+                            mailed,
                             attempt: CodeAttempt::SignUp(Box::new(attempt)),
                         },
                         None,
@@ -657,7 +658,7 @@ impl Ctx {
             Ok::<_, TaskError>(AwaitingCode {
                 epoch,
                 email,
-                flow: mailed.flow,
+                mailed,
                 attempt: CodeAttempt::SignIn {
                     kdf: start.kdf,
                     stretched,
@@ -692,6 +693,7 @@ impl Ctx {
         let session = Session::AwaitingCode {
             task: awaiting.attempt.task(),
             email: awaiting.email.clone(),
+            mail_kept: awaiting.mailed.mail_kept,
             error,
         };
         {
@@ -721,11 +723,11 @@ impl Ctx {
         let AwaitingCode {
             epoch,
             email,
-            flow,
+            mailed,
             attempt,
         } = awaiting;
-        let mailed = MailedCode {
-            flow: flow.clone(),
+        let entered = MailedCode {
+            flow: mailed.flow.clone(),
             code: code.expose().trim().to_owned(),
         };
         let bad_code = |e: &TaskError| match e {
@@ -737,7 +739,7 @@ impl Ctx {
             CodeAttempt::SignUp(attempt) => {
                 let task = SessionTask::SignUp;
                 self.step(epoch, task, SessionStep::Contacting);
-                match self.post_sign_up(&attempt, Some(mailed)).await {
+                match self.post_sign_up(&attempt, Some(entered)).await {
                     Ok(number) =>
                         self.signed_up(epoch, *attempt, number, Some(email))
                             .await,
@@ -750,7 +752,7 @@ impl Ctx {
                         let awaiting = AwaitingCode {
                             epoch,
                             email,
-                            flow,
+                            mailed,
                             attempt,
                         };
                         self.await_code(awaiting, Some(e.view()));
@@ -764,7 +766,7 @@ impl Ctx {
                 let request = LoginFinishRequest::Email {
                     email: email.clone(),
                     auth_secret: stretched.auth(),
-                    code: mailed,
+                    code: entered,
                 };
                 let finished = self
                     .finish_sign_in_by_email(epoch, &request, &kdf, &stretched)
@@ -777,7 +779,7 @@ impl Ctx {
                         let awaiting = AwaitingCode {
                             epoch,
                             email,
-                            flow,
+                            mailed,
                             attempt,
                         };
                         self.await_code(awaiting, Some(e.view()));
@@ -843,7 +845,7 @@ impl Ctx {
         };
         let error = match mailed {
             Ok(mailed) => {
-                awaiting.flow = mailed.flow;
+                awaiting.mailed = mailed;
                 None
             }
             Err(e) => {
@@ -1247,14 +1249,19 @@ impl Ctx {
             let mailed = mailed
                 .await
                 .map_err(|e| TaskError::in_field(e, ErrorKind::Email));
-            let flow = mailed?.flow;
-            Ok::<_, TaskError>(EmailFlow { email, flow })
+            let mailed = mailed?;
+            Ok::<_, TaskError>(EmailFlow { email, mailed })
         };
         let change = match mailed.await {
-            Ok(mailed) => {
-                let email = mailed.email.clone();
-                ctx.lock().email_flow = Some(mailed);
-                EmailChange::AwaitingCode { email, error: None }
+            Ok(flow) => {
+                let email = flow.email.clone();
+                let mail_kept = flow.mailed.mail_kept;
+                ctx.lock().email_flow = Some(flow);
+                EmailChange::AwaitingCode {
+                    email,
+                    mail_kept,
+                    error: None,
+                }
             }
             Err(TaskError::Stopped) => return,
             Err(e) => EmailChange::Refused { error: e.view() },
@@ -1270,7 +1277,7 @@ impl Ctx {
             return;
         };
         let ctx = self.with_me(Some(me));
-        let Some(mailed) = ctx.lock().email_flow.take() else {
+        let Some(flow) = ctx.lock().email_flow.take() else {
             let error = ErrorView::bad_code();
             let refused = Some(EmailChange::Refused { error });
             ctx.update_account(|account| account.email_change = refused);
@@ -1279,7 +1286,7 @@ impl Ctx {
         let confirmed = async {
             let token = ctx.token().await?;
             let request = MailedCode {
-                flow: mailed.flow.clone(),
+                flow: flow.mailed.flow.clone(),
                 code: code.expose().trim().to_owned(),
             };
             ctx.bot
@@ -1292,7 +1299,7 @@ impl Ctx {
                 // The address as lexe.bot keeps it, normalized.
                 let email = match ctx.read_bot_account().await {
                     Ok(found) => found.email,
-                    Err(_) => Some(mailed.email),
+                    Err(_) => Some(flow.email),
                 };
                 return ctx.keep_email(email).await;
             }
@@ -1300,10 +1307,15 @@ impl Ctx {
             Err(TaskError::Api(e))
                 if e.bot_kind() == Some(BotErrorKind::BadCode) =>
             {
-                let email = mailed.email.clone();
-                ctx.lock().email_flow = Some(mailed);
+                let email = flow.email.clone();
+                let mail_kept = flow.mailed.mail_kept;
+                ctx.lock().email_flow = Some(flow);
                 let error = Some(e.view());
-                EmailChange::AwaitingCode { email, error }
+                EmailChange::AwaitingCode {
+                    email,
+                    mail_kept,
+                    error,
+                }
             }
             Err(e) => EmailChange::Refused { error: e.view() },
         };

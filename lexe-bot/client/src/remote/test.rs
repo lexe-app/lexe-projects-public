@@ -7219,7 +7219,8 @@ async fn recovers() {
 
 const EMAIL: &str = "someone@example.com";
 
-/// Awaiting a code for `task` mailed to `email`, with an error of `kind`.
+/// Awaiting a code for `task` mailed to `email`, an example.com address
+/// whose mail is kept, with an error of `kind`.
 fn awaiting(
     task: CodeTask,
     email: &str,
@@ -7229,6 +7230,7 @@ fn awaiting(
         Some(SessionView::AwaitingCode {
             task: t,
             email: e,
+            mail_kept: true,
             error,
         }) =>
             *t == task && e == email && error.as_ref().map(|e| e.kind) == kind,
@@ -7885,9 +7887,10 @@ async fn sets_and_removes_the_email() {
     let confirm = |code: &str| Intent::ConfirmEmail {
         code: Secret::new(code),
     };
-    let awaiting = |email: &str, error: Option<ErrorView>| {
+    let awaiting = |email: &str, mail_kept, error: Option<ErrorView>| {
         let awaiting = EmailChange::AwaitingCode {
             email: email.to_owned(),
+            mail_kept,
             error,
         };
         move |w: &Watch| change(w).as_ref() == Some(&awaiting)
@@ -7895,10 +7898,12 @@ async fn sets_and_removes_the_email() {
 
     let typed = "Someone@Example.com";
     client.dispatch(set(&format!(" {typed} ")));
-    watch.until("awaiting", awaiting(typed, None)).await;
+    watch.until("awaiting", awaiting(typed, true, None)).await;
     client.dispatch(confirm("not the code"));
     let bad_code = Some(ErrorView::bad_code());
-    watch.until("a wrong code", awaiting(typed, bad_code)).await;
+    watch
+        .until("a wrong code", awaiting(typed, true, bad_code))
+        .await;
     client.dispatch(confirm(&platform.servers().code_for(EMAIL)));
     watch
         .until("set", |w| {
@@ -7909,7 +7914,8 @@ async fn sets_and_removes_the_email() {
     let kept = async |email| kept_email(&platform).await.as_deref() == email;
     poll_until("kept", async || kept(Some(EMAIL)).await).await;
 
-    // The account's own address, and one taken once its code was mailed.
+    // The account's own address, and one taken once its code was mailed,
+    // whose mail was sent.
     client.dispatch(set(EMAIL));
     watch
         .until("its own", |w| {
@@ -7918,9 +7924,9 @@ async fn sets_and_removes_the_email() {
         .await;
     client.dispatch(Intent::CancelEmailChange);
     watch.until("dismissed", |w| change(w).is_none()).await;
-    const OTHER: &str = "other@example.com";
+    const OTHER: &str = "other@lexe.app";
     client.dispatch(set(OTHER));
-    watch.until("awaiting", awaiting(OTHER, None)).await;
+    watch.until("awaiting", awaiting(OTHER, false, None)).await;
     platform.servers().take_email(OTHER);
     client.dispatch(confirm(&platform.servers().code_for(OTHER)));
     let taken = Some(EmailChange::Refused {
