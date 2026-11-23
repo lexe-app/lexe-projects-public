@@ -86,8 +86,9 @@ pub struct CreditRead {
     /// The credit, if it differs from the one shown before, for the device
     /// to keep.
     pub keep: Option<Credits>,
-    /// The homes to wake now: the one focus wakes, and the cloud homes a
-    /// request of the user's waits on.
+    /// The homes to wake now: the one focus wakes, the cloud homes a
+    /// request of the user's waits on, and the cloud home a plan just paid
+    /// wakes.
     pub wake: BTreeSet<HomeId>,
 }
 
@@ -1456,10 +1457,13 @@ impl AccountState {
     /// on, as a send while the account could spend nothing does: each if a
     /// refusal that failed it just ended, or all if the read before, or the
     /// kept one, found the account could spend nothing, as before its plan
-    /// was paid.
+    /// was paid. If this session's read before found so, not the kept one,
+    /// as when the plan is paid while the app is open, so is
+    /// [`Self::paid_home`], whatever focus is on.
     pub fn read_credit(&mut self, credits: Credits) -> CreditRead {
         let spendable = credits.spendable_micro;
         let spends = credits.spends();
+        let read_out = self.credits.as_ref().is_some_and(|c| !c.spends());
         let shown = self.shown_credits();
         let was_out = shown.is_some_and(|c| !c.spends());
         let keep = (shown != Some(&credits)).then(|| credits.clone());
@@ -1499,10 +1503,24 @@ impl AccountState {
                 .into_iter()
                 .chain(self.awaited_homes())
                 .filter(ended)
+                .chain(read_out.then(|| self.paid_home()).flatten())
                 .collect(),
             false => BTreeSet::new(),
         };
         CreditRead { asleep, keep, wake }
+    }
+
+    /// The cloud home that paying for the plan wakes: the focused home if it
+    /// is one, else the first that isn't retired.
+    fn paid_home(&self) -> Option<HomeId> {
+        let clouds = self
+            .homes()
+            .into_iter()
+            .filter(|h| !h.retired && *h.home_kind == LogHomeKind::Cloud)
+            .map(|h| h.home)
+            .collect::<Vec<_>>();
+        let focused = self.focused_home().filter(|home| clouds.contains(home));
+        focused.or(clouds.first().copied())
     }
 
     /// The cloud homes whose answer a request of the user's waits on.
@@ -2598,22 +2616,6 @@ mod test {
         let account = Keys::from_seed_bytes([1; 32]).account;
         let device = WriterId::from_array([2; 16]);
         let mut state = AccountState::new(device, *account.public_key());
-        let credits = |spendable_micro| Credits {
-            balance_micro: spendable_micro,
-            spendable_micro,
-            plan: None,
-            offer: Offer {
-                plan_cents: 2_500,
-                allowance_micro: 5_000_000,
-                topup_min_cents: 1_000,
-                topup_default_cents: 2_500,
-                topup_max_cents: 100_000,
-                plan_methods: vec![api::PayMethod::Card],
-                topup_methods: vec![api::PayMethod::Card],
-            },
-            wallet: None,
-            card_subscription: false,
-        };
 
         let home = HomeId::from_array([3; 16]);
         assert_eq!(state.ready_wake(0, home, false), ReadyWake::AfterRead);
@@ -2626,6 +2628,44 @@ mod test {
         state.read_credit(credits(1));
         assert_eq!(state.take_read_wakes(), BTreeMap::from([(home, true)]));
         assert_eq!(state.ready_wake(10_002, home, false), ReadyWake::Now);
+    }
+
+    /// A read that finds the account may spend, where this session's read
+    /// before found it couldn't, wakes the cloud home though focus is on the
+    /// machine home. Another read while it may spend wakes nothing.
+    #[test]
+    fn paying_for_the_plan_wakes_the_cloud_home() {
+        let (mut state, cloud, machine) = with_homes();
+        assert!(state.read_credit(credits(0)).wake.is_empty());
+        let woken = state.read_credit(credits(5_000_000)).wake;
+        assert_eq!(woken, BTreeSet::from([cloud, machine]));
+        assert!(state.read_credit(credits(30_000_000)).wake.is_empty());
+    }
+
+    /// The first read of a session wakes no cloud home that focus doesn't,
+    /// even after a kept credit that couldn't spend.
+    #[test]
+    fn the_first_read_doesnt_wake_the_cloud_home() {
+        let (mut state, ..) = with_homes();
+        assert!(state.read_credit(credits(5_000_000)).wake.is_empty());
+
+        let (mut state, _, machine) = with_homes();
+        state.kept_credits = Some(credits(0));
+        let woken = state.read_credit(credits(5_000_000)).wake;
+        assert_eq!(woken, BTreeSet::from([machine]));
+    }
+
+    /// A wake refused for want of credit stands though a read finds the
+    /// account may now spend, as long as it may spend no more than the
+    /// first read after the refusal found.
+    #[test]
+    fn a_refused_wake_stands_when_the_plan_is_paid() {
+        let (mut state, ..) = with_homes();
+        assert!(state.read_credit(credits(0)).wake.is_empty());
+        state.refused_wake = Some(RefusedWake::Unread);
+        assert!(state.read_credit(credits(1_000)).wake.is_empty());
+        assert!(state.read_credit(credits(1_000)).wake.is_empty());
+        assert_eq!(state.refused_wake, Some(RefusedWake::At(1_000)));
     }
 
     /// A plan says how its last month was paid for, by wallet and invoice
@@ -2685,5 +2725,60 @@ mod test {
             };
             assert_eq!(helpers::credit_entry(&entry).from, from, "{micro}");
         }
+    }
+
+    /// The account's credit, with no plan, as able to spend `spendable_micro`.
+    fn credits(spendable_micro: i64) -> Credits {
+        Credits {
+            balance_micro: spendable_micro,
+            spendable_micro,
+            plan: None,
+            offer: Offer {
+                plan_cents: 2_500,
+                allowance_micro: 5_000_000,
+                topup_min_cents: 1_000,
+                topup_default_cents: 2_500,
+                topup_max_cents: 100_000,
+                plan_methods: vec![api::PayMethod::Card],
+                topup_methods: vec![api::PayMethod::Card],
+            },
+            wallet: None,
+            card_subscription: false,
+        }
+    }
+
+    /// An account with a cloud home and a machine home, the selected one,
+    /// which focus wakes: the state, the cloud home, and the machine home.
+    fn with_homes() -> (AccountState, HomeId, HomeId) {
+        let account = Keys::from_seed_bytes([1; 32]).account;
+        let device = WriterId::from_array([2; 16]);
+        let mut state = AccountState::new(device, *account.public_key());
+
+        // Each home as another device of the account logged it.
+        let home = |byte| HomeId::from_array([byte; 16]);
+        let homes = [(3, LogHomeKind::Cloud), (4, LogHomeKind::Machine)];
+        for (n, (byte, kind)) in (0..).zip(homes) {
+            let pk = *ed25519::KeyPair::from_seed(&[byte; 32]).public_key();
+            let record = Record {
+                v: Record::VERSION,
+                epoch: 0,
+                writer: WriterId::from_array([5; 16]),
+                n,
+                at: 0,
+                body: Body::Home(Home {
+                    home: home(byte),
+                    home_kind: kind.into(),
+                    name: "Home".to_owned(),
+                    pk,
+                    retired: false,
+                    rest: Map::new(),
+                }),
+            };
+            let signed = SignedRecord::sign(&account, record);
+            state.apply(n + 1, Some(signed), None, false).unwrap();
+        }
+        let [cloud, machine] = homes.map(|(byte, _)| home(byte));
+        state.selected = Some(machine);
+        (state, cloud, machine)
     }
 }

@@ -6241,8 +6241,8 @@ async fn a_read_that_may_spend_after_a_kept_one_that_couldnt_wakes() {
 }
 
 /// A cloud home refused for want of credit, but not the one focus wakes,
-/// shows asleep again once a read finds the account may spend more, and
-/// isn't woken.
+/// shows asleep again once a read finds the account may spend more. Then it
+/// is woken, as the read before found the account couldn't spend.
 #[tokio::test]
 async fn shows_a_refused_home_asleep_once_paid() {
     let (client, platform) = client();
@@ -6274,9 +6274,10 @@ async fn shows_a_refused_home_asleep_once_paid() {
     client.dispatch(Intent::CheckPayment);
     let asleep = Some(HomeState::Asleep);
     watch.until("asleep", |w| state(w) == asleep).await;
+    servers_hold(&platform, "woken", |s| s.wakes == 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let servers = platform.servers();
-    assert_eq!((servers.refused_wakes, servers.wakes), (1, 0));
+    assert_eq!((servers.refused_wakes, servers.wakes), (1, 1));
 }
 
 /// A checkout's page opens, and once it is paid, a check reads it at once,
@@ -6976,60 +6977,73 @@ async fn opens_the_portal() {
     watch.until("the page", |w| portal(w) == ready).await;
 }
 
-/// While the plan has lapsed, focus asks no wake. Once it is paid, the home
-/// that focus wakes is woken, though no wake was refused.
+/// While the plan has lapsed, focus asks no wake. Once it is paid, the cloud
+/// home is woken, once, though no wake was refused, and whether focus is on
+/// it or on a machine home.
 #[tokio::test]
 async fn wakes_once_the_plan_is_paid() {
-    let (client, platform) = client();
-    let mut watch = Watch::new(&client);
-    let plan = PlanStatus {
-        name: "lexe.bot".to_owned(),
-        paid_until: 1_700_000_000,
-        renews: false,
-        renews_by: None,
-        state: PlanState::Lapsed,
-        method: WirePayMethod::Card,
-        card_saved: false,
-        allowance: None,
-        comeback: None,
-    };
-    {
-        let mut servers = platform.servers();
-        servers.plan = Some(plan.clone());
-        servers.spendable_micro = Some(0);
-    }
-    sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    watch.until("the cloud home", shows(home)).await;
-    let lapsed = |w: &Watch| {
-        let credits = w.credits.as_ref();
-        credits.is_some_and(|c| c.why_out == Some(WhyOut::Lapsed))
-    };
-    watch.until("lapsed", lapsed).await;
+    for on_laptop in [false, true] {
+        let (client, platform) = client();
+        let mut watch = Watch::new(&client);
+        let plan = PlanStatus {
+            name: "lexe.bot".to_owned(),
+            paid_until: 1_700_000_000,
+            renews: false,
+            renews_by: None,
+            state: PlanState::Lapsed,
+            method: WirePayMethod::Card,
+            card_saved: false,
+            allowance: None,
+            comeback: None,
+        };
+        {
+            let mut servers = platform.servers();
+            servers.plan = Some(plan.clone());
+            servers.spendable_micro = Some(0);
+        }
+        sign_up(&client, &mut watch).await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        watch.until("the cloud home", shows(home)).await;
+        if on_laptop {
+            let writer = Writer::of(&client);
+            let laptop = machine_home(&platform, &writer, "Laptop", false);
+            watch.until("the laptop", shows(laptop)).await;
+            client.dispatch(Intent::SelectHome {
+                home: laptop.to_string(),
+            });
+        }
+        let lapsed = |w: &Watch| {
+            let credits = w.credits.as_ref();
+            credits.is_some_and(|c| c.why_out == Some(WhyOut::Lapsed))
+        };
+        watch.until("lapsed", lapsed).await;
 
-    for _ in 0..3 {
-        client.dispatch(Intent::Focus { chat: None });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    {
-        let servers = platform.servers();
-        assert_eq!((servers.refused_wakes, servers.wakes), (0, 0));
-    }
+        for _ in 0..3 {
+            client.dispatch(Intent::Focus { chat: None });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        {
+            let servers = platform.servers();
+            assert_eq!((servers.refused_wakes, servers.wakes), (0, 0));
+        }
 
-    {
-        let mut servers = platform.servers();
-        servers.plan = Some(PlanStatus {
-            state: PlanState::Active,
-            ..plan
-        });
-        servers.spendable_micro = Some(5_000_000);
+        {
+            let mut servers = platform.servers();
+            servers.plan = Some(PlanStatus {
+                state: PlanState::Active,
+                ..plan
+            });
+            servers.spendable_micro = Some(5_000_000);
+        }
+        watch
+            .until("paid", |w| {
+                w.credits.as_ref().is_some_and(|c| !c.out_of_credit)
+            })
+            .await;
+        servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(platform.servers().wakes, 1, "{on_laptop}");
     }
-    watch
-        .until("paid", |w| {
-            w.credits.as_ref().is_some_and(|c| !c.out_of_credit)
-        })
-        .await;
-    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
 }
 
 /// The credit history reads a page at a time, sending back the opaque

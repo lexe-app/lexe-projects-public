@@ -6727,9 +6727,9 @@ mod test {
     }
 
     /// A home refused for want of credit shows so until the plan is paid.
-    /// Then it is woken again if focus wakes it, and else shows asleep.
+    /// Then it is woken again, whether focus is on it or on a machine home.
     #[tokio::test(start_paused = true)]
-    async fn wakes_or_shows_asleep_once_paid() {
+    async fn wakes_a_refused_home_once_paid() {
         use crate::view::HomeKind;
 
         for focused in [true, false] {
@@ -6758,16 +6758,8 @@ mod test {
             client.dispatch(Intent::PlanCheckout {
                 method: PayMethod::Card,
             });
-            let waking =
-                |m: &Mirror| matches!(cloud(m), HomeState::Waking { .. });
-            if focused {
-                ui.until("woken", waking).await;
-                continue;
-            }
-            ui.until("asleep", |m| cloud(m) == HomeState::Asleep).await;
-            let woke = ui.until("waking", waking);
-            let woke = tokio::time::timeout(Duration::from_secs(10), woke);
-            assert!(woke.await.is_err(), "Woke a home focus doesn't");
+            ui.until("woken", |m| matches!(cloud(m), HomeState::Waking { .. }))
+                .await;
         }
     }
 

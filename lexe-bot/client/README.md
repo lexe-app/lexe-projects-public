@@ -403,7 +403,9 @@ A read that finds the account may spend, where the read before found it
 couldn't, as once a plan is paid, wakes the home that focus wakes, the open
 chat's or where a new chat goes, and each cloud home that a turn or an
 answer of the user's waits on, as a send made meanwhile does. So does a read
-that ends a refusal that failed such a home.
+that ends a refusal that failed such a home. If the read before was this
+session's, not the kept credit, the read also wakes a cloud home, whatever
+focus is on: the one focus wakes if it is one, else the first not retired.
 The error, and a turn that ended `no_credit`, say why in words, as the
 account stands at each render: `credits.why_out`.
 A sign-up whose answer was lost may have gone through: `signed_out`'s
