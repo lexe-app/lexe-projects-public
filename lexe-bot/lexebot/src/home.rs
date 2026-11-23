@@ -35,6 +35,7 @@ use crate::{
     secrets::Secrets,
     start::Place,
     tap::Tap,
+    timings::StartClock,
 };
 
 /// A running home. See the crate docs.
@@ -70,6 +71,8 @@ pub struct Home {
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
     /// Whether the home is in use, which a cloud home reports.
     pub in_use: InUse,
+    /// Times the start's steps, which a cloud home reports.
+    pub clock: StartClock,
     /// The clients' requests for files in flight.
     pub files: InFlight,
     /// Set once the home starts to stop.

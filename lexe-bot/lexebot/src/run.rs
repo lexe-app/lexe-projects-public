@@ -44,6 +44,7 @@ use crate::{
     secrets::Secrets,
     start::{self, MachineFiles, Place, RunLock, Start},
     tap::Tap,
+    timings::{StartClock, Step},
 };
 
 /// A running home and its tasks, which end when it is dropped.
@@ -240,6 +241,7 @@ impl Running {
             notify_socket: _,
         } = start;
         let id = config.home;
+        let clock = StartClock::new(id, began);
         // Started first, so that it checks the enclave while the home signs
         // in, and killed should the start fail.
         let proxy_program = tinfoil_proxy
@@ -327,6 +329,7 @@ impl Running {
                 .map_err(|e| helpers::failed_start(&backend, e))
                 .context("Failed to read the log")?,
         };
+        clock.reached(Step::CaughtUp);
         // The model drops what a home signs with a key its home record
         // doesn't name.
         match log
@@ -347,6 +350,7 @@ impl Running {
             .await
             .map_err(|e| helpers::failed_start(&backend, e))
             .context("Failed to start with the backend")?;
+        clock.reached(Step::Started);
         let seq = log.read(|model| model.seq());
         tracing::info!("Home {id} read the log to {seq}");
 
@@ -458,6 +462,7 @@ impl Running {
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
             in_use: InUse::default(),
+            clock,
             files: InFlight::default(),
             shutdown: watch::channel(false).0,
             starting_over: watch::channel(false).0,
@@ -476,9 +481,11 @@ impl Running {
         serving.push(Task::spawn(helpers::watch_requests(home.clone())));
         serving.push(Task::spawn(helpers::report_busy(home.clone())));
         serving.push(Task::spawn(helpers::watch_connections(home.clone())));
-        // A machine home's disk is its user's own.
+        // A machine home's disk is its user's own, as is its log, which
+        // says how its start went.
         if matches!(home.place, Place::Cloud { .. }) {
             serving.push(Task::spawn(helpers::measure_disk(home.clone())));
+            serving.push(Task::spawn(helpers::report_timings(home.clone())));
         }
         if let Some(reading) = reading {
             serving.push(Task::spawn({
@@ -794,6 +801,15 @@ mod helpers {
         }
     }
 
+    /// Reports how long a cloud home's start took, once, when the report is
+    /// due. One that fails is dropped, as on a backend without the route.
+    pub(super) async fn report_timings(home: Arc<Home>) {
+        let timings = home.clock.due().await;
+        if let Err(error) = home.backend.report_timings(&timings).await {
+            tracing::debug!("Failed to report the start's timings: {error}");
+        }
+    }
+
     /// Reports that the home is busy whenever a report is due, from one
     /// check after it starts.
     pub(super) async fn report_busy(home: Arc<Home>) {
@@ -858,6 +874,7 @@ mod helpers {
     pub(super) async fn check_mark(home: Arc<Home>, began: Instant) {
         let Some(marks) = &home.marks else { return };
         if home.computer.ready().await.is_ok() {
+            home.clock.reached(Step::ComputerAnswered);
             let answered = began.elapsed();
             tracing::info!(
                 "The computer answered, {answered:?} into the start"
@@ -865,6 +882,8 @@ mod helpers {
         }
         let mark = marks.read().await;
         home.log.check(mark);
+        let mark_found = mark.is_some();
+        home.clock.reached(Step::Checked { mark_found });
         let seq = mark.map_or(0, |mark| mark.seq);
         let waited = began.elapsed();
         tracing::info!(

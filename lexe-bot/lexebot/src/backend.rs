@@ -23,7 +23,8 @@ use lexe_bot_core::{
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
         PutHomeRequest, PutVaultRequest, ReadQuery, ReadResponse, SealedRecord,
-        SignedPayload, SignedRequest, TokenMessage, UsageReport, VaultResponse,
+        SignedPayload, SignedRequest, StartTimings, TokenMessage, UsageReport,
+        VaultResponse,
     },
     ids::HomeId,
     seal::MAX_RECORD_LEN,
@@ -480,6 +481,17 @@ impl Backend {
     ) -> Result<(), BackendError> {
         let _: serde_json::Value = self
             .call(Method::POST, "/v1/home/usage", report, Self::MAX_BODY)
+            .await?;
+        Ok(())
+    }
+
+    /// Reports how long the home's start took.
+    pub async fn report_timings(
+        &self,
+        timings: &StartTimings,
+    ) -> Result<(), BackendError> {
+        let _: serde_json::Value = self
+            .call(Method::POST, "/v1/home/timings", timings, Self::MAX_BODY)
             .await?;
         Ok(())
     }

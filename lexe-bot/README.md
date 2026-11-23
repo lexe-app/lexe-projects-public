@@ -130,6 +130,9 @@ person acts, a session's `focus`, `typing` or `stop`, or a request a
 device writes.
 Watching a chat isn't acting, so an open tab nobody touches keeps no home
 in use; the composer gaining focus again, as when its window does, is.
+Its host's journal is kept in memory, where nobody reads it, so a cloud
+home also tells the backend how long each start took, `home/timings`,
+once: the milliseconds to each of its steps, numbers alone.
 A routine runs as a request the home writes with `run` naming the
 occurrence, so the log has each routine's last run, and a home that was
 down runs once what came due meanwhile: the latest occurrence it missed.

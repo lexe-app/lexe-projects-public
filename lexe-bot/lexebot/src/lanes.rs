@@ -39,6 +39,7 @@ use crate::{
     schedule,
     secrets::Streamed,
     time,
+    timings::Step,
 };
 
 /// A lane: a chat's, or `None` for the requests about no chat.
@@ -618,6 +619,7 @@ impl TurnSink for ChatSink {
             let chat = self.chat;
             tracing::info!("Asked the model for chat {chat}");
             self.first_token = FirstToken::Asked(Instant::now());
+            self.home.clock.reached(Step::Asked(chat));
         }
         Ok(())
     }
@@ -633,6 +635,7 @@ impl TurnSink for ChatSink {
             let (chat, waited) = (self.chat, asked.elapsed());
             tracing::info!("First token for chat {chat} after {waited:?}");
             self.first_token = FirstToken::Came;
+            self.home.clock.reached(Step::FirstToken(chat));
         }
         let secrets = &self.home.secrets;
         let streamed = self.streams.entry((item, field)).or_default();

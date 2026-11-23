@@ -54,6 +54,7 @@ pub mod test_utils;
 #[cfg(test)]
 mod tests;
 mod time;
+mod timings;
 pub mod vault;
 
 /// This build's version, as `--version` and `lexebot status` say it:

@@ -1,9 +1,9 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
-//! a home uses: auth, the log, `home/start`, the alarm, usage, the relay's
-//! two ends, the connect flows and the vault; the providers' return route;
-//! and those `lexebot login` uses: the password's two steps and
-//! `PUT /v1/homes`. It checks signatures and tokens but not scopes, and
-//! keeps one account.
+//! a home uses: auth, the log, `home/start`, the alarm, usage, the start's
+//! timings, the relay's two ends, the connect flows and the vault; the
+//! providers' return route; and those `lexebot login` uses: the password's
+//! two steps and `PUT /v1/homes`. It checks signatures and tokens but not
+//! scopes, and keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
 //! killed between two of its records, and then drop them unapplied, and
@@ -40,7 +40,7 @@ use lexe_bot_core::{
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
         Offer, Provider, PutHomeRequest, PutVaultRequest, ReadQuery,
         ReadResponse, RelayEvent, RelayMessage, SealedRecord, SignedPayload,
-        SignedRequest, TokenMessage, UsageReport, VaultResponse,
+        SignedRequest, StartTimings, TokenMessage, UsageReport, VaultResponse,
     },
     ids::{AccountNumber, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
@@ -113,6 +113,8 @@ struct Fake {
     refuse_alarms: AtomicUsize,
     /// How many busy reports to refuse.
     refuse_busy: AtomicUsize,
+    /// Whether `home/timings` answers 404, as a backend without the route.
+    lack_timings: AtomicBool,
     /// What `home/start` gives.
     provider: Mutex<Provider>,
     /// Whether `home/start` answers 409 `NoCredit`, as for an account with
@@ -199,6 +201,8 @@ struct Inner {
     usage: Vec<UsageReport>,
     /// The homes that said they were busy, a report at a time.
     busy: Vec<HomeId>,
+    /// The start timings reported, answered or not.
+    timings: Vec<StartTimings>,
     /// Each home's end of the relay.
     homes: BTreeMap<HomeId, mpsc::UnboundedSender<RelayMessage>>,
     /// Each client's end of the relay: its home, and its socket.
@@ -265,6 +269,7 @@ impl FakeBackend {
             relay_first: Mutex::new(VecDeque::new()),
             refuse_alarms: AtomicUsize::new(0),
             refuse_busy: AtomicUsize::new(0),
+            lack_timings: AtomicBool::new(false),
             provider: Mutex::new(provider),
             no_credit: AtomicBool::new(false),
             outdated: watch::channel(false).0,
@@ -306,6 +311,7 @@ impl FakeBackend {
             .route("/v1/home/alarm", put(alarm))
             .route("/v1/home/usage", post(usage))
             .route("/v1/home/busy", put(busy))
+            .route("/v1/home/timings", post(timings))
             .route("/v1/relay/home", get(relay_home))
             .route("/v1/relay/client", get(relay_client))
             .route("/v1/home/connect", post(open_flow).get(flow_return))
@@ -511,6 +517,12 @@ impl FakeBackend {
         self.state.refuse_busy.store(reports, Ordering::SeqCst);
     }
 
+    /// Answers each report of a start's timings 404, as a backend without
+    /// the route.
+    pub fn lack_timings(&self) {
+        self.state.lack_timings.store(true, Ordering::SeqCst);
+    }
+
     /// Appends the record at `seq` again, as a server replaying it would.
     pub fn replay(&self, seq: u64) {
         let index = usize::try_from(seq - 1).unwrap();
@@ -598,6 +610,11 @@ impl FakeBackend {
     /// The homes that said they were busy so far, a report at a time.
     pub fn busy(&self) -> Vec<HomeId> {
         self.state.inner.lock().unwrap().busy.clone()
+    }
+
+    /// The start timings reported so far, those answered 404 included.
+    pub fn timings(&self) -> Vec<StartTimings> {
+        self.state.inner.lock().unwrap().timings.clone()
     }
 
     /// Whether `home` holds the relay's home end.
@@ -1287,6 +1304,21 @@ async fn usage(
         return unauthorized();
     }
     fake.inner.lock().unwrap().usage.push(report);
+    Json(Empty {}).into_response()
+}
+
+async fn timings(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(timings): Json<StartTimings>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    fake.inner.lock().unwrap().timings.push(timings);
+    if fake.lack_timings.load(Ordering::SeqCst) {
+        return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
+    }
     Json(Empty {}).into_response()
 }
 
