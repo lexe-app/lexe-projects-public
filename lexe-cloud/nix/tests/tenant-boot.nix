@@ -15,7 +15,6 @@
 let
   cryptsetup = lib.getExe pkgs.cryptsetup;
   mkfs = lib.getExe' pkgs.e2fsprogs "mkfs.ext4";
-  notifySend = lib.getExe' pkgs.libnotify "notify-send";
   xdotool = lib.getExe pkgs.xdotool;
 
   # Prints `<step> <ms>` for each step of the script.
@@ -179,6 +178,11 @@ in
             self.unit = f"container@{name}.service"
             self.run = f"lexe-cloud-tenant run {name} --"
             self.agent = f"lexe-cloud-tenant run {name} --uid=agent --"
+            # The agent, on its desktop's display and bus.
+            self.desktop = (
+                f"lexe-cloud-tenant run {name} --uid=agent --setenv=DISPLAY=:1"
+                " --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus --"
+            )
             self.home = f"/run/lexe-cloud/homes/{name}"
             self.tunnel = f"/run/systemd/nspawn/propagate/{name}/home"
             # Each volume's file, where hostd mounts it, and the further
@@ -324,13 +328,9 @@ in
     # session as its tools would, and no service of the session's bus has
     # failed for want of the display.
     def notify(slot):
-        agent = (
-            f"lexe-cloud-tenant run {slot.name} --uid=agent --setenv=DISPLAY=:1"
-            " --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus --"
-        )
-        host.succeed(f"{agent} ${notifySend} lexe.cloud 'A notification'")
+        host.succeed(f"{slot.desktop} notify-send lexe.cloud 'A notification'")
         host.succeed(
-            f"{agent} timeout 30 ${xdotool} search --sync --onlyvisible --class xfce4-notifyd"
+            f"{slot.desktop} timeout 30 ${xdotool} search --sync --onlyvisible --class xfce4-notifyd"
         )
         journal = host.succeed(f"{slot.run} journalctl -b --no-pager")
         assert "cannot open display" not in journal

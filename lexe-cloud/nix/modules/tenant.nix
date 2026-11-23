@@ -367,6 +367,8 @@ in
     gnumake
     htop
     jq
+    # `notify-send`, for the agent's notifications on the desktop.
+    libnotify
     openssl
     openssl.dev
     pkg-config
