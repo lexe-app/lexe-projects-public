@@ -298,6 +298,10 @@ in
         };
       }
     ];
+    # PipeWire outlives the desktop, so it must not hold the display it
+    # finds in the user manager's environment: its module that plays X's
+    # bell crashes it as Xvnc stops.
+    extraConfig.pipewire."90-lexe-cloud-no-x11-bell"."context.properties"."module.x11.bell" = false;
   };
 
   # What plays into the default sink, to hostd, from the moment it
