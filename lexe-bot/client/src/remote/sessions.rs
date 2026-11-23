@@ -741,6 +741,7 @@ impl Ctx {
                             return Ok(Ended::NotConnected),
                         Some(
                             BotErrorKind::AccountDeleted
+                            | BotErrorKind::AccountReset
                             | BotErrorKind::UpdateRequired,
                         ) => return Ok(Ended::Stopped),
                         _ => (),

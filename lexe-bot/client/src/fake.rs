@@ -185,6 +185,9 @@ pub enum Scenario {
     /// Signed in, until the account is deleted elsewhere a few seconds after
     /// it starts: the session then signs out, saying so.
     DeletedElsewhere,
+    /// Signed in, until the account is reset elsewhere, by a mailed link, a
+    /// few seconds after it starts: the session then signs out, saying when.
+    ResetElsewhere,
     /// Signed in, with no email, so that the account signs in by number
     /// alone.
     EmailNone,
@@ -802,9 +805,9 @@ impl Ctx {
     /// How long a flow that connects a wallet lasts, in seconds, as the
     /// server's.
     const FLOW_SECS: u64 = 10 * 60;
-    /// How long after it starts the account is deleted elsewhere, in
-    /// [`Scenario::DeletedElsewhere`].
-    const DELETED_AFTER: Duration = Duration::from_secs(3);
+    /// How long after it starts the account is deleted or reset elsewhere,
+    /// in [`Scenario::DeletedElsewhere`] and [`Scenario::ResetElsewhere`].
+    const GONE_AFTER: Duration = Duration::from_secs(3);
     /// Why a home that hasn't halted refuses `start_over`, as `lexebot`
     /// says it.
     const NOT_HALTED: &str =
@@ -1169,7 +1172,7 @@ impl Ctx {
                 ErrorView::payment_pending(),
             _ => {
                 let notice = ErrorView::account_deleted_here(&unrevoked);
-                return self.deleted(notice);
+                return self.gone(notice);
             }
         };
         deletion(Some(AccountDeletion::Refused { error }));
@@ -1261,8 +1264,8 @@ impl Ctx {
         });
     }
 
-    /// Signs a ready account out, as it was deleted, with `notice`.
-    fn deleted(&self, notice: ErrorView) {
+    /// Signs a ready account out, as it was deleted or reset, with `notice`.
+    fn gone(&self, notice: ErrorView) {
         self.update(|session| {
             if let Session::Ready(_) = session {
                 let error = Some(notice);
@@ -1339,6 +1342,7 @@ impl Ctx {
             | Scenario::DeleteFails
             | Scenario::DeletePaymentPending
             | Scenario::DeletedElsewhere
+            | Scenario::ResetElsewhere
             | Scenario::EmailNone
             | Scenario::EmailAdding
             | Scenario::EmailChanging
@@ -1402,11 +1406,21 @@ impl Ctx {
             state.sign_up_unfinished = unfinished;
             state.session = session;
         });
-        if self.scenario == Scenario::DeletedElsewhere {
+        if matches!(
+            self.scenario,
+            Scenario::DeletedElsewhere | Scenario::ResetElsewhere
+        ) {
             let ctx = self.clone();
             self.platform.spawn(Box::pin(async move {
-                ctx.platform.sleep(Self::DELETED_AFTER).await;
-                ctx.deleted(ErrorView::account_deleted());
+                ctx.platform.sleep(Self::GONE_AFTER).await;
+                let notice = match ctx.scenario {
+                    Scenario::ResetElsewhere => {
+                        let now = ctx.platform.now_ms() / 1000;
+                        ErrorView::account_reset(Some(now))
+                    }
+                    _ => ErrorView::account_deleted(),
+                };
+                ctx.gone(notice);
             }));
         }
     }
@@ -1449,6 +1463,7 @@ impl Ctx {
             | Scenario::DeleteFails
             | Scenario::DeletePaymentPending
             | Scenario::DeletedElsewhere
+            | Scenario::ResetElsewhere
             | Scenario::EmailNone
             | Scenario::EmailAdding
             | Scenario::EmailChanging
@@ -5360,6 +5375,12 @@ mod test {
         ui.until("ready", ready).await;
         let deleted = signed_out(ErrorView::account_deleted());
         ui.until("deleted elsewhere", deleted).await;
+
+        let elsewhere = client(Scenario::ResetElsewhere);
+        let mut ui = Ui::new(&elsewhere);
+        ui.until("ready", ready).await;
+        let reset = signed_out_with(ErrorKind::AccountReset);
+        ui.until("reset elsewhere", reset).await;
     }
 
     /// The cloud home's connections and the flow this device runs on it.
@@ -6002,6 +6023,7 @@ mod test {
             ("sync_refused", Scenario::SyncRefused),
             ("cloud_start_failed", Scenario::CloudStartFailed),
             ("delete_fails", Scenario::DeleteFails),
+            ("reset_elsewhere", Scenario::ResetElsewhere),
             ("email_none", Scenario::EmailNone),
             ("email_adding", Scenario::EmailAdding),
             ("email_changing", Scenario::EmailChanging),

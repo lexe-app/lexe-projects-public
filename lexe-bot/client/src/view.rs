@@ -28,8 +28,8 @@ pub enum SessionView {
     /// No account on this device, so the UI offers sign-up, sign-in and
     /// recovery.
     SignedOut {
-        /// Why the last attempt failed, or, with kind `account_deleted`,
-        /// that the account was deleted.
+        /// Why the last attempt failed, or, with kind `account_deleted` or
+        /// `account_reset`, that the account was deleted or reset.
         error: Option<ErrorView>,
         /// A sign-up this device began may have reached the server, its
         /// answer lost: `sign_up` with its password finishes it, whatever
@@ -577,6 +577,65 @@ impl ErrorView {
         Self::new(ErrorKind::AccountDeleted, message)
     }
 
+    /// Why the session ended: lexe.bot said its account was reset, at
+    /// `reset_at` if it said when.
+    pub(crate) fn account_reset(reset_at: Option<u64>) -> Self {
+        let reset = Self::reset_on(reset_at);
+        let message = format!("{reset}. Sign in with its new password.");
+        Self::new(ErrorKind::AccountReset, message)
+    }
+
+    /// A recovery code refused, as its account was reset since, at
+    /// `reset_at` if lexe.bot said when.
+    pub(crate) fn recovery_code_reset(reset_at: Option<u64>) -> Self {
+        let reset = Self::reset_on(reset_at);
+        let message =
+            format!("{reset}. This recovery code no longer opens it.");
+        Self::new(ErrorKind::RecoveryCode, message)
+    }
+
+    /// "This account was reset on" and the date, if `reset_at` says when.
+    fn reset_on(reset_at: Option<u64>) -> String {
+        match reset_at {
+            Some(at) => {
+                let date = Self::date(at);
+                format!("This account was reset on {date}")
+            }
+            None => "This account was reset".to_owned(),
+        }
+    }
+
+    /// The day `secs`, in unix seconds, falls on in UTC, as lexe.bot's mails
+    /// write it: "December 30, 2026".
+    fn date(secs: u64) -> String {
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        // Howard Hinnant's `civil_from_days`, whose years start in March,
+        // so that a leap day ends one, in eras of 400 years from year 0.
+        let days = secs / 86_400 + 719_468;
+        let (era, doe) = (days / 146_097, days % 146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = (mp + 2) % 12;
+        let year = era * 400 + yoe + u64::from(month < 2);
+        let month = MONTHS[month as usize];
+        format!("{month} {day}, {year}")
+    }
+
     /// A sign-in refused, by email if `by_email`, else by account number:
     /// no account has the name, or the password isn't its, which lexe.bot
     /// doesn't tell apart.
@@ -654,6 +713,16 @@ pub enum ErrorKind {
     /// The account was deleted, here or on another device. As why a session
     /// signed out, it is a notice, not a failure.
     AccountDeleted,
+    /// The account was reset, by a link mailed to its address, since this
+    /// device signed in. As why a session signed out, it is a notice, not a
+    /// failure.
+    AccountReset,
+    /// A mailed link that is unknown, expired or used: the sign-in page can
+    /// mail another.
+    LinkGone,
+    /// Renewal can't resume, as nothing can pay for the plan: a checkout
+    /// pays, or saves a card.
+    NothingToResume,
     /// The server or the network failed.
     Network,
     /// Anything else.
@@ -2031,5 +2100,27 @@ mod test {
         for (bytes, words) in cases {
             assert_eq!(DiskView::size(bytes), words, "{bytes}");
         }
+    }
+
+    /// A reset's date reads as lexe.bot's mails write it, in UTC, across
+    /// leap days and a century that has none.
+    #[test]
+    fn dates_read_as_the_mails_write_them() {
+        let cases = [
+            (0, "January 1, 1970"),
+            (951_782_400, "February 29, 2000"),
+            (1_709_251_199, "February 29, 2024"),
+            (1_795_000_000, "November 18, 2026"),
+            (1_798_675_199, "December 30, 2026"),
+            (4_107_542_399, "February 28, 2100"),
+            (4_107_542_400, "March 1, 2100"),
+        ];
+        for (secs, date) in cases {
+            assert_eq!(ErrorView::date(secs), date, "{secs}");
+        }
+        let notice = ErrorView::account_reset(Some(1_795_000_000)).message;
+        let words = "This account was reset on November 18, 2026. Sign in \
+                     with its new password.";
+        assert_eq!(notice, words);
     }
 }

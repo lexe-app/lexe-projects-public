@@ -28,7 +28,7 @@ pub(crate) struct Http {
     /// its leave to send the header.
     bot: Option<(String, Outdated)>,
     /// Told when lexe.bot refuses an unlocked account's request because the
-    /// account was deleted.
+    /// account was deleted or reset.
     gone: Option<Gone>,
 }
 
@@ -106,7 +106,7 @@ impl Http {
     }
 
     /// This API, as an unlocked account's: `gone`, if any, is told when
-    /// the account was deleted.
+    /// the account was deleted or reset.
     pub fn telling(&self, gone: Option<Gone>) -> Self {
         Self {
             gone,
@@ -131,20 +131,26 @@ impl Http {
     }
 
     /// Tells whom lexe.bot's refusal `error` concerns: this API's `gone`, if
-    /// the account was deleted, and the client, if it is too old, for the
-    /// server or the account's log.
+    /// the account was deleted or reset, and the client, if it is too old,
+    /// for the server or the account's log.
     fn tell(&self, error: &ErrorResponse) {
         let Some((_, outdated)) = &self.bot else {
             return;
         };
-        match error.kind() {
-            Some(BotErrorKind::AccountDeleted) =>
-                if let Some(gone) = &self.gone {
-                    gone.tell();
-                },
-            Some(BotErrorKind::UpdateRequired) => outdated.tell(&error.msg),
-            Some(BotErrorKind::WrongEpoch) => outdated.tell(Outdated::RESET),
-            _ => (),
+        let notice = match error.kind() {
+            Some(BotErrorKind::AccountDeleted) => ErrorView::account_deleted(),
+            Some(BotErrorKind::AccountReset) => {
+                let reset_at = error.data.as_ref().and_then(|d| d.reset_at);
+                ErrorView::account_reset(reset_at)
+            }
+            Some(BotErrorKind::UpdateRequired) =>
+                return outdated.tell(&error.msg),
+            Some(BotErrorKind::WrongEpoch) =>
+                return outdated.tell(Outdated::RESET),
+            _ => return,
+        };
+        if let Some(gone) = &self.gone {
+            gone.tell(notice);
         }
     }
 
@@ -310,12 +316,22 @@ impl ApiError {
         }
     }
 
+    /// When the account was reset, with `AccountReset`.
+    pub fn reset_at(&self) -> Option<u64> {
+        match self {
+            Self::Refused { data, .. } => data.as_ref()?.reset_at,
+            Self::Network { .. } | Self::Malformed { .. } => None,
+        }
+    }
+
     /// What to tell the user.
     pub fn view(&self) -> ErrorView {
         // These read the same wherever the client learns of them.
         match self.bot_kind() {
             Some(BotErrorKind::AccountDeleted) =>
                 return ErrorView::account_deleted(),
+            Some(BotErrorKind::AccountReset) =>
+                return ErrorView::account_reset(self.reset_at()),
             Some(BotErrorKind::BadCode) => return ErrorView::bad_code(),
             Some(BotErrorKind::EmailTaken) => return ErrorView::email_taken(),
             _ => (),
@@ -327,6 +343,9 @@ impl ApiError {
             (_, Some(BotErrorKind::RateLimited)) => ErrorKind::RateLimited,
             (_, Some(BotErrorKind::InviteRequired)) => ErrorKind::Invite,
             (_, Some(BotErrorKind::NoCredit)) => ErrorKind::NoCredit,
+            (_, Some(BotErrorKind::LinkGone)) => ErrorKind::LinkGone,
+            (_, Some(BotErrorKind::NothingToResume)) =>
+                ErrorKind::NothingToResume,
             _ => ErrorKind::Other,
         };
         ErrorView::new(kind, self.to_string())

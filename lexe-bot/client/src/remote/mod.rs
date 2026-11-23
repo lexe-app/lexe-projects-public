@@ -149,8 +149,9 @@ enum Job {
     Intent(Intent),
     /// Another client asked for the lease.
     Release,
-    /// lexe.bot said that the unlocked account the epoch names was deleted.
-    Gone(u64),
+    /// lexe.bot said that the unlocked account `epoch` names was deleted or
+    /// reset, which `notice` tells the user.
+    Gone { epoch: u64, notice: ErrorView },
     /// lexe.bot said that this client is too old, in these words.
     UpdateRequired(String),
     /// Another client opened what this device keeps in a newer layout.
@@ -158,7 +159,7 @@ enum Job {
 }
 
 /// Tells the task that runs the account's intents that the unlocked account
-/// `epoch` names was deleted.
+/// `epoch` names was deleted or reset.
 #[derive(Clone)]
 struct Gone {
     epoch: u64,
@@ -274,10 +275,8 @@ impl Backend for Remote {
                 match job {
                     Job::Intent(intent) => ctx.account(intent).await,
                     Job::Release => ctx.release().await,
-                    Job::Gone(epoch) => {
-                        let notice = ErrorView::account_deleted();
-                        ctx.forget_deleted(epoch, notice).await
-                    }
+                    Job::Gone { epoch, notice } =>
+                        ctx.forget_gone(epoch, notice).await,
                     // Nothing more runs until the client starts again.
                     Job::UpdateRequired(message) =>
                         return ctx.update_required(message).await,
@@ -944,7 +943,7 @@ impl Ctx {
     }
 
     /// This context, for the unlocked account `me`, whose lexe.bot API
-    /// tells the account's runner if the account was deleted.
+    /// tells the account's runner if the account was deleted or reset.
     fn with_me(&self, me: Option<Unlocked>) -> Self {
         let jobs = self.lock().intents.clone();
         let gone = me.as_ref().zip(jobs).map(|(me, jobs)| Gone {
@@ -1114,8 +1113,9 @@ fn fresh(token: &Token, now: u64) -> bool {
 }
 
 impl Gone {
-    fn tell(&self) {
-        let _ = self.jobs.unbounded_send(Job::Gone(self.epoch));
+    fn tell(&self, notice: ErrorView) {
+        let epoch = self.epoch;
+        let _ = self.jobs.unbounded_send(Job::Gone { epoch, notice });
     }
 }
 

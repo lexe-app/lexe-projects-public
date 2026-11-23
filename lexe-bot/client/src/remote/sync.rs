@@ -520,6 +520,7 @@ impl Ctx {
                             refusal,
                             Some(
                                 BotErrorKind::AccountDeleted
+                                    | BotErrorKind::AccountReset
                                     | BotErrorKind::UpdateRequired
                             )
                         )

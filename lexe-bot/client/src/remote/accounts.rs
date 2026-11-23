@@ -899,14 +899,19 @@ impl Ctx {
             // The seed's account key proves the account, whose number the
             // server then tells.
             self.step(epoch, task, SessionStep::Contacting);
-            let token = self.token_for(&keys).await.map_err(|e| match e {
-                TaskError::Api(e)
-                    if e.bot_kind() == Some(BotErrorKind::NotFound) =>
-                    TaskError::Other(ErrorView::new(
+            let token = self.token_for(&keys).await.map_err(|e| {
+                let TaskError::Api(e) = e else {
+                    return e;
+                };
+                TaskError::Other(match e.bot_kind() {
+                    Some(BotErrorKind::NotFound) => ErrorView::new(
                         ErrorKind::RecoveryCode,
                         "No account has this recovery code",
-                    )),
-                e => e,
+                    ),
+                    Some(BotErrorKind::AccountReset) =>
+                        ErrorView::recovery_code_reset(e.reset_at()),
+                    _ => return TaskError::Api(e),
+                })
             })?;
             let found =
                 self.bot.get::<BotAccount>("/account", Some(&token)).await?;
@@ -1023,16 +1028,32 @@ impl Ctx {
         self.set_session(session);
     }
 
-    /// Forgets the deleted account of the session that `epoch` names, as
-    /// signing out does, then signs out with `notice`. Does nothing if that
-    /// session ended: the account was forgotten already, or a lock or a
-    /// sign-out ended it, and the next session learns of the deletion itself.
-    pub(super) async fn forget_deleted(&self, epoch: u64, notice: ErrorView) {
+    /// Forgets the account of the session that `epoch` names, deleted or
+    /// reset, as signing out does, then signs out with `notice`. Does nothing
+    /// if that session ended: the account was forgotten already, or a lock
+    /// or a sign-out ended it, and the next session learns of it itself.
+    ///
+    /// Where two clients can hold the lease at once, the other may have kept
+    /// a newer account over this session's, such as the account reset anew.
+    /// So the device is cleared only while it keeps this session's account,
+    /// as read just before the clear; else the session ends alone, and the
+    /// client shows what the device keeps.
+    pub(super) async fn forget_gone(&self, epoch: u64, notice: ErrorView) {
         if self.lock().epoch != epoch {
             return;
         }
+        let opened = self.end_session().await;
+        let kept = self.load_json::<StoredAccount>(Self::ACCOUNT).await;
+        let keeps_it = match (opened, kept) {
+            (Some(opened), Ok(Some(kept))) =>
+                kept.sealed_seed == opened.sealed_seed,
+            _ => false,
+        };
+        if !keeps_it {
+            return self.start().await;
+        }
         if let Err(e) = self.forget_account().await {
-            tracing::warn!("Couldn't clear the deleted account: {e}");
+            tracing::warn!("Couldn't clear the gone account: {e}");
         }
         let error = Some(notice);
         self.set_session(Session::SignedOut { error });
@@ -1150,7 +1171,7 @@ impl Ctx {
         match error {
             None => {
                 let notice = ErrorView::account_deleted_here(&unrevoked);
-                self.forget_deleted(epoch, notice).await
+                self.forget_gone(epoch, notice).await
             }
             Some(error) => {
                 let refused = Some(AccountDeletion::Refused { error });
