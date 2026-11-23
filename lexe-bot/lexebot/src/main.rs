@@ -11,6 +11,7 @@ use lexebot::{
     cli, logging,
     login::Login,
     proxy::Proxy,
+    release,
     run::Running,
     start::{
         self, AnotherRuns, Limits, LongSocket, MachineFiles, NoHome, Start,
@@ -26,7 +27,7 @@ const VAULT_KIND: VaultKind = VaultKind::Platform;
 
 #[derive(Parser)]
 #[command(
-    version = lexebot::VERSION.as_str(),
+    version = release::VERSION.as_str(),
     about = "lexe.bot's agent daemon, and its CLI"
 )]
 struct Args {

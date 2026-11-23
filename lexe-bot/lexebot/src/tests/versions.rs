@@ -3,13 +3,12 @@
 
 use std::{collections::BTreeSet, fs, future, path::Path};
 
-use lexe_bot_core::version;
-
 use super::*;
 use crate::{
     backend::Backend,
     cli::{Connection, Waiting},
     local::About,
+    release,
     start::MachineFiles,
     test_utils::backend::{Epochs, Route},
 };
@@ -53,7 +52,8 @@ async fn a_home_told_to_update_waits_until_taken() {
         before_end(&mut run, running).await;
         if kind == HomeKind::Machine {
             let about = before_end(&mut run, about(&socket)).await;
-            assert_eq!(about.version.as_deref(), Some(version::VERSION));
+            let version = release::VERSION.as_str();
+            assert_eq!(about.version.as_deref(), Some(version));
         }
 
         // Refused once it starts again, then after a wait.

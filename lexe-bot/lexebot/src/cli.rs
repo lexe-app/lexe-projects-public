@@ -37,6 +37,7 @@ use crate::{
     },
     memory,
     proxy::State,
+    release,
     service::{Service, Unit},
     start::{self, MachineConfig, MachineFiles, RunLock},
     time,
@@ -478,7 +479,7 @@ pub async fn status(
         .as_deref()
         .map_or("before 0.1.0".into(), helpers::shown);
     println!("version   {shown}");
-    let this = crate::VERSION.as_str();
+    let this = release::VERSION.as_str();
     if running.as_deref() != Some(this) {
         println!("          this lexebot is {this}: `lexebot install` runs it");
     }
