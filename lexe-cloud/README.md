@@ -689,9 +689,9 @@ ChaCha20-Poly1305.
    `provision_pk`, with the transcript as HPKE `info` and an empty `aad`.
    In the browser
    this is `lexe-cloud-wasm`'s `seal_provision(request_json,
-   response_json, tls_spki_hex, root_secret)`, core's client half, which
-   derives `H` and the owner from `R`. It seals nothing for an `absent`
-   disk, as it can't say the disk is new.
+   response_json, tls_spki_hex, root_secret, expect_existing)`, core's
+   client half, which derives `H` and the owner from `R`; the page passes
+   `expect_existing` if it opened a desktop on this disk before.
 4. `POST /provision/sealed` with `{ tenant_id, sealed }`, `sealed` being
    HPKE's `enc || ct`, hex. hostd takes the tenant's key, which then opens
    nothing else whether or not this succeeds (404 `NoProvisionKey` if it

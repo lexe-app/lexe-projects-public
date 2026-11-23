@@ -31,7 +31,7 @@ use lexe_cloud_core::{
     log::Floor,
     measure::{Measurements, Platform, Sha256Digest},
     provision::{
-        DataDiskState, ProvisionKeyRequest, ProvisionKeyResponse, SealError,
+        ProvisionKeyRequest, ProvisionKeyResponse, SealError,
         SealedProvisionRequest,
     },
     release::{ImageRelease, VmPolicy},
@@ -90,11 +90,6 @@ pub enum Error {
     Records(#[from] RecordsError),
     #[error("A key host releases only by the release log")]
     NotLogPolicy,
-    /// The host doesn't see the data disk yet, so it would format whatever
-    /// blank disk arrived, which only a client that knows it never
-    /// provisioned this disk may allow.
-    #[error("The host doesn't see the data disk yet")]
-    DiskAbsent,
 }
 
 /// Verifies `doc_json`, an `AttestationDoc` the host served for `nonce_hex`
@@ -221,16 +216,19 @@ pub fn verify_at(
 /// `tls_spki_hex` (its [`Verified::tls_spki`]): the root secret's host secret,
 /// with its user key as the owner. `request_json` is the
 /// `ProvisionKeyRequest` the client sent, and `response_json` hostd's
-/// `ProvisionKeyResponse`. Returns the `SealedProvisionRequest` as JSON, or
-/// throws, sealing nothing, if the certificate's key didn't sign the
-/// response, or if the host doesn't see the data disk yet: this client
-/// provisions only a disk the host found.
+/// `ProvisionKeyResponse`. With `expect_existing`, as for a disk this client
+/// saw open before, the host refuses a blank disk rather than format it;
+/// a disk the host found with data is expected either way, and one it
+/// doesn't see yet, as while it attaches, is waited for. Returns the
+/// `SealedProvisionRequest` as JSON, or throws, sealing nothing, if the
+/// certificate's key didn't sign the response.
 #[wasm_bindgen]
 pub fn seal_provision(
     request_json: &str,
     response_json: &str,
     tls_spki_hex: &str,
     root_secret: &[u8],
+    expect_existing: bool,
 ) -> Result<String, JsError> {
     let sealed = seal_provision_with(
         &mut SysRng::new(),
@@ -238,6 +236,7 @@ pub fn seal_provision(
         response_json,
         tls_spki_hex,
         root_secret,
+        expect_existing,
     )?;
     let sealed = serde_json::to_string(&sealed)
         .expect("SealedProvisionRequest serializes to JSON");
@@ -251,21 +250,20 @@ pub fn seal_provision_with(
     response_json: &str,
     tls_spki_hex: &str,
     root_secret: &[u8],
+    expect_existing: bool,
 ) -> Result<SealedProvisionRequest, Error> {
     let request = parse::<ProvisionKeyRequest>("key request", request_json)?;
     let response =
         parse::<ProvisionKeyResponse>("provision key", response_json)?;
-    if response.data_disk == DataDiskState::Absent {
-        return Err(Error::DiskAbsent);
-    }
     let host_pk = host_pk(tls_spki_hex)?;
     let root_secret = parse_root_secret(root_secret)?;
-    let provision = ProvisionRequest::new(
+    let mut provision = ProvisionRequest::new(
         request.tenant_id,
         request.instance_id,
         request.data_disk_id,
         &root_secret,
     );
+    provision.expect_existing = expect_existing;
     Ok(response.seal(rng, &request, &host_pk, provision)?)
 }
 
@@ -769,9 +767,19 @@ mod test {
         let response = serde_json::to_string(&response).unwrap();
         let seal = |spki: &str, root_secret: &[u8]| {
             let rng = &mut SysRng::new();
-            seal_provision_with(rng, &request, &response, spki, root_secret)
+            let (request, response) = (&request, &response);
+            seal_provision_with(
+                rng,
+                request,
+                response,
+                spki,
+                root_secret,
+                false,
+            )
         };
 
+        // A disk the host found with data is expected even by a client that
+        // doesn't know it.
         let sealed = seal(&spki, &[5; 32]).unwrap();
         let opened = key.open(&sealed).unwrap();
         assert!(opened.expect_existing);
@@ -788,24 +796,33 @@ mod test {
         let err = seal(&spki, &[5; 31]).unwrap_err();
         assert!(matches!(err, Error::Malformed("root secret", _)), "{err}");
 
-        // Nothing for a disk the host doesn't see: whatever blank disk
-        // arrived would be formatted.
-        let key = ProvisionKey::new(
-            &mut SysRng::new(),
-            serde_json::from_str(&request).unwrap(),
-            DataDiskState::Absent,
-        );
-        let sig = signer
-            .sign(&SystemRandom::new(), &key.transcript())
+        // For a disk the host doesn't see yet, the client says whether it
+        // expects data, so hostd formats a blank disk only for a new client.
+        for expect_existing in [false, true] {
+            let key = ProvisionKey::new(
+                &mut SysRng::new(),
+                serde_json::from_str(&request).unwrap(),
+                DataDiskState::Absent,
+            );
+            let sig = signer
+                .sign(&SystemRandom::new(), &key.transcript())
+                .unwrap();
+            let response =
+                key.response(HostSig::try_from_slice(sig.as_ref()).unwrap());
+            let response = serde_json::to_string(&response).unwrap();
+            let rng = &mut SysRng::new();
+            let sealed = seal_provision_with(
+                rng,
+                &request,
+                &response,
+                &spki,
+                &[5; 32],
+                expect_existing,
+            )
             .unwrap();
-        let response =
-            key.response(HostSig::try_from_slice(sig.as_ref()).unwrap());
-        let response = serde_json::to_string(&response).unwrap();
-        let rng = &mut SysRng::new();
-        let err =
-            seal_provision_with(rng, &request, &response, &spki, &[5; 32])
-                .unwrap_err();
-        assert!(matches!(err, Error::DiskAbsent), "{err}");
+            let opened = key.open(&sealed).unwrap();
+            assert_eq!(opened.expect_existing, expect_existing);
+        }
     }
 
     /// hostd's signature with `signer` over `message`.
