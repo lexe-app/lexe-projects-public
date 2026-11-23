@@ -74,7 +74,7 @@ pub enum Step {
     Exec { call: String, argv: Vec<String> },
     /// The same, with the call gated: it runs once approved.
     GatedExec { call: String, argv: Vec<String> },
-    /// Waits for the next control.
+    /// Waits for the next control, unless one came since the step before.
     Wait,
     /// Fails the turn as the model provider would, refusing the key as its
     /// account has no credit left.
@@ -298,10 +298,12 @@ impl Harness for ScriptedHarness {
             .ok_or_else(|| HarnessError::Invalid("No script left".into()))?;
 
         for step in script {
+            let mut took = false;
             while let Some(control) = ctl.try_recv() {
                 if Self::take(control, out).await? {
                     return Ok(TurnEnd::Stopped);
                 }
+                took = true;
             }
             // Each step but a wait is a response of the model's.
             if !matches!(step, Step::Wait) {
@@ -323,6 +325,7 @@ impl Harness for ScriptedHarness {
                     let gate = Some(Gate::Approval);
                     Self::shell(computer, out, ctl, call, argv, gate).await?
                 }
+                Step::Wait if took => None,
                 Step::Wait => match ctl.recv().await {
                     Some(control) => Self::take(control, out)
                         .await?
@@ -1075,6 +1078,27 @@ mod test {
                 }
             )
         );
+    }
+
+    /// A steer that comes during the step before a wait ends the wait.
+    #[test]
+    fn a_steer_before_a_wait_ends_it() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let (handle_tx, handle_rx) = std::sync::mpsc::channel::<TurnHandle>();
+        computer.on_exec(move |_| {
+            handle_rx.recv().unwrap().steer(steer());
+            output("", 1)
+        });
+        let script = vec![exec(&[]), Step::Wait, reply("Two")];
+        let (end, sink, _) = run(script, vec![], &computer, |handle| {
+            handle_tx.send(handle).unwrap();
+            Box::pin(async {})
+        });
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let finished = sink.finished();
+        assert_eq!(finished.len(), 4);
+        assert_eq!(finished[2].0, steer().node);
+        assert_eq!(finished[3].1, &assistant("Two"));
     }
 
     /// A steer that comes during the turn's last step stays for the next
