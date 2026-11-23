@@ -406,7 +406,7 @@ impl State {
             }
             Intent::SetEmail { .. }
             | Intent::ConfirmEmail { .. }
-            | Intent::RemoveEmail => {
+            | Intent::RemoveEmail { .. } => {
                 let Session::Ready(account) = &mut self.session else {
                     return Vec::new();
                 };
@@ -426,7 +426,8 @@ impl State {
                         Intent::ConfirmEmail { .. },
                         Some(EmailChange::AwaitingCode { .. }),
                     ) => EmailChange::Confirming,
-                    (Intent::RemoveEmail, _) if account.email.is_some() =>
+                    (Intent::RemoveEmail { .. }, _)
+                        if account.email.is_some() =>
                         EmailChange::Removing,
                     _ => return Vec::new(),
                 };
@@ -1053,7 +1054,8 @@ impl Account {
             | Intent::SetEmail { .. }
             | Intent::ConfirmEmail { .. }
             | Intent::CancelEmailChange
-            | Intent::RemoveEmail => unreachable!("The session's intents"),
+            | Intent::RemoveEmail { .. } =>
+                unreachable!("The session's intents"),
         };
         // A halted home runs nothing until it starts over, so it is asked
         // nothing but to disconnect.

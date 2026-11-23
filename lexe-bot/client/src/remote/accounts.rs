@@ -10,8 +10,9 @@ use lexe_bot_core::{
         CloudSponsorResponse, DeleteAccountRequest, EmailRequest, Empty,
         FlowResponse, HomeStatus, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
-        PutHomeRequest, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupRequest, SignupResponse,
+        PutHomeRequest, RemoveEmailRequest, SetEmailRequest,
+        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
+        SignupRequest, SignupResponse,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -196,8 +197,10 @@ impl Ctx {
             Intent::DeleteAccount { password } =>
                 self.delete_account(password).await,
             Intent::SetEmail { email } => self.set_email(email).await,
-            Intent::ConfirmEmail { code } => self.confirm_email(code).await,
-            Intent::RemoveEmail => self.remove_email().await,
+            Intent::ConfirmEmail { code, password } =>
+                self.confirm_email(code, password).await,
+            Intent::RemoveEmail { password } =>
+                self.remove_email(password).await,
             Intent::DiscardSignUp => {
                 if let Err(e) = self.keep_sign_up(None).await {
                     self.error(e);
@@ -1110,18 +1113,11 @@ impl Ctx {
         let ctx = self.with_me(Some(me));
         let mut unrevoked = Vec::new();
         let deleted = async {
-            // The account's kdf, as lexe.bot has it now: another device may
-            // have changed the password.
-            let number = ctx.read_account(|account| account.number)?;
-            let request = LoginStartRequest::Account(number);
-            let start = ctx
-                .bot
-                .post::<_, LoginStartResponse>("/login/start", &request, None)
-                .await?;
-            let stretched = ctx.stretch(password, start.kdf).await?;
+            let stretched = ctx.stretch_with_latest_kdf(password).await?;
 
             // A lock or a sign-out since stops it before it asks.
             ctx.check_current()?;
+            let number = ctx.read_account(|account| account.number)?;
             unrevoked = ctx.disconnect_all(number, &stretched).await?;
             ctx.check_current()?;
             let deleting = Some(AccountDeletion::Deleting);
@@ -1273,9 +1269,9 @@ impl Ctx {
     }
 
     /// Makes the address that `set_email` mailed the account's email, once
-    /// lexe.bot takes `code`. A wrong one, or one whose flow ended, awaits
-    /// another.
-    async fn confirm_email(&self, code: Secret) {
+    /// lexe.bot takes `code` and the password. A wrong code or password, or
+    /// a code whose flow ended, awaits another.
+    async fn confirm_email(&self, code: Secret, password: Secret) {
         let Some(me) = self.lock().unlocked.clone() else {
             return;
         };
@@ -1287,17 +1283,21 @@ impl Ctx {
             return;
         };
         let confirmed = async {
+            let stretched = ctx.stretch_with_latest_kdf(password).await?;
             let token = ctx.token().await?;
-            let request = MailedCode {
-                flow: flow.mailed.flow.clone(),
-                code: code.expose().trim().to_owned(),
+            let request = SetEmailRequest {
+                auth_secret: stretched.auth(),
+                code: MailedCode {
+                    flow: flow.mailed.flow.clone(),
+                    code: code.expose().trim().to_owned(),
+                },
             };
             ctx.bot
                 .put::<_, Empty>("/account/email", &request, Some(&token))
                 .await?;
             Ok::<_, TaskError>(())
         };
-        let change = match confirmed.await {
+        let error = match confirmed.await {
             Ok(()) => {
                 // The address as lexe.bot keeps it, normalized.
                 let email = match ctx.read_bot_account().await {
@@ -1307,34 +1307,43 @@ impl Ctx {
                 return ctx.keep_email(email).await;
             }
             Err(TaskError::Stopped) => return,
-            Err(TaskError::Api(e))
-                if e.bot_kind() == Some(BotErrorKind::BadCode) =>
-            {
+            Err(e) => e.password_view(),
+        };
+        let change = match error.kind {
+            ErrorKind::BadCode | ErrorKind::BadLogin => {
                 let email = flow.email.clone();
                 let mail_kept = flow.mailed.mail_kept;
                 ctx.lock().email_flow = Some(flow);
-                let error = Some(e.view());
                 EmailChange::AwaitingCode {
                     email,
                     mail_kept,
-                    error,
+                    error: Some(error),
                 }
             }
-            Err(e) => EmailChange::Refused { error: e.view() },
+            _ => EmailChange::Refused { error },
         };
         ctx.update_account(|account| account.email_change = Some(change));
     }
 
-    /// Removes the account's email, so that its number alone signs in.
-    async fn remove_email(&self) {
+    /// Removes the account's email, once lexe.bot takes its password, so
+    /// that its number alone signs in.
+    async fn remove_email(&self, password: Secret) {
         let Some(me) = self.lock().unlocked.clone() else {
             return;
         };
         let ctx = self.with_me(Some(me));
         let removed = async {
+            let stretched = ctx.stretch_with_latest_kdf(password).await?;
             let token = ctx.token().await?;
+            let request = RemoveEmailRequest {
+                auth_secret: stretched.auth(),
+            };
             ctx.bot
-                .delete::<Empty>("/account/email", Some(&token))
+                .delete_with::<_, Empty>(
+                    "/account/email",
+                    &request,
+                    Some(&token),
+                )
                 .await?;
             Ok::<_, TaskError>(())
         };
@@ -1342,7 +1351,8 @@ impl Ctx {
             Ok(()) => ctx.keep_email(None).await,
             Err(TaskError::Stopped) => (),
             Err(e) => {
-                let refused = Some(EmailChange::Refused { error: e.view() });
+                let error = e.password_view();
+                let refused = Some(EmailChange::Refused { error });
                 ctx.update_account(|account| account.email_change = refused);
             }
         }
@@ -1396,6 +1406,21 @@ impl Ctx {
         let stretched =
             stretched.map_err(|e| TaskError::other(&e.to_string()))?;
         Ok(Stretched::new(stretched))
+    }
+
+    /// Stretches `password` for a request that asks it again. Another device
+    /// may have changed the password, so the kdf is the one lexe.bot has now.
+    async fn stretch_with_latest_kdf(
+        &self,
+        password: Secret,
+    ) -> Result<Stretched, TaskError> {
+        let number = self.read_account(|account| account.number)?;
+        let request = LoginStartRequest::Account(number);
+        let start = self
+            .bot
+            .post::<_, LoginStartResponse>("/login/start", &request, None)
+            .await?;
+        self.stretch(password, start.kdf).await
     }
 
     /// A bearer token for `keys`, which aren't the client's yet.

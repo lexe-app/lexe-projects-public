@@ -206,7 +206,8 @@ pub enum EmailChange {
         /// instead of sending it. The fake, which sends no mail, says so of
         /// each code.
         mail_kept: bool,
-        /// Why the last code was refused, as with kind `bad_code`.
+        /// Why the last code or password was refused, as with kind
+        /// `bad_code` or `bad_login`.
         error: Option<ErrorView>,
     },
     /// Asking lexe.bot to take the code.

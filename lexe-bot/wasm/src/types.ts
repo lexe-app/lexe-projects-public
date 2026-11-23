@@ -576,7 +576,8 @@ export type EmailChange = { "kind": "sending" } | { "kind": "awaiting_code", ema
  */
 mail_kept: boolean, 
 /**
- * Why the last code was refused, as with kind `bad_code`.
+ * Why the last code or password was refused, as with kind
+ * `bad_code` or `bad_login`.
  */
 error: ErrorView | null, } | { "kind": "confirming" } | { "kind": "removing" } | { "kind": "refused", error: ErrorView, };
 
@@ -799,7 +800,7 @@ code: Secret, } | { "kind": "resend_code" } | { "kind": "cancel_code" } | { "kin
 /**
  * As typed: case, spaces and dashes don't matter.
  */
-code: Secret, } | { "kind": "cancel_email_change" } | { "kind": "remove_email" } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
+code: Secret, password: Secret, } | { "kind": "cancel_email_change" } | { "kind": "remove_email", password: Secret, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
 /**
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.

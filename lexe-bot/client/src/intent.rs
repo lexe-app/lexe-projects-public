@@ -95,15 +95,19 @@ pub enum Intent {
     SetEmail {
         email: String,
     },
-    /// The code that `set_email` mailed.
+    /// The code that `set_email` mailed, with the account's password.
     ConfirmEmail {
         /// As typed: case, spaces and dashes don't matter.
         code: Secret,
+        password: Secret,
     },
     /// Forgets an `email_change` that awaits its code or was refused.
     CancelEmailChange,
-    /// Removes the account's email, so that its number alone signs in.
-    RemoveEmail,
+    /// Removes the account's email, with its password, so that its number
+    /// alone signs in.
+    RemoveEmail {
+        password: Secret,
+    },
 
     // --- Chats --- //
     /// Shows a chat, or none.

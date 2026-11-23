@@ -1188,6 +1188,16 @@ impl TaskError {
         }
     }
 
+    /// What to tell the user of a request that asks the password again,
+    /// whose `BadLogin` means a wrong password.
+    fn password_view(&self) -> ErrorView {
+        match self {
+            Self::Api(e) if e.bot_kind() == Some(BotErrorKind::BadLogin) =>
+                ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
+            _ => self.view(),
+        }
+    }
+
     /// What to tell the user.
     fn view(&self) -> ErrorView {
         match self {

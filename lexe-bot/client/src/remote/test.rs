@@ -30,10 +30,11 @@ use lexe_bot_core::{
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
         PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
-        ReadResponse, SealedRecord, SetPasswordRequest, SignedPayload,
-        SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
-        TopUpRequest, WalletKind as WireWalletKind,
-        WalletStanding as WireStanding, WalletStatus,
+        ReadResponse, RemoveEmailRequest, SealedRecord, SetEmailRequest,
+        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
+        SignupResponse, TokenMessage, TopUpRequest,
+        WalletKind as WireWalletKind, WalletStanding as WireStanding,
+        WalletStatus,
     },
     ids::{
         AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
@@ -459,7 +460,8 @@ impl Servers {
             (Method::Post, "/v1/account/email/code") =>
                 self.email_code(bearer, &body),
             (Method::Put, "/v1/account/email") => self.set_email(bearer, &body),
-            (Method::Delete, "/v1/account/email") => self.remove_email(bearer),
+            (Method::Delete, "/v1/account/email") =>
+                self.remove_email(bearer, &body),
             (Method::Post, "/v1/auth") => self.auth(&body, now),
             (Method::Get, "/v1/account") => self.account(bearer),
             (Method::Get, "/v1/credits") => self.credits_page(
@@ -718,15 +720,19 @@ impl Servers {
 
     fn set_email(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
         let number = bot_account(bearer)?;
-        let code = parse::<MailedCode>(body)?;
-        let email = self.redeem(MailPurpose::SetEmail(number), &code)?;
+        let request = parse::<SetEmailRequest>(body)?;
+        self.prove_password(number, &request.auth_secret)?;
+        let purpose = MailPurpose::SetEmail(number);
+        let email = self.redeem(purpose, &request.code)?;
         self.untaken(&email)?;
         self.accounts.get_mut(&number).unwrap().email = Some(email);
         Ok(json!({}))
     }
 
-    fn remove_email(&mut self, bearer: Option<Bearer>) -> Answer {
+    fn remove_email(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
         let number = bot_account(bearer)?;
+        let request = parse::<RemoveEmailRequest>(body)?;
+        self.prove_password(number, &request.auth_secret)?;
         self.accounts.get_mut(&number).unwrap().email = None;
         Ok(json!({}))
     }
@@ -770,6 +776,19 @@ impl Servers {
             .filter(|(_, a)| a.auth_hash == auth_secret.sha256())
             .ok_or_else(|| refused(401, BotErrorKind::BadLogin, "Bad login"))?;
         Ok((number, account.email.clone().unwrap()))
+    }
+
+    /// `BadLogin` unless `auth_secret` proves the password of `number`'s
+    /// account.
+    fn prove_password(
+        &self,
+        number: AccountNumber,
+        auth_secret: &AuthSecret,
+    ) -> Result<(), (u16, ErrorResponse)> {
+        match self.accounts[&number].auth_hash == auth_secret.sha256() {
+            true => Ok(()),
+            false => Err(refused(401, BotErrorKind::BadLogin, "Bad login")),
+        }
     }
 
     /// Mails a code for `purpose` to `email`, or where it is `taken` a
@@ -944,9 +963,7 @@ impl Servers {
     ) -> Answer {
         let number = bot_account(bearer)?;
         let request = parse::<DeleteAccountRequest>(body)?;
-        if self.accounts[&number].auth_hash != request.auth_secret.sha256() {
-            return Err(refused(401, BotErrorKind::BadLogin, "Bad login"));
-        }
+        self.prove_password(number, &request.auth_secret)?;
         if let Some(charge) = self.charging() {
             return Err(payment_pending(charge));
         }
@@ -8050,9 +8067,10 @@ async fn drops_the_stretched_password() {
 }
 
 /// The account's email is set by the code mailed to the new address, and
-/// removed, here and in what the device keeps, as lexe.bot has it. A wrong
-/// code awaits another, an address taken meanwhile is refused, and so is
-/// the account's own.
+/// removed, here and in what the device keeps, as lexe.bot has it, each with
+/// the account's password. A wrong code or password awaits another, an
+/// address taken meanwhile is refused, and so is the account's own. A
+/// removal with a wrong password is refused.
 #[tokio::test]
 async fn sets_and_removes_the_email() {
     let (client, platform, mut watch) = signed_up().await;
@@ -8063,9 +8081,14 @@ async fn sets_and_removes_the_email() {
     let set = |email: &str| Intent::SetEmail {
         email: email.to_owned(),
     };
-    let confirm = |code: &str| Intent::ConfirmEmail {
+    let confirm = |code: &str, password: &str| Intent::ConfirmEmail {
         code: Secret::new(code),
+        password: Secret::new(password),
     };
+    let remove = |password: &str| Intent::RemoveEmail {
+        password: Secret::new(password),
+    };
+    let wrong = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
     let awaiting = |email: &str, mail_kept, error: Option<ErrorView>| {
         let awaiting = EmailChange::AwaitingCode {
             email: email.to_owned(),
@@ -8078,12 +8101,19 @@ async fn sets_and_removes_the_email() {
     let typed = "Someone@Example.com";
     client.dispatch(set(&format!(" {typed} ")));
     watch.until("awaiting", awaiting(typed, true, None)).await;
-    client.dispatch(confirm("not the code"));
+    client.dispatch(confirm("not the code", PASSWORD));
     let bad_code = Some(ErrorView::bad_code());
     watch
         .until("a wrong code", awaiting(typed, true, bad_code))
         .await;
-    client.dispatch(confirm(&platform.servers().code_for(EMAIL)));
+    // A wrong password leaves the code to use again.
+    let code = platform.servers().code_for(EMAIL);
+    client.dispatch(confirm(&code, "not the password"));
+    let wrong_password = Some(wrong.clone());
+    watch
+        .until("a wrong password", awaiting(typed, true, wrong_password))
+        .await;
+    client.dispatch(confirm(&code, PASSWORD));
     watch
         .until("set", |w| {
             email_of(w) == Some(Some(EMAIL)) && change(w).is_none()
@@ -8107,7 +8137,7 @@ async fn sets_and_removes_the_email() {
     client.dispatch(set(OTHER));
     watch.until("awaiting", awaiting(OTHER, false, None)).await;
     platform.servers().take_email(OTHER);
-    client.dispatch(confirm(&platform.servers().code_for(OTHER)));
+    client.dispatch(confirm(&platform.servers().code_for(OTHER), PASSWORD));
     let taken = Some(EmailChange::Refused {
         error: ErrorView::email_taken(),
     });
@@ -8116,7 +8146,13 @@ async fn sets_and_removes_the_email() {
     client.dispatch(Intent::CancelEmailChange);
     watch.until("dismissed", |w| change(w).is_none()).await;
 
-    client.dispatch(Intent::RemoveEmail);
+    client.dispatch(remove("not the password"));
+    let refused = Some(EmailChange::Refused { error: wrong });
+    watch
+        .until("a wrong password", |w| change(w) == refused)
+        .await;
+    assert_eq!(email_of(&watch), Some(Some(EMAIL)));
+    client.dispatch(remove(PASSWORD));
     watch
         .until("removing", |w| change(w) == Some(EmailChange::Removing))
         .await;

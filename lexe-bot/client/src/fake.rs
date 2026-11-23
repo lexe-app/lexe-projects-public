@@ -9,10 +9,10 @@
 //!
 //! - Any account number and password sign in, unless the password is
 //!   [`WRONG_PASSWORD`], which fails as a wrong one would; likewise for
-//!   unlocking, changing the password and deleting the account, which otherwise
-//!   signs out. Signing up checks the password's strength, then shows a real
-//!   recovery code for a new, empty account. Recovering takes any well-formed
-//!   recovery code.
+//!   unlocking, changing the password, setting or removing the email, and
+//!   deleting the account, which otherwise signs out. Signing up checks the
+//!   password's strength, then shows a real recovery code for a new, empty
+//!   account. Recovering takes any well-formed recovery code.
 //! - Signing up with an email, or in with one, mails [`MAILED_CODE`] there,
 //!   which the session then awaits; any other code is wrong. `resend_code`
 //!   mails it again once, and is then refused, as too many codes were sent.
@@ -898,8 +898,10 @@ impl Ctx {
             Intent::DeleteAccount { password } =>
                 self.delete_account(password).await,
             Intent::SetEmail { email } => self.set_email(email).await,
-            Intent::ConfirmEmail { code } => self.confirm_email(code).await,
-            Intent::RemoveEmail => self.remove_email().await,
+            Intent::ConfirmEmail { code, password } =>
+                self.confirm_email(code, password).await,
+            Intent::RemoveEmail { password } =>
+                self.remove_email(password).await,
             _ => (),
         }
     }
@@ -1200,35 +1202,43 @@ impl Ctx {
     }
 
     /// Makes the address that `set_email` mailed the account's email, if
-    /// `code` is [`MAILED_CODE`], unless in [`Scenario::EmailTaken`].
-    async fn confirm_email(&self, code: Secret) {
+    /// `code` is [`MAILED_CODE`] and the password isn't [`WRONG_PASSWORD`],
+    /// unless in [`Scenario::EmailTaken`].
+    async fn confirm_email(&self, code: Secret, password: Secret) {
         self.platform.sleep(Duration::from_millis(500)).await;
         let Some(email) = self.lock().new_email.clone() else {
             return;
         };
-        let change = match helpers::is_mailed_code(code.expose()) {
-            false => EmailChange::AwaitingCode {
-                email,
-                mail_kept: true,
-                error: Some(ErrorView::bad_code()),
-            },
-            true if self.scenario == Scenario::EmailTaken => {
+        let error = match password.expose() {
+            WRONG_PASSWORD =>
+                ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
+            _ if !helpers::is_mailed_code(code.expose()) =>
+                ErrorView::bad_code(),
+            _ if self.scenario == Scenario::EmailTaken => {
                 let error = ErrorView::email_taken();
-                EmailChange::Refused { error }
+                return self.show_email_change(EmailChange::Refused { error });
             }
-            true => return self.email_set(Some(email)),
+            _ => return self.email_set(Some(email)),
         };
-        self.show_email_change(change);
+        self.show_email_change(EmailChange::AwaitingCode {
+            email,
+            mail_kept: true,
+            error: Some(error),
+        });
     }
 
-    /// Removes the account's email, unless in [`Scenario::EmailRefused`].
-    async fn remove_email(&self) {
+    /// Removes the account's email, unless the password is
+    /// [`WRONG_PASSWORD`], or in [`Scenario::EmailRefused`].
+    async fn remove_email(&self, password: Secret) {
         self.platform.sleep(Duration::from_millis(500)).await;
-        if self.scenario == Scenario::EmailRefused {
-            let error = ErrorView::unreachable("lexe.bot");
-            return self.show_email_change(EmailChange::Refused { error });
-        }
-        self.email_set(None);
+        let error = match password.expose() {
+            WRONG_PASSWORD =>
+                ErrorView::new(ErrorKind::BadLogin, "Wrong password"),
+            _ if self.scenario == Scenario::EmailRefused =>
+                ErrorView::unreachable("lexe.bot"),
+            _ => return self.email_set(None),
+        };
+        self.show_email_change(EmailChange::Refused { error });
     }
 
     fn show_email_change(&self, change: EmailChange) {
@@ -5105,7 +5115,8 @@ mod test {
     }
 
     /// The email is set by the code mailed to it, one change at a time, and
-    /// removed. A refusal shows until it is dismissed.
+    /// removed, each with the password. A refusal shows until it is
+    /// dismissed.
     #[tokio::test(start_paused = true)]
     async fn sets_and_removes_the_email() {
         let client = client(Scenario::SignedIn);
@@ -5114,8 +5125,12 @@ mod test {
         let set = |email: &str| Intent::SetEmail {
             email: email.to_owned(),
         };
-        let confirm = |code: &str| Intent::ConfirmEmail {
+        let confirm = |code: &str, password: &str| Intent::ConfirmEmail {
             code: Secret::new(code),
+            password: Secret::new(password),
+        };
+        let remove = |password: &str| Intent::RemoveEmail {
+            password: Secret::new(password),
         };
         let refused = |kind| {
             move |m: &Mirror| {
@@ -5149,19 +5164,24 @@ mod test {
         ui.until("sending", email_is(Some(EMAIL), Some(EmailChange::Sending)))
             .await;
         ui.until("awaiting", awaiting(None)).await;
-        client.dispatch(confirm("8765-4321"));
+        client.dispatch(confirm("8765-4321", "correct horse"));
         ui.until("wrong code", awaiting(Some(ErrorView::bad_code())))
             .await;
-        client.dispatch(confirm(MAILED_CODE));
+        client.dispatch(confirm(MAILED_CODE, WRONG_PASSWORD));
+        let wrong = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
+        ui.until("wrong password", awaiting(Some(wrong))).await;
+        client.dispatch(confirm(MAILED_CODE, "correct horse"));
         ui.until("set", email_is(Some(NEW_EMAIL), None)).await;
 
-        client.dispatch(Intent::RemoveEmail);
+        client.dispatch(remove(WRONG_PASSWORD));
+        ui.until("refused", refused(ErrorKind::BadLogin)).await;
+        client.dispatch(remove("correct horse"));
         let removing = Some(EmailChange::Removing);
         ui.until("removing", email_is(Some(NEW_EMAIL), removing))
             .await;
         ui.until("removed", email_is(None, None)).await;
         // With no email, there is none to remove.
-        client.dispatch(Intent::RemoveEmail);
+        client.dispatch(remove("correct horse"));
         let now = Mirror::snapshot(&client);
         assert_eq!(account(&now).unwrap().email_change, None);
     }
@@ -5203,7 +5223,9 @@ mod test {
         });
         ui.until("rate limited", refused(ErrorKind::RateLimited))
             .await;
-        client.dispatch(Intent::RemoveEmail);
+        client.dispatch(Intent::RemoveEmail {
+            password: Secret::new("correct horse"),
+        });
         ui.until("unreachable", refused(ErrorKind::Network)).await;
 
         // Signed in to set an email, the address is taken too.
@@ -5227,6 +5249,7 @@ mod test {
         .await;
         client.dispatch(Intent::ConfirmEmail {
             code: Secret::new(MAILED_CODE),
+            password: Secret::new("correct horse"),
         });
         ui.until("taken", |m| {
             account(m).is_some_and(|account| {

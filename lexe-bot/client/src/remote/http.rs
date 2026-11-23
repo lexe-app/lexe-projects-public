@@ -197,6 +197,18 @@ impl Http {
         self.send(Method::Delete, path, None, token, max).await
     }
 
+    pub async fn delete_with<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
+        let body = serde_json::to_vec(body).expect("Requests serialize");
+        let max = Self::MAX_RESPONSE;
+        self.send(Method::Delete, path, Some(body), token, max)
+            .await
+    }
+
     async fn send<T: DeserializeOwned>(
         &self,
         method: Method,

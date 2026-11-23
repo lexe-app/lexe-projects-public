@@ -151,8 +151,9 @@ those of the real client.
 
 - Any account number and password sign in, except the password
   `wrong password`, which fails as a wrong password would.
-  The same goes for unlocking, changing the password and deleting the
-  account, which otherwise signs out with "Your account was deleted."
+  The same goes for unlocking, changing the password, setting or removing
+  the email, and deleting the account, which otherwise signs out with "Your
+  account was deleted."
 - Signing up checks the password's strength, then shows a real recovery code
   for a new, empty account.
   Recovering takes any well-formed recovery code.
@@ -329,9 +330,9 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `delete_account` | password | `ready`'s `deletion`: `stretching`, then `disconnecting` while the homes disconnect the account's connections, then `deleting`; then `session`: `signed_out`, or `deletion`: `refused` with an error. Nothing while one is under way |
 | `dismiss_account_deletion` | | a `refused` `deletion`: null |
 | `set_email` | email | `ready`'s `email_change`: `sending`, then `awaiting_code`, or `refused` with an error. Nothing while one is under way |
-| `confirm_email` | code | from `awaiting_code`: `confirming`, then `email` set and `email_change` null, or `awaiting_code` with an error of kind `bad_code`, or `refused` |
+| `confirm_email` | code, password | from `awaiting_code`: `confirming`, then `email` set and `email_change` null, or `awaiting_code` with an error of kind `bad_code` or `bad_login`, or `refused` |
 | `cancel_email_change` | | an `awaiting_code` or `refused` `email_change`: null |
-| `remove_email` | | with an email: `email_change` `removing`, then `email` and `email_change` null, or `refused` |
+| `remove_email` | password | with an email: `email_change` `removing`, then `email` and `email_change` null, or `refused`, as with an error of kind `bad_login` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
 | `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block; wakes the chat's cloud home as `focus` does |
 | `stop` | chat | a `turn_end` block |
