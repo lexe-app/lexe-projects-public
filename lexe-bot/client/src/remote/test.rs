@@ -789,6 +789,8 @@ impl Servers {
             let [a, b] = SysRng::new().gen_bytes::<2>().map(u32::from);
             format!("{:04}-{:04}", a * 39 % 10_000, b * 41 % 10_000)
         });
+        // As on staging, the mail to example.com's addresses is kept.
+        let mail_kept = email.to_lowercase().ends_with("@example.com");
         self.mailbox.push((email.clone(), code.clone()));
         let flow = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
         let mail_flow = MailFlow {
@@ -798,7 +800,7 @@ impl Servers {
             tries: 5,
         };
         self.mail_flows.insert(flow.clone(), mail_flow);
-        Ok(json!(FlowResponse { flow }))
+        Ok(json!(FlowResponse { flow, mail_kept }))
     }
 
     /// The address of the flow that `mailed` redeems for `purpose`, ignoring

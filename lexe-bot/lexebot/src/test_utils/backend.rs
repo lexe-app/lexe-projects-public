@@ -1088,7 +1088,9 @@ async fn login_code(
     };
     let flow = mailed.flow.clone();
     fake.mailed.lock().unwrap().push(mailed);
-    Json(FlowResponse { flow }).into_response()
+    // As from a backend that sends no mail, since the tests read the code.
+    let mail_kept = true;
+    Json(FlowResponse { flow, mail_kept }).into_response()
 }
 
 async fn login_finish(

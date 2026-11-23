@@ -406,6 +406,13 @@ pub struct EmailRequest {
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FlowResponse {
     pub flow: String,
+    /// The server keeps the mail to the request's address for anyone to
+    /// read at `GET /fake/mail`, and sends none, as a server that sends no
+    /// mail does, and dev and staging servers do for an address reserved
+    /// for testing. It depends on the address alone, whatever was mailed.
+    /// False when absent, as from an older server.
+    #[serde(default)]
+    pub mail_kept: bool,
 }
 
 /// A code from a mail, with the flow that the request for it answered.
@@ -2839,9 +2846,13 @@ mod test {
         );
         let flow = FlowResponse {
             flow: "flow".to_owned(),
+            mail_kept: true,
         };
-        assert_round_trips(&flow, json!({ "flow": "flow" }));
+        assert_round_trips(&flow, json!({ "flow": "flow", "mail_kept": true }));
         assert_eq!(format!("{flow:?}"), "FlowResponse { .. }");
+        let old =
+            serde_json::from_value::<FlowResponse>(json!({ "flow": "f" }));
+        assert!(!old.unwrap().mail_kept);
         let code = mailed_code();
         assert_round_trips(
             &code,
