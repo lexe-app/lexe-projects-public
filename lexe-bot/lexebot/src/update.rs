@@ -1,6 +1,9 @@
 //! `lexebot update`: installs its deployment's latest release in place of
 //! this one, in the layout lexe.bot's installer makes, and restarts the
 //! service on it. A person runs it; nothing else does.
+//!
+//! The deployment is the home's, or on a machine that is no home yet, the
+//! one whose origin the installer recorded.
 
 use std::{
     env, fs, io,
@@ -9,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use lexe_bot_core::{
     deploy::Deployment,
     release::{
@@ -26,7 +29,7 @@ use crate::{
     backend::Backend,
     release,
     service::{Service, Unit},
-    start,
+    start::{self, MachineFiles, NoHome},
 };
 
 /// Where lexe.bot's installer puts `lexebot`.
@@ -66,6 +69,8 @@ pub enum Outcome {
 /// What an update did to the service.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Restart {
+    /// No home is there to run one.
+    NoHome,
     /// `lexebot install` installed none for the home.
     NoService,
     Restarted,
@@ -83,6 +88,8 @@ impl Layout {
     const NEW_LINK: &str = ".lexebot.update";
     /// What one update at a time locks, in [`Self::releases`].
     const LOCK: &str = ".update.lock";
+    /// The origin the installer last installed from, in [`Self::releases`].
+    const ORIGIN: &str = "origin";
 
     /// The user's, in `$HOME`.
     pub fn of_user() -> anyhow::Result<Self> {
@@ -110,6 +117,48 @@ impl Layout {
             && binary.is_some()
             && binary == canonical(exe)
             && binary == canonical(&self.link)
+    }
+
+    /// The deployment to update from: the one of the home at `state_dir`, or
+    /// with no home there, the one whose origin the installer recorded.
+    pub fn deployment(&self, state_dir: &Path) -> anyhow::Result<Deployment> {
+        let backend_url = match start::read_machine_config(state_dir) {
+            Ok(home) => home.config.backend_url,
+            Err(e) if e.is::<NoHome>() =>
+                return self.installed_from(state_dir),
+            Err(e) => return Err(e),
+        };
+        helpers::deployment(&backend_url).with_context(|| {
+            format!(
+                "This home's backend, {backend_url}, publishes no release of \
+                 lexebot"
+            )
+        })
+    }
+
+    /// The deployment whose origin the installer recorded, for a machine
+    /// with no home at `state_dir`.
+    fn installed_from(&self, state_dir: &Path) -> anyhow::Result<Deployment> {
+        let path = self.releases.join(Self::ORIGIN);
+        let origin = match fs::read_to_string(&path) {
+            Ok(origin) => origin,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
+                "No home at {}, nor a record of where lexebot was installed \
+                 from: install it again, or `lexebot login` first",
+                state_dir.display(),
+            ),
+            Err(e) =>
+                return Err(e).with_context(|| {
+                    format!("Failed to read {}", path.display())
+                }),
+        };
+        let origin = origin.trim();
+        helpers::deployment(origin).with_context(|| {
+            format!(
+                "lexebot was installed from {origin}, which publishes no \
+                 release of it: install it again, or `lexebot login` first"
+            )
+        })
     }
 
     /// Takes the lock that one update at a time holds, until it is dropped.
@@ -199,10 +248,10 @@ impl Update {
     /// How long connecting, or waiting for the next bytes, may take.
     const TIMEOUT: Duration = Duration::from_secs(30);
 
-    /// The update of this `lexebot` from the deployment of the home at
-    /// `state_dir`. Refuses a `lexebot` that is no release, or that runs from
-    /// anywhere but the installer's layout.
-    pub fn of_home(state_dir: &Path) -> anyhow::Result<Self> {
+    /// The update of this `lexebot` from the deployment
+    /// [`Layout::deployment`] finds for `state_dir`. Refuses a `lexebot` that
+    /// is no release, or that runs from anywhere but the installer's layout.
+    pub fn of_user(state_dir: &Path) -> anyhow::Result<Self> {
         let this = release::this().context(
             "This lexebot is no release but a build from source, as Nix's \
              is: update it as you built it",
@@ -218,9 +267,7 @@ impl Update {
             layout.link.display(),
         );
 
-        let backend_url =
-            start::read_machine_config(state_dir)?.config.backend_url;
-        let deployment = helpers::deployment(&backend_url)?;
+        let deployment = layout.deployment(state_dir)?;
         let keys = deployment.release_keys().to_vec();
         ensure!(
             !keys.is_empty(),
@@ -352,13 +399,17 @@ impl Update {
 }
 
 /// Restarts the service of the home at `state_dir`, named `name` or as
-/// recorded, on `link`, if `lexebot install` installed one. It reinstalls
-/// it, so that one installed to run anything else runs the link now.
+/// recorded, on `link`, if there is a home and `lexebot install` installed
+/// one for it. It reinstalls it, so that one installed to run anything else
+/// runs the link now.
 pub fn restart(
     state_dir: &Path,
     name: Option<String>,
     link: &Path,
 ) -> anyhow::Result<Restart> {
+    if !state_dir.join(MachineFiles::CONFIG).exists() {
+        return Ok(Restart::NoHome);
+    }
     let service = Service::of(state_dir, name)?;
     if service.program()?.is_none() {
         return Ok(Restart::NoService);
@@ -370,23 +421,13 @@ pub fn restart(
 mod helpers {
     use super::*;
 
-    /// The deployment whose backend is at `backend_url`'s origin.
-    pub(super) fn deployment(backend_url: &str) -> anyhow::Result<Deployment> {
-        let origin = |url: &str| Url::parse(url).map(|url| url.origin());
-        let ours = origin(backend_url).with_context(|| {
-            format!("This home's backend, {backend_url}, isn't a URL")
-        })?;
-        Deployment::ALL
-            .into_iter()
-            .find(|deployment| {
-                origin(deployment.origins().backend).is_ok_and(|o| o == ours)
-            })
-            .with_context(|| {
-                format!(
-                    "This home's backend, {backend_url}, publishes no release \
-                     of lexebot"
-                )
-            })
+    /// The deployment whose backend is at `url`'s origin, if any.
+    pub(super) fn deployment(url: &str) -> Option<Deployment> {
+        let origin = |url: &str| Url::parse(url).ok().map(|url| url.origin());
+        let ours = origin(url)?;
+        Deployment::ALL.into_iter().find(|deployment| {
+            origin(deployment.origins().backend).as_ref() == Some(&ours)
+        })
     }
 
     /// Downloads `file` from `url` to `path`, refusing it unless it has the

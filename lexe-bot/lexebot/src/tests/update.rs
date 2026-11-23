@@ -12,6 +12,7 @@ use std::{
 use flate2::{Compression, write::GzEncoder};
 use lexe_bot_core::{
     deploy::Deployment,
+    ids::HomeId,
     release::{Commit, Manifest, Release, ReleaseFile, SignedManifest, System},
 };
 use lexe_byte_array::ByteArray;
@@ -24,7 +25,11 @@ use tokio::{
     net::TcpListener,
 };
 
-use crate::update::{Layout, Outcome, Restart, Update};
+use crate::{
+    start::MachineFiles,
+    test_utils::Account,
+    update::{self, Layout, Outcome, Restart, Update},
+};
 
 /// A server on loopback of what [`Self::serve`] gives it.
 struct Server {
@@ -484,4 +489,66 @@ async fn layout_runs() {
     fs::remove_file(&layout.link).unwrap();
     fs::copy(&binary, &layout.link).unwrap();
     assert!(!layout.runs(&binary, &name));
+}
+
+/// An update is from the home's deployment, or with no home, from the one
+/// whose origin the installer recorded, as a home of it would be.
+#[test]
+fn deployment_of_home_or_installer() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout {
+        releases: dir.path().join("share/lexebot"),
+        link: dir.path().join("bin/lexebot"),
+    };
+    fs::create_dir_all(&layout.releases).unwrap();
+    let state_dir = dir.path().join("state");
+    let deployment = || layout.deployment(&state_dir);
+    let refusal = || format!("{:#}", deployment().unwrap_err());
+    let record = |origin: &str| {
+        let path = layout.releases.join("origin");
+        fs::write(path, format!("{origin}\n")).unwrap();
+    };
+    let home_at = |backend_url: &str| {
+        let config =
+            Account::new().config(backend_url, HomeId::from_array([1; 16]));
+        fs::create_dir_all(&state_dir).unwrap();
+        let json = serde_json::to_vec(&config).unwrap();
+        fs::write(state_dir.join(MachineFiles::CONFIG), json).unwrap();
+    };
+    let staging = Deployment::Staging.origins().backend;
+    let prod = Deployment::Prod.origins().backend;
+
+    // Neither a home nor a record.
+    let state = state_dir.display();
+    let expected = format!(
+        "No home at {state}, nor a record of where lexebot was installed \
+         from: install it again, or `lexebot login` first"
+    );
+    assert_eq!(refusal(), expected);
+
+    // A record of an origin that publishes no release.
+    record("https://example.com");
+    let expected = "lexebot was installed from https://example.com, which \
+                    publishes no release of it: install it again, or \
+                    `lexebot login` first";
+    assert_eq!(refusal(), expected);
+
+    // A record of a deployment's origin, as a home of it.
+    record(staging);
+    assert_eq!(deployment().unwrap(), Deployment::Staging);
+    home_at(staging);
+    assert_eq!(deployment().unwrap(), Deployment::Staging);
+
+    // A home wins over the record.
+    home_at(prod);
+    assert_eq!(deployment().unwrap(), Deployment::Prod);
+}
+
+/// With no home, an update restarts no service.
+#[test]
+fn no_home_restarts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("lexebot");
+    let restart = update::restart(dir.path(), None, &link).unwrap();
+    assert_eq!(restart, Restart::NoHome);
 }

@@ -424,7 +424,7 @@ pub async fn update(
     state_dir: &Path,
     name: Option<String>,
 ) -> anyhow::Result<()> {
-    let update = Update::of_home(state_dir)?;
+    let update = Update::of_user(state_dir)?;
     let this = update.this.name();
     let deployment = update.deployment;
     let link = &update.layout.link;
@@ -447,8 +447,10 @@ pub async fn update(
                     println!("No service runs lexebot here: restart any");
                     println!("`lexebot run` to run {new}.");
                 }
+                update::Restart::NoHome =>
+                    println!("`lexebot login` makes this machine a home."),
             }
-            if cfg!(target_os = "macos") {
+            if cfg!(target_os = "macos") && restart != update::Restart::NoHome {
                 println!("macOS asks once for the login keychain's password,");
                 println!("as the new lexebot reads this home's keys there.");
             }

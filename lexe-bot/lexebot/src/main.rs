@@ -95,7 +95,8 @@ enum Command {
     /// Stops and removes the user service. The home stays logged in.
     Uninstall,
     /// Updates lexebot, as lexe.bot's installer installed it, to the latest
-    /// release of the home's deployment, and restarts its service.
+    /// release of the home's deployment, or with no home, of the one it was
+    /// installed from, and restarts the home's service.
     Update,
     /// The home, its service, its computer and its running chats.
     Status,
