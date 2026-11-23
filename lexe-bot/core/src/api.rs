@@ -22,6 +22,8 @@
 //!   [`AuthResponse`].
 //! - `POST /v1/reset/start`: [`ResetStartRequest`] → [`Empty`].
 //! - `POST /v1/reset/look`: [`LinkRequest`] → [`LinkResponse`].
+//! - `POST /v1/reset`, signed: [`SignedRequest`] of [`ResetRequest`] →
+//!   [`ResetResponse`].
 //! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
 //! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
@@ -122,12 +124,13 @@ use crate::{
 
 // --- Signed requests --- //
 
-/// The body of `POST /v1/signup` and `POST /v1/auth`: a [`SignedPayload`]
-/// and the signature over it.
+/// The body of `POST /v1/signup`, `POST /v1/auth` and `POST /v1/reset`: a
+/// [`SignedPayload`] and the signature over it.
 #[serde_as]
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SignedRequest {
-    /// The signer: the account key, or for `auth` the agent key.
+    /// The signer: the account key (for a reset, the new one), or for
+    /// `auth` the agent key.
     pub pk: ed25519::PublicKey,
     /// A [`SignedPayload`] as JSON: the exact string that was signed.
     pub payload: String,
@@ -144,6 +147,7 @@ pub struct SignedRequest {
 pub enum SignedPayload {
     Signup(SignupRequest),
     Auth(AuthRequest),
+    Reset(ResetRequest),
 }
 
 /// Creates an account for the account key `pk`.
@@ -249,6 +253,7 @@ impl SignedRequest {
         let (pk, issued_at) = match &payload {
             SignedPayload::Signup(req) => (req.pk, req.issued_at),
             SignedPayload::Auth(req) => (req.pk, req.issued_at),
+            SignedPayload::Reset(req) => (req.pk, req.issued_at),
         };
         if pk != self.pk {
             return Err(InvalidRequest::SignerMismatch);
@@ -267,6 +272,7 @@ impl SignedPayload {
         match self {
             Self::Signup(_) => b"lexe.bot/signup/v1",
             Self::Auth(_) => b"lexe.bot/auth/v1",
+            Self::Reset(_) => b"lexe.bot/reset/v1",
         }
     }
 
@@ -445,6 +451,34 @@ pub struct ResetStartRequest {
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LinkRequest {
     pub token: String,
+}
+
+/// Gives the account of a [`LinkPurpose::Reset`] link a new secret, which
+/// these fields carry as a [`SignupRequest`]'s do. `pk` is the new account
+/// key, which signs.
+#[derive(Serialize, Deserialize)]
+pub struct ResetRequest {
+    /// The link's token.
+    pub token: String,
+    pub pk: ed25519::PublicKey,
+    /// Unix seconds.
+    pub issued_at: u64,
+    pub agent_pk: ed25519::PublicKey,
+    pub kdf: KdfParams,
+    pub auth_secret: AuthSecret,
+    pub sealed_seed: SealedSeed,
+    pub cloud: Option<CloudSignup>,
+}
+
+/// `POST /v1/reset`'s response.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ResetResponse {
+    pub account: AccountNumber,
+    /// The account's log epoch from now on, which the new keys' replica
+    /// starts at.
+    pub epoch: u32,
+    /// Unix seconds.
+    pub reset_at: u64,
 }
 
 /// What a mailed link does. Each works once, for an hour.
@@ -2401,7 +2435,7 @@ impl BotErrorKind {
 
 // --- Redacted Debug --- //
 
-/// Redacts the payload, which a signup's auth secret is in.
+/// Redacts the payload, which a signup's or reset's auth secret is in.
 impl fmt::Debug for SignedRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignedRequest")
@@ -2415,6 +2449,17 @@ impl fmt::Debug for SignedRequest {
 impl fmt::Debug for LinkRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LinkRequest").finish_non_exhaustive()
+    }
+}
+
+/// Redacts the token and the secret.
+impl fmt::Debug for ResetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResetRequest")
+            .field("pk", &self.pk)
+            .field("issued_at", &self.issued_at)
+            .field("agent_pk", &self.agent_pk)
+            .finish_non_exhaustive()
     }
 }
 
@@ -2674,6 +2719,55 @@ mod test {
         assert!(matches!(req.verify(NOW), Ok(SignedPayload::Signup(_))));
         assert!(!format!("{payload:?}").contains(&"04".repeat(32)));
         assert!(!format!("{req:?}").contains(&"04".repeat(32)));
+    }
+
+    #[test]
+    fn reset_payload_json_snapshot() {
+        let signup = signup();
+        let reset = ResetRequest {
+            token: "secret".to_owned(),
+            pk: signup.pk,
+            issued_at: signup.issued_at,
+            agent_pk: signup.agent_pk,
+            kdf: signup.kdf,
+            auth_secret: signup.auth_secret,
+            sealed_seed: signup.sealed_seed,
+            cloud: None,
+        };
+        let json = json!({
+            "kind": "reset",
+            "token": "secret",
+            "pk": pk().to_string(),
+            "issued_at": NOW,
+            "agent_pk": "02".repeat(32),
+            "kdf": { "salt": "03".repeat(16), "m": 65536, "t": 3, "p": 1 },
+            "auth_secret": "04".repeat(32),
+            "sealed_seed": "050505",
+            "cloud": null,
+        });
+        let payload = SignedPayload::Reset(reset);
+        assert_eq!(serde_json::to_value(&payload).unwrap(), json);
+        let parsed = serde_json::from_value::<SignedPayload>(json).unwrap();
+        let SignedPayload::Reset(parsed) = parsed else {
+            panic!("Not a reset");
+        };
+        assert_eq!(parsed.token, "secret");
+        assert_eq!(parsed.auth_secret.expose_secret(), &[4; 32]);
+
+        let req = SignedRequest::sign(&key_pair(), &payload);
+        assert!(matches!(req.verify(NOW), Ok(SignedPayload::Reset(_))));
+        for secret in ["secret".to_owned(), "04".repeat(32)] {
+            assert!(!format!("{payload:?}").contains(&secret));
+            assert!(!format!("{req:?}").contains(&secret));
+        }
+
+        // A sign-up's signature over the same JSON doesn't verify.
+        let mut cross_kind = req;
+        cross_kind.sig = key_pair().sign_raw(
+            &[b"lexe.bot/signup/v1", cross_kind.payload.as_bytes()].concat(),
+        );
+        let err = cross_kind.verify(NOW).unwrap_err();
+        assert_eq!(err, InvalidRequest::BadSignature);
     }
 
     #[test]
@@ -2998,6 +3092,14 @@ mod test {
         };
         assert_round_trips(&link, json!({ "token": "secret" }));
         assert_eq!(format!("{link:?}"), "LinkRequest { .. }");
+        assert_round_trips(
+            &ResetResponse {
+                account: account(),
+                epoch: 1,
+                reset_at: NOW,
+            },
+            json!({ "account": 1_234_567_894_u64, "epoch": 1, "reset_at": NOW }),
+        );
         assert_round_trips(
             &LinkResponse {
                 purpose: LinkPurpose::Reset,
