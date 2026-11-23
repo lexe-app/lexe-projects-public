@@ -3,16 +3,16 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    future::Future,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use lexe_cloud_core::{
     hostd_api::{ProvisionRequest, StartStep},
-    ids::DataDiskId,
+    ids::{DataDiskId, InstanceId},
+    keys::DiskKey,
     provision::DataDiskState,
 };
 use lexe_sha256::sha256;
@@ -26,7 +26,7 @@ use crate::{
     desktop::{self, Vnc},
     services::{ChildServices, ServiceStart, SystemdServices},
     storage::{self, DataDisk, NewVolume, OpenError},
-    tenants::{StartTimer, TenantError},
+    tenants::TenantError,
 };
 
 /// How long starting or stopping a container may take.
@@ -52,12 +52,15 @@ pub struct SystemdRunner {
     services: SystemdServices,
 }
 
-/// Each data disk is made on first use and then opens only with the key it
-/// was made with, so wrong root secrets fail as on a real host. Instance
-/// volumes are empty files, made and placed as on a real host.
+/// Each data disk is made on first use and each instance volume when made,
+/// and then opens only with the key it was made with, so wrong root secrets
+/// fail as on a real host. Instance volumes are empty files, made and
+/// placed as on a real host.
 pub struct FakeRunner {
     /// Each data disk's key, hashed.
     disks: Mutex<BTreeMap<DataDiskId, sha256::Hash>>,
+    /// The key each instance volume was last made with, hashed.
+    roots: Mutex<BTreeMap<InstanceId, sha256::Hash>>,
     instances: TempDir,
     /// The data disks attached, or `None` if every one is.
     attached: Mutex<Option<BTreeSet<DataDiskId>>>,
@@ -67,6 +70,10 @@ pub struct FakeRunner {
     /// What stopped, in order: `service <slot>` and `container <slot>`.
     #[cfg(test)]
     pub stopped: Mutex<Vec<String>>,
+    /// Where starts fail: at [`StartStep::Container`] or
+    /// [`StartStep::Desktop`].
+    #[cfg(test)]
+    pub fail_at: Mutex<Option<StartStep>>,
 }
 
 impl Runner {
@@ -120,55 +127,109 @@ impl Runner {
         }
     }
 
-    /// Makes the instance volume of `req`'s tenant, for [`Self::start`],
+    /// Makes the instance volume of `req`'s tenant, for [`Self::open_root`],
     /// unless the host has it already.
     pub async fn make_root(
         &self,
         req: &ProvisionRequest,
     ) -> Result<Option<NewVolume>, TenantError> {
         let (id, tenant_id) = (&req.instance_id, &req.tenant_id);
+        let key = req.host_secret.derive_instance_key(id);
         let made = match self {
-            Self::Systemd(_) => {
-                let key = req.host_secret.derive_instance_key(id);
-                storage::make_instance_volume(id, tenant_id, &key).await
+            Self::Systemd(_) =>
+                storage::make_instance_volume(id, tenant_id, &key).await?,
+            Self::Fake(fake) => {
+                let made =
+                    NewVolume::create(fake.instances.path(), id, tenant_id)?;
+                if made.is_some() {
+                    let key_hash = sha256::digest(key.expose_secret());
+                    fake.roots.lock().unwrap().insert(*id, key_hash);
+                }
+                made
             }
-            Self::Fake(fake) =>
-                NewVolume::create(fake.instances.path(), id, tenant_id),
         };
-        Ok(made?)
+        Ok(made)
     }
 
-    /// Opens the volumes of `req`'s tenant, its data disk being `disk`, as
-    /// [`Self::find_data_disk`] found it, and its instance volume the one
-    /// `root` resolves to, as [`Self::make_root`] made it, and starts its
-    /// container in `slot`, which must be stopped, timing each step with
-    /// `timer`.
-    pub async fn start(
+    /// Opens the instance volume of `req`'s tenant as the root of its
+    /// container in `slot`, which must be stopped: `new` if
+    /// [`Self::make_root`] made it for this start, which it returns for
+    /// [`Self::bring_home`] to place.
+    pub async fn open_root(
+        &self,
+        slot: &str,
+        req: &ProvisionRequest,
+        new: Option<NewVolume>,
+    ) -> Result<Option<NewVolume>, TenantError> {
+        let id = &req.instance_id;
+        let key = req.host_secret.derive_instance_key(id);
+        match self {
+            Self::Systemd(_) =>
+                storage::open_root(slot, id, new.as_ref(), &key).await?,
+            Self::Fake(fake) => fake.open_root(id, &key)?,
+        }
+        Ok(new)
+    }
+
+    /// Starts the container in `slot` on its root, which returns once it
+    /// has booted as far as it does without its home (`tenant.nix`).
+    pub async fn start_container(&self, slot: &str) -> Result<(), TenantError> {
+        match self {
+            Self::Systemd(_) =>
+                systemctl("start", &[container_unit(slot)]).await?,
+            Self::Fake(fake) => {
+                fake.containers.lock().unwrap().insert(slot.to_owned());
+                fake.fails_at(StartStep::Container)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens the data disk of `req`'s tenant, `disk` as
+    /// [`Self::find_data_disk`] found it, as the home of its container in
+    /// `slot`, places `new`, and brings the home into the container, which
+    /// then boots the rest of the way.
+    pub async fn bring_home(
         &self,
         slot: &str,
         req: &ProvisionRequest,
         disk: &DataDisk,
-        root: impl Future<Output = Result<Option<NewVolume>, TenantError>>,
-        timer: &mut StartTimer,
+        new: Option<NewVolume>,
     ) -> Result<(), TenantError> {
+        // Whether the data disk opens is what shows a wrong root secret, on
+        // an instance volume made for this start, which is placed only after.
         match self {
             Self::Systemd(systemd) =>
-                systemd.start(slot, req, disk, root, timer).await,
-            Self::Fake(fake) => {
-                fake.open(req)?;
-                if let Some(new) = root.await? {
-                    new.place()?;
-                }
-                fake.containers.lock().unwrap().insert(slot.to_owned());
-                Ok(())
-            }
+                systemd.open_home(slot, req, disk).await?,
+            Self::Fake(fake) => fake.open_home(req)?,
         }
+        if let Some(new) = new {
+            new.place()?;
+        }
+        if let Self::Systemd(_) = self {
+            storage::bring_in_home(slot).await?;
+        }
+        Ok(())
     }
 
-    /// What [`Self::start`] would do with data disk `id`: open the attached
-    /// disk labelled with it, or format the blank one attached for it, or
-    /// neither while neither is attached. Refuses as `start` would, before
-    /// opening anything.
+    /// Waits for the desktop of the tenant in `slot`: it runs once its
+    /// client can open it.
+    pub async fn wait_for_desktop(
+        &self,
+        slot: &str,
+    ) -> Result<(), TenantError> {
+        match self {
+            Self::Systemd(_) =>
+                desktop::wait_for_desktop(Vnc::Containers, slot).await?,
+            Self::Fake(fake) => fake.fails_at(StartStep::Desktop)?,
+        }
+        Ok(())
+    }
+
+    /// What [`Self::bring_home`] would do with data disk `id`: open the
+    /// attached disk labelled with it, or format the blank one attached for
+    /// it, or neither while neither is attached. Refuses as it would,
+    /// before opening anything.
     pub async fn data_disk(
         &self,
         id: &DataDiskId,
@@ -206,7 +267,7 @@ impl Runner {
     ) -> Result<(), TenantError> {
         match self {
             Self::Systemd(systemd) => systemd.check_key(req).await,
-            Self::Fake(fake) => fake.open(req),
+            Self::Fake(fake) => fake.open_home(req),
         }
     }
 
@@ -265,18 +326,15 @@ impl SystemdRunner {
         }
     }
 
-    async fn start(
+    /// Opens the data disk of `req`'s tenant, as `found`, as its home in
+    /// `slot`. It is looked for where it was found, which needs the cloud no
+    /// more.
+    async fn open_home(
         &self,
         slot: &str,
         req: &ProvisionRequest,
         found: &DataDisk,
-        root: impl Future<Output = Result<Option<NewVolume>, TenantError>>,
-        timer: &mut StartTimer,
     ) -> Result<(), TenantError> {
-        // The data disk first: whether it opens is what shows a wrong root
-        // secret, before anything lasting is touched: an instance volume made
-        // for this start is placed only after. It is looked for where it was
-        // found, which needs the cloud no more.
         let id = &req.data_disk_id;
         let disks = storage::attached_disks(&self.data_disks).await?;
         let disk = match found {
@@ -291,19 +349,6 @@ impl SystemdRunner {
         };
         let key = req.host_secret.derive_data_disk_key(id);
         storage::open_home(slot, &disk, id, &key).await?;
-        timer.done(StartStep::Home);
-
-        let new = root.await?;
-        let key = req.host_secret.derive_instance_key(&req.instance_id);
-        storage::open_root(slot, &req.instance_id, new, &key).await?;
-        timer.done(StartStep::Root);
-
-        systemctl("start", &[container_unit(slot)]).await?;
-        timer.done(StartStep::Container);
-        // The container is up before its desktop is; the tenant runs once
-        // its client can open the desktop.
-        desktop::wait_for_desktop(Vnc::Containers, slot).await?;
-        timer.done(StartStep::Desktop);
         Ok(())
     }
 
@@ -355,12 +400,15 @@ impl FakeRunner {
             .context("Failed to create a temporary directory")?;
         Ok(Self {
             disks: Mutex::new(BTreeMap::new()),
+            roots: Mutex::new(BTreeMap::new()),
             instances,
             attached: Mutex::new(None),
             containers: Mutex::new(BTreeSet::new()),
             services,
             #[cfg(test)]
             stopped: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            fail_at: Mutex::new(None),
         })
     }
 
@@ -396,7 +444,22 @@ impl FakeRunner {
             .is_none_or(|attached| attached.contains(id))
     }
 
-    fn open(&self, req: &ProvisionRequest) -> Result<(), TenantError> {
+    /// Opens instance volume `id`, with `key`.
+    fn open_root(
+        &self,
+        id: &InstanceId,
+        key: &DiskKey,
+    ) -> Result<(), TenantError> {
+        let key_hash = sha256::digest(key.expose_secret());
+        match self.roots.lock().unwrap().get(id) {
+            Some(made_with) if *made_with == key_hash => Ok(()),
+            Some(_) => Err(TenantError::WrongRootSecret),
+            None => Err(anyhow!("No instance volume {id}").into()),
+        }
+    }
+
+    /// Opens the data disk of `req`'s tenant, formatting it if it is blank.
+    fn open_home(&self, req: &ProvisionRequest) -> Result<(), TenantError> {
         let id = &req.data_disk_id;
         if !self.is_attached(id) {
             return Err(not_attached(id));
@@ -414,6 +477,16 @@ impl FakeRunner {
             Entry::Occupied(entry) if *entry.get() == key_hash => Ok(()),
             Entry::Occupied(_) => Err(TenantError::WrongRootSecret),
         }
+    }
+
+    /// Fails a start at `step`, if a test asked for it.
+    fn fails_at(&self, step: StartStep) -> Result<(), TenantError> {
+        #[cfg(test)]
+        if *self.fail_at.lock().unwrap() == Some(step) {
+            return Err(anyhow!("Failed at {step}").into());
+        }
+        let _ = step;
+        Ok(())
     }
 }
 

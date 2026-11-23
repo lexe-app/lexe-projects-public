@@ -183,6 +183,8 @@ pub struct StepTime {
     pub ms: u64,
 }
 
+/// A step of a tenant's start. A start takes them in this order: claim,
+/// root, container, disk, queue, home, desktop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartStep {
@@ -190,17 +192,22 @@ pub enum StartStep {
     /// starting the tenant's service, after which its request is answered
     /// if it asked for [`ProvisionWait::Claimed`].
     Claim,
-    /// Waiting for its data disk to be attached.
+    /// Waiting for its data disk to be attached, once its container has
+    /// booted.
     Disk,
     /// Waiting for the host's other starts and stops again.
     Queue,
-    /// Opening its data disk, formatting it if it is blank, and mounting it.
+    /// Opening its data disk, formatting it if it is blank, and mounting it
+    /// into its container.
     Home,
-    /// Making, opening and mounting its instance volume.
+    /// Making its instance volume, unless the host has it, waiting for the
+    /// host's other starts and stops, and opening and mounting the volume.
     Root,
-    /// Starting its container, which ends once the container has booted.
+    /// Starting its container, which ends once the container has booted as
+    /// far as it does without its home.
     Container,
-    /// Waiting for its desktop to listen.
+    /// Waiting for its container to boot the rest of the way, with its
+    /// home, and its desktop to listen.
     Desktop,
     /// One a host on a later release reports.
     #[serde(other)]

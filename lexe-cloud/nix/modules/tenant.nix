@@ -109,6 +109,50 @@ in
     linger = true;
   };
   security.sudo.wheelNeedsPassword = false;
+
+  # The container boots without its home, to this target, while hostd waits
+  # for the data disk: the network, the system bus and name service, and
+  # nothing that runs as the agent. The home's arrival starts the rest,
+  # multi-user.target, which requires it.
+  systemd.defaultUnit = "lexe-cloud-boot.target";
+  systemd.targets.lexe-cloud-boot = {
+    description = "lexe.cloud: the boot without the home";
+    requires = [ "basic.target" ];
+    after = [ "basic.target" ];
+    wants = [
+      "dbus.socket"
+      "network-online.target"
+      "network.target"
+      "nscd.service"
+      "systemd-oomd.service"
+      "systemd-sysctl.service"
+      "systemd-user-sessions.service"
+    ];
+  };
+  # hostd mounts the home in nspawn's mount tunnel, where systemd sees no
+  # mounts (it ignores /run/host), so it marks it with a file beside it.
+  systemd.paths.lexe-cloud-home = {
+    wantedBy = [ "lexe-cloud-boot.target" ];
+    pathConfig.PathExists = "/run/host/incoming/home.ready";
+  };
+  systemd.services.lexe-cloud-home = {
+    description = "lexe.cloud: the home, from the host";
+    requiredBy = [ "multi-user.target" ];
+    before = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStartPost = "${lib.getExe' config.systemd.package "systemctl"} start --no-block multi-user.target";
+    };
+    # The home moves to where the root kept a mountpoint, hiding whatever
+    # was written there before. The container's systemd made every mount
+    # shared, and the kernel moves none from under a shared one.
+    script = ''
+      mkdir -p /home/agent
+      ${lib.getExe' pkgs.util-linux "mount"} --make-slave /run/host/incoming
+      ${lib.getExe' pkgs.util-linux "mount"} --move /run/host/incoming/home /home/agent
+    '';
+  };
   # The users are made by userborn as the container boots, not by
   # activation's Perl, which spent 1.4 s of each start in the tenant-boot
   # check's VM, against userborn's 0.4 to 0.9 s. It makes no /etc/subuid,
@@ -267,7 +311,8 @@ in
   # is short.
   systemd.sockets.lexe-cloud-audio = {
     description = "lexe.cloud desktop sound (Opus on :${toString audioPort})";
-    wantedBy = [ "sockets.target" ];
+    # Once the home is in, as all that runs as the agent.
+    wantedBy = [ "multi-user.target" ];
     listenStreams = [ (toString audioPort) ];
     socketConfig = {
       Accept = true;

@@ -1,9 +1,9 @@
 //! A tenant's two encrypted volumes, open only while it runs:
 //!
 //! - its home: the data disk, an attached managed disk holding LUKS2 labelled
-//!   with its [`DataDiskId`]. Mounted under [`HOMES_DIR`], which `host.nix`
-//!   binds into the container as `/home/agent`. It outlives hosts and
-//!   instances.
+//!   with its [`DataDiskId`]. Mounted under [`HOMES_DIR`], and brought into the
+//!   running container as `/home/agent` ([`bring_in_home`]). It outlives hosts
+//!   and instances.
 //! - its root: the instance volume, a LUKS2 file in [`INSTANCES_DIR`] mounted
 //!   as the container's root directory. Disposable. It is made ahead of the
 //!   start that first needs it ([`NewVolume`]).
@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use lexe_cloud_core::{
     ids::{DataDiskId, InstanceId, TenantId},
     keys::DiskKey,
@@ -37,8 +37,12 @@ const INSTANCES_DIR: &str = "/var/lib/lexe-cloud/instances";
 const NEW_MAPPING_PREFIX: &str = "lexe-cloud-new-";
 /// nixos-containers' root directories, `<slot>`.
 const CONTAINERS_DIR: &str = "/var/lib/nixos-containers";
-/// Data disk mountpoints, `<slot>`. `host.nix` binds them into containers.
+/// Data disk mountpoints, `<slot>`.
 const HOMES_DIR: &str = "/run/lexe-cloud/homes";
+/// nspawn's mount tunnels, `<slot>`: what is mounted in one shows in the
+/// slot's container under `/run/host/incoming`. `host.nix` lets container
+/// root reach into it, and `tenant.nix` takes the home from there.
+const TUNNELS_DIR: &str = "/run/systemd/nspawn/propagate";
 
 /// An instance volume's size. The file is sparse, so it takes host disk
 /// space only as the tenant writes.
@@ -222,7 +226,7 @@ pub async fn open_home(
     }
 
     home.mount(&["-o", "nosuid,nodev"]).await?;
-    // The bind into the container is idmapped, so host uid 1000 is the
+    // It is brought into the container idmapped, so uid 1000 on disk is the
     // tenant's `agent` whichever slot it runs in.
     let mountpoint = &home.mountpoint;
     unix_fs::chown(mountpoint, Some(AGENT_UID), Some(AGENT_UID))
@@ -256,29 +260,72 @@ pub async fn make_instance_volume(
 }
 
 /// Opens instance volume `id` as the root of the tenant in `slot`, and
-/// mounts it: `new`, placed first, if the host had none when the start
-/// began.
+/// mounts it: `new`, unplaced, if the host had none when the start began.
 pub async fn open_root(
     slot: &str,
     id: &InstanceId,
-    new: Option<NewVolume>,
+    new: Option<&NewVolume>,
     key: &DiskKey,
-) -> anyhow::Result<()> {
-    let path = instance_volume(Path::new(INSTANCES_DIR), id);
-    if let Some(new) = new {
-        new.place()?;
-    }
+) -> Result<(), OpenError> {
+    let path = new.map_or_else(
+        || instance_volume(Path::new(INSTANCES_DIR), id),
+        |new| new.path.clone(),
+    );
     let root = Volume::root(slot);
-    root.mapping
-        .open(&path, key)
-        .await
-        .context("Failed to open the instance volume")?;
-    root.mount(INSTANCE_MOUNT_ARGS).await
+    root.mapping.open(&path, key).await?;
+    root.mount(INSTANCE_MOUNT_ARGS).await?;
+    Ok(())
+}
+
+/// Brings the home of the tenant in `slot`, open, into its running
+/// container, through the container's mount tunnel: idmapped with the
+/// container's user namespace, and marked with a file beside it once
+/// there, which `tenant.nix` waits for.
+pub async fn bring_in_home(slot: &str) -> anyhow::Result<()> {
+    let mut cmd = Command::new("machinectl");
+    cmd.args(["show", "--property=Leader", "--value", slot]);
+    let leader = command::run(cmd, None, TIMEOUT).await?;
+    let leader = String::from_utf8_lossy(&leader)
+        .trim()
+        .parse::<u32>()
+        .context("Failed to find the container's leader")?;
+
+    // Only the data disk: the directory under it would keep the tenant's
+    // files in the clear.
+    let source = Volume::home(slot).mountpoint;
+    ensure!(is_mounted(&source).await?, "The home is not mounted");
+
+    // Not recursive: the tunnel is there only while the container runs.
+    let (home, ready) = tunnel(slot);
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&home)
+        .context("Failed to create the home's mountpoint in the tunnel")?;
+    let mut cmd = Command::new("mount");
+    cmd.args(["--bind", "-o"])
+        .arg(format!("X-mount.idmap=/proc/{leader}/ns/user"))
+        .arg(&source)
+        .arg(&home);
+    command::run(cmd, None, TIMEOUT).await?;
+    File::create(&ready).context("Failed to mark the home brought in")?;
+    Ok(())
 }
 
 /// Unmounts and closes the volumes of the tenant in `slot`, as far as they
-/// are mounted and open.
+/// are mounted and open, once its container has stopped.
 pub async fn close(slot: &str) -> anyhow::Result<()> {
+    // The home's copy in the tunnel holds the data disk open, and the mark
+    // would bring in a home at the container's next boot.
+    let (home, ready) = tunnel(slot);
+    unmount(&home).await?;
+    for removed in [fs::remove_file(&ready), fs::remove_dir(&home)] {
+        match removed {
+            Err(e) if e.kind() != ErrorKind::NotFound =>
+                return Err(e).context("Failed to clear the mount tunnel"),
+            _ => (),
+        }
+    }
+
     for volume in [Volume::home(slot), Volume::root(slot)] {
         volume.close().await?;
     }
@@ -314,6 +361,13 @@ fn instance_volume(dir: &Path, id: &InstanceId) -> PathBuf {
     dir.join(format!("{id}.img"))
 }
 
+/// Where [`bring_in_home`] mounts the home of the tenant in `slot`, in its
+/// container's mount tunnel, and the file it marks it with.
+fn tunnel(slot: &str) -> (PathBuf, PathBuf) {
+    let tunnel = Path::new(TUNNELS_DIR).join(slot);
+    (tunnel.join("home"), tunnel.join("home.ready"))
+}
+
 impl NewVolume {
     /// A new sparse file in `dir` for instance volume `id`, made by tenant
     /// `tenant_id`, unless `dir` has the volume already.
@@ -338,7 +392,7 @@ impl NewVolume {
     }
 
     /// Renames it to where starts open the instance volume, unless one is
-    /// there already, which is kept.
+    /// there already, which is kept. An open volume stays open.
     pub fn place(self) -> anyhow::Result<()> {
         if !self.placed.exists() {
             fs::rename(&self.path, &self.placed)
@@ -390,27 +444,33 @@ impl Volume {
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        if self.is_mounted().await? {
-            let mut cmd = Command::new("umount");
-            cmd.arg(&self.mountpoint);
-            command::run(cmd, None, TIMEOUT).await?;
-        }
+        unmount(&self.mountpoint).await?;
         self.mapping.close().await
     }
+}
 
-    async fn is_mounted(&self) -> anyhow::Result<bool> {
-        if !self.mountpoint.exists() {
-            return Ok(false);
-        }
-        let mut cmd = Command::new("mountpoint");
-        cmd.arg("--quiet").arg(&self.mountpoint);
-        let output = command::output(cmd, None, TIMEOUT).await?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            // Not a mountpoint.
-            Some(32) => Ok(false),
-            _ => Err(command::failed("mountpoint", &output)),
-        }
+/// Unmounts what is mounted at `mountpoint`, if anything.
+async fn unmount(mountpoint: &Path) -> anyhow::Result<()> {
+    if is_mounted(mountpoint).await? {
+        let mut cmd = Command::new("umount");
+        cmd.arg(mountpoint);
+        command::run(cmd, None, TIMEOUT).await?;
+    }
+    Ok(())
+}
+
+async fn is_mounted(path: &Path) -> anyhow::Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let mut cmd = Command::new("mountpoint");
+    cmd.arg("--quiet").arg(path);
+    let output = command::output(cmd, None, TIMEOUT).await?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        // Not a mountpoint.
+        Some(32) => Ok(false),
+        _ => Err(command::failed("mountpoint", &output)),
     }
 }
 

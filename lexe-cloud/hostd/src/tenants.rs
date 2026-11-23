@@ -1,13 +1,14 @@
 //! The host's tenant slots and the tenants in them. A slot is a container
 //! the host declares (`lexe-cloud.tenantSlots`). Provisioning claims a free
 //! one for a tenant and starts its tenant service, if it asks for one, then
-//! waits for its data disk, opens its volumes and starts its container.
+//! boots its container on its instance volume while it waits for its data
+//! disk, and brings the disk in as the container's home.
 //! Nothing outlives hostd: it starts with every slot empty, and sleeps every
 //! tenant when it stops.
 
 use std::{
     collections::VecDeque,
-    future::Future,
+    pin::pin,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -173,8 +174,8 @@ impl Tenants {
     }
 
     /// Provisions `req`'s tenant: claims it a slot and starts its service,
-    /// tells `claimed`, then waits for its data disk, opens its volumes and
-    /// starts its container. Returns once it runs, or with why it doesn't.
+    /// tells `claimed`, then boots its container and brings its home in
+    /// ([`Self::start`]). Returns once it runs, or with why it doesn't.
     ///
     /// A tenant that runs already is returned as it is, once `req`'s host
     /// secret opens its disk, if `req` asks for its service, and doesn't
@@ -272,58 +273,54 @@ impl Tenants {
         Ok(())
     }
 
-    /// Waits for the data disk of the tenant `claim` put in `slot`, then
-    /// opens its volumes and starts its container. Its instance volume, if
-    /// the host has none for it yet, is made meanwhile. Its status gets the
-    /// steps `timer` timed once the start ends.
+    /// Boots the container of the tenant `claim` put in `slot` while it waits
+    /// for its data disk, then opens the disk as the container's home and
+    /// brings it in. Its status gets the steps `timer` timed once the start
+    /// ends.
     async fn start(
         &self,
         slot: &str,
         claim: u64,
         req: &ProvisionRequest,
-        timer: StartTimer,
-    ) -> Result<TenantStatus, TenantError> {
-        // The start ends only once the volume is made, so that it is never
-        // left half-made, and drops it unless it opened the data disk.
-        let (made_tx, made_rx) = oneshot::channel();
-        let make = async {
-            let _ = made_tx.send(self.runner.make_root(req).await);
-        };
-        let made = async { made_rx.await.expect("Sent before `make` ends") };
-        let start = self.open_and_start(slot, claim, req, made, timer);
-        tokio::join!(start, make).0
-    }
-
-    /// [`Self::start`], once its instance volume, if made, is `made`.
-    async fn open_and_start(
-        &self,
-        slot: &str,
-        claim: u64,
-        req: &ProvisionRequest,
-        made: impl Future<Output = Result<Option<NewVolume>, TenantError>>,
         mut timer: StartTimer,
     ) -> Result<TenantStatus, TenantError> {
-        let found = self.wait_for_disk(slot, claim, req).await;
-        timer.done(StartStep::Disk);
-        let _ops = self.ops.lock().await;
-        timer.done(StartStep::Queue);
-        let disk = match found {
-            Ok(disk) => disk,
-            Err(err) => {
-                self.set_steps(slot, claim, timer.steps);
-                return Err(self.fail(slot, claim, err).await);
+        // The boot always runs to its end, so that it never leaves its
+        // instance volume half-made, and the wait ends with it if it fails.
+        let booted = {
+            let mut boot = pin!(self.boot(slot, claim, req, &mut timer));
+            let mut wait = pin!(self.wait_for_disk(slot, claim, req));
+            let mut found = None;
+            let booted = loop {
+                tokio::select! {
+                    booted = &mut boot => break booted,
+                    disk = &mut wait, if found.is_none() => found = Some(disk),
+                }
+            };
+            match booted {
+                Ok(new) => match found {
+                    Some(disk) => disk,
+                    None => wait.await,
+                }
+                .map(|disk| (new, disk)),
+                Err(err) => Err(err),
             }
         };
-        if !self.holds(slot, claim) {
-            return Err(TenantError::Slept(req.tenant_id));
-        }
+        timer.done(StartStep::Disk);
 
-        self.set_state(slot, TenantState::Starting);
-        if let DataDisk::Blank(_) = disk {
-            self.with_tenant(slot, |tenant| tenant.formatted = true);
-        }
-        let started =
-            self.runner.start(slot, req, &disk, made, &mut timer).await;
+        let _ops = self.ops.lock().await;
+        timer.done(StartStep::Queue);
+        let started = match booted {
+            Ok(_) if !self.holds(slot, claim) =>
+                Err(TenantError::Slept(req.tenant_id)),
+            Ok((new, disk)) => {
+                self.set_state(slot, TenantState::Starting);
+                if let DataDisk::Blank(_) = disk {
+                    self.with_tenant(slot, |tenant| tenant.formatted = true);
+                }
+                self.bring_home(slot, req, &disk, new, &mut timer).await
+            }
+            Err(err) => Err(err),
+        };
         self.set_steps(slot, claim, timer.steps);
         if let Err(err) = started {
             return Err(self.fail(slot, claim, err).await);
@@ -333,6 +330,55 @@ impl Tenants {
         let (tenant_id, steps) = (&req.tenant_id, &status.start_steps);
         tracing::info!("Tenant {tenant_id} runs in {slot}: {steps}");
         Ok(status)
+    }
+
+    /// Boots the container of the tenant `claim` put in `slot` as far as it
+    /// boots without its home, on its instance volume, made first unless the
+    /// host has it, timing each step, failed or not, with `timer`. Returns
+    /// the volume if made, to be placed once the home opens.
+    async fn boot(
+        &self,
+        slot: &str,
+        claim: u64,
+        req: &ProvisionRequest,
+        timer: &mut StartTimer,
+    ) -> Result<Option<NewVolume>, TenantError> {
+        let root = async {
+            let new = self.runner.make_root(req).await?;
+            let ops = self.ops.lock().await;
+            if !self.holds(slot, claim) {
+                return Err(TenantError::Slept(req.tenant_id));
+            }
+            let new = self.runner.open_root(slot, req, new).await?;
+            Ok((ops, new))
+        };
+        let root = root.await;
+        timer.done(StartStep::Root);
+        let (_ops, new) = root?;
+
+        let started = self.runner.start_container(slot).await;
+        timer.done(StartStep::Container);
+        started.map(|()| new)
+    }
+
+    /// Brings the home of the tenant in `slot`, its data disk `disk`, into
+    /// its booted container, placing `new`, and waits for its desktop,
+    /// timing each step, failed or not, with `timer`.
+    async fn bring_home(
+        &self,
+        slot: &str,
+        req: &ProvisionRequest,
+        disk: &DataDisk,
+        new: Option<NewVolume>,
+        timer: &mut StartTimer,
+    ) -> Result<(), TenantError> {
+        let home = self.runner.bring_home(slot, req, disk, new).await;
+        timer.done(StartStep::Home);
+        home?;
+
+        let desktop = self.runner.wait_for_desktop(slot).await;
+        timer.done(StartStep::Desktop);
+        desktop
     }
 
     /// Waits until the data disk of `req`'s tenant, which `claim` put in
@@ -775,7 +821,7 @@ fn now_ms() -> u64 {
 }
 
 /// Times a tenant's start, from its request, step by step.
-pub struct StartTimer {
+struct StartTimer {
     last: Instant,
     steps: StartSteps,
 }
@@ -789,7 +835,7 @@ impl StartTimer {
     }
 
     /// Ends `step`, which began when the step before it ended.
-    pub fn done(&mut self, step: StartStep) {
+    fn done(&mut self, step: StartStep) {
         let now = Instant::now();
         let ms = (now - self.last).as_millis() as u64;
         self.steps.0.push(StepTime { step, ms });
@@ -857,6 +903,11 @@ mod test {
             unreachable!("A fake host");
         };
         std::mem::take(&mut fake.stopped.lock().unwrap())
+    }
+
+    /// Whether the container in the fake host's `slot1` runs.
+    async fn running(tenants: &Tenants) -> bool {
+        tenants.runner.is_running("slot1").await.unwrap()
     }
 
     /// Provisions `req`, waiting for its desktop.
@@ -953,10 +1004,21 @@ mod test {
         assert!(matches!(err, TenantError::NotFound(_)), "{err}");
 
         // At the next wake, a wrong root secret fails the tenant, which
-        // starts again where it was with the right one.
+        // starts again where it was with the right one. The instance volume
+        // the host has already shows it, before the container boots.
         let err = provision(&tenants, &rewoken(1, 2)).await.unwrap_err();
         assert!(matches!(err, TenantError::WrongRootSecret), "{err}");
         assert_failed(&tenants, "Wrong root secret").await;
+        let steps = tenants.list().await.remove(0).start_steps.0;
+        let steps = steps.iter().map(|t| t.step).collect::<Vec<_>>();
+        let unbooted = [
+            StartStep::Claim,
+            StartStep::Root,
+            StartStep::Disk,
+            StartStep::Queue,
+        ];
+        assert_eq!(steps, unbooted);
+        assert!(!running(&tenants).await);
         let status = provision(&tenants, &rewoken(1, 1)).await.unwrap();
         assert_eq!(status.state, TenantState::Running);
 
@@ -1077,6 +1139,7 @@ mod test {
         services::test::probed(out.path()).await;
         stopped(&tenants);
 
+        assert!(running(&tenants).await);
         tenants.fake_runner().attach(id);
         let err = task.await.unwrap().unwrap_err();
         assert!(matches!(err, TenantError::Conflict(_)), "{err}");
@@ -1084,6 +1147,10 @@ mod test {
         assert_eq!(stopped(&tenants), ["service slot1", "container slot1"]);
         let status = tenants.list().await.remove(0);
         assert_eq!(status.service.map(|s| s.running), Some(false));
+        assert!(!running(&tenants).await);
+        // Refused before it was formatted.
+        let disk = tenants.runner.data_disk(&id).await.unwrap();
+        assert_eq!(disk, DataDiskState::Blank);
     }
 
     /// A tenant put to sleep while it waits for its disk stops waiting, and
@@ -1097,9 +1164,12 @@ mod test {
         let tenant_id = req.tenant_id;
         let (_, task) = provision_claimed(&tenants, req).await;
         stopped(&tenants);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(running(&tenants).await);
 
         tenants.sleep(&tenant_id).await.unwrap();
         assert_eq!(stopped(&tenants), ["service slot1", "container slot1"]);
+        assert!(!running(&tenants).await);
         let err = task.await.unwrap().unwrap_err();
         assert!(matches!(err, TenantError::Slept(_)), "{err}");
         assert_eq!(tenants.list().await, []);
@@ -1113,10 +1183,11 @@ mod test {
         (format!("{id}.img"), format!("{id}.{tenant_id}.new"))
     }
 
-    /// A tenant's instance volume is made while it waits for its data disk,
-    /// and placed as it starts, unless the host has it already.
+    /// A tenant's container boots while it waits for its data disk, on its
+    /// instance volume, made first unless the host has it already, and
+    /// placed only once the home opens.
     #[tokio::test(start_paused = true)]
-    async fn the_instance_volume_is_made_while_the_disk_is_awaited() {
+    async fn the_container_boots_while_the_disk_is_awaited() {
         let tenants = Arc::new(tenants(&["slot1"]));
         let fake = tenants.fake_runner();
         fake.detach_all();
@@ -1125,16 +1196,20 @@ mod test {
         let (id, tenant_id) = (req.data_disk_id, req.tenant_id);
         let (_, task) = provision_claimed(&tenants, req).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(running(&tenants).await);
+        let status = tenants.status(&tenant_id).await.unwrap();
+        assert_eq!(status.state, TenantState::WaitingForDisk);
         assert_eq!(fake.instance_files(), [new]);
         fake.attach(id);
         task.await.unwrap().unwrap();
         assert_eq!(fake.instance_files(), [placed.as_str()]);
 
-        // The instance's next wake on the host opens the same one.
+        // The instance's next wake on the host boots on the same one.
         tenants.sleep(&tenant_id).await.unwrap();
         fake.detach_all();
         let (_, task) = provision_claimed(&tenants, rewoken(1, 1)).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(running(&tenants).await);
         assert_eq!(fake.instance_files(), [placed.as_str()]);
         fake.attach(id);
         task.await.unwrap().unwrap();
@@ -1142,8 +1217,9 @@ mod test {
     }
 
     /// An instance volume made for a start that fails, or ends as its tenant
-    /// sleeps, is deleted: a wrong root secret, which only the data disk
-    /// shows, leaves none for a later wake to open.
+    /// sleeps, is deleted, and the container booted on it stopped: a wrong
+    /// root secret, which only the data disk shows, leaves none for a later
+    /// wake to open.
     #[tokio::test(start_paused = true)]
     async fn a_start_that_ends_early_leaves_no_instance_volume() {
         let tenants = Arc::new(tenants(&["slot1"]));
@@ -1161,6 +1237,7 @@ mod test {
         };
         let err = provision(&tenants, &wrong).await.unwrap_err();
         assert!(matches!(err, TenantError::WrongRootSecret), "{err}");
+        assert!(!running(&tenants).await);
         let (placed, _) = instance_files(&req);
         assert_eq!(fake.instance_files(), [placed.as_str()]);
         let right = ProvisionRequest {
@@ -1180,6 +1257,7 @@ mod test {
         };
         let err = provision(&tenants, &blank).await.unwrap_err();
         assert!(matches!(err, TenantError::Conflict(_)), "{err}");
+        assert!(!running(&tenants).await);
         assert_eq!(fake.instance_files(), made);
         tenants.sleep(&blank.tenant_id).await.unwrap();
 
@@ -1191,10 +1269,37 @@ mod test {
         let (_, task) = provision_claimed(&tenants, req).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(fake.instance_files().contains(&new));
+        assert!(running(&tenants).await);
         tenants.sleep(&tenant_id).await.unwrap();
         let err = task.await.unwrap().unwrap_err();
         assert!(matches!(err, TenantError::Slept(_)), "{err}");
+        assert!(!running(&tenants).await);
         assert_eq!(fake.instance_files(), made);
+    }
+
+    /// A container that fails to boot leaves no instance volume made for it,
+    /// and one whose desktop fails after its home opened keeps it; neither
+    /// is left running.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_boot_or_desktop_leaves_nothing_running() {
+        let tenants = tenants(&["slot1"]);
+        let fake = tenants.fake_runner();
+        let req = request(1, 1);
+        let (placed, _) = instance_files(&req);
+
+        *fake.fail_at.lock().unwrap() = Some(StartStep::Container);
+        let err = provision(&tenants, &req).await.unwrap_err();
+        assert!(matches!(err, TenantError::Failed(_)), "{err}");
+        assert_failed(&tenants, "Failed at container").await;
+        assert!(!running(&tenants).await);
+        assert!(fake.instance_files().is_empty());
+
+        *fake.fail_at.lock().unwrap() = Some(StartStep::Desktop);
+        let err = provision(&tenants, &req).await.unwrap_err();
+        assert!(matches!(err, TenantError::Failed(_)), "{err}");
+        assert_failed(&tenants, "Failed at desktop").await;
+        assert!(!running(&tenants).await);
+        assert_eq!(fake.instance_files(), [placed]);
     }
 
     /// A disk that never arrives fails its tenant once its time is up.
@@ -1205,13 +1310,17 @@ mod test {
         let err = provision(&tenants, &request(1, 1)).await.unwrap_err();
         assert!(matches!(err, TenantError::Failed(_)), "{err}");
         assert_failed(&tenants, "not attached in 10 min").await;
+        assert!(!running(&tenants).await);
+        assert!(tenants.fake_runner().instance_files().is_empty());
 
         // Its status times its start until then.
         let steps = tenants.list().await.remove(0).start_steps.0;
-        let [claim, disk, queue] = &steps[..] else {
+        let [claim, root, container, disk, queue] = &steps[..] else {
             panic!("{steps:?}");
         };
         assert_eq!(claim.step, StartStep::Claim);
+        assert_eq!(root.step, StartStep::Root);
+        assert_eq!(container.step, StartStep::Container);
         assert_eq!(disk.step, StartStep::Disk);
         assert!(disk.ms >= DATA_DISK_TIMEOUT.as_millis() as u64, "{disk:?}");
         assert_eq!(queue.step, StartStep::Queue);
@@ -1240,7 +1349,7 @@ mod test {
     }
 
     /// A tenant's status times the steps of its start once it runs. A fake
-    /// host's runner has none of its own.
+    /// host's runner takes no time.
     #[tokio::test(start_paused = true)]
     async fn a_start_reports_its_steps() {
         let tenants = Arc::new(tenants(&["slot1"]));
@@ -1264,8 +1373,12 @@ mod test {
         };
         let timed = [
             (StartStep::Claim, 0),
+            (StartStep::Root, 0),
+            (StartStep::Container, 0),
             (StartStep::Disk, 5100),
             (StartStep::Queue, 1950),
+            (StartStep::Home, 0),
+            (StartStep::Desktop, 0),
         ];
         assert_eq!(steps(&status), timed);
         assert_eq!(tenants.list().await, [status]);

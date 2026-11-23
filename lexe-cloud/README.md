@@ -185,10 +185,11 @@ on `https://<host>:7443`:
   request sealed to a key hostd signed (see "Provisioning from the
   browser").
 - `GET /tenants/<tenant_id>`: the tenant's ids, slot, service, if any, with
-  whether it runs, and state: `waiting_for_disk`, `starting` (its volumes,
-  container and desktop), `running`, or `failed` with a `message`. Tenant
-  ids are new at every wake, so the id is what it takes. It takes one
-  request at a time, with four waiting, as the `/provision` routes do.
+  whether it runs, and state: `waiting_for_disk` (while its container
+  boots), `starting` (its home and desktop), `running`, or `failed` with a
+  `message`. Tenant ids are new at every wake, so the id is what it takes.
+  It takes one request at a time, with four waiting, as the `/provision`
+  routes do.
 - `GET /tenants` with `Authorization: Bearer <token>`: every tenant, as
   `GET /tenants/<tenant_id>` gives each.
 - `POST /tenants/<tenant_id>/sleep` with the same token: stops the
@@ -306,12 +307,13 @@ tenant in steps, which `GET /tenants/<tenant_id>` shows:
    minutes for an Azure operation, so hostd waits as long. A client may
    thus provision as soon as its tenant is placed on a host, while the
    disk attaches, and the service runs before the desktop can. Meanwhile
-   it makes the tenant's instance volume, if the host has none for the
-   instance yet.
-3. It opens the data disk, or formats it if it is new, opens the instance
-   volume, and starts the container (`starting`). The tenant
-   runs once its desktop accepts connections, within 15 seconds
-   (`running`).
+   it opens the tenant's instance volume, made first if the host has none
+   for the instance yet, and starts the container on it, which boots as
+   far as it does without its home.
+3. It opens the data disk, or formats it if it is new, and brings it into
+   the container as its home (`starting`), which then boots the rest of
+   the way. The tenant runs once its desktop accepts connections, within a
+   minute (`running`).
 
 A tenant that fails at any step keeps its slot, `failed` with why, until
 it sleeps or is provisioned again, and nothing it started keeps running.
@@ -336,9 +338,12 @@ waited on the tenant's provisioning. Once hostd starts to shut down, it
 claims no slot, 503 `ShuttingDown`.
 
 `checks.x86_64-linux.tenant-boot` makes and opens a tenant's two volumes
-with the options hostd uses, starts its container three times, and checks
-each time that the start leaves its slot's routes and traffic shaping in
-place, its tool server and desktop listening and its agent able to sudo,
+with the options hostd uses, and starts its container three times, the
+third in another slot, as hostd does: on the instance volume, then the
+home brought in by a unit sandboxed as hostd is. It checks each time that
+nothing needing the home runs before it arrives, that the start leaves its
+slot's routes and traffic shaping in place, its tool server and desktop
+listening, the agent's files uid 1000 on disk and its agent able to sudo,
 and that the stop needs no SIGKILL; the first time, also that a
 notification the agent sends shows on its desktop. It prints how long each
 step took, the CPU the start used, and the container's boot as its systemd
@@ -353,7 +358,7 @@ A tenant has two LUKS2 volumes with ext4 inside, keyed from `H` (see
 
 | Volume | Backing | Key | Mounted at |
 |---|---|---|---|
-| data disk | an attached Azure managed disk, LUKS2-labelled with its `data_disk_id`; outlives hosts and instances | `derive_data_disk_key` | `/run/lexe-cloud/homes/<slot>`, bound into the container as `/home/agent` |
+| data disk | an attached Azure managed disk, LUKS2-labelled with its `data_disk_id`; outlives hosts and instances | `derive_data_disk_key` | `/run/lexe-cloud/homes/<slot>`, brought into the running container as `/home/agent`, idmapped |
 | instance volume | `/var/lib/lexe-cloud/instances/<instance_id>.img`, a sparse 8 GiB file; disposable | `derive_instance_key` | `/var/lib/nixos-containers/<slot>`, the container's root |
 
 Provisioning opens the attached disk (`/dev/disk/azure/scsi1/lun<n>`)
@@ -376,17 +381,21 @@ nor labelled with its id.
 
 Provisioning makes the instance volume, if the host has none for the
 instance yet, while it waits for the data disk, as
-`<instance_id>.<tenant_id>.new`, and puts it in place only once the data
-disk has opened: a wrong `H`, which only the data disk shows on an
-instance's first wake on a host, leaves none, and nor does a start that
-fails or sleeps first. hostd deletes the instance volumes as it starts, so
-none is opened after a crash, and one is made without what only a crash
-would need: a journal, and inode tables zeroed, which the kernel would
-otherwise do as the tenant boots. It has one key, so its LUKS2 keyslots
-area holds one, in place of 16 MiB. A slot's container unit asserts that
-both volumes are mounted, so nothing a tenant writes reaches `/var` in the
-clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
-host's root, which is a tmpfs on the image. To give a host a data disk:
+`<instance_id>.<tenant_id>.new`, boots the container on it there, and puts
+it in place only once the data disk has opened: a wrong `H`, which only
+the data disk shows on an instance's first wake on a host, leaves none,
+and nor does a start that fails or sleeps first, once it has stopped the
+container. hostd deletes the instance volumes as it starts, so none is
+opened after a crash, and one is made without what only a crash would
+need: a journal, and inode tables zeroed, which the kernel would otherwise
+do as the tenant boots. It has one key, so its LUKS2 keyslots area holds
+one, in place of 16 MiB. A slot's container unit asserts that the
+instance volume is mounted, and hostd checks that the data disk is before
+it brings it in, so nothing a tenant writes reaches the host in the clear.
+What it writes at `/home/agent` before its home arrives stays on the
+instance volume, hidden once the home is there. A tenant's
+`/nix/var/nix/{profiles,gcroots}` binds stay on the host's root, which is
+a tmpfs on the image. To give a host a data disk:
 
 ```sh
 az disk create -g lexe-cloud-staging-fleet -n lexe-cloud-disk-<data_disk_id> \

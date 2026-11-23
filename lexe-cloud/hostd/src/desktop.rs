@@ -52,12 +52,13 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 /// hostd takes it for gone: twice the 30 s at which the control plane's
 /// relay pings (its `KEEPALIVE`).
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a tenant's VNC server may take to listen once its container
-/// runs: `tenant.nix` gives Xvnc 10 s to open its display.
-const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a tenant's VNC server may take to listen once its home is in its
+/// container, which then boots the rest of the way: the minute
+/// nixos-containers gives a container to start.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often, and for how long each time, [`wait_for_desktop`] tries to
-/// connect.
-const START_POLL: Duration = Duration::from_millis(200);
+/// connect. It ends a tenant's start, so it is short.
+const START_POLL: Duration = Duration::from_millis(50);
 
 /// Where the tenants' VNC servers are.
 #[derive(Copy, Clone, Debug)]

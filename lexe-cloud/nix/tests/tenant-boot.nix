@@ -1,11 +1,15 @@
 # A tenant's container booting in a slot, on a VM of the image's modules,
-# started as hostd starts one (`hostd/src/runner.rs`): its two volumes,
-# LUKS2 files here, made, opened and mounted as hostd does
-# (`hostd/src/storage.rs`), then its container's unit. Checks that the
-# start leaves the slot's routing in place and what the tenant serves
-# listening, that a notification shows on its desktop, and that the stop
-# needs no SIGKILL, and prints how long each step took, the CPU the start
-# used, and the container's boot as its systemd saw it.
+# started as hostd starts one (`hostd/src/runner.rs`): its instance volume,
+# a LUKS2 file here, made, opened and mounted as hostd does
+# (`hostd/src/storage.rs`), then its container's unit, which boots as far
+# as it does without its home; then its home, another, brought into the
+# running container by a unit sandboxed as hostd is. Checks that nothing
+# needing the home runs before it arrives, that the start leaves the slot's
+# routing in place and what the tenant serves listening, that the home
+# keeps the agent's files as uid 1000 on disk in another slot too, that a
+# notification shows on its desktop, and that the stop needs no SIGKILL,
+# and prints how long each step took, the CPU the start used, and the
+# container's boot as its systemd saw it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -49,6 +53,41 @@ let
     step close
   '';
 
+  # Waits until each of ports `$2`... of address `$1` accepts, and prints
+  # `<port> <ms>` for each, in ms since it began. A port the container's
+  # firewall drops would hang a connect, so each try is bounded.
+  waitPorts = pkgs.writeShellScript "lexe-cloud-wait-ports" ''
+    ${timer}
+    address=$1
+    shift
+    began=$(ms)
+    for port in "$@"; do
+      (
+        until timeout 0.2 bash -c "exec 3<>/dev/tcp/$address/$port" 2>/dev/null; do
+          sleep 0.02
+        done
+        echo "$port $(($(ms) - began))"
+      ) &
+    done
+    wait
+  '';
+
+  # Brings the home of the tenant in slot `$1` into its running container
+  # as hostd's `bring_in_home` does: idmapped with the container's user
+  # namespace, through nspawn's mount tunnel, then marked.
+  bringIn = pkgs.writeShellScript "lexe-cloud-bring-in" ''
+    ${timer}
+    slot=$1
+    leader=$(machinectl show --property=Leader --value "$slot")
+    step leader
+    tunnel=/run/systemd/nspawn/propagate/$slot/home
+    mkdir -m 700 "$tunnel"
+    mount --bind -o "X-mount.idmap=/proc/$leader/ns/user" \
+      "/run/lexe-cloud/homes/$slot" "$tunnel"
+    step mount
+    touch "$tunnel.ready"
+  '';
+
   # Opens the LUKS2 file `$1` as `$2` with key file `$3`, and mounts it at
   # `$4` with options `$5`.
   openVolume = pkgs.writeShellScript "lexe-cloud-open-volume" ''
@@ -69,51 +108,57 @@ in
   # The image's modules set its `nixpkgs.pkgs`.
   node.pkgsReadOnly = false;
 
-  nodes.host = {
-    imports = hostModules;
-    # hostd needs a vTPM, and the proxy the provider.
-    systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart =
-      lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
-    systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart =
-      lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
-    environment.systemPackages = [ pkgs.cryptsetup ];
-    # As `image.nix`: containers bind these in, from a host with no Nix.
-    systemd.tmpfiles.rules = [
-      "d /nix/var/nix/db 0755 root root -"
-      "d /nix/var/nix/daemon-socket 0755 root root -"
-    ];
-    virtualisation = {
-      cores = 4;
-      memorySize = 4096;
-      diskSize = 8192;
-      # nspawn binds the store into containers idmapped, which the default
-      # store, shared from the host over 9p, can't be. The image's store is
-      # an erofs, as this one is.
-      useNixStoreImage = true;
-      writableStore = false;
+  nodes.host =
+    { config, ... }:
+    {
+      imports = hostModules;
+      # hostd needs a vTPM, and the proxy the provider.
+      systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart =
+        lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
+      # Brings slot `%i`'s home in, sandboxed and with the tools hostd has.
+      systemd.services."lexe-cloud-bring-in@" =
+        let
+          hostd = config.systemd.services.lexe-cloud-hostd;
+        in
+        {
+          inherit (hostd) path;
+          serviceConfig =
+            removeAttrs hostd.serviceConfig [
+              "ExecStart"
+              "ExecStartPre"
+              "KillSignal"
+              "Restart"
+              "RestartSec"
+              "TimeoutStopSec"
+            ]
+            // {
+              Type = "oneshot";
+              ExecStart = "${bringIn} %i";
+              StandardOutput = "truncate:/run/lexe-cloud-bring-in-%i";
+            };
+        };
+      systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart =
+        lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
+      environment.systemPackages = [ pkgs.cryptsetup ];
+      # As `image.nix`: containers bind these in, from a host with no Nix.
+      systemd.tmpfiles.rules = [
+        "d /nix/var/nix/db 0755 root root -"
+        "d /nix/var/nix/daemon-socket 0755 root root -"
+      ];
+      virtualisation = {
+        cores = 4;
+        memorySize = 4096;
+        diskSize = 8192;
+        # nspawn binds the store into containers idmapped, which the default
+        # store, shared from the host over 9p, can't be. The image's store is
+        # an erofs, as this one is.
+        useNixStoreImage = true;
+        writableStore = false;
+      };
     };
-  };
 
   testScript = ''
     import time
-
-    slot = "slot1"
-    address = "10.231.2.2"
-    unit = f"container@{slot}.service"
-    # Each volume's file, where hostd mounts it, and the further arguments
-    # hostd makes and mounts it with: luksFormat's, mkfs.ext4's, mount's.
-    volumes = {
-        "home": (
-            "/var/lib/test/home.img",
-            f"/run/lexe-cloud/homes/{slot}",
-            ("", "", ""),
-        ),
-        "root": (
-            "/var/lib/lexe-cloud/instances/i.img",
-            f"/var/lib/nixos-containers/{slot}",
-            ("--luks2-keyslots-size 256k", "-O ^has_journal", "-o noinit_itable"),
-        ),
-    }
 
 
     def timed(command):
@@ -126,46 +171,120 @@ in
         return ", ".join(output.splitlines())
 
 
-    # Makes, the first time, then opens each volume, as hostd does.
-    def open_volumes(n):
-        for name, (file, mountpoint, (luks, mkfs, mount)) in volumes.items():
-            key = f"/var/lib/test/{name}.key"
+    # A slot's tenant, as hostd puts it there.
+    class Slot:
+        def __init__(self, name, address):
+            self.name = name
+            self.address = address
+            self.unit = f"container@{name}.service"
+            self.run = f"lexe-cloud-tenant run {name} --"
+            self.agent = f"lexe-cloud-tenant run {name} --uid=agent --"
+            self.home = f"/run/lexe-cloud/homes/{name}"
+            self.tunnel = f"/run/systemd/nspawn/propagate/{name}/home"
+            # Each volume's file, where hostd mounts it, and the further
+            # arguments hostd makes and mounts it with: luksFormat's,
+            # mkfs.ext4's, mount's.
+            self.volumes = {
+                "home": (
+                    "/var/lib/test/home.img",
+                    self.home,
+                    ("", "", "-o nosuid,nodev"),
+                ),
+                "root": (
+                    "/var/lib/lexe-cloud/instances/i.img",
+                    f"/var/lib/nixos-containers/{name}",
+                    ("--luks2-keyslots-size 256k", "-O ^has_journal", "-o noinit_itable"),
+                ),
+            }
+
+        # Makes, the first time, then opens volume `volume`, as hostd does.
+        def open(self, n, volume):
+            file, mountpoint, (luks, mkfs, mount) = self.volumes[volume]
+            key = f"/var/lib/test/{volume}.key"
             if n == 1:
                 host.succeed(f"umask 077; head -c 64 /dev/urandom > {key}")
                 made = host.succeed(
                     f"${makeVolume} {file} {key} lexe-cloud-new '{luks}' '{mkfs}'"
                 )
                 written = host.succeed(f"du -m {file}").split()[0]
-                print(f"boot {n}: {name}: made: {steps(made)}; {written} MB written")
+                print(f"boot {n}: {volume}: made: {steps(made)}; {written} MB written")
             opened = host.succeed(
-                f"${openVolume} {file} lexe-cloud-{slot}-{name} {key} {mountpoint} '{mount}'"
+                f"${openVolume} {file} lexe-cloud-{self.name}-{volume} {key} {mountpoint} '{mount}'"
             )
-            print(f"boot {n}: {name}: opened: {steps(opened)}")
-        home = volumes["home"][1]
+            print(f"boot {n}: {volume}: opened: {steps(opened)}")
+
+        # Unmounts the home's copy in the tunnel, clears the tunnel and
+        # closes the volumes, as hostd does once the container has stopped.
+        # nspawn's exit removed the mark, and stopped at the mount.
+        def close(self):
+            host.succeed(
+                f"umount {self.tunnel}",
+                f"test ! -e {self.tunnel}.ready",
+                f"rmdir {self.tunnel}",
+            )
+            for volume, (_, mountpoint, _) in self.volumes.items():
+                host.succeed(
+                    f"umount {mountpoint}", f"cryptsetup close lexe-cloud-{self.name}-{volume}"
+                )
+
+
+    # Starts the container as hostd does: on its root, as far as it boots
+    # without its home, then brings its home in. Once its tool server and
+    # desktop listen, the slot routes to the tenant and shapes its traffic.
+    # The agent is as `tenant.nix` declares it.
+    def boot(n, slot):
+        run = slot.run
+        slot.open(n, "root")
+        started = timed(f"systemctl start {slot.unit}")
+        cpu_booted = int(host.succeed(f"systemctl show -P CPUUsageNSec {slot.unit}")) // 1_000_000
+
+        # Nothing that needs the home runs yet, and what root writes there
+        # lands on the root, to be hidden once the home is in.
+        host.succeed(f"{run} systemctl is-active lexe-cloud-boot.target")
+        for waiting in [
+            "multi-user.target",
+            "user@1000.service",
+            "lexe-cloud-desktop.service",
+            "lexebot-computer.service",
+            "lexe-cloud-audio.socket",
+            "tinfoil-proxy.service",
+            "claude-code-router.path",
+        ]:
+            host.fail(f"{run} systemctl is-active --quiet {waiting}")
+        host.fail(f"{run} mountpoint -q /home/agent")
+        host.succeed(f"{run} touch /home/agent/before")
+
+        slot.open(n, "home")
+        home = slot.home
         host.succeed(f"chown 1000:1000 {home}", f"chmod 700 {home}")
-
-
-    def close_volumes():
-        for name, (_, mountpoint, _) in volumes.items():
-            host.succeed(f"umount {mountpoint}", f"cryptsetup close lexe-cloud-{slot}-{name}")
-
-
-    # Starts the container as hostd does. Once the start returns, the slot
-    # routes to the tenant and shapes its traffic, and its tool server and
-    # desktop listen. The agent is as `tenant.nix` declares it.
-    def boot(n):
-        open_volumes(n)
-        started = timed(f"systemctl start {unit}")
-        cpu = int(host.succeed(f"systemctl show -P CPUUsageNSec {unit}")) // 1_000_000
-        host.succeed(
-            f"ip route show {address} | grep -q ve-{slot}",
-            f"tc qdisc show dev ve-{slot} | grep -q cake",
+        arrived = time.monotonic()
+        brought = timed(f"systemctl start lexe-cloud-bring-in@{slot.name}")
+        status, ports = host.execute(f"timeout 60 ${waitPorts} {slot.address} 3300 5901")
+        if status != 0:
+            for command in [
+                f"findmnt -R /run/systemd/nspawn/propagate/{slot.name}",
+                f"{run} findmnt -R /run/host",
+                f"{run} systemctl status --no-pager lexe-cloud-home.path lexe-cloud-home.service",
+                f"{run} journalctl -b --no-pager -n 80",
+            ]:
+                print(command, host.execute(f"{command} 2>&1"))
+            raise Exception(f"not listening: {ports}")
+        listening = int((time.monotonic() - arrived) * 1000)
+        bring_in = host.succeed(f"cat /run/lexe-cloud-bring-in-{slot.name}")
+        cpu = int(host.succeed(f"systemctl show -P CPUUsageNSec {slot.unit}")) // 1_000_000
+        print(
+            f"boot {n} in {slot.name}: booted without the home {started} ms"
+            f" ({cpu_booted} ms of CPU); home in {brought} ms ({steps(bring_in)});"
+            f" listening {listening} ms from the home's arrival ({steps(ports)});"
+            f" {cpu} ms of CPU in all"
         )
-        for port in [3300, 5901]:
-            host.succeed(f"bash -c 'exec 3<>/dev/tcp/{address}/{port}'")
+
+        host.succeed(
+            f"ip route show {slot.address} | grep -q ve-{slot.name}",
+            f"tc qdisc show dev ve-{slot.name} | grep -q cake",
+        )
 
         # The desktop's start varies most from boot to boot.
-        run = f"lexe-cloud-tenant run {slot} --"
         desktop = dict(
             line.split("=")
             for line in host.succeed(
@@ -177,58 +296,73 @@ in
             int(desktop["ActiveEnterTimestampMonotonic"])
             - int(desktop["InactiveExitTimestampMonotonic"])
         ) // 1000
-        print(
-            f"boot {n}: systemctl start {started} ms, {desktop_ms} ms of it the desktop's,"
-            f" {cpu} ms of CPU"
-        )
+        print(f"boot {n}: {desktop_ms} ms the desktop's")
+
+        # The home is the data disk's, idmapped: its files are uid 1000's on
+        # disk and the agent's in the container, whichever slot wrote them,
+        # and what root wrote before is hidden.
+        host.succeed(f"{run} test ! -e /home/agent/before", f"test ! -e {home}/before")
+        if n > 1:
+            host.succeed(f"{slot.agent} test -O /home/agent/probe")
+        host.succeed(f"{slot.agent} touch /home/agent/probe")
+        owner = host.succeed(f"stat -c %u:%g {home}/probe").strip()
+        assert owner == "1000:1000", owner
+        options = host.succeed(f"{run} findmnt -no OPTIONS /home/agent").strip()
+        print(f"boot {n}: /home/agent: {options}")
 
         agent = host.succeed(f"{run} id agent").strip()
         assert agent == "uid=1000(agent) gid=1000(agent) groups=1000(agent),1(wheel)", agent
-        home = host.succeed(f"{run} getent passwd agent").split(":")[5]
-        assert home == "/home/agent", home
-        host.succeed(f"lexe-cloud-tenant run {slot} --uid=agent -- sudo -n true")
+        home_dir = host.succeed(f"{run} getent passwd agent").split(":")[5]
+        assert home_dir == "/home/agent", home_dir
+        host.succeed(f"{slot.agent} sudo -n true")
         print(host.succeed(f"{run} systemd-analyze"))
-        print(host.succeed(f"{run} systemd-analyze blame --no-pager | head -20"))
-        print(host.succeed(f"{run} systemd-analyze critical-chain --no-pager"))
+        print(host.succeed(f"{run} systemd-analyze blame --no-pager | head -25"))
+        print(host.succeed(f"{run} systemd-analyze critical-chain --no-pager multi-user.target"))
 
 
     # The agent's notification shows on the desktop, sent from outside the
     # session as its tools would, and no service of the session's bus has
     # failed for want of the display.
-    def notify():
+    def notify(slot):
         agent = (
-            f"lexe-cloud-tenant run {slot} --uid=agent --setenv=DISPLAY=:1"
+            f"lexe-cloud-tenant run {slot.name} --uid=agent --setenv=DISPLAY=:1"
             " --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus --"
         )
         host.succeed(f"{agent} ${notifySend} lexe.cloud 'A notification'")
         host.succeed(
             f"{agent} timeout 30 ${xdotool} search --sync --onlyvisible --class xfce4-notifyd"
         )
-        journal = host.succeed(f"lexe-cloud-tenant run {slot} -- journalctl -b --no-pager")
+        journal = host.succeed(f"{slot.run} journalctl -b --no-pager")
         assert "cannot open display" not in journal
 
 
     # Stops it within its unit's TimeoutStopSec, 15 s, and so without
-    # killing it, as hostd does as the tenant sleeps.
-    def sleep(n):
-        stopped = timed(f"systemctl stop {unit}")
+    # killing it, as hostd does as the tenant sleeps, and closes its
+    # volumes.
+    def sleep(n, slot):
+        stopped = timed(f"systemctl stop {slot.unit}")
         print(f"boot {n}: stop {stopped} ms")
-        result = host.succeed(f"systemctl show -P Result {unit}").strip()
-        assert result == "success", f"{unit} stopped with {result}"
-        close_volumes()
+        result = host.succeed(f"systemctl show -P Result {slot.unit}").strip()
+        assert result == "success", f"{slot.unit} stopped with {result}"
+        slot.close()
 
 
     host.wait_for_unit("multi-user.target")
     host.succeed("mkdir -p /var/lib/test")
+    slot1 = Slot("slot1", "10.231.2.2")
+    slot2 = Slot("slot2", "10.231.3.2")
 
     with subtest("a tenant boots on new volumes"):
-        boot(1)
-        notify()
-        sleep(1)
+        boot(1, slot1)
+        notify(slot1)
+        sleep(1, slot1)
 
     with subtest("and again on the same ones"):
-        for n in [2, 3]:
-            boot(n)
-            sleep(n)
+        boot(2, slot1)
+        sleep(2, slot1)
+
+    with subtest("and in a slot with another uid base"):
+        boot(3, slot2)
+        sleep(3, slot2)
   '';
 }

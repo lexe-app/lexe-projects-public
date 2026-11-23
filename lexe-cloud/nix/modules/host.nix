@@ -4,10 +4,11 @@
 # host uid range), a private veth with NAT, an egress policy that lets it
 # reach the internet and nothing else, ceilings on its bandwidth and on its
 # new connections, and cgroup limits. hostd (hostd.nix) puts a provisioned
-# tenant in a free slot: it opens the tenant's two LUKS2 volumes, mounts the
-# instance volume as the container's root and the data disk at
-# /run/lexe-cloud/homes/<slot>, which the container binds at /home/agent,
-# then starts the container. Nothing starts a slot at boot. What runs inside
+# tenant in a free slot: it opens the tenant's instance volume, LUKS2, as
+# the container's root and starts the container, which boots as far as it
+# does without its home while hostd waits for the data disk. It then opens
+# that, LUKS2 too, at /run/lexe-cloud/homes/<slot>, and brings it into the
+# container at /home/agent. Nothing starts a slot at boot. What runs inside
 # comes from `lexe-cloud.tenantModule`.
 #
 # A tenant service, `lexe-cloud.tenantServices.<name>`, is a program that
@@ -32,11 +33,9 @@ let
   cfg = config.lexe-cloud;
   lexePkgs = import ../pkgs { inherit pkgs; };
 
-  # Where hostd mounts the volumes: the instance volume at the container's
-  # root directory, the data disk at the home bound into it. They must match
-  # hostd/src/storage.rs.
+  # Where hostd mounts the instance volume: the container's root
+  # directory. It must match hostd/src/storage.rs.
   containersDir = "/var/lib/nixos-containers";
-  homesDir = "/run/lexe-cloud/homes";
   # Where hostd writes each tenant service's files, `<slot>/<name>/`. It must
   # match hostd/src/services.rs.
   servicesDir = "/run/lexe-cloud/services";
@@ -250,7 +249,6 @@ in
         # directory; with a fixed base the default is `off`, and container
         # root could not write to its own /.
         "--private-users-ownership=map"
-        "--bind=${homesDir}/${name}:/home/agent:idmap"
       ];
       config = {
         imports = [ cfg.tenantModule ];
@@ -268,19 +266,21 @@ in
           root = "${containersDir}/${name}";
         in
         lib.nameValuePair "container@${name}" {
-          # Only on the tenant's volumes, which hostd mounts: anything written
-          # elsewhere would land on /var in the clear.
-          unitConfig.AssertPathIsMountPoint = [
-            root
-            "${homesDir}/${name}"
-          ];
+          # Only on the tenant's instance volume, which hostd mounts: anything
+          # written elsewhere would land on /var in the clear.
+          unitConfig.AssertPathIsMountPoint = [ root ];
           # nspawn creates missing bind-mount parents owned by the tenant's
           # shifted root, which the mapped root shows as `nobody`; tenant
           # root could then not even `useradd -m`. Create them as root.
-          # nspawn also refuses to start while the mount it shares with the
-          # container is left over from a stop that killed it.
+          # nspawn makes its mount tunnel, which hostd brings the home in
+          # through, 0600 unless it is there already, and container root
+          # could not reach the home in it. nspawn also refuses to start
+          # while the mount it shares with the container is left over from
+          # a stop that killed it.
           preStart = lib.mkAfter ''
             install -d -o 0 -g 0 -m 755 ${root}/home ${root}/nix ${root}/nix/var ${root}/nix/var/nix
+            install -d -m 700 /run/systemd/nspawn/propagate
+            install -d -m 755 /run/systemd/nspawn/propagate/${name}
             ${lib.getExe' pkgs.util-linux "umount"} -q /run/systemd/nspawn/unix-export/${name} || true
           '';
           # The bandwidth ceiling, on the host's end of the veth, which tenant
