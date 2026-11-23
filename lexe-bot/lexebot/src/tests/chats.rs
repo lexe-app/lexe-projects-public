@@ -337,7 +337,7 @@ async fn a_message_moves_on_from_a_gate() {
         vec![gated("c1", "rm a.txt")],
         vec![say("Kept it")],
         vec![gated("c2", "rm b.txt")],
-        vec![say("Removed it")],
+        vec![Step::Wait, say("Removed it")],
     ];
     let (running, _) = world.start(scripts).await;
     let c = chat_id();
@@ -373,9 +373,9 @@ async fn a_message_moves_on_from_a_gate() {
     let late = world.approve(c, call, true);
     world.answered(late).await;
 
-    // The approval first, then a message, both while it waits. They reach
-    // the log in one append, as two would let the approved turn end before
-    // the home reads the message.
+    // The approval first, then a message, both while it waits, in one
+    // append. The home applies a batch a record at a time, so the approved
+    // turn may begin before the message shows, and its script waits for it.
     let send = world.send(c, "remove b.txt");
     let call = world
         .until("the second gate", gate("call c2 (gated)"))
