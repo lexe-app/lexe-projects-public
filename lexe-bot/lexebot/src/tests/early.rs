@@ -95,23 +95,6 @@ async fn streamed(running: &Running, chat: ChatId, words: &str) -> NodeId {
         .expect("Timed out waiting for the words")
 }
 
-/// Waits until `watcher` is told its chat's run ended.
-async fn idle(watcher: &mut Watcher) {
-    let wait = async {
-        loop {
-            let (_, message) = watcher.0.recv().await.expect("Connected");
-            if let Outbound::Session(ToClient::Run(run)) = message
-                && run.state == RunState::Idle
-            {
-                return;
-            }
-        }
-    };
-    tokio::time::timeout(PATIENCE, wait)
-        .await
-        .expect("Timed out waiting for the run's end")
-}
-
 /// The records past the first `from`, described, with each node named by
 /// its order of appearance, as ids differ from run to run.
 fn shape(world: &World, from: usize) -> Vec<String> {
@@ -218,7 +201,7 @@ async fn a_failed_check_keeps_nothing_streamed() {
         world.computer.set_state(ComputerState::Ready);
         let log = &waking.running.home.log;
         assert_eq!(world.until("the halt", |_| log.halted()).await, why);
-        idle(&mut watcher).await;
+        watcher.until_run(RunState::Idle).await;
         assert_eq!(Watcher::new(&waking.running, chat).streamed(), "");
         waking.assert_unmoved(&world).await;
         assert!(world.computer.execs().is_empty());
@@ -314,7 +297,7 @@ async fn a_refused_preparation_keeps_nothing_streamed() {
     world.computer.set_state(ComputerState::Ready);
     world.answered(waking.send).await;
     assert!(refused(&world, waking.send));
-    idle(&mut watcher).await;
+    watcher.until_run(RunState::Idle).await;
     assert_eq!(Watcher::new(&waking.running, chat).streamed(), "");
     world.path_is(chat, &["user: hi", "assistant: Hi"]).await;
     assert_eq!(waking.harness.turns().len(), 1);
@@ -331,7 +314,7 @@ async fn a_stop_before_the_check_keeps_no_reply() {
     streamed(&waking.running, chat, "Again").await;
     let mut watcher = Watcher::new(&waking.running, chat);
     waking.running.home.stop(chat);
-    idle(&mut watcher).await;
+    watcher.until_run(RunState::Idle).await;
     assert_eq!(Watcher::new(&waking.running, chat).streamed(), "");
     waking.assert_unmoved(&world).await;
 

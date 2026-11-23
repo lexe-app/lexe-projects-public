@@ -46,7 +46,7 @@ use lexe_bot_core::{
         Body, HomeKind, Node, Part, Payload, Prompt, RecordRef, Request,
         model::Model,
     },
-    session::{ComputerState, DeltaField, ToClient},
+    session::{ComputerState, DeltaField, RunState, ToClient},
 };
 use lexe_crypto::rng::SysRng;
 use tempfile::TempDir;
@@ -395,6 +395,23 @@ impl Watcher {
             items += usize::from(matches!(message, ToClient::Item { .. }));
         }
         items
+    }
+
+    /// Waits until it is told its chat's run is in `state`.
+    async fn until_run(&mut self, state: RunState) {
+        let wait = async {
+            loop {
+                let (_, message) = self.0.recv().await.expect("Connected");
+                if let Outbound::Session(ToClient::Run(run)) = message
+                    && run.state == state
+                {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait)
+            .await
+            .unwrap_or_else(|_| panic!("Timed out waiting for {state:?}"))
     }
 }
 

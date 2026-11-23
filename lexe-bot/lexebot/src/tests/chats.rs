@@ -350,6 +350,11 @@ async fn a_message_moves_on_from_a_gate() {
 
     let new = world.new_chat(c, "remove a.txt");
     let call = world.until("the first gate", gate("call c1 (gated)")).await;
+    // Until the turn waits at its gate, a message would join it, and its
+    // script ends at the call.
+    Watcher::new(&running, c)
+        .until_run(RunState::WaitingApproval)
+        .await;
     let send = world.send(c, "never mind");
     world.answered(new).await;
     world.answered(send).await;
