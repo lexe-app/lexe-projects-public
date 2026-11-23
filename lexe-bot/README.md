@@ -152,6 +152,8 @@ home over too, at its next start.
 A replica is stamped with the version of the reader that wrote it: a
 `lexebot` that reads the log differently, newer or older, starts it over
 too, but holds the backend to the last record the old one had.
+The stamp also names the log's epoch, which an empty replica takes from
+the home's first read, as a cloud home does each time it starts.
 A cloud home keeps no replica, but a mark on its computer of how far it
 read, in `~/.lexe-bot/log-mark-0` and `-1`, written in turn: the last
 record's sequence number and a hash chained through every record to it,

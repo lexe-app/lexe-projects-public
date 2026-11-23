@@ -47,6 +47,8 @@ A tab asked to let go of the account first stores what it hasn't.
 The replica is a cache: a build that reads the log differently, newer or
 older, drops it and reads the log again from the start, holding the server
 to the old replica's last entry, and keeping what it hadn't sent.
+It keeps the log's epoch: a sign-up names epoch 0, and a device that signs
+in takes the epoch of its first read, writing nothing until then.
 
 What the client reads off the network is capped by size before it is
 buffered, with one exception a page can't avoid: a browser takes a whole
