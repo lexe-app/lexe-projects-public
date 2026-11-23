@@ -62,6 +62,8 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   at once, on a VM (see "Tenant services").
   `nix/tests/lexebot-network.nix`: who reaches a tenant's tool server and the
   provider proxy, on a VM (see "lexe.bot's home").
+  `nix/tests/tenant-boot.nix`: a tenant's container started and stopped
+  as hostd does, on a VM (see "Provisioning").
 
 ## Build
 
@@ -332,6 +334,15 @@ provisioned again: hostd remembers the last 1024 it slept and refuses
 them, 410 `TenantSlept`, whether the request came after the sleep or
 waited on the tenant's provisioning. Once hostd starts to shut down, it
 claims no slot, 503 `ShuttingDown`.
+
+`checks.x86_64-linux.tenant-boot` makes and opens a tenant's two volumes
+with the options hostd uses, starts its container three times, and checks
+each time that the start leaves its slot's routes and traffic shaping in
+place, its tool server and desktop listening and its agent able to sudo,
+and that the stop needs no SIGKILL. It prints how long each step took and
+the container's boot as its systemd saw it. Its VM has no KVM and runs
+several times slower than a host, so the times are for comparing with
+each other.
 
 ## Storage
 

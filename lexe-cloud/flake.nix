@@ -249,6 +249,11 @@
             test -e ${running}
             touch $out
           '';
+        # A tenant's container boots in a slot as hostd starts it, on a VM
+        # (`nix/tests/tenant-boot.nix`).
+        tenant-boot = pkgs.testers.runNixOSTest (
+          import ./nix/tests/tenant-boot.nix { inherit hostModules; }
+        );
         # The measured image's key service releases by staging's log, and
         # holds at most 4,096 deposits, for 30 days each.
         key-service =
