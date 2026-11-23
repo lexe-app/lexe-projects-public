@@ -134,6 +134,13 @@ in
   # a system service, has none. Nor has `agent` a password for it to ask;
   # sudo asks for none.
   environment.xfce.excludePackages = [ pkgs.polkit_gnome ];
+  # gvfs serves the file manager's trash and network places. A container
+  # has no drives, phones or cameras for its volume monitors to watch, nor
+  # FUSE to mount its places on.
+  environment.sessionVariables = {
+    GVFS_DISABLE_FUSE = "1";
+    GVFS_REMOTE_VOLUME_MONITOR_IGNORE = "1";
+  };
   fonts.enableDefaultPackages = true;
 
   # Brave is the default browser. Xfce's Web Browser launchers follow
