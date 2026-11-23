@@ -322,6 +322,10 @@ impl Tool for AlwaysAsk {
         self.0.cancellable()
     }
 
+    async fn ready(&self) {
+        self.0.ready().await
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -428,6 +432,10 @@ impl Tool for GuardedSearch {
 
     fn cancellable(&self) -> bool {
         self.search.cancellable()
+    }
+
+    async fn ready(&self) {
+        self.search.ready().await
     }
 
     async fn run(

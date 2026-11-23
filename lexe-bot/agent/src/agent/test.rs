@@ -1160,17 +1160,31 @@ fn the_prompt_lists_the_tools_and_their_rules() {
 }
 
 /// A tool whose calls wait for a signed approval if `signed`, and can't
-/// be cancelled once they run. In an exposed chat, they ask.
+/// be cancelled once they run. In an exposed chat, they ask. If `waits`,
+/// a call waits to run until it is stopped.
 struct Pay {
     signed: bool,
+    waits: bool,
+    waiting: AtomicBool,
     started: AtomicBool,
     paid: AtomicBool,
 }
 
 impl Pay {
     fn new(signed: bool) -> Arc<Self> {
+        Self::with(signed, false)
+    }
+
+    /// A `Pay` whose calls wait to run until they are stopped.
+    fn waiting() -> Arc<Self> {
+        Self::with(false, true)
+    }
+
+    fn with(signed: bool, waits: bool) -> Arc<Self> {
         Arc::new(Self {
             signed,
+            waits,
+            waiting: AtomicBool::new(false),
             started: AtomicBool::new(false),
             paid: AtomicBool::new(false),
         })
@@ -1201,6 +1215,13 @@ impl Tool for Pay {
 
     fn cancellable(&self) -> bool {
         false
+    }
+
+    async fn ready(&self) {
+        if self.waits {
+            self.waiting.store(true, Ordering::SeqCst);
+            std::future::pending().await
+        }
     }
 
     async fn run(
@@ -1279,6 +1300,40 @@ async fn a_stop_waits_for_a_call_that_cant_be_cancelled() {
             result("c2", reason::TURN_STOPPED, true),
         ]
     );
+}
+
+/// A stop ends a call's wait to run, even one that a stop can't cancel
+/// once it runs, and the call doesn't run.
+#[tokio::test]
+async fn a_stop_ends_a_calls_wait_to_run() {
+    let calls = [("p1", "pay", "{}"), ("c2", "shell", &*shell("echo b"))];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let pay = Pay::waiting();
+    let mut tools = tools::builtin();
+    tools.push(pay.clone());
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = computer();
+    let waiting = &pay.waiting;
+    let stop = |handle: TurnHandle| async move {
+        while !waiting.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(handle.stop());
+    };
+    let turn = turn(&harness, asked("Pay"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, stop).await;
+    assert_eq!(end.unwrap(), TurnEnd::Stopped);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("p1", "pay", "{}", None),
+            result("p1", reason::TURN_STOPPED, true),
+            call("c2", "shell", &shell("echo b"), None),
+            result("c2", reason::TURN_STOPPED, true),
+        ]
+    );
+    assert!(!pay.started.load(Ordering::SeqCst));
 }
 
 /// A signed gate's approval without a signature is refused, and its call

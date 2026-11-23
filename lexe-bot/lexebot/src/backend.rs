@@ -241,7 +241,7 @@ impl Backend {
     const TOKEN_LIFETIME_SECS: u32 = AuthRequest::MAX_LIFETIME_SECS;
     /// How long before it expires a token is replaced.
     const TOKEN_MARGIN_SECS: u64 = 60;
-    const TIMEOUT: Duration = Duration::from_secs(30);
+    pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
     /// The most a `log/read` body may take. A reader that gets more asks for
     /// fewer records, down to one, which always fits. Smaller in tests, which
     /// send more than this.

@@ -791,6 +791,127 @@ async fn a_first_mail_search_runs_once_checked() {
     running.stop().await;
 }
 
+// --- During the start --- //
+
+/// Starts `world`'s home, waking, with a chat whose model answers from
+/// `endpoint`. Once the home has learned its vault's tokens, as its first
+/// request shows, holds the vault's reads and lets the computer answer, so
+/// that the check starts the connections, whose start waits on its read.
+/// Returns once the chat's first call, `call`, is stored, to wait for the
+/// start.
+async fn starting(
+    world: &mut World,
+    endpoint: &ScriptedEndpoint,
+    call: &str,
+) -> (Running, ChatId, RecordRef) {
+    world.computer.set_state(ComputerState::Starting);
+    let running = world.start_agent(endpoint).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "Go on");
+    world
+        .until("the first request", |_| {
+            (endpoint.requests().len() == 1).then_some(())
+        })
+        .await;
+
+    world.backend.hold_vault_reads(true);
+    world.computer.set_state(ComputerState::Ready);
+    let call = format!("call {call}");
+    world
+        .until("the call", |model| {
+            path(model, &chat).contains(&call).then_some(())
+        })
+        .await;
+    world
+        .until("the start's read", |_| {
+            (world.backend.vault_reads() == 2).then_some(())
+        })
+        .await;
+    (running, chat, new)
+}
+
+/// A call to a connection's tool during the start waits for it, then
+/// runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_during_the_start_runs_once_it_ends() {
+    let (mut world, google, _) = waking().await;
+    let replies = [
+        Reply::calls("", &[("r1", "search_mail", "{}")]),
+        Reply::text("Searched"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let (running, chat, new) = starting(&mut world, &endpoint, "r1").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(google.calls().is_empty());
+
+    world.backend.hold_vault_reads(false);
+    world.answered(new).await;
+    let path = path(&world.model(), &chat);
+    let result = path.iter().any(|node| node.starts_with("result r1: "));
+    assert!(result, "{path:?}");
+    assert!(!google.calls().is_empty());
+    running.stop().await;
+}
+
+/// A call that the start outlasts by [`Connections::START_WAIT`] is told
+/// that connections are starting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_start_outlasts_is_told_so() {
+    let (mut world, google, _) = waking().await;
+    let replies = [
+        Reply::calls("", &[("r1", "search_mail", "{}")]),
+        Reply::text("Later, then"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let (running, chat, new) = starting(&mut world, &endpoint, "r1").await;
+    tokio::time::sleep(Connections::START_WAIT / 2).await;
+    let before = path(&world.model(), &chat);
+    assert_eq!(before.last().unwrap(), "call r1");
+
+    world.answered(new).await;
+    let after = path(&world.model(), &chat);
+    let error = "error r1: Connections are starting; try again soon";
+    assert_eq!(after[before.len()..], [error, "assistant: Later, then"]);
+    assert!(google.calls().is_empty());
+    world.backend.hold_vault_reads(false);
+    running.stop().await;
+}
+
+/// A stop ends a call's wait for the start at once, even a send's, which
+/// a stop can't cancel once it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_wait_for_the_start() {
+    let (mut world, google) = sending().await;
+    let replies = [Reply::calls("", &[("m1", "send_mail", TO_BOB)])];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let (running, chat, new) = starting(&mut world, &endpoint, "m1").await;
+    let stopped = Instant::now();
+    running.home.stop(chat);
+    world.answered(new).await;
+    assert!(stopped.elapsed() < Connections::START_WAIT / 2);
+    let path = path(&world.model(), &chat);
+    let error = "error m1: Not run: the user stopped the turn.";
+    assert_eq!(path.last().unwrap(), error, "{path:?}");
+
+    world.backend.hold_vault_reads(false);
+    Client::new(&running).connections(ready()).await;
+    assert!(google.sent(&ada()).is_empty());
+    running.stop().await;
+}
+
+/// A home that stops ends a call's wait for the start at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_stop_ends_a_wait_for_the_start() {
+    let (mut world, google) = sending().await;
+    let replies = [Reply::calls("", &[("m1", "send_mail", TO_BOB)])];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let (running, _, _) = starting(&mut world, &endpoint, "m1").await;
+    let stopping = Instant::now();
+    running.stop().await;
+    assert!(stopping.elapsed() < Connections::START_WAIT / 2);
+    assert!(google.sent(&ada()).is_empty());
+}
+
 // --- Offers --- //
 
 /// The path of a chat whose model offers a connection for mail.

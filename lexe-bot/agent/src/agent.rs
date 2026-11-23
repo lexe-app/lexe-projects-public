@@ -21,6 +21,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use lexe_bot_core::{
     ids::{ModelId, NodeId},
     log::{Gate, GateReason, Mode, Node, Part, Payload, Prompt},
@@ -512,6 +513,17 @@ impl Run<'_> {
         tool: &dyn Tool,
         input: Value,
     ) -> Result<Option<TurnEnd>, HarnessError> {
+        // A stop ends a call's wait to run, even if it can't cancel the
+        // call. A call that doesn't wait isn't raced against a stop here.
+        let mut ready = tool.ready();
+        if (&mut ready).now_or_never().is_none()
+            && self.ctl.until_stopped(ready).await.is_none()
+        {
+            self.result(None, call, reason::TURN_STOPPED, Ended::Halted)
+                .await?;
+            return self.stop().await.map(Some);
+        }
+
         let item = self.out.begin();
         let (outcome, effects) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item);

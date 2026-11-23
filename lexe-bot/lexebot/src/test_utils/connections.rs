@@ -80,6 +80,8 @@ impl ConnectionSource for FakeConnections {
         live.cloned().collect()
     }
 
+    async fn ready(&self) {}
+
     async fn access_token(
         &self,
         connection: &ConnectionId,

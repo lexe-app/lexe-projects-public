@@ -70,6 +70,11 @@ pub trait ConnectionSource: Send + Sync {
     /// The home's connections that the log doesn't show disconnected.
     fn connections(&self) -> Vec<Connection>;
 
+    /// Waits for the home's connections to start, at most
+    /// [`Connections::START_WAIT`]. Until they have, [`Self::access_token`]
+    /// says they are starting.
+    async fn ready(&self);
+
     /// A live access token for `connection`, refreshed if it has less than
     /// a minute left. One refresh runs at a time for a connection.
     async fn access_token(
@@ -328,6 +333,8 @@ pub struct Connections {
     flows: Mutex<BTreeMap<ConnectFlowId, AbortHandle>>,
     /// Whether [`Self::learn_tokens`] has ended.
     learned: watch::Sender<bool>,
+    /// Whether [`Self::start`] has ended.
+    started: watch::Sender<bool>,
 }
 
 /// The vault, as the home holds it.
@@ -477,6 +484,16 @@ impl Connections {
     } else {
         Duration::from_secs(120)
     };
+    /// How long a tool waits for [`Self::start`] to end before it is told
+    /// that connections are starting. It covers the start's read of the
+    /// vault, the only call most starts make.
+    pub(crate) const START_WAIT: Duration = if cfg!(test) {
+        Duration::from_secs(2)
+    } else {
+        Backend::TIMEOUT
+    };
+    /// Why a connection has no token until [`Self::start`] ends.
+    const STARTING: &str = "Connections are starting; try again soon";
 
     /// The connections of home `home`, which keeps its vault at the backend
     /// unless `absent` says why it keeps none.
@@ -490,6 +507,7 @@ impl Connections {
         providers: Vec<Arc<dyn OAuthProvider>>,
     ) -> Self {
         let learned = watch::channel(absent.is_some()).0;
+        let started = watch::channel(absent.is_some()).0;
         let vault = match absent {
             Some(why) => VaultState::Absent { why },
             None => VaultState::Unread,
@@ -508,6 +526,7 @@ impl Connections {
             refreshes: Mutex::new(BTreeMap::new()),
             flows: Mutex::new(BTreeMap::new()),
             learned,
+            started,
         }
     }
 
@@ -532,6 +551,13 @@ impl Connections {
     pub(crate) async fn tokens_learned(&self) {
         let mut learned = self.learned.subscribe();
         let _ = learned.wait_for(|learned| *learned).await;
+    }
+
+    /// Resolves once [`Self::start`] has ended, or at once if the home
+    /// keeps no vault.
+    async fn until_started(&self) {
+        let mut started = self.started.subscribe();
+        let _ = started.wait_for(|started| *started).await;
     }
 
     /// What clients are told, as it changes.
@@ -610,6 +636,9 @@ impl Connections {
             }
         }
         self.restart_if_none_left(&mut held);
+        // Whoever is told the connections are ready may refresh a token at
+        // once, so this comes first.
+        self.started.send_replace(true);
         self.show(&held);
     }
 
@@ -631,15 +660,8 @@ impl Connections {
             Some(connection) => connection,
             None => return Ok(Answers::refused([re], "No such connection")),
         };
-        // Waits until `start` has read the vault.
-        let mut held = loop {
-            let held = self.vault.lock().await;
-            if !matches!(*held, VaultState::Unread) {
-                break held;
-            }
-            drop(held);
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
+        self.until_started().await;
+        let mut held = self.vault.lock().await;
 
         let entry = match &*held {
             VaultState::Open { vault, .. } => helpers::entries(vault)
@@ -999,6 +1021,12 @@ impl Connections {
         provider: &Arc<dyn OAuthProvider>,
     ) -> Result<Access, TokenError> {
         let refresh_token = {
+            // The start holds the vault until it ends, however long the
+            // backend takes, so a refresh doesn't wait for it.
+            if !*self.started.borrow() {
+                let why = Self::STARTING.to_owned();
+                return Err(TokenError::Unavailable { why });
+            }
             let held = self.vault.lock().await;
             // A disconnect may have dropped the entry and written its record
             // while this waited for the lock, so read the state again.
@@ -1008,8 +1036,7 @@ impl Connections {
                     helpers::entries(vault).find(|e| e.connection == *id),
                 VaultState::Unread =>
                     return Err(TokenError::Unavailable {
-                        why: "Connections are starting; try again soon"
-                            .to_owned(),
+                        why: Self::STARTING.to_owned(),
                     }),
                 VaultState::Absent { why }
                 | VaultState::Unreadable { why, .. } =>
@@ -1065,6 +1092,11 @@ impl ConnectionSource for Connections {
             });
             mine.cloned().collect()
         })
+    }
+
+    async fn ready(&self) {
+        let started = self.until_started();
+        let _ = tokio::time::timeout(Self::START_WAIT, started).await;
     }
 
     async fn access_token(

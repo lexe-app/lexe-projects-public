@@ -626,6 +626,10 @@ impl Tool for SearchMail {
         Exposure::Exposes
     }
 
+    async fn ready(&self) {
+        self.0.source.ready().await
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -689,6 +693,10 @@ impl Tool for ReadMail {
 
     fn exposure(&self) -> Exposure {
         Exposure::Exposes
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
     }
 
     async fn run(
@@ -825,6 +833,10 @@ impl Tool for SaveAttachment {
         Exposure::Exposes
     }
 
+    async fn ready(&self) {
+        self.0.source.ready().await
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -888,6 +900,10 @@ impl Tool for DraftMail {
 
     fn exposure(&self) -> Exposure {
         Exposure::Neither
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
     }
 
     async fn run(
@@ -981,6 +997,10 @@ impl Tool for SendMail {
         false
     }
 
+    async fn ready(&self) {
+        self.0.source.ready().await
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -1046,6 +1066,10 @@ impl Tool for ListCalendars {
 
     fn exposure(&self) -> Exposure {
         Exposure::Exposes
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
     }
 
     async fn run(
@@ -1151,6 +1175,10 @@ impl Tool for ListEvents {
 
     fn exposure(&self) -> Exposure {
         Exposure::Exposes
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
     }
 
     async fn run(
@@ -1310,6 +1338,10 @@ impl Tool for CreateEvent {
     /// An invitation sent can't be taken back, so a stop waits for it.
     fn cancellable(&self) -> bool {
         false
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
     }
 
     async fn run(
@@ -1479,6 +1511,10 @@ impl Tool for UpdateEvent {
         false
     }
 
+    async fn ready(&self) {
+        self.0.source.ready().await
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -1578,6 +1614,10 @@ impl Tool for DeleteEvent {
     /// for it.
     fn cancellable(&self) -> bool {
         false
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
     }
 
     async fn run(
