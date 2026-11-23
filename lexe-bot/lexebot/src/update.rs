@@ -1,0 +1,475 @@
+//! `lexebot update`: installs its deployment's latest release in place of
+//! this one, in the layout lexe.bot's installer makes, and restarts the
+//! service on it. A person runs it; nothing else does.
+
+use std::{
+    env, fs, io,
+    os::unix::fs::symlink,
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, ensure};
+use lexe_bot_core::{
+    deploy::Deployment,
+    release::{
+        LATEST_PATH, Manifest, RELEASES_PATH, Release, ReleaseFile,
+        SignedManifest, System,
+    },
+};
+use lexe_crypto::ed25519;
+use lexe_sha256::sha256;
+use reqwest::Url;
+use tokio::io::AsyncWriteExt;
+
+use crate::{
+    backend::Backend,
+    release,
+    service::{Service, Unit},
+    start,
+};
+
+/// Where lexe.bot's installer puts `lexebot`.
+pub struct Layout {
+    /// `~/.local/share/lexebot`, with each release unpacked in a directory
+    /// of its name.
+    pub releases: PathBuf,
+    /// `~/.local/bin/lexebot`, a link to the binary of the release in use.
+    pub link: PathBuf,
+}
+
+/// An update of `lexebot`, as the installer laid it out, to its
+/// deployment's latest release.
+pub struct Update {
+    /// The deployment's backend, which serves its releases.
+    pub origin: Url,
+    pub deployment: Deployment,
+    /// The keys that sign its releases.
+    pub keys: Vec<ed25519::PublicKey>,
+    /// The release that runs.
+    pub this: Release,
+    pub system: System,
+    pub layout: Layout,
+}
+
+/// What an update did.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// This release is the deployment's latest.
+    Latest,
+    /// The deployment's latest release, which is older than this one.
+    Older(Release),
+    /// The release it installed, and what became of the service.
+    Updated(Release, Restart),
+}
+
+/// What an update did to the service.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Restart {
+    /// `lexebot install` installed none for the home.
+    NoService,
+    Restarted,
+}
+
+impl Layout {
+    /// A release's binary, in its directory, as its tarball has it.
+    const BINARY: &str = "lexebot/bin/lexebot";
+    /// Where a download goes, in [`Self::releases`], until it is unpacked.
+    const DOWNLOAD: &str = ".download";
+    /// Where a release is unpacked, in [`Self::releases`], until it is
+    /// complete.
+    const UNPACK: &str = ".unpack";
+    /// The new link, beside [`Self::link`] until it replaces it.
+    const NEW_LINK: &str = ".lexebot.update";
+    /// What one update at a time locks, in [`Self::releases`].
+    const LOCK: &str = ".update.lock";
+
+    /// The user's, in `$HOME`.
+    pub fn of_user() -> anyhow::Result<Self> {
+        let home = env::var_os("HOME").context("HOME is not set")?;
+        let home = Path::new(&home);
+        Ok(Self {
+            releases: home.join(".local/share/lexebot"),
+            link: home.join(".local/bin/lexebot"),
+        })
+    }
+
+    /// Release `name`'s binary.
+    pub fn binary(&self, name: &str) -> PathBuf {
+        self.releases.join(name).join(Self::BINARY)
+    }
+
+    /// Whether `exe` is release `name`'s binary in it, which the link
+    /// points to.
+    pub fn runs(&self, exe: &Path, name: &str) -> bool {
+        let canonical = |path: &Path| path.canonicalize().ok();
+        let binary = canonical(&self.binary(name));
+        let linked = fs::symlink_metadata(&self.link)
+            .is_ok_and(|meta| meta.file_type().is_symlink());
+        linked
+            && binary.is_some()
+            && binary == canonical(exe)
+            && binary == canonical(&self.link)
+    }
+
+    /// Takes the lock that one update at a time holds, until it is dropped.
+    fn lock(&self) -> anyhow::Result<fs::File> {
+        let path = self.releases.join(Self::LOCK);
+        let file = fs::File::create(&path)
+            .with_context(|| format!("Failed to open {}", path.display()))?;
+        file.try_lock()
+            .map_err(|_| anyhow::anyhow!("Another `lexebot update` runs"))?;
+        Ok(file)
+    }
+
+    /// Removes what an update leaves until it is done, as one that stopped
+    /// half way does.
+    fn clean(&self) -> anyhow::Result<()> {
+        start::remove_file(&self.releases.join(Self::DOWNLOAD))?;
+        start::remove_file(&self.new_link())?;
+        let unpack = self.releases.join(Self::UNPACK);
+        match fs::remove_dir_all(&unpack) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e)
+                .with_context(|| {
+                    format!("Failed to remove {}", unpack.display())
+                }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Moves the release unpacked in [`Self::UNPACK`] to its directory,
+    /// `name`, and the link to its binary.
+    fn place(&self, name: &str) -> anyhow::Result<()> {
+        let unpacked = self.releases.join(Self::UNPACK);
+        ensure!(
+            unpacked.join(Self::BINARY).is_file(),
+            "The release's tarball has no {}",
+            Self::BINARY,
+        );
+
+        // An update that stopped before it moved the link may have left this.
+        let dir = self.releases.join(name);
+        if fs::symlink_metadata(&dir).is_ok() {
+            fs::remove_dir_all(&dir).with_context(|| {
+                format!("Failed to remove {}", dir.display())
+            })?;
+        }
+        fs::rename(&unpacked, &dir).with_context(|| {
+            format!("Failed to move it to {}", dir.display())
+        })?;
+
+        // A new link, renamed over the old, so that one is always there.
+        let new_link = self.new_link();
+        symlink(self.binary(name), &new_link).with_context(|| {
+            format!("Failed to link {}", new_link.display())
+        })?;
+        fs::rename(&new_link, &self.link)
+            .with_context(|| format!("Failed to move {}", self.link.display()))
+    }
+
+    /// Removes each release's directory but `keep`'s, reporting a failure
+    /// without failing.
+    fn remove_all_but(&self, keep: &[&str]) {
+        let Ok(entries) = fs::read_dir(&self.releases) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if keep.contains(&name) || !helpers::is_release_name(name) {
+                continue;
+            }
+            let dir = entry.path();
+            if let Err(e) = fs::remove_dir_all(&dir) {
+                eprintln!("Failed to remove {}: {e}", dir.display());
+            }
+        }
+    }
+
+    fn new_link(&self) -> PathBuf {
+        self.link.with_file_name(Self::NEW_LINK)
+    }
+}
+
+impl Update {
+    /// The longest `latest.json` it reads, far more than a manifest needs.
+    const MAX_MANIFEST: usize = 1 << 20;
+    /// How long fetching `latest.json` may take.
+    const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
+    /// How long connecting, or waiting for the next bytes, may take.
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// The update of this `lexebot` from the deployment of the home at
+    /// `state_dir`. Refuses a `lexebot` that is no release, or that runs from
+    /// anywhere but the installer's layout.
+    pub fn of_home(state_dir: &Path) -> anyhow::Result<Self> {
+        let this = release::this().context(
+            "This lexebot is no release but a build from source, as Nix's \
+             is: update it as you built it",
+        )?;
+        let exe =
+            env::current_exe().context("Failed to find lexebot's binary")?;
+        let layout = Layout::of_user()?;
+        ensure!(
+            layout.runs(&exe, &this.name()),
+            "This lexebot, {}, isn't where lexe.bot's installer puts it, \
+             linked from {}, so update it as you installed it",
+            exe.display(),
+            layout.link.display(),
+        );
+
+        let backend_url =
+            start::read_machine_config(state_dir)?.config.backend_url;
+        let deployment = helpers::deployment(&backend_url)?;
+        let keys = deployment.release_keys().to_vec();
+        ensure!(
+            !keys.is_empty(),
+            "lexe.bot's {deployment} publishes no release of lexebot yet",
+        );
+        let system = System::this()
+            .context("lexe.bot publishes no lexebot for this system")?;
+        let origin = Url::parse(deployment.origins().backend)
+            .expect("A deployment's origin parses");
+        Ok(Self {
+            origin,
+            deployment,
+            keys,
+            this,
+            system,
+            layout,
+        })
+    }
+
+    /// Installs the deployment's latest release if it is newer than this
+    /// one, then `restart`s the service on it.
+    ///
+    /// If `restart` fails, the link stays on the new release, and the error
+    /// says how to start it.
+    pub async fn run(
+        &self,
+        restart: impl FnOnce() -> anyhow::Result<Restart>,
+    ) -> anyhow::Result<Outcome> {
+        let _lock = self.layout.lock()?;
+        self.layout.clean()?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(Self::TIMEOUT)
+            .read_timeout(Self::TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("A client with timeouts builds");
+
+        let latest = self.latest(&client).await?;
+        let release = latest.release.clone();
+        let name = release.name();
+        // A release of this one's name unpacks to the running binary's
+        // directory, so take it as this one, whatever its `built`.
+        if name == self.this.name() {
+            return Ok(Outcome::Latest);
+        }
+        if !release.is_newer_than(&self.this) {
+            return Ok(match self.this.is_newer_than(&release) {
+                true => Outcome::Older(release),
+                false => Outcome::Latest,
+            });
+        }
+
+        // What it downloaded and unpacked goes, whether it installed or not.
+        let installed = self.install(&client, &latest).await;
+        let _ = self.layout.clean();
+        installed?;
+
+        let restart = restart().with_context(|| {
+            format!(
+                "lexebot is updated to {name}, but its service failed to \
+                 restart: start it with `lexebot install`"
+            )
+        })?;
+        self.layout.remove_all_but(&[&name, &self.this.name()]);
+        Ok(Outcome::Updated(release, restart))
+    }
+
+    /// The deployment's latest release, once its signature verifies.
+    async fn latest(
+        &self,
+        client: &reqwest::Client,
+    ) -> anyhow::Result<Manifest> {
+        let url = self.origin.join(LATEST_PATH)?;
+        let fetched = async {
+            let response = client
+                .get(url.clone())
+                .timeout(Self::MANIFEST_TIMEOUT)
+                .send()
+                .await?;
+            let status = response.status();
+            ensure!(status.is_success(), "It answered {status}");
+            anyhow::Ok(Backend::body(response, Self::MAX_MANIFEST).await?)
+        };
+        let json = fetched
+            .await
+            .with_context(|| format!("Failed to fetch {url}"))?;
+        SignedManifest::verify(&json, self.deployment, &self.keys)
+            .with_context(|| format!("lexebot refuses {url}"))
+    }
+
+    /// Downloads, checks and unpacks `manifest`'s file for this system, and
+    /// moves the link to its binary.
+    async fn install(
+        &self,
+        client: &reqwest::Client,
+        manifest: &Manifest,
+    ) -> anyhow::Result<()> {
+        let name = manifest.release.name();
+        let system = self.system;
+        let file = manifest
+            .file(system)
+            .with_context(|| format!("Release {name} has none for {system}"))?;
+        let url = self.file_url(&file.url)?;
+
+        let tarball = self.layout.releases.join(Layout::DOWNLOAD);
+        helpers::download(client, &url, file, &tarball)
+            .await
+            .with_context(|| format!("Failed to download {url}"))?;
+
+        let dir = self.layout.releases.join(Layout::UNPACK);
+        tokio::task::spawn_blocking(move || helpers::unpack(&tarball, &dir))
+            .await
+            .context("Unpacking panicked")?
+            .with_context(|| format!("Failed to unpack {url}"))?;
+        self.layout.place(&name)
+    }
+
+    /// A file's `url`: absolute, and `https:`, or relative to the
+    /// deployment's releases.
+    fn file_url(&self, url: &str) -> anyhow::Result<Url> {
+        match Url::parse(url) {
+            Ok(url) => {
+                ensure!(url.scheme() == "https", "{url} isn't https:");
+                Ok(url)
+            }
+            Err(_) => Ok(self.origin.join(RELEASES_PATH)?.join(url)?),
+        }
+    }
+}
+
+/// Restarts the service of the home at `state_dir`, named `name` or as
+/// recorded, on `link`, if `lexebot install` installed one. It reinstalls
+/// it, so that one installed to run anything else runs the link now.
+pub fn restart(
+    state_dir: &Path,
+    name: Option<String>,
+    link: &Path,
+) -> anyhow::Result<Restart> {
+    let service = Service::of(state_dir, name)?;
+    if service.program()?.is_none() {
+        return Ok(Restart::NoService);
+    }
+    service.install(&Unit::running(link, state_dir)?)?;
+    Ok(Restart::Restarted)
+}
+
+mod helpers {
+    use super::*;
+
+    /// The deployment whose backend is at `backend_url`'s origin.
+    pub(super) fn deployment(backend_url: &str) -> anyhow::Result<Deployment> {
+        let origin = |url: &str| Url::parse(url).map(|url| url.origin());
+        let ours = origin(backend_url).with_context(|| {
+            format!("This home's backend, {backend_url}, isn't a URL")
+        })?;
+        Deployment::ALL
+            .into_iter()
+            .find(|deployment| {
+                origin(deployment.origins().backend).is_ok_and(|o| o == ours)
+            })
+            .with_context(|| {
+                format!(
+                    "This home's backend, {backend_url}, publishes no release \
+                     of lexebot"
+                )
+            })
+    }
+
+    /// Downloads `file` from `url` to `path`, refusing it unless it has the
+    /// size and SHA-256 its manifest says.
+    pub(super) async fn download(
+        client: &reqwest::Client,
+        url: &Url,
+        file: &ReleaseFile,
+        path: &Path,
+    ) -> anyhow::Result<()> {
+        let mut response = client.get(url.clone()).send().await?;
+        let status = response.status();
+        ensure!(status.is_success(), "It answered {status}");
+
+        let size = file.size;
+        let mut out = tokio::fs::File::create(path)
+            .await
+            .with_context(|| format!("Failed to create {}", path.display()))?;
+        let mut hash = sha256::Context::new();
+        let mut len = 0;
+        while let Some(chunk) = response.chunk().await? {
+            len += chunk.len() as u64;
+            ensure!(
+                len <= size,
+                "It is longer than its manifest's {size} bytes"
+            );
+            hash.update(&chunk);
+            out.write_all(&chunk).await?;
+        }
+        out.flush().await?;
+        ensure!(
+            len == size,
+            "It ended at {len} of its manifest's {size} bytes"
+        );
+        let (sha256, expected) = (hash.finish(), file.sha256);
+        ensure!(
+            sha256 == expected,
+            "Its SHA-256 is {sha256}, not its manifest's {expected}",
+        );
+        Ok(())
+    }
+
+    /// Unpacks gzipped tarball `tarball` into a new directory, `dir`. Refuses
+    /// any entry but a file or a directory, and any that would land outside
+    /// `dir`.
+    pub(super) fn unpack(tarball: &Path, dir: &Path) -> anyhow::Result<()> {
+        fs::create_dir(dir)
+            .with_context(|| format!("Failed to create {}", dir.display()))?;
+        let file = fs::File::open(tarball)?;
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        archive.set_mask(0o022);
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            // A pax global header holds no file.
+            let kind = entry.header().entry_type();
+            if kind.is_pax_global_extensions() {
+                continue;
+            }
+            let path = entry.path()?.into_owned();
+            let shown = path.display();
+            ensure!(
+                kind.is_file() || kind.is_dir(),
+                "Its {shown} is neither a file nor a directory",
+            );
+            let inside = path
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+            ensure!(inside, "Its {shown} would land outside its directory");
+            let unpacked = entry
+                .unpack_in(dir)
+                .with_context(|| format!("Failed to unpack its {shown}"))?;
+            ensure!(unpacked, "Its {shown} would land outside its directory");
+        }
+        Ok(())
+    }
+
+    /// Whether `name` is a release's directory's, as [`Release::name`]
+    /// names it.
+    pub(super) fn is_release_name(name: &str) -> bool {
+        name.rsplit_once('-').is_some_and(|(version, commit)| {
+            commit.len() == 12
+                && commit.bytes().all(|b| b.is_ascii_hexdigit())
+                && version.parse::<semver::Version>().is_ok()
+        })
+    }
+}

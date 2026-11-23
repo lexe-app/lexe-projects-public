@@ -274,18 +274,26 @@ impl Unit {
         let invoked = env::args_os().next().and_then(|arg0| {
             helpers::invoked(Path::new(&arg0), path.as_deref(), &exe)
         });
-        let program = invoked.unwrap_or(exe);
+        Self::running(&invoked.unwrap_or(exe), state_dir)
+    }
+
+    /// `lexebot run` of `program`, for the home at `state_dir`, with this
+    /// process's `PATH`.
+    pub(crate) fn running(
+        program: &Path,
+        state_dir: &Path,
+    ) -> anyhow::Result<Self> {
         let state_dir = state_dir.canonicalize().with_context(|| {
             format!("No state directory {}", state_dir.display())
         })?;
-        let utf8 = |path: PathBuf| {
-            path.into_os_string()
-                .into_string()
-                .map_err(|path| anyhow::anyhow!("{path:?} isn't UTF-8"))
+        let utf8 = |path: &Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .with_context(|| format!("{path:?} isn't UTF-8"))
         };
         Self::new(
             utf8(program)?,
-            utf8(state_dir)?,
+            utf8(&state_dir)?,
             env::var("PATH").unwrap_or_default(),
         )
     }

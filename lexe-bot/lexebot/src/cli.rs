@@ -41,6 +41,7 @@ use crate::{
     service::{Service, Unit},
     start::{self, MachineConfig, MachineFiles, RunLock},
     time,
+    update::{self, Update},
     vault::{Changed, Vault, VaultKind},
 };
 
@@ -412,6 +413,46 @@ pub fn uninstall(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
     }
     if Service::of(state_dir, None)?.name == *name {
         start::remove_file(&state_dir.join(MachineFiles::SERVICE))?;
+    }
+    Ok(())
+}
+
+/// `lexebot update`: installs the deployment's latest release, if it is
+/// newer than this one, and restarts service `name`, or the one `install`
+/// recorded, on it.
+pub async fn update(
+    state_dir: &Path,
+    name: Option<String>,
+) -> anyhow::Result<()> {
+    let update = Update::of_home(state_dir)?;
+    let this = update.this.name();
+    let deployment = update.deployment;
+    let link = &update.layout.link;
+    let restart = || update::restart(state_dir, name, link);
+    match update.run(restart).await? {
+        update::Outcome::Latest =>
+            println!("This lexebot, {this}, is {deployment}'s latest release."),
+        update::Outcome::Older(latest) => {
+            let latest = latest.name();
+            println!("This lexebot, {this}, is newer than {deployment}'s");
+            println!("latest release, {latest}, so it stays.");
+        }
+        update::Outcome::Updated(new, restart) => {
+            let new = new.name();
+            println!("Updated lexebot from {this} to {new}.");
+            match restart {
+                update::Restart::Restarted =>
+                    println!("Restarted its service, which runs {new} now."),
+                update::Restart::NoService => {
+                    println!("No service runs lexebot here: restart any");
+                    println!("`lexebot run` to run {new}.");
+                }
+            }
+            if cfg!(target_os = "macos") {
+                println!("macOS asks once for the login keychain's password,");
+                println!("as the new lexebot reads this home's keys there.");
+            }
+        }
     }
     Ok(())
 }

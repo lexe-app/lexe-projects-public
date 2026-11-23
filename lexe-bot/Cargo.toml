@@ -31,6 +31,7 @@ dcap-qvl = { version = "0.7.1", default-features = false, features = [
 ] }
 der = { version = "0.8", features = ["alloc"] }
 fast_qr = { version = "0.12", default-features = false }
+flate2 = "1"
 futures-channel = "0.3"
 futures-core = "0.3"
 futures-executor = "0.3"
@@ -83,6 +84,8 @@ snow = { version = "0.10", default-features = false, features = [
 ] }
 # Without `getrandom`: pairing takes its randomness from the caller.
 spake2 = { version = "0.4", default-features = false }
+# Without extended attributes, which release tarballs don't carry.
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1" }

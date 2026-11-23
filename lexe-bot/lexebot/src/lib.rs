@@ -52,6 +52,7 @@ pub mod test_utils;
 mod tests;
 mod time;
 mod timings;
+mod update;
 pub mod vault;
 
 /// Installs ring as rustls' crypto provider, for TLS to the backend.

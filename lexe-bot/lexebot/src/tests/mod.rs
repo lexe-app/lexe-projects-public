@@ -26,6 +26,7 @@ mod secrets;
 mod sessions;
 mod timings;
 mod unreliable;
+mod update;
 mod versions;
 
 use std::{pin::Pin, sync::Arc, time::Duration};

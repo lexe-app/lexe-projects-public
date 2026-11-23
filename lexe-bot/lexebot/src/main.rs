@@ -94,6 +94,9 @@ enum Command {
     Install,
     /// Stops and removes the user service. The home stays logged in.
     Uninstall,
+    /// Updates lexebot, as lexe.bot's installer installed it, to the latest
+    /// release of the home's deployment, and restarts its service.
+    Update,
     /// The home, its service, its computer and its running chats.
     Status,
     /// Shows a code to pair a device with this machine's home.
@@ -196,6 +199,7 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
             cli::logout(&state_dir()?, args.service, VAULT_KIND).await,
         Command::Install => cli::install(&state_dir()?, args.service),
         Command::Uninstall => cli::uninstall(&state_dir()?, args.service),
+        Command::Update => cli::update(&state_dir()?, args.service).await,
         Command::Status =>
             cli::status(&state_dir()?, args.service, VAULT_KIND).await,
         Command::Pair => cli::pair(&socket()?).await,

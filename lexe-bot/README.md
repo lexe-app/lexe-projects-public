@@ -516,6 +516,28 @@ if it was killed, `botd.sock`, which go when the home logs out.
 To start afresh instead, `botd logout`, then `lexebot login`, makes a new
 home, which each device pairs with again.
 
+A release of `lexebot` is named by lexe.bot's version and the first 12 hex
+digits of the commit it was built from, as `0.1.0-27347bf13d3d`;
+`lexebot --version` shows it, or that a build, as one from source or Nix's,
+is no release.
+lexe.bot's installer unpacks each release in
+`~/.local/share/lexebot/<name>/` and links `~/.local/bin/lexebot` to its
+`lexebot/bin/lexebot`.
+`lexebot update` installs there the latest release of the home's deployment,
+if it is newer than the one that runs, and refuses a `lexebot` that runs from
+anywhere else.
+It reads `<backend>/releases/latest.json`, a manifest that one of the
+deployment's release keys, which `lexebot` is built with, must sign.
+It checks the download's size and SHA-256 against the manifest before it
+unpacks it, and unpacks nothing but files and directories inside the
+release's own.
+It moves the link by renaming a new one over it, then restarts the service
+by installing it again, so that one installed to run a release's own path
+runs the link from then on; if that fails, the link stays on the new
+release, and `lexebot install` starts it.
+It keeps the release it replaced, and removes older ones.
+It is a command a person runs: nothing runs it by itself.
+
 ### The sandbox
 
 On a machine, the agent's commands, and the programs `search` runs, run
