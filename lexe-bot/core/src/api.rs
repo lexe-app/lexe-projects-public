@@ -2165,6 +2165,10 @@ pub struct ErrorData {
     /// `GET /v1/payments/{id}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_id: Option<i64>,
+    /// With `AccountReset`: when the account was last reset, in unix
+    /// seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<u64>,
 }
 
 /// lexe-api's `ErrorCode`.
@@ -2259,6 +2263,13 @@ pub enum BotErrorKind {
     /// since its writer read it: the writer must update to a release that
     /// knows how to go on.
     WrongEpoch = 123,
+    /// The account was reset, by a link mailed to its address, since the
+    /// key that asked was made: the key and its tokens are refused for
+    /// good, and what the old password sealed is deleted.
+    /// [`ErrorData::reset_at`] says when. A device ends its session and
+    /// forgets the account's data and secrets, as for
+    /// [`Self::AccountDeleted`], and says when it was reset; a home stops.
+    AccountReset = 124,
 }
 
 /// An empty body: `{}`.
@@ -2281,7 +2292,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 35] = [
+    const ALL: [Self; 36] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -2317,6 +2328,7 @@ impl BotErrorKind {
         Self::Conflict,
         Self::UpdateRequired,
         Self::WrongEpoch,
+        Self::AccountReset,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -4085,6 +4097,7 @@ mod test {
         let pending = ErrorResponse {
             data: Some(ErrorData {
                 payment_id: Some(7),
+                ..ErrorData::default()
             }),
             ..ErrorResponse::new(BotErrorKind::PaymentPending, "Pending")
         };
@@ -4094,6 +4107,19 @@ mod test {
             "data": { "payment_id": 7 },
         });
         assert_round_trips(&pending, json);
+        let reset = ErrorResponse {
+            data: Some(ErrorData {
+                reset_at: Some(1_795_000_000),
+                ..ErrorData::default()
+            }),
+            ..ErrorResponse::new(BotErrorKind::AccountReset, "Reset")
+        };
+        let json = json!({
+            "code": 124,
+            "msg": "Reset",
+            "data": { "reset_at": 1_795_000_000 },
+        });
+        assert_round_trips(&reset, json);
         // Data this version doesn't know still parses.
         let json = json!({ "code": 115, "msg": "Pending", "data": { "x": 1 } });
         let error = serde_json::from_value::<ErrorResponse>(json).unwrap();
@@ -4103,6 +4129,7 @@ mod test {
         assert_eq!(BotErrorKind::Conflict.code(), 121);
         assert_eq!(BotErrorKind::UpdateRequired.code(), 122);
         assert_eq!(BotErrorKind::WrongEpoch.code(), 123);
+        assert_eq!(BotErrorKind::AccountReset.code(), 124);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }

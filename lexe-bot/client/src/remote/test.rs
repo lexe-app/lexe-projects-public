@@ -1877,6 +1877,7 @@ fn payment_pending(payment: &Payment) -> (u16, ErrorResponse) {
     let (status, mut error) = refused(409, kind, "A payment is under way");
     error.data = Some(ErrorData {
         payment_id: Some(payment.id),
+        ..ErrorData::default()
     });
     (status, error)
 }
