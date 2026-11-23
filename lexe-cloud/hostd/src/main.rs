@@ -241,7 +241,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
             let tenant_addr = args.fake_desktop.ip();
             let services = ChildServices::new(commands, tenant_addr)?;
-            let runner = Runner::Fake(FakeRunner::new(services));
+            let runner = Runner::Fake(FakeRunner::new(services)?);
             let vnc = Vnc::Fake(args.fake_desktop);
             (Platform::Fake, runner, vnc, Audio::Fake(args.fake_audio))
         }

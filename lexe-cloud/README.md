@@ -303,9 +303,11 @@ tenant in steps, which `GET /tenants/<tenant_id>` shows:
    Azure attaches a disk in seconds, but the control plane waits up to 10
    minutes for an Azure operation, so hostd waits as long. A client may
    thus provision as soon as its tenant is placed on a host, while the
-   disk attaches, and the service runs before the desktop can.
-3. It opens the data disk, or formats it if it is new, opens or creates
-   the instance volume, and starts the container (`starting`). The tenant
+   disk attaches, and the service runs before the desktop can. Meanwhile
+   it makes the tenant's instance volume, if the host has none for the
+   instance yet.
+3. It opens the data disk, or formats it if it is new, opens the instance
+   volume, and starts the container (`starting`). The tenant
    runs once its desktop accepts connections, within 15 seconds
    (`running`).
 
@@ -358,10 +360,15 @@ be retried. Any other blank disk may be another tenant's, so hostd never
 takes one for being the only one. A
 blank disk for a request with `expect_existing` fails the tenant, as do
 two disks with its label or a disk under its name that is neither blank
-nor labelled with its id. Provisioning creates the instance volume if the
-host has none for the instance yet. A slot's container unit asserts that
-both volumes are mounted, so nothing a tenant writes reaches `/var` in the
-clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
+nor labelled with its id.
+
+Provisioning makes the instance volume, if the host has none for the
+instance yet, while it waits for the data disk, as
+`<instance_id>.<tenant_id>.new`, and puts it in place only once the data
+disk has opened: a wrong `H`, which only the data disk shows on an
+instance's first wake on a host, leaves none, and nor does a start that
+fails or sleeps first. A slot's container unit asserts that both volumes
+are mounted, so nothing a tenant writes reaches `/var` in the clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
 host's root, which is a tmpfs on the image. To give a host a data disk:
 
 ```sh

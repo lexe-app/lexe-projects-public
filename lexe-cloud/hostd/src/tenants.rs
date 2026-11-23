@@ -7,6 +7,7 @@
 
 use std::{
     collections::VecDeque,
+    future::Future,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -34,7 +35,7 @@ use tokio::{
 use crate::{
     runner::{self, Runner},
     services::ServiceStart,
-    storage::DataDisk,
+    storage::{DataDisk, NewVolume},
 };
 
 /// How long a claimed tenant waits for its data disk. Azure attaches a disk
@@ -272,13 +273,34 @@ impl Tenants {
     }
 
     /// Waits for the data disk of the tenant `claim` put in `slot`, then
-    /// opens its volumes and starts its container. Its status gets the
+    /// opens its volumes and starts its container. Its instance volume, if
+    /// the host has none for it yet, is made meanwhile. Its status gets the
     /// steps `timer` timed once the start ends.
     async fn start(
         &self,
         slot: &str,
         claim: u64,
         req: &ProvisionRequest,
+        timer: StartTimer,
+    ) -> Result<TenantStatus, TenantError> {
+        // The start ends only once the volume is made, so that it is never
+        // left half-made, and drops it unless it opened the data disk.
+        let (made_tx, made_rx) = oneshot::channel();
+        let make = async {
+            let _ = made_tx.send(self.runner.make_root(req).await);
+        };
+        let made = async { made_rx.await.expect("Sent before `make` ends") };
+        let start = self.open_and_start(slot, claim, req, made, timer);
+        tokio::join!(start, make).0
+    }
+
+    /// [`Self::start`], once its instance volume, if made, is `made`.
+    async fn open_and_start(
+        &self,
+        slot: &str,
+        claim: u64,
+        req: &ProvisionRequest,
+        made: impl Future<Output = Result<Option<NewVolume>, TenantError>>,
         mut timer: StartTimer,
     ) -> Result<TenantStatus, TenantError> {
         let found = self.wait_for_disk(slot, claim, req).await;
@@ -300,7 +322,8 @@ impl Tenants {
         if let DataDisk::Blank(_) = disk {
             self.with_tenant(slot, |tenant| tenant.formatted = true);
         }
-        let started = self.runner.start(slot, req, &disk, &mut timer).await;
+        let started =
+            self.runner.start(slot, req, &disk, made, &mut timer).await;
         self.set_steps(slot, claim, timer.steps);
         if let Err(err) = started {
             return Err(self.fail(slot, claim, err).await);
@@ -805,7 +828,7 @@ mod test {
             [("probe".to_owned(), services::test::probe(out, false))];
         let localhost = Ipv4Addr::LOCALHOST.into();
         let services = ChildServices::new(commands.into(), localhost).unwrap();
-        let runner = Runner::Fake(FakeRunner::new(services));
+        let runner = Runner::Fake(FakeRunner::new(services).unwrap());
         Tenants::new(vec!["slot1".to_owned()], runner)
     }
 
@@ -1084,6 +1107,96 @@ mod test {
         assert_eq!(stopped(&tenants), Vec::<String>::new());
     }
 
+    /// The file of `req`'s instance volume once placed, and while it is made.
+    fn instance_files(req: &ProvisionRequest) -> (String, String) {
+        let (id, tenant_id) = (&req.instance_id, &req.tenant_id);
+        (format!("{id}.img"), format!("{id}.{tenant_id}.new"))
+    }
+
+    /// A tenant's instance volume is made while it waits for its data disk,
+    /// and placed as it starts, unless the host has it already.
+    #[tokio::test(start_paused = true)]
+    async fn the_instance_volume_is_made_while_the_disk_is_awaited() {
+        let tenants = Arc::new(tenants(&["slot1"]));
+        let fake = tenants.fake_runner();
+        fake.detach_all();
+        let req = request(1, 1);
+        let (placed, new) = instance_files(&req);
+        let (id, tenant_id) = (req.data_disk_id, req.tenant_id);
+        let (_, task) = provision_claimed(&tenants, req).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(fake.instance_files(), [new]);
+        fake.attach(id);
+        task.await.unwrap().unwrap();
+        assert_eq!(fake.instance_files(), [placed.as_str()]);
+
+        // The instance's next wake on the host opens the same one.
+        tenants.sleep(&tenant_id).await.unwrap();
+        fake.detach_all();
+        let (_, task) = provision_claimed(&tenants, rewoken(1, 1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(fake.instance_files(), [placed.as_str()]);
+        fake.attach(id);
+        task.await.unwrap().unwrap();
+        assert_eq!(fake.instance_files(), [placed.as_str()]);
+    }
+
+    /// An instance volume made for a start that fails, or ends as its tenant
+    /// sleeps, is deleted: a wrong root secret, which only the data disk
+    /// shows, leaves none for a later wake to open.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_that_ends_early_leaves_no_instance_volume() {
+        let tenants = Arc::new(tenants(&["slot1"]));
+        let fake = tenants.fake_runner();
+        let req = request(1, 1);
+        provision(&tenants, &req).await.unwrap();
+        tenants.sleep(&req.tenant_id).await.unwrap();
+
+        // The data disk's next wake, on an instance new to the host, makes
+        // its instance volume only with the right root secret.
+        let instance_id = InstanceId::from_array([9; 16]);
+        let wrong = ProvisionRequest {
+            instance_id,
+            ..rewoken(1, 2)
+        };
+        let err = provision(&tenants, &wrong).await.unwrap_err();
+        assert!(matches!(err, TenantError::WrongRootSecret), "{err}");
+        let (placed, _) = instance_files(&req);
+        assert_eq!(fake.instance_files(), [placed.as_str()]);
+        let right = ProvisionRequest {
+            instance_id,
+            ..rewoken(1, 1)
+        };
+        provision(&tenants, &right).await.unwrap();
+        let (right_placed, _) = instance_files(&right);
+        assert_eq!(fake.instance_files(), [placed, right_placed]);
+        tenants.sleep(&right.tenant_id).await.unwrap();
+        let made = fake.instance_files();
+
+        // A new tenant whose disk is blank, but should have data.
+        let blank = ProvisionRequest {
+            expect_existing: true,
+            ..request(2, 2)
+        };
+        let err = provision(&tenants, &blank).await.unwrap_err();
+        assert!(matches!(err, TenantError::Conflict(_)), "{err}");
+        assert_eq!(fake.instance_files(), made);
+        tenants.sleep(&blank.tenant_id).await.unwrap();
+
+        // A new tenant slept while it waits for its disk.
+        fake.detach_all();
+        let req = request(3, 3);
+        let (_, new) = instance_files(&req);
+        let tenant_id = req.tenant_id;
+        let (_, task) = provision_claimed(&tenants, req).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(fake.instance_files().contains(&new));
+        tenants.sleep(&tenant_id).await.unwrap();
+        let err = task.await.unwrap().unwrap_err();
+        assert!(matches!(err, TenantError::Slept(_)), "{err}");
+        assert_eq!(fake.instance_files(), made);
+    }
+
     /// A disk that never arrives fails its tenant once its time is up.
     #[tokio::test(start_paused = true)]
     async fn waits_for_the_disk_only_so_long() {
@@ -1258,7 +1371,7 @@ mod test {
         let commands = [("crash".to_owned(), "exit 3".to_owned())];
         let localhost = Ipv4Addr::LOCALHOST.into();
         let services = ChildServices::new(commands.into(), localhost).unwrap();
-        let runner = Runner::Fake(FakeRunner::new(services));
+        let runner = Runner::Fake(FakeRunner::new(services).unwrap());
         let tenants = Tenants::new(vec!["slot1".to_owned()], runner);
         let req = with_service(request(1, 1), "crash");
         provision(&tenants, &req).await.unwrap();

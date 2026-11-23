@@ -5,7 +5,8 @@
 //!   binds into the container as `/home/agent`. It outlives hosts and
 //!   instances.
 //! - its root: the instance volume, a LUKS2 file in [`INSTANCES_DIR`] mounted
-//!   as the container's root directory. Disposable.
+//!   as the container's root directory. Disposable. It is made ahead of the
+//!   start that first needs it ([`NewVolume`]).
 //!
 //! Both hold ext4. Their keys reach `cryptsetup` on its stdin, so only
 //! ciphertext is ever written to a disk.
@@ -20,7 +21,7 @@ use std::{
 
 use anyhow::Context;
 use lexe_cloud_core::{
-    ids::{DataDiskId, InstanceId},
+    ids::{DataDiskId, InstanceId, TenantId},
     keys::DiskKey,
 };
 use secrecy::ExposeSecret;
@@ -28,8 +29,12 @@ use tokio::process::Command;
 
 use crate::command;
 
-/// Instance volumes, `<instance_id>.img`.
+/// Instance volumes, `<instance_id>.img`, and those made ahead of a start,
+/// `<instance_id>.<tenant_id>.new`.
 const INSTANCES_DIR: &str = "/var/lib/lexe-cloud/instances";
+/// Where instance volumes are mapped while they are made,
+/// `<prefix><tenant_id>`.
+const NEW_MAPPING_PREFIX: &str = "lexe-cloud-new-";
 /// nixos-containers' root directories, `<slot>`.
 const CONTAINERS_DIR: &str = "/var/lib/nixos-containers";
 /// Data disk mountpoints, `<slot>`. `host.nix` binds them into containers.
@@ -82,9 +87,25 @@ pub enum OpenError {
     Failed(#[from] anyhow::Error),
 }
 
-/// A volume of a tenant slot: its device-mapper name and where it mounts.
-struct Volume {
+/// An instance volume made ahead of its tenant's start, under a name no start
+/// opens until it is [placed](Self::place). Dropped unplaced, it is deleted,
+/// so that a start that fails or sleeps first leaves none behind.
+#[derive(Debug)]
+pub struct NewVolume {
+    /// `<instance_id>.<tenant_id>.new`.
+    path: PathBuf,
+    /// Where it is placed, `<instance_id>.img`.
+    placed: PathBuf,
+}
+
+/// A LUKS2 volume's device-mapper mapping, `/dev/mapper/<name>` while open.
+struct Mapping {
     name: String,
+}
+
+/// A volume of a tenant slot: its mapping and where it mounts.
+struct Volume {
+    mapping: Mapping,
     mountpoint: PathBuf,
 }
 
@@ -178,9 +199,9 @@ pub async fn open_home(
 ) -> Result<(), OpenError> {
     let home = Volume::home(slot);
     match disk {
-        DataDisk::Labelled(disk) => home.open(disk, key).await?,
+        DataDisk::Labelled(disk) => home.mapping.open(disk, key).await?,
         DataDisk::Blank(disk) => {
-            home.create(disk, key).await?;
+            home.mapping.create(disk, key).await?;
             // Labelled only once it has a filesystem, so a disk whose
             // formatting was cut short is never taken for one with data.
             let mut cmd = Command::new("cryptsetup");
@@ -200,31 +221,46 @@ pub async fn open_home(
     Ok(())
 }
 
-/// Opens the instance volume `id` as the root of the tenant in `slot`,
-/// creating it first if it does not exist, and mounts it.
+/// Makes instance volume `id` for tenant `tenant_id`, keyed with `key`,
+/// unless the host has it already.
+pub async fn make_instance_volume(
+    id: &InstanceId,
+    tenant_id: &TenantId,
+    key: &DiskKey,
+) -> anyhow::Result<Option<NewVolume>> {
+    let dir = Path::new(INSTANCES_DIR);
+    let Some(new) = NewVolume::create(dir, id, tenant_id)? else {
+        return Ok(None);
+    };
+    let mapping = Mapping {
+        name: format!("{NEW_MAPPING_PREFIX}{tenant_id}"),
+    };
+    let made = mapping.create(&new.path, key).await;
+    // Whether or not it was made, as it may be open.
+    let closed = mapping.close().await;
+    made.and(closed)
+        .context("Failed to make the instance volume")?;
+    Ok(Some(new))
+}
+
+/// Opens instance volume `id` as the root of the tenant in `slot`, and
+/// mounts it: `new`, placed first, if the host had none when the start
+/// began.
 pub async fn open_root(
     slot: &str,
     id: &InstanceId,
+    new: Option<NewVolume>,
     key: &DiskKey,
 ) -> anyhow::Result<()> {
-    let root = Volume::root(slot);
-    let path = Path::new(INSTANCES_DIR).join(format!("{id}.img"));
-    if path.exists() {
-        root.open(&path, key)
-            .await
-            .context("Failed to open the instance volume")?;
-    } else {
-        // Renamed into place once it has a filesystem, so a volume whose
-        // creation was cut short is never opened.
-        let new = path.with_extension("new");
-        create_private_dir(Path::new(INSTANCES_DIR))?;
-        File::create(&new)
-            .and_then(|file| file.set_len(INSTANCE_VOLUME_SIZE))
-            .context("Failed to create the instance volume")?;
-        root.create(&new, key).await?;
-        fs::rename(&new, &path)
-            .context("Failed to rename the instance volume")?;
+    let path = instance_volume(Path::new(INSTANCES_DIR), id);
+    if let Some(new) = new {
+        new.place()?;
     }
+    let root = Volume::root(slot);
+    root.mapping
+        .open(&path, key)
+        .await
+        .context("Failed to open the instance volume")?;
     root.mount(&[]).await
 }
 
@@ -237,8 +273,23 @@ pub async fn close(slot: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Deletes every instance volume. They must all be closed.
-pub fn remove_instance_volumes() -> anyhow::Result<()> {
+/// Deletes every instance volume, closing first those a hostd that stopped
+/// while it made them left open. Slots' must all be closed.
+pub async fn remove_instance_volumes() -> anyhow::Result<()> {
+    let mappings = match fs::read_dir("/dev/mapper") {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("Failed to list mappings"),
+    };
+    for entry in mappings {
+        let name = entry.context("Failed to list mappings")?.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(NEW_MAPPING_PREFIX) {
+            let name = name.into_owned();
+            Mapping { name }.close().await?;
+        }
+    }
+
     match fs::remove_dir_all(INSTANCES_DIR) {
         Err(e) if e.kind() != ErrorKind::NotFound =>
             Err(e).context("Failed to remove instance volumes"),
@@ -246,21 +297,112 @@ pub fn remove_instance_volumes() -> anyhow::Result<()> {
     }
 }
 
+/// Where instance volume `id` is in `dir`, once placed.
+fn instance_volume(dir: &Path, id: &InstanceId) -> PathBuf {
+    dir.join(format!("{id}.img"))
+}
+
+impl NewVolume {
+    /// A new sparse file in `dir` for instance volume `id`, made by tenant
+    /// `tenant_id`, unless `dir` has the volume already.
+    pub fn create(
+        dir: &Path,
+        id: &InstanceId,
+        tenant_id: &TenantId,
+    ) -> anyhow::Result<Option<Self>> {
+        let placed = instance_volume(dir, id);
+        if placed.exists() {
+            return Ok(None);
+        }
+        create_private_dir(dir)?;
+        let new = Self {
+            path: dir.join(format!("{id}.{tenant_id}.new")),
+            placed,
+        };
+        File::create_new(&new.path)
+            .and_then(|file| file.set_len(INSTANCE_VOLUME_SIZE))
+            .context("Failed to create the instance volume")?;
+        Ok(Some(new))
+    }
+
+    /// Renames it to where starts open the instance volume, unless one is
+    /// there already, which is kept.
+    pub fn place(self) -> anyhow::Result<()> {
+        if !self.placed.exists() {
+            fs::rename(&self.path, &self.placed)
+                .context("Failed to place the instance volume")?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for NewVolume {
+    fn drop(&mut self) {
+        match fs::remove_file(&self.path) {
+            // Placed.
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) =>
+                tracing::error!("Failed to delete {}: {e}", self.path.display()),
+            Ok(()) => (),
+        }
+    }
+}
+
 impl Volume {
     fn home(slot: &str) -> Self {
         Self {
-            name: format!("lexe-cloud-{slot}-home"),
+            mapping: Mapping {
+                name: format!("lexe-cloud-{slot}-home"),
+            },
             mountpoint: Path::new(HOMES_DIR).join(slot),
         }
     }
 
     fn root(slot: &str) -> Self {
         Self {
-            name: format!("lexe-cloud-{slot}-root"),
+            mapping: Mapping {
+                name: format!("lexe-cloud-{slot}-root"),
+            },
             mountpoint: Path::new(CONTAINERS_DIR).join(slot),
         }
     }
 
+    async fn mount(&self, args: &[&str]) -> anyhow::Result<()> {
+        create_private_dir(&self.mountpoint)?;
+        let mut cmd = Command::new("mount");
+        cmd.args(args)
+            .arg(self.mapping.device())
+            .arg(&self.mountpoint);
+        command::run(cmd, None, TIMEOUT).await?;
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        if self.is_mounted().await? {
+            let mut cmd = Command::new("umount");
+            cmd.arg(&self.mountpoint);
+            command::run(cmd, None, TIMEOUT).await?;
+        }
+        self.mapping.close().await
+    }
+
+    async fn is_mounted(&self) -> anyhow::Result<bool> {
+        if !self.mountpoint.exists() {
+            return Ok(false);
+        }
+        let mut cmd = Command::new("mountpoint");
+        cmd.arg("--quiet").arg(&self.mountpoint);
+        let output = command::output(cmd, None, TIMEOUT).await?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            // Not a mountpoint.
+            Some(32) => Ok(false),
+            _ => Err(command::failed("mountpoint", &output)),
+        }
+    }
+}
+
+impl Mapping {
     fn device(&self) -> PathBuf {
         Path::new("/dev/mapper").join(&self.name)
     }
@@ -303,41 +445,14 @@ impl Volume {
         Ok(())
     }
 
-    async fn mount(&self, args: &[&str]) -> anyhow::Result<()> {
-        create_private_dir(&self.mountpoint)?;
-        let mut cmd = Command::new("mount");
-        cmd.args(args).arg(self.device()).arg(&self.mountpoint);
-        command::run(cmd, None, TIMEOUT).await?;
-        Ok(())
-    }
-
+    /// Closes it, if open.
     async fn close(&self) -> anyhow::Result<()> {
-        if self.is_mounted().await? {
-            let mut cmd = Command::new("umount");
-            cmd.arg(&self.mountpoint);
-            command::run(cmd, None, TIMEOUT).await?;
-        }
         if self.device().exists() {
             let mut cmd = Command::new("cryptsetup");
             cmd.args(["close", &self.name]);
             command::run(cmd, None, TIMEOUT).await?;
         }
         Ok(())
-    }
-
-    async fn is_mounted(&self) -> anyhow::Result<bool> {
-        if !self.mountpoint.exists() {
-            return Ok(false);
-        }
-        let mut cmd = Command::new("mountpoint");
-        cmd.arg("--quiet").arg(&self.mountpoint);
-        let output = command::output(cmd, None, TIMEOUT).await?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            // Not a mountpoint.
-            Some(32) => Ok(false),
-            _ => Err(command::failed("mountpoint", &output)),
-        }
     }
 }
 

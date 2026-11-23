@@ -3,11 +3,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    future::Future,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use anyhow::Context;
 use lexe_cloud_core::{
     hostd_api::{ProvisionRequest, StartStep},
     ids::DataDiskId,
@@ -15,6 +17,7 @@ use lexe_cloud_core::{
 };
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
+use tempfile::TempDir;
 use tokio::process::Command;
 
 use crate::{
@@ -22,7 +25,7 @@ use crate::{
     command,
     desktop::{self, Vnc},
     services::{ChildServices, ServiceStart, SystemdServices},
-    storage::{self, DataDisk, OpenError},
+    storage::{self, DataDisk, NewVolume, OpenError},
     tenants::{StartTimer, TenantError},
 };
 
@@ -50,10 +53,12 @@ pub struct SystemdRunner {
 }
 
 /// Each data disk is made on first use and then opens only with the key it
-/// was made with, so wrong root secrets fail as on a real host.
+/// was made with, so wrong root secrets fail as on a real host. Instance
+/// volumes are empty files, made and placed as on a real host.
 pub struct FakeRunner {
     /// Each data disk's key, hashed.
     disks: Mutex<BTreeMap<DataDiskId, sha256::Hash>>,
+    instances: TempDir,
     /// The data disks attached, or `None` if every one is.
     attached: Mutex<Option<BTreeSet<DataDiskId>>>,
     /// The slots whose (imaginary) container runs.
@@ -79,7 +84,7 @@ impl Runner {
                 stopped = false;
             }
         }
-        if stopped && let Err(e) = storage::remove_instance_volumes() {
+        if stopped && let Err(e) = storage::remove_instance_volumes().await {
             tracing::error!("{e:#}");
         }
     }
@@ -115,21 +120,45 @@ impl Runner {
         }
     }
 
+    /// Makes the instance volume of `req`'s tenant, for [`Self::start`],
+    /// unless the host has it already.
+    pub async fn make_root(
+        &self,
+        req: &ProvisionRequest,
+    ) -> Result<Option<NewVolume>, TenantError> {
+        let (id, tenant_id) = (&req.instance_id, &req.tenant_id);
+        let made = match self {
+            Self::Systemd(_) => {
+                let key = req.host_secret.derive_instance_key(id);
+                storage::make_instance_volume(id, tenant_id, &key).await
+            }
+            Self::Fake(fake) =>
+                NewVolume::create(fake.instances.path(), id, tenant_id),
+        };
+        Ok(made?)
+    }
+
     /// Opens the volumes of `req`'s tenant, its data disk being `disk`, as
-    /// [`Self::find_data_disk`] found it, and starts its container in `slot`,
-    /// which must be stopped, timing each step with `timer`.
+    /// [`Self::find_data_disk`] found it, and its instance volume the one
+    /// `root` resolves to, as [`Self::make_root`] made it, and starts its
+    /// container in `slot`, which must be stopped, timing each step with
+    /// `timer`.
     pub async fn start(
         &self,
         slot: &str,
         req: &ProvisionRequest,
         disk: &DataDisk,
+        root: impl Future<Output = Result<Option<NewVolume>, TenantError>>,
         timer: &mut StartTimer,
     ) -> Result<(), TenantError> {
         match self {
             Self::Systemd(systemd) =>
-                systemd.start(slot, req, disk, timer).await,
+                systemd.start(slot, req, disk, root, timer).await,
             Self::Fake(fake) => {
                 fake.open(req)?;
+                if let Some(new) = root.await? {
+                    new.place()?;
+                }
                 fake.containers.lock().unwrap().insert(slot.to_owned());
                 Ok(())
             }
@@ -241,11 +270,13 @@ impl SystemdRunner {
         slot: &str,
         req: &ProvisionRequest,
         found: &DataDisk,
+        root: impl Future<Output = Result<Option<NewVolume>, TenantError>>,
         timer: &mut StartTimer,
     ) -> Result<(), TenantError> {
         // The data disk first: whether it opens is what shows a wrong root
-        // secret, before anything else is touched. It is looked for where it
-        // was found, which needs the cloud no more.
+        // secret, before anything lasting is touched: an instance volume made
+        // for this start is placed only after. It is looked for where it was
+        // found, which needs the cloud no more.
         let id = &req.data_disk_id;
         let disks = storage::attached_disks(&self.data_disks).await?;
         let disk = match found {
@@ -262,8 +293,9 @@ impl SystemdRunner {
         storage::open_home(slot, &disk, id, &key).await?;
         timer.done(StartStep::Home);
 
+        let new = root.await?;
         let key = req.host_secret.derive_instance_key(&req.instance_id);
-        storage::open_root(slot, &req.instance_id, &key).await?;
+        storage::open_root(slot, &req.instance_id, new, &key).await?;
         timer.done(StartStep::Root);
 
         systemctl("start", &[container_unit(slot)]).await?;
@@ -316,15 +348,32 @@ impl SystemdRunner {
 }
 
 impl FakeRunner {
-    pub fn new(services: ChildServices) -> Self {
-        Self {
+    pub fn new(services: ChildServices) -> anyhow::Result<Self> {
+        let instances = tempfile::Builder::new()
+            .prefix("lexe-cloud-instances")
+            .tempdir()
+            .context("Failed to create a temporary directory")?;
+        Ok(Self {
             disks: Mutex::new(BTreeMap::new()),
+            instances,
             attached: Mutex::new(None),
             containers: Mutex::new(BTreeSet::new()),
             services,
             #[cfg(test)]
             stopped: Mutex::new(Vec::new()),
-        }
+        })
+    }
+
+    /// The instance volumes' files, placed (`<id>.img`) or not (`.new`),
+    /// sorted.
+    #[cfg(test)]
+    pub fn instance_files(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(self.instances.path()).unwrap();
+        let mut files = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        files.sort();
+        files
     }
 
     /// Detaches every data disk, so that each is attached only once
@@ -401,7 +450,7 @@ impl Default for FakeRunner {
         let localhost = std::net::Ipv6Addr::LOCALHOST.into();
         let services = ChildServices::new(BTreeMap::new(), localhost)
             .expect("A temporary directory");
-        Self::new(services)
+        Self::new(services).expect("A temporary directory")
     }
 }
 
