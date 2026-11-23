@@ -26,7 +26,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     computer::ExitStatus,
-    harness::{Approval, SinkError, Steer, TurnHandle},
+    harness::{Approval, Ask, SinkError, Steer, TurnHandle},
     provider::{ResponseStream, openai::OpenAi},
     test_utils::{
         ExecOutput, Inbox, MemoryComputer, RecordingSink, SinkEvent,
@@ -1109,6 +1109,7 @@ async fn the_path_is_compacted_when_due() {
         }
     );
     assert_eq!(payloads[1], assistant("Fine"));
+    assert_eq!(sink.asks, [Ask::Summary, Ask::Response]);
     let summarize = &endpoint.requests()[1];
     assert_eq!(summarize["messages"][0]["content"], compact::SYSTEM);
     let after = messages(&endpoint, 2);
@@ -1944,6 +1945,7 @@ async fn a_request_too_long_is_compacted_and_made_again() {
             assistant("Fine"),
         ]
     );
+    assert_eq!(sink.asks, [Ask::Response, Ask::Summary, Ask::Response]);
     assert_eq!(endpoint.requests().len(), 3);
 
     let replies = [Reply::too_long(), Reply::text("Hi"), Reply::too_long()];
@@ -1975,6 +1977,61 @@ async fn a_request_too_long_is_compacted_and_made_again() {
         "This chat got too long and couldn't be summarized. Try again, or \
          start a new chat."
     );
+}
+
+/// A turn asks the model only once its sink lets it. A sink that refuses
+/// fails the turn, and a stop ends the wait.
+#[tokio::test]
+async fn a_turn_asks_only_once_its_sink_lets_it() {
+    let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+
+    let mut refuses = Holds(Some(SinkError("Refused".to_owned())));
+    let (mut ctl, _handle) = TurnControl::new();
+    let turn = self::turn(&harness, asked("Hi"), Mode::Ask);
+    let end = harness.run(turn, &computer, &mut refuses, &mut ctl).await;
+    assert!(matches!(end, Err(HarnessError::Sink(_))), "{end:?}");
+
+    let mut holds = Holds(None);
+    let (mut ctl, handle) = TurnControl::new();
+    let turn = self::turn(&harness, asked("Hi"), Mode::Ask);
+    let run = harness.run(turn, &computer, &mut holds, &mut ctl);
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.stop();
+    };
+    let (end, ()) = tokio::join!(run, stop);
+    assert_eq!(end.unwrap(), TurnEnd::Stopped);
+    assert!(endpoint.requests().is_empty());
+}
+
+/// A sink that refuses each ask with its error, or holds it for good.
+struct Holds(Option<SinkError>);
+
+#[async_trait]
+impl TurnSink for Holds {
+    async fn asking(&mut self, _: Ask) -> Result<(), SinkError> {
+        match self.0.take() {
+            Some(refused) => Err(refused),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn begin(&mut self) -> NodeId {
+        NodeId::from_array([1; 16])
+    }
+
+    fn delta(&mut self, _: NodeId, _: DeltaField, _: &str) {}
+
+    async fn finish(
+        &mut self,
+        _: NodeId,
+        _: Payload,
+        _: Option<String>,
+    ) -> Result<(), SinkError> {
+        Ok(())
+    }
 }
 
 /// A short real turn with one tool call, against Tinfoil. Takes the key

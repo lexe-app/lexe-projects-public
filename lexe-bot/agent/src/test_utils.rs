@@ -34,8 +34,8 @@ use crate::{
         ExecStream, ExitStatus,
     },
     harness::{
-        Control, Harness, HarnessError, SinkError, Turn, TurnControl, TurnEnd,
-        TurnSink,
+        Ask, Control, Harness, HarnessError, SinkError, Turn, TurnControl,
+        TurnEnd, TurnSink,
     },
     tools::{Exposure, Tool, ToolContext, ToolError},
 };
@@ -303,6 +303,10 @@ impl Harness for ScriptedHarness {
                     return Ok(TurnEnd::Stopped);
                 }
             }
+            // Each step but a wait is a response of the model's.
+            if !matches!(step, Step::Wait) {
+                out.asking(Ask::Response).await?;
+            }
             let end = match step {
                 Step::Item { deltas, payload } => {
                     let item = out.begin();
@@ -352,6 +356,8 @@ pub struct RecordingSink {
     /// Fails to store any node while set.
     pub refuse: bool,
     pub events: Vec<SinkEvent>,
+    /// What the turn asked the model for, in order.
+    pub asks: Vec<Ask>,
 }
 
 /// What a [`RecordingSink`] was given.
@@ -406,6 +412,11 @@ impl RecordingSink {
 
 #[async_trait]
 impl TurnSink for RecordingSink {
+    async fn asking(&mut self, ask: Ask) -> Result<(), SinkError> {
+        self.asks.push(ask);
+        Ok(())
+    }
+
     fn begin(&mut self) -> NodeId {
         self.begun += 1;
         let item = NodeId::from_array([self.begun; 16]);

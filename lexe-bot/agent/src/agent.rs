@@ -32,7 +32,8 @@ use crate::{
     agent::history::{Batch, Call, Entry, Item, NOT_RUN},
     computer::{Computer, ComputerError},
     harness::{
-        Control, Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink,
+        Ask, Control, Harness, HarnessError, Turn, TurnControl, TurnEnd,
+        TurnSink,
     },
     provider::{Event, Message, Provider, ProviderError, Request, Stop},
     tools::{self, Exposure, Tool, ToolContext, ToolError},
@@ -593,7 +594,9 @@ impl Run<'_> {
                 self.cache_key.clone(),
                 self.config.max_tokens,
             );
-            self.out.asking();
+            if let Some(end) = self.asking(Ask::Response).await? {
+                return Ok(Some(end));
+            }
             let stream = self.harness.provider.stream(request);
             let Some(stream) = self.ctl.until_stopped(stream).await else {
                 return Ok(Some(TurnEnd::Stopped));
@@ -714,6 +717,9 @@ impl Run<'_> {
     /// to answer the user's latest message, which the summary stands for, so
     /// the summary ends with that message as the user wrote it.
     async fn compact(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
+        if let Some(end) = self.asking(Ask::Summary).await? {
+            return Ok(Some(end));
+        }
         let summary = self.harness.summarize(
             &self.items,
             &self.model,
@@ -731,6 +737,18 @@ impl Run<'_> {
         let item = self.out.begin();
         self.finish(item, Payload::Summary { text }, None).await?;
         Ok(None)
+    }
+
+    /// Waits until the sink lets the turn ask the model for `ask`, unless
+    /// the turn is stopped first.
+    async fn asking(
+        &mut self,
+        ask: Ask,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        match self.ctl.until_stopped(self.out.asking(ask)).await {
+            Some(asked) => asked.map(|()| None).map_err(HarnessError::from),
+            None => Ok(Some(TurnEnd::Stopped)),
+        }
     }
 
     /// An assistant node's entry, with the prompt if nothing on the path

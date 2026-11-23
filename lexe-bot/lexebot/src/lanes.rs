@@ -15,8 +15,8 @@ use std::{
 
 use async_trait::async_trait;
 use lexe_bot_agent::harness::{
-    Approval, HarnessError, SinkError, Steer, TurnControl, TurnEnd, TurnHandle,
-    TurnSink,
+    Approval, Ask, HarnessError, SinkError, Steer, TurnControl, TurnEnd,
+    TurnHandle, TurnSink,
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
@@ -543,12 +543,15 @@ type Append =
 
 #[async_trait]
 impl TurnSink for ChatSink {
-    fn asking(&mut self) {
-        if let FirstToken::Unasked = self.first_token {
+    async fn asking(&mut self, ask: Ask) -> Result<(), SinkError> {
+        if ask == Ask::Response
+            && let FirstToken::Unasked = self.first_token
+        {
             let chat = self.chat;
             tracing::info!("Asked the model for chat {chat}");
             self.first_token = FirstToken::Asked(Instant::now());
         }
+        Ok(())
     }
 
     fn begin(&mut self) -> NodeId {

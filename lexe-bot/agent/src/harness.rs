@@ -110,9 +110,11 @@ pub enum TurnEnd {
 /// chat's head.
 #[async_trait]
 pub trait TurnSink: Send {
-    /// Called as the turn asks the model for a response, before the
-    /// response's items begin.
-    fn asking(&mut self) {}
+    /// Called before the turn asks the model for `ask`, which waits until
+    /// this returns. An error ends the turn without asking.
+    async fn asking(&mut self, _ask: Ask) -> Result<(), SinkError> {
+        Ok(())
+    }
 
     /// Starts an item, returning the id that its deltas and its node carry.
     fn begin(&mut self) -> NodeId;
@@ -131,6 +133,15 @@ pub trait TurnSink: Send {
         payload: Payload,
         harness: Option<String>,
     ) -> Result<(), SinkError>;
+}
+
+/// What a turn asks the model for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Ask {
+    /// A response, on the path.
+    Response,
+    /// A summary of the path, which compacts it.
+    Summary,
 }
 
 /// A node that wasn't stored.
