@@ -30,10 +30,10 @@ use std::{
 use anyhow::{Context, anyhow, bail, ensure};
 use lexe_bot_core::{
     api::{
-        BotErrorKind, HomeConfig, LoginCodeRequest, LoginFinishRequest,
-        LoginStartRequest, MailedCode, PutHomeRequest, SealedRecord,
+        BotErrorKind, FlowResponse, HomeConfig, LoginCodeRequest,
+        LoginFinishRequest, LoginStartRequest, MailedCode, PutHomeRequest,
+        SealedRecord,
     },
-    deploy::Origins,
     ids::{AccountNumber, HomeId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, SealedSeed, StretchedPassword},
     log::{Body, Home, HomeKind, REPLICA_EPOCH, Record},
@@ -90,10 +90,19 @@ pub enum SignInBy<'a> {
     Number(AccountNumber),
     Email {
         email: String,
-        /// Asks for the mailed code: the first time with `false`, and again,
-        /// with `true`, after a wrong or expired one.
-        ask_code: &'a mut dyn FnMut(bool) -> anyhow::Result<String>,
+        /// Asks for the mailed code, and again after a wrong or expired one.
+        ask_code: &'a mut dyn FnMut(CodeAsk) -> anyhow::Result<String>,
     },
+}
+
+/// Why a sign-in by email asks for the mailed code.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum CodeAsk {
+    /// The code was just mailed. `mail_kept` if the backend kept the mail
+    /// for reading at [`fake_mail`] and sent none.
+    First { mail_kept: bool },
+    /// The last code was wrong or expired.
+    Again,
 }
 
 impl SignInBy<'_> {
@@ -110,23 +119,17 @@ impl SignInBy<'_> {
     }
 }
 
-/// Where the backend at `backend_url` shows the last mail it sent to
-/// `email`, unless it is prod's, which mails. No route says whether a
-/// backend mails, so its host does: any other, as staging's or a
-/// developer's, keeps its mail for reading instead.
+/// Where the backend at `backend_url` shows the last mail it kept for
+/// `email`.
 pub fn fake_mail(
     backend_url: &str,
     email: &str,
-) -> anyhow::Result<Option<reqwest::Url>> {
+) -> anyhow::Result<reqwest::Url> {
     let base = backend_url.trim_end_matches('/');
     let mut url = reqwest::Url::parse(&format!("{base}/fake/mail"))
         .with_context(|| format!("{backend_url} isn't a URL"))?;
-    let prod = reqwest::Url::parse(Origins::PROD.backend).expect("A URL");
-    if url.host_str() == prod.host_str() {
-        return Ok(None);
-    }
     url.query_pairs_mut().append_pair("to", email);
-    Ok(Some(url))
+    Ok(url)
 }
 
 /// A state directory, locked while `lexebot login` or `logout` works in it,
@@ -619,26 +622,31 @@ mod helpers {
         url: &str,
         email: String,
         stretched: &StretchedPassword,
-        ask_code: &mut dyn FnMut(bool) -> anyhow::Result<String>,
+        ask_code: &mut dyn FnMut(CodeAsk) -> anyhow::Result<String>,
     ) -> anyhow::Result<SealedSeed> {
         let bad_login = || anyhow!("Wrong email or password");
         let request = LoginCodeRequest {
             email: email.clone(),
             auth_secret: stretched.derive_auth_secret(),
         };
-        let flow = match Backend::login_code(url, &request).await {
-            Ok(mailed) => mailed.flow,
-            Err(e) if is_kind(&e, BotErrorKind::BadLogin) =>
-                return Err(bad_login()),
-            Err(e) => return Err(e).context("Failed to mail a code"),
-        };
+        let FlowResponse { flow, mail_kept } =
+            match Backend::login_code(url, &request).await {
+                Ok(mailed) => mailed,
+                Err(e) if is_kind(&e, BotErrorKind::BadLogin) =>
+                    return Err(bad_login()),
+                Err(e) => return Err(e).context("Failed to mail a code"),
+            };
         for asked in 0..SignInBy::CODE_TRIES {
+            let ask = match asked {
+                0 => CodeAsk::First { mail_kept },
+                _ => CodeAsk::Again,
+            };
             let request = LoginFinishRequest::Email {
                 email: email.clone(),
                 auth_secret: stretched.derive_auth_secret(),
                 code: MailedCode {
                     flow: flow.clone(),
-                    code: ask_code(asked > 0)?,
+                    code: ask_code(ask)?,
                 },
             };
             match Backend::login_finish(url, &request).await {

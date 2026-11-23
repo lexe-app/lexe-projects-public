@@ -14,7 +14,9 @@ use super::*;
 use crate::{
     backend::Backend,
     local,
-    login::{self, Found, Leaving, Locked, Login, SignInBy, Unfinished},
+    login::{
+        self, CodeAsk, Found, Leaving, Locked, Login, SignInBy, Unfinished,
+    },
     start::{self, AnotherRuns, MachineConfig, RunLock},
     test_utils::backend::Password,
     vault::Changed,
@@ -644,8 +646,8 @@ async fn login_by_email_takes_a_mailed_code() {
     let password = SecretString::new(PASSWORD.to_owned());
 
     let mut asks = Vec::new();
-    let mut ask_code = |again: bool| {
-        asks.push(again);
+    let mut ask_code = |ask| {
+        asks.push(ask);
         anyhow::Ok(backend.mailed_code(EMAIL).unwrap())
     };
     let by = SignInBy::Email {
@@ -655,7 +657,7 @@ async fn login_by_email_takes_a_mailed_code() {
     let config = login::login(&locked, &options(&backend), by, &password)
         .await
         .unwrap();
-    assert_eq!(asks, [false]);
+    assert_eq!(asks, [CodeAsk::First { mail_kept: true }]);
     assert_eq!(config.account, account.number);
     assert_eq!(backend.login_codes(), 1);
 
@@ -676,8 +678,8 @@ async fn a_wrong_code_is_asked_again() {
     let password = SecretString::new(PASSWORD.to_owned());
 
     let mut asks = Vec::new();
-    let mut ask_code = |again: bool| {
-        asks.push(again);
+    let mut ask_code = |ask| {
+        asks.push(ask);
         anyhow::Ok(match asks.len() {
             1 => WRONG_CODE.to_owned(),
             _ => backend.mailed_code(EMAIL).unwrap(),
@@ -690,7 +692,7 @@ async fn a_wrong_code_is_asked_again() {
     let config = login::login(&locked, &options(&backend), by, &password)
         .await
         .unwrap();
-    assert_eq!(asks, [false, true]);
+    assert_eq!(asks, [CodeAsk::First { mail_kept: true }, CodeAsk::Again]);
     assert_eq!(config.account, account.number);
 }
 
@@ -760,10 +762,10 @@ async fn a_bad_email_login_asks_for_no_code() {
     assert_eq!(backend.mailed_code(EMAIL), None);
 }
 
-/// A backend that sends no mail, any but lexe.bot's, shows the last mail to
-/// an address at `/fake/mail`, the address encoded whole.
+/// A backend shows the mail it kept for an address at `/fake/mail`, the
+/// address encoded whole.
 #[test]
-fn only_lexe_bots_backend_mails() {
+fn fake_mail_names_the_whole_address() {
     let fake_mail = |url| login::fake_mail(url, "a+b@c.co").unwrap();
     for (backend, mail) in [
         (
@@ -775,10 +777,9 @@ fn only_lexe_bots_backend_mails() {
             "http://localhost:8080/fake/mail?to=a%2Bb%40c.co",
         ),
     ] {
-        let url = fake_mail(backend).unwrap();
+        let url = fake_mail(backend);
         assert_eq!(url.as_str(), mail);
         let (_, to) = url.query_pairs().find(|(key, _)| key == "to").unwrap();
         assert_eq!(to, "a+b@c.co");
     }
-    assert_eq!(fake_mail("https://app.lexe.bot"), None);
 }

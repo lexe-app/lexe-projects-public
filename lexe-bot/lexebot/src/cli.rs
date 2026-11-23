@@ -32,7 +32,9 @@ use crate::{
     local::{
         self, About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli,
     },
-    login::{self, Found, Leaving, Locked, Login, SignInBy, Unfinished},
+    login::{
+        self, CodeAsk, Found, Leaving, Locked, Login, SignInBy, Unfinished,
+    },
     memory,
     proxy::State,
     service::{Service, Unit},
@@ -280,11 +282,13 @@ pub async fn login(
             let password = helpers::ask_password()?;
             let config = if who.contains('@') {
                 let fake_mail = login::fake_mail(backend_url, &who)?;
-                let mut ask_code = |again: bool| {
-                    if again {
-                        println!("Wrong or expired code.");
-                    } else if let Some(url) = &fake_mail {
-                        println!("This server sends no mail; read it at {url}");
+                let mut ask_code = |ask| {
+                    match ask {
+                        CodeAsk::First { mail_kept: true } => println!(
+                            "This server sends no mail; read it at {fake_mail}"
+                        ),
+                        CodeAsk::First { mail_kept: false } => (),
+                        CodeAsk::Again => println!("Wrong or expired code."),
                     }
                     helpers::ask("Code from your email: ")
                 };
