@@ -81,6 +81,17 @@ pub struct Epochs {
     pub append: u32,
 }
 
+impl Epochs {
+    /// The epochs of a log that every route says is of `epoch`.
+    pub fn all(epoch: u32) -> Self {
+        Self {
+            read: epoch,
+            live: epoch,
+            append: epoch,
+        }
+    }
+}
+
 /// What the routes share.
 struct Fake {
     inner: Mutex<Inner>,
@@ -482,6 +493,11 @@ impl FakeBackend {
     /// reset the account's data.
     pub fn set_epochs(&self, epochs: Epochs) {
         *self.state.epochs.lock().unwrap() = epochs;
+    }
+
+    /// The log's epoch, as each route says it.
+    pub fn epochs(&self) -> Epochs {
+        *self.state.epochs.lock().unwrap()
     }
 
     /// Sends `messages` first on a live socket, after its epoch, the next

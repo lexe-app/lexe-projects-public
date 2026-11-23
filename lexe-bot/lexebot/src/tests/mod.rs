@@ -59,7 +59,7 @@ use crate::{
     start::{AnotherRuns, Start, TOOL_SERVER_PORT},
     test_utils::{
         self, Account, Device, EndpointWiring, TapWiring, TestWiring,
-        backend::FakeBackend,
+        backend::{Epochs, FakeBackend},
     },
     vault::VaultKind,
 };
@@ -84,10 +84,17 @@ struct World {
 
 impl World {
     async fn new(kind: HomeKind) -> Self {
+        Self::of_epoch(kind, 0).await
+    }
+
+    /// A world whose log is of `epoch`, as a reset leaves it.
+    async fn of_epoch(kind: HomeKind, epoch: u32) -> Self {
         crate::install_crypto();
         let backend = FakeBackend::start().await;
+        backend.set_epochs(Epochs::all(epoch));
         let account = Account::new();
         let mut device = Device::new(&account);
+        device.epoch = epoch;
         let home = HomeId::from_rng(&mut SysRng::new());
         device.add_home(&backend, home, kind, "Home");
         let dir = tempfile::tempdir().unwrap();

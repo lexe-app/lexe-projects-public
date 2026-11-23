@@ -3,6 +3,8 @@
 
 use std::{collections::BTreeSet, fs, future, path::Path};
 
+use lexe_bot_core::log::model::DropCause;
+
 use super::*;
 use crate::{
     backend::Backend,
@@ -165,6 +167,41 @@ async fn a_home_meeting_another_epoch_stops_but_stays_up() {
         before_end(&mut run, wait).await;
         assert_eq!(fs::read(&replica).unwrap(), kept, "{met:?}");
         assert_eq!(world.backend.log().len(), logged + 1, "{met:?}");
+    }
+}
+
+/// A home whose replica is empty, as on its first start, takes the epoch of
+/// the log it first reads: it writes in it, and drops a record of another
+/// though a device signed it. A machine home stamps its replica with it,
+/// and holds it after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_replica_takes_the_epoch_it_reads() {
+    for kind in [HomeKind::Machine, HomeKind::Cloud] {
+        let mut world = World::of_epoch(kind, 3).await;
+        let replica = world.dir.path().join(MachineFiles::REPLICA);
+        for start in ["first", "again"] {
+            let (running, _) = world.start(vec![vec![say("Hello")]]).await;
+            let re = world.new_chat(chat_id(), "Hi");
+            world.answered(re).await;
+            if kind == HomeKind::Machine {
+                let stamp = fs::read(&replica).unwrap();
+                assert_eq!(stamp[52..56], 3u32.to_be_bytes(), "{start}");
+            }
+
+            world.device.epoch = 4;
+            world.new_chat(chat_id(), "Of another epoch");
+            world.device.epoch = 3;
+            let seq = world.backend.log().len() as u64;
+            let log = &running.home.log;
+            let dropped = |_: &Model| {
+                let last =
+                    log.read(|model| model.dropped().last.back().copied());
+                (last == Some((seq, DropCause::Epoch))).then_some(())
+            };
+            world.until("the record dropped", dropped).await;
+            running.stop().await;
+        }
+        assert_eq!(world.model().dropped().count, 2, "{kind:?}");
     }
 }
 

@@ -18,7 +18,7 @@ use crate::{
         self, CodeAsk, Found, Leaving, Locked, Login, SignInBy, Unfinished,
     },
     start::{self, AnotherRuns, MachineConfig, RunLock},
-    test_utils::backend::Password,
+    test_utils::backend::{Epochs, Password},
     vault::Changed,
 };
 
@@ -127,6 +127,46 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     .await
     .unwrap();
     assert_eq!(backend.login_codes(), 0);
+}
+
+/// Login joins a log of another epoch than 0, as a reset leaves it, and
+/// writes its home's record in that epoch; so does logout, retiring it.
+#[tokio::test(flavor = "multi_thread")]
+async fn login_writes_in_the_logs_epoch() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    backend.set_epochs(Epochs::all(2));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let password = SecretString::new(PASSWORD.to_owned());
+    let locked = lock(&dir);
+    let config = login::login(
+        &locked,
+        &options(&backend),
+        SignInBy::Number(account.number),
+        &password,
+    )
+    .await
+    .unwrap();
+    let epochs = || {
+        let records = test_utils::records(&backend, &account);
+        records
+            .iter()
+            .map(|record| record.epoch)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(epochs(), [2]);
+    let model = test_utils::model(&backend, &account);
+    assert!(model.home(&config.home).is_some());
+
+    let leaving = Leaving::read(&locked).await.unwrap();
+    let retiring = leaving.check(&password).await.unwrap();
+    assert!(retiring.retire().await.unwrap());
+    assert_eq!(epochs(), [2, 2]);
+    let model = test_utils::model(&backend, &account);
+    assert!(model.home(&config.home).unwrap().retired);
 }
 
 /// Logout retires only a machine home that the log names with this

@@ -39,7 +39,7 @@ use lexe_bot_core::{
     ids::{ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
-        Body, REPLICA_EPOCH, REPLICA_VERSION, Record, RecordRef, SignedRecord,
+        Body, REPLICA_VERSION, Record, RecordRef, SignedRecord,
         model::{Model, NotApplied, Rejection},
     },
     mark::Mark,
@@ -161,11 +161,16 @@ pub struct Unauthentic {
 impl Seen {
     fn new(
         account_pk: ed25519::PublicKey,
+        epoch: Option<u32>,
         mark: Option<(u64, [u8; 32])>,
         chain: Option<Chain>,
     ) -> Self {
+        let model = match epoch {
+            Some(epoch) => Model::new(account_pk, epoch),
+            None => Model::awaiting_epoch(account_pk),
+        };
         Self {
-            model: Model::new(account_pk, REPLICA_EPOCH),
+            model,
             moves: BTreeMap::new(),
             changed: BTreeMap::new(),
             last: None,
@@ -285,17 +290,16 @@ impl HomeLog {
             last: Mark::START,
             unchecked: Some(Vec::new()),
         });
+        let (epoch, mark) = replica
+            .as_ref()
+            .map_or((None, None), |replica| (replica.epoch, replica.mark));
         let log = Self {
             me,
             signer,
             key,
             backend,
             checked: watch::channel(chain.is_none()).0,
-            seen: RwLock::new(Seen::new(
-                account_pk,
-                replica.as_ref().and_then(|replica| replica.mark),
-                chain,
-            )),
+            seen: RwLock::new(Seen::new(account_pk, epoch, mark, chain)),
             applied: watch::channel(0).0,
             writes,
             writer: Mutex::new(Some(writer)),
@@ -325,6 +329,11 @@ impl HomeLog {
     /// Reads the model. `f` must not block.
     pub fn read<T>(&self, f: impl FnOnce(&Model) -> T) -> T {
         f(&self.seen.read().unwrap().model)
+    }
+
+    /// The log's epoch, which it reads as it opens.
+    pub fn epoch(&self) -> u32 {
+        self.read(Model::epoch).expect("An open log read its epoch")
     }
 
     /// Reads the model, and each chat's latest head move. `f` must not
@@ -675,7 +684,7 @@ impl HomeLog {
     ) -> Result<Vec<SealedRecord>, TooLong> {
         let mut rng = SysRng::new();
         let at = time::now_ms();
-        let epoch = self.read(Model::epoch).unwrap_or(REPLICA_EPOCH);
+        let epoch = self.epoch();
         (first_n..)
             .zip(bodies)
             .map(|(n, body)| {
@@ -746,7 +755,7 @@ impl HomeLog {
         sealed: Vec<SealedRecord>,
         ns: &Range<u64>,
     ) -> Result<(), AppendError> {
-        let epoch = self.read(Model::epoch).unwrap_or(REPLICA_EPOCH);
+        let epoch = self.epoch();
         let mut backoff = Backoff::new();
         let mut failing_since = None;
         let mut stuck = None;
@@ -862,16 +871,25 @@ impl HomeLog {
         Ok(message)
     }
 
-    /// Checks that the log's epoch, as the backend `said`, is the replica's.
+    /// Checks that the log's epoch, as the backend `said`, is the replica's,
+    /// or makes it the replica's if the replica is empty and has none.
     /// Another means a later release reset the account's data, which only an
     /// update can follow: the home reads and writes nothing more, and keeps
     /// its replica.
     fn check_epoch(&self, said: u32) -> Result<(), BackendError> {
-        let epoch = self.read(Model::epoch).unwrap_or(REPLICA_EPOCH);
-        if said == epoch {
+        let mut seen = self.seen.write().unwrap();
+        if seen.model.adopt(said)
+            && let Some(replica) = &self.replica
+            && let Err(error) = replica.lock().unwrap().stamp_epoch(said)
+        {
+            tracing::warn!("Failed to keep the log's epoch {said}: {error}");
+        }
+        let epoch = seen.model.epoch();
+        drop(seen);
+        if epoch == Some(said) {
             return Ok(());
         }
-        tracing::error!("The log's epoch is {said}, not {epoch}");
+        tracing::error!("The log's epoch is {said}, not {epoch:?}");
         self.backend.note_reset();
         Err(BackendError::OtherEpoch)
     }
@@ -1119,6 +1137,19 @@ pub struct Replica {
     /// The last entry of the replica this one replaced, if it was rebuilt:
     /// its sequence number and its ciphertext's hash.
     mark: Option<(u64, [u8; 32])>,
+    /// The log's epoch, as the stamp names it. `None` while the replica is
+    /// empty and unstamped, until the log is first read.
+    epoch: Option<u32>,
+}
+
+/// A replica's stamp, as read.
+struct Stamp {
+    /// The [`REPLICA_VERSION`] of the reader that laid the replica out.
+    version: u32,
+    /// As [`Replica::mark`].
+    mark: Option<(u64, [u8; 32])>,
+    /// The log's epoch, which a stamp from before epochs doesn't name.
+    epoch: Option<u32>,
 }
 
 /// What the replica keeps of a record.
@@ -1148,89 +1179,148 @@ impl Replica {
     /// Set in an entry's length if it is a hash alone.
     const HASH_ONLY: u32 = 1 << 31;
 
-    /// What starts a stamped replica. A reader from before stamps takes it
-    /// for an entry out of order, so drops the file and reads the log again.
-    const MAGIC: [u8; 8] = *b"lexe-bot";
+    /// What starts a stamped replica. A reader from before stamps, or one
+    /// from before epochs, whose stamps start with
+    /// [`Self::MAGIC_BEFORE_EPOCHS`], takes it for an entry out of order, so
+    /// drops the file and reads the log again.
+    const MAGIC: [u8; 8] = *b"lexebot2";
+    const MAGIC_BEFORE_EPOCHS: [u8; 8] = *b"lexe-bot";
     /// The stamp: [`Self::MAGIC`], the [`REPLICA_VERSION`] of the reader
-    /// that laid the replica out, then the mark, its sequence number (0 for
-    /// none) and hash, big-endian.
-    const STAMP_LEN: usize = 8 + 4 + 8 + 32;
+    /// that laid the replica out, the mark, its sequence number (0 for none)
+    /// and hash, then the log's epoch, big-endian.
+    const STAMP_LEN: usize = 8 + 4 + 8 + 32 + 4;
+    /// The length of a stamp from before epochs.
+    const STAMP_LEN_BEFORE_EPOCHS: usize = Self::STAMP_LEN - 4;
 
     /// Opens the replica at `path`, keeping its entries from sequence
     /// number 1 on, up to the first that doesn't follow or is torn. One
     /// that a reader of another [`REPLICA_VERSION`] laid out is dropped,
-    /// keeping its last entry as the mark.
+    /// keeping its last entry as the mark. One that holds nothing is left
+    /// empty and unstamped until it [stamps its epoch](Self::stamp_epoch).
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut data = Vec::new();
         if let Ok(mut file) = File::open(path) {
             file.read_to_end(&mut data)?;
         }
-        // compat: Replicas from before stamps are version 1's.
-        let (version, mut mark, mut start) = match Self::stamp(&data) {
-            Some((version, mark)) => (version, mark, Self::STAMP_LEN),
-            None => (1, None, 0),
+        // compat: Replicas from before stamps are version 1's, and those
+        // from before epochs are of epoch 0, unless they hold nothing.
+        let unstamped = Stamp {
+            version: 1,
+            mark: None,
+            epoch: None,
         };
-        if data.is_empty() || version != REPLICA_VERSION {
-            // Of a layout this build knows, the last entry is the mark.
-            if version < REPLICA_VERSION {
-                let (entries, _) = Self::entries(&data[start..]);
-                let last =
-                    entries.last().map(|(seq, kept)| (*seq, kept.hash()));
-                mark = mark.into_iter().chain(last).max_by_key(|(seq, _)| *seq);
-            }
-            data = Self::restamp(path, mark)?;
-            start = Self::STAMP_LEN;
-        }
-        let (entries, read) = Self::entries(&data[start..]);
+        let (stamp, start) = Self::stamp(&data).unwrap_or((unstamped, 0));
+        let Stamp {
+            version,
+            mut mark,
+            epoch,
+        } = stamp;
+        let (mut entries, read) = Self::entries(&data[start..]);
+        let holds = mark.is_some() || !entries.is_empty();
+        let epoch = epoch.or(holds.then_some(0));
 
+        let len = match epoch {
+            None => 0,
+            Some(epoch) if version != REPLICA_VERSION => {
+                // Of a layout this build knows, the last entry is the mark.
+                if version < REPLICA_VERSION {
+                    let last =
+                        entries.last().map(|(seq, kept)| (*seq, kept.hash()));
+                    mark = mark
+                        .into_iter()
+                        .chain(last)
+                        .max_by_key(|(seq, _)| *seq);
+                }
+                entries.clear();
+                Self::restamp(path, mark, epoch, &[])?;
+                Self::STAMP_LEN
+            }
+            Some(epoch) => {
+                // compat: One from before epochs is stamped again, with
+                // its entries.
+                if start != Self::STAMP_LEN {
+                    let kept = &data[start..start + read];
+                    Self::restamp(path, mark, epoch, kept)?;
+                }
+                Self::STAMP_LEN + read
+            }
+        };
         let file =
             helpers::private(OpenOptions::new().create(true).append(true))
                 .open(path)?;
-        let len = (start + read) as u64;
+        let len = len as u64;
         file.set_len(len)?;
         Ok(Self {
             file,
             len,
             entries,
             mark,
+            epoch,
         })
     }
 
-    /// The version and mark in `data`'s stamp, if it starts with one.
-    fn stamp(data: &[u8]) -> Option<(u32, Option<(u64, [u8; 32])>)> {
-        let stamp = data.get(..Self::STAMP_LEN)?.strip_prefix(&Self::MAGIC)?;
-        let (version, mark) = stamp.split_first_chunk::<4>()?;
-        let (seq, hash) = mark.split_first_chunk::<8>()?;
+    /// The stamp `data` starts with, if any, and its length.
+    fn stamp(data: &[u8]) -> Option<(Stamp, usize)> {
+        let (magic, rest) = data.split_first_chunk::<8>()?;
+        let (version, rest) = rest.split_first_chunk::<4>()?;
+        let (seq, rest) = rest.split_first_chunk::<8>()?;
+        let (hash, rest) = rest.split_first_chunk::<32>()?;
+        let (epoch, len) = if *magic == Self::MAGIC {
+            let (epoch, _) = rest.split_first_chunk::<4>()?;
+            (Some(u32::from_be_bytes(*epoch)), Self::STAMP_LEN)
+        } else if *magic == Self::MAGIC_BEFORE_EPOCHS {
+            (None, Self::STAMP_LEN_BEFORE_EPOCHS)
+        } else {
+            return None;
+        };
         let seq = u64::from_be_bytes(*seq);
-        let hash = <[u8; 32]>::try_from(hash).ok()?;
-        Some((
-            u32::from_be_bytes(*version),
-            (seq > 0).then_some((seq, hash)),
-        ))
+        let stamp = Stamp {
+            version: u32::from_be_bytes(*version),
+            mark: (seq > 0).then_some((seq, *hash)),
+            epoch,
+        };
+        Some((stamp, len))
     }
 
-    /// Replaces the replica at `path` with one of this build's, empty but
-    /// for its stamp, as one: what it now holds.
-    fn restamp(
-        path: &Path,
-        mark: Option<(u64, [u8; 32])>,
-    ) -> io::Result<Vec<u8>> {
+    /// This build's stamp, of `mark` and `epoch`.
+    fn stamp_bytes(mark: Option<(u64, [u8; 32])>, epoch: u32) -> Vec<u8> {
         let (seq, hash) = mark.unwrap_or_default();
-        let stamp = [
+        [
             &Self::MAGIC[..],
             &REPLICA_VERSION.to_be_bytes(),
             &seq.to_be_bytes(),
             &hash,
+            &epoch.to_be_bytes(),
         ]
-        .concat();
+        .concat()
+    }
+
+    /// Replaces the replica at `path` with one of this build's, of `mark`
+    /// and `epoch`, holding `entries`.
+    fn restamp(
+        path: &Path,
+        mark: Option<(u64, [u8; 32])>,
+        epoch: u32,
+        entries: &[u8],
+    ) -> io::Result<()> {
         let new = path.with_extension("new");
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
         let mut file = helpers::private(&mut options).open(&new)?;
-        file.write_all(&stamp)?;
+        file.write_all(&Self::stamp_bytes(mark, epoch))?;
+        file.write_all(entries)?;
         file.sync_all()?;
-        std::fs::rename(&new, path)?;
-        Ok(stamp)
+        std::fs::rename(&new, path)
+    }
+
+    /// Stamps the empty replica with `epoch`, the log's, once read. A torn
+    /// stamp is no stamp, which leaves the replica empty when it opens.
+    fn stamp_epoch(&mut self, epoch: u32) -> io::Result<()> {
+        let stamp = Self::stamp_bytes(None, epoch);
+        self.file.write_all(&stamp)?;
+        self.len = stamp.len() as u64;
+        self.epoch = Some(epoch);
+        Ok(())
     }
 
     /// The entries in `data` from sequence number 1 on, up to the first
@@ -1276,6 +1366,10 @@ impl Replica {
     }
 
     fn append(&mut self, seq: u64, kept: &Kept) -> io::Result<()> {
+        // Unstamped, it would open as a replica from before epochs.
+        if self.epoch.is_none() {
+            return Err(io::Error::other("The replica has no epoch yet"));
+        }
         let (body, flag) = match kept {
             Kept::Record(data) => (data.as_slice(), 0),
             Kept::Hash(hash) => (hash.as_slice(), Self::HASH_ONLY),
@@ -1327,7 +1421,7 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::fs;
+    use std::{fs, slice};
 
     use lexe_bot_core::log::samples::Sample;
 
@@ -1382,6 +1476,7 @@ mod test {
         let path = dir.path().join("replica");
         let mut replica = Replica::open(&path).unwrap();
         assert!(replica.take_entries().is_empty());
+        replica.stamp_epoch(0).unwrap();
         let one = Kept::Record(b"one".to_vec());
         let two = Kept::Hash([2; 32]);
         replica.append(1, &one).unwrap();
@@ -1432,7 +1527,7 @@ mod test {
         let stamped = [
             &Replica::MAGIC[..],
             &older.to_be_bytes(),
-            &[0; 40],
+            &[0; 44],
             &unstamped,
         ]
         .concat();
@@ -1500,10 +1595,55 @@ mod test {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("replica");
         let mut replica = Replica::open(&path).unwrap();
+        replica.stamp_epoch(0).unwrap();
         replica.append(1, &Kept::Record(b"one".to_vec())).unwrap();
         drop(replica);
 
         assert!(v1_open(&path).is_empty());
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    }
+
+    /// A replica that a reader from before epochs stamped, or one from
+    /// before stamps, is of epoch 0 if it holds anything, and keeps its
+    /// entries under this build's stamp. One that holds nothing has no
+    /// epoch: it is emptied, and keeps nothing until it is stamped with one.
+    #[test]
+    fn a_replica_from_before_epochs_is_of_epoch_0() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica");
+        let one = (1, Kept::Record(b"one".to_vec()));
+        let entry = [&1u64.to_be_bytes()[..], &3u32.to_be_bytes(), b"one"];
+        let entry = entry.concat();
+        // Its magic, version 1, and no mark.
+        let stamp = [&b"lexe-bot"[..], &1u32.to_be_bytes(), &[0; 40]].concat();
+
+        for kept in [[&stamp[..], &entry[..]].concat(), entry.clone()] {
+            fs::write(&path, &kept).unwrap();
+            let mut replica = Replica::open(&path).unwrap();
+            assert_eq!(replica.epoch, Some(0));
+            assert_eq!(replica.take_entries(), slice::from_ref(&one));
+            drop(replica);
+
+            let data = fs::read(&path).unwrap();
+            let (stamp, entries) = data.split_at(Replica::STAMP_LEN);
+            assert_eq!(stamp[..8], *b"lexebot2");
+            assert_eq!(stamp[52..], 0u32.to_be_bytes());
+            assert_eq!(entries, entry);
+            let mut replica = Replica::open(&path).unwrap();
+            assert_eq!(replica.epoch, Some(0));
+            assert_eq!(replica.take_entries(), slice::from_ref(&one));
+        }
+
+        fs::write(&path, &stamp).unwrap();
+        let mut replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.epoch, None);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        replica.append(1, &one.1).unwrap_err();
+        replica.stamp_epoch(3).unwrap();
+        replica.append(1, &one.1).unwrap();
+        drop(replica);
+        let mut replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.epoch, Some(3));
+        assert_eq!(replica.take_entries(), [one]);
     }
 }

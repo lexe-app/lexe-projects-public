@@ -165,6 +165,8 @@ impl Default for Account {
 /// A device of the account, which writes straight into the fake's log.
 pub struct Device {
     pub writer: WriterId,
+    /// The log's epoch, which it writes in.
+    pub epoch: u32,
     key: LogKey,
     /// Signs its records: the account key, unless it writes as a home.
     signer: ed25519::KeyPair,
@@ -196,6 +198,7 @@ impl Device {
         backend: &FakeBackend,
     ) -> Self {
         let mut device = Self::as_home(account, home, kind);
+        device.epoch = backend.epochs().append;
         let written = records(backend, account).into_iter();
         let mine = written.filter(|record| record.writer == device.writer);
         device.n = mine.map(|record| record.n + 1).max().unwrap_or(0);
@@ -210,6 +213,7 @@ impl Device {
     ) -> Self {
         Self {
             writer,
+            epoch: 0,
             key: account.log_key(),
             signer,
             agent: account.agent_secret(),
@@ -221,7 +225,7 @@ impl Device {
     pub fn seal(&mut self, body: Body) -> (RecordRef, SealedRecord) {
         let record = Record {
             v: Record::VERSION,
-            epoch: 0,
+            epoch: self.epoch,
             writer: self.writer,
             n: self.n,
             at: crate::time::now_ms(),
@@ -254,7 +258,7 @@ impl Device {
         };
         let record = json!({
             "v": Record::VERSION,
-            "epoch": 0,
+            "epoch": self.epoch,
             "writer": re.writer,
             "n": re.n,
             "at": crate::time::now_ms(),
@@ -303,7 +307,8 @@ pub fn records(backend: &FakeBackend, account: &Account) -> Vec<Record> {
 /// The fake's log read into a model, and the records it accepted.
 fn read(backend: &FakeBackend, account: &Account) -> (Model, Vec<Record>) {
     let key = account.log_key();
-    let mut model = Model::new(*account.account_key().public_key(), 0);
+    let account_pk = *account.account_key().public_key();
+    let mut model = Model::new(account_pk, backend.epochs().read);
     let mut accepted = Vec::new();
     for entry in backend.log() {
         match key.open_record(&entry.data.0) {

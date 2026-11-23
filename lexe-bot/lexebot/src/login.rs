@@ -36,7 +36,7 @@ use lexe_bot_core::{
     },
     ids::{AccountNumber, HomeId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, SealedSeed, StretchedPassword},
-    log::{Body, Home, HomeKind, REPLICA_EPOCH, Record},
+    log::{Body, Home, HomeKind, Record},
     seal::LogKey,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -378,9 +378,10 @@ pub struct Retiring {
     home: HomeId,
     /// Signed in with the account key.
     backend: Backend,
-    /// The record that retires it, under the name it has now, unless the
-    /// log doesn't name it, or retired it already.
-    retired: Option<SealedRecord>,
+    /// The record that retires it, under the name it has now, and the log's
+    /// epoch it is written in, unless the log doesn't name the home, or
+    /// retired it already.
+    retired: Option<(u32, SealedRecord)>,
 }
 
 impl Leaving {
@@ -414,7 +415,9 @@ impl Leaving {
             kept => (kept, false),
         };
         let named = match &kept {
-            Ok(kept) if !changed => helpers::named(&config, &kept.secret).await,
+            Ok(kept) if !changed => helpers::named(&config, &kept.secret)
+                .await
+                .map(|(_, home)| home),
             _ => Ok(None),
         };
         let deleted = named.as_ref().is_err_and(backend::says_deleted);
@@ -443,7 +446,7 @@ impl Leaving {
         })?;
         let (account_key, secret) = helpers::unlocked(config, password).await?;
         helpers::ensure_same(kept, &secret)?;
-        let record = helpers::named(config, &secret).await?;
+        let (epoch, record) = helpers::named(config, &secret).await?;
         if let Some(home) = &record {
             ensure!(
                 *home.home_kind == HomeKind::Machine,
@@ -463,7 +466,8 @@ impl Leaving {
                     ..home
                 });
                 let log_key = secret.derive_log_key();
-                helpers::seal_as_device(&account_key, &log_key, retired)
+                helpers::seal_as_device(&account_key, &log_key, epoch, retired)
+                    .map(|sealed| (epoch, sealed))
             })
             .transpose()?;
         Ok(Retiring {
@@ -489,10 +493,10 @@ impl Retiring {
     /// Retires the home in the log, as a device, if the log names it and it
     /// isn't retired yet; returns whether it did.
     pub async fn retire(&self) -> anyhow::Result<bool> {
-        let Some(sealed) = &self.retired else {
+        let Some((epoch, sealed)) = &self.retired else {
             return Ok(false);
         };
-        helpers::append(&self.backend, sealed.clone()).await?;
+        helpers::append(&self.backend, *epoch, sealed.clone()).await?;
         Ok(true)
     }
 
@@ -724,11 +728,11 @@ mod helpers {
     }
 
     /// Tells the backend of `unfinished`'s home, then writes its `home`
-    /// record, so that the log names only homes the backend routes to; then
-    /// `config.json`, which ends the login. A login `resumed` reads the log
-    /// first, and is done if it has the record. A failure the backend surely
-    /// refused undoes the login, as nothing names the home then; any other
-    /// leaves it for [`finish`].
+    /// record in the log's epoch, so that the log names only homes the
+    /// backend routes to; then `config.json`, which ends the login. A login
+    /// `resumed` reads the log first, and is done if it has the record. A
+    /// failure the backend surely refused undoes the login, as nothing names
+    /// the home then; any other leaves it for [`finish`].
     pub(super) async fn add(
         locked: &Locked,
         unfinished: &Unfinished,
@@ -746,9 +750,16 @@ mod helpers {
             retired: false,
             rest: Map::new(),
         };
+        let read = match resumed {
+            true => named(config, &kept.secret).await,
+            false => log_epoch(config, &kept.secret)
+                .await
+                .map(|epoch| (epoch, None)),
+        };
+        let (epoch, named) = read.map_err(unfinished_error)?;
         let log_key = kept.secret.derive_log_key();
-        let sealed =
-            seal_as_device(&account_key, &log_key, Body::Home(record.clone()))?;
+        let body = Body::Home(record.clone());
+        let sealed = seal_as_device(&account_key, &log_key, epoch, body)?;
         let backend = Backend::new(&config.backend_url, account_key);
         let put = PutHomeRequest {
             kind: HomeKind::Machine,
@@ -756,11 +767,6 @@ mod helpers {
         };
 
         let added = async {
-            let named = match resumed {
-                true =>
-                    named(config, &kept.secret).await.map_err(Failed::Other)?,
-                false => None,
-            };
             match named {
                 Some(named) if named.pk == record.pk => Ok(()),
                 Some(_) => Err(Failed::Other(anyhow!(
@@ -768,7 +774,7 @@ mod helpers {
                 ))),
                 None => {
                     backend.put_home(home, &put).await?;
-                    backend.append(REPLICA_EPOCH, vec![sealed]).await?;
+                    backend.append(epoch, vec![sealed]).await?;
                     Ok(())
                 }
             }
@@ -833,12 +839,12 @@ mod helpers {
         )
     }
 
-    /// The `home` record of `config`'s home in the log, read with its
-    /// account's `secret`, if the log has one.
+    /// The log's epoch, and the `home` record of `config`'s home in it, if
+    /// any, read with its account's `secret`.
     pub(super) async fn named(
         config: &HomeConfig,
         secret: &AgentSecret,
-    ) -> anyhow::Result<Option<Home>> {
+    ) -> anyhow::Result<(u32, Option<Home>)> {
         let id = config.home;
         let agent =
             Backend::new(&config.backend_url, secret.derive_agent_key_pair());
@@ -855,7 +861,18 @@ mod helpers {
         )
         .await
         .context("Failed to read the log")?;
-        Ok(log.read(|model| model.home(&id).cloned()))
+        Ok((log.epoch(), log.read(|model| model.home(&id).cloned())))
+    }
+
+    /// The epoch of `config`'s account's log, read with its `secret`.
+    pub(super) async fn log_epoch(
+        config: &HomeConfig,
+        secret: &AgentSecret,
+    ) -> anyhow::Result<u32> {
+        let agent =
+            Backend::new(&config.backend_url, secret.derive_agent_key_pair());
+        let read = agent.read(0, 1).await.context("Failed to read the log")?;
+        Ok(read.epoch)
     }
 
     /// Removes what a login that failed before the backend heard of its
@@ -886,10 +903,11 @@ mod helpers {
 
     pub(super) async fn append(
         backend: &Backend,
+        epoch: u32,
         sealed: SealedRecord,
     ) -> anyhow::Result<()> {
         backend
-            .append(REPLICA_EPOCH, vec![sealed])
+            .append(epoch, vec![sealed])
             .await
             .context("Failed to write to the log")?;
         Ok(())
@@ -925,17 +943,19 @@ mod helpers {
         Ok(Some(unfinished))
     }
 
-    /// `body` as the first record of a new device, signed with the account
-    /// key, as a device writes `home` records.
+    /// `body` as the first record of a new device, in the log's epoch
+    /// `epoch`, signed with the account key, as a device writes `home`
+    /// records.
     pub(super) fn seal_as_device(
         account_key: &ed25519::KeyPair,
         log_key: &LogKey,
+        epoch: u32,
         body: Body,
     ) -> anyhow::Result<SealedRecord> {
         let mut rng = SysRng::new();
         let record = Record {
             v: Record::VERSION,
-            epoch: REPLICA_EPOCH,
+            epoch,
             writer: WriterId::from_rng(&mut rng),
             n: 0,
             at: time::now_ms(),
