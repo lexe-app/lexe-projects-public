@@ -70,9 +70,8 @@ pub trait ConnectionSource: Send + Sync {
     /// The home's connections that the log doesn't show disconnected.
     fn connections(&self) -> Vec<Connection>;
 
-    /// Waits for the home's connections to start, at most
-    /// [`Connections::START_WAIT`]. Until they have, [`Self::access_token`]
-    /// says they are starting.
+    /// Waits a bounded time for the home's connections to start. Until they
+    /// have, [`Self::access_token`] says they are starting.
     async fn ready(&self);
 
     /// A live access token for `connection`, refreshed if it has less than
