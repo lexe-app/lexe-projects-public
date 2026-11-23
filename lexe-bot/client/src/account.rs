@@ -287,6 +287,10 @@ pub(crate) struct LiveItem {
     /// When its run went idle without the log having it, in unix
     /// milliseconds: it goes [`AccountState::LIVE_GRACE_MS`] later.
     pub idle_since: Option<u64>,
+    /// The last record this device had read when the item began. A home
+    /// may stream a turn's reply before it writes the turn's messages, which
+    /// the log had by then.
+    pub after: u64,
 }
 
 /// What the replica keeps of a record, by the model's verdict.
@@ -372,6 +376,8 @@ pub(crate) struct Unanswered<'a> {
     /// When its writer wrote it, as its record says, whether the log has
     /// it yet or only this device's outbox.
     pub at: u64,
+    /// Its sequence number, once the log has it.
+    pub seq: Option<u64>,
     /// For a turn's request, the user node that names it, once written.
     pub user_node: Option<NodeId>,
 }
@@ -683,6 +689,7 @@ impl AccountState {
                     Some(lexebot) => self.lexebots.insert(home, lexebot),
                     None => self.lexebots.remove(&home),
                 };
+                let halts = halted.is_some();
                 match halted {
                     Some(why) => self.halts.insert(home, why),
                     None => self.halts.remove(&home),
@@ -698,6 +705,11 @@ impl AccountState {
                 let chats = self.model.chats().filter(|c| c.home == home);
                 for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
                     self.runs.remove(&chat);
+                    // A halted home writes nothing more, so the log will
+                    // never have what it streamed.
+                    if halts {
+                        self.forget_live(chat);
+                    }
                 }
                 for run in runs {
                     if ours(self, &run.chat) {
@@ -711,11 +723,12 @@ impl AccountState {
                 field,
                 text,
             } => {
-                // Drop deltas still in flight for a chat no longer open, and
-                // late ones for an item the log has.
+                // Drop deltas still in flight for a chat no longer open, late
+                // ones for an item the log has, and a halted home's.
                 if !ours(self, &chat)
                     || self.open != Some(chat)
                     || self.model.node(&item).is_some()
+                    || self.halts.contains_key(&home)
                 {
                     return;
                 }
@@ -732,6 +745,7 @@ impl AccountState {
                             finished: false,
                             answered: false,
                             idle_since: None,
+                            after: self.model.seq(),
                         });
                         self.live.last_mut().expect("Just pushed")
                     }
@@ -949,6 +963,7 @@ impl AccountState {
             chat: pending.chat,
             request: &pending.request,
             at: pending.at,
+            seq: Some(pending.seq),
             user_node: pending.user_node,
         });
         let outbox = self.outbox.iter().map(|mine| &mine.record);
@@ -964,6 +979,7 @@ impl AccountState {
                 chat: chat.or(request.creates()),
                 request,
                 at: record.at,
+                seq: None,
                 user_node: None,
             }),
             _ => None,

@@ -1,5 +1,6 @@
-//! A chat's blocks: its path from the log, then what its home streams, then
-//! the messages sent and not yet in it.
+//! A chat's blocks: its path from the log, then what its home streams and
+//! the messages sent and not yet in it, each message before the items that
+//! began once the log had it.
 //!
 //! Keys: a node's block is keyed by the node's id, which a streamed item
 //! already has, so a block keeps its key as it moves from the stream to the
@@ -49,6 +50,15 @@ struct Renderer<'a> {
     blocks: Vec<Block>,
 }
 
+/// A turn's request whose user node isn't written yet, as its block.
+struct PendingSend {
+    key: String,
+    at: Option<u64>,
+    /// Its sequence number, once the log has it.
+    seq: Option<u64>,
+    content: BlockContent,
+}
+
 impl Renderer<'_> {
     fn render(mut self) -> Vec<Block> {
         let path = self.state.model.path(&self.chat);
@@ -58,12 +68,22 @@ impl Renderer<'_> {
             self.turn_ends(Some(node.id));
         }
 
+        // A send the log had when an item began goes before it, as the
+        // item's turn may take it.
         let (state, chat) = (self.state, self.chat);
+        let mut sends = self.pending_sends().into_iter().peekable();
         for live in state.live.iter().filter(|live| live.chat == chat) {
+            let before = |send: &PendingSend| {
+                send.seq.is_some_and(|seq| seq <= live.after)
+            };
+            while let Some(send) = sends.next_if(before) {
+                self.push(send.key, send.at, send.content);
+            }
             self.live(live);
         }
-
-        self.pending_sends();
+        for send in sends {
+            self.push(send.key, send.at, send.content);
+        }
         self.blocks
     }
 
@@ -335,9 +355,8 @@ impl Renderer<'_> {
     }
 
     /// The chat's turn requests whose user node isn't written yet.
-    fn pending_sends(&mut self) {
-        let sends = self
-            .state
+    fn pending_sends(&self) -> Vec<PendingSend> {
+        self.state
             .unanswered()
             .filter(|asked| asked.user_node.is_none())
             .filter_map(|asked| match asked.request {
@@ -347,23 +366,21 @@ impl Renderer<'_> {
                 | Request::Send { text, attachments }
                 | Request::Edit {
                     text, attachments, ..
-                } if asked.chat == Some(self.chat) => Some((
-                    asked.re,
-                    Some(asked.at),
-                    BlockContent::PendingSend {
+                } if asked.chat == Some(self.chat) => Some(PendingSend {
+                    key: request_key("send", asked.re),
+                    at: Some(asked.at),
+                    seq: asked.seq,
+                    content: BlockContent::PendingSend {
                         text: text.clone(),
                         attachments: attachments
                             .iter()
                             .map(attachment)
                             .collect(),
                     },
-                )),
+                }),
                 _ => None,
             })
-            .collect::<Vec<_>>();
-        for (re, at, content) in sends {
-            self.push(request_key("send", re), at, content);
-        }
+            .collect()
     }
 
     /// The turns that ended early when the chat's head was `head`.
@@ -485,7 +502,7 @@ mod test {
             Body, Connection, ConnectionProvider, ConnectionState, Grant, Home,
             HomeKind, Outcome, Record, SignedRecord,
         },
-        session::{DeltaField, Run, RunState, ToClient},
+        session::{ComputerState, DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;
     use lexe_crypto::ed25519;
@@ -1635,6 +1652,54 @@ mod test {
             panic!("Still streaming");
         };
         assert_eq!(markdown, streamed_markdown);
+        assert!(log.state.live.is_empty());
+    }
+
+    /// A home that streams a turn's reply before it writes the turn's
+    /// message, as one waking does, shows the message above the reply, and
+    /// one sent while it streams below. Nothing moves as the nodes land.
+    #[test]
+    fn a_reply_streamed_before_its_message() {
+        let mut log = started();
+        let record = log.send("Again");
+        let again = log.append(record);
+        log.delta(id(4), DeltaField::Text, "Sure");
+        let record = log.send("More");
+        let more = log.append(record);
+        let send = |re| request_key("send", re);
+        let node = |n| id(n).to_string();
+        assert_eq!(log.keys()[2..], [send(again), node(4), send(more)]);
+
+        log.user(id(3), "Again", again);
+        assert_eq!(log.keys()[2..], [node(3), node(4), send(more)]);
+        let item = ToClient::Item {
+            chat: chat(),
+            node: id(4),
+        };
+        log.state.on_message(home(), item, 0);
+        log.assistant(id(4), "Sure", "");
+        assert_eq!(log.keys()[2..], [node(3), node(4), send(more)]);
+    }
+
+    /// What a home streamed goes once it says it halted, as it writes
+    /// nothing more, and what it streams after shows nothing.
+    #[test]
+    fn a_halted_homes_stream_goes() {
+        let mut log = started();
+        let status = |halted: Option<&str>| ToClient::Status {
+            computer: ComputerState::Ready,
+            runs: Vec::new(),
+            sandbox: None,
+            lexebot: None,
+            halted: halted.map(str::to_owned),
+            disk: None,
+        };
+        log.delta(id(3), DeltaField::Text, "Cut");
+        log.state.on_message(home(), status(None), 0);
+        assert_eq!(log.state.live.len(), 1);
+        log.state.on_message(home(), status(Some("Changed")), 0);
+        assert!(log.state.live.is_empty());
+        log.delta(id(3), DeltaField::Text, " short");
         assert!(log.state.live.is_empty());
     }
 
