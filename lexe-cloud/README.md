@@ -319,11 +319,12 @@ A tenant that fails at any step keeps its slot, `failed` with why, until
 it sleeps or is provisioned again, and nothing it started keeps running.
 Sleeping a tenant stops its service and then its container, and ends its
 wait for its disk. The container's desktop asks its programs to quit while
-its display is still up, and kills any still running 5 seconds later; the
-host kills a container still stopping after 15 seconds. A request for a
-tenant that another request is provisioning waits until that one ends, and
-then goes on as if it had come then; with the same `H` and
-`wait: "claimed"`, it is answered at once.
+its display is still up, those in the agent's user manager too (Brave, in
+a scope of its own, and the services the session's bus starts), and kills
+any still running 5 seconds later; the host kills a container still
+stopping after 15 seconds. A request for a tenant that another request is
+provisioning waits until that one ends, and then goes on as if it had come
+then; with the same `H` and `wait: "claimed"`, it is answered at once.
 
 A request for a tenant that runs already gets it as it is, once its `H`
 opens the tenant's disk, and makes its owner the tenant's. It must ask for
@@ -344,11 +345,13 @@ home brought in by a unit sandboxed as hostd is. It checks each time that
 nothing needing the home runs before it arrives, that the start leaves its
 slot's routes and traffic shaping in place, its tool server and desktop
 listening, the agent's files uid 1000 on disk and its agent able to sudo,
-and that the stop needs no SIGKILL; the first time, also that a
-notification the agent sends shows on its desktop. It prints how long each
-step took, the CPU the start used, and the container's boot as its systemd
-saw it. Its VM has no KVM and runs several times slower than a host, so
-the times are for comparing with each other.
+and that the stop needs no SIGKILL. The first time, it also checks that a
+notification the agent sends shows on its desktop, and opens Brave as a
+user does, which moves itself out of the desktop's unit; the second time,
+that Brave quit at the stop as a session ends, not as it crashes. It
+prints how long each step took, the CPU the start used, and the
+container's boot as its systemd saw it. Its VM has no KVM and runs several
+times slower than a host, so the times are for comparing with each other.
 
 ## Storage
 

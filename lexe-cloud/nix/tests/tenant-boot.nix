@@ -7,9 +7,10 @@
 # needing the home runs before it arrives, that the start leaves the slot's
 # routing in place and what the tenant serves listening, that the home
 # keeps the agent's files as uid 1000 on disk in another slot too, that a
-# notification shows on its desktop, and that the stop needs no SIGKILL,
-# and prints how long each step took, the CPU the start used, and the
-# container's boot as its systemd saw it.
+# notification shows on its desktop, that Brave, opened in it, quits
+# cleanly at the stop although it runs outside the desktop's unit, and
+# that the stop needs no SIGKILL, and prints how long each step took, the
+# CPU the start used, and the container's boot as its systemd saw it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -157,6 +158,7 @@ in
     };
 
   testScript = ''
+    import re
     import time
 
 
@@ -168,6 +170,10 @@ in
 
     def steps(output):
         return ", ".join(output.splitlines())
+
+
+    # How Brave last exited, as its next start reads it.
+    brave_exit = "jq -r .profile.exit_type /home/agent/.config/BraveSoftware/Brave-Browser/Default/Preferences"
 
 
     # A slot's tenant, as hostd puts it there.
@@ -336,6 +342,31 @@ in
         assert "cannot open display" not in journal
 
 
+    # Brave, opened as a user opens it, by the keyboard's web key, which
+    # Xfce maps to its web browser, moves itself into a scope of the agent's
+    # user manager, out of the desktop's unit. Its profile says Crashed
+    # while it runs, until it quits.
+    def open_brave(slot):
+        host.succeed(f"{slot.desktop} ${xdotool} key XF86WWW")
+        host.succeed(
+            f"{slot.desktop} timeout 120 ${xdotool} search --sync --onlyvisible --class brave-browser"
+        )
+        cgroup = host.succeed(f"{slot.run} sh -c 'cat /proc/$(pgrep -o -x brave)/cgroup'").strip()
+        assert re.fullmatch(r"0::/user\.slice/.*/user@1000\.service/app\.slice/app-.+\.scope", cgroup), cgroup
+        print(f"Brave runs in {cgroup}")
+        host.wait_until_succeeds(f"{slot.agent} {brave_exit} | grep -qx Crashed")
+
+
+    # Brave quit as a session ends, not as it crashes, when the container
+    # last stopped, and the stop killed nothing and crashed nothing.
+    def brave_quit(slot):
+        exited = host.succeed(f"{slot.agent} {brave_exit}").strip()
+        assert exited == "SessionEnded", exited
+        journal = host.succeed(f"{slot.run} journalctl -b -1 --no-pager")
+        for line in journal.splitlines():
+            assert not re.search("SIGKILL|still running after|code=dumped", line), line
+
+
     # Stops it within its unit's TimeoutStopSec, 15 s, and so without
     # killing it, as hostd does as the tenant sleeps, and closes its
     # volumes.
@@ -355,10 +386,12 @@ in
     with subtest("a tenant boots on new volumes"):
         boot(1, slot1)
         notify(slot1)
+        open_brave(slot1)
         sleep(1, slot1)
 
     with subtest("and again on the same ones"):
         boot(2, slot1)
+        brave_quit(slot1)
         sleep(2, slot1)
 
     with subtest("and in a slot with another uid base"):

@@ -42,25 +42,37 @@ let
     ];
   };
 
-  # Stops the session's programs while their display is still up; their
-  # bus is the user manager's, and outlives the unit. systemd alone would
-  # signal every process at once, and again when the main script exits:
-  # Brave dies at the second SIGTERM before it has saved, and starts next
-  # time as after a crash. Each program gets one SIGTERM, and a SIGCONT in
-  # case it is stopped, then 5 s to exit before SIGKILL; systemd stops Xvnc
-  # after.
+  # Stops the session's programs while their display is still up. systemd
+  # alone would signal every process at once, and again when the main
+  # script exits: Brave dies at the second SIGTERM before it has saved, and
+  # starts next time as after a crash. On the agent's user bus, some of the
+  # programs run in the user manager rather than the unit: Brave moves
+  # itself into a scope there, and the bus starts services there, such as
+  # xfce4-notifyd and xfconfd. Each program gets one SIGTERM, and a SIGCONT
+  # in case it is stopped, then 5 s to exit before SIGKILL; systemd stops
+  # Xvnc after. The user manager, its bus and the sound outlive the unit.
   stopSession = pkgs.writeShellScript "lexe-cloud-desktop-stop" ''
+    shopt -s nullglob
     read -r cgroup < /proc/self/cgroup
-    procs=/sys/fs/cgroup''${cgroup#0::}/cgroup.procs
+    unit=/sys/fs/cgroup''${cgroup#0::}
+    manager=/sys/fs/cgroup/user.slice/user-${toString uid}.slice/user@${toString uid}.service
 
-    # The unit's processes but Xvnc, the main script and this one.
+    # The unit's processes but Xvnc, the main script and this one, and those
+    # of the user manager's units, in its slices, but the bus's and the
+    # sound's.
     programs() {
-      local pid pids comm
-      mapfile -t pids < "$procs"
-      for pid in "''${pids[@]}"; do
-        case $pid in "$$" | "$BASHPID" | "$MAINPID") continue ;; esac
-        read -r comm < "/proc/$pid/comm" || continue
-        [[ $comm == Xvnc ]] || echo "$pid"
+      local procs pid pids comm
+      for procs in "$unit/cgroup.procs" "$manager"/*.slice/{,*.slice/}*/cgroup.procs; do
+        case $procs in
+          */dbus-broker.service/* | */pipewire.service/* | \
+            */pipewire-pulse.service/* | */wireplumber.service/*) continue ;;
+        esac
+        mapfile -t pids < "$procs"
+        for pid in "''${pids[@]}"; do
+          case $pid in "$$" | "$BASHPID" | "$MAINPID") continue ;; esac
+          read -r comm < "/proc/$pid/comm" || continue
+          [[ $comm == Xvnc ]] || echo "$pid"
+        done
       done 2>/dev/null
     }
 
