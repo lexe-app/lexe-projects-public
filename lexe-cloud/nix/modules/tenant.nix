@@ -130,6 +130,10 @@ in
     enable = true;
     enableScreensaver = false;
   };
+  # No polkit agent: it registers for its logind session, and the desktop,
+  # a system service, has none. Nor has `agent` a password for it to ask;
+  # sudo asks for none.
+  environment.xfce.excludePackages = [ pkgs.polkit_gnome ];
   fonts.enableDefaultPackages = true;
 
   # Brave is the default browser. Xfce's Web Browser launchers follow
