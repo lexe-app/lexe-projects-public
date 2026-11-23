@@ -140,6 +140,23 @@ impl Default for Limits {
     }
 }
 
+impl Place {
+    /// What a machine's lexebot says while the backend refuses it as too old.
+    pub const MACHINE_TOO_OLD: &str =
+        "This lexebot is too old for lexe.bot: run `lexebot update`";
+
+    /// What the home says while the backend refuses its lexebot as too old.
+    /// A cloud home's lexebot updates by itself, so it names no command.
+    pub fn too_old(&self) -> &'static str {
+        match self {
+            Self::Cloud { .. } =>
+                "This lexebot is too old for lexe.bot until it updates by \
+                 itself",
+            Self::Machine { .. } => Self::MACHINE_TOO_OLD,
+        }
+    }
+}
+
 impl Start {
     /// As a tenant service if hostd set `$CREDENTIALS_DIRECTORY`, otherwise
     /// from the machine's state directory, `state_dir` or the default, and

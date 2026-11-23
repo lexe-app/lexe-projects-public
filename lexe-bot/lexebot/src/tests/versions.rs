@@ -65,10 +65,9 @@ async fn a_home_told_to_update_waits_until_taken() {
             let open = Connection::open(&socket);
             let error = before_end(&mut run, open).await.err().unwrap();
             assert!(error.is::<Waiting>(), "{error:#}");
-            assert_eq!(
-                error.to_string(),
-                "Waiting: This lexebot is too old for lexe.bot: update it."
-            );
+            let why = "Waiting: This lexebot is too old for lexe.bot: run \
+                       `lexebot update`.";
+            assert_eq!(error.to_string(), why);
         }
         let chat = ChatId::from_rng(&mut SysRng::new());
         let re = world.new_chat(chat, "Hi");

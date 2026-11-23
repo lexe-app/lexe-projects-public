@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use lexe_bot_core::{
     api::HomeConfig,
     ids::{AccountNumber, ChatId, NodeId},
@@ -29,6 +29,7 @@ use tokio::{
 };
 
 use crate::{
+    backend,
     local::{
         self, About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli,
     },
@@ -39,7 +40,7 @@ use crate::{
     proxy::State,
     release,
     service::{Service, Unit},
-    start::{self, MachineConfig, MachineFiles, RunLock},
+    start::{self, MachineConfig, MachineFiles, Place, RunLock},
     time,
     update::{self, Update},
     vault::{Changed, Vault, VaultKind},
@@ -61,8 +62,8 @@ pub struct Connection {
 pub enum Waiting {
     NoCredit,
     KeyRefused,
-    /// This lexebot is too old, in the backend's words, or for the
-    /// account's log, which a later release reset.
+    /// This lexebot is too old for the backend, or for the account's log,
+    /// which a later release reset.
     UpdateRequired(String),
 }
 
@@ -231,6 +232,16 @@ impl From<LocalRequest> for FromCli {
 impl From<ToHome> for FromCli {
     fn from(message: ToHome) -> Self {
         Self::Session(message)
+    }
+}
+
+/// `error`, of `lexebot login` or `logout`, as shown: a machine home's words
+/// if the backend refused this lexebot as too old.
+pub fn reworded(error: anyhow::Error) -> anyhow::Error {
+    if backend::says_too_old(&error) {
+        anyhow!(Place::MACHINE_TOO_OLD)
+    } else {
+        error
     }
 }
 
@@ -945,10 +956,35 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use lexe_bot_core::ids::{AccountNumber, HomeId, WriterId};
+    use lexe_bot_core::{
+        api::BotErrorKind,
+        ids::{AccountNumber, HomeId, WriterId},
+    };
     use lexe_byte_array::ByteArray;
+    use reqwest::StatusCode;
 
     use super::*;
+    use crate::backend::BackendError;
+
+    /// Login's or logout's refusal as too old says to run `lexebot update`;
+    /// any other error shows as it is.
+    #[test]
+    fn a_too_old_login_names_the_update() {
+        let refused = BackendError::Api {
+            status: StatusCode::UPGRADE_REQUIRED,
+            code: Some(BotErrorKind::UpdateRequired.code()),
+            msg: "This lexebot is too old for lexe.bot: update it".to_owned(),
+        };
+        let error = anyhow::Error::new(refused).context("Failed to log in");
+        let shown = format!("{:#}", reworded(error));
+        let expected =
+            "This lexebot is too old for lexe.bot: run `lexebot update`";
+        assert_eq!(shown, expected);
+
+        let error = anyhow!("Wrong password").context("Failed to log in");
+        let shown = format!("{:#}", reworded(error));
+        assert_eq!(shown, "Failed to log in: Wrong password");
+    }
 
     /// Control characters show as escapes, all but newline and tab.
     #[test]

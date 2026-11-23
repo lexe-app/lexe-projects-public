@@ -194,10 +194,13 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
                 provider_url: provider,
                 name: name.unwrap_or_else(Login::host_name),
             };
-            cli::login(&state_dir()?, &login, VAULT_KIND).await
+            cli::login(&state_dir()?, &login, VAULT_KIND)
+                .await
+                .map_err(cli::reworded)
         }
-        Command::Logout =>
-            cli::logout(&state_dir()?, args.service, VAULT_KIND).await,
+        Command::Logout => cli::logout(&state_dir()?, args.service, VAULT_KIND)
+            .await
+            .map_err(cli::reworded),
         Command::Install => cli::install(&state_dir()?, args.service),
         Command::Uninstall => cli::uninstall(&state_dir()?, args.service),
         Command::Update => cli::update(&state_dir()?, args.service).await,

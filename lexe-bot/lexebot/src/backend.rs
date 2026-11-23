@@ -180,14 +180,9 @@ impl BackendError {
 }
 
 impl BackendError {
-    /// The backend's words, if it said this lexebot is too old.
-    pub fn too_old(&self) -> Option<&str> {
-        match self {
-            Self::Api { msg, .. } | Self::Closed { msg, .. }
-                if self.kind() == Some(BotErrorKind::UpdateRequired) =>
-                Some(msg),
-            _ => None,
-        }
+    /// Whether the backend said this lexebot is too old.
+    pub fn is_too_old(&self) -> bool {
+        self.kind() == Some(BotErrorKind::UpdateRequired)
     }
 
     /// The kind of error the backend answered, if it is one this version
@@ -207,10 +202,20 @@ impl BackendError {
 
 /// Whether `error` comes of the backend's saying the account was deleted.
 pub fn says_deleted(error: &anyhow::Error) -> bool {
+    says(error, BotErrorKind::AccountDeleted)
+}
+
+/// Whether `error` comes of the backend's saying this lexebot is too old.
+pub fn says_too_old(error: &anyhow::Error) -> bool {
+    says(error, BotErrorKind::UpdateRequired)
+}
+
+/// Whether `error` comes of the backend's answering `kind`.
+fn says(error: &anyhow::Error, kind: BotErrorKind) -> bool {
     error
         .chain()
         .filter_map(|e| e.downcast_ref::<BackendError>())
-        .any(|e| e.kind() == Some(BotErrorKind::AccountDeleted))
+        .any(|e| e.kind() == Some(kind))
 }
 
 /// What `home/start` tells of the home's account: 409 `NoCredit` once it has

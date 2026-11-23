@@ -291,9 +291,11 @@ impl Running {
                 }
             }
         };
+        let too_old = place.too_old();
         let outdated = |why| waiting(LocalReply::UpdateRequired { why });
         let signed_in = helpers::until_current(
             || helpers::sign_in(&backend, waiting(LocalReply::KeyRefused)),
+            too_old,
             outdated,
         );
         signed_in
@@ -346,7 +348,7 @@ impl Running {
             let no_credit = waiting(LocalReply::NoCredit);
             helpers::start_funded(|| backend.home_start(id), backoff, no_credit)
         };
-        let started = helpers::until_current(start_funded, outdated)
+        let started = helpers::until_current(start_funded, too_old, outdated)
             .await
             .map_err(|e| helpers::failed_start(&backend, e))
             .context("Failed to start with the backend")?;
@@ -657,11 +659,13 @@ mod helpers {
     }
 
     /// `call`'s result, once the backend takes this lexebot. While it says
-    /// this lexebot is too old, which it logs once at error, it calls again
-    /// after each [`Running::UPDATE_RETRY`], meanwhile running `waiting` with
-    /// the backend's words. It logs one line as the wait ends.
+    /// this lexebot is too old, which it logs once at error in the words
+    /// `too_old`, it calls again after each [`Running::UPDATE_RETRY`],
+    /// meanwhile running `waiting` with those words. It logs one line as the
+    /// wait ends.
     pub(super) async fn until_current<T, C, F, W>(
         mut call: C,
+        too_old: &str,
         waiting: impl FnOnce(String) -> W,
     ) -> Result<T, BackendError>
     where
@@ -669,28 +673,27 @@ mod helpers {
         F: Future<Output = Result<T, BackendError>>,
         W: Future<Output = Infallible>,
     {
-        let too_old = |result: &Result<T, BackendError>| {
-            let error = result.as_ref().err();
-            error.and_then(BackendError::too_old).map(str::to_owned)
+        let refused = |result: &Result<T, BackendError>| {
+            result.as_ref().is_err_and(BackendError::is_too_old)
         };
         let result = call().await;
-        let Some(why) = too_old(&result) else {
+        if !refused(&result) {
             return result;
-        };
+        }
 
-        tracing::error!("{why}; asking again every hour");
+        tracing::error!("{too_old}; asking again every hour");
         let tries = async {
             loop {
                 tokio::time::sleep(Running::UPDATE_RETRY).await;
                 let result = call().await;
-                if too_old(&result).is_none() {
+                if !refused(&result) {
                     return result;
                 }
             }
         };
         let result = tokio::select! {
             result = tries => result,
-            never = waiting(why) => match never {},
+            never = waiting(too_old.to_owned()) => match never {},
         };
         if result.is_ok() {
             tracing::info!("The backend takes this lexebot again; starting");
@@ -955,7 +958,7 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::io;
+    use std::{io, net::SocketAddr, path::PathBuf};
 
     use lexe_bot_core::{
         api::{ConnectClients, Provider},
@@ -965,6 +968,7 @@ mod test {
     use tokio::time;
 
     use super::*;
+    use crate::vault::VaultKind;
 
     /// The log's lines, collected.
     #[derive(Clone, Default)]
@@ -1077,6 +1081,77 @@ mod test {
         assert_eq!(lines.len(), 2, "{lines:#?}");
         assert!(lines[0].ends_with("waiting for it"), "{}", lines[0]);
         assert!(lines[1].ends_with("starting"), "{}", lines[1]);
+    }
+
+    /// While the backend says this lexebot is too old, the home says so in
+    /// its place's words, once in its log and to what it runs as it waits:
+    /// a machine's name `lexebot update`, and a cloud home's, whose lexebot
+    /// updates by itself, name no command. The clock is tokio's, paused.
+    #[tokio::test(start_paused = true)]
+    async fn a_too_old_home_says_what_to_do() {
+        let machine = Place::Machine {
+            state_dir: PathBuf::from("/nowhere"),
+            vault: VaultKind::Files,
+        };
+        let cloud = Place::Cloud {
+            computer: SocketAddr::from(([127, 0, 0, 1], 3300)),
+        };
+        let places = [
+            (
+                machine,
+                "This lexebot is too old for lexe.bot: run `lexebot update`",
+            ),
+            (
+                cloud,
+                "This lexebot is too old for lexe.bot until it updates by \
+                 itself",
+            ),
+        ];
+        for (place, words) in places {
+            let lines = Lines::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer({
+                    let lines = lines.clone();
+                    move || lines.clone()
+                })
+                .finish();
+            let _logging = tracing::subscriber::set_default(subscriber);
+
+            // Refused twice, then taken.
+            let mut refusals = 2;
+            let call = || {
+                let refused = refusals > 0;
+                refusals -= usize::from(refused);
+                async move {
+                    if refused {
+                        let kind = BotErrorKind::UpdateRequired;
+                        return Err(api_error(
+                            StatusCode::UPGRADE_REQUIRED,
+                            kind,
+                        ));
+                    }
+                    Ok(())
+                }
+            };
+            let mut said = None;
+            let waiting = |why| {
+                said = Some(why);
+                future::pending()
+            };
+            helpers::until_current(call, place.too_old(), waiting)
+                .await
+                .unwrap();
+
+            assert_eq!(said.as_deref(), Some(words), "{place:?}");
+            let lines =
+                String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            let lines = lines.lines().collect::<Vec<_>>();
+            assert_eq!(lines.len(), 2, "{lines:#?}");
+            let refused = format!("{words}; asking again every hour");
+            assert!(lines[0].ends_with(&refused), "{}", lines[0]);
+            assert!(lines[1].ends_with("starting"), "{}", lines[1]);
+        }
     }
 
     /// Any other failure of the start ends it at once, for the service to
