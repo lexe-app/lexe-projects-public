@@ -367,8 +367,13 @@ instance yet, while it waits for the data disk, as
 `<instance_id>.<tenant_id>.new`, and puts it in place only once the data
 disk has opened: a wrong `H`, which only the data disk shows on an
 instance's first wake on a host, leaves none, and nor does a start that
-fails or sleeps first. A slot's container unit asserts that both volumes
-are mounted, so nothing a tenant writes reaches `/var` in the clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
+fails or sleeps first. hostd deletes the instance volumes as it starts, so
+none is opened after a crash, and one is made without what only a crash
+would need: a journal, and inode tables zeroed, which the kernel would
+otherwise do as the tenant boots. It has one key, so its LUKS2 keyslots
+area holds one, in place of 16 MiB. A slot's container unit asserts that
+both volumes are mounted, so nothing a tenant writes reaches `/var` in the
+clear. A tenant's `/nix/var/nix/{profiles,gcroots}` binds stay on the
 host's root, which is a tmpfs on the image. To give a host a data disk:
 
 ```sh

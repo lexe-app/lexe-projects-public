@@ -43,6 +43,17 @@ const HOMES_DIR: &str = "/run/lexe-cloud/homes";
 /// An instance volume's size. The file is sparse, so it takes host disk
 /// space only as the tenant writes.
 const INSTANCE_VOLUME_SIZE: u64 = 8 << 30;
+/// How an instance volume is made and mounted, cheaper than a data disk.
+/// None outlives a crash: hostd deletes them all as it starts, and only it
+/// opens them. So it needs no journal, which mkfs would zero (64 MiB), and
+/// its inode tables need no zeroing, which only an fsck after a crash relies
+/// on, and which the kernel would otherwise do as the tenant boots
+/// (128 MiB). It has one key, and so a keyslots area for one, which fits
+/// cryptsetup's 512-bit volume key, in place of the 16 MiB luksFormat
+/// would zero.
+const INSTANCE_LUKS_ARGS: &[&str] = &["--luks2-keyslots-size", "256k"];
+const INSTANCE_MKFS_ARGS: &[&str] = &["-O", "^has_journal"];
+const INSTANCE_MOUNT_ARGS: &[&str] = &["-o", "noinit_itable"];
 /// The tenant's `agent` user (`tenant.nix`), who owns its home.
 const AGENT_UID: u32 = 1000;
 /// `cryptsetup`'s exit status for a key that opens no key slot.
@@ -201,7 +212,7 @@ pub async fn open_home(
     match disk {
         DataDisk::Labelled(disk) => home.mapping.open(disk, key).await?,
         DataDisk::Blank(disk) => {
-            home.mapping.create(disk, key).await?;
+            home.mapping.create(disk, key, &[], &[]).await?;
             // Labelled only once it has a filesystem, so a disk whose
             // formatting was cut short is never taken for one with data.
             let mut cmd = Command::new("cryptsetup");
@@ -235,7 +246,8 @@ pub async fn make_instance_volume(
     let mapping = Mapping {
         name: format!("{NEW_MAPPING_PREFIX}{tenant_id}"),
     };
-    let made = mapping.create(&new.path, key).await;
+    let (luks_args, mkfs_args) = (INSTANCE_LUKS_ARGS, INSTANCE_MKFS_ARGS);
+    let made = mapping.create(&new.path, key, luks_args, mkfs_args).await;
     // Whether or not it was made, as it may be open.
     let closed = mapping.close().await;
     made.and(closed)
@@ -261,7 +273,7 @@ pub async fn open_root(
         .open(&path, key)
         .await
         .context("Failed to open the instance volume")?;
-    root.mount(&[]).await
+    root.mount(INSTANCE_MOUNT_ARGS).await
 }
 
 /// Unmounts and closes the volumes of the tenant in `slot`, as far as they
@@ -421,17 +433,21 @@ impl Mapping {
     }
 
     /// Formats `backing` as LUKS2, opens it and makes an ext4 filesystem
-    /// inside.
+    /// inside, with these further arguments to `cryptsetup luksFormat` and
+    /// `mkfs.ext4`.
     async fn create(
         &self,
         backing: &Path,
         key: &DiskKey,
+        luks_args: &[&str],
+        mkfs_args: &[&str],
     ) -> anyhow::Result<()> {
         // The key is 512 random bits, so a slow, memory-hard KDF would buy
         // nothing.
         let mut cmd = Command::new("cryptsetup");
         cmd.args(["luksFormat", "--batch-mode", "--type", "luks2"])
             .args(["--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"])
+            .args(luks_args)
             .args(["--key-file", "-"])
             .arg(backing);
         command::run(cmd, Some(key.expose_secret()), TIMEOUT).await?;
@@ -440,7 +456,7 @@ impl Mapping {
             .context("Failed to open the new volume")?;
 
         let mut cmd = Command::new("mkfs.ext4");
-        cmd.arg("-q").arg(self.device());
+        cmd.arg("-q").args(mkfs_args).arg(self.device());
         command::run(cmd, None, TIMEOUT).await?;
         Ok(())
     }
