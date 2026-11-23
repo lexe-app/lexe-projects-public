@@ -30,8 +30,8 @@
 //! - `GET /v1/account`, account: → [`Account`].
 //! - `POST /v1/account/email/code`, account: [`EmailRequest`] →
 //!   [`FlowResponse`].
-//! - `PUT /v1/account/email`, account: [`MailedCode`] → [`Empty`].
-//! - `DELETE /v1/account/email`, account: → [`Empty`].
+//! - `PUT /v1/account/email`, account: [`SetEmailRequest`] → [`Empty`].
+//! - `DELETE /v1/account/email`, account: [`RemoveEmailRequest`] → [`Empty`].
 //! - `POST /v1/log/append`, account or agent: [`AppendRequest`] →
 //!   [`AppendResponse`].
 //! - `GET /v1/log/read`, account or agent: [`ReadQuery`] → [`ReadResponse`].
@@ -433,6 +433,22 @@ pub struct FlowResponse {
 pub struct MailedCode {
     pub flow: String,
     pub code: String,
+}
+
+/// `PUT /v1/account/email`: makes the address that `code` was mailed to the
+/// account's email. A link mailed there can reset the account, so the user
+/// proves the password again, as for [`DeleteAccountRequest`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetEmailRequest {
+    pub auth_secret: AuthSecret,
+    pub code: MailedCode,
+}
+
+/// `DELETE /v1/account/email`: removes the account's email, once the user
+/// proves the password again, as for [`SetEmailRequest`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RemoveEmailRequest {
+    pub auth_secret: AuthSecret,
 }
 
 // --- Resets --- //
@@ -3094,6 +3110,23 @@ mod test {
             json!({ "flow": "flow", "code": "1234-5678" }),
         );
         assert_eq!(format!("{code:?}"), "MailedCode { .. }");
+
+        let auth_secret = || AuthSecret::new(Secret::new([1; 32]));
+        let set = SetEmailRequest {
+            auth_secret: auth_secret(),
+            code,
+        };
+        let json = json!({
+            "auth_secret": "01".repeat(32),
+            "code": { "flow": "flow", "code": "1234-5678" },
+        });
+        assert_eq!(serde_json::to_value(&set).unwrap(), json);
+        assert!(!format!("{set:?}").contains("1234"));
+        let remove = RemoveEmailRequest {
+            auth_secret: auth_secret(),
+        };
+        let json = json!({ "auth_secret": "01".repeat(32) });
+        assert_eq!(serde_json::to_value(&remove).unwrap(), json);
     }
 
     #[test]
