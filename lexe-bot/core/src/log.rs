@@ -30,9 +30,9 @@
 //! can write as the cloud home and as nobody else.
 //!
 //! The log has an *epoch*: 0 at sign-up, and one more each time the
-//! account's data is reset, which nothing does yet. A record names the
-//! epoch it was written in, under its writer's signature, and a reader of
-//! another epoch drops it.
+//! account's data is reset. A record names the epoch it was written in,
+//! under its writer's signature, and a reader of another epoch drops it. A
+//! replica keeps its epoch, which an empty one takes from its first read.
 
 use std::ops::Deref;
 
@@ -66,8 +66,8 @@ pub mod samples;
 /// raises it when either changes.
 pub const REPLICA_VERSION: u32 = 1;
 
-/// The epoch of the log that a replica of this build holds. Nothing resets
-/// an account's log yet, so it is 0 for every replica.
+/// The epoch of a log that no one has reset. Replicas keep the epoch they
+/// read instead, so only a tool that writes without reading uses this.
 pub const REPLICA_EPOCH: u32 = 0;
 
 /// A record's plaintext, as JSON.

@@ -49,7 +49,7 @@ pub struct Sample {
 /// What a reader must agree on of a log. See the module docs.
 #[derive(Serialize)]
 struct Summary {
-    epoch: u32,
+    epoch: Option<u32>,
     /// The last sequence number read.
     seq: u64,
     /// Each home's latest `home` record.

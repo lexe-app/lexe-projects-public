@@ -30,7 +30,7 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, BotErrorKind, LiveMessage, LiveStart,
         LogEntry, ReadResponse, SealedRecord,
     },
-    log::REPLICA_VERSION,
+    log::{REPLICA_EPOCH, REPLICA_VERSION},
     seal::{self, LogKey},
 };
 use lexe_byte_array::ByteArray;
@@ -716,7 +716,8 @@ impl Ctx {
                     records.push(SealedRecord(mine.sealed.clone()));
                     next = mine.record.n + 1;
                 }
-                (account.state.model.epoch(), records, next)
+                let epoch = account.state.model.epoch();
+                (epoch.unwrap_or(REPLICA_EPOCH), records, next)
             })?;
             if records.is_empty() {
                 return Ok(());
@@ -747,6 +748,7 @@ impl Ctx {
     /// writing nothing more and keeping its replica.
     fn reset(&self, said: u32) -> Result<bool, TaskError> {
         let epoch = self.read_account(|account| account.state.model.epoch())?;
+        let epoch = epoch.unwrap_or(REPLICA_EPOCH);
         if said == epoch {
             return Ok(false);
         }

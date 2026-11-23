@@ -675,7 +675,7 @@ impl HomeLog {
     ) -> Result<Vec<SealedRecord>, TooLong> {
         let mut rng = SysRng::new();
         let at = time::now_ms();
-        let epoch = self.read(Model::epoch);
+        let epoch = self.read(Model::epoch).unwrap_or(REPLICA_EPOCH);
         (first_n..)
             .zip(bodies)
             .map(|(n, body)| {
@@ -746,7 +746,7 @@ impl HomeLog {
         sealed: Vec<SealedRecord>,
         ns: &Range<u64>,
     ) -> Result<(), AppendError> {
-        let epoch = self.read(Model::epoch);
+        let epoch = self.read(Model::epoch).unwrap_or(REPLICA_EPOCH);
         let mut backoff = Backoff::new();
         let mut failing_since = None;
         let mut stuck = None;
@@ -867,7 +867,7 @@ impl HomeLog {
     /// update can follow: the home reads and writes nothing more, and keeps
     /// its replica.
     fn check_epoch(&self, said: u32) -> Result<(), BackendError> {
-        let epoch = self.read(Model::epoch);
+        let epoch = self.read(Model::epoch).unwrap_or(REPLICA_EPOCH);
         if said == epoch {
             return Ok(());
         }

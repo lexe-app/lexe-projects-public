@@ -94,8 +94,9 @@ use crate::{
 pub struct Model {
     /// The account key's, which signs devices' records.
     account_pk: ed25519::PublicKey,
-    /// The log's epoch, whose records alone it applies.
-    epoch: u32,
+    /// The log's epoch, whose records alone it applies. `None` until it
+    /// adopts one.
+    epoch: Option<u32>,
     /// The last sequence number applied, 0 before any.
     seq: u64,
     homes: BTreeMap<HomeId, Home>,
@@ -201,7 +202,7 @@ pub struct Dropped {
 pub enum DropCause {
     /// Not signed by its writer's key, so it is nobody's.
     Signature,
-    /// Of another epoch than the model's.
+    /// Of another epoch than the model's, or read before it had one.
     Epoch,
 }
 
@@ -341,9 +342,18 @@ impl Model {
     /// The model of an empty log of epoch `epoch`, whose devices sign with
     /// the account key `account_pk`.
     pub fn new(account_pk: ed25519::PublicKey, epoch: u32) -> Self {
+        let mut model = Self::awaiting_epoch(account_pk);
+        model.epoch = Some(epoch);
+        model
+    }
+
+    /// The model of an empty log whose epoch is unknown, as an empty
+    /// replica's before its first read. It applies no record until it
+    /// [adopts](Self::adopt) an epoch.
+    pub fn awaiting_epoch(account_pk: ed25519::PublicKey) -> Self {
         Self {
             account_pk,
-            epoch,
+            epoch: None,
             seq: 0,
             homes: BTreeMap::new(),
             settings: None,
@@ -427,7 +437,7 @@ impl Model {
             .map_or(&self.account_pk, |home| &home.pk);
         let cause = if !signed.is_signed_by(pk) {
             DropCause::Signature
-        } else if signed.record.epoch != self.epoch {
+        } else if Some(signed.record.epoch) != self.epoch {
             DropCause::Epoch
         } else {
             return Ok(signed.record);
@@ -1132,9 +1142,19 @@ impl Model {
         &self.missing
     }
 
-    /// The log's epoch.
-    pub fn epoch(&self) -> u32 {
+    /// The log's epoch, if known.
+    pub fn epoch(&self) -> Option<u32> {
         self.epoch
+    }
+
+    /// Takes `epoch` as the log's, if the model has none and has read no
+    /// record, and returns whether it did.
+    pub fn adopt(&mut self, epoch: u32) -> bool {
+        let adopts = self.epoch.is_none() && self.seq == 0;
+        if adopts {
+            self.epoch = Some(epoch);
+        }
+        adopts
     }
 
     /// The records dropped as not of this log.
@@ -2086,6 +2106,37 @@ mod test {
         // take.
         let new = log.request(new_chat(c));
         assert_eq!(new.n, n);
+    }
+
+    /// A model awaiting its epoch adopts the first it is given, and then
+    /// applies that epoch's records alone. One that has read a record, even
+    /// a dropped one, or that has an epoch, adopts none.
+    #[test]
+    fn a_model_adopts_an_epoch_only_before_any_record() {
+        let pk = *account_key().public_key();
+        let signed = |epoch| {
+            let record = Record {
+                epoch,
+                ..record(device(), 0, home_body(home(), false))
+            };
+            SignedRecord::sign(&account_key(), record)
+        };
+
+        let mut model = Model::awaiting_epoch(pk);
+        assert_eq!(model.epoch(), None);
+        assert!(model.adopt(3));
+        assert!(!model.adopt(4));
+        assert_eq!(model.epoch(), Some(3));
+        assert_eq!(model.apply(1, signed(0)), Err(NotApplied::Dropped));
+        let last = model.dropped().last.back();
+        assert_eq!(last, Some(&(1, DropCause::Epoch)));
+        assert!(model.apply(2, signed(3)).is_ok());
+
+        let mut model = Model::awaiting_epoch(pk);
+        assert_eq!(model.apply(1, signed(0)), Err(NotApplied::Dropped));
+        assert!(!model.adopt(0));
+        assert_eq!(model.epoch(), None);
+        assert!(!Model::new(pk, 0).adopt(1));
     }
 
     /// Whoever holds the agent secret, as a host does, has the cloud home's

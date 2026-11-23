@@ -109,6 +109,11 @@ impl Log {
         self.name
     }
 
+    /// The log's epoch, which its model was made with.
+    fn epoch(&self) -> u32 {
+        self.model.epoch().expect("A sample's model has an epoch")
+    }
+
     /// Writes the sample's files, unless they are there and not to be
     /// written again.
     fn finish(self, regenerate: bool) {
@@ -123,7 +128,7 @@ impl Log {
         let sample = Sample {
             name: self.name.to_owned(),
             seed: self.seed,
-            epoch: self.model.epoch(),
+            epoch: self.epoch(),
             entries: self.entries,
             summary: Value::Null,
         };
@@ -260,7 +265,7 @@ impl Log {
     ) -> RecordRef {
         let record = Record {
             v: Record::VERSION,
-            epoch: self.model.epoch(),
+            epoch: self.epoch(),
             writer,
             n: self.model.next_n(&writer),
             at: self.now(),

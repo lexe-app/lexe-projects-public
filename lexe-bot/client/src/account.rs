@@ -904,7 +904,7 @@ impl AccountState {
         };
         let record = Record {
             v: Record::VERSION,
-            epoch: self.model.epoch(),
+            epoch: self.model.epoch().unwrap_or(REPLICA_EPOCH),
             writer: self.device,
             n: next_n,
             at,
