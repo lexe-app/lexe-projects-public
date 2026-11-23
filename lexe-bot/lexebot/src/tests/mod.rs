@@ -13,6 +13,7 @@ mod forged;
 mod in_use;
 mod login;
 mod models;
+mod plans;
 mod proxy;
 mod real_model;
 mod refusals;

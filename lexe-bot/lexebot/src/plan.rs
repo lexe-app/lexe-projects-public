@@ -21,13 +21,13 @@
 //!   is a request of a kind the home doesn't know, which it refuses; `set_head`
 //!   waits for the turn to end.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use lexe_bot_agent::harness::{Approval, Steer};
+use lexe_bot_agent::harness::{Approval, Steer, Turn};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
-        Body, Gate, Node, Outcome, Payload, RecordRef, Request,
+        Body, Gate, Node, Outcome, Payload, Prompt, RecordRef, Request,
         model::{Model, PendingRequest},
     },
 };
@@ -118,6 +118,56 @@ impl Plan {
             Self::Wait { suspended } => suspended.iter().copied().collect(),
             Self::Answer(answers) => answers.requests().collect(),
             Self::Turn(turn) => vec![turn.opener.re],
+        }
+    }
+}
+
+impl TurnPlan {
+    /// The turn [`Home::turn`] reads once the log has applied `prepare` and
+    /// holds `prompt` as the home's, worked out from `model` before either.
+    pub fn turn(
+        &self,
+        model: &Model,
+        rules: &Rules<'_>,
+        chat: ChatId,
+        prompt: &Prompt,
+    ) -> Turn {
+        let existing = model.chat(&chat);
+        let mut head = existing.and_then(|chat| chat.head);
+        let mut wanted = existing.and_then(|chat| chat.model.clone());
+        let mut written = BTreeMap::new();
+        for body in &self.prepare {
+            match body {
+                Body::Chat {
+                    chat: of, model, ..
+                } if *of == chat => wanted = model.clone(),
+                Body::Head {
+                    chat: of, head: to, ..
+                } if *of == chat => head = *to,
+                Body::Node(node) if node.chat == chat => {
+                    head = Some(node.id);
+                    written.insert(node.id, node);
+                }
+                _ => (),
+            }
+        }
+
+        // Up from the head, through the nodes written and those logged.
+        let mut path = Vec::new();
+        while let Some(node) = head.and_then(|id| {
+            let logged = || model.node(&id).map(|entry| &entry.node);
+            written.get(&id).copied().or_else(logged)
+        }) {
+            path.push(node.clone());
+            head = node.parent;
+        }
+        path.reverse();
+
+        Turn {
+            path,
+            prompt: prompt.clone(),
+            model: rules.turn_model(model, wanted.as_ref()),
+            mode: Home::turn_mode(model, Some(&self.opener)),
         }
     }
 }

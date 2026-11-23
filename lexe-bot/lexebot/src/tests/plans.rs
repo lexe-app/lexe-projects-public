@@ -1,0 +1,198 @@
+//! The turn a plan runs, worked out before its preparation is written.
+
+use lexe_bot_core::log::{Gate, HomeKind, Outcome};
+
+use super::*;
+use crate::plan::{self, Plan, Rules, TurnPlan};
+
+/// For each kind of turn the planner opens, the turn that
+/// [`TurnPlan::turn`] works out from the log as read is the one
+/// [`Home::turn`](crate::home::Home::turn) reads once the preparation is
+/// written. The world's home only plans, and a second home reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plans_turn_is_the_one_its_preparation_leaves() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (reader, _dir) = reader(&mut world).await;
+    let [c, d, e, f, g] = std::array::from_fn(|_| chat_id());
+
+    // A new chat, a message, an edit and a regeneration.
+    world.new_chat(c, "hi");
+    assert_eq!(check(&world, &reader, c).await, ["chat", "user"]);
+    world.end_at(c, assistant("Hello"), Outcome::Done);
+    world.send(c, "more");
+    assert_eq!(check(&world, &reader, c).await, ["user"]);
+    world.end_at(c, assistant("Sure"), Outcome::Done);
+    let more = user_node(&world.model(), &c, "more").unwrap();
+    world.request(
+        Some(c),
+        Request::Edit {
+            node: more,
+            text: "less".to_owned(),
+            attachments: Vec::new(),
+        },
+    );
+    assert_eq!(check(&world, &reader, c).await, ["head", "user"]);
+    world.end_at(c, assistant("Fine"), Outcome::Done);
+    let hi = user_node(&world.model(), &c, "hi").unwrap();
+    world.request(Some(c), Request::Regenerate { node: hi });
+    assert_eq!(check(&world, &reader, c).await, ["head"]);
+
+    // A new chat on a model of its own.
+    world.request(
+        None,
+        Request::NewChat {
+            chat: d,
+            text: "hi".to_owned(),
+            attachments: Vec::new(),
+            model: Some(ModelId::from("kimi-k3")),
+        },
+    );
+    assert_eq!(check(&world, &reader, d).await, ["chat", "user"]);
+
+    // A chat that names no model records one first.
+    world.write_as_home(vec![Body::Chat {
+        chat: e,
+        home: world.home,
+        title: "Old".to_owned(),
+        model: None,
+        re: None,
+    }]);
+    world.send(e, "hi");
+    assert_eq!(check(&world, &reader, e).await, ["chat", "user"]);
+
+    // A message at a call without a result, which the harness takes.
+    world.new_chat(f, "list files");
+    check(&world, &reader, f).await;
+    world.end_at(f, call(None), Outcome::Stopped);
+    world.send(f, "and more");
+    assert!(check(&world, &reader, f).await.is_empty());
+
+    // An approval of the gated call a turn waits at.
+    world.new_chat(g, "remove a file");
+    check(&world, &reader, g).await;
+    let call = world.write_node(g, call(Some(Gate::Approval)));
+    world.approve(g, call, true);
+    assert!(check(&world, &reader, g).await.is_empty());
+
+    reader.stop().await;
+}
+
+/// A second home of the account, which reads the log, and its state
+/// directory.
+async fn reader(world: &mut World) -> (Running, TempDir) {
+    let home = HomeId::from_rng(&mut SysRng::new());
+    let (account, backend) = (&world.account, &world.backend);
+    world
+        .device
+        .add_home(backend, home, HomeKind::Machine, "Reader");
+    let dir = tempfile::tempdir().unwrap();
+    account.write_state_dir(dir.path(), &backend.url, home);
+    let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
+    let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+    let reader = Running::start(start, &wiring).await.unwrap();
+    let prompt = &reader.home.prompt;
+    world
+        .until("the reader's prompt", |model| {
+            (model.prompt(&home) == Some(prompt)).then_some(())
+        })
+        .await;
+    (reader, dir)
+}
+
+/// Plans `chat`'s open turn for the world's home, and checks that the turn
+/// worked out from the log as `reader` reads it equals what `reader`'s
+/// [`Home::turn`](crate::home::Home::turn) reads once the world's home
+/// writes the preparation. Returns what the preparation writes.
+async fn check(
+    world: &World,
+    reader: &Running,
+    chat: ChatId,
+) -> Vec<&'static str> {
+    world.read_by(reader).await;
+    let home = &reader.home;
+    let rules = Rules {
+        home: world.home,
+        ..Rules::of(home)
+    };
+    let plan = home.log.read_moves(|model, moves| {
+        let moved = moves.get(&chat).copied();
+        plan::plan(model, &rules, chat, moved, &mut SysRng::new())
+    });
+    let Plan::Turn(plan) = plan else {
+        panic!("Not a turn: {plan:?}");
+    };
+    let TurnPlan {
+        opener, prepare, ..
+    } = &*plan;
+    let worked_out = home
+        .log
+        .read(|model| plan.turn(model, &rules, chat, &home.prompt));
+
+    world.write_as_home(prepare.clone());
+    world.read_by(reader).await;
+    let read = home.log.read(|model| home.turn(model, &chat, Some(opener)));
+    assert_eq!(worked_out, read);
+
+    prepare
+        .iter()
+        .map(|body| match body {
+            Body::Chat { .. } => "chat",
+            Body::Head { .. } => "head",
+            Body::Node(_) => "user",
+            _ => "other",
+        })
+        .collect()
+}
+
+impl World {
+    /// Writes as the home a node of `payload` under `chat`'s head.
+    fn write_node(&self, chat: ChatId, payload: Payload) -> NodeId {
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let node = Node {
+            id,
+            chat,
+            parent: head(&self.model(), &chat),
+            at: crate::time::now_ms(),
+            re: None,
+            payload,
+            harness: None,
+        };
+        self.write_as_home(vec![Body::Node(node)]);
+        id
+    }
+
+    /// Writes as the home a node of `payload` under `chat`'s head, then the
+    /// acks that end its open turn with `outcome`.
+    fn end_at(&self, chat: ChatId, payload: Payload, outcome: Outcome) {
+        self.write_node(chat, payload);
+        let joined = plan::joined(&self.model(), &chat, &outcome);
+        let acks = joined
+            .into_iter()
+            .map(|re| Body::Ack {
+                re,
+                outcome: outcome.clone(),
+            })
+            .collect();
+        self.write_as_home(acks);
+    }
+}
+
+fn assistant(text: &str) -> Payload {
+    Payload::Assistant {
+        text: text.to_owned(),
+        reasoning: None,
+        model: ModelId::from("glm-5.3"),
+        usage: None,
+    }
+}
+
+/// A call to list files, which waits at `gate`.
+fn call(gate: Option<Gate>) -> Payload {
+    Payload::ToolCall {
+        call: "c1".to_owned(),
+        name: "exec".to_owned(),
+        input: r#"{"argv": ["ls"]}"#.to_owned(),
+        gate,
+        reason: None,
+    }
+}

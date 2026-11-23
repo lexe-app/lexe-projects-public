@@ -211,18 +211,22 @@ impl Home {
     ) -> Turn {
         let path = model.path(chat).into_iter().cloned().collect();
         let wanted = model.chat(chat).and_then(|chat| chat.model.as_ref());
-        // The run of a routine with `auto` goes ahead without asking, and
-        // any other turn asks as the settings say.
-        let mode = match opener.is_some_and(|opener| opener.auto) {
-            true => Mode::Auto,
-            false => Self::mode(model),
-        };
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt).clone();
         Turn {
             path,
             prompt,
             model: Rules::of(self).turn_model(model, wanted),
-            mode,
+            mode: Self::turn_mode(model, opener),
+        }
+    }
+
+    /// The mode a turn of `opener` runs in: the run of a routine with `auto`
+    /// goes ahead without asking, and any other turn asks as the settings
+    /// say.
+    pub fn turn_mode(model: &Model, opener: Option<&PendingRequest>) -> Mode {
+        match opener.is_some_and(|opener| opener.auto) {
+            true => Mode::Auto,
+            false => Self::mode(model),
         }
     }
 
