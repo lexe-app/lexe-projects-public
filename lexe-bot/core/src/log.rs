@@ -66,10 +66,6 @@ pub mod samples;
 /// raises it when either changes.
 pub const REPLICA_VERSION: u32 = 1;
 
-/// The epoch of a log that no one has reset. Replicas keep the epoch they
-/// read instead, so only a tool that writes without reading uses this.
-pub const REPLICA_EPOCH: u32 = 0;
-
 /// A record's plaintext, as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
