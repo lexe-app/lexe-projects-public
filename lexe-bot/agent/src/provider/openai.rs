@@ -32,8 +32,8 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::provider::{
-    CacheSecret, Event, Message, Provider, ProviderError, Request, Response,
-    ResponseStream, Stop, ToolCall,
+    CacheSecret, Event, FirstByte, Message, Provider, ProviderError, Request,
+    Response, ResponseStream, Stop, ToolCall,
 };
 
 /// A chat completions endpoint.
@@ -296,6 +296,7 @@ struct Reading<S> {
     deadline: Option<Instant>,
     first_timeout: Duration,
     idle_timeout: Duration,
+    first_byte: FirstByte,
 }
 
 impl<S, B> Reading<S>
@@ -319,11 +320,17 @@ where
             deadline: Some(deadline),
             first_timeout: openai.first_timeout,
             idle_timeout: openai.idle_timeout,
+            first_byte: FirstByte::default(),
         }
     }
 
     fn stream(self) -> ResponseStream {
-        ResponseStream::new(futures_util::stream::unfold(self, Self::next))
+        let first_byte = self.first_byte.clone();
+        let events = futures_util::stream::unfold(self, Self::next);
+        ResponseStream {
+            first_byte,
+            ..ResponseStream::new(events)
+        }
     }
 
     async fn next(mut self) -> Option<(Result<Event, ProviderError>, Self)> {
@@ -339,7 +346,12 @@ where
                 .unwrap_or_else(|| Instant::now() + self.idle_timeout);
             let read = tokio::time::timeout_at(by, self.bytes.next());
             let parsed = match read.await {
-                Ok(Some(Ok(bytes))) => self.parser.push(bytes.as_ref()),
+                Ok(Some(Ok(bytes))) => {
+                    if !bytes.as_ref().is_empty() {
+                        self.first_byte.note();
+                    }
+                    self.parser.push(bytes.as_ref())
+                }
                 Ok(Some(Err(e))) =>
                     Err(ProviderError::Transport(OpenAi::detail(&e))),
                 Ok(None) => self.parser.end(),
@@ -1230,11 +1242,15 @@ mod test {
         let role = delta(json!({ "role": "assistant" }));
         let pieces = iter::repeat((every, role));
         let sent = Instant::now();
-        let error = reading(stalling(pieces)).response().await.unwrap_err();
+        let response = reading(stalling(pieces));
+        let first_byte = response.first_byte();
+        let error = response.response().await.unwrap_err();
         assert_eq!(error, ProviderError::FirstTimeout(OpenAi::FIRST_TIMEOUT));
         let waited = sent.elapsed();
         assert!(waited >= OpenAi::FIRST_TIMEOUT, "{waited:?}");
         assert!(waited < OpenAi::FIRST_TIMEOUT + every, "{waited:?}");
+        // Its body began with its first role.
+        assert_eq!(first_byte.get(), Some(sent + every));
     }
 
     /// An answer that begins just in time goes on past the deadline, each

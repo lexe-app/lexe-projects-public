@@ -4,12 +4,18 @@
 //! `lexebot` wraps a [`Provider`] to choose the model, set the cache key and
 //! secret and count tokens, so the harness holds one as a trait object.
 
-use std::{fmt, future, pin::Pin, time::Duration};
+use std::{
+    fmt, future,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use futures_core::Stream;
 use lexe_bot_core::{ids::ModelId, log::Usage};
 use serde_json::{Map, Value};
+use tokio::time::Instant;
 
 pub mod openai;
 
@@ -87,9 +93,15 @@ pub struct ToolCall {
 }
 
 /// A response as it streams: deltas, then the whole response.
-pub struct ResponseStream(
-    Pin<Box<dyn Stream<Item = Result<Event, ProviderError>> + Send>>,
-);
+pub struct ResponseStream {
+    events: Pin<Box<dyn Stream<Item = Result<Event, ProviderError>> + Send>>,
+    first_byte: FirstByte,
+}
+
+/// When a response's body began to come, as the provider that reads it notes
+/// it. A copy reads it after the response is gone.
+#[derive(Clone, Debug, Default)]
+pub struct FirstByte(Arc<OnceLock<Instant>>);
 
 /// A piece of a streaming response.
 #[derive(Clone, Debug, PartialEq)]
@@ -224,12 +236,21 @@ impl ResponseStream {
     where
         S: Stream<Item = Result<Event, ProviderError>> + Send + 'static,
     {
-        Self(Box::pin(events))
+        Self {
+            events: Box::pin(events),
+            first_byte: FirstByte::default(),
+        }
+    }
+
+    /// When its body's first byte came, which only a provider that reads
+    /// the body notes.
+    pub fn first_byte(&self) -> FirstByte {
+        self.first_byte.clone()
     }
 
     /// The next piece; `None` after [`Event::Done`] or an error.
     pub async fn next(&mut self) -> Option<Result<Event, ProviderError>> {
-        future::poll_fn(|cx| self.0.as_mut().poll_next(cx)).await
+        future::poll_fn(|cx| self.events.as_mut().poll_next(cx)).await
     }
 
     /// Reads the rest of the stream, for a caller that wants no deltas.
@@ -240,6 +261,18 @@ impl ResponseStream {
             }
         }
         Err(ProviderError::EndedEarly)
+    }
+}
+
+impl FirstByte {
+    /// When it came, if it has.
+    pub fn get(&self) -> Option<Instant> {
+        self.0.get().copied()
+    }
+
+    /// Notes that it came now, unless it came before.
+    fn note(&self) {
+        self.0.get_or_init(Instant::now);
     }
 }
 
