@@ -11,7 +11,7 @@ use crate::in_use::InUse;
 async fn a_cloud_home_is_busy_while_in_use() {
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![vec![Step::Wait], vec![gated("c1", "ls")]];
-    let (running, _) = world.start(scripts).await;
+    let (running, scripted) = world.start(scripts).await;
     let home = running.home.clone();
     let later = || Instant::now() + InUse::PERSON_WINDOW;
     let busy = |at| {
@@ -21,11 +21,16 @@ async fn a_cloud_home_is_busy_while_in_use() {
     busy(Instant::now()).await;
     assert!(world.backend.busy().is_empty());
 
-    // A turn runs, past a device's request's while.
+    // A turn runs, past a device's request's while. The home is in use
+    // just before the turn takes stops, which it does once the harness has
+    // the turn.
     let chat = chat_id();
     world.new_chat(chat, "hi");
     world
-        .until("a turn", |_| home.in_use.at(later()).then_some(()))
+        .until("a turn", |_| {
+            let taken = !scripted.turns().is_empty();
+            (taken && home.in_use.at(later())).then_some(())
+        })
         .await;
     busy(later()).await;
     assert!(world.backend.busy().contains(&world.home));

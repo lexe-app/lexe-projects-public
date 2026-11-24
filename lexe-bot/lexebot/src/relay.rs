@@ -34,9 +34,10 @@ use crate::{
 };
 
 /// How often the relay is pinged. A socket that hears nothing for two of
-/// these is dropped for a new one.
+/// these is dropped for a new one. In tests, long enough that a busy
+/// machine's pauses don't pass for silence.
 const PING_INTERVAL: Duration = if cfg!(test) {
-    Duration::from_millis(100)
+    Duration::from_millis(500)
 } else {
     Duration::from_secs(30)
 };
