@@ -1699,6 +1699,7 @@ mod test {
             runs: Vec::new(),
             sandbox: None,
             lexebot: None,
+            update: None,
             halted: halted.map(str::to_owned),
             disk: None,
         };

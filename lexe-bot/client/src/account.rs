@@ -690,6 +690,7 @@ impl AccountState {
                 runs,
                 sandbox,
                 lexebot,
+                update: _,
                 halted,
                 disk,
             } => {
@@ -820,6 +821,7 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
+            | ToClient::UpdateRefused { .. }
             | ToClient::Unknown => (),
         }
     }

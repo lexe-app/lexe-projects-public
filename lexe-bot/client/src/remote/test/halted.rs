@@ -16,6 +16,7 @@ fn status(why: Option<&str>) -> ToClient {
         runs: Vec::new(),
         sandbox: None,
         lexebot: None,
+        update: None,
         halted: why.map(str::to_owned),
         disk: None,
     }

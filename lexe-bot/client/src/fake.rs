@@ -4287,6 +4287,7 @@ impl FakeHome {
             runs: runs.collect(),
             sandbox: self.sandbox.clone(),
             lexebot: None,
+            update: None,
             halted: self.halted.clone(),
             disk: self.disk,
         }

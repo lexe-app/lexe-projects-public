@@ -196,6 +196,7 @@ impl Drop for Pending {
 }
 
 /// What a session takes next.
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 enum Input {
     /// A message from the client.
     Client(Vec<u8>),

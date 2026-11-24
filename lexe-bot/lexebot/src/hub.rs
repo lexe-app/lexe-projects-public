@@ -33,6 +33,7 @@ pub type ClientId = u64;
 
 /// What the hub sends a client.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub enum Outbound {
     Session(ToClient),
     /// A request the client submitted was answered. Only the local socket
@@ -419,6 +420,7 @@ impl HubState {
             runs: self.runs.values().map(|run| self.shown(run)).collect(),
             sandbox: self.sandbox.clone(),
             lexebot: Some(Backend::software()),
+            update: None,
             halted: self.halted.clone(),
             disk: self.disk,
         }
@@ -536,6 +538,7 @@ mod test {
             runs,
             sandbox: Some(SandboxState::InForce),
             lexebot: Some(Backend::software()),
+            update: None,
             halted: None,
             disk: None,
         };

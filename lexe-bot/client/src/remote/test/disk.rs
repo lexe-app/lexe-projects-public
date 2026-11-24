@@ -20,6 +20,7 @@ fn status(disk: Option<DiskUse>, halted: Option<&str>) -> ToClient {
         runs: Vec::new(),
         sandbox: None,
         lexebot: None,
+        update: None,
         halted: halted.map(str::to_owned),
         disk,
     }
@@ -86,6 +87,7 @@ async fn shows_no_disk_for_a_machine_home() {
         runs: Vec::new(),
         sandbox: Some(SandboxState::InForce),
         lexebot: None,
+        update: None,
         halted: None,
         disk: Some(THIRD),
     });

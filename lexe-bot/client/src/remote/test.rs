@@ -2272,6 +2272,7 @@ async fn lexebot(
                     runs: Vec::new(),
                     sandbox: None,
                     lexebot: None,
+                    update: None,
                     halted: None,
                     disk: None,
                 };

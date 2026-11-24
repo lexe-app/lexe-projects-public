@@ -297,6 +297,7 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
+            | ToHome::Update
             | ToHome::Unknown => (),
         }
     }

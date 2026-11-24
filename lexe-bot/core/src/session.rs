@@ -50,6 +50,7 @@ use crate::{
     ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId},
     keys::SessionPsk,
     log::{ConnectionProvider, Grant},
+    release::Release,
     version::Software,
 };
 
@@ -126,6 +127,11 @@ pub enum ToHome {
     /// clients connect again. A home that hasn't halted answers
     /// `start_over_refused`, and one older than the message ignores it.
     StartOver,
+    /// Restart into the release the status's `update` names: the machine
+    /// home's `lexebot` switches to it and restarts. Its sessions close as
+    /// it stops, and the clients connect again. A home with no update ready
+    /// answers `update_refused`, and one older than the message ignores it.
+    Update,
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -147,6 +153,11 @@ pub enum ToClient {
         // compat: Absent before 0.1.0, as from staging's older builds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lexebot: Option<Software>,
+        /// A newer release this machine's `lexebot` has downloaded and
+        /// verified, and restarts into when a client asks. Absent unless one
+        /// is, and from a home older than the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<Release>,
         /// Why the home halted, if it has, in words for its user. A halted
         /// home found the server's log other than it read, or past one of
         /// its limits, so it runs and writes nothing, and the requests to
@@ -214,6 +225,9 @@ pub enum ToClient {
     /// Why the home didn't start over, as `start_over` asked, in words for
     /// its user, to the client that asked alone. The home changed nothing.
     StartOverRefused { why: String },
+    /// Why the home didn't update, as `update` asked, in words for its
+    /// user, to the client that asked alone. The home changed nothing.
+    UpdateRefused { why: String },
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
     Unknown,
@@ -458,6 +472,7 @@ enum ClientPairing {
 
 /// What a client's session gives its caller.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub enum ClientEvent {
     /// The handshake is done and auth is sent.
     Open,
@@ -524,7 +539,8 @@ impl ClientSession {
             | ToHome::ConnectCancel { .. }
             | ToHome::ListFiles { .. }
             | ToHome::ReadFile { .. }
-            | ToHome::StartOver => channel.send(message, &mut self.outgoing),
+            | ToHome::StartOver
+            | ToHome::Update => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
@@ -1340,7 +1356,10 @@ mod test {
     use serde_json::json;
 
     use super::*;
-    use crate::keys::{AgentSecret, BotSeed};
+    use crate::{
+        keys::{AgentSecret, BotSeed},
+        release::Commit,
+    };
 
     const NOW: u64 = 1_700_000_000;
 
@@ -1496,6 +1515,7 @@ mod test {
                 why: "bwrap can't run".to_owned(),
             }),
             lexebot: Some(lexebot()),
+            update: None,
             halted: Some("The server's log differs".to_owned()),
             disk: Some(DiskUse {
                 total_bytes: 40 << 30,
@@ -2093,6 +2113,7 @@ mod test {
                     }],
                     sandbox: Some(SandboxState::Unknown),
                     lexebot: None,
+                    update: None,
                     halted: None,
                     disk: None,
                 }),
@@ -2148,6 +2169,7 @@ mod test {
             runs: Vec::new(),
             sandbox: None,
             lexebot: None,
+            update: None,
             halted: None,
             disk: None,
         };
@@ -2306,6 +2328,7 @@ mod test {
                 }),
             ),
             (ToHome::StartOver, json!({ "kind": "start_over" })),
+            (ToHome::Update, json!({ "kind": "update" })),
         ];
         for (message, json) in to_home {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -2341,6 +2364,7 @@ mod test {
                     runs: Vec::new(),
                     sandbox: Some(SandboxState::InForce),
                     lexebot: None,
+                    update: None,
                     halted: None,
                     disk: None,
                 },
@@ -2349,6 +2373,33 @@ mod test {
                     "computer": "ready",
                     "runs": [],
                     "sandbox": { "state": "in_force" },
+                }),
+            ),
+            (
+                ToClient::Status {
+                    computer: ComputerState::Ready,
+                    runs: Vec::new(),
+                    sandbox: Some(SandboxState::InForce),
+                    lexebot: Some(lexebot()),
+                    update: Some(Release {
+                        version: "0.2.0".parse().unwrap(),
+                        commit: Commit::from_array([0xab; 20]),
+                        built: 1_795_000_000,
+                    }),
+                    halted: None,
+                    disk: None,
+                },
+                json!({
+                    "kind": "status",
+                    "computer": "ready",
+                    "runs": [],
+                    "sandbox": { "state": "in_force" },
+                    "lexebot": "lexebot/0.1.0 (linux)",
+                    "update": {
+                        "version": "0.2.0",
+                        "commit": "ab".repeat(20),
+                        "built": 1_795_000_000,
+                    },
                 }),
             ),
             (
@@ -2594,6 +2645,12 @@ mod test {
                     "kind": "start_over_refused",
                     "why": "This home hasn't halted",
                 }),
+            ),
+            (
+                ToClient::UpdateRefused {
+                    why: "No update is ready".to_owned(),
+                },
+                json!({ "kind": "update_refused", "why": "No update is ready" }),
             ),
         ];
         for (message, json) in to_client {
