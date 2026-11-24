@@ -11171,12 +11171,14 @@ async fn makes_a_deleted_computer_before_its_wake() {
     watch.until("kept", kept).await;
 
     // Deleted, and read so.
-    let reads = {
-        let mut servers = platform.servers();
-        servers.delete_desktop(DELETED_AT);
-        servers.homes_reads
-    };
-    servers_hold(&platform, "a read", |s| s.homes_reads > reads + 1).await;
+    platform.servers().delete_desktop(DELETED_AT);
+    poll_until("the deletion read", async || {
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            account.state.has_no_computer(&home)
+        })
+    })
+    .await;
 
     client.dispatch(wake());
     provisioned(&platform, 2).await;
