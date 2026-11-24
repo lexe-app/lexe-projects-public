@@ -1,10 +1,13 @@
-//! A cloud home reports how long its start took, once; a machine home
-//! never does.
+//! A cloud home reports how long its start took, once, and its slow model
+//! requests; a machine home never does.
 
 use std::time::Instant;
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
-use lexe_bot_core::{api::StartTimings, log::HomeKind};
+use lexe_bot_core::{
+    api::{RequestEnd, StartTimings},
+    log::HomeKind,
+};
 
 use super::*;
 use crate::timings::StartClock;
@@ -104,6 +107,33 @@ async fn a_backend_without_the_route_is_ignored() {
     running.stop().await;
 }
 
+/// A turn stopped after a slow wait for its answer reports its request,
+/// even to a backend without the route, which the home ignores.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_stopped_unanswered_is_reported() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.lack_slow();
+    let chat = chat_id();
+    world.new_chat(chat, "hi");
+    let endpoint = ScriptedEndpoint::start([Reply::silent()]).await;
+    let running = world.start_tapped(&endpoint).await;
+    let sent = |_: &_| (!endpoint.requests().is_empty()).then_some(());
+    world.until("the turn's request", sent).await;
+    tokio::time::sleep(slow_wait()).await;
+    running.home.stop(chat);
+
+    let slow = world
+        .until("the slow request", |_| {
+            world.backend.slow().into_iter().next()
+        })
+        .await;
+    assert_eq!(slow.home, world.home);
+    assert_eq!((slow.attempt, slow.end), (1, RequestEnd::Stopped));
+    assert!(slow.waited_ms > Running::SLOW_MS, "{slow:?}");
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_home_never_reports() {
     let mut world = World::new(HomeKind::Machine).await;
@@ -112,7 +142,13 @@ async fn a_machine_home_never_reports() {
     world.answered(new).await;
     tokio::time::sleep(StartClock::QUIET + Duration::from_secs(1)).await;
     assert_eq!(world.backend.timings(), []);
+    assert_eq!(world.backend.slow(), []);
     running.stop().await;
+}
+
+/// A little longer than a request waits before it is slow.
+fn slow_wait() -> Duration {
+    Duration::from_millis(u64::from(Running::SLOW_MS) + 100)
 }
 
 /// Waits for the start's one report.

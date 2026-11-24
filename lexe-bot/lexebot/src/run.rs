@@ -6,7 +6,10 @@ use std::{
     ffi::{OsStr, OsString},
     future::Future,
     io,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -14,7 +17,9 @@ use anyhow::{Context, bail};
 use futures_util::future;
 use lexe_bot_agent::computer::{Computer, Disk};
 use lexe_bot_core::{
-    api::{BotErrorKind, HomeConfig, HomeStartResponse, UsageReport},
+    api::{
+        BotErrorKind, HomeConfig, HomeStartResponse, SlowRequest, UsageReport,
+    },
     ids::{HomeId, WriterId},
     mark::MarkKey,
     session::{ComputerState, DiskUse},
@@ -43,7 +48,7 @@ use crate::{
     relay, schedule,
     secrets::Secrets,
     start::{self, MachineFiles, Place, RunLock, Start},
-    tap::Tap,
+    tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
 };
 
@@ -109,6 +114,13 @@ impl Running {
         Duration::from_millis(200)
     } else {
         Duration::from_secs(60)
+    };
+    /// How long a model request waits for its answer to begin before a
+    /// cloud home reports it as slow.
+    pub(crate) const SLOW_MS: u32 = if cfg!(test) {
+        1000
+    } else {
+        SlowRequest::SLOW_MS
     };
     /// How long, at most, a home whose account has no credit left first
     /// waits to try its start again.
@@ -409,12 +421,19 @@ impl Running {
             backend: backend.clone(),
             home: id,
         };
+        // A cloud home's log is read by nobody, so it reports a slow
+        // request as it does its start's timings.
+        let slow = matches!(place, Place::Cloud { .. }).then(|| {
+            let send = helpers::send_slow(backend.clone());
+            SlowReports::new(id, Self::SLOW_MS, send)
+        });
         let tap = Arc::new(Tap::new(
             connect,
             cache,
             &started.provider,
             secrets.clone(),
             Arc::new(funding),
+            slow,
         ));
         let source = connections.clone() as Arc<dyn ConnectionSource>;
         let tools = connections::tools::tools(source)
@@ -811,6 +830,26 @@ mod helpers {
         if let Err(error) = home.backend.report_timings(&timings).await {
             tracing::debug!("Failed to report the start's timings: {error}");
         }
+    }
+
+    /// Sends each slow request's report to `backend`. A backend without the
+    /// route, an older one, is logged once.
+    pub(super) fn send_slow(backend: Arc<Backend>) -> SendSlow {
+        let lacked = Arc::new(AtomicBool::new(false));
+        Arc::new(move |slow| {
+            let backend = backend.clone();
+            let lacked = lacked.clone();
+            Box::pin(async move {
+                let Err(error) = backend.report_slow(&slow).await else {
+                    return;
+                };
+                if error.kind() != Some(BotErrorKind::NotFound) {
+                    tracing::debug!("Failed to report a slow request: {error}");
+                } else if !lacked.swap(true, Ordering::Relaxed) {
+                    tracing::debug!("The backend takes no slow requests");
+                }
+            })
+        })
     }
 
     /// Reports that the home is busy whenever a report is due, from one

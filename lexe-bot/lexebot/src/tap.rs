@@ -2,23 +2,25 @@
 //! the provider serves, names the provider's prompt cache for the chat,
 //! takes out what the home holds in confidence, retries what may be
 //! retried, waits for a refill of a key at its cap, counts the tokens each
-//! model used for `home/usage`, and sends prefills.
+//! model used for `home/usage`, and sends prefills. It times each try until
+//! its answer begins, in one line of the log, and a cloud home reports a
+//! slow one to the backend (`home/slow`).
 
 use std::{
     collections::BTreeMap,
     str::FromStr,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use async_trait::async_trait;
-use futures_util::stream;
+use futures_util::{future::BoxFuture, stream};
 use lexe_bot_agent::provider::{
-    self, Event, Provider, ProviderError, Request, ResponseStream,
+    self, Event, FirstByte, Provider, ProviderError, Request, ResponseStream,
 };
 use lexe_bot_core::{
-    api,
-    ids::{ChatId, ModelId, NodeId},
+    api::{self, RequestEnd, SlowRequest, StartTimings},
+    ids::{ChatId, HomeId, ModelId, NodeId},
     keys::CacheSecret,
     log::Usage,
 };
@@ -26,12 +28,17 @@ use lexe_byte_array::ByteArray;
 use lexe_hex::hex;
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
+use tokio::time::Instant;
 
 use crate::secrets::Secrets;
 
 /// Makes a client of the provider from what `home/start` gives for it.
 pub type Connect =
     Arc<dyn Fn(&api::Provider) -> Arc<dyn Provider> + Send + Sync>;
+
+/// Sends a slow request's report to the backend.
+pub type SendSlow =
+    Arc<dyn Fn(SlowRequest) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// Wraps the provider. See the module docs.
 pub struct Tap {
@@ -50,6 +57,8 @@ pub struct Tap {
     secrets: Arc<Secrets>,
     /// Whether the account may yet lift the key's cap.
     funding: Arc<dyn Funding>,
+    /// A cloud home's reports of its slow requests.
+    slow: Option<Arc<SlowReports>>,
 }
 
 /// The provider's client, and the key it calls with.
@@ -74,6 +83,31 @@ pub enum Probe {
     NoCredit,
     /// The backend failed: the account may have credit.
     Unknown,
+}
+
+/// Reports a home's slow requests, a minute apart at most, each in a task
+/// of its own, so that no turn waits on it.
+pub struct SlowReports {
+    home: HomeId,
+    /// A wait for an answer longer than this is slow.
+    slow_ms: u32,
+    send: SendSlow,
+    /// When the last report went, and how many slow requests went
+    /// unreported since.
+    last: Mutex<Option<(Instant, u32)>>,
+}
+
+/// Times a try of a model request from its send until its answer begins,
+/// or it ends without one, then logs the times and reports them if the
+/// wait was slow. Dropped before then, it ended as stopped.
+struct RequestClock {
+    model: ModelId,
+    attempt: u32,
+    sent: Instant,
+    headers: Option<Instant>,
+    first_byte: FirstByte,
+    slow: Option<Arc<SlowReports>>,
+    ended: bool,
 }
 
 impl Tap {
@@ -108,13 +142,15 @@ impl Tap {
         Duration::from_secs(5)
     };
 
-    /// A tap of the client `connect` makes for `provider`.
+    /// A tap of the client `connect` makes for `provider`, which reports
+    /// its slow requests to `slow` if any.
     pub fn new(
         connect: Connect,
         cache: CacheSecret,
         provider: &api::Provider,
         secrets: Arc<Secrets>,
         funding: Arc<dyn Funding>,
+        slow: Option<SlowReports>,
     ) -> Self {
         let client = Client {
             key: provider.key.clone(),
@@ -130,6 +166,7 @@ impl Tap {
             prefilled: Mutex::new(BTreeMap::new()),
             secrets,
             funding,
+            slow: slow.map(Arc::new),
         }
     }
 
@@ -303,11 +340,17 @@ impl Tap {
 
         let mut wait = Self::RETRY_AFTER;
         let mut tries = 1;
+        let mut attempt = 0;
         let mut cap_deadline = None;
-        let inner = loop {
+        let (inner, clock) = loop {
             let inner = self.client.lock().unwrap().inner.clone();
-            match inner.stream(request.clone()).await {
-                Ok(inner) => break inner,
+            attempt += 1;
+            let slow = self.slow.clone();
+            let mut clock = RequestClock::new(model.clone(), attempt, slow);
+            let sent = inner.stream(request.clone()).await;
+            clock.responded(&sent);
+            match sent {
+                Ok(inner) => break (inner, clock),
                 Err(ProviderError::AtCap(message)) if wait_at_cap => {
                     let deadline = *cap_deadline
                         .get_or_insert_with(|| Instant::now() + Self::CAP_WAIT);
@@ -341,12 +384,22 @@ impl Tap {
             }
         };
 
-        // Logs a failure's detail, and counts the usage the final response
-        // reports.
-        let state = (inner, self.usage.clone(), model);
-        let events =
-            stream::unfold(state, |(mut inner, usage, model)| async move {
-                let event = inner.next().await?;
+        // Ends the clock at the first event, which begins the answer unless
+        // it fails, logs a failure's detail, and counts the usage the final
+        // response reports.
+        let state = (inner, self.usage.clone(), model, Some(clock));
+        let events = stream::unfold(
+            state,
+            |(mut inner, usage, model, mut clock)| async move {
+                let event = inner.next().await;
+                if let Some(mut clock) = clock.take() {
+                    match &event {
+                        Some(Ok(_)) => clock.end(RequestEnd::Began, None),
+                        Some(Err(error)) => clock.failed(error),
+                        None => clock.end(RequestEnd::Failed, None),
+                    }
+                }
+                let event = event?;
                 if let Err(e) = &event {
                     tracing::warn!("A model response failed: {e:?}");
                 }
@@ -356,15 +409,152 @@ impl Tap {
                     let counts = &mut usage.lock().unwrap();
                     Self::count(counts, model.clone(), used);
                 }
-                Some((event, (inner, usage, model)))
-            });
+                Some((event, (inner, usage, model, clock)))
+            },
+        );
         Ok(ResponseStream::new(events))
+    }
+}
+
+impl SlowReports {
+    /// How long after a report the next may go.
+    const EVERY: Duration = Duration::from_secs(60);
+
+    /// Reports of `home`'s requests that wait over `slow_ms` for their
+    /// answer, which `send` sends.
+    pub fn new(home: HomeId, slow_ms: u32, send: SendSlow) -> Self {
+        Self {
+            home,
+            slow_ms,
+            send,
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Sends `report`, unless a report went less than [`Self::EVERY`] ago,
+    /// in which case the next report counts it as dropped.
+    fn offer(&self, mut report: SlowRequest) {
+        let now = Instant::now();
+        let mut last = self.last.lock().unwrap();
+        if let Some((at, dropped)) = &mut *last
+            && now < *at + Self::EVERY
+        {
+            *dropped += 1;
+            return;
+        }
+        report.dropped = last.map_or(0, |(_, dropped)| dropped);
+        *last = Some((now, 0));
+        drop(last);
+        tokio::spawn((self.send)(report));
+    }
+}
+
+impl RequestClock {
+    /// The clock of the `attempt`th send of a request to `model`, sent now.
+    fn new(
+        model: ModelId,
+        attempt: u32,
+        slow: Option<Arc<SlowReports>>,
+    ) -> Self {
+        Self {
+            model,
+            attempt,
+            sent: Instant::now(),
+            headers: None,
+            first_byte: FirstByte::default(),
+            slow,
+            ended: false,
+        }
+    }
+
+    /// Notes that the response to the send came now: its headers, or the
+    /// error that ended it.
+    fn responded(&mut self, sent: &Result<ResponseStream, ProviderError>) {
+        match sent {
+            Ok(stream) => {
+                self.headers = Some(Instant::now());
+                self.first_byte = stream.first_byte();
+            }
+            Err(error) => self.failed(error),
+        }
+    }
+
+    /// Ends it as `error` ended the request. A refusal's headers came now.
+    fn failed(&mut self, error: &ProviderError) {
+        let (end, status) = match error {
+            ProviderError::FirstTimeout(_) | ProviderError::IdleTimeout(_) =>
+                (RequestEnd::Timeout, None),
+            ProviderError::Unreachable(_) | ProviderError::Transport(_) =>
+                (RequestEnd::Transport, None),
+            ProviderError::Status { status, .. } =>
+                (RequestEnd::Refused, Some(*status)),
+            ProviderError::TooLong(_)
+            | ProviderError::AtCap(_)
+            | ProviderError::NoCredit => (RequestEnd::Refused, None),
+            ProviderError::Failed(_)
+            | ProviderError::EndedEarly
+            | ProviderError::Response(_)
+            | ProviderError::Unchecked(_) => (RequestEnd::Failed, None),
+        };
+        if end == RequestEnd::Refused {
+            self.headers.get_or_insert_with(Instant::now);
+        }
+        self.end(end, status);
+    }
+
+    /// Ends it now as `end`, with a refusal's `status` if it gave one,
+    /// unless it has ended: logs the times, and reports them if the wait
+    /// was slow.
+    fn end(&mut self, end: RequestEnd, status: Option<u16>) {
+        if std::mem::replace(&mut self.ended, true) {
+            return;
+        }
+        // Each time from the send, kept under the hour the backend takes.
+        let ms = |at: Instant| {
+            let ms = at.duration_since(self.sent).as_millis();
+            let ms = u32::try_from(ms).unwrap_or(u32::MAX);
+            ms.min(StartTimings::MAX_MS - 1)
+        };
+        let headers_ms = self.headers.map(ms);
+        let first_byte_ms = self.first_byte.get().map(ms);
+        let waited_ms = ms(Instant::now());
+        tracing::info!(
+            model = %self.model,
+            attempt = self.attempt,
+            headers_ms,
+            first_byte_ms,
+            waited_ms,
+            ?end,
+            status,
+            "Timed a model request"
+        );
+
+        if let Some(reports) = &self.slow
+            && waited_ms > reports.slow_ms
+        {
+            reports.offer(SlowRequest {
+                home: reports.home,
+                model: self.model.clone(),
+                attempt: self.attempt,
+                headers_ms,
+                first_byte_ms,
+                waited_ms,
+                end,
+                dropped: 0,
+            });
+        }
+    }
+}
+
+impl Drop for RequestClock {
+    fn drop(&mut self) {
+        self.end(RequestEnd::Stopped, None);
     }
 }
 
 #[cfg(test)]
 mod test {
-    use std::iter;
+    use std::{collections::VecDeque, iter, slice};
 
     use lexe_bot_agent::{
         harness::HarnessError,
@@ -525,7 +715,7 @@ mod test {
         let cache =
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
         let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
-        Tap::new(connect, cache, &provider("key"), secrets, funding)
+        Tap::new(connect, cache, &provider("key"), secrets, funding, None)
     }
 
     /// A key at its cap is sent again until a refill lifts it, while its
@@ -672,6 +862,7 @@ mod test {
             &provider("tk_old_0123456789abcdef"),
             secrets.clone(),
             funding,
+            None,
         );
 
         let response = tap.stream(request("glm-5-3", None)).await.unwrap();
@@ -700,6 +891,127 @@ mod test {
         tap.prefill(chat, request("glm-5-3", None)).await;
         assert_eq!(inner.sent(), sent + 1);
         assert_eq!(*funds.asked.lock().unwrap(), asked);
+    }
+
+    /// Answers each request, or fails it with its error, once the next of
+    /// its delays is over.
+    struct Delayed(Mutex<VecDeque<(Duration, Option<ProviderError>)>>);
+
+    #[async_trait]
+    impl Provider for Delayed {
+        async fn stream(
+            &self,
+            request: Request,
+        ) -> Result<ResponseStream, ProviderError> {
+            let (delay, error) = self.0.lock().unwrap().pop_front().unwrap();
+            tokio::time::sleep(delay).await;
+            if let Some(error) = error {
+                return Err(error);
+            }
+            let response = Response {
+                model: request.model,
+                text: "Hi".to_owned(),
+                reasoning: None,
+                calls: Vec::new(),
+                usage: None,
+                stop: Stop::End,
+            };
+            let events = [Ok(Event::Done(response))];
+            Ok(ResponseStream::new(stream::iter(events)))
+        }
+    }
+
+    /// A request that waits over 20 seconds for its answer to begin is
+    /// reported, however its wait ended, at most once a minute; the next
+    /// report counts those dropped in between.
+    #[tokio::test(start_paused = true)]
+    async fn slow_requests_are_reported_a_minute_apart() {
+        let secs = Duration::from_secs;
+        let refused = ProviderError::Status {
+            status: 400,
+            message: "Bad request".to_owned(),
+        };
+        let timeout = ProviderError::FirstTimeout(secs(300));
+        let delays = [
+            (secs(1), None),
+            (secs(21), None),
+            (secs(1), Some(refused.clone())),
+            (secs(600), None),
+            (secs(21), None),
+            (secs(300), Some(timeout.clone())),
+            (secs(600), None),
+        ];
+        let inner = Arc::new(Delayed(Mutex::new(delays.into())));
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let send: SendSlow = {
+            let reports = reports.clone();
+            Arc::new(move |slow| {
+                reports.lock().unwrap().push(slow);
+                Box::pin(async {})
+            })
+        };
+        let home = HomeId::from_array([1; 16]);
+        let slow_reports = SlowReports::new(home, SlowRequest::SLOW_MS, send);
+        let tap = Tap::new(
+            fixed(inner),
+            AgentSecret::new(Secret::new([1; 32])).derive_cache_secret(),
+            &provider("key"),
+            Arc::new(Secrets::new(Vec::<String>::new())),
+            Arc::new(Funds::new(true)),
+            Some(slow_reports),
+        );
+        let ask = async || match tap.stream(request("glm-5-3", None)).await {
+            Ok(stream) => stream.response().await.err(),
+            Err(error) => Some(error),
+        };
+        let stop_after = async |wait: Duration| {
+            tokio::time::timeout(wait, ask()).await.unwrap_err();
+        };
+        let reported = || reports.lock().unwrap().clone();
+
+        // Fast, then slow: only the slow one is reported.
+        assert_eq!(ask().await, None);
+        assert_eq!(ask().await, None);
+        let slow = SlowRequest {
+            home,
+            model: ModelId::from("glm-5-3"),
+            attempt: 1,
+            headers_ms: Some(21_000),
+            first_byte_ms: None,
+            waited_ms: 21_000,
+            end: RequestEnd::Began,
+            dropped: 0,
+        };
+        assert_eq!(reported(), slice::from_ref(&slow));
+
+        // Neither a fast refusal nor a stop seconds in is slow.
+        assert_eq!(ask().await, Some(refused));
+        stop_after(secs(5)).await;
+        assert_eq!(reported().len(), 1);
+
+        // Another within the minute is dropped, and the next counts it.
+        assert_eq!(ask().await, None);
+        assert_eq!(reported().len(), 1);
+        assert_eq!(ask().await, Some(timeout));
+        let timed_out = SlowRequest {
+            headers_ms: None,
+            waited_ms: 300_000,
+            end: RequestEnd::Timeout,
+            dropped: 1,
+            ..slow.clone()
+        };
+        assert_eq!(reported()[1], timed_out);
+
+        // A stop after a slow wait says how long it waited.
+        tokio::time::sleep(SlowReports::EVERY).await;
+        stop_after(secs(25)).await;
+        let stopped = SlowRequest {
+            headers_ms: None,
+            waited_ms: 25_000,
+            end: RequestEnd::Stopped,
+            ..slow
+        };
+        assert_eq!(reported()[2], stopped);
     }
 
     /// A secret of the home's, which every request names.
@@ -733,7 +1045,7 @@ mod test {
         let secrets = Arc::new(Secrets::new([SECRET.to_owned()]));
         let funding = Arc::new(Funds::new(true));
         let connect = fixed(flaky.clone());
-        let tap = Tap::new(connect, cache, &provider, secrets, funding);
+        let tap = Tap::new(connect, cache, &provider, secrets, funding, None);
         let a = NodeId::from_array([1; 16]);
         let b = NodeId::from_array([2; 16]);
 
@@ -803,7 +1115,7 @@ mod test {
             let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
             let connect = fixed(Arc::new(Flaky::default()));
             let funding = Arc::new(Funds::new(true));
-            Tap::new(connect, cache, &provider, secrets, funding)
+            Tap::new(connect, cache, &provider, secrets, funding, None)
                 .cache_namespace()
         };
         assert_eq!(namespace([1; 32]), namespace([1; 32]));

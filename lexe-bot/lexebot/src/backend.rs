@@ -23,8 +23,8 @@ use lexe_bot_core::{
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
         PutHomeRequest, PutVaultRequest, ReadQuery, ReadResponse, SealedRecord,
-        SignedPayload, SignedRequest, StartTimings, TokenMessage, UsageReport,
-        VaultResponse,
+        SignedPayload, SignedRequest, SlowRequest, StartTimings, TokenMessage,
+        UsageReport, VaultResponse,
     },
     ids::HomeId,
     seal::MAX_RECORD_LEN,
@@ -497,6 +497,17 @@ impl Backend {
     ) -> Result<(), BackendError> {
         let _: serde_json::Value = self
             .call(Method::POST, "/v1/home/timings", timings, Self::MAX_BODY)
+            .await?;
+        Ok(())
+    }
+
+    /// Reports a model request whose answer began late or never.
+    pub async fn report_slow(
+        &self,
+        slow: &SlowRequest,
+    ) -> Result<(), BackendError> {
+        let _: serde_json::Value = self
+            .call(Method::POST, "/v1/home/slow", slow, Self::MAX_BODY)
             .await?;
         Ok(())
     }

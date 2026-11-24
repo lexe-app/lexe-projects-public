@@ -40,7 +40,8 @@ use lexe_bot_core::{
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
         Offer, Provider, PutHomeRequest, PutVaultRequest, ReadQuery,
         ReadResponse, RelayEvent, RelayMessage, SealedRecord, SignedPayload,
-        SignedRequest, StartTimings, TokenMessage, UsageReport, VaultResponse,
+        SignedRequest, SlowRequest, StartTimings, TokenMessage, UsageReport,
+        VaultResponse,
     },
     ids::{AccountNumber, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
@@ -126,6 +127,8 @@ struct Fake {
     refuse_busy: AtomicUsize,
     /// Whether `home/timings` answers 404, as a backend without the route.
     lack_timings: AtomicBool,
+    /// Whether `home/slow` answers 404, likewise.
+    lack_slow: AtomicBool,
     /// What `home/start` gives.
     provider: Mutex<Provider>,
     /// Whether `home/start` answers 409 `NoCredit`, as for an account with
@@ -214,6 +217,8 @@ struct Inner {
     busy: Vec<HomeId>,
     /// The start timings reported, answered or not.
     timings: Vec<StartTimings>,
+    /// The slow requests reported, answered or not.
+    slow: Vec<SlowRequest>,
     /// Each home's end of the relay.
     homes: BTreeMap<HomeId, mpsc::UnboundedSender<RelayMessage>>,
     /// Each client's end of the relay: its home, and its socket.
@@ -281,6 +286,7 @@ impl FakeBackend {
             refuse_alarms: AtomicUsize::new(0),
             refuse_busy: AtomicUsize::new(0),
             lack_timings: AtomicBool::new(false),
+            lack_slow: AtomicBool::new(false),
             provider: Mutex::new(provider),
             no_credit: AtomicBool::new(false),
             outdated: watch::channel(false).0,
@@ -323,6 +329,7 @@ impl FakeBackend {
             .route("/v1/home/usage", post(usage))
             .route("/v1/home/busy", put(busy))
             .route("/v1/home/timings", post(timings))
+            .route("/v1/home/slow", post(slow))
             .route("/v1/relay/home", get(relay_home))
             .route("/v1/relay/client", get(relay_client))
             .route("/v1/home/connect", post(open_flow).get(flow_return))
@@ -539,6 +546,11 @@ impl FakeBackend {
         self.state.lack_timings.store(true, Ordering::SeqCst);
     }
 
+    /// Answers each report of a slow request 404, likewise.
+    pub fn lack_slow(&self) {
+        self.state.lack_slow.store(true, Ordering::SeqCst);
+    }
+
     /// Appends the record at `seq` again, as a server replaying it would.
     pub fn replay(&self, seq: u64) {
         let index = usize::try_from(seq - 1).unwrap();
@@ -631,6 +643,11 @@ impl FakeBackend {
     /// The start timings reported so far, those answered 404 included.
     pub fn timings(&self) -> Vec<StartTimings> {
         self.state.inner.lock().unwrap().timings.clone()
+    }
+
+    /// The slow requests reported so far, those answered 404 included.
+    pub fn slow(&self) -> Vec<SlowRequest> {
+        self.state.inner.lock().unwrap().slow.clone()
     }
 
     /// Whether `home` holds the relay's home end.
@@ -1334,6 +1351,21 @@ async fn timings(
     }
     fake.inner.lock().unwrap().timings.push(timings);
     if fake.lack_timings.load(Ordering::SeqCst) {
+        return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
+    }
+    Json(Empty {}).into_response()
+}
+
+async fn slow(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(slow): Json<SlowRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    fake.inner.lock().unwrap().slow.push(slow);
+    if fake.lack_slow.load(Ordering::SeqCst) {
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
     }
     Json(Empty {}).into_response()
