@@ -491,8 +491,8 @@ fails: a launchd agent in `~/Library/LaunchAgents` on macOS, whose output
 goes to `lexebot.log` in the state directory, and a systemd user unit in
 `~/.config/systemd/user` on Linux, whose output goes to the journal.
 The service runs a release from lexe.bot's installer by its link,
-`~/.local/bin/lexebot`, which `lexebot update` moves to each release it
-installs, and any other `lexebot` by the path it was invoked as, made
+`~/.local/bin/lexebot`, which an update moves to each release it installs,
+and any other `lexebot` by the path it was invoked as, made
 absolute with its links kept, so that it follows a package manager's link
 through an upgrade.
 It runs with the `PATH` that `lexebot install` ran with, so that the agent's
@@ -543,12 +543,32 @@ deployment's release keys, which `lexebot` is built with, must sign.
 It checks the download's size and SHA-256 against the manifest before it
 unpacks it, and unpacks nothing but files and directories inside the
 release's own.
+It runs the release's `lexebot --version`, which must name the release, so
+that one that can't run here is never linked; it removes a download that fails
+it, and replaces one found there that fails it.
 It moves the link by renaming a new one over it, then restarts the service
 by installing it again, so that one installed to run a release's own path
 runs the link from then on; if that fails, the link stays on the new
 release, and `lexebot install` starts it.
 It keeps the release it replaced, and removes older ones.
-It is a command a person runs: nothing runs it by itself.
+While the daemon downloads a release, it waits up to five minutes for that
+to end, then takes what the daemon downloaded.
+
+A machine home's daemon that is such a release also updates itself, but
+restarts only when a device asks.
+A minute after the home starts serving, then every day (an hour after a failed
+check), it looks for a newer release, and downloads and checks one as
+`lexebot update` does, leaving the link alone; its status then names that
+release to the home's devices.
+When a device asks, it moves the link, stops as on a signal, and replaces
+itself with the link's `lexebot` in the same process, so the service manager
+sees it run on and no unit changes.
+While its home can run, nothing else restarts it.
+A daemon that the backend refuses as too old, or whose log a later release
+reset, can run nothing, so it looks for a newer release at once and every
+hour, and restarts into it without asking.
+On macOS, the new release's first start asks for the login keychain's password
+at that Mac, until `lexebot` is signed.
 
 ### The sandbox
 

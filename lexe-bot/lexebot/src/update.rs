@@ -1,6 +1,16 @@
-//! `lexebot update`: installs its deployment's latest release in place of
-//! this one, in the layout lexe.bot's installer makes, and restarts the
-//! service on it. A person runs it; nothing else does.
+//! How `lexebot`, in the layout lexe.bot's installer makes, updates to its
+//! deployment's latest release. A stage downloads a newer release and checks
+//! that it runs here, leaving the link on this one; a switch moves the link
+//! to a staged release.
+//!
+//! A machine home's daemon stages a newer release each day, and its status
+//! names it; once a client asks, it switches, then replaces itself with the
+//! link's `lexebot` in the same process, so the service manager sees it run
+//! on and no unit is rewritten. One that the backend refuses as too old, or
+//! whose log a later release reset, switches and restarts by itself. On a
+//! Mac, the new release's first start asks for the login keychain's password
+//! at that Mac, until `lexebot` is signed. `lexebot update`, which a person
+//! runs, stages, switches and restarts the service.
 //!
 //! The deployment is the home's, or on a machine that is no home, the one
 //! whose origin was last recorded: by the installer, or by an update from a
