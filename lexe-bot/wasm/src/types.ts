@@ -716,6 +716,16 @@ export type HomeKind = "cloud" | "machine";
 export type HomeState = { "kind": "asleep" } | { "kind": "no_computer", deleted_at: number, next: NextComputer, } | { "kind": "waking", step: WakeStep, } | { "kind": "offline" } | { "kind": "connecting" } | { "kind": "unpaired", pairing: PairingState, } | { "kind": "online", computer: ComputerView, } | { "kind": "halted", halt: HaltView, } | { "kind": "failed", error: ErrorView, };
 
 /**
+ * A newer release of `lexebot` that a machine home has downloaded and
+ * checked, ready to restart into.
+ */
+export type HomeUpdate = { 
+/**
+ * Its name, as `lexebot --version` says it, e.g. "0.1.0-27347bf13d3d".
+ */
+release: string, };
+
+/**
  * A home: one `lexebot`, on the cloud desktop or the user's machine.
  */
 export type HomeView = { id: string, kind: HomeKind, 
@@ -745,6 +755,11 @@ deletion: DeletionView | null,
  * session opens or from a `lexebot` older than the sandbox.
  */
 sandbox: SandboxView | null, 
+/**
+ * A newer release of `lexebot` that a machine home has ready, while its
+ * session is open and its last status names one, whatever its state.
+ */
+update: HomeUpdate | null, 
 /**
  * For a cloud home on a new computer, when the one before was deleted,
  * in unix seconds: its files from before then are gone.

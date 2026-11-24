@@ -1080,6 +1080,9 @@ pub struct HomeView {
     /// cloud home, and for a machine home that hasn't said, as before its
     /// session opens or from a `lexebot` older than the sandbox.
     pub sandbox: Option<SandboxView>,
+    /// A newer release of `lexebot` that a machine home has ready, while its
+    /// session is open and its last status names one, whatever its state.
+    pub update: Option<HomeUpdate>,
     /// For a cloud home on a new computer, when the one before was deleted,
     /// in unix seconds: its files from before then are gone.
     pub files_gone_before: Option<u64>,
@@ -1210,6 +1213,16 @@ pub enum SandboxView {
     Off { why: String, asks: Vec<String> },
     /// A state this version doesn't know.
     Unknown,
+}
+
+/// A newer release of `lexebot` that a machine home has downloaded and
+/// checked, ready to restart into.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct HomeUpdate {
+    /// Its name, as `lexebot --version` says it, e.g. "0.1.0-27347bf13d3d".
+    pub release: String,
 }
 
 /// Deleting a machine home with `delete_home`.

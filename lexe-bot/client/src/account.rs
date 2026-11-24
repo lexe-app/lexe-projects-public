@@ -46,7 +46,7 @@ use crate::{
         CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
         DeletionState, DeletionView, DepositView, DiskView, DrawnFrom,
         EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
-        HomeState, HomeView, MissedView, ModelView, NextComputer,
+        HomeState, HomeUpdate, HomeView, MissedView, ModelView, NextComputer,
         NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
         PaymentView, PeriodView, PlanAction, PlanRenewal, PlanState, PlanView,
         PortalView, RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
@@ -174,6 +174,9 @@ pub(crate) struct AccountState {
     /// Why each home whose session is open halted, as its status says. The
     /// device knows nothing of a halt while the session is closed.
     halts: BTreeMap<HomeId, String>,
+    /// The newer release of `lexebot` that each home whose session is open
+    /// has ready, as its status says.
+    updates: BTreeMap<HomeId, HomeUpdate>,
     /// Each cloud home's disk, as its status last said, through sleep and
     /// offline, until it starts over or gets a new computer.
     pub disks: BTreeMap<HomeId, DiskUse>,
@@ -434,6 +437,7 @@ impl AccountState {
             runs: BTreeMap::new(),
             home_states: BTreeMap::new(),
             halts: BTreeMap::new(),
+            updates: BTreeMap::new(),
             disks: BTreeMap::new(),
             starting_over: BTreeMap::new(),
             open: None,
@@ -690,7 +694,7 @@ impl AccountState {
                 runs,
                 sandbox,
                 lexebot,
-                update: _,
+                update,
                 halted,
                 disk,
             } => {
@@ -701,6 +705,13 @@ impl AccountState {
                 match lexebot {
                     Some(lexebot) => self.lexebots.insert(home, lexebot),
                     None => self.lexebots.remove(&home),
+                };
+                match update {
+                    Some(release) => {
+                        let release = release.name();
+                        self.updates.insert(home, HomeUpdate { release })
+                    }
+                    None => self.updates.remove(&home),
                 };
                 let halts = halted.is_some();
                 match halted {
@@ -901,6 +912,7 @@ impl AccountState {
     /// shows connecting in the same update, never online.
     pub fn session_ended(&mut self, home: HomeId) {
         self.connectable.remove(&home);
+        self.updates.remove(&home);
         if self.halts.remove(&home).is_some() {
             self.set_home_state(home, HomeState::Connecting);
         }
@@ -2083,6 +2095,7 @@ impl AccountState {
                     disk: disk.copied().map(DiskView::new),
                     deletion,
                     sandbox: sandbox.map(helpers::sandbox_view),
+                    update: self.updates.get(&home.home).cloned(),
                     files_gone_before,
                     connections: self.connection_views(home.home),
                     connect: self.home_connect_view(home.home),

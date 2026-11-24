@@ -139,6 +139,7 @@ use crate::{
 mod disk;
 mod files;
 mod halted;
+mod update;
 
 // --- The fake servers --- //
 
