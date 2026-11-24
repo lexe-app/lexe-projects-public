@@ -2671,8 +2671,8 @@ struct TestPlatform {
     held_load: Mutex<Option<HeldLoad>>,
 }
 
-/// The next load of `key`, which [`TestPlatform`] holds until `release` is
-/// sent or dropped, as a slow store answers one late. It tells `asked` once
+/// The next load of `key`, which [`TestPlatform`] reads only once `release`
+/// is sent or dropped, as a slow store reads one late. It tells `asked` once
 /// the load is asked.
 struct HeldLoad {
     key: &'static str,
@@ -2904,14 +2904,16 @@ impl Platform for TestPlatform {
             return Box::pin(async { Err(PlatformError::Blocked) });
         }
         let held = self.held_load.lock().unwrap().take_if(|l| l.key == key);
-        let load = self.native.load(key);
         let Some(HeldLoad { asked, release, .. }) = held else {
-            return load;
+            return self.native.load(key);
         };
         let _ = asked.send(());
+        // The native store reads as soon as a load is asked, so a held one
+        // is asked only once released.
+        let native = self.native.clone();
         Box::pin(async move {
             let _ = release.await;
-            load.await
+            native.load(key).await
         })
     }
 
