@@ -52,6 +52,7 @@
 //! - `PUT /v1/home/busy`, agent: a [`HomeStartRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
 //! - `POST /v1/home/timings`, agent alone: [`StartTimings`] → [`Empty`].
+//! - `POST /v1/home/slow`, agent alone: [`SlowRequest`] → [`Empty`].
 //! - `POST /v1/home/connect`, agent: [`HomeConnectRequest`] →
 //!   [`HomeConnectResponse`].
 //! - `GET /v1/home/connect?home=<id>&state=<hex>` ([`HomeConnectQuery`]),
@@ -1400,6 +1401,61 @@ impl StartTimings {
             first_token_ms: None,
         }
     }
+}
+
+/// `POST /v1/home/slow`: a model request that waited more than
+/// [`Self::SLOW_MS`] for its answer to begin, whether or not it began, which
+/// a cloud home reports for the backend to log, at most once a minute, so
+/// that a slow answer can be explained. Each time is the milliseconds from
+/// the send, under [`StartTimings::MAX_MS`].
+///
+/// It carries numbers and the model's id only, nothing of a chat, a
+/// request or a response, and must never carry more.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SlowRequest {
+    pub home: HomeId,
+    pub model: ModelId,
+    /// Which send of the request it was, from 1, as one that failed may be
+    /// sent again.
+    pub attempt: u32,
+    /// The response's headers came, if they did.
+    pub headers_ms: Option<u32>,
+    /// Its body's first byte came, if it did.
+    pub first_byte_ms: Option<u32>,
+    /// The wait for its answer ended: the answer began, with its first
+    /// text, reasoning or tool call, or the request ended without one, as
+    /// `end` says.
+    pub waited_ms: u32,
+    pub end: RequestEnd,
+    /// The slow requests since the last report that went unreported, as
+    /// each came within a minute of a report.
+    pub dropped: u32,
+}
+
+impl SlowRequest {
+    /// A wait for an answer longer than this is slow: 20 seconds.
+    pub const SLOW_MS: u32 = 20 * 1000;
+}
+
+/// How a model request's wait for its answer ended.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestEnd {
+    /// The answer began.
+    Began,
+    /// It didn't begin in time.
+    Timeout,
+    /// The connection failed or broke.
+    Transport,
+    /// The endpoint refused the request.
+    Refused,
+    /// The response failed, or couldn't be read.
+    Failed,
+    /// The request was dropped first, as by the user's stop.
+    Stopped,
+    /// An end this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 // --- Admin --- //
@@ -3501,6 +3557,30 @@ mod test {
                 },
             }),
         );
+        assert_round_trips(
+            &SlowRequest {
+                home,
+                model: ModelId::from("glm-5.3"),
+                attempt: 2,
+                headers_ms: Some(212),
+                first_byte_ms: Some(230),
+                waited_ms: 300_000,
+                end: RequestEnd::Timeout,
+                dropped: 1,
+            },
+            json!({
+                "home": "01".repeat(16),
+                "model": "glm-5.3",
+                "attempt": 2,
+                "headers_ms": 212,
+                "first_byte_ms": 230,
+                "waited_ms": 300000,
+                "end": "timeout",
+                "dropped": 1,
+            }),
+        );
+        let end = serde_json::from_value::<RequestEnd>(json!("overloaded"));
+        assert_eq!(end.unwrap(), RequestEnd::Unknown);
         assert_round_trips(
             &HomeQuery { home },
             json!({ "home": "01".repeat(16) }),
