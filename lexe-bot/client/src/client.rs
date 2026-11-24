@@ -1014,6 +1014,21 @@ impl Account {
                 let session = Effect::Session { home, message };
                 return Ok(vec![session, Effect::Ready { home, make: false }]);
             }
+            // Only an open session shows an update, so it is sent now or
+            // never.
+            Intent::UpdateLexebot { home } => {
+                let home = state.known_home(&home)?;
+                let Some(update) = state.updates.get_mut(&home) else {
+                    let error = "No update is ready";
+                    return Err(ErrorView::new(ErrorKind::Other, error));
+                };
+                if update.restarting {
+                    return Ok(Vec::new());
+                }
+                update.restarting = true;
+                let message = ToHome::Update;
+                return Ok(vec![Effect::Session { home, message }]);
+            }
             Intent::SetSettings {
                 model,
                 mode,

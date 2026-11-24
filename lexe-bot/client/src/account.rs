@@ -175,8 +175,9 @@ pub(crate) struct AccountState {
     /// device knows nothing of a halt while the session is closed.
     halts: BTreeMap<HomeId, String>,
     /// The newer release of `lexebot` that each home whose session is open
-    /// has ready, as its status says.
-    updates: BTreeMap<HomeId, HomeUpdate>,
+    /// has ready, as its status says, and whether this device asked it to
+    /// restart into it.
+    pub updates: BTreeMap<HomeId, HomeUpdate>,
     /// Each cloud home's disk, as its status last said, through sleep and
     /// offline, until it starts over or gets a new computer.
     pub disks: BTreeMap<HomeId, DiskUse>,
@@ -706,13 +707,18 @@ impl AccountState {
                     Some(lexebot) => self.lexebots.insert(home, lexebot),
                     None => self.lexebots.remove(&home),
                 };
-                match update {
-                    Some(release) => {
-                        let release = release.name();
-                        self.updates.insert(home, HomeUpdate { release })
-                    }
-                    None => self.updates.remove(&home),
-                };
+                // A status that the home sends as it stops to restart leaves
+                // it restarting.
+                let restarting =
+                    self.updates.remove(&home).is_some_and(|u| u.restarting);
+                if let Some(release) = update {
+                    let release = release.name();
+                    let update = HomeUpdate {
+                        release,
+                        restarting,
+                    };
+                    self.updates.insert(home, update);
+                }
                 let halts = halted.is_some();
                 match halted {
                     Some(why) => self.halts.insert(home, why),
@@ -828,11 +834,18 @@ impl AccountState {
             ToClient::StartOverRefused { .. } => {
                 self.starting_over.remove(&home);
             }
+            // Its next status says whether the release is still ready.
+            ToClient::UpdateRefused { why } => {
+                if let Some(update) = self.updates.get_mut(&home) {
+                    update.restarting = false;
+                }
+                let error = ErrorView::new(ErrorKind::Other, why);
+                self.once.push(Update::Error { error });
+            }
             ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
-            | ToClient::UpdateRefused { .. }
             | ToClient::Unknown => (),
         }
     }

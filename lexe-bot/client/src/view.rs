@@ -1223,6 +1223,9 @@ pub enum SandboxView {
 pub struct HomeUpdate {
     /// Its name, as `lexebot --version` says it, e.g. "0.1.0-27347bf13d3d".
     pub release: String,
+    /// This device asked the home to restart into it, with `update_lexebot`,
+    /// and the home has neither refused nor closed its session since.
+    pub restarting: bool,
 }
 
 /// Deleting a machine home with `delete_home`.

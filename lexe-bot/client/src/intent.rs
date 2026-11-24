@@ -210,6 +210,13 @@ pub enum Intent {
     StartOver {
         home: String,
     },
+    /// Restarts machine home `home` into the newer release of `lexebot` that
+    /// its `update` names, which shows `restarting` until the home refuses,
+    /// saying why, or its session closes. With no update shown, it is
+    /// refused at once.
+    UpdateLexebot {
+        home: String,
+    },
     /// Pairs this device with machine home `home`, with the code it shows.
     Pair {
         home: String,
