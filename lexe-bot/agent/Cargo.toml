@@ -53,3 +53,5 @@ futures-executor = { workspace = true }
 lexe-crypto = { workspace = true, features = ["test-utils"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+# For tests on tokio's paused clock.
+tokio = { workspace = true, features = ["test-util"] }

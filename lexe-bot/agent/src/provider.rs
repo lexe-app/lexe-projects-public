@@ -145,7 +145,8 @@ pub enum ProviderError {
     /// The connection broke.
     #[error("The model's connection broke. Try again.")]
     Transport(String),
-    /// The response said nothing for this long before its answer began.
+    /// The response's answer didn't begin within this long of the request's
+    /// send.
     #[error("The model didn't answer. Try again, or pick another model.")]
     FirstTimeout(Duration),
     /// The response said nothing for this long once its answer had begun.

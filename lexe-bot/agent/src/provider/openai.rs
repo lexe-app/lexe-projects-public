@@ -29,6 +29,7 @@ use lexe_bot_core::{ids::ModelId, log::Usage};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
 use crate::provider::{
     CacheSecret, Event, Message, Provider, ProviderError, Request, Response,
@@ -49,9 +50,10 @@ pub struct OpenAi {
 impl OpenAi {
     /// How long a connection may take to open.
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-    /// How long a response may go quiet before its answer begins: from the
-    /// request to its headers, and then between reads until a chunk carries
-    /// text, reasoning or a call. A model may think in silence for minutes.
+    /// How long a response's answer may take to begin: from the request's
+    /// send until a chunk carries text, reasoning or a call, whatever else
+    /// comes meanwhile, such as a chunk with only the role or a proxy's
+    /// keep-alive. A model may think in silence for minutes.
     const FIRST_TIMEOUT: Duration = Duration::from_secs(300);
     /// How long a response may go quiet once its answer has begun: a model
     /// still answering sends its next chunk within seconds.
@@ -263,32 +265,21 @@ impl Provider for OpenAi {
         if let Some(key) = &self.key {
             http = http.bearer_auth(key.expose_secret());
         }
-        let first = self.first_timeout;
-        let sent = tokio::time::timeout(first, http.send()).await;
+        let deadline = Instant::now() + self.first_timeout;
+        let sent = tokio::time::timeout_at(deadline, http.send()).await;
         let response = sent
-            .map_err(|_| ProviderError::FirstTimeout(first))?
+            .map_err(|_| ProviderError::FirstTimeout(self.first_timeout))?
             .map_err(Self::send_error)?;
 
         let status = response.status();
         if !status.is_success() {
-            let body = tokio::time::timeout(first, response.text()).await;
+            let body = tokio::time::timeout_at(deadline, response.text()).await;
             let body = body.ok().and_then(Result::ok).unwrap_or_default();
             return Err(Self::refusal(status.as_u16(), &body));
         }
 
-        let reading = Reading {
-            bytes: Box::pin(response.bytes_stream()),
-            parser: Parser::new(request.model),
-            events: VecDeque::new(),
-            done: false,
-            begun: false,
-            first_timeout: first,
-            idle_timeout: self.idle_timeout,
-        };
-        Ok(ResponseStream::new(futures_util::stream::unfold(
-            reading,
-            Reading::next,
-        )))
+        let bytes = response.bytes_stream();
+        Ok(Reading::new(bytes, request.model, self, deadline).stream())
     }
 }
 
@@ -299,18 +290,42 @@ struct Reading<S> {
     events: VecDeque<Event>,
     /// Set once the response is whole or has failed.
     done: bool,
-    /// Set once a chunk has carried some of the answer, after which a read
-    /// may wait `idle_timeout` rather than `first_timeout`.
-    begun: bool,
+    /// When the answer must have begun by: [`OpenAi::FIRST_TIMEOUT`] after
+    /// the request's send. `None` once a chunk has carried some of it, after
+    /// which each read may wait `idle_timeout`.
+    deadline: Option<Instant>,
     first_timeout: Duration,
     idle_timeout: Duration,
 }
 
 impl<S, B> Reading<S>
 where
-    S: Stream<Item = Result<B, reqwest::Error>>,
-    B: AsRef<[u8]>,
+    S: Stream<Item = Result<B, reqwest::Error>> + Send + 'static,
+    B: AsRef<[u8]> + 'static,
 {
+    /// The response `bytes` bring to a request for `model` that `openai`
+    /// sent, whose answer must begin by `deadline`.
+    fn new(
+        bytes: S,
+        model: ModelId,
+        openai: &OpenAi,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            bytes: Box::pin(bytes),
+            parser: Parser::new(model),
+            events: VecDeque::new(),
+            done: false,
+            deadline: Some(deadline),
+            first_timeout: openai.first_timeout,
+            idle_timeout: openai.idle_timeout,
+        }
+    }
+
+    fn stream(self) -> ResponseStream {
+        ResponseStream::new(futures_util::stream::unfold(self, Self::next))
+    }
+
     async fn next(mut self) -> Option<(Result<Event, ProviderError>, Self)> {
         loop {
             if let Some(event) = self.events.pop_front() {
@@ -319,24 +334,27 @@ where
             if self.done {
                 return None;
             }
-            let wait = match self.begun {
-                true => self.idle_timeout,
-                false => self.first_timeout,
-            };
-            let read = tokio::time::timeout(wait, self.bytes.next());
+            let by = self
+                .deadline
+                .unwrap_or_else(|| Instant::now() + self.idle_timeout);
+            let read = tokio::time::timeout_at(by, self.bytes.next());
             let parsed = match read.await {
                 Ok(Some(Ok(bytes))) => self.parser.push(bytes.as_ref()),
                 Ok(Some(Err(e))) =>
                     Err(ProviderError::Transport(OpenAi::detail(&e))),
                 Ok(None) => self.parser.end(),
-                Err(_) if self.begun => Err(ProviderError::IdleTimeout(wait)),
-                Err(_) => Err(ProviderError::FirstTimeout(wait)),
+                Err(_) => Err(match self.deadline {
+                    Some(_) => ProviderError::FirstTimeout(self.first_timeout),
+                    None => ProviderError::IdleTimeout(self.idle_timeout),
+                }),
             };
             match parsed {
                 Ok(events) => {
                     // A chunk with only the role makes no event, so the
                     // answer has begun only once one carries some of it.
-                    self.begun |= !events.is_empty();
+                    if !events.is_empty() {
+                        self.deadline = None;
+                    }
                     self.events.extend(events);
                 }
                 Err(e) => {
@@ -662,6 +680,8 @@ impl From<WireUsage> for Usage {
 
 #[cfg(test)]
 mod test {
+    use futures_util::stream::{self, BoxStream};
+
     use super::*;
     use crate::test_utils::endpoint::Reply;
 
@@ -1126,9 +1146,9 @@ mod test {
         assert!(broken, "{error:?}");
     }
 
-    /// A response fails once quiet for too long: for the first timeout
-    /// while its headers don't come, or it sends nothing or only its role;
-    /// for the idle timeout once its answer has begun.
+    /// A response fails at its deadline while its headers don't come, or it
+    /// sends nothing or only its role, and after the idle timeout once its
+    /// answer has begun and it goes quiet.
     #[tokio::test]
     async fn quiet_responses_time_out() {
         use tokio::{net::TcpListener, time::Instant};
@@ -1167,5 +1187,94 @@ mod test {
             assert_eq!(error, timeout);
             assert!(started.elapsed() >= wait);
         }
+    }
+
+    /// A response's body: each piece after its wait, then nothing more for
+    /// ever.
+    fn stalling(
+        pieces: impl IntoIterator<
+            Item = (Duration, String),
+            IntoIter: Send + 'static,
+        >,
+    ) -> BoxStream<'static, Result<Vec<u8>, reqwest::Error>> {
+        stream::iter(pieces)
+            .then(|(wait, piece)| async move {
+                tokio::time::sleep(wait).await;
+                Ok(piece.into_bytes())
+            })
+            .chain(stream::pending())
+            .boxed()
+    }
+
+    /// The response to a request sent now with the real timeouts, whose
+    /// body is `bytes`.
+    fn reading(
+        bytes: BoxStream<'static, Result<Vec<u8>, reqwest::Error>>,
+    ) -> ResponseStream {
+        let openai = OpenAi::new("http://127.0.0.1:1/v1", None);
+        let deadline = Instant::now() + OpenAi::FIRST_TIMEOUT;
+        Reading::new(bytes, ModelId::from("m"), &openai, deadline).stream()
+    }
+
+    /// An event of a chunk with `delta`.
+    fn delta(delta: Value) -> String {
+        let choice = json!({ "delta": delta, "finish_reason": null });
+        format!("data: {}\n\n", json!({ "choices": [choice] }))
+    }
+
+    /// A response that sends only its role, as often as it likes, fails
+    /// once its answer hasn't begun by its deadline.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_must_begin_by_its_deadline() {
+        let every = Duration::from_millis(50);
+        let role = delta(json!({ "role": "assistant" }));
+        let pieces = iter::repeat((every, role));
+        let sent = Instant::now();
+        let error = reading(stalling(pieces)).response().await.unwrap_err();
+        assert_eq!(error, ProviderError::FirstTimeout(OpenAi::FIRST_TIMEOUT));
+        let waited = sent.elapsed();
+        assert!(waited >= OpenAi::FIRST_TIMEOUT, "{waited:?}");
+        assert!(waited < OpenAi::FIRST_TIMEOUT + every, "{waited:?}");
+    }
+
+    /// An answer that begins just in time goes on past the deadline, each
+    /// read waiting the idle timeout from the one before, and fails once
+    /// one waits longer.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_start_in_time_goes_on() {
+        let second = Duration::from_secs(1);
+        let start = [
+            (second, delta(json!({ "role": "assistant" }))),
+            (
+                OpenAi::FIRST_TIMEOUT - second * 2,
+                delta(json!({ "reasoning": "Hmm" })),
+            ),
+        ];
+        let more = iter::repeat_n(
+            (
+                OpenAi::IDLE_TIMEOUT - second,
+                delta(json!({ "content": "a" })),
+            ),
+            8,
+        );
+        let finish =
+            json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] });
+        let end = [(second, format!("data: {finish}\n\ndata: [DONE]\n\n"))];
+        let pieces = start.into_iter().chain(more);
+
+        // It ends whole, minutes past the deadline.
+        let whole = pieces.clone().chain(end);
+        let response = reading(stalling(whole)).response().await.unwrap();
+        assert_eq!(response.text, "a".repeat(8));
+
+        // Then it goes quiet, and fails an idle timeout after its last read.
+        let sent = Instant::now();
+        let error = reading(stalling(pieces)).response().await.unwrap_err();
+        assert_eq!(error, ProviderError::IdleTimeout(OpenAi::IDLE_TIMEOUT));
+        let last_read = OpenAi::FIRST_TIMEOUT - second
+            + (OpenAi::IDLE_TIMEOUT - second) * 8;
+        let waited = sent.elapsed() - last_read;
+        assert!(waited >= OpenAi::IDLE_TIMEOUT, "{waited:?}");
+        assert!(waited < OpenAi::IDLE_TIMEOUT + second, "{waited:?}");
     }
 }
