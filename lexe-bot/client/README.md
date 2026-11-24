@@ -330,6 +330,7 @@ takes by name, through the same reducers and views as the real client:
 | `home_halted` | signed in, with the cloud home awake and `halted`, as it refused the server's log for being shorter than what it last read, and a chat on it, "Packing", holding a request sent before the halt: its run `halted`. A `start_over` shows the cloud home `connecting` for 250 ms, then `online`, and the request runs; then it refuses another, as a home that hasn't halted does in every scenario |
 | `disk_third_used` | signed in, with the cloud home awake and its `disk` a third used: "13 GB of 40 GB used", no `warning` |
 | `disk_almost_full` | signed in, with the cloud home awake and its `disk` almost full: "37 GB of 40 GB used", past 90 %, with its `warning` |
+| `model_quiet` | signed in, with the cloud home awake, where the model of each turn says nothing for 25 s, then answers as usual: its chat shows `model_quiet` from 20 s in until the answer streams |
 
 In every scenario a turn ends `no_credit`, and a wake is refused, while the
 account can spend nothing, as on the server; a new account's plan never ends,

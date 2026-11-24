@@ -210,3 +210,36 @@ async fn counts_from_the_chat_opening() {
     assert!(!chat.quiet_within(QUIET - LATE).await);
     chat.quiet_after(opened).await;
 }
+
+#[cfg(feature = "fake")]
+mod fake {
+    use super::*;
+    use crate::fake::Scenario;
+
+    /// In the fake's `model_quiet`, a turn's chat shows quiet once its model
+    /// has said nothing for 20 s, until its answer streams, which ends the
+    /// turn as usual.
+    #[tokio::test]
+    async fn fakes_a_quiet_model() {
+        let client = Client::fake(device(), Scenario::ModelQuiet);
+        let mut watch = Watch::new(&client);
+        watch.until("ready", Watch::ready).await;
+        tokio::time::pause();
+        let sent = Instant::now();
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "A quick one".to_owned(),
+            model: None,
+        });
+        watch.until("quiet", quiet).await;
+        assert!(sent.elapsed() >= QUIET, "{:?}", sent.elapsed());
+
+        let run = |w: &Watch| w.chat.as_ref().map(|chat| chat.run);
+        watch.until("answering", |w| !quiet(w)).await;
+        assert_eq!(run(&watch), Some(RunView::Thinking));
+        watch
+            .until("answered", |w| run(w) == Some(RunView::Idle))
+            .await;
+        assert!(!quiet(&watch));
+    }
+}

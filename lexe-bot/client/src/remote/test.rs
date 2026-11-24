@@ -3164,11 +3164,17 @@ fn client() -> (Client, Arc<TestPlatform>) {
 
 /// [`client`], of `config`.
 fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
+    let platform = device();
+    (Client::new(config, platform.clone()), platform)
+}
+
+/// A fresh device's platform, with servers of its own.
+fn device() -> Arc<TestPlatform> {
     let servers = Servers {
         balance_micro: 5_000_000,
         ..Servers::default()
     };
-    let platform = Arc::new(TestPlatform {
+    Arc::new(TestPlatform {
         native: NativePlatform::new(Handle::current()),
         servers: Arc::new(Mutex::new(servers)),
         full: AtomicBool::new(false),
@@ -3178,8 +3184,7 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-    });
-    (Client::new(config, platform.clone()), platform)
+    })
 }
 
 const PASSWORD: &str = "a long and unusual passphrase";

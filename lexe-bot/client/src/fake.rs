@@ -350,6 +350,10 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and its disk almost full: 37 GB
     /// of 40 GB, past the warning at 90 %.
     DiskAlmostFull,
+    /// Signed in, with the cloud home awake, where the model of each turn
+    /// says nothing for 25 s, then answers as usual, so that its chat shows
+    /// `model_quiet` for the last 5 s.
+    ModelQuiet,
 }
 
 impl FromStr for Scenario {
@@ -489,7 +493,8 @@ impl Client {
             }
             Scenario::ConnectionsNone
             | Scenario::ConnectionFails
-            | Scenario::ConnectionExpires => {
+            | Scenario::ConnectionExpires
+            | Scenario::ModelQuiet => {
                 world.wake_cloud();
             }
             Scenario::MailConnected | Scenario::SendAuto => {
@@ -840,6 +845,10 @@ impl Ctx {
     const PAGE_PREFIX: &str = "fake-";
     /// How often the agent streams a piece.
     const DELTA_INTERVAL: Duration = Duration::from_millis(30);
+    /// How long the model of a turn says nothing in [`Scenario::ModelQuiet`]:
+    /// long enough that its chat shows `model_quiet`.
+    const MODEL_QUIET_FOR: Duration =
+        Duration::from_millis(AccountState::MODEL_QUIET_MS + 5_000);
     /// How long a checkout page stays open, in seconds, as the server's.
     const PAGE_SECS: u64 = 60 * 60;
     /// How long an invoice lasts, in seconds, as the server's.
@@ -1586,7 +1595,8 @@ impl Ctx {
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
             | Scenario::DiskThirdUsed
-            | Scenario::DiskAlmostFull => {
+            | Scenario::DiskAlmostFull
+            | Scenario::ModelQuiet => {
                 let world = self.lock();
                 let mut account = self.scenario_account(&world);
                 account.email_change = world.new_email.clone().map(|email| {
@@ -1708,7 +1718,8 @@ impl Ctx {
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
             | Scenario::DiskThirdUsed
-            | Scenario::DiskAlmostFull => (),
+            | Scenario::DiskAlmostFull
+            | Scenario::ModelQuiet => (),
             Scenario::ConnectionFlowOpen => {
                 let flows = world.homes.values();
                 let flows =
@@ -3001,6 +3012,11 @@ impl Ctx {
         if self.lock().spendable_micro() <= 0 {
             return Some(Outcome::NoCredit);
         }
+        if self.scenario == Scenario::ModelQuiet
+            && self.keep_quiet(home, chat).await.is_err()
+        {
+            return Some(Outcome::Stopped);
+        }
         let replied = if moved {
             self.say(home, chat, script::MOVED_ON_REPLY).await
         } else if text.contains("fail") {
@@ -3015,6 +3031,25 @@ impl Ctx {
             self.look_at_notes(home, chat).await
         };
         replied.unwrap_or(Some(Outcome::Stopped))
+    }
+
+    /// Says nothing for [`Ctx::MODEL_QUIET_FOR`], unless `stop` stops the
+    /// chat's turn, which it checks for as often as it streams a piece.
+    async fn keep_quiet(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<(), Stopped> {
+        let mut left = Ctx::MODEL_QUIET_FOR;
+        while !left.is_zero() {
+            if self.lock().home(home).stopping.contains(&chat) {
+                return Err(Stopped);
+            }
+            let wait = left.min(Ctx::DELTA_INTERVAL);
+            self.platform.sleep(wait).await;
+            left -= wait;
+        }
+        Ok(())
     }
 
     /// Replies with `text`, and nothing else.
@@ -6497,6 +6532,7 @@ mod test {
             ("home_halted", Scenario::HomeHalted),
             ("disk_third_used", Scenario::DiskThirdUsed),
             ("disk_almost_full", Scenario::DiskAlmostFull),
+            ("model_quiet", Scenario::ModelQuiet),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
