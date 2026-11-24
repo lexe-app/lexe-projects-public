@@ -10985,15 +10985,15 @@ async fn opens_a_starting_homes_session_once_it_is_up() {
             home: home.to_string(),
         });
         // Its `lexebot` isn't up, so the session waits longer after each
-        // try: 200 ms after the third, and 250 ms after the fourth.
+        // try: 200 ms after the fifth, and 250 ms after the sixth.
         let tries = |n| {
             move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n
         };
-        servers_hold(&platform, "three tries", tries(3)).await;
+        servers_hold(&platform, "five tries", tries(5)).await;
         // Reads of the homes wait, so that only what follows tells the
         // client that the home is up.
         platform.servers().hold_homes = true;
-        servers_hold(&platform, "a fourth try", tries(4)).await;
+        servers_hold(&platform, "a sixth try", tries(6)).await;
 
         lexebot_up(&platform, &client, home);
         let up = tokio::time::Instant::now();
@@ -11015,7 +11015,7 @@ async fn opens_a_starting_homes_session_once_it_is_up() {
             waited < Duration::from_millis(100),
             "{by_record}: {waited:?}"
         );
-        assert_eq!(platform.servers().relayed[&home], 5, "{by_record}");
+        assert_eq!(platform.servers().relayed[&home], 7, "{by_record}");
     }
 }
 
@@ -11031,10 +11031,10 @@ async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
         home: home.to_string(),
     });
     // Its `lexebot` isn't up, so the session would wait 250 ms after its
-    // fourth try, which the relay holds.
+    // sixth try, which the relay holds.
     let tries =
         |n| move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n;
-    servers_hold(&platform, "three tries", tries(3)).await;
+    servers_hold(&platform, "five tries", tries(5)).await;
     {
         let mut servers = platform.servers();
         // Reads of the homes wait, so that only the record tells the
@@ -11042,7 +11042,7 @@ async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
         servers.hold_homes = true;
         servers.hold_refusals = true;
     }
-    servers_hold(&platform, "a fourth try", tries(4)).await;
+    servers_hold(&platform, "a sixth try", tries(6)).await;
 
     // The home comes up and writes, and the client keeps the record, while
     // the relay's refusal waits.
@@ -11066,7 +11066,47 @@ async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
     let waited = refused.elapsed();
     tokio::time::resume();
     assert!(waited < Duration::from_millis(100), "{waited:?}");
-    assert_eq!(platform.servers().relayed[&home], 5);
+    assert_eq!(platform.servers().relayed[&home], 7);
+}
+
+/// A woken cloud home's first session try, refused as its `lexebot` hasn't
+/// joined the relay yet, is soon followed by another, which reaches a
+/// `lexebot` that joined just after.
+#[tokio::test]
+async fn tries_a_woken_home_again_soon_after_its_first_refusal() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    platform.servers().hold_refusals = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    // Its `lexebot` joins while the relay holds the first refusal, and
+    // reads of the homes wait, so that only a try finds it up.
+    let tried = |s: &Servers| s.relayed.contains_key(&home);
+    servers_hold(&platform, "a first try", tried).await;
+    platform.servers().hold_homes = true;
+    lexebot_up(&platform, &client, home);
+
+    platform.servers().hold_refusals = false;
+    let refused = tokio::time::Instant::now();
+    watch.until("online", online(home)).await;
+    let waited = refused.elapsed();
+    tokio::time::resume();
+    // Before the third retry, due 50 ms after the refusal.
+    assert!(waited < Duration::from_millis(50), "{waited:?}");
+    assert_eq!(platform.servers().relayed[&home], 2);
+}
+
+/// A starting home's session is tried again twice in the first 50 ms after
+/// its first refusal, then at 50 ms, and twice as far apart each time, up
+/// to 250 ms.
+#[test]
+fn tries_a_starting_home_twice_early_then_further_apart() {
+    let at = (0..8).map(|retry| Ctx::start_retry_at(retry).as_micros());
+    let early = [12_500, 25_000];
+    let later = [50_000, 150_000, 350_000, 600_000, 850_000, 1_100_000];
+    assert_eq!(at.collect::<Vec<_>>(), [&early[..], &later[..]].concat());
 }
 
 /// A wake of a cloud home whose session is open changes nothing: lexe.bot

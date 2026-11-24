@@ -100,8 +100,8 @@ impl Ctx {
         true => Duration::from_secs(2),
         false => Duration::from_secs(60),
     };
-    /// How soon a session with a home that is starting is tried again: at
-    /// first, and at most.
+    /// What sets when a session with a home that is starting is tried
+    /// again, as [`Self::start_retry_at`] says.
     const START_RETRY: Duration = match cfg!(test) {
         true => Duration::from_millis(50),
         false => Duration::from_secs(1),
@@ -413,6 +413,29 @@ impl Ctx {
         self.lock().session_retries.remove(&home);
     }
 
+    /// When a session with a home that is starting is tried again for the
+    /// `retry`th time, counting from 0, as a time since its first refusal.
+    ///
+    /// A woken cloud home's first try often comes just before its `lexebot`
+    /// joins the relay, so the first retries come at a quarter and a half of
+    /// [`Self::START_RETRY`]. The rest come at it, then twice as far apart
+    /// each time, up to [`Self::START_RETRY_MAX`]. Each keeps to its time
+    /// however long the tries before it took, so the first two put off none
+    /// of the rest.
+    pub(super) fn start_retry_at(retry: u32) -> Duration {
+        match retry {
+            0 => Self::START_RETRY / 4,
+            1 => Self::START_RETRY / 2,
+            _ => {
+                let apart = (2..retry).scan(Self::START_RETRY, |apart, _| {
+                    *apart = (*apart * 2).min(Self::START_RETRY_MAX);
+                    Some(*apart)
+                });
+                Self::START_RETRY + apart.sum::<Duration>()
+            }
+        }
+    }
+
     /// Whether `home` is still starting, after this client woke it.
     pub(super) fn is_starting(&self, home: HomeId) -> bool {
         let by = self.lock().starting.get(&home).copied();
@@ -515,13 +538,14 @@ impl Ctx {
             .chain(stream::once(async { Input::Stop }));
         let mut commands = Box::pin(commands);
         let mut backoff = Duration::from_secs(1);
-        // While the home starts, how soon the session is tried again.
-        let mut start_retry = None::<Duration>;
+        // While the home starts, when its session was first refused, and how
+        // many times it was tried since.
+        let mut start_tries = None::<(u64, u32)>;
         while self.check_epoch(epoch).is_ok() {
             // A home starting shows that, or what a wake since shows, and
             // one whose start failed shows why, until its session opens.
             let failed = self.lock().failed_starts.contains(&home);
-            if start_retry.is_none() && !self.is_starting(home) && !failed {
+            if start_tries.is_none() && !self.is_starting(home) && !failed {
                 self.set_home_state(home, HomeState::Connecting);
             }
             // A starting home heard from during the try is up, so the wait
@@ -537,11 +561,17 @@ impl Ctx {
                         if self.start_slept(home, epoch).await {
                             return self.show_slept(home);
                         }
-                        let retry = start_retry
-                            .map_or(Self::START_RETRY, |retry| {
-                                (retry * 2).min(Self::START_RETRY_MAX)
-                            });
-                        start_retry = Some(retry);
+                        let now = self.platform.now_ms();
+                        let (first, tries) = start_tries.unwrap_or((now, 0));
+                        start_tries = Some((first, tries + 1));
+                        let since =
+                            Duration::from_millis(now.saturating_sub(first));
+                        let retry =
+                            Self::start_retry_at(tries).saturating_sub(since);
+                        tracing::info!(
+                            "Home {home} isn't connected yet: trying again \
+                             in {retry:?}"
+                        );
                         self.wait_to_retry(home, up, retry).await;
                         continue;
                     };
@@ -587,7 +617,7 @@ impl Ctx {
                     ),
                 Err(_) => (),
             }
-            start_retry = None;
+            start_tries = None;
             // A home may write all through a session that opened, so only
             // what it writes from here on cuts the backoff short.
             let up = self.hear_retry(home);
