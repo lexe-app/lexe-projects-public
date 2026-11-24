@@ -340,7 +340,7 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 /// its way when a test deletes or resets the account.
 pub(super) async fn until_idle(
     world: &World,
-    run: &mut Pin<&mut impl Future<Output = anyhow::Result<()>>>,
+    run: &mut Pin<&mut impl Future<Output = anyhow::Result<Exit>>>,
     sockets: &[Route],
 ) {
     let home = world.home;

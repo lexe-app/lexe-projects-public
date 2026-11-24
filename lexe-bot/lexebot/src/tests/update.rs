@@ -1,5 +1,6 @@
-//! `lexebot update`, in a layout in a temporary directory, from a server on
-//! loopback that serves releases signed with a test key.
+//! `lexebot update`, and a machine home's update of itself, in a layout in a
+//! temporary directory, from a server on loopback that serves releases
+//! signed with a test key.
 
 use std::{
     collections::HashMap,
@@ -10,10 +11,13 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
+use lexe_bot_agent::test_utils::ScriptedHarness;
 use lexe_bot_core::{
     deploy::Deployment,
     ids::HomeId,
+    log::HomeKind,
     release::{Commit, Manifest, Release, ReleaseFile, SignedManifest, System},
+    session::{ToClient, ToHome},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
@@ -23,9 +27,14 @@ use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::mpsc,
 };
 
+use super::{World, chat_id, say};
 use crate::{
+    home::Home,
+    hub::{Hub, Outbound},
+    run::Running,
     start::MachineFiles,
     test_utils::Account,
     update::{self, Found, Layout, Outcome, Restart, Update},
@@ -46,7 +55,7 @@ struct Fixture {
     dir: TempDir,
     server: Server,
     key: ed25519::KeyPair,
-    update: Update,
+    update: Arc<Update>,
 }
 
 /// An entry of a tarball, written as given, so that one may escape.
@@ -153,14 +162,14 @@ impl Fixture {
 
         let server = Server::start().await;
         let key = ed25519::KeyPair::from_seed(&[9; 32]);
-        let update = Update {
+        let update = Arc::new(Update {
             origin: server.origin.clone(),
             deployment: Deployment::Staging,
             keys: vec![*key.public_key()],
             this,
             system: System::LinuxX86_64,
             layout,
-        };
+        });
         Self {
             dir,
             server,
@@ -750,4 +759,106 @@ async fn a_switch_moves_the_link() {
     assert_eq!(fixture.linked(), layout.binary(&newer.name()));
     assert_eq!(fs::read(&layout.link).unwrap(), binary(&newer));
     fixture.assert_clean();
+}
+
+// --- A machine home's update of itself --- //
+
+/// Starts `world`'s home, which updates itself with `update`, to answer a
+/// turn.
+async fn start_home(world: &World, update: Option<Arc<Update>>) -> Running {
+    let mut start = world.start_config().await;
+    start.update = update;
+    let harness = ScriptedHarness::new(vec![vec![say("Hi")]]);
+    let wiring = world.wiring(Arc::new(harness));
+    Running::start(start, &wiring).await.unwrap()
+}
+
+/// Asks `running`'s home to update, as a client does, and returns why it
+/// refused, if it did.
+fn ask_update(running: &Running) -> Option<String> {
+    let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+    let client = running.home.hub.connect(tx);
+    running.home.take(client, ToHome::Update);
+    while let Ok((_, told)) = rx.try_recv() {
+        if let Outbound::Session(ToClient::UpdateRefused { why }) = told {
+            return Some(why);
+        }
+    }
+    None
+}
+
+/// A home with no update ready refuses one, telling the client why, and
+/// runs on: a machine home that staged none, and a cloud home.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_with_none_ready_is_refused() {
+    let fixture = Fixture::new().await;
+    for kind in [HomeKind::Machine, HomeKind::Cloud] {
+        let mut world = World::new(kind).await;
+        let update =
+            (kind == HomeKind::Machine).then(|| fixture.update.clone());
+        let running = start_home(&world, update).await;
+
+        assert_eq!(ask_update(&running).as_deref(), Some(Home::NO_UPDATE));
+        assert!(!*running.home.updating.borrow());
+        let new = world.new_chat(chat_id(), "hi");
+        world.answered(new).await;
+        running.stop().await;
+    }
+    fixture.assert_untouched();
+}
+
+/// A machine home with a release staged switches the link to it as a
+/// client asks, and is set to stop for `lexebot` to restart into it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_switches_to_the_staged() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    fixture.publish_good(&newer);
+    let world = World::new(HomeKind::Machine).await;
+    let running = start_home(&world, Some(fixture.update.clone())).await;
+    fixture.update.stage().await.unwrap();
+    running.home.hub.set_update(Some(newer.clone()));
+
+    assert_eq!(ask_update(&running), None);
+    assert!(*running.home.updating.borrow());
+    let layout = &fixture.update.layout;
+    assert_eq!(fixture.linked(), layout.binary(&newer.name()));
+    running.stop().await;
+}
+
+/// A machine home whose switch fails refuses the update, saying why, and
+/// runs on with the link as it was. While another update runs, its status
+/// still names the staged release; once that release's directory is gone,
+/// as another update may remove it, its status names none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_switch_is_refused() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    fixture.publish_good(&newer);
+    fixture.update.stage().await.unwrap();
+    let mut world = World::new(HomeKind::Machine).await;
+    let running = start_home(&world, Some(fixture.update.clone())).await;
+    let hub = &running.home.hub;
+    hub.set_update(Some(newer.clone()));
+
+    let layout = &fixture.update.layout;
+    let lock = fs::File::create(layout.releases.join(".update.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let why = "Failed to switch to lexebot 0.1.0-cccccccccccc: Another update \
+               of lexebot runs";
+    assert_eq!(ask_update(&running).as_deref(), Some(why));
+    assert_eq!(hub.update(), Some(newer.clone()));
+    drop(lock);
+
+    fs::remove_dir_all(layout.releases.join(newer.name())).unwrap();
+    let why = "Failed to switch to lexebot 0.1.0-cccccccccccc: Release \
+               0.1.0-cccccccccccc isn't downloaded";
+    assert_eq!(ask_update(&running).as_deref(), Some(why));
+    assert_eq!(hub.update(), None);
+
+    assert!(!*running.home.updating.borrow());
+    assert_eq!(fixture.linked(), layout.binary(&this().name()));
+    let new = world.new_chat(chat_id(), "hi");
+    world.answered(new).await;
+    running.stop().await;
 }

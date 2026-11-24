@@ -3,7 +3,7 @@
 
 use std::{net::SocketAddr, path::PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use lexe_bot_core::{deploy::Origins, ids::ChatId};
 use lexebot::{
@@ -12,7 +12,7 @@ use lexebot::{
     login::Login,
     proxy::Proxy,
     release,
-    run::Running,
+    run::{Exit, Running},
     start::{
         self, AnotherRuns, Limits, LongSocket, MachineFiles, NoHome, Start,
     },
@@ -178,7 +178,12 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
                 sandbox: !no_sandbox,
                 ..RealWiring::default()
             };
-            Running::run(start, &wiring, stop_signal()).await
+            match Running::run(start, &wiring, stop_signal()).await? {
+                Exit::Stopped => Ok(()),
+                // Fails, so that the service manager starts the link's.
+                Exit::Restart { .. } =>
+                    bail!("lexebot stops to restart into the release linked"),
+            }
         }
         Command::Computer { listen } => {
             logging::init("info");

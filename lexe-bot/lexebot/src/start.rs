@@ -20,6 +20,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::{self, Path, PathBuf},
     str::FromStr,
+    sync::Arc,
 };
 
 use anyhow::{Context, anyhow};
@@ -32,6 +33,7 @@ use secrecy::{ExposeSecret, Secret};
 use crate::{
     memory,
     proxy::Proxy,
+    update::Update,
     vault::{self, Kept, Vault, VaultKind},
 };
 
@@ -72,6 +74,9 @@ pub struct Start {
     /// The socket of the service manager that started it, if that listens
     /// to it: systemd's `$NOTIFY_SOCKET`.
     pub notify_socket: Option<OsString>,
+    /// A machine home's `lexebot`, if it is a release as lexe.bot's
+    /// installer lays one out, which updates itself.
+    pub update: Option<Arc<Update>>,
 }
 
 /// A machine home's `config.json`, as read.
@@ -218,6 +223,7 @@ impl Start {
             limits: Limits::default(),
             lock: None,
             notify_socket: None,
+            update: None,
         })
     }
 
@@ -252,6 +258,7 @@ impl Start {
             limits: Limits::default(),
             lock: Some(lock),
             notify_socket: None,
+            update: None,
         })
     }
 
@@ -270,6 +277,7 @@ impl Start {
             limits: self.limits,
             lock: None,
             notify_socket: None,
+            update: self.update.clone(),
         }
     }
 }

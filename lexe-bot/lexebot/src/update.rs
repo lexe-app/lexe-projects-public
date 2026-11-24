@@ -90,6 +90,12 @@ pub enum Restart {
     Restarted,
 }
 
+/// A switch's release isn't in its directory, as when another update
+/// removed it.
+#[derive(Debug, thiserror::Error)]
+#[error("Release {0} isn't downloaded")]
+pub struct NotDownloaded(String);
+
 impl Layout {
     /// A release's binary, in its directory, as its tarball has it.
     const BINARY: &str = "lexebot/bin/lexebot";
@@ -211,7 +217,6 @@ impl Layout {
     }
 
     /// [`Self::try_lock`], failing if another update holds the lock.
-    #[allow(dead_code)] // TODO(ai): Remove
     fn lock(&self) -> anyhow::Result<fs::File> {
         self.try_lock()?.context("Another update of lexebot runs")
     }
@@ -250,7 +255,7 @@ impl Layout {
     /// directory.
     fn switch(&self, name: &str) -> anyhow::Result<()> {
         let binary = self.binary(name);
-        ensure!(binary.is_file(), "Release {name} isn't downloaded");
+        ensure!(binary.is_file(), NotDownloaded(name.to_owned()));
 
         // A new link, renamed over the old, so that one is always there.
         let new_link = self.new_link();
@@ -357,7 +362,6 @@ impl Update {
     /// keeping only this release's directory, the staged one's and the
     /// link's. A staged release's directory that is there already is used
     /// as it is. Fails if another update runs.
-    #[allow(dead_code)] // TODO(ai): Remove
     pub async fn stage(&self) -> anyhow::Result<Found> {
         let _lock = self.layout.lock()?;
         self.stage_locked().await
@@ -365,7 +369,6 @@ impl Update {
 
     /// Moves the link to `release`, which must be staged. Fails if another
     /// update runs.
-    #[allow(dead_code)] // TODO(ai): Remove
     pub fn switch(&self, release: &Release) -> anyhow::Result<()> {
         let _lock = self.layout.lock()?;
         self.layout.switch(&release.name())

@@ -55,7 +55,7 @@ use tokio::sync::mpsc;
 use crate::{
     agent::Agent,
     hub::{ClientId, Hub, Outbound},
-    run::Running,
+    run::{Exit, Running},
     start::{AnotherRuns, Start, TOOL_SERVER_PORT},
     test_utils::{
         self, Account, Device, EndpointWiring, TapWiring, TestWiring,
@@ -513,7 +513,7 @@ fn chat_id() -> ChatId {
 
 /// `future`'s output, unless `run` ends first or it takes too long.
 async fn before_end<T>(
-    run: &mut Pin<&mut impl Future<Output = anyhow::Result<()>>>,
+    run: &mut Pin<&mut impl Future<Output = anyhow::Result<Exit>>>,
     future: impl Future<Output = T>,
 ) -> T {
     tokio::select! {

@@ -6,6 +6,7 @@ use std::{
     ffi::{OsStr, OsString},
     future::Future,
     io,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -14,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use futures_util::future;
+use futures_util::{FutureExt, future};
 use lexe_bot_agent::computer::{Computer, Disk};
 use lexe_bot_core::{
     api::{
@@ -71,6 +72,16 @@ pub struct Running {
 )]
 pub struct Retired(HomeId);
 
+/// How `lexebot run` ends.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Exit {
+    /// The home stopped, for good or until started again.
+    Stopped,
+    /// `lexebot` restarts into the release at the installer's `link`, to
+    /// which a client had it switch.
+    Restart { link: PathBuf },
+}
+
 /// Why a running home stopped.
 enum Ended {
     /// As asked, or as the log retired it.
@@ -83,6 +94,8 @@ enum Ended {
     Reset,
     /// A client asked the halted home to start over.
     StartOver,
+    /// A client had `lexebot` switch to a staged release.
+    Update,
 }
 
 /// A task that ends when dropped.
@@ -159,16 +172,18 @@ impl Running {
     /// stops, and starts again, which waits until the backend takes it; one
     /// whose log a later release reset waits for good. A halted home that a
     /// client asks to start over stops, forgets what it read, and starts
-    /// again.
+    /// again. A home that a client has switch to a staged release stops, for
+    /// `lexebot` to restart into it.
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
         stop: impl Future<Output = anyhow::Result<()>>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Exit> {
         let (config, place) = (start.config.clone(), start.place.clone());
         let reset = helpers::reset_restarts(start.notify_socket.take());
         // Held across the starts.
         let _lock = start.lock.take();
+        let stop = stop.map(|stopped| stopped.map(|()| Exit::Stopped));
         tokio::pin!(stop, reset);
         loop {
             let running = tokio::select! {
@@ -179,7 +194,7 @@ impl Running {
             let running = match running {
                 Err(e) if e.is::<Retired>() => {
                     tracing::warn!("{e}");
-                    return Ok(());
+                    return Ok(Exit::Stopped);
                 }
                 Err(e) => match backend::says_gone(&e) {
                     Some(gone) =>
@@ -193,6 +208,7 @@ impl Running {
                     stopped?;
                     Ended::Stopped
                 }
+                () = running.home.updates() => Ended::Update,
                 () = running.retired() => {
                     tracing::warn!("The home was retired; stopping");
                     Ended::Stopped
@@ -206,7 +222,7 @@ impl Running {
             let home = running.home.clone();
             running.stop().await;
             match ended {
-                Ended::Stopped => return Ok(()),
+                Ended::Stopped => return Ok(Exit::Stopped),
                 Ended::Gone(gone) => {
                     // The backend deletes the reset account's vaults, so
                     // what this home holds is the last of its tokens.
@@ -214,6 +230,11 @@ impl Running {
                         home.connections.revoke_held().await;
                     }
                     return helpers::forget_gone(&config, &place, gone);
+                }
+                Ended::Update => {
+                    let update = home.update.as_ref().expect("Switched");
+                    let link = update.layout.link.clone();
+                    return Ok(Exit::Restart { link });
                 }
                 Ended::Outdated => tracing::info!(
                     "The backend says this lexebot is too old; starting again"
@@ -265,6 +286,7 @@ impl Running {
             lock,
             // For `run`, which tells the service manager how the home runs.
             notify_socket: _,
+            update,
         } = start;
         let id = config.home;
         let clock = StartClock::new(id, began);
@@ -501,6 +523,8 @@ impl Running {
             files: InFlight::default(),
             shutdown: watch::channel(false).0,
             starting_over: watch::channel(false).0,
+            update,
+            updating: watch::channel(false).0,
         });
 
         let mut serving = vec![
@@ -785,11 +809,11 @@ mod helpers {
         config: &HomeConfig,
         place: &Place,
         gone: Gone,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Exit> {
         let HomeConfig { account, home, .. } = config;
         let Place::Machine { state_dir, vault } = place else {
             tracing::warn!("Account {account} {gone}; home {home} stops");
-            return Ok(());
+            return Ok(Exit::Stopped);
         };
         match gone {
             Gone::Deleted => tracing::warn!(
@@ -803,7 +827,8 @@ mod helpers {
             ),
         }
         let locked = Locked::take(state_dir, *vault)?;
-        login::forget_home(&locked, config)
+        login::forget_home(&locked, config)?;
+        Ok(Exit::Stopped)
     }
 
     /// Forgets what a halted home read, so that it starts over: a machine

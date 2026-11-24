@@ -36,6 +36,7 @@ use crate::{
     start::Place,
     tap::Tap,
     timings::StartClock,
+    update::{NotDownloaded, Update},
 };
 
 /// A running home. See the crate docs.
@@ -80,12 +81,20 @@ pub struct Home {
     /// Set once a client asks the halted home to start over, which it does
     /// once it stops.
     pub starting_over: watch::Sender<bool>,
+    /// A machine home's `lexebot`, if it is a release as lexe.bot's
+    /// installer lays one out, which updates itself.
+    pub update: Option<Arc<Update>>,
+    /// Set once the link is switched to a staged release, as a client asks,
+    /// which `lexebot` restarts into once the home stops.
+    pub updating: watch::Sender<bool>,
 }
 
 impl Home {
     /// Why a home refuses to start over.
     pub const NOT_HALTED: &str =
         "This home hasn't halted, so it has nothing to start over";
+    /// Why a home refuses to update.
+    pub const NO_UPDATE: &str = "No update is ready";
 
     pub fn id(&self) -> HomeId {
         self.config.home
@@ -200,6 +209,13 @@ impl Home {
         let _ = starting_over.wait_for(|starting| *starting).await;
     }
 
+    /// Resolves once the link is switched to a staged release, as a client
+    /// asks.
+    pub async fn updates(&self) {
+        let mut updating = self.updating.subscribe();
+        let _ = updating.wait_for(|updating| *updating).await;
+    }
+
     /// What a turn of `chat` runs from now: the open turn of `opener`, or
     /// with `None` the next.
     pub fn turn(
@@ -273,6 +289,7 @@ impl Home {
                 | ToHome::ListFiles { .. }
                 | ToHome::ReadFile { .. }
                 | ToHome::StartOver
+                | ToHome::Update
         );
         if acted {
             self.in_use.person_acted(Instant::now());
@@ -292,12 +309,12 @@ impl Home {
             ToHome::ReadFile { request, path } =>
                 files::read(self, client, request, path),
             ToHome::StartOver => self.start_over(client),
+            ToHome::Update => self.switch_release(client),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
-            | ToHome::Update
             | ToHome::Unknown => (),
         }
     }
@@ -312,5 +329,31 @@ impl Home {
         }
         tracing::warn!("Starting over, as a client asks");
         self.starting_over.send_replace(true);
+    }
+
+    /// Switches the link to the staged release, as `client` asks, which
+    /// `lexebot` restarts into once the home stops, or tells it why not: see
+    /// [`ToHome::Update`].
+    fn switch_release(&self, client: ClientId) {
+        let refuse = |why| {
+            self.hub.send_to(client, ToClient::UpdateRefused { why });
+        };
+        let (Some(update), Some(release)) = (&self.update, self.hub.update())
+        else {
+            return refuse(Self::NO_UPDATE.to_owned());
+        };
+        let name = release.name();
+        if let Err(e) = update.switch(&release) {
+            let why = format!("Failed to switch to lexebot {name}: {e:#}");
+            tracing::warn!("{why}");
+            // The release is gone, so the clients stop offering it until a
+            // check stages one again.
+            if e.is::<NotDownloaded>() {
+                self.hub.set_update(None);
+            }
+            return refuse(why);
+        }
+        tracing::warn!("Restarting into lexebot {name}, as a client asks");
+        self.updating.send_replace(true);
     }
 }

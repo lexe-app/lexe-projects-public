@@ -1,7 +1,8 @@
 //! What the home tells its clients, through every session: the computer, its
-//! disk and each chat's run, the items still being made, which a client that
-//! starts watching mid-run gets so far, and what it can connect and how each
-//! connect flow ended. None of it lasts; the log has everything that must.
+//! disk and each chat's run, a release of `lexebot` ready to restart into,
+//! the items still being made, which a client that starts watching mid-run
+//! gets so far, and what it can connect and how each connect flow ended.
+//! None of it lasts; the log has everything that must.
 //!
 //! Each client has a queue of its own. A delta that finds it full is
 //! dropped, as the finished item makes up for it. Any other message that
@@ -19,6 +20,7 @@ use std::{
 use lexe_bot_core::{
     ids::{ChatId, ConnectFlowId, NodeId},
     log::{Outcome, RecordRef},
+    release::Release,
     session::{
         ComputerState, ConnectOutcome, ConnectionsState, DeltaField, DiskUse,
         Run, RunState, SandboxState, ToClient,
@@ -66,6 +68,8 @@ struct HubState {
     log: Option<String>,
     /// Why the home halted, once it has.
     halted: Option<String>,
+    /// The newer release of `lexebot` staged, if any.
+    update: Option<Release>,
     /// The latest answers. A client learns its request's name only once
     /// the request is in the log, by when it may be answered, so it may ask
     /// after an answer already sent.
@@ -122,6 +126,7 @@ impl Hub {
             sandbox,
             log: None,
             halted: None,
+            update: None,
             answered: VecDeque::new(),
             connections: ConnectionsState::Unavailable {
                 why: "Connections are starting".to_owned(),
@@ -334,6 +339,21 @@ impl Hub {
         state.send_status();
     }
 
+    /// `update`, the newer release of `lexebot` staged, if any, which every
+    /// status names from now.
+    pub fn set_update(&self, update: Option<Release>) {
+        let mut state = self.state.lock().unwrap();
+        if state.update != update {
+            state.update = update;
+            state.send_status();
+        }
+    }
+
+    /// The newer release of `lexebot` staged, if any.
+    pub fn update(&self) -> Option<Release> {
+        self.state.lock().unwrap().update.clone()
+    }
+
     pub fn set_computer(&self, computer: ComputerState) {
         let mut state = self.state.lock().unwrap();
         if state.computer != computer {
@@ -420,7 +440,7 @@ impl HubState {
             runs: self.runs.values().map(|run| self.shown(run)).collect(),
             sandbox: self.sandbox.clone(),
             lexebot: Some(Backend::software()),
-            update: None,
+            update: self.update.clone(),
             halted: self.halted.clone(),
             disk: self.disk,
         }
