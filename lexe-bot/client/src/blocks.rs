@@ -1085,6 +1085,7 @@ mod test {
                 topup_max_cents: 100_000,
                 plan_methods: Vec::new(),
                 topup_methods: Vec::new(),
+                lexe_read_only: false,
             };
             Ok(CreditsResponse {
                 balance_micro,

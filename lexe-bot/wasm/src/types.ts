@@ -924,7 +924,12 @@ top_up_default_cents: number, top_up_default: string,
 /**
  * The most a top-up may be.
  */
-top_up_max_cents: number, top_up_max: string, };
+top_up_max_cents: number, top_up_max: string, 
+/**
+ * Whether a Lexe wallet connects here to be read alone, so that it
+ * pays nothing.
+ */
+lexe_read_only: boolean, };
 
 /**
  * A piece of a tool's output, tagged by its `kind`.
@@ -1306,7 +1311,7 @@ export type WalletKind = "lexe" | "nwc" | "other";
 /**
  * Whether a wallet can pay, tagged by its `kind`.
  */
-export type WalletStanding = { "kind": "ready" } | { "kind": "retrying", why: string, at: number, } | { "kind": "revoked", why: string, } | { "kind": "expired" } | { "kind": "unknown" };
+export type WalletStanding = { "kind": "ready" } | { "kind": "retrying", why: string, at: number, } | { "kind": "revoked", why: string, } | { "kind": "expired" } | { "kind": "read_only" } | { "kind": "unknown" };
 
 /**
  * The account's connected wallet.

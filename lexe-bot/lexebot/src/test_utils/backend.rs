@@ -1189,6 +1189,7 @@ async fn account(
             topup_max_cents: 100_000,
             plan_methods: Vec::new(),
             topup_methods: Vec::new(),
+            lexe_read_only: false,
         },
         homes: Vec::new(),
         wallet: None,

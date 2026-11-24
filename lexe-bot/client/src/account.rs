@@ -2475,6 +2475,7 @@ mod helpers {
                     why: problem.clone(),
                 },
             api::WalletStanding::Expired => WalletStanding::Expired,
+            api::WalletStanding::ReadOnly => WalletStanding::ReadOnly,
             api::WalletStanding::Unknown => WalletStanding::Unknown,
         };
         WalletView {
@@ -2535,6 +2536,7 @@ mod helpers {
             top_up_default: credit::dollars(offer.topup_default_cents),
             top_up_max_cents: offer.topup_max_cents,
             top_up_max: credit::dollars(offer.topup_max_cents),
+            lexe_read_only: offer.lexe_read_only,
         }
     }
 
@@ -2841,6 +2843,7 @@ mod test {
                 topup_max_cents: 100_000,
                 plan_methods: vec![api::PayMethod::Card],
                 topup_methods: vec![api::PayMethod::Card],
+                lexe_read_only: false,
             },
             wallet: None,
             card_subscription: false,

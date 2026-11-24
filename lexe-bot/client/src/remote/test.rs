@@ -2965,6 +2965,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
         WirePayMethod::Wallet,
         WirePayMethod::Invoice,
     ],
+    lexe_read_only: false,
 });
 
 /// Signs up, and says the recovery code is saved; returns it.
@@ -5679,10 +5680,11 @@ async fn shows_the_connected_wallet() {
     watch.until("revoked", standing(revoked)).await;
     watch.until("no renewal", |w| renews_by(w).is_none()).await;
 
-    // Past its expiry, or in a state this version doesn't know, it shows
-    // what the server said, and no more.
+    // Past its expiry, read alone, or in a state this version doesn't know,
+    // it shows what the server said, and no more.
     for (wire, shown) in [
         (WireStanding::Expired, WalletStanding::Expired),
+        (WireStanding::ReadOnly, WalletStanding::ReadOnly),
         (WireStanding::Unknown, WalletStanding::Unknown),
     ] {
         platform.servers().wallet.as_mut().unwrap().standing = wire;

@@ -647,6 +647,10 @@ pub struct Offer {
     pub plan_methods: Vec<PayMethod>,
     /// How a top-up may be paid: `card`, `wallet`, `invoice`.
     pub topup_methods: Vec<PayMethod>,
+    /// Whether a Lexe wallet connects here to be read alone, as on staging,
+    /// so that it pays nothing. False from a server before this field.
+    #[serde(default)]
+    pub lexe_read_only: bool,
 }
 
 /// Where an account's plan stands.
@@ -883,6 +887,9 @@ pub enum WalletStanding {
     /// Its connection expired, at `expires_at`: it pays nothing until it is
     /// connected again.
     Expired,
+    /// It is connected to be read alone, and pays nothing: staging asks no
+    /// more of a Lexe wallet.
+    ReadOnly,
     /// A state this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -2671,6 +2678,7 @@ mod test {
                 PayMethod::Wallet,
                 PayMethod::Invoice,
             ],
+            lexe_read_only: false,
         }
     }
 
@@ -2683,6 +2691,7 @@ mod test {
             "topup_max_cents": 100_000,
             "plan_methods": ["card", "wallet"],
             "topup_methods": ["card", "wallet", "invoice"],
+            "lexe_read_only": false,
         })
     }
 
@@ -3078,6 +3087,39 @@ mod test {
         let older = json!({ "id": "glm-5.3", "name": "GLM 5.3" });
         let older = serde_json::from_value::<ModelInfo>(older).unwrap();
         assert_eq!(older.list_price, None);
+    }
+
+    /// A client from before wallets read alone reads one's standing as
+    /// unknown, and a client now reads a server's offer from before as
+    /// charging Lexe wallets.
+    #[test]
+    fn read_only_wallets_meet_older_software() {
+        /// [`WalletStanding`] as clients before [`WalletStanding::ReadOnly`]
+        /// read it.
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "state", rename_all = "snake_case")]
+        enum Before {
+            Ready,
+            Retrying {
+                problem: String,
+                next_attempt_at: u64,
+            },
+            Revoked {
+                problem: String,
+            },
+            Expired,
+            #[serde(other)]
+            Unknown,
+        }
+
+        let read_only = json!({ "state": "read_only" });
+        let before = serde_json::from_value::<Before>(read_only).unwrap();
+        assert_eq!(before, Before::Unknown);
+
+        let mut older = offer_json();
+        older.as_object_mut().unwrap().remove("lexe_read_only");
+        let older = serde_json::from_value::<Offer>(older).unwrap();
+        assert_eq!(older, offer());
     }
 
     #[test]
@@ -3791,6 +3833,7 @@ mod test {
             (WalletStanding::Ready, json!({ "state": "ready" })),
             (revoked, json!({ "state": "revoked", "problem": "Revoked" })),
             (WalletStanding::Expired, json!({ "state": "expired" })),
+            (WalletStanding::ReadOnly, json!({ "state": "read_only" })),
         ];
         for (standing, json) in standings {
             assert_round_trips(&standing, json);

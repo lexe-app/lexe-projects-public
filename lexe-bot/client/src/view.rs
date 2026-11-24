@@ -1558,6 +1558,9 @@ pub enum WalletStanding {
     /// Its connection expired at `expires_at`: it pays nothing until it is
     /// connected again.
     Expired,
+    /// It is connected to be read alone, and pays nothing: staging asks no
+    /// more of a Lexe wallet.
+    ReadOnly,
     /// A standing this version doesn't know, of which the UI says nothing.
     Unknown,
 }
@@ -1697,6 +1700,9 @@ pub struct OfferView {
     /// The most a top-up may be.
     pub top_up_max_cents: i64,
     pub top_up_max: String,
+    /// Whether a Lexe wallet connects here to be read alone, so that it
+    /// pays nothing.
+    pub lexe_read_only: bool,
 }
 
 /// A payment this device started: on Stripe's page, or by the connected
