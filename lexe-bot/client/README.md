@@ -232,7 +232,7 @@ those of the real client.
 - `set_renewal` stops the plan's renewal, or resumes it by the card saved,
   else by a wallet that can pay, as the server does; with neither, and in
   `resume_refused`, a resume fails with an error of kind
-  `nothing_to_resume`.
+  `nothing_to_resume`. Either way the plan is read again.
 - Signed out, `ask_reset` answers at once. The mailed links' tokens are
   fixed: `reset` resets the account, which keeps its number, email, plan and
   credit, and shows a new recovery code; `reset-fails` fails as the network
@@ -299,7 +299,7 @@ takes by name, through the same reducers and views as the real client:
 | `plan_lapsed` | signed in, with the plan lapsed and two months owed |
 | `plan_cancelled` | signed in, with the plan paid by card and cancelled: it doesn't renew |
 | `plan_comped` | signed in, with the plan given by Lexe and no card saved |
-| `resume_refused` | as `plan_cancelled`, where resuming the renewal fails with an error of kind `nothing_to_resume`, as if the card were removed elsewhere |
+| `resume_refused` | as `plan_cancelled`, where resuming the renewal fails with an error of kind `nothing_to_resume`, as the card was removed elsewhere: the plan read again then shows no `renewal` |
 | `checkout_paid` | signed in, with no plan, where each checkout or top-up is paid 3 s after its page opens |
 | `checkout_fails` | signed in, with no plan, where each checkout or top-up fails 3 s after its page opens |
 | `checkout_expires` | signed in, with no plan, where each checkout's or top-up's page closes unpaid 3 s after it opens |

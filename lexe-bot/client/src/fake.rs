@@ -252,7 +252,7 @@ pub enum Scenario {
     /// Signed in, with the plan given by Lexe, and no card saved.
     PlanComped,
     /// Signed in, with the plan paid by card and cancelled, where resuming
-    /// its renewal is refused, as if its card were removed elsewhere.
+    /// its renewal is refused, as its card was removed elsewhere meanwhile.
     ResumeRefused,
     /// Signed in, with no plan, where each payment is paid a few seconds
     /// after its page opens.
@@ -2056,23 +2056,27 @@ impl Ctx {
     }
 
     /// Stops or resumes the plan's renewal as the server does, a while
-    /// later. In [`Scenario::ResumeRefused`], resuming is refused.
+    /// later, then reads the credit again, refused or not, as the real
+    /// client does. In [`Scenario::ResumeRefused`], the card was removed
+    /// elsewhere, so resuming is refused, and the plan then shows no
+    /// renewal control.
     async fn set_renewal(&self, renews: bool) {
         self.platform.sleep(Self::LATENCY).await;
         let Some(client) = self.client.upgrade() else {
             return;
         };
-        let refused = renews && self.scenario == Scenario::ResumeRefused;
-        let set = match refused {
-            true => Err(World::nothing_to_resume()),
-            false => self.lock().set_renewal(renews),
-        };
-        match set {
-            Ok(credits) => client.update_account(|account| {
-                self.read_credit(&mut account.state, credits);
-            }),
-            Err(error) => client.update(|state| state.error(error)),
+        let mut world = self.lock();
+        if renews && self.scenario == Scenario::ResumeRefused {
+            world.plan.as_mut().expect("Seeded").card_saved = false;
         }
+        if let Err(error) = world.set_renewal(renews) {
+            client.update(|state| state.error(error));
+        }
+        let credits = world.credits();
+        drop(world);
+        client.update_account(|account| {
+            self.read_credit(&mut account.state, credits);
+        });
     }
 
     /// Starts flow `n` as the server does, a while later, which connects a
@@ -3783,9 +3787,9 @@ impl World {
     }
 
     /// Stops the plan's renewal, or resumes it by its card, else by a
-    /// wallet that can pay, as the server does, returning the credit then.
-    /// Resuming is refused unless the plan is active and one of them can.
-    fn set_renewal(&mut self, renews: bool) -> Result<Credits, ErrorView> {
+    /// wallet that can pay, as the server does. Resuming is refused unless
+    /// the plan is active and one of them can.
+    fn set_renewal(&mut self, renews: bool) -> Result<(), ErrorView> {
         let wallet_pays = self.wallet.as_ref().is_some_and(|wallet| {
             matches!(
                 wallet.standing,
@@ -3805,7 +3809,7 @@ impl World {
         } else if renews {
             return Err(Self::nothing_to_resume());
         }
-        Ok(self.credits())
+        Ok(())
     }
 
     /// The server's refusal to resume a plan that nothing can renew.
@@ -7383,8 +7387,9 @@ mod test {
         assert!(Ctx::PORTAL_URL.starts_with("https://portal.invalid/"));
     }
 
-    /// A renewing plan's renewal stops and resumes by its card, and in
-    /// `resume_refused`, resuming is refused as nothing can renew the plan.
+    /// A renewing plan's renewal stops and resumes by its card. In
+    /// `resume_refused`, resuming is refused as nothing can renew the plan,
+    /// which then shows no renewal control.
     #[tokio::test(start_paused = true)]
     async fn stops_and_resumes_the_renewal() {
         let renewal = |m: &Mirror| {
@@ -7414,7 +7419,7 @@ mod test {
         ui.drain();
         let kinds = ui.errors.iter().map(|e| e.kind).collect::<Vec<_>>();
         assert_eq!(kinds, [ErrorKind::NothingToResume]);
-        assert_eq!(renewal(&ui.mirror), ends);
+        assert_eq!(renewal(&ui.mirror), None);
     }
 
     /// A routine's run that stopped for an approval while its home sleeps
