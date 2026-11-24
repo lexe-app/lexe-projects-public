@@ -244,6 +244,9 @@ pub enum Scenario {
     PlanCancelled,
     /// Signed in, with the plan given by Lexe, and no card saved.
     PlanComped,
+    /// Signed in, with the plan paid by card and cancelled, where resuming
+    /// its renewal is refused, as if its card were removed elsewhere.
+    ResumeRefused,
     /// Signed in, with no plan, where each payment is paid a few seconds
     /// after its page opens.
     CheckoutPaid,
@@ -413,7 +416,7 @@ impl Client {
                     ..plan.clone()
                 };
             }
-            Scenario::PlanCancelled => {
+            Scenario::PlanCancelled | Scenario::ResumeRefused => {
                 plan.renews = false;
                 plan.renews_by = None;
             }
@@ -773,6 +776,8 @@ impl Backend for FakeBackend {
             // Every charge is answered here, so no top-up is kept.
             Effect::ForgetTopUp(_) => return,
             Effect::Portal => Box::pin(async move { ctx.open_portal().await }),
+            Effect::SetRenewal { renews } =>
+                Box::pin(async move { ctx.set_renewal(renews).await }),
             Effect::Connect { n, nwc } =>
                 Box::pin(async move { ctx.connect_wallet(n, nwc).await }),
             Effect::CompleteConnect { n, .. } =>
@@ -1521,6 +1526,7 @@ impl Ctx {
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanComped
+            | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
             | Scenario::CheckoutExpires
@@ -1641,6 +1647,7 @@ impl Ctx {
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanComped
+            | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
             | Scenario::CheckoutExpires
@@ -2017,6 +2024,26 @@ impl Ctx {
                 state.portal = Some(PortalView::Ready { url });
             }
         });
+    }
+
+    /// Stops or resumes the plan's renewal as the server does, a while
+    /// later. In [`Scenario::ResumeRefused`], resuming is refused.
+    async fn set_renewal(&self, renews: bool) {
+        self.platform.sleep(Self::LATENCY).await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let refused = renews && self.scenario == Scenario::ResumeRefused;
+        let set = match refused {
+            true => Err(World::nothing_to_resume()),
+            false => self.lock().set_renewal(renews),
+        };
+        match set {
+            Ok(credits) => client.update_account(|account| {
+                self.read_credit(&mut account.state, credits);
+            }),
+            Err(error) => client.update(|state| state.error(error)),
+        }
     }
 
     /// Starts flow `n` as the server does, a while later, which connects a
@@ -3681,6 +3708,39 @@ impl World {
         seed.tool_call("shell", &script::shell("date"), Some(Gate::Approval));
     }
 
+    /// Stops the plan's renewal, or resumes it by its card, else by a
+    /// wallet that can pay, as the server does, returning the credit then.
+    /// Resuming is refused unless the plan is active and one of them can.
+    fn set_renewal(&mut self, renews: bool) -> Result<Credits, ErrorView> {
+        let wallet_pays = self.wallet.as_ref().is_some_and(|wallet| {
+            matches!(
+                wallet.standing,
+                WalletStanding::Ready | WalletStanding::Retrying { .. }
+            )
+        });
+        if let Some(plan) = self.plan.as_mut() {
+            let active = plan.state == PlanState::Active;
+            let renews_by = match renews {
+                false => None,
+                true if active && plan.card_saved => Some(PayMethod::Card),
+                true if active && wallet_pays => Some(PayMethod::Wallet),
+                true => return Err(Self::nothing_to_resume()),
+            };
+            plan.renews = renews;
+            plan.renews_by = renews_by;
+        } else if renews {
+            return Err(Self::nothing_to_resume());
+        }
+        Ok(self.credits())
+    }
+
+    /// The server's refusal to resume a plan that nothing can renew.
+    fn nothing_to_resume() -> ErrorView {
+        let message =
+            "Nothing can renew this plan; check out to pay or save a card";
+        ErrorView::new(ErrorKind::NothingToResume, message)
+    }
+
     /// Connects a Lexe wallet a month before `now`, in unix milliseconds,
     /// which paid the last month and renews the plan in a card's stead.
     fn wallet_renews(&mut self, now: u64) {
@@ -4807,8 +4867,8 @@ mod test {
             CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
             DeletionState, DepositView, DrawnFrom, ErrorView, HomeView,
             MissedView, ModelView, NotKeptReason, NwcWallet, OfferState,
-            PayMethod, PaymentState, PaymentView, PlanAction, PlanState,
-            PortalView, RenewsBy, RoutineView, RunView, SandboxView,
+            PayMethod, PaymentState, PaymentView, PlanAction, PlanRenewal,
+            PlanState, PortalView, RenewsBy, RoutineView, RunView, SandboxView,
             ScheduleView, SendMode, SendView, SessionView, SettingsView,
             ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
             WhyOut,
@@ -6276,6 +6336,7 @@ mod test {
             ("plan_lapsed", Scenario::PlanLapsed),
             ("plan_cancelled", Scenario::PlanCancelled),
             ("plan_comped", Scenario::PlanComped),
+            ("resume_refused", Scenario::ResumeRefused),
             ("checkout_paid", Scenario::CheckoutPaid),
             ("checkout_fails", Scenario::CheckoutFails),
             ("checkout_expires", Scenario::CheckoutExpires),
@@ -7231,6 +7292,40 @@ mod test {
         let portal = |m: &Mirror| m.credits.as_ref().unwrap().portal.clone();
         ui.until("the portal", |m| portal(m) == ready).await;
         assert!(Ctx::PORTAL_URL.starts_with("https://portal.invalid/"));
+    }
+
+    /// A renewing plan's renewal stops and resumes by its card, and in
+    /// `resume_refused`, resuming is refused as nothing can renew the plan.
+    #[tokio::test(start_paused = true)]
+    async fn stops_and_resumes_the_renewal() {
+        let renewal = |m: &Mirror| {
+            let credits = m.credits.as_ref()?;
+            credits.plan.as_ref().and_then(|plan| plan.renewal)
+        };
+
+        let (renews, ends) =
+            (Some(PlanRenewal::Renews), Some(PlanRenewal::Ends));
+
+        let renewing = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&renewing);
+        ui.until("the credit", |m| renewal(m) == renews).await;
+        renewing.dispatch(Intent::SetRenewal { renews: false });
+        ui.until("stopped", |m| renewal(m) == ends).await;
+        renewing.dispatch(Intent::SetRenewal { renews: true });
+        ui.until("resumed", |m| renewal(m) == renews).await;
+        let plan = ui.mirror.credits.as_ref().unwrap().plan.as_ref().unwrap();
+        assert_eq!(plan.renews_by, Some(RenewsBy::Card));
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+
+        let refused = client(Scenario::ResumeRefused);
+        let mut ui = Ui::new(&refused);
+        ui.until("the credit", |m| renewal(m) == ends).await;
+        refused.dispatch(Intent::SetRenewal { renews: true });
+        tokio::time::sleep(Ctx::LATENCY * 2).await;
+        ui.drain();
+        let kinds = ui.errors.iter().map(|e| e.kind).collect::<Vec<_>>();
+        assert_eq!(kinds, [ErrorKind::NothingToResume]);
+        assert_eq!(renewal(&ui.mirror), ends);
     }
 
     /// A routine's run that stopped for an approval while its home sleeps

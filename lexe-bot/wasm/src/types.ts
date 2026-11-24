@@ -604,7 +604,7 @@ message: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "disk_third_used" | "disk_almost_full";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "disk_third_used" | "disk_almost_full";
 
 /**
  * An entry of a folder.
@@ -805,7 +805,7 @@ code: Secret, password: Secret, } | { "kind": "cancel_email_change" } | { "kind"
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
 
 /**
  * What a mailed link does.
@@ -1024,6 +1024,11 @@ export type PeriodView = { from: number, to: number, };
 export type PlanAction = "start" | "come_back" | "add_card" | "manage";
 
 /**
+ * A plan's renewal, as its card shows it, with `set_renewal`'s control.
+ */
+export type PlanRenewal = "renews" | "ends";
+
+/**
  * Where a plan stands.
  */
 export type PlanState = "active" | "lapsed" | "broken" | "unknown";
@@ -1040,6 +1045,11 @@ paid_until: number,
  * What pays for the next month then. If none, the plan lapses then.
  */
 renews_by: RenewsBy | null, 
+/**
+ * What its card says of the renewal, with the control that changes it;
+ * none where neither applies.
+ */
+renewal: PlanRenewal | null, 
 /**
  * How the last month was paid for.
  */

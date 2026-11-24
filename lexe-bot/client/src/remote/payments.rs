@@ -33,7 +33,7 @@ use futures_util::{
 use lexe_bot_core::{
     api::{
         BotErrorKind, Empty, PayMethod, Payment, PaymentState as WireState,
-        PortalResponse, TopUpRequest,
+        PortalResponse, Renewal, RenewalRequest, TopUpRequest,
     },
     ids::AccountNumber,
 };
@@ -414,6 +414,24 @@ impl Ctx {
                 state.portal = Some(portal);
             }
         });
+    }
+
+    /// Stops or resumes the plan's renewal, then reads the account again.
+    pub(super) async fn set_renewal(&self, renews: bool) {
+        let set = async {
+            let token = self.token().await?;
+            let body = RenewalRequest { renews };
+            let set = self.bot.put::<_, Renewal>(
+                "/plan/renewal",
+                &body,
+                Some(&token),
+            );
+            Ok::<_, TaskError>(set.await?)
+        };
+        if let Err(e) = set.await {
+            self.error(e);
+        }
+        let _ = self.read_bot_account().await;
     }
 }
 

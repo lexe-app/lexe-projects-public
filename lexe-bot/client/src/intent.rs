@@ -250,6 +250,12 @@ pub enum Intent {
     /// Asks for Stripe's page for the card and the renewal,
     /// `credits.portal`.
     OpenPortal,
+    /// Stops the plan's renewal, or resumes it, as `plan.renewal` offers.
+    /// Resuming is refused as `nothing_to_resume` where neither a card nor
+    /// the connected wallet can renew the plan: a checkout is the way then.
+    SetRenewal {
+        renews: bool,
+    },
     /// Reads the payment that is ready or charging at once, or the account
     /// if none is, as when the UI's window gains focus again after Stripe's
     /// page; and asks for an `unconfirmed` one again.

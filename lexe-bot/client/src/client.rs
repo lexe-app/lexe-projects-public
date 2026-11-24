@@ -116,6 +116,10 @@ pub(crate) enum Effect {
     ForgetTopUp(TopUpRequest),
     /// Asks for the Customer Portal's page.
     Portal,
+    /// Stops or resumes the plan's renewal.
+    SetRenewal {
+        renews: bool,
+    },
     /// Starts flow `n`, which connects a wallet by NWC, picked as `nwc`, or
     /// else by LexeConnect, and reads it until it ends.
     Connect {
@@ -959,6 +963,8 @@ impl Account {
                 state.portal = Some(PortalView::Starting);
                 return Ok(vec![Effect::Portal]);
             }
+            Intent::SetRenewal { renews } =>
+                return Ok(vec![Effect::SetRenewal { renews }]),
             Intent::CheckPayment => return Ok(state.check_payment()),
             Intent::DismissPayment => return Ok(state.dismiss_payment()),
             Intent::ConnectLexe => return Ok(state.connect(None)),

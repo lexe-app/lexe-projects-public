@@ -1555,6 +1555,9 @@ pub struct PlanView {
     pub paid_until: u64,
     /// What pays for the next month then. If none, the plan lapses then.
     pub renews_by: Option<RenewsBy>,
+    /// What its card says of the renewal, with the control that changes it;
+    /// none where neither applies.
+    pub renewal: Option<PlanRenewal>,
     /// How the last month was paid for.
     pub method: PayMethod,
     /// While active, this week's allowance.
@@ -1579,6 +1582,19 @@ pub enum PlanState {
     Broken,
     /// A state this version doesn't know.
     Unknown,
+}
+
+/// A plan's renewal, as its card shows it, with `set_renewal`'s control.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanRenewal {
+    /// "Renews on" `paid_until`, with "Stop renewal".
+    Renews,
+    /// "Ends on" `paid_until`, with "Resume renewal": the plan is active,
+    /// and a card or the connected wallet can renew it.
+    Ends,
 }
 
 /// What pays for a plan's next month.

@@ -31,11 +31,12 @@ use lexe_bot_core::{
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
         PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
-        ReadResponse, RemoveEmailRequest, Renewal, ResetResponse,
-        ResetStartRequest, SealedRecord, SetEmailRequest, SetPasswordRequest,
-        SignedPayload, SignedRequest, SignupCodeRequest, SignupResponse,
-        TokenMessage, TopUpRequest, WalletKind as WireWalletKind,
-        WalletStanding as WireStanding, WalletStatus,
+        ReadResponse, RemoveEmailRequest, Renewal, RenewalRequest,
+        ResetResponse, ResetStartRequest, SealedRecord, SetEmailRequest,
+        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
+        SignupResponse, TokenMessage, TopUpRequest,
+        WalletKind as WireWalletKind, WalletStanding as WireStanding,
+        WalletStatus,
     },
     ids::{
         AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
@@ -128,10 +129,10 @@ use crate::{
         DeletionState, DepositView, EmailChange, ErrorKind, ErrorView, Grant,
         HomeConnectView, HomeState, LinkPurpose, MissedView, NextComputer,
         NotKeptReason, NwcWallet, PairingState, PayMethod, PaymentState,
-        PlanAction, PortalView, RenewalView, RenewsBy, RunView, ScheduleView,
-        SendMode, SessionStep, SessionTask, SessionView, SyncState,
-        TurnOutcome, WaitingView, WakeStep, WalletKind, WalletStanding,
-        WalletView, WhyOut,
+        PlanAction, PlanRenewal, PortalView, RenewalView, RenewsBy, RunView,
+        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
+        SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
+        WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -504,6 +505,8 @@ impl Servers {
             (Method::Get, path) if path.starts_with("/v1/payments/") =>
                 self.payment(bearer, path),
             (Method::Post, "/v1/plan/portal") => self.portal(bearer),
+            (Method::Put, "/v1/plan/renewal") =>
+                self.set_renewal(bearer, &body),
             (Method::Post, "/v1/wallet/lexe/start") =>
                 self.start_flow(bearer, None),
             (Method::Post, "/v1/wallet/nwc/start") =>
@@ -1440,6 +1443,23 @@ impl Servers {
         }
         let url = "https://portal.invalid/session".to_owned();
         Ok(json!(PortalResponse { url }))
+    }
+
+    /// Stops or resumes the plan's renewal. Resuming renews by the card
+    /// saved, else is refused, 409 `NothingToResume`.
+    fn set_renewal(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+        bot_account(bearer)?;
+        let renews = parse::<RenewalRequest>(body)?.renews;
+        let card = self.plan.as_ref().is_some_and(|plan| plan.card_saved);
+        if renews && !card {
+            let kind = BotErrorKind::NothingToResume;
+            return Err(refused(409, kind, "Nothing can renew this plan"));
+        }
+        if let Some(plan) = &mut self.plan {
+            plan.renews = renews;
+            plan.renews_by = renews.then_some(WirePayMethod::Card);
+        }
+        Ok(json!(self.renewal()))
     }
 
     /// Starts a flow that connects a wallet, by NWC as `start` asks, or else
@@ -7643,6 +7663,31 @@ async fn opens_the_portal() {
     let url = "https://portal.invalid/session".to_owned();
     let ready = Some(PortalView::Ready { url });
     watch.until("the page", |w| portal(w) == ready).await;
+}
+
+/// The plan's renewal stops and resumes by its card, and resuming a plan
+/// that nothing can renew is refused as `nothing_to_resume`.
+#[tokio::test]
+async fn stops_and_resumes_the_renewal() {
+    let (client, platform, mut watch) = signed_up().await;
+    let renewal = |w: &Watch| w.credits.as_ref()?.plan.as_ref()?.renewal;
+    let (renews, ends) = (Some(PlanRenewal::Renews), Some(PlanRenewal::Ends));
+
+    platform.servers().plan = Some(active_plan(true));
+    client.dispatch(Intent::SetRenewal { renews: false });
+    watch.until("stopped", |w| renewal(w) == ends).await;
+    assert!(!platform.servers().plan.as_ref().unwrap().renews);
+    client.dispatch(Intent::SetRenewal { renews: true });
+    watch.until("resumed", |w| renewal(w) == renews).await;
+    assert_eq!(watch.errors, []);
+
+    // A plan with no card, and no wallet to renew it.
+    platform.servers().plan = Some(active_plan(false));
+    client.dispatch(Intent::SetRenewal { renews: true });
+    watch.until("the refusal", |w| !w.errors.is_empty()).await;
+    let kinds = watch.errors.iter().map(|e| e.kind).collect::<Vec<_>>();
+    assert_eq!(kinds, [ErrorKind::NothingToResume]);
+    watch.until("no control", |w| renewal(w).is_none()).await;
 }
 
 /// While the plan has lapsed, focus asks no wake. Once it is paid, the cloud

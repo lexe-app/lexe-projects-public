@@ -48,10 +48,10 @@ use crate::{
         EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
         HomeState, HomeView, MissedView, ModelView, NextComputer,
         NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
-        PaymentView, PeriodView, PlanAction, PlanState, PlanView, PortalView,
-        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView, SendMode,
-        SendView, SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
-        WalletKind, WalletStanding, WalletView, WhyOut,
+        PaymentView, PeriodView, PlanAction, PlanRenewal, PlanState, PlanView,
+        PortalView, RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
+        SendMode, SendView, SettingsView, SyncState, SyncView, TurnOutcome,
+        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -2322,7 +2322,10 @@ impl Credits {
             out_of_credit: why_out.is_some(),
             why_out,
             why_out_message: why_out.map(|why| why.message().to_owned()),
-            plan: self.plan.as_ref().map(helpers::plan_view),
+            plan: self
+                .plan
+                .as_ref()
+                .map(|plan| helpers::plan_view(plan, self.plan_renewal())),
             wallet: self.wallet.as_ref().map(helpers::wallet_view),
             can: CanView {
                 plan: self.plan_action(),
@@ -2368,13 +2371,7 @@ impl Credits {
         &self,
         methods: &'a [api::PayMethod],
     ) -> impl Iterator<Item = PayMethod> + 'a {
-        let wallet_pays = self.wallet.as_ref().is_some_and(|wallet| {
-            matches!(
-                wallet.standing,
-                api::WalletStanding::Ready
-                    | api::WalletStanding::Retrying { .. }
-            )
-        });
+        let wallet_pays = self.wallet_pays();
         methods
             .iter()
             .filter(move |method| match method {
@@ -2383,6 +2380,28 @@ impl Credits {
                 _ => false,
             })
             .map(|method| helpers::pay_method(*method))
+    }
+
+    /// Whether the connected wallet can pay, if there is one.
+    fn wallet_pays(&self) -> bool {
+        self.wallet.as_ref().is_some_and(|wallet| {
+            matches!(
+                wallet.standing,
+                api::WalletStanding::Ready
+                    | api::WalletStanding::Retrying { .. }
+            )
+        })
+    }
+
+    /// The plan card's renewal: see [`PlanView::renewal`].
+    fn plan_renewal(&self) -> Option<PlanRenewal> {
+        let plan = self.plan.as_ref()?;
+        if plan.renews {
+            return Some(PlanRenewal::Renews);
+        }
+        let card = plan.card_saved || self.card_subscription;
+        let resumes = self.plan_active() && (card || self.wallet_pays());
+        resumes.then_some(PlanRenewal::Ends)
     }
 
     /// Whether the offer takes a wallet, for the plan or a top-up.
@@ -2430,8 +2449,11 @@ mod helpers {
         }
     }
 
-    /// `plan`, as its user sees it.
-    pub(super) fn plan_view(plan: &PlanStatus) -> PlanView {
+    /// `plan`, as its user sees it, with its card's `renewal`.
+    pub(super) fn plan_view(
+        plan: &PlanStatus,
+        renewal: Option<PlanRenewal>,
+    ) -> PlanView {
         let comeback = plan.comeback.map(|comeback| ComebackView {
             months: comeback.periods,
             price: credit::dollars(comeback.cents),
@@ -2453,6 +2475,7 @@ mod helpers {
                 // The wire's renewals are by card or wallet alone.
                 _ => None,
             },
+            renewal,
             method: pay_method(plan.method),
             allowance: plan.allowance.as_ref().map(allowance_view),
             comeback,
@@ -2794,8 +2817,54 @@ mod test {
                 allowance: None,
                 comeback: None,
             };
-            let plan = helpers::plan_view(&plan);
+            let plan = helpers::plan_view(&plan, None);
             assert_eq!(plan.method, expected, "{method:?}");
+        }
+    }
+
+    /// A plan's card offers to stop a renewing plan, and to resume an
+    /// active one that a card or a wallet that pays can renew.
+    #[test]
+    fn offers_the_renewal_a_plan_can_take() {
+        let wallet = |standing| WalletStatus {
+            kind: api::WalletKind::Nwc,
+            name: "Wallet".to_owned(),
+            connected_at: 0,
+            expires_at: None,
+            standing,
+        };
+        let revoked = api::WalletStanding::Revoked {
+            problem: "Revoked".to_owned(),
+        };
+        let (active, lapsed) = (api::PlanState::Active, api::PlanState::Lapsed);
+        let ready = Some(wallet(api::WalletStanding::Ready));
+        let cases = [
+            // (renews, state, card_saved, wallet, renewal)
+            (true, active, true, None, Some(PlanRenewal::Renews)),
+            (false, active, true, None, Some(PlanRenewal::Ends)),
+            (false, active, false, ready.clone(), Some(PlanRenewal::Ends)),
+            (false, active, false, Some(wallet(revoked)), None),
+            (false, active, false, None, None),
+            (false, lapsed, true, ready, None),
+        ];
+        for (renews, state, card_saved, wallet, renewal) in cases {
+            let plan = PlanStatus {
+                name: "lexe.bot".to_owned(),
+                paid_until: 1_794_614_400,
+                renews,
+                renews_by: None,
+                state,
+                method: api::PayMethod::Card,
+                card_saved,
+                allowance: None,
+                comeback: None,
+            };
+            let credits = Credits {
+                plan: Some(plan),
+                wallet,
+                ..credits(0)
+            };
+            assert_eq!(credits.plan_renewal(), renewal, "{credits:?}");
         }
     }
 
