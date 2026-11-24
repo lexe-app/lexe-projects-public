@@ -9,8 +9,9 @@
 # keeps the agent's files as uid 1000 on disk in another slot too, that a
 # notification shows on its desktop, that Brave, opened in it, quits
 # cleanly at the stop although it runs outside the desktop's unit, and
-# that the stop needs no SIGKILL, and prints how long each step took, the
-# CPU the start used, and the container's boot as its systemd saw it.
+# shows its page again when opened at the next boot, and that the stop
+# needs no SIGKILL, and prints how long each step took, the CPU the start
+# used, and the container's boot as its systemd saw it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -172,8 +173,12 @@ in
         return ", ".join(output.splitlines())
 
 
+    brave_profile = "/home/agent/.config/BraveSoftware/Brave-Browser/Default"
     # How Brave last exited, as its next start reads it.
-    brave_exit = "jq -r .profile.exit_type /home/agent/.config/BraveSoftware/Brave-Browser/Default/Preferences"
+    brave_exit = f"jq -r .profile.exit_type {brave_profile}/Preferences"
+    # A page of the agent's, and its title, which Brave's window shows.
+    page = "/home/agent/tenant-boot.html"
+    page_title = "A page to come back to"
 
 
     # A slot's tenant, as hostd puts it there.
@@ -357,6 +362,28 @@ in
         host.wait_until_succeeds(f"{slot.agent} {brave_exit} | grep -qx Crashed")
 
 
+    # Brave shows a page of the agent's, opened as a link from another
+    # program opens one, and its session names it.
+    def open_page(slot):
+        host.succeed(f"{slot.agent} sh -c 'echo \"<title>{page_title}</title>\" > {page}'")
+        host.succeed(f"{slot.desktop} brave file://{page}")
+        host.succeed(
+            f"{slot.desktop} timeout 60 ${xdotool} search --sync --onlyvisible --name '{page_title}'"
+        )
+        host.wait_until_succeeds(f"{slot.agent} sh -c 'grep -aq {page} {brave_profile}/Sessions/*'")
+
+
+    # Brave, opened again as a user opens it, continues where it left off:
+    # it shows the agent's page again. Its profile says it runs, so that the
+    # next boot sees how it quit this time.
+    def brave_restored(slot):
+        host.succeed(f"{slot.desktop} ${xdotool} key XF86WWW")
+        host.succeed(
+            f"{slot.desktop} timeout 120 ${xdotool} search --sync --onlyvisible --name '{page_title}'"
+        )
+        host.wait_until_succeeds(f"{slot.agent} {brave_exit} | grep -qx Crashed")
+
+
     # Brave quit as a session ends, not as it crashes, when the container
     # last stopped, and the stop killed nothing and crashed nothing.
     def brave_quit(slot):
@@ -387,15 +414,18 @@ in
         boot(1, slot1)
         notify(slot1)
         open_brave(slot1)
+        open_page(slot1)
         sleep(1, slot1)
 
     with subtest("and again on the same ones"):
         boot(2, slot1)
         brave_quit(slot1)
+        brave_restored(slot1)
         sleep(2, slot1)
 
     with subtest("and in a slot with another uid base"):
         boot(3, slot2)
+        brave_quit(slot2)
         sleep(3, slot2)
   '';
 }

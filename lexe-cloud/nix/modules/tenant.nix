@@ -211,6 +211,14 @@ in
     "x-scheme-handler/https"
   ] (_: "brave-browser.desktop");
 
+  # Brave continues where it left off at its next start: the desktop sleeps
+  # when idle, and its tabs must be there when it wakes. That is Brave's own
+  # default, though not Chromium's (the New Tab page); this keeps it should
+  # Brave's default change, as a recommended policy the user can override.
+  environment.etc."brave/policies/recommended/lexe-cloud.json".text = builtins.toJSON {
+    RestoreOnStartup = 1;
+  };
+
   # Xfce takes two clicks as a double-click only within 400 ms, where macOS
   # and Windows allow 500 ms: a double-click that opens an icon on the
   # user's own computer would only select it here. xfconf merges this over

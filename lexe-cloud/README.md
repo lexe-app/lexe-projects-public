@@ -346,12 +346,14 @@ nothing needing the home runs before it arrives, that the start leaves its
 slot's routes and traffic shaping in place, its tool server and desktop
 listening, the agent's files uid 1000 on disk and its agent able to sudo,
 and that the stop needs no SIGKILL. The first time, it also checks that a
-notification the agent sends shows on its desktop, and opens Brave as a
-user does, which moves itself out of the desktop's unit; the second time,
-that Brave quit at the stop as a session ends, not as it crashes. It
-prints how long each step took, the CPU the start used, and the
-container's boot as its systemd saw it. Its VM has no KVM and runs several
-times slower than a host, so the times are for comparing with each other.
+notification the agent sends shows on its desktop, and opens a page in
+Brave, opened as a user opens it, so that Brave moves itself out of the
+desktop's unit. The next two times, it checks that Brave quit at the stop
+as a session ends, not as it crashes; the second time, also that Brave,
+opened again, shows that page again. It prints how long each step took, the CPU the
+start used, and the container's boot as its systemd saw it. Its VM has no
+KVM and runs several times slower than a host, so the times are for
+comparing with each other.
 
 ## Storage
 
