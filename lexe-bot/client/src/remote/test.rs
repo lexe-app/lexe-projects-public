@@ -1114,6 +1114,7 @@ impl Servers {
         Ok(json!(BotAccount {
             account,
             email: self.accounts[&account].email.clone(),
+            email_refused: false,
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),

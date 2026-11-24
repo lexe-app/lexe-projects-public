@@ -1287,6 +1287,7 @@ async fn account(
     Json(Account {
         account: password.account,
         email: password.email,
+        email_refused: false,
         balance_micro: 0,
         spendable_micro: 0,
         plan: None,

@@ -70,6 +70,8 @@
 //! - `POST /v1/topups`, account: [`TopUpRequest`] → [`Payment`].
 //! - `GET /v1/payments/{id}`, account: → [`Payment`].
 //! - `POST /v1/stripe/webhook`, signed by Stripe: an event → nothing.
+//! - `POST /v1/postmark/webhook`, Postmark's, by HTTP Basic auth: a notice →
+//!   nothing.
 //! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].
 //! - `GET /v1/admin/accounts` ([`AccountsQuery`]), account (an admin's): →
 //!   [`AccountsResponse`].
@@ -382,6 +384,12 @@ pub struct Account {
     pub account: AccountNumber,
     /// The address it signs in with, which a mailed code confirmed.
     pub email: Option<String>,
+    /// The mail provider no longer sends to `email`, after a hard bounce,
+    /// a spam complaint or a suppression by hand, so its user should change
+    /// it. True only with an email, until it changes or the provider sends
+    /// to it again. False when absent, as from an older server.
+    #[serde(default)]
+    pub email_refused: bool,
     /// As [`CreditsResponse::balance_micro`].
     pub balance_micro: i64,
     /// As [`CreditsResponse::spendable_micro`].
@@ -1529,6 +1537,9 @@ pub struct AccountDetail {
     pub account: AccountNumber,
     /// `None` once deleted.
     pub email: Option<String>,
+    /// Whether the mail provider no longer sends to `email`, as
+    /// [`Account::email_refused`] says.
+    pub email_refused: Option<EmailRefused>,
     pub created_at: u64,
     pub deleted_at: Option<u64>,
     /// When its deletion finished, leaving only its payments, its ledger
@@ -1571,6 +1582,31 @@ pub struct AccountDetail {
     /// Compute and inference by UTC day, over the days asked.
     pub days: Vec<LedgerDayRow>,
     pub lapse_mails: Vec<LapseMailRow>,
+}
+
+/// When the mail provider first refused an account's address, and why.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EmailRefused {
+    pub at: u64,
+    pub why: EmailRefusal,
+}
+
+/// Why the mail provider no longer sends to an address.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailRefusal {
+    /// A mail to it bounced for good.
+    HardBounce,
+    /// Its owner marked a mail as spam.
+    SpamComplaint,
+    /// It was suppressed by hand, or its owner unsubscribed.
+    ManualSuppression,
+    /// The provider gave none of the reasons above, as when it only
+    /// refused a send to it.
+    Inactive,
+    /// A reason this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The invite an account's signup used.
@@ -3052,10 +3088,22 @@ mod test {
         without.as_object_mut().unwrap().remove("deleted");
         let without = serde_json::from_value::<HomeStatus>(without).unwrap();
         assert_eq!((without.alarm, without.deleted), (None, None));
+        let account_json = json!({
+            "account": 1_234_567_894,
+            "email": "max@example.com",
+            "email_refused": true,
+            "balance_micro": 5_000_000,
+            "spendable_micro": 9_000_000,
+            "plan": null,
+            "offer": offer_json(),
+            "homes": [home_json.clone()],
+            "wallet": null,
+        });
         assert_round_trips(
             &Account {
                 account: account(),
                 email: Some("max@example.com".to_owned()),
+                email_refused: true,
                 balance_micro: 5_000_000,
                 spendable_micro: 9_000_000,
                 plan: None,
@@ -3063,17 +3111,13 @@ mod test {
                 homes: vec![home.clone()],
                 wallet: None,
             },
-            json!({
-                "account": 1_234_567_894,
-                "email": "max@example.com",
-                "balance_micro": 5_000_000,
-                "spendable_micro": 9_000_000,
-                "plan": null,
-                "offer": offer_json(),
-                "homes": [home_json.clone()],
-                "wallet": null,
-            }),
+            account_json.clone(),
         );
+        // An older server's account, without `email_refused`.
+        let mut older = account_json;
+        older.as_object_mut().unwrap().remove("email_refused");
+        let older = serde_json::from_value::<Account>(older).unwrap();
+        assert!(!older.email_refused);
         assert_round_trips(
             &HomesResponse { homes: vec![home] },
             json!({ "homes": [home_json] }),
@@ -4222,6 +4266,10 @@ mod test {
         let detail = AccountDetail {
             account: account(),
             email: Some("user@example.com".to_owned()),
+            email_refused: Some(EmailRefused {
+                at: NOW - 3_600,
+                why: EmailRefusal::HardBounce,
+            }),
             created_at: NOW - 86_400,
             deleted_at: None,
             purged_at: None,
@@ -4332,6 +4380,7 @@ mod test {
             json!({
                 "account": 1_234_567_894,
                 "email": "user@example.com",
+                "email_refused": { "at": NOW - 3_600, "why": "hard_bounce" },
                 "created_at": NOW - 86_400,
                 "deleted_at": null,
                 "purged_at": null,
