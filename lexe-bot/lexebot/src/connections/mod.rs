@@ -34,6 +34,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures_util::future;
 use jiff::{Timestamp, fmt::temporal::Pieces, tz::Offset};
 use lexe_bot_core::{
     api::{
@@ -494,6 +495,8 @@ impl Connections {
     };
     /// Why a connection has no token until [`Self::start`] ends.
     const STARTING: &str = "Connections are starting; try again soon";
+    /// How long [`Self::revoke_held`] waits for the provider.
+    const REVOKE_WAIT: Duration = Duration::from_secs(10);
 
     /// The connections of home `home`, which keeps its vault at the backend
     /// unless `absent` says why it keeps none.
@@ -922,6 +925,25 @@ impl Connections {
             }
         }
         Err(WriteError::Conflicts)
+    }
+
+    /// Revokes each grant of the vault this home holds, at once, writing
+    /// nothing, and giving up after [`Self::REVOKE_WAIT`]: as its account
+    /// was reset, whose vaults the backend deletes.
+    pub(crate) async fn revoke_held(&self) {
+        let revoking = async {
+            let held = self.vault.lock().await;
+            if let VaultState::Open { vault, .. } = &*held {
+                let revokes = helpers::entries(vault).map(|e| self.revoke(e));
+                future::join_all(revokes).await;
+            }
+        };
+        let wait = Self::REVOKE_WAIT;
+        if tokio::time::timeout(wait, revoking).await.is_err() {
+            tracing::warn!(
+                "Stopped revoking the vault's tokens after {wait:?}"
+            );
+        }
     }
 
     /// Revokes `entry`'s grant, if its provider is one this home connects,

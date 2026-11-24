@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use crate::{
-    backend::{self, Backend, BackendError},
+    backend::{self, Backend, BackendError, Gone},
     log::HomeLog,
     start::{self, Limits, MachineConfig, MachineFiles},
     time,
@@ -369,8 +369,8 @@ pub struct Leaving {
     /// read for a changed config, whose backend the user hasn't seen yet.
     pub named: Option<Home>,
     /// Whether the backend said, as the log was read, that the account was
-    /// deleted, which leaves nothing to retire.
-    pub deleted: bool,
+    /// deleted or reset, which leaves nothing to retire.
+    pub gone: Option<Gone>,
 }
 
 /// A home cleared to retire, with what that takes.
@@ -420,13 +420,13 @@ impl Leaving {
                 .map(|(_, home)| home),
             _ => Ok(None),
         };
-        let deleted = named.as_ref().is_err_and(backend::says_deleted);
+        let gone = named.as_ref().err().and_then(backend::says_gone);
         Ok(Self {
             config,
             kept,
             changed,
             named: named.ok().flatten(),
-            deleted,
+            gone,
         })
     }
 

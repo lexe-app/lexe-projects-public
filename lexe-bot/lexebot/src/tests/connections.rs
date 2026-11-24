@@ -25,12 +25,19 @@ use lexe_bot_core::{
 use reqwest::{StatusCode, Url};
 use serde_json::json;
 
-use super::{early::assert_marked_before, *};
+use super::{
+    deleted::{RESET_AT, until_idle},
+    early::assert_marked_before,
+    *,
+};
 use crate::{
     connections::{ConnectionSource, Connections, TokenError},
     home::Home,
     log::{AppendError, HomeLog},
-    test_utils::google::{Consent, FakeGoogle, GoogleAccount, gmail::FakeMail},
+    test_utils::{
+        backend::Route,
+        google::{Consent, FakeGoogle, GoogleAccount, gmail::FakeMail},
+    },
 };
 
 const MAIL: &str = "https://www.googleapis.com/auth/gmail.readonly";
@@ -66,6 +73,33 @@ async fn a_disconnect_revokes_the_token() {
     assert_eq!(error.unwrap_err(), TokenError::NotConnected);
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// A home whose account is reset by email revokes at Google each token its
+/// vault holds as it stops, writes neither the vault nor the log, and ends
+/// its run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_revokes_the_tokens_held() {
+    let (world, google) = world().await;
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+    let run =
+        Running::run(world.start_config().await, &wiring, future::pending());
+    tokio::pin!(run);
+    until_idle(&world, &mut run, &[Route::Live, Route::Relay]).await;
+
+    let (appended, puts) =
+        (world.backend.appended(), world.backend.vault_puts());
+    let keys = world.account.reset().keys();
+    world.backend.reset_account(keys, RESET_AT);
+    tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
+    assert!(!google.is_live(&ada.refresh_token));
+    assert_eq!(google.revocations(), 1);
+    assert_eq!(world.backend.requests_after_gone(), 0);
+    assert_eq!(world.backend.appended(), appended);
+    assert_eq!(world.backend.vault_puts(), puts);
 }
 
 /// A token asked for while a disconnect is under way, as by a tool's call,

@@ -1,17 +1,19 @@
-//! A home whose account is deleted stops asking the backend and ends its run
-//! cleanly, and a machine home forgets what it kept for the account. One
-//! whose key is refused, as a deleted account's once its keys are dropped,
-//! forgets nothing, and waits.
+//! A home whose account is deleted or reset stops asking the backend and ends
+//! its run cleanly, and a machine home forgets what it kept for the account.
+//! One whose key is refused, as a deleted account's once its keys are
+//! dropped, forgets nothing, and waits.
 
 use std::{
     collections::BTreeMap, fs, future, path::Path, pin::Pin, time::Instant,
 };
 
+use secrecy::SecretString;
 use tokio::sync::oneshot;
 
 use super::*;
 use crate::{
     cli::{self, Connection},
+    login::{self, Locked, Login, SignInBy},
     start::MachineFiles,
     test_utils::backend::Route,
 };
@@ -31,6 +33,8 @@ const KEPT: [&str; 3] = [
     MachineFiles::LOG,
     MachineFiles::RUN_LOCK,
 ];
+/// When a test resets the account: November 18, 2026.
+pub(super) const RESET_AT: u64 = 1_795_000_000;
 
 /// A machine home whose account is deleted while it runs learns so from its
 /// sockets' close, asks the backend nothing more, forgets what it kept for
@@ -52,26 +56,78 @@ async fn a_running_home_forgets_its_deleted_account() {
 
     world.backend.delete_account();
     tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
-    assert_eq!(world.backend.requests_after_deletion(), 0);
+    assert_eq!(world.backend.requests_after_gone(), 0);
     assert_forgotten(dir);
 }
 
-/// A machine home whose account was deleted before it starts learns so
-/// from its first request, and forgets as it would running.
+/// A machine home whose account was deleted or reset before it starts
+/// learns so from its first request, and forgets as it would running.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_home_forgets_an_account_deleted_before_it_starts() {
+async fn a_home_forgets_an_account_gone_before_it_starts() {
+    for reset in [false, true] {
+        let world = World::new(HomeKind::Machine).await;
+        let dir = world.dir.path();
+        write_others(dir);
+        match reset {
+            false => world.backend.delete_account(),
+            true => world
+                .backend
+                .reset_account(world.account.reset().keys(), RESET_AT),
+        }
+
+        let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+        let start = world.start_config().await;
+        Running::run(start, &wiring, future::pending())
+            .await
+            .unwrap();
+        assert_eq!(world.backend.requests_after_gone(), 1, "{reset}");
+        assert_forgotten(dir);
+    }
+}
+
+/// A machine home whose account is reset by email while it runs learns so
+/// from its sockets' close, asks the backend nothing more, forgets what it
+/// kept for the account as for a deletion, and ends its run cleanly.
+/// `lexebot login` with the new password then joins the account as a new
+/// home, in the log's new epoch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_account_is_joined_as_a_new_home() {
     let world = World::new(HomeKind::Machine).await;
     let dir = world.dir.path();
     write_others(dir);
-    world.backend.delete_account();
-
     let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
-    let start = world.start_config().await;
-    Running::run(start, &wiring, future::pending())
+    let run =
+        Running::run(world.start_config().await, &wiring, future::pending());
+    tokio::pin!(run);
+    until_idle(&world, &mut run, &[Route::Live, Route::Relay]).await;
+
+    let appended = world.backend.appended();
+    let new = world.account.reset();
+    world.backend.reset_account(new.keys(), RESET_AT);
+    tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
+    assert_eq!(world.backend.requests_after_gone(), 0);
+    assert_eq!(world.backend.appended(), appended);
+    assert_forgotten(dir);
+
+    let password = "a new password";
+    world.backend.set_password(new.password(password));
+    let options = Login {
+        backend_url: world.backend.url.clone(),
+        provider_url: new.provider_url.clone(),
+        name: "Test machine".to_owned(),
+    };
+    let locked = Locked::take(dir, VaultKind::Files).unwrap();
+    let by = SignInBy::Number(new.number);
+    let password = SecretString::new(password.to_owned());
+    let config = login::login(&locked, &options, by, &password)
         .await
         .unwrap();
-    assert_eq!(world.backend.requests_after_deletion(), 1);
-    assert_forgotten(dir);
+    assert_ne!(config.home, world.home);
+    let records = test_utils::records(&world.backend, &new);
+    let epochs = records.iter().map(|record| record.epoch);
+    assert_eq!(epochs.collect::<Vec<_>>(), [1]);
+    let model = test_utils::model(&world.backend, &new);
+    assert!(model.home(&config.home).is_some());
 }
 
 /// Either socket's close alone tells a running home that its account was
@@ -93,7 +149,7 @@ async fn either_close_tells_the_home() {
         let ran = tokio::time::timeout(PATIENCE, run).await;
         ran.unwrap_or_else(|_| panic!("Not told by {closed:?}"))
             .unwrap();
-        assert_eq!(world.backend.requests_after_deletion(), 0, "{closed:?}");
+        assert_eq!(world.backend.requests_after_gone(), 0, "{closed:?}");
         assert_forgotten(world.dir.path());
     }
 }
@@ -112,7 +168,7 @@ async fn a_cloud_home_forgets_nothing() {
 
     world.backend.delete_account();
     tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
-    assert_eq!(world.backend.requests_after_deletion(), 0);
+    assert_eq!(world.backend.requests_after_gone(), 0);
     assert_eq!(files(world.dir.path()), before);
 }
 
@@ -281,8 +337,8 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 /// Runs `run` until the home holds each of `sockets` open and has made each
 /// call of its start, failing if it ends first. From then on the home calls
 /// the backend only as something happens, so no call of its own is still on
-/// its way when a test deletes the account.
-async fn until_idle(
+/// its way when a test deletes or resets the account.
+pub(super) async fn until_idle(
     world: &World,
     run: &mut Pin<&mut impl Future<Output = anyhow::Result<()>>>,
     sockets: &[Route],

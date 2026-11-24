@@ -8,6 +8,7 @@
 //! more is broken, and the home connects again later.
 
 use std::{
+    fmt,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -17,8 +18,8 @@ use futures_util::SinkExt;
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthRequest,
-        AuthResponse, BotErrorKind, ConnectReturn, ErrorCode, ErrorResponse,
-        FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        AuthResponse, BotErrorKind, ConnectReturn, ErrorCode, ErrorData,
+        ErrorResponse, FlowResponse, HomeConnectQuery, HomeConnectRequest,
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
@@ -68,9 +69,9 @@ pub struct Backend {
     url: String,
     key_pair: ed25519::KeyPair,
     sign_in: Mutex<SignIn>,
-    /// Whether the backend said the account was deleted, after which
-    /// nothing asks it again.
-    deleted: watch::Sender<bool>,
+    /// Whether the backend said the account was deleted or reset, after
+    /// which nothing asks it again.
+    gone: watch::Sender<Option<Gone>>,
     /// Whether the backend said this lexebot is too old.
     outdated: watch::Sender<bool>,
     /// Whether the account's log is of another epoch than the replica's: a
@@ -99,6 +100,32 @@ struct Refusal {
     until: Instant,
     /// How long it waits until then, at most.
     wait: Duration,
+}
+
+/// Why the backend refuses the account's keys for good.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Gone {
+    Deleted,
+    /// Reset by email, at `at` in unix seconds, if the backend said when.
+    /// Its new secret makes new keys, which only a new login holds.
+    Reset {
+        at: Option<u64>,
+    },
+}
+
+/// Reads as what became of the account: "was deleted", or "was reset on
+/// November 18, 2026", in UTC.
+impl fmt::Display for Gone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::Reset { at } = self else {
+            return f.write_str("was deleted");
+        };
+        let at = at.and_then(|at| i64::try_from(at).ok());
+        match at.and_then(|at| jiff::Timestamp::from_second(at).ok()) {
+            Some(at) => write!(f, "was reset on {}", at.strftime("%B %-d, %Y")),
+            None => f.write_str("was reset"),
+        }
+    }
 }
 
 /// Why a call to the backend failed.
@@ -138,6 +165,10 @@ pub enum BackendError {
     /// It said the account was deleted, so nothing asks it again.
     #[error("The account was deleted")]
     AccountDeleted,
+    /// It said the account was reset, at `at` if it said when, as the key's
+    /// requests and sockets are then answered; nothing asks it again.
+    #[error("The account was reset")]
+    AccountReset { at: Option<u64> },
     /// It refused the key at `/v1/auth`, which isn't offered again for a
     /// while.
     #[error("The backend refused the key: {0}")]
@@ -165,7 +196,9 @@ impl BackendError {
             | Self::Broken(_)
             | Self::Closed { .. }
             | Self::KeyRefused(_) => true,
-            Self::AccountDeleted | Self::OtherEpoch => false,
+            Self::AccountDeleted
+            | Self::AccountReset { .. }
+            | Self::OtherEpoch => false,
             Self::Api { status, .. } =>
                 status.is_server_error()
                     || matches!(
@@ -194,15 +227,51 @@ impl BackendError {
             }
             | Self::Closed { code, .. } => BotErrorKind::from_code(*code),
             Self::AccountDeleted => Some(BotErrorKind::AccountDeleted),
+            Self::AccountReset { .. } => Some(BotErrorKind::AccountReset),
             Self::OtherEpoch => Some(BotErrorKind::WrongEpoch),
             _ => None,
         }
     }
+
+    /// Why the backend refuses the account's keys for good, if this says it
+    /// does.
+    pub fn gone(&self) -> Option<Gone> {
+        match self {
+            Self::AccountReset { at } => Some(Gone::Reset { at: *at }),
+            _ => (self.kind() == Some(BotErrorKind::AccountDeleted))
+                .then_some(Gone::Deleted),
+        }
+    }
+
+    /// The error of `code`, `msg` and `data`, as the backend answered them:
+    /// a reset carries when it was.
+    fn answered(
+        code: ErrorCode,
+        data: Option<ErrorData>,
+        api: impl FnOnce() -> Self,
+    ) -> Self {
+        match BotErrorKind::from_code(code) {
+            Some(BotErrorKind::AccountReset) => Self::AccountReset {
+                at: data.and_then(|data| data.reset_at),
+            },
+            _ => api(),
+        }
+    }
 }
 
-/// Whether `error` comes of the backend's saying the account was deleted.
-pub fn says_deleted(error: &anyhow::Error) -> bool {
-    says(error, BotErrorKind::AccountDeleted)
+impl From<Gone> for BackendError {
+    fn from(gone: Gone) -> Self {
+        match gone {
+            Gone::Deleted => Self::AccountDeleted,
+            Gone::Reset { at } => Self::AccountReset { at },
+        }
+    }
+}
+
+/// Why the backend refuses the account's keys for good, if `error` comes of
+/// its saying so.
+pub fn says_gone(error: &anyhow::Error) -> Option<Gone> {
+    said(error).find_map(BackendError::gone)
 }
 
 /// Whether `error` comes of the backend's saying this lexebot is too old.
@@ -212,10 +281,14 @@ pub fn says_too_old(error: &anyhow::Error) -> bool {
 
 /// Whether `error` comes of the backend's answering `kind`.
 fn says(error: &anyhow::Error, kind: BotErrorKind) -> bool {
+    said(error).any(|e| e.kind() == Some(kind))
+}
+
+/// The backend's errors that `error` comes of.
+fn said(error: &anyhow::Error) -> impl Iterator<Item = &BackendError> {
     error
         .chain()
         .filter_map(|e| e.downcast_ref::<BackendError>())
-        .any(|e| e.kind() == Some(kind))
 }
 
 /// What `home/start` tells of the home's account: 409 `NoCredit` once it has
@@ -273,7 +346,7 @@ impl Backend {
             url: url.trim_end_matches('/').to_owned(),
             key_pair,
             sign_in: Mutex::default(),
-            deleted: watch::channel(false).0,
+            gone: watch::channel(None).0,
             outdated: watch::channel(false).0,
             reset: watch::channel(false).0,
         }
@@ -305,11 +378,14 @@ impl Backend {
         }
     }
 
-    /// Resolves once the backend says the account was deleted, after which
-    /// nothing asks it again.
-    pub async fn deleted(&self) {
-        let mut deleted = self.deleted.subscribe();
-        let _ = deleted.wait_for(|deleted| *deleted).await;
+    /// Resolves once the backend says the account was deleted or reset,
+    /// after which nothing asks it again.
+    pub async fn gone(&self) -> Gone {
+        let mut gone = self.gone.subscribe();
+        let gone = gone.wait_for(Option::is_some).await;
+        gone.ok()
+            .and_then(|gone| *gone)
+            .expect("Waits for one while `self` holds the sender")
     }
 
     /// Notes that the account's log is of another epoch than the replica's.
@@ -341,11 +417,11 @@ impl Backend {
             .and_then(|frame| {
                 serde_json::from_str::<ErrorResponse>(&frame.reason).ok()
             });
-        match reason {
-            Some(ErrorResponse { code, msg, .. }) =>
-                self.noted(Err(BackendError::Closed { code, msg })),
-            None => Ok(()),
-        }
+        let Some(ErrorResponse { code, msg, data }) = reason else {
+            return Ok(());
+        };
+        let closed = || BackendError::Closed { code, msg };
+        self.noted(Err(BackendError::answered(code, data, closed)))
     }
 
     /// The backend's URL, without a trailing slash. It holds no token.
@@ -657,10 +733,10 @@ impl Backend {
 
     /// A bearer token with at least a minute left. Every call and socket
     /// takes one, so none asks the backend once it says the account was
-    /// deleted, nor while a [`Refusal`] of the key holds.
+    /// deleted or reset, nor while a [`Refusal`] of the key holds.
     async fn token(&self) -> Result<String, BackendError> {
-        if *self.deleted.borrow() {
-            return Err(BackendError::AccountDeleted);
+        if let Some(gone) = *self.gone.borrow() {
+            return Err(gone.into());
         }
         let mut sign_in = self.sign_in.lock().await;
         let now = time::now_secs();
@@ -711,16 +787,16 @@ impl Backend {
     }
 
     /// `result`, once it notes whether the backend said the account was
-    /// deleted, this lexebot too old, or the log of another epoch.
+    /// deleted or reset, this lexebot too old, or the log of another epoch.
     fn noted<R>(
         &self,
         result: Result<R, BackendError>,
     ) -> Result<R, BackendError> {
-        let kind = result.as_ref().err().and_then(BackendError::kind);
-        match kind {
-            Some(BotErrorKind::AccountDeleted) => {
-                self.deleted.send_replace(true);
-            }
+        let error = result.as_ref().err();
+        if let Some(gone) = error.and_then(BackendError::gone) {
+            self.gone.send_replace(Some(gone));
+        }
+        match error.and_then(BackendError::kind) {
             Some(BotErrorKind::UpdateRequired) => {
                 self.outdated.send_replace(true);
             }
@@ -751,11 +827,19 @@ impl Backend {
         // An error too long to take still has its status.
         let body = Self::body(response, Self::MAX_BODY).await;
         let body = body.unwrap_or_default();
-        let (code, msg) = match serde_json::from_slice::<ErrorResponse>(&body) {
-            Ok(error) => (Some(error.code), error.msg),
-            Err(_) => (None, String::from_utf8_lossy(&body).into_owned()),
+        let Ok(ErrorResponse { code, msg, data }) =
+            serde_json::from_slice(&body)
+        else {
+            let msg = String::from_utf8_lossy(&body).into_owned();
+            let code = None;
+            return Err(BackendError::Api { status, code, msg });
         };
-        Err(BackendError::Api { status, code, msg })
+        let api = || BackendError::Api {
+            status,
+            code: Some(code),
+            msg,
+        };
+        Err(BackendError::answered(code, data, api))
     }
 
     /// `response`'s body, unless it is longer than `max` bytes, which is
@@ -957,6 +1041,7 @@ mod test {
     };
 
     use super::*;
+    use crate::test_utils::backend as fake;
 
     /// A redirect is an error naming its status, and the request, the auth
     /// secret's in login, goes nowhere else.
@@ -1040,30 +1125,38 @@ mod test {
         assert!(start.elapsed() <= first);
     }
 
-    /// Once the backend says the account was deleted, every call and socket
-    /// fails at once, asking it nothing more.
+    /// Once the backend says the account was deleted or reset, every call
+    /// and socket fails at once with what it said, asking it nothing more.
     #[tokio::test]
-    async fn a_deleted_account_is_asked_nothing_more() {
-        let kind = BotErrorKind::AccountDeleted;
-        let (backend, asked) = answering("410 Gone", kind).await;
-        let error = backend.account().await.unwrap_err();
-        assert_eq!(error.kind(), Some(BotErrorKind::AccountDeleted));
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
-        backend.deleted().now_or_never().expect("Noted");
+    async fn a_gone_account_is_asked_nothing_more() {
+        let deleted = ErrorResponse::new(BotErrorKind::AccountDeleted, "No");
+        let at = 1_795_000_000;
+        let cases = [
+            (deleted, Gone::Deleted),
+            (fake::account_reset(at), Gone::Reset { at: Some(at) }),
+        ];
+        for (refusal, gone) in cases {
+            let (backend, asked) = answering("410 Gone", refusal).await;
+            let error = backend.account().await.unwrap_err();
+            assert_eq!(error.gone(), Some(gone));
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(backend.gone().now_or_never(), Some(gone));
 
-        let error = backend.account().await.unwrap_err();
-        assert!(matches!(error, BackendError::AccountDeleted), "{error}");
-        let error = backend.live(0).await.err().unwrap();
-        assert!(matches!(error, BackendError::AccountDeleted), "{error}");
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let error = backend.account().await.unwrap_err();
+            assert_eq!(error.gone(), Some(gone));
+            let error = backend.live(0).await.err().unwrap();
+            assert_eq!(error.gone(), Some(gone));
+            assert!(!error.is_transient());
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
     }
 
     /// Once the backend refuses the key, every call and socket fails at
     /// once, offering it nothing, until the refusal's wait is over.
     #[tokio::test]
     async fn a_refused_key_is_offered_again_only_later() {
-        let kind = BotErrorKind::NotFound;
-        let (backend, asked) = answering("404 Not Found", kind).await;
+        let refusal = ErrorResponse::new(BotErrorKind::NotFound, "No");
+        let (backend, asked) = answering("404 Not Found", refusal).await;
         let refused = |error: BackendError| {
             assert!(matches!(error, BackendError::KeyRefused(_)), "{error}");
         };
@@ -1077,11 +1170,11 @@ mod test {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
-    /// A backend that answers each request `status` with `kind`, and how
+    /// A backend that answers each request `status` with `refusal`, and how
     /// many requests it was asked.
     async fn answering(
         status: &'static str,
-        kind: BotErrorKind,
+        refusal: ErrorResponse,
     ) -> (Backend, Arc<AtomicUsize>) {
         crate::install_crypto();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1089,8 +1182,7 @@ mod test {
         let asked = Arc::new(AtomicUsize::new(0));
         let counted = asked.clone();
         tokio::spawn(async move {
-            let body =
-                serde_json::to_string(&ErrorResponse::new(kind, "No")).unwrap();
+            let body = serde_json::to_string(&refusal).unwrap();
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 counted.fetch_add(1, Ordering::SeqCst);
@@ -1107,8 +1199,27 @@ mod test {
         (Backend::new(&url, key_pair), asked)
     }
 
+    /// A deleted or reset account reads as what became of it, a reset with
+    /// its day in UTC, as the client's notices write it.
+    #[test]
+    fn gone_reads_as_what_became_of_the_account() {
+        let reset = |at| Gone::Reset { at };
+        let cases = [
+            (Gone::Deleted, "was deleted"),
+            (reset(Some(1_795_000_000)), "was reset on November 18, 2026"),
+            (reset(Some(951_782_400)), "was reset on February 29, 2000"),
+            (reset(Some(1_798_675_199)), "was reset on December 30, 2026"),
+            (reset(Some(u64::MAX)), "was reset"),
+            (reset(None), "was reset"),
+        ];
+        for (gone, said) in cases {
+            assert_eq!(gone.to_string(), said, "{gone:?}");
+        }
+    }
+
     /// A socket the backend closed with lexe.bot's `{ code, msg }` in a 1008
-    /// says why, and notes a deleted account; any other close says nothing.
+    /// says why, and notes a deleted or reset account; any other close says
+    /// nothing.
     #[test]
     fn closes_say_why() {
         let backend = Backend::new(
@@ -1119,10 +1230,8 @@ mod test {
             code,
             reason: reason.into(),
         };
-        let refusal = |kind| {
-            let refusal = ErrorResponse::new(kind, "Refused");
-            serde_json::to_string(&refusal).unwrap()
-        };
+        let reason = |refusal| serde_json::to_string(&refusal).unwrap();
+        let refusal = |kind| reason(ErrorResponse::new(kind, "Refused"));
         let not_connected = refusal(BotErrorKind::NotConnected);
 
         backend.closed(None).unwrap();
@@ -1137,13 +1246,20 @@ mod test {
         let error = backend.closed(Some(&refused)).unwrap_err();
         assert_eq!(error.kind(), Some(BotErrorKind::NotConnected));
         assert!(error.is_transient());
-        assert!(backend.deleted().now_or_never().is_none());
+        assert!(backend.gone().now_or_never().is_none());
 
-        let gone = refusal(BotErrorKind::AccountDeleted);
-        let gone = frame(CloseCode::Policy, gone);
-        let error = backend.closed(Some(&gone)).unwrap_err();
-        assert_eq!(error.kind(), Some(BotErrorKind::AccountDeleted));
-        backend.deleted().now_or_never().expect("Noted");
+        let at = 1_795_000_000;
+        let reset = frame(CloseCode::Policy, reason(fake::account_reset(at)));
+        let error = backend.closed(Some(&reset)).unwrap_err();
+        let reset = Some(Gone::Reset { at: Some(at) });
+        assert_eq!(error.gone(), reset);
+        assert_eq!(backend.gone().now_or_never(), reset);
+
+        let deleted = refusal(BotErrorKind::AccountDeleted);
+        let deleted = frame(CloseCode::Policy, deleted);
+        let error = backend.closed(Some(&deleted)).unwrap_err();
+        assert_eq!(error.gone(), Some(Gone::Deleted));
+        assert_eq!(backend.gone().now_or_never(), Some(Gone::Deleted));
     }
 
     /// A failure to reach the backend is said with its URL and why, at

@@ -34,8 +34,8 @@ use axum::{
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
-        BotErrorKind, ConnectClients, ConnectReturn, Empty, ErrorResponse,
-        FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        BotErrorKind, ConnectClients, ConnectReturn, Empty, ErrorData,
+        ErrorResponse, FlowResponse, HomeConnectQuery, HomeConnectRequest,
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
@@ -48,7 +48,10 @@ use lexe_bot_core::{
     keys::{KdfParams, SealedSeed},
     version,
 };
-use lexe_crypto::rng::{RngExt, SysRng};
+use lexe_crypto::{
+    ed25519,
+    rng::{RngExt, SysRng},
+};
 use lexe_hex::hex;
 use tokio::{
     net::TcpListener,
@@ -145,13 +148,14 @@ struct Fake {
     /// What each request and each of the home's sockets said its client
     /// is, if anything.
     clients: Mutex<BTreeSet<Option<String>>>,
-    /// Whether the account was deleted.
-    deleted: watch::Sender<bool>,
+    /// How it refuses the account, once it was deleted or reset.
+    gone: watch::Sender<Option<Gone>>,
     /// A route whose sockets the deletion leaves open, as if their close
     /// were lost.
     spared: Mutex<Option<Route>>,
-    /// How many requests came once the account was deleted.
-    after_deletion: AtomicUsize,
+    /// How many requests came once the account was deleted, or with a key or
+    /// token of before its reset.
+    after_gone: AtomicUsize,
     /// Whether `/v1/auth` refuses every key as one no account has, as a
     /// deleted account's once its keys are dropped.
     refuse_keys: AtomicBool,
@@ -192,6 +196,16 @@ struct Fake {
     vault_puts: AtomicUsize,
     /// How to refuse the next flow opened, if at all.
     refuse_flow: Mutex<Option<(StatusCode, BotErrorKind)>>,
+}
+
+/// How the fake refuses an account that was deleted or reset.
+struct Gone {
+    /// What it answers, and closes sockets with.
+    error: ErrorResponse,
+    /// After a reset: the tokens minted before it, which it refuses, and the
+    /// keys of the new seed, the only ones it signs in. After a deletion, it
+    /// refuses every token and key.
+    reset: Option<(BTreeSet<String>, Vec<ed25519::PublicKey>)>,
 }
 
 /// What the backend keeps of an account's password.
@@ -296,9 +310,9 @@ impl FakeBackend {
             outdated: watch::channel(false).0,
             refused_starts: watch::channel(0).0,
             clients: Mutex::new(BTreeSet::new()),
-            deleted: watch::channel(false).0,
+            gone: watch::channel(None).0,
             spared: Mutex::new(None),
-            after_deletion: AtomicUsize::new(0),
+            after_gone: AtomicUsize::new(0),
             refuse_keys: AtomicBool::new(false),
             refused_keys: watch::channel(0).0,
             password: Mutex::new(None),
@@ -427,7 +441,29 @@ impl FakeBackend {
     /// the password's two steps answers 410 `AccountDeleted`, and every
     /// socket is closed with it.
     pub fn delete_account(&self) {
-        self.state.deleted.send_replace(true);
+        let kind = BotErrorKind::AccountDeleted;
+        let error = ErrorResponse::new(kind, "This account was deleted.");
+        self.state
+            .gone
+            .send_replace(Some(Gone { error, reset: None }));
+    }
+
+    /// Resets the account by email at `at`, as the backend does at once:
+    /// the keys and tokens of before are answered 410 `AccountReset`, and
+    /// their sockets closed with it, while `keys`, the new seed's, sign in
+    /// to an empty log of the next epoch.
+    pub fn reset_account(&self, keys: Vec<ed25519::PublicKey>, at: u64) {
+        let mut inner = self.state.inner.lock().unwrap();
+        let gone = Gone {
+            error: account_reset(at),
+            reset: Some((inner.tokens.keys().cloned().collect(), keys)),
+        };
+        self.state.gone.send_replace(Some(gone));
+        inner.log.clear();
+        drop(inner);
+        self.state.latest.send_replace(0);
+        let mut epochs = self.state.epochs.lock().unwrap();
+        *epochs = Epochs::all(epochs.read + 1);
     }
 
     /// Deletes the account, but leaves `route`'s sockets open, as if their
@@ -437,9 +473,10 @@ impl FakeBackend {
         self.delete_account();
     }
 
-    /// How many requests came once the account was deleted.
-    pub fn requests_after_deletion(&self) -> usize {
-        self.state.after_deletion.load(Ordering::SeqCst)
+    /// How many requests came once the account was deleted, or with a key
+    /// or token of before its reset.
+    pub fn requests_after_gone(&self) -> usize {
+        self.state.after_gone.load(Ordering::SeqCst)
     }
 
     /// Whether to refuse every key at `/v1/auth` with 404, as one no account
@@ -788,8 +825,28 @@ impl Fake {
         bloat
     }
 
-    fn is_deleted(&self) -> bool {
-        *self.deleted.borrow()
+    /// What the account's deletion or reset answers to `token`, if it
+    /// refuses it.
+    fn refusal(&self, token: &str) -> Option<ErrorResponse> {
+        let gone = self.gone.borrow();
+        let gone = gone.as_ref()?;
+        let refused = gone
+            .reset
+            .as_ref()
+            .is_none_or(|(before, _)| before.contains(token));
+        refused.then(|| gone.error.clone())
+    }
+
+    /// What the account's deletion or reset answers to a sign-in with `pk`,
+    /// if it refuses it.
+    fn key_refusal(&self, pk: &ed25519::PublicKey) -> Option<ErrorResponse> {
+        let gone = self.gone.borrow();
+        let gone = gone.as_ref()?;
+        let refused = gone
+            .reset
+            .as_ref()
+            .is_none_or(|(_, keys)| !keys.contains(pk));
+        refused.then(|| gone.error.clone())
     }
 
     fn is_outdated(&self) -> bool {
@@ -801,16 +858,20 @@ impl Fake {
         self.clients.lock().unwrap().insert(client);
     }
 
-    /// Whether `route`'s sockets are to be closed, the account deleted.
-    fn closes(&self, route: Route) -> bool {
-        self.is_deleted() && *self.spared.lock().unwrap() != Some(route)
+    /// What to close a socket of `route` opened with `token` with, if the
+    /// account's deletion or reset closes it.
+    fn closes(&self, route: Route, token: &str) -> Option<ErrorResponse> {
+        let spared = *self.spared.lock().unwrap() == Some(route);
+        self.refusal(token).filter(|_| !spared)
     }
 
-    /// Returns once `route`'s sockets are to be closed.
-    async fn until_closes(&self, route: Route) {
-        let _ = self.deleted.subscribe().wait_for(|deleted| *deleted).await;
-        if !self.closes(route) {
-            std::future::pending().await
+    /// Returns once a socket of `route` opened with `token` is to be closed,
+    /// with what to close it with.
+    async fn until_closes(&self, route: Route, token: &str) -> ErrorResponse {
+        let _ = self.gone.subscribe().wait_for(Option::is_some).await;
+        match self.closes(route, token) {
+            Some(error) => error,
+            None => std::future::pending().await,
         }
     }
 
@@ -853,12 +914,7 @@ impl Fake {
     }
 
     fn authorized(&self, headers: &HeaderMap) -> bool {
-        let token = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .unwrap_or_default();
-        self.minted(token)
+        self.minted(bearer(headers))
     }
 
     /// Holds a report's answer as long as [`FakeBackend::hold_reports`]
@@ -885,8 +941,22 @@ impl Drop for Held<'_> {
     }
 }
 
+/// The bearer token `headers` carry, if any, else "".
+fn bearer(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default()
+}
+
 fn unauthorized() -> Response {
     error(StatusCode::UNAUTHORIZED, BotErrorKind::Unauthorized)
+}
+
+/// The account's deletion or reset, as the backend answers it.
+fn gone_answer(error: ErrorResponse) -> Response {
+    (StatusCode::GONE, Json(error)).into_response()
 }
 
 fn error(status: StatusCode, kind: BotErrorKind) -> Response {
@@ -898,7 +968,8 @@ fn error(status: StatusCode, kind: BotErrorKind) -> Response {
 
 /// Once the account is deleted, counts each request, and answers 410
 /// `AccountDeleted` but to the password's two steps and to the sockets,
-/// which close themselves.
+/// which close themselves. Once it is reset, does so to each request with a
+/// token of before.
 async fn gone(
     State(fake): State<Arc<Fake>>,
     request: Request,
@@ -906,14 +977,14 @@ async fn gone(
 ) -> Response {
     let client = request.headers().get(version::HEADER);
     fake.heard(client.map(|client| client.to_str().unwrap().to_owned()));
-    if fake.is_deleted() {
-        fake.after_deletion.fetch_add(1, Ordering::SeqCst);
+    if let Some(error) = fake.refusal(bearer(request.headers())) {
+        fake.after_gone.fetch_add(1, Ordering::SeqCst);
         let path = request.uri().path();
         let open = path.starts_with("/v1/login/")
             || path == "/v1/log/live"
             || path.starts_with("/v1/relay/");
         if !open {
-            return error(StatusCode::GONE, BotErrorKind::AccountDeleted);
+            return gone_answer(error);
         }
     }
     next.run(request).await
@@ -930,6 +1001,10 @@ async fn auth(
     if fake.refuse_keys.load(Ordering::SeqCst) {
         fake.refused_keys.send_modify(|refused| *refused += 1);
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
+    }
+    if let Some(error) = fake.key_refusal(&request.pk) {
+        fake.after_gone.fetch_add(1, Ordering::SeqCst);
+        return gone_answer(error);
     }
     let token = fake.mint_token();
     let expires_at = time::now_secs() + u64::from(request.lifetime_secs);
@@ -1067,8 +1142,8 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     let stalled_at = *stalls.borrow();
     let mut outdated = fake.outdated.subscribe();
     loop {
-        if fake.closes(Route::Live) {
-            return close_deleted(&mut socket).await;
+        if let Some(error) = fake.closes(Route::Live, &start.token) {
+            return close_refused(&mut socket, error).await;
         }
         if fake.is_outdated() {
             return close_refused(&mut socket, too_old()).await;
@@ -1105,7 +1180,7 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
                     break;
                 },
             // Closed at the loop's top.
-            () = fake.until_closes(Route::Live) => (),
+            _ = fake.until_closes(Route::Live, &start.token) => (),
             _ = outdated.wait_for(|outdated| *outdated) => (),
         }
     }
@@ -1540,9 +1615,9 @@ async fn relay_home_socket(
     home: HomeId,
     mut socket: WebSocket,
 ) {
-    if !authenticate(&fake, &mut socket).await {
+    let Some(token) = authenticate(&fake, &mut socket).await else {
         return;
-    }
+    };
     if fake.call(Route::Relay) {
         let long = vec![0; Backend::MAX_RELAY_MESSAGE + 1];
         let _ = socket.send(Message::Binary(long.into())).await;
@@ -1589,8 +1664,8 @@ async fn relay_home_socket(
                     break;
                 }
             }
-            () = fake.until_closes(Route::Relay) =>
-                return close_deleted(&mut socket).await,
+            error = fake.until_closes(Route::Relay, &token) =>
+                return close_refused(&mut socket, error).await,
             else => break,
         }
     }
@@ -1610,7 +1685,7 @@ async fn relay_client_socket(
     home: HomeId,
     mut socket: WebSocket,
 ) {
-    if !authenticate(&fake, &mut socket).await {
+    if authenticate(&fake, &mut socket).await.is_none() {
         return;
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1652,28 +1727,18 @@ async fn relay_client_socket(
 }
 
 /// Takes a socket's first message, a token, if the fake minted it.
-async fn authenticate(fake: &Fake, socket: &mut WebSocket) -> bool {
+async fn authenticate(fake: &Fake, socket: &mut WebSocket) -> Option<String> {
     let Some(Ok(Message::Text(first))) = socket.recv().await else {
-        return false;
+        return None;
     };
-    let Ok(first) = serde_json::from_str::<TokenMessage>(first.as_str()) else {
-        return false;
-    };
+    let first = serde_json::from_str::<TokenMessage>(first.as_str()).ok()?;
     fake.heard(first.client.as_ref().map(ToString::to_string));
-    fake.minted(&first.token)
+    fake.minted(&first.token).then_some(first.token)
 }
 
 /// Whether `a` and `b` are one address, as the backend compares them.
 fn same_address(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
-}
-
-/// Closes `socket` as the backend does once the account is deleted: 1008,
-/// with `AccountDeleted` as the reason.
-async fn close_deleted(socket: &mut WebSocket) {
-    let kind = BotErrorKind::AccountDeleted;
-    let error = ErrorResponse::new(kind, "This account was deleted.");
-    close_refused(socket, error).await;
 }
 
 /// Closes `socket` as the backend refuses: 1008, with `error` as the
@@ -1685,6 +1750,19 @@ async fn close_refused(socket: &mut WebSocket, error: ErrorResponse) {
         reason: reason.into(),
     };
     let _ = socket.send(Message::Close(Some(frame))).await;
+}
+
+/// The backend's refusal of a key or token of before the account's reset at
+/// `at`.
+pub fn account_reset(at: u64) -> ErrorResponse {
+    let kind = BotErrorKind::AccountReset;
+    ErrorResponse {
+        data: Some(ErrorData {
+            reset_at: Some(at),
+            ..ErrorData::default()
+        }),
+        ..ErrorResponse::new(kind, "This account was reset.")
+    }
 }
 
 /// The backend's refusal of a lexebot older than it takes.

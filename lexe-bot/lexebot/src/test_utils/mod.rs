@@ -84,6 +84,23 @@ impl Account {
         }
     }
 
+    /// The account as a reset by email leaves it: its number, under a new
+    /// seed.
+    pub fn reset(&self) -> Self {
+        Self {
+            seed: BotSeed::new(Secret::new([2; 32])),
+            provider_url: self.provider_url.clone(),
+            connect_url: self.connect_url.clone(),
+            ..*self
+        }
+    }
+
+    /// The keys it signs in with: its devices' and its homes'.
+    pub fn keys(&self) -> Vec<ed25519::PublicKey> {
+        let agent_key = self.agent_secret().derive_agent_key_pair();
+        vec![*self.account_key().public_key(), *agent_key.public_key()]
+    }
+
     pub fn account_key(&self) -> ed25519::KeyPair {
         self.seed.derive_account_key_pair()
     }

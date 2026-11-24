@@ -32,7 +32,7 @@ use tokio::{net::UnixDatagram, sync::watch, task::JoinHandle};
 use crate::{
     agent::{Site, Wiring},
     backend::{
-        self, Backend, BackendError, Backoff, StartFunding, Unreachable,
+        self, Backend, BackendError, Backoff, Gone, StartFunding, Unreachable,
     },
     connections::{self, ConnectionSource, Connections},
     files::InFlight,
@@ -75,8 +75,8 @@ pub struct Retired(HomeId);
 enum Ended {
     /// As asked, or as the log retired it.
     Stopped,
-    /// The backend said its account was deleted.
-    Deleted,
+    /// The backend said its account was deleted or reset.
+    Gone(Gone),
     /// The backend said this lexebot is too old.
     Outdated,
     /// The account's log is of another epoch: a later release reset it.
@@ -151,13 +151,15 @@ impl Running {
     };
 
     /// Runs the home until `stop` resolves, as on a signal, the log retires
-    /// it, or the backend says its account was deleted, then stops cleanly.
-    /// A stop while it starts, as while it waits for credit, ends the start.
-    /// A machine home whose account was deleted then forgets its secrets and
-    /// what it made. A home the backend says is too old stops, and starts
-    /// again, which waits until the backend takes it; one whose log a later
-    /// release reset waits for good. A halted home that a client asks to
-    /// start over stops, forgets what it read, and starts again.
+    /// it, or the backend says its account was deleted or reset, then stops
+    /// cleanly. A stop while it starts, as while it waits for credit, ends
+    /// the start. A home whose account was reset then revokes the tokens it
+    /// holds. A machine home whose account was deleted or reset then forgets
+    /// its secrets and what it made. A home the backend says is too old
+    /// stops, and starts again, which waits until the backend takes it; one
+    /// whose log a later release reset waits for good. A halted home that a
+    /// client asks to start over stops, forgets what it read, and starts
+    /// again.
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
@@ -179,9 +181,12 @@ impl Running {
                     tracing::warn!("{e}");
                     return Ok(());
                 }
-                Err(e) if backend::says_deleted(&e) =>
-                    return helpers::forget_deleted(&config, &place),
-                running => running?,
+                Err(e) => match backend::says_gone(&e) {
+                    Some(gone) =>
+                        return helpers::forget_gone(&config, &place, gone),
+                    None => return Err(e),
+                },
+                Ok(running) => running,
             };
             let ended = tokio::select! {
                 stopped = &mut stop => {
@@ -192,7 +197,7 @@ impl Running {
                     tracing::warn!("The home was retired; stopping");
                     Ended::Stopped
                 }
-                () = running.home.backend.deleted() => Ended::Deleted,
+                gone = running.home.backend.gone() => Ended::Gone(gone),
                 () = running.home.backend.outdated() => Ended::Outdated,
                 () = running.home.backend.reset() => Ended::Reset,
                 () = running.home.starts_over() => Ended::StartOver,
@@ -202,8 +207,14 @@ impl Running {
             running.stop().await;
             match ended {
                 Ended::Stopped => return Ok(()),
-                Ended::Deleted =>
-                    return helpers::forget_deleted(&config, &place),
+                Ended::Gone(gone) => {
+                    // The backend deletes the reset account's vaults, so
+                    // what this home holds is the last of its tokens.
+                    if let Gone::Reset { .. } = gone {
+                        home.connections.revoke_held().await;
+                    }
+                    return helpers::forget_gone(&config, &place, gone);
+                }
                 Ended::Outdated => tracing::info!(
                     "The backend says this lexebot is too old; starting again"
                 ),
@@ -767,23 +778,30 @@ mod helpers {
         signed
     }
 
-    /// Says that the account of the home `config` describes was deleted,
-    /// and has a machine home at `place` forget its secrets and what it
-    /// made, but not its service, whose files stay.
-    pub(super) fn forget_deleted(
+    /// Says that the account of the home `config` describes is `gone`, and
+    /// has a machine home at `place` forget its secrets and what it made,
+    /// but not its service, whose files stay.
+    pub(super) fn forget_gone(
         config: &HomeConfig,
         place: &Place,
+        gone: Gone,
     ) -> anyhow::Result<()> {
         let HomeConfig { account, home, .. } = config;
         let Place::Machine { state_dir, vault } = place else {
-            tracing::warn!("Account {account} was deleted; home {home} stops");
+            tracing::warn!("Account {account} {gone}; home {home} stops");
             return Ok(());
         };
-        tracing::warn!(
-            "Account {account} was deleted, so home {home} forgets its \
-             secrets, paired devices and replica; `lexebot login` makes this \
-             machine a home again"
-        );
+        match gone {
+            Gone::Deleted => tracing::warn!(
+                "Account {account} was deleted, so home {home} forgets its \
+                 secrets, paired devices and replica; `lexebot login` makes \
+                 this machine a home again"
+            ),
+            Gone::Reset { .. } => tracing::warn!(
+                "Stopped: this account {gone}. Run `lexebot login` to join it \
+                 again."
+            ),
+        }
         let locked = Locked::take(state_dir, *vault)?;
         login::forget_home(&locked, config)
     }
