@@ -526,11 +526,14 @@ digits of the commit it was built from, as `0.1.0-27347bf13d3d`;
 `lexebot --version` shows it, or that a build, as one from source or Nix's,
 is no release.
 lexe.bot's installer unpacks each release in
-`~/.local/share/lexebot/<name>/` and links `~/.local/bin/lexebot` to its
-`lexebot/bin/lexebot`.
-`lexebot update` installs there the latest release of the home's deployment,
-if it is newer than the one that runs, and refuses a `lexebot` that runs from
+`~/.local/share/lexebot/<name>/`, links `~/.local/bin/lexebot` to its
+`lexebot/bin/lexebot`, and records the origin it installed from in
+`~/.local/share/lexebot/origin`.
+`lexebot update` installs there the latest release of the deployment, if it
+is newer than the one that runs, and refuses a `lexebot` that runs from
 anywhere else.
+The deployment is the home's, whose origin it records in that file, or with
+no home, the one whose origin the file names.
 It reads `<backend>/releases/latest.json`, a manifest that one of the
 deployment's release keys, which `lexebot` is built with, must sign.
 It checks the download's size and SHA-256 against the manifest before it
