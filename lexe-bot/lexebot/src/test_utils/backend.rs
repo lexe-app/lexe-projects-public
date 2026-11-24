@@ -119,6 +119,15 @@ struct Fake {
     refuse_appends: AtomicUsize,
     /// How many reads to answer from one record late.
     misread: AtomicUsize,
+    /// How many records a read gives at most, as a cap on its bytes would.
+    read_page: AtomicUsize,
+    /// While set, how it refuses each read whose `after` is at least the
+    /// one given.
+    refuse_reads: Mutex<Option<(u64, StatusCode, BotErrorKind)>>,
+    /// How many reads it refused so.
+    refused_reads: watch::Sender<usize>,
+    /// The `after` of each read it answered, in order.
+    answered_reads: Mutex<Vec<u64>>,
     /// The log's epoch, as each route says it.
     epochs: Mutex<Epochs>,
     /// What each next live socket sends first, as a later backend might.
@@ -297,6 +306,10 @@ impl FakeBackend {
             hide: AtomicUsize::new(0),
             refuse_appends: AtomicUsize::new(0),
             misread: AtomicUsize::new(0),
+            read_page: AtomicUsize::new(usize::MAX),
+            refuse_reads: Mutex::new(None),
+            refused_reads: watch::channel(0).0,
+            answered_reads: Mutex::new(Vec::new()),
             epochs: Mutex::new(Epochs::default()),
             live_first: Mutex::new(VecDeque::new()),
             relay_first: Mutex::new(VecDeque::new()),
@@ -540,6 +553,38 @@ impl FakeBackend {
     /// Answers the next `reads` reads from one record later than asked.
     pub fn misread(&self, reads: usize) {
         self.state.misread.store(reads, Ordering::SeqCst);
+    }
+
+    /// Gives each read at most `records` records.
+    pub fn page_reads(&self, records: usize) {
+        self.state.read_page.store(records, Ordering::SeqCst);
+    }
+
+    /// Refuses each read whose `after` is at least `after` with `status`
+    /// and `kind`, as a rate limit or a failing server would, until
+    /// [`Self::let_reads_through`].
+    pub fn refuse_reads(
+        &self,
+        after: u64,
+        status: StatusCode,
+        kind: BotErrorKind,
+    ) {
+        *self.state.refuse_reads.lock().unwrap() = Some((after, status, kind));
+    }
+
+    pub fn let_reads_through(&self) {
+        *self.state.refuse_reads.lock().unwrap() = None;
+    }
+
+    /// Waits until it has refused `reads` reads.
+    pub async fn wait_refused_reads(&self, reads: usize) {
+        let mut refused = self.state.refused_reads.subscribe();
+        let _ = refused.wait_for(|refused| *refused >= reads).await;
+    }
+
+    /// The `after` of each read it answered, in order.
+    pub fn answered_reads(&self) -> Vec<u64> {
+        self.state.answered_reads.lock().unwrap().clone()
     }
 
     /// Has the routes say the log is of `epochs`, as if a later release
@@ -1082,6 +1127,13 @@ async fn read(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
+    let refusal = *fake.refuse_reads.lock().unwrap();
+    if let Some((_, status, kind)) =
+        refusal.filter(|(after, ..)| query.after >= *after)
+    {
+        fake.refused_reads.send_modify(|refused| *refused += 1);
+        return error(status, kind);
+    }
     // While reads are held, one waits until enough have come.
     fake.read_hold.send_modify(|hold| {
         *hold = hold
@@ -1090,12 +1142,14 @@ async fn read(
     });
     let _ = fake.read_hold.subscribe().wait_for(Option::is_none).await;
     let late = usize::from(take(&fake.misread));
+    let page = fake.read_page.load(Ordering::SeqCst);
+    fake.answered_reads.lock().unwrap().push(query.after);
     let inner = fake.inner.lock().unwrap();
     let records = inner
         .log
         .iter()
         .skip(query.after as usize + late)
-        .take(query.limit as usize)
+        .take((query.limit as usize).min(page))
         .cloned()
         .collect();
     let latest = inner.log.len() as u64;

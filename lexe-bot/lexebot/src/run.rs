@@ -27,6 +27,7 @@ use lexe_bot_core::{
     vault::VaultKey,
 };
 use lexe_hex::hex;
+use reqwest::StatusCode;
 use secrecy::ExposeSecret;
 use tokio::{net::UnixDatagram, sync::watch, task::JoinHandle};
 
@@ -419,7 +420,11 @@ impl Running {
             replica,
             limits,
         );
-        match log.catch_up().await {
+        let caught_up = helpers::catch_up(&log, &backend, |error| {
+            let message = format!("the log can't be read for now: {error}");
+            waiting(LocalReply::Error { message })
+        });
+        match caught_up.await {
             // A later release reset the log, which only an update follows,
             // so the home waits for one, idle.
             Err(error @ BackendError::OtherEpoch) =>
@@ -805,6 +810,59 @@ mod helpers {
         started
     }
 
+    /// Reads `log` to its end. While the backend can't be reached, fails or
+    /// refuses a read for now, as past the account's budget for reads, it
+    /// reads on from the last record read after each of [`Backoff`]'s waits,
+    /// meanwhile running `waiting` with the first failure. Each failure is
+    /// logged as [`Unreachable`] says it, and one line as the wait ends. Any
+    /// other failure, as one that says the home is wrong, ends it at once.
+    pub(super) async fn catch_up<W>(
+        log: &HomeLog,
+        backend: &Backend,
+        waiting: impl FnOnce(&BackendError) -> W,
+    ) -> Result<(), BackendError>
+    where
+        W: Future<Output = Infallible>,
+    {
+        let passing = |error: &BackendError| match error {
+            BackendError::Http(_) => true,
+            BackendError::Api { status, .. } =>
+                status.is_server_error()
+                    || matches!(
+                        *status,
+                        StatusCode::REQUEST_TIMEOUT
+                            | StatusCode::TOO_MANY_REQUESTS
+                    ),
+            _ => false,
+        };
+        let error = match log.catch_up().await {
+            Err(error) if passing(&error) => error,
+            read => return read,
+        };
+
+        let mut unreachable = Unreachable::new("the log", backend);
+        unreachable.failed(&error);
+        let waiting = waiting(&error);
+        let tries = async {
+            let mut backoff = Backoff::new();
+            loop {
+                backoff.wait().await;
+                match log.catch_up().await {
+                    Err(error) if passing(&error) => unreachable.failed(&error),
+                    read => return read,
+                }
+            }
+        };
+        let read = tokio::select! {
+            read = tries => read,
+            never = waiting => match never {},
+        };
+        if read.is_ok() {
+            tracing::info!("The log reads again; starting");
+        }
+        read
+    }
+
     /// `call`'s result, once the backend takes this lexebot. While it says
     /// this lexebot is too old, which it logs once at error in the words
     /// `too_old`, it calls again after each [`Running::UPDATE_RETRY`],
@@ -1184,7 +1242,6 @@ mod test {
         api::{ConnectClients, Provider},
         ids::ModelId,
     };
-    use reqwest::StatusCode;
     use tokio::time;
 
     use super::*;

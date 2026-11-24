@@ -67,6 +67,11 @@ pub enum Waiting {
     UpdateRequired(String),
 }
 
+/// `lexebot` waits out a failure before it starts the home, as it says.
+#[derive(Debug, thiserror::Error)]
+#[error("Waiting: {0}.")]
+struct WaitingOut(String);
+
 impl Waiting {
     fn why(&self) -> &str {
         match self {
@@ -87,7 +92,7 @@ impl Connection {
     }
 
     /// A connection on `stream`, once `lexebot` says who it is. Fails with
-    /// [`Waiting`] if it says it waits to start instead.
+    /// [`Waiting`] or [`WaitingOut`] if it says it waits to start instead.
     async fn on(stream: UnixStream) -> anyhow::Result<Self> {
         let (read, write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
@@ -100,6 +105,8 @@ impl Connection {
                 return Err(Waiting::KeyRefused.into()),
             ToCli::Local(LocalReply::UpdateRequired { why }) =>
                 return Err(Waiting::UpdateRequired(why).into()),
+            ToCli::Local(LocalReply::Error { message }) =>
+                return Err(WaitingOut(helpers::shown(&message).into()).into()),
             _ => bail!("lexebot didn't say who it is"),
         };
         Ok(Self {
@@ -503,11 +510,11 @@ pub async fn status(
     let mut conn = match Connection::open(&socket).await {
         Ok(conn) => conn,
         Err(e) => {
-            match e.downcast_ref::<Waiting>() {
-                Some(waiting) => {
-                    let why = helpers::shown(waiting.why());
-                    println!("lexebot   waiting: {why}");
-                }
+            let waiting = e.downcast_ref::<Waiting>().map(Waiting::why);
+            let out = e.downcast_ref::<WaitingOut>().map(|out| out.0.as_str());
+            match waiting.or(out) {
+                Some(why) =>
+                    println!("lexebot   waiting: {}", helpers::shown(why)),
                 None =>
                     println!("lexebot   not answering on {}", socket.display()),
             }

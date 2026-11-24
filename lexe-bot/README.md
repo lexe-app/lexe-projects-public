@@ -422,6 +422,12 @@ twice as long each time up to 15 minutes, each wait cut short at random
 by up to half, and `lexebot status` says that the backend refuses its
 key.
 A running home offers a refused key no more often.
+A start that can't reach the backend to read the log, or whose read it
+answers 408, 429 or 5xx, as past the account's budget for reads, doesn't
+exit either: it reads on from the last record read after a quarter of a
+second, then twice as long each time up to 30 s, each wait cut short at
+random by up to half, and `lexebot status` says that the log can't be
+read for now.
 A start that the backend fails otherwise exits, for the service to start it
 again.
 A home whose account or password is lost can't be retired from the machine;
