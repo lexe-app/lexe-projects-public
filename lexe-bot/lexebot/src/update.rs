@@ -2,8 +2,9 @@
 //! this one, in the layout lexe.bot's installer makes, and restarts the
 //! service on it. A person runs it; nothing else does.
 //!
-//! The deployment is the home's, or on a machine that is no home yet, the
-//! one whose origin the installer recorded.
+//! The deployment is the home's, or on a machine that is no home, the one
+//! whose origin was last recorded: by the installer, or by an update from a
+//! home.
 
 use std::{
     env, fs, io,
@@ -88,7 +89,8 @@ impl Layout {
     const NEW_LINK: &str = ".lexebot.update";
     /// What one update at a time locks, in [`Self::releases`].
     const LOCK: &str = ".update.lock";
-    /// The origin the installer last installed from, in [`Self::releases`].
+    /// The origin last installed from, by the installer or by an update from
+    /// a home, in [`Self::releases`].
     const ORIGIN: &str = "origin";
 
     /// The user's, in `$HOME`.
@@ -120,7 +122,7 @@ impl Layout {
     }
 
     /// The deployment to update from: the one of the home at `state_dir`, or
-    /// with no home there, the one whose origin the installer recorded.
+    /// with no home there, the one whose origin was last recorded.
     pub fn deployment(&self, state_dir: &Path) -> anyhow::Result<Deployment> {
         let backend_url = match start::read_machine_config(state_dir) {
             Ok(home) => home.config.backend_url,
@@ -136,8 +138,8 @@ impl Layout {
         })
     }
 
-    /// The deployment whose origin the installer recorded, for a machine
-    /// with no home at `state_dir`.
+    /// The deployment whose origin was recorded, for a machine with no home
+    /// at `state_dir`.
     fn installed_from(&self, state_dir: &Path) -> anyhow::Result<Deployment> {
         let path = self.releases.join(Self::ORIGIN);
         let origin = match fs::read_to_string(&path) {
@@ -159,6 +161,25 @@ impl Layout {
                  release of it: install it again, or `lexebot login` first"
             )
         })
+    }
+
+    /// Records `deployment`'s origin, unless the record names it already,
+    /// so that an update finds the deployment once no home is there. A
+    /// failure only warns.
+    fn record_origin(&self, deployment: Deployment) {
+        let path = self.releases.join(Self::ORIGIN);
+        let recorded = fs::read_to_string(&path).ok();
+        let recorded = recorded.and_then(|o| helpers::deployment(o.trim()));
+        if recorded == Some(deployment) {
+            return;
+        }
+        let origin = format!("{}\n", deployment.origins().backend);
+        if let Err(e) = start::write_whole(&path, origin.as_bytes()) {
+            eprintln!(
+                "Failed to record lexebot's origin in {}: {e}",
+                path.display()
+            );
+        }
     }
 
     /// Takes the lock that one update at a time holds, until it is dropped.
@@ -287,8 +308,8 @@ impl Update {
         })
     }
 
-    /// Installs the deployment's latest release if it is newer than this
-    /// one, then `restart`s the service on it.
+    /// Records the deployment's origin, then installs its latest release if
+    /// it is newer than this one, then `restart`s the service on it.
     ///
     /// If `restart` fails, the link stays on the new release, and the error
     /// says how to start it.
@@ -298,6 +319,7 @@ impl Update {
     ) -> anyhow::Result<Outcome> {
         let _lock = self.layout.lock()?;
         self.layout.clean()?;
+        self.layout.record_origin(self.deployment);
         let client = reqwest::Client::builder()
             .connect_timeout(Self::TIMEOUT)
             .read_timeout(Self::TIMEOUT)

@@ -218,7 +218,9 @@ impl Fixture {
     fn dirs(&self) -> Vec<String> {
         let mut dirs = fs::read_dir(&self.update.layout.releases)
             .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().unwrap().is_dir())
+            .map(|entry| entry.file_name().into_string().unwrap())
             .filter(|name| !name.starts_with('.'))
             .collect::<Vec<_>>();
         dirs.sort();
@@ -551,4 +553,41 @@ fn no_home_restarts_nothing() {
     let link = dir.path().join("lexebot");
     let restart = update::restart(dir.path(), None, &link).unwrap();
     assert_eq!(restart, Restart::NoHome);
+}
+
+/// An update records its deployment's origin unless the record names it
+/// already, so that once no home is there, an update finds the deployment.
+#[tokio::test]
+async fn an_update_records_its_origin() {
+    let fixture = Fixture::new().await;
+    fixture.publish_good(&this());
+    let layout = &fixture.update.layout;
+    let path = layout.releases.join("origin");
+    let recorded = || fs::read_to_string(&path).unwrap();
+    let staging = format!("{}\n", Deployment::Staging.origins().backend);
+
+    // Missing.
+    assert_eq!(fixture.run_unrestarted().await.unwrap(), Outcome::Latest);
+    assert_eq!(recorded(), staging);
+
+    // Of another deployment.
+    let prod = format!("{}\n", Deployment::Prod.origins().backend);
+    fs::write(&path, prod).unwrap();
+    assert_eq!(fixture.run_unrestarted().await.unwrap(), Outcome::Latest);
+    assert_eq!(recorded(), staging);
+
+    // Of the same, written otherwise, which stays.
+    let same = "https://staging.lexe.bot:443/\n";
+    fs::write(&path, same).unwrap();
+    assert_eq!(fixture.run_unrestarted().await.unwrap(), Outcome::Latest);
+    assert_eq!(recorded(), same);
+
+    // With no home, an update finds it.
+    let state_dir = fixture.dir.path().join("state");
+    assert_eq!(layout.deployment(&state_dir).unwrap(), Deployment::Staging);
+
+    // Failing to record it fails no update.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(fixture.run_unrestarted().await.unwrap(), Outcome::Latest);
 }
