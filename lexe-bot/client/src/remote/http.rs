@@ -62,7 +62,8 @@ pub(crate) enum ApiError {
     #[error("{message}")]
     Refused {
         server: Server,
-        status: u16,
+        /// The HTTP status, or `None` for a socket closed with the refusal.
+        status: Option<u16>,
         code: u16,
         message: String,
         /// What the refusal names, for the kinds that name something.
@@ -114,20 +115,16 @@ impl Http {
         }
     }
 
-    /// The kind of lexe.bot's refusal, if `message` closes one of its
-    /// sockets with one: a 1008, with its `{ code, msg }` as the reason.
-    /// Tells whom the refusal concerns, as a refused request does.
-    pub fn close_refusal(
-        &self,
-        message: &SocketMessage,
-    ) -> Option<BotErrorKind> {
+    /// lexe.bot's refusal, if `message` closes one of its sockets with one:
+    /// a 1008, with its `{ code, msg, data }` as the reason. Tells whom the
+    /// refusal concerns, as a refused request does.
+    pub fn close_refusal(&self, message: &SocketMessage) -> Option<ApiError> {
         self.bot.as_ref()?;
         let SocketMessage::Close { code: 1008, reason } = message else {
             return None;
         };
         let error = serde_json::from_str::<ErrorResponse>(reason).ok()?;
-        self.tell(&error);
-        error.kind()
+        Some(self.refused(None, error))
     }
 
     /// Tells whom lexe.bot's refusal `error` concerns: this API's `gone`, if
@@ -263,14 +260,20 @@ impl Http {
                 data: None,
             },
         };
+        Err(self.refused(Some(status), error))
+    }
+
+    /// The server's refusal `error`, of a request with HTTP `status` or of a
+    /// socket. Tells whom it concerns.
+    fn refused(&self, status: Option<u16>, error: ErrorResponse) -> ApiError {
         self.tell(&error);
-        Err(ApiError::Refused {
+        ApiError::Refused {
             server: self.server,
             status,
             code: error.code,
             message: error.msg,
             data: error.data,
-        })
+        }
     }
 
     /// This API's server can't be reached, for `why`, which only the log
@@ -303,7 +306,8 @@ impl ApiError {
     pub fn unanswered(&self) -> bool {
         match self {
             Self::Network { .. } | Self::Malformed { .. } => true,
-            Self::Refused { status, .. } => *status >= 500,
+            Self::Refused { status, .. } =>
+                status.is_some_and(|status| status >= 500),
         }
     }
 
@@ -359,7 +363,7 @@ mod test {
     fn refused(server: Server, status: u16, code: u16) -> ApiError {
         ApiError::Refused {
             server,
-            status,
+            status: Some(status),
             code,
             message: "Its words".to_owned(),
             data: None,

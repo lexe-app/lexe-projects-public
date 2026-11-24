@@ -308,7 +308,8 @@ impl Ctx {
                              computer. Try again in a minute.",
                         ),
                     TaskError::Api(ApiError::Refused {
-                        status: 503, ..
+                        status: Some(503),
+                        ..
                     }) => ErrorView::new(
                         ErrorKind::Other,
                         "The cloud home cannot start now: the cloud is \
@@ -809,7 +810,9 @@ impl Ctx {
     ) -> Result<Option<Desktop>, TaskError> {
         let token = self.cloud_token().await?;
         match self.cloud.get::<Desktop>("/desktop", Some(&token)).await {
-            Err(ApiError::Refused { status: 404, .. }) => Ok(None),
+            Err(ApiError::Refused {
+                status: Some(404), ..
+            }) => Ok(None),
             desktop => Ok(Some(desktop?)),
         }
     }

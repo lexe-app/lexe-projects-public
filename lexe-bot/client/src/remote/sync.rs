@@ -517,7 +517,7 @@ impl Ctx {
                     let refused = messages.iter().any(|message| {
                         let refusal = self.bot.close_refusal(message);
                         matches!(
-                            refusal,
+                            refusal.and_then(|e| e.bot_kind()),
                             Some(
                                 BotErrorKind::AccountDeleted
                                     | BotErrorKind::AccountReset
