@@ -10,6 +10,7 @@ use std::{
     env, fs, io,
     os::unix::fs::symlink,
     path::{Component, Path, PathBuf},
+    process::Stdio,
     time::Duration,
 };
 
@@ -54,6 +55,18 @@ pub struct Update {
     pub this: Release,
     pub system: System,
     pub layout: Layout,
+}
+
+/// What a stage found.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Found {
+    /// This release is the deployment's latest.
+    Latest,
+    /// The deployment's latest release, which is older than this one.
+    Older(Release),
+    /// The deployment's latest release, newer than this one, now staged: in
+    /// its directory, and found to run here, but not linked.
+    Staged(Release),
 }
 
 /// What an update did.
@@ -182,14 +195,25 @@ impl Layout {
         }
     }
 
-    /// Takes the lock that one update at a time holds, until it is dropped.
-    fn lock(&self) -> anyhow::Result<fs::File> {
+    /// Takes the lock that one update at a time holds, until it is dropped,
+    /// unless another holds it.
+    fn try_lock(&self) -> anyhow::Result<Option<fs::File>> {
         let path = self.releases.join(Self::LOCK);
+        let shown = path.display();
         let file = fs::File::create(&path)
-            .with_context(|| format!("Failed to open {}", path.display()))?;
-        file.try_lock()
-            .map_err(|_| anyhow::anyhow!("Another `lexebot update` runs"))?;
-        Ok(file)
+            .with_context(|| format!("Failed to open {shown}"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) =>
+                Err(e).with_context(|| format!("Failed to lock {shown}")),
+        }
+    }
+
+    /// [`Self::try_lock`], failing if another update holds the lock.
+    #[allow(dead_code)] // TODO(ai): Remove
+    fn lock(&self) -> anyhow::Result<fs::File> {
+        self.try_lock()?.context("Another update of lexebot runs")
     }
 
     /// Removes what an update leaves until it is done, as one that stopped
@@ -208,7 +232,8 @@ impl Layout {
     }
 
     /// Moves the release unpacked in [`Self::UNPACK`] to its directory,
-    /// `name`, and the link to its binary.
+    /// `name`, which isn't there. The rename is atomic, so a release's
+    /// directory that is there is whole.
     fn place(&self, name: &str) -> anyhow::Result<()> {
         let unpacked = self.releases.join(Self::UNPACK);
         ensure!(
@@ -216,37 +241,41 @@ impl Layout {
             "The release's tarball has no {}",
             Self::BINARY,
         );
-
-        // An update that stopped before it moved the link may have left this.
         let dir = self.releases.join(name);
-        if fs::symlink_metadata(&dir).is_ok() {
-            fs::remove_dir_all(&dir).with_context(|| {
-                format!("Failed to remove {}", dir.display())
-            })?;
-        }
-        fs::rename(&unpacked, &dir).with_context(|| {
-            format!("Failed to move it to {}", dir.display())
-        })?;
+        fs::rename(&unpacked, &dir)
+            .with_context(|| format!("Failed to move it to {}", dir.display()))
+    }
+
+    /// Moves the link to release `name`'s binary, which must be in its
+    /// directory.
+    fn switch(&self, name: &str) -> anyhow::Result<()> {
+        let binary = self.binary(name);
+        ensure!(binary.is_file(), "Release {name} isn't downloaded");
 
         // A new link, renamed over the old, so that one is always there.
         let new_link = self.new_link();
-        symlink(self.binary(name), &new_link).with_context(|| {
+        start::remove_file(&new_link)?;
+        symlink(&binary, &new_link).with_context(|| {
             format!("Failed to link {}", new_link.display())
         })?;
         fs::rename(&new_link, &self.link)
             .with_context(|| format!("Failed to move {}", self.link.display()))
     }
 
-    /// Removes each release's directory but `keep`'s, reporting a failure
-    /// without failing.
+    /// Removes each release's directory but `keep`'s and the one the link
+    /// points to, reporting a failure without failing.
     fn remove_all_but(&self, keep: &[&str]) {
         let Ok(entries) = fs::read_dir(&self.releases) else {
             return;
         };
+        let linked = self.linked();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if keep.contains(&name) || !helpers::is_release_name(name) {
+            if keep.contains(&name)
+                || linked.as_deref() == Some(name)
+                || !helpers::is_release_name(name)
+            {
                 continue;
             }
             let dir = entry.path();
@@ -254,6 +283,15 @@ impl Layout {
                 eprintln!("Failed to remove {}: {e}", dir.display());
             }
         }
+    }
+
+    /// The name of the release whose directory the link points into, if
+    /// any.
+    fn linked(&self) -> Option<String> {
+        let target = fs::read_link(&self.link).ok()?;
+        let inside = target.strip_prefix(&self.releases).ok()?;
+        let name = inside.components().next()?.as_os_str().to_str()?;
+        Some(name.to_owned())
     }
 
     fn new_link(&self) -> PathBuf {
@@ -268,6 +306,13 @@ impl Update {
     const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
     /// How long connecting, or waiting for the next bytes, may take.
     const TIMEOUT: Duration = Duration::from_secs(30);
+    /// How long a staged release's `lexebot --version` may take.
+    const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
+    /// How long `lexebot update` waits for another update to end, as the
+    /// daemon's stage of a release, which a slow download makes long.
+    const LOCK_WAIT: Duration = Duration::from_secs(5 * 60);
+    /// How often it tries the lock meanwhile.
+    const LOCK_RETRY: Duration = Duration::from_secs(1);
 
     /// The update of this `lexebot` from the deployment
     /// [`Layout::deployment`] finds for `state_dir`. Refuses a `lexebot` that
@@ -308,8 +353,27 @@ impl Update {
         })
     }
 
-    /// Records the deployment's origin, then installs its latest release if
-    /// it is newer than this one, then `restart`s the service on it.
+    /// Stages the deployment's latest release if it is newer than this one,
+    /// keeping only this release's directory, the staged one's and the
+    /// link's. A staged release's directory that is there already is used
+    /// as it is. Fails if another update runs.
+    #[allow(dead_code)] // TODO(ai): Remove
+    pub async fn stage(&self) -> anyhow::Result<Found> {
+        let _lock = self.layout.lock()?;
+        self.stage_locked().await
+    }
+
+    /// Moves the link to `release`, which must be staged. Fails if another
+    /// update runs.
+    #[allow(dead_code)] // TODO(ai): Remove
+    pub fn switch(&self, release: &Release) -> anyhow::Result<()> {
+        let _lock = self.layout.lock()?;
+        self.layout.switch(&release.name())
+    }
+
+    /// Stages the deployment's latest release if it is newer than this one,
+    /// moves the link to it, then `restart`s the service on it. Waits up to
+    /// [`Self::LOCK_WAIT`] for another update to end.
     ///
     /// If `restart` fails, the link stays on the new release, and the error
     /// says how to start it.
@@ -317,7 +381,26 @@ impl Update {
         &self,
         restart: impl FnOnce() -> anyhow::Result<Restart>,
     ) -> anyhow::Result<Outcome> {
-        let _lock = self.layout.lock()?;
+        let _lock = self.lock_waiting().await?;
+        let release = match self.stage_locked().await? {
+            Found::Latest => return Ok(Outcome::Latest),
+            Found::Older(latest) => return Ok(Outcome::Older(latest)),
+            Found::Staged(release) => release,
+        };
+        let name = release.name();
+        self.layout.switch(&name)?;
+        let restart = restart().with_context(|| {
+            format!(
+                "lexebot is updated to {name}, but its service failed to \
+                 restart: start it with `lexebot install`"
+            )
+        })?;
+        Ok(Outcome::Updated(release, restart))
+    }
+
+    /// [`Self::stage`], with the lock held. First records the deployment's
+    /// origin.
+    async fn stage_locked(&self) -> anyhow::Result<Found> {
         self.layout.clean()?;
         self.layout.record_origin(self.deployment);
         let client = reqwest::Client::builder()
@@ -333,28 +416,64 @@ impl Update {
         // A release of this one's name unpacks to the running binary's
         // directory, so take it as this one, whatever its `built`.
         if name == self.this.name() {
-            return Ok(Outcome::Latest);
+            return Ok(Found::Latest);
         }
         if !release.is_newer_than(&self.this) {
             return Ok(match self.this.is_newer_than(&release) {
-                true => Outcome::Older(release),
-                false => Outcome::Latest,
+                true => Found::Older(release),
+                false => Found::Latest,
             });
         }
 
-        // What it downloaded and unpacked goes, whether it installed or not.
-        let installed = self.install(&client, &latest).await;
-        let _ = self.layout.clean();
-        installed?;
-
-        let restart = restart().with_context(|| {
-            format!(
-                "lexebot is updated to {name}, but its service failed to \
-                 restart: start it with `lexebot install`"
-            )
-        })?;
+        // A release's directory there already, as a stage left it, is used
+        // if it runs, and replaced otherwise.
+        let dir = self.layout.releases.join(&name);
+        let binary = self.layout.binary(&name);
+        let runs = || helpers::check_version(&binary, &name);
+        let there = fs::symlink_metadata(&dir).is_ok();
+        if !(there && runs().await.is_ok()) {
+            if there {
+                fs::remove_dir_all(&dir).with_context(|| {
+                    format!("Failed to remove {}", dir.display())
+                })?;
+            }
+            // What it downloaded and unpacked goes, whether it staged or not.
+            let downloaded = self.download(&client, &latest).await;
+            let _ = self.layout.clean();
+            downloaded?;
+            // A binary that can't run here must never be linked.
+            if let Err(e) = runs().await {
+                let _ = fs::remove_dir_all(&dir);
+                let context = format!("Release {name} doesn't run here");
+                return Err(e.context(context));
+            }
+        }
         self.layout.remove_all_but(&[&name, &self.this.name()]);
-        Ok(Outcome::Updated(release, restart))
+        Ok(Found::Staged(release))
+    }
+
+    /// Takes the lock, waiting up to [`Self::LOCK_WAIT`] while another
+    /// update holds it.
+    async fn lock_waiting(&self) -> anyhow::Result<fs::File> {
+        let deadline = tokio::time::Instant::now() + Self::LOCK_WAIT;
+        let mut said = false;
+        loop {
+            if let Some(lock) = self.layout.try_lock()? {
+                return Ok(lock);
+            }
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "Another update of lexebot still runs: try again later",
+            );
+            if !said {
+                eprintln!(
+                    "Another update of lexebot runs, as the daemon's \
+                     download of a release; waiting for it to end"
+                );
+                said = true;
+            }
+            tokio::time::sleep(Self::LOCK_RETRY).await;
+        }
     }
 
     /// The deployment's latest release, once its signature verifies.
@@ -380,9 +499,9 @@ impl Update {
             .with_context(|| format!("lexebot refuses {url}"))
     }
 
-    /// Downloads, checks and unpacks `manifest`'s file for this system, and
-    /// moves the link to its binary.
-    async fn install(
+    /// Downloads, checks and unpacks `manifest`'s file for this system into
+    /// its release's directory.
+    async fn download(
         &self,
         client: &reqwest::Client,
         manifest: &Manifest,
@@ -523,6 +642,34 @@ mod helpers {
                 .with_context(|| format!("Failed to unpack its {shown}"))?;
             ensure!(unpacked, "Its {shown} would land outside its directory");
         }
+        Ok(())
+    }
+
+    /// Fails unless `binary` runs here and says it is release `name`, as
+    /// `lexebot --version` does.
+    pub(super) async fn check_version(
+        binary: &Path,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let output = tokio::process::Command::new(binary)
+            .arg("--version")
+            .env_clear()
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Update::VERSION_TIMEOUT, output)
+            .await
+            .context("`lexebot --version` didn't end in time")?
+            .context("`lexebot --version` doesn't run")?;
+        let status = output.status;
+        ensure!(status.success(), "`lexebot --version` failed ({status})");
+        let said = String::from_utf8_lossy(&output.stdout);
+        let said = said.trim();
+        ensure!(
+            said.split_whitespace().any(|word| word == name),
+            "`lexebot --version` says {said:?}, not {name}",
+        );
         Ok(())
     }
 

@@ -28,7 +28,7 @@ use tokio::{
 use crate::{
     start::MachineFiles,
     test_utils::Account,
-    update::{self, Layout, Outcome, Restart, Update},
+    update::{self, Found, Layout, Outcome, Restart, Update},
 };
 
 /// A server on loopback of what [`Self::serve`] gives it.
@@ -37,6 +37,8 @@ struct Server {
     /// By path: a body, and how many of its bytes are sent before the
     /// connection closes.
     served: Arc<Mutex<HashMap<String, (Vec<u8>, usize)>>>,
+    /// Each request's path, in order.
+    asked: Arc<Mutex<Vec<String>>>,
 }
 
 /// An installed release, and an update of it from a [`Server`].
@@ -60,14 +62,25 @@ impl Server {
         let address = listener.local_addr().unwrap();
         let origin = Url::parse(&format!("http://{address}")).unwrap();
         let served = Arc::new(Mutex::new(HashMap::new()));
-        let files = served.clone();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (files, log) = (served.clone(), asked.clone());
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                tokio::spawn(Self::answer(stream, files.clone()));
+                tokio::spawn(Self::answer(stream, files.clone(), log.clone()));
             }
         });
-        Self { origin, served }
+        Self {
+            origin,
+            served,
+            asked,
+        }
+    }
+
+    /// How many requests asked for `path`.
+    fn asked(&self, path: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|asked| *asked == path).count()
     }
 
     /// Serves `body` at `path`, sending only its first `sent` bytes, though
@@ -83,6 +96,7 @@ impl Server {
     async fn answer(
         mut stream: tokio::net::TcpStream,
         served: Arc<Mutex<HashMap<String, (Vec<u8>, usize)>>>,
+        asked: Arc<Mutex<Vec<String>>>,
     ) {
         let mut request = Vec::new();
         let mut buf = [0; 1024];
@@ -94,6 +108,7 @@ impl Server {
         }
         let request = String::from_utf8_lossy(&request);
         let path = request.split(' ').nth(1).unwrap_or_default();
+        asked.lock().unwrap().push(path.to_owned());
         let found = served.lock().unwrap().get(path).cloned();
         let response = match found {
             Some((body, sent)) => {
@@ -114,8 +129,6 @@ impl Server {
 }
 
 impl Fixture {
-    /// What a release's binary holds here.
-    const BINARY: &[u8] = b"#!/bin/sh\necho new\n";
     /// What [`this`]'s binary holds.
     const THIS_BINARY: &[u8] = b"#!/bin/sh\necho old\n";
 
@@ -164,10 +177,9 @@ impl Fixture {
         tarball: Vec<u8>,
         sent: usize,
     ) -> ReleaseFile {
-        let system = self.update.system;
-        let url = format!("{}/lexebot-{system}.tar.gz", release.name());
+        let url = self.tarball_url(release);
         let file = ReleaseFile {
-            system: system.to_string(),
+            system: self.update.system.to_string(),
             url: url.clone(),
             sha256: sha256::digest(&tarball),
             size: tarball.len() as u64,
@@ -175,6 +187,18 @@ impl Fixture {
         self.server
             .serve(&format!("/releases/{url}"), tarball, sent);
         file
+    }
+
+    /// `release`'s tarball's URL for this system, relative to the releases.
+    fn tarball_url(&self, release: &Release) -> String {
+        let system = self.update.system;
+        format!("{}/lexebot-{system}.tar.gz", release.name())
+    }
+
+    /// How many times `release`'s tarball was downloaded.
+    fn downloads(&self, release: &Release) -> usize {
+        let url = self.tarball_url(release);
+        self.server.asked(&format!("/releases/{url}"))
     }
 
     /// Publishes `release` with `file`, signed with `key`.
@@ -198,7 +222,12 @@ impl Fixture {
 
     /// Publishes `release` with a good tarball.
     fn publish_good(&self, release: &Release) {
-        let tarball = tarball(&good_entries());
+        self.publish_binary(release, &binary(release));
+    }
+
+    /// Publishes `release` with a good tarball whose binary is `binary`.
+    fn publish_binary(&self, release: &Release, binary: &[u8]) {
+        let tarball = tarball(&good_entries(binary));
         let len = tarball.len();
         let file = self.serve(release, tarball, len);
         self.publish(release, file, &self.key);
@@ -265,12 +294,18 @@ fn release(version: &str, commit: u8, built: u64) -> Release {
     }
 }
 
-/// A release's tarball's entries, as its build packs them.
-fn good_entries() -> Vec<Entry<'static>> {
+/// `release`'s binary, which answers `--version` as `lexebot` does.
+fn binary(release: &Release) -> Vec<u8> {
+    let name = release.name();
+    format!("#!/bin/sh\necho 'lexebot {name}'\n").into_bytes()
+}
+
+/// A release's tarball's entries, as its build packs them, with `binary`.
+fn good_entries(binary: &[u8]) -> Vec<Entry<'_>> {
     vec![
         Entry::Dir("lexebot/"),
         Entry::Dir("lexebot/bin/"),
-        Entry::File("lexebot/bin/lexebot", Fixture::BINARY),
+        Entry::File("lexebot/bin/lexebot", binary),
         Entry::File("lexebot/LICENSE.md", b"License\n"),
     ]
 }
@@ -310,16 +345,16 @@ async fn newer_installs() {
     fixture.publish_good(&newer);
 
     let layout = &fixture.update.layout;
-    let binary = layout.binary(&newer.name());
+    let installed = layout.binary(&newer.name());
     let restart = || {
-        assert_eq!(fixture.linked(), binary);
+        assert_eq!(fixture.linked(), installed);
         Ok(Restart::Restarted)
     };
     let outcome = fixture.update.run(restart).await.unwrap();
-    assert_eq!(outcome, Outcome::Updated(newer, Restart::Restarted));
+    assert_eq!(outcome, Outcome::Updated(newer.clone(), Restart::Restarted));
 
-    assert_eq!(fs::read(&layout.link).unwrap(), Fixture::BINARY);
-    let mode = fs::metadata(&binary).unwrap().permissions().mode();
+    assert_eq!(fs::read(&layout.link).unwrap(), binary(&newer));
+    let mode = fs::metadata(&installed).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o755);
     let dirs = ["0.1.0-aaaaaaaaaaaa", "0.1.0-cccccccccccc", "notes"];
     assert_eq!(fixture.dirs(), dirs);
@@ -352,7 +387,7 @@ async fn same_and_older_refuse() {
 async fn bad_downloads_refuse() {
     let fixture = Fixture::new().await;
     let newer = release("0.1.0", 0xcc, 200);
-    let good = tarball(&good_entries());
+    let good = tarball(&good_entries(&binary(&newer)));
     let len = good.len();
     let file = fixture.serve(&newer, good.clone(), len);
 
@@ -408,8 +443,9 @@ async fn escaping_entries_refuse() {
         Entry::Link("lexebot/out", "../../../.."),
         Entry::Link("lexebot/etc", "/etc"),
     ];
+    let binary = binary(&newer);
     for entry in escaping {
-        let mut entries = good_entries();
+        let mut entries = good_entries(&binary);
         entries.insert(1, entry);
         let tarball = tarball(&entries);
         let len = tarball.len();
@@ -445,7 +481,7 @@ async fn failed_restart() {
 
     let layout = &fixture.update.layout;
     assert_eq!(fixture.linked(), layout.binary(&newer.name()));
-    assert_eq!(fs::read(&layout.link).unwrap(), Fixture::BINARY);
+    assert_eq!(fs::read(&layout.link).unwrap(), binary(&newer));
     fixture.assert_clean();
 }
 
@@ -462,15 +498,11 @@ async fn half_finished_cleans_up() {
     fs::create_dir_all(layout.releases.join(".unpack/lexebot")).unwrap();
     let new_link = layout.link.with_file_name(".lexebot.update");
     symlink(Path::new("nowhere"), new_link).unwrap();
-    let partial = layout.releases.join(newer.name());
-    fs::create_dir_all(&partial).unwrap();
-    fs::write(partial.join("half"), b"half").unwrap();
 
     let outcome = fixture.update.run(|| Ok(Restart::NoService)).await;
     let updated = Outcome::Updated(newer.clone(), Restart::NoService);
     assert_eq!(outcome.unwrap(), updated);
     assert_eq!(fixture.linked(), layout.binary(&newer.name()));
-    assert!(!partial.join("half").exists());
     fixture.assert_clean();
 }
 
@@ -590,4 +622,132 @@ async fn an_update_records_its_origin() {
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     assert_eq!(fixture.run_unrestarted().await.unwrap(), Outcome::Latest);
+}
+
+/// A stage of a newer release puts it in its directory, which only it and
+/// this release's keep, and leaves the link on this one.
+#[tokio::test]
+async fn a_stage_leaves_the_link() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    fixture.publish_good(&newer);
+
+    let found = fixture.update.stage().await.unwrap();
+    assert_eq!(found, Found::Staged(newer.clone()));
+    let layout = &fixture.update.layout;
+    assert_eq!(fixture.linked(), layout.binary(&this().name()));
+    let staged = fs::read(layout.binary(&newer.name())).unwrap();
+    assert_eq!(staged, binary(&newer));
+    let dirs = ["0.1.0-aaaaaaaaaaaa", "0.1.0-cccccccccccc", "notes"];
+    assert_eq!(fixture.dirs(), dirs);
+    fixture.assert_clean();
+}
+
+/// A release staged already is staged again without a download, and
+/// `lexebot update` then switches to it and restarts without one too.
+#[tokio::test]
+async fn a_staged_release_downloads_once() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    fixture.publish_good(&newer);
+
+    for _ in 0..2 {
+        let found = fixture.update.stage().await.unwrap();
+        assert_eq!(found, Found::Staged(newer.clone()));
+    }
+    assert_eq!(fixture.downloads(&newer), 1);
+
+    let outcome = fixture.update.run(|| Ok(Restart::Restarted)).await;
+    let updated = Outcome::Updated(newer.clone(), Restart::Restarted);
+    assert_eq!(outcome.unwrap(), updated);
+    assert_eq!(fixture.downloads(&newer), 1);
+    let layout = &fixture.update.layout;
+    assert_eq!(fixture.linked(), layout.binary(&newer.name()));
+    fixture.assert_clean();
+}
+
+/// A still newer release takes the staged one's place, whose directory
+/// goes.
+#[tokio::test]
+async fn a_newer_stage_replaces_the_staged() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    let newest = release("0.2.0", 0xdd, 150);
+    fixture.publish_good(&newer);
+    fixture.update.stage().await.unwrap();
+
+    fixture.publish_good(&newest);
+    let found = fixture.update.stage().await.unwrap();
+    assert_eq!(found, Found::Staged(newest));
+    let dirs = ["0.1.0-aaaaaaaaaaaa", "0.2.0-dddddddddddd", "notes"];
+    assert_eq!(fixture.dirs(), dirs);
+    let layout = &fixture.update.layout;
+    assert_eq!(fixture.linked(), layout.binary(&this().name()));
+}
+
+/// A release whose binary doesn't say it is that release, or fails, isn't
+/// staged, and its directory goes. One found there that fails is replaced
+/// by a download.
+#[tokio::test]
+async fn a_release_that_doesnt_run_isnt_staged() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    let binaries = [
+        binary(&release("0.1.0", 0xee, 200)),
+        b"#!/bin/sh\necho 'lexebot 0.1.0-cccccccccccc'\nexit 1\n".to_vec(),
+        b"\x7fELF for another system".to_vec(),
+    ];
+    for binary in binaries {
+        fixture.publish_binary(&newer, &binary);
+        let error = fixture.update.stage().await.unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("0.1.0-cccccccccccc doesn't run"), "{error}");
+        fixture.assert_untouched();
+    }
+
+    // Found in its directory, as an update left it, and replaced in the
+    // same stage.
+    fixture.publish_good(&newer);
+    let layout = &fixture.update.layout;
+    let left = layout.binary(&newer.name());
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::write(&left, b"#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&left, fs::Permissions::from_mode(0o755)).unwrap();
+    let found = fixture.update.stage().await.unwrap();
+    assert_eq!(found, Found::Staged(newer.clone()));
+    assert_eq!(fs::read(&left).unwrap(), binary(&newer));
+    assert_eq!(fixture.downloads(&newer), 4);
+}
+
+/// A switch moves the link to a staged release, and to no other. While
+/// another update runs, neither a stage nor a switch does.
+#[tokio::test]
+async fn a_switch_moves_the_link() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    let layout = &fixture.update.layout;
+    let error = fixture.update.switch(&newer).unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "Release 0.1.0-cccccccccccc isn't downloaded"
+    );
+    assert_eq!(fixture.linked(), layout.binary(&this().name()));
+
+    fixture.publish_good(&newer);
+    fixture.update.stage().await.unwrap();
+    let lock = fs::File::create(layout.releases.join(".update.lock")).unwrap();
+    lock.try_lock().unwrap();
+    for error in [
+        fixture.update.stage().await.unwrap_err(),
+        fixture.update.switch(&newer).unwrap_err(),
+    ] {
+        assert_eq!(error.to_string(), "Another update of lexebot runs");
+    }
+    assert_eq!(fixture.linked(), layout.binary(&this().name()));
+
+    drop(lock);
+    fixture.update.switch(&newer).unwrap();
+    assert_eq!(fixture.linked(), layout.binary(&newer.name()));
+    assert_eq!(fs::read(&layout.link).unwrap(), binary(&newer));
+    fixture.assert_clean();
 }
