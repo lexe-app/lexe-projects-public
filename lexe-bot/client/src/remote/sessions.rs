@@ -734,21 +734,21 @@ impl Ctx {
                         }
                     }
                 }
-                // Told to whom it concerns, which stops this.
-                Input::Socket(message) => match self
-                    .bot
-                    .close_refusal(&message)
-                    .and_then(|e| e.bot_kind())
-                {
-                    Some(BotErrorKind::NotConnected) =>
-                        return Ok(Ended::NotConnected),
-                    Some(
-                        BotErrorKind::AccountDeleted
-                        | BotErrorKind::AccountReset
-                        | BotErrorKind::UpdateRequired,
-                    ) => return Ok(Ended::Stopped),
-                    _ => (),
-                },
+                // A refusal that stops the client stops this too; any other
+                // but the home's absence fails it.
+                Input::Socket(message) =>
+                    if let Some(e) = self.bot.close_refusal(&message) {
+                        return match e.bot_kind() {
+                            Some(BotErrorKind::NotConnected) =>
+                                Ok(Ended::NotConnected),
+                            Some(
+                                BotErrorKind::AccountDeleted
+                                | BotErrorKind::AccountReset
+                                | BotErrorKind::UpdateRequired,
+                            ) => Ok(Ended::Stopped),
+                            _ => Err(e.into()),
+                        };
+                    },
                 Input::Closed => {
                     let started_over = sent_start_over
                         .is_some_and(|asked| self.starts_over(home, asked));

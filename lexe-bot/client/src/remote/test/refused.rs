@@ -99,3 +99,44 @@ async fn connects_again_after_a_plain_close() {
     watch.until("live", sync_is(SyncState::Live)).await;
     assert!(!offline.get());
 }
+
+/// A relay socket that lexe.bot closes with a refusal fails the home's
+/// session with lexe.bot's words, whether the session was open or its
+/// socket is refused as it opens. The session tries again no sooner than
+/// its backoff says, which doubles each time, and opens once the server
+/// takes the socket.
+#[tokio::test]
+async fn backs_off_a_refused_relay() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+    tokio::time::pause();
+    // Its `lexebot` leaves too, so that no read of the homes says it is up,
+    // which would have the session try again at once.
+    {
+        let mut servers = platform.servers();
+        servers.refuse_sockets = Some(LIMITED);
+        for (_, socket) in &mut servers.relays {
+            let _ = socket.try_send(limited_close());
+        }
+        servers.lexebots.remove(&home);
+    }
+    let failed = state_is(home, HomeState::Failed { error: limited() });
+    watch.until("failed", &failed).await;
+
+    // It shows the refusal again after each try.
+    let connecting = state_is(home, HomeState::Connecting);
+    let other = Cell::new(false);
+    let watching = watch.until("nothing", |w| {
+        other.set(other.get() || !(failed(w) || connecting(w)));
+        false
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(20), watching).await;
+    assert!(!other.get());
+    backed_off(&platform, "/v1/relay");
+
+    platform.servers().refuse_sockets = None;
+    lexebot_up(&platform, &client, home);
+    watch.until("online again", state_is(home, ONLINE)).await;
+}
