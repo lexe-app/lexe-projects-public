@@ -139,6 +139,7 @@ use crate::{
 mod disk;
 mod files;
 mod halted;
+mod quiet;
 mod update;
 
 // --- The fake servers --- //
@@ -3031,6 +3032,7 @@ struct Watch {
     updates: Updates,
     session: Option<SessionView>,
     chats: Vec<ChatSummary>,
+    chat: Option<crate::view::ChatView>,
     /// The open chat's.
     blocks: Vec<Block>,
     homes: Vec<crate::view::HomeView>,
@@ -3049,6 +3051,7 @@ impl Watch {
             updates: client.subscribe(),
             session: None,
             chats: Vec::new(),
+            chat: None,
             blocks: Vec::new(),
             homes: Vec::new(),
             models: Vec::new(),
@@ -3071,6 +3074,7 @@ impl Watch {
             match update.expect("The client lives") {
                 Update::Session { session } => self.session = Some(session),
                 Update::Chats { chats } => self.chats = chats,
+                Update::Chat { chat } => self.chat = chat,
                 Update::Credits { credits } => self.credits = credits,
                 Update::CreditHistory { history } =>
                     self.credit_history = history,

@@ -820,6 +820,10 @@ pub struct ChatView {
     /// None for the account's default.
     pub model: Option<String>,
     pub run: RunView,
+    /// The run is `thinking`, and its home has said nothing of this chat for
+    /// 20 s: since the run began to think, the chat opened, or its last
+    /// delta.
+    pub model_quiet: bool,
     /// Asked for, and not yet started by its home.
     pub pending: bool,
 }

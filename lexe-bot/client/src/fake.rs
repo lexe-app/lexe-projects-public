@@ -796,6 +796,8 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.disconnect_wallet().await }),
             // The fake's homes answer every request.
             Effect::FilesDeadline { .. } => return,
+            Effect::ModelQuiet { chat, count } =>
+                Box::pin(async move { ctx.model_quiet(chat, count).await }),
             Effect::AskReset { email, answer } => Box::pin(async move {
                 let _ = answer.send(ctx.ask_reset(&email).await);
             }),
@@ -1986,10 +1988,11 @@ impl Ctx {
             self.lock().start_payment(top_up, method, now + settles_in);
         let Some(payment) = started else {
             let credits = self.lock().credits();
-            return client.update_account(|account| {
+            client.update_account(|account| {
                 account.state.card_subscription(n);
                 self.read_credit(&mut account.state, credits);
             });
+            return;
         };
 
         // The wallet's renewal of a plan that owes nothing charges nothing,
@@ -2174,10 +2177,11 @@ impl Ctx {
         if !uri.expose().starts_with("nostr+walletconnect://") {
             let error = "Invalid connection string: not nostr+walletconnect";
             let error = ErrorView::new(ErrorKind::Other, error);
-            return client.update_account(|account| {
+            client.update_account(|account| {
                 let failed = ConnectState::Failed { error };
                 account.state.connect_ended(n, failed);
             });
+            return;
         }
         let name = Self::nwc_name(wallet);
         self.settle_connect(n, (WalletKind::Nwc, name));
@@ -3451,9 +3455,10 @@ impl Ctx {
         );
         let now = self.platform.now_ms();
         if let Some(client) = self.client.upgrade() {
-            client.update_account(|account| {
-                account.state.on_message(home, message, now);
+            let effects = client.update_account(|account| {
+                account.state.on_message(home, message, now)
             });
+            client.run(effects.unwrap_or_default());
         }
         // What was streamed for the run goes once its time is up, unless
         // the log had it.
@@ -3469,6 +3474,26 @@ impl Ctx {
                     });
                 }
             }));
+        }
+    }
+
+    /// Waits out count `count` of the quiet of `chat`'s run, as the remote
+    /// backend does.
+    async fn model_quiet(&self, chat: ChatId, count: u64) {
+        let mut wait = Duration::from_millis(AccountState::MODEL_QUIET_MS);
+        loop {
+            self.platform.sleep(wait).await;
+            let now = self.platform.now_ms();
+            let Some(client) = self.client.upgrade() else {
+                return;
+            };
+            let left = client.update_account(|account| {
+                account.state.quiet_left(chat, count, now)
+            });
+            let Some(Some(left)) = left else {
+                return;
+            };
+            wait = left;
         }
     }
 }

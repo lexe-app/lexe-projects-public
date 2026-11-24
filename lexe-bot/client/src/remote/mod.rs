@@ -443,6 +443,10 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.files_deadline(home, request).await })
             }
+            Effect::ModelQuiet { chat, count } => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.model_quiet(chat, count).await })
+            }
             Effect::Append(_) => return ctx.outbox_changed(),
         };
         ctx.spawn_task(task);

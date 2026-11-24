@@ -15,7 +15,7 @@ use futures_channel::{
 use futures_util::{StreamExt, future, stream};
 use lexe_bot_core::{
     api::{BotErrorKind, DesktopState, Empty, TokenMessage},
-    ids::{AccountNumber, HomeId},
+    ids::{AccountNumber, ChatId, HomeId},
     log::{Body, HomeKind},
     session::{
         ClientEvent, ClientSession, PairError, RunState, ToClient, ToHome,
@@ -833,6 +833,23 @@ impl Ctx {
         });
     }
 
+    /// Waits out count `count` of the quiet of `chat`'s run, as long as
+    /// [`AccountState::quiet_left`] says.
+    pub(super) async fn model_quiet(&self, chat: ChatId, count: u64) {
+        let mut wait = Duration::from_millis(AccountState::MODEL_QUIET_MS);
+        loop {
+            self.platform.sleep(wait).await;
+            let now = self.platform.now_ms();
+            let left = self.update_account(|account| {
+                account.state.quiet_left(chat, count, now)
+            });
+            let Some(Some(left)) = left else {
+                return;
+            };
+            wait = left;
+        }
+    }
+
     /// Drops, once its time is up, what was streamed for a run that ended
     /// and that the log never had.
     fn prune_live_later(&self) {
@@ -894,9 +911,12 @@ impl Ctx {
                     ToClient::Run(run) if run.state == RunState::Idle
                 );
                 let now = self.platform.now_ms();
-                self.update_account(|account| {
-                    account.state.on_message(home, message, now);
+                let effects = self.update_account(|account| {
+                    account.state.on_message(home, message, now)
                 });
+                if let Some(client) = self.client.upgrade() {
+                    client.run(effects.unwrap_or_default());
+                }
                 if idle {
                     self.prune_live_later();
                 }

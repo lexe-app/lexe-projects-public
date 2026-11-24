@@ -4,7 +4,10 @@
 //! does no I/O: the client feeds it records and session messages, and renders
 //! the views from it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    time::Duration,
+};
 
 use lexe_bot_core::{
     api::{
@@ -21,7 +24,7 @@ use lexe_bot_core::{
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
-        ComputerState, ConnectionsState, DeltaField, DiskUse, RunState,
+        ComputerState, ConnectionsState, DeltaField, DiskUse, Run, RunState,
         SandboxState, ToClient, ToHome,
     },
     version::Software,
@@ -33,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use crate::{
+    client::Effect,
     connections::ConnectFlow,
     credit,
     files::Files,
@@ -168,6 +172,11 @@ pub(crate) struct AccountState {
     pub live: Vec<LiveItem>,
     /// Each chat's run, as its home's session reports it.
     runs: BTreeMap<ChatId, RunState>,
+    /// Each thinking run's quiet, by chat: kept while, and only while, its
+    /// run is `Thinking`.
+    quiet: BTreeMap<ChatId, Quiet>,
+    /// The number of the last count of a run's quiet.
+    quiet_counts: u64,
     /// Each home's state: whether its session is open, as the backend
     /// reports it, with the computer an online home's session reports.
     pub home_states: BTreeMap<HomeId, HomeState>,
@@ -309,6 +318,17 @@ pub(crate) struct LiveItem {
     pub after: u64,
 }
 
+/// A thinking run's quiet: how long its home has said nothing of its chat.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Quiet {
+    /// Counted from `heard_at`, in unix milliseconds, when the run began to
+    /// think or was last heard of. Count `count`'s task waits it out.
+    Counting { count: u64, heard_at: u64 },
+    /// It lasted [`AccountState::MODEL_QUIET_MS`], which the chat shows
+    /// until the run is heard of again.
+    Shown,
+}
+
 /// What the replica keeps of a record, by the model's verdict.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Verdict {
@@ -413,6 +433,9 @@ impl AccountState {
     /// answer its chat. What the log never brings, a forged or withheld
     /// node, goes then.
     pub const LIVE_GRACE_MS: u64 = 10_000;
+    /// How long a thinking run's home may say nothing of its chat, in
+    /// milliseconds, before the chat shows `model_quiet`.
+    pub const MODEL_QUIET_MS: u64 = 20_000;
     /// The least time between two reads of the credit that focus, an
     /// answer or a routine asks for, in milliseconds. The homes' poll reads
     /// it every 30 s besides.
@@ -436,6 +459,8 @@ impl AccountState {
             updated: BTreeMap::new(),
             live: Vec::new(),
             runs: BTreeMap::new(),
+            quiet: BTreeMap::new(),
+            quiet_counts: 0,
             home_states: BTreeMap::new(),
             halts: BTreeMap::new(),
             updates: BTreeMap::new(),
@@ -683,10 +708,50 @@ impl AccountState {
         }
     }
 
-    /// Takes a message from `home`'s session, at `now` in unix milliseconds.
-    /// A session speaks only for the chats whose home, by the log, is its
-    /// own, and what it streams stays streaming until the log has it.
-    pub fn on_message(&mut self, home: HomeId, message: ToClient, now: u64) {
+    /// Takes a message from `home`'s session, at `now` in unix milliseconds,
+    /// returning the tasks of the counts of quiet it begins. A session speaks
+    /// only for the chats whose home, by the log, is its own, and what it
+    /// streams stays streaming until the log has it.
+    pub fn on_message(
+        &mut self,
+        home: HomeId,
+        message: ToClient,
+        now: u64,
+    ) -> Vec<Effect> {
+        let heard = match &message {
+            ToClient::Run(Run { chat, .. }) | ToClient::Delta { chat, .. } =>
+                Some(*chat),
+            _ => None,
+        };
+        let status = matches!(message, ToClient::Status { .. });
+        self.take_message(home, message, now);
+
+        let ours =
+            |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
+        // A run or a delta is a sign of life of its chat's run.
+        if let Some(chat) = heard.filter(|chat| ours(self, chat)) {
+            return self.count_quiet(chat, now, true).into_iter().collect();
+        }
+        if !status {
+            return Vec::new();
+        }
+        // A status may begin or end any run of its home.
+        let chats = self
+            .quiet
+            .keys()
+            .chain(self.runs.keys())
+            .filter(|chat| ours(self, chat))
+            .copied()
+            .collect::<BTreeSet<_>>();
+        chats
+            .into_iter()
+            .filter_map(|chat| self.count_quiet(chat, now, false))
+            .collect()
+    }
+
+    /// Takes a message from `home`'s session, at `now`, as
+    /// [`Self::on_message`] says.
+    fn take_message(&mut self, home: HomeId, message: ToClient, now: u64) {
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
         match message {
@@ -932,7 +997,64 @@ impl AccountState {
         let chats = self.model.chats().filter(|chat| chat.home == home);
         for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
             self.runs.remove(&chat);
+            self.quiet.remove(&chat);
             self.forget_live(chat);
+        }
+    }
+
+    /// Keeps `chat`'s quiet in step with its run, which its home just
+    /// reported. The quiet is counted while the run thinks, afresh from
+    /// `now` if the run just began to or was `heard` of, and a new count's
+    /// task is returned.
+    pub fn count_quiet(
+        &mut self,
+        chat: ChatId,
+        now: u64,
+        heard: bool,
+    ) -> Option<Effect> {
+        if self.runs.get(&chat) != Some(&RunState::Thinking) {
+            self.quiet.remove(&chat);
+            return None;
+        }
+        match (self.quiet.get_mut(&chat), heard) {
+            (Some(Quiet::Counting { heard_at, .. }), true) => *heard_at = now,
+            (Some(_), false) => (),
+            (Some(Quiet::Shown), true) | (None, _) => {
+                self.quiet_counts += 1;
+                let count = self.quiet_counts;
+                let heard_at = now;
+                self.quiet.insert(chat, Quiet::Counting { count, heard_at });
+                return Some(Effect::ModelQuiet { chat, count });
+            }
+        }
+        None
+    }
+
+    /// How long count `count` of `chat`'s quiet has left at `now`, for its
+    /// task to wait out, or `None` once the count is over. A count that
+    /// reaches [`Self::MODEL_QUIET_MS`] ends, and the quiet shows.
+    pub fn quiet_left(
+        &mut self,
+        chat: ChatId,
+        count: u64,
+        now: u64,
+    ) -> Option<Duration> {
+        let quiet = self.quiet.get_mut(&chat)?;
+        match *quiet {
+            Quiet::Counting {
+                count: counting,
+                heard_at,
+            } if counting == count => {
+                let left =
+                    (heard_at + Self::MODEL_QUIET_MS).saturating_sub(now);
+                if left > 0 {
+                    return Some(Duration::from_millis(left));
+                }
+                *quiet = Quiet::Shown;
+                None
+            }
+            // The run stopped thinking since, and a later count began.
+            _ => None,
         }
     }
 
@@ -1346,13 +1468,18 @@ impl AccountState {
     /// The open chat's header.
     pub fn chat_view(&self) -> Option<ChatView> {
         let id = self.open?;
+        let run = self.run(&id);
+        // A halted home's run shows halted, never quiet.
+        let model_quiet = run == RunView::Thinking
+            && self.quiet.get(&id) == Some(&Quiet::Shown);
         if let Some(chat) = self.model.chat(&id) {
             return Some(ChatView {
                 id: id.to_string(),
                 home: chat.home.to_string(),
                 title: chat.title.clone(),
                 model: chat.model.as_ref().map(|model| model.0.clone()),
-                run: self.run(&id),
+                run,
+                model_quiet,
                 pending: false,
             });
         }
@@ -1371,7 +1498,8 @@ impl AccountState {
             home: self.chat_home(&id)?.to_string(),
             title,
             model: model.map(|model| model.0),
-            run: self.run(&id),
+            run,
+            model_quiet,
             pending: true,
         })
     }

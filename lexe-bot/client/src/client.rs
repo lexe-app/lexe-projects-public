@@ -148,6 +148,12 @@ pub(crate) enum Effect {
         home: HomeId,
         request: u64,
     },
+    /// Waits out count `count` of the quiet of `chat`'s run, which then
+    /// shows: [`AccountState::quiet_left`] says how long.
+    ModelQuiet {
+        chat: ChatId,
+        count: u64,
+    },
     // The reset by email's, as `Client`'s functions ask: each answers.
     AskReset {
         email: String,
@@ -417,12 +423,18 @@ impl Inner {
         };
         state.emit(now);
         drop(state);
-        if let Some(me) = self.me.upgrade() {
-            for effect in effects {
-                self.backend.run(&me, effect);
-            }
-        }
+        self.run(effects);
         result
+    }
+
+    /// Starts `effects`, which a change to the state asked for.
+    pub fn run(&self, effects: Vec<Effect>) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        for effect in effects {
+            self.backend.run(&me, effect);
+        }
     }
 
     /// Reads the state, changing nothing.
@@ -431,12 +443,11 @@ impl Inner {
     }
 
     /// Changes the signed-in account's state, if there is one.
-    pub fn update_account(&self, change: impl FnOnce(&mut Account)) {
-        self.update(|state| {
-            if let Some(account) = state.session.account_mut() {
-                change(account);
-            }
-        });
+    pub fn update_account<R>(
+        &self,
+        change: impl FnOnce(&mut Account) -> R,
+    ) -> Option<R> {
+        self.update(|state| state.session.account_mut().map(change))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -767,7 +778,7 @@ impl Account {
         let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
                 let chat = chat.as_deref().map(|chat| state.known_chat(chat));
-                return Ok(state.open_chat(chat.transpose()?));
+                return Ok(state.open_chat(chat.transpose()?, now));
             }
             Intent::Send {
                 chat: None,
@@ -1217,8 +1228,8 @@ impl Account {
         };
         let record = state.write(now, body, &self.keys)?;
         // A new chat or fork opens the chat it creates.
-        let mut effects =
-            creates.map_or_else(Vec::new, |chat| state.open_chat(Some(chat)));
+        let mut effects = creates
+            .map_or_else(Vec::new, |chat| state.open_chat(Some(chat), now));
         effects.push(Effect::Append(vec![record]));
         effects.extend(ready);
         Ok(effects)
@@ -1349,8 +1360,8 @@ impl AccountState {
         }
     }
 
-    /// Opens `chat`, or none, and watches it.
-    fn open_chat(&mut self, chat: Option<ChatId>) -> Vec<Effect> {
+    /// Opens `chat`, or none, and watches it, at `now`.
+    fn open_chat(&mut self, chat: Option<ChatId>, now: u64) -> Vec<Effect> {
         if self.open == chat {
             return Vec::new();
         }
@@ -1363,7 +1374,11 @@ impl AccountState {
         // The home's first delta per item will carry all of it.
         self.forget_live(chat);
         let message = ToHome::Watch { chat: Some(chat) };
-        vec![Effect::Session { home, message }]
+        let watch = Effect::Session { home, message };
+        // The home streams a chat only to the devices that watch it, so the
+        // count of its run's quiet starts afresh with the watch.
+        let counted = self.count_quiet(chat, now, true);
+        [watch].into_iter().chain(counted).collect()
     }
 }
 

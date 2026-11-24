@@ -214,6 +214,12 @@ export type ChatView = { id: string, home: string, title: string,
  */
 model: string | null, run: RunView, 
 /**
+ * The run is `thinking`, and its home has said nothing of this chat for
+ * 20 s: since the run began to think, the chat opened, or its last
+ * delta.
+ */
+model_quiet: boolean, 
+/**
  * Asked for, and not yet started by its home.
  */
 pending: boolean, };
