@@ -104,6 +104,9 @@ impl Running {
     /// How long a stopping home's turns have to end before they are cut
     /// off, short of the 5 seconds hostd waits before it kills.
     const STOP_GRACE: Duration = Duration::from_secs(4);
+    /// How long a stopping home's reports, of its start and of a slow
+    /// request the stop cut off, have to go, together.
+    pub(crate) const REPORT_GRACE: Duration = Duration::from_secs(2);
     const USAGE_INTERVAL: Duration = Duration::from_secs(60);
     /// How often it checks whether a busy report is due, so that one goes
     /// out within this of the home's coming into use.
@@ -506,7 +509,6 @@ impl Running {
         // says how its start went.
         if matches!(home.place, Place::Cloud { .. }) {
             serving.push(Task::spawn(helpers::measure_disk(home.clone())));
-            serving.push(Task::spawn(helpers::report_timings(home.clone())));
         }
         if let Some(reading) = reading {
             serving.push(Task::spawn({
@@ -537,11 +539,14 @@ impl Running {
         if let Some(socket) = socket {
             serving.push(Task::spawn(local::serve(home.clone(), socket)));
         }
-        let finishing = vec![
+        let mut finishing = vec![
             Task::spawn(lanes::dispatch(home.clone())),
             Task::spawn(schedule::run(home.clone())),
             Task::spawn(helpers::report_usage(home.clone())),
         ];
+        if matches!(home.place, Place::Cloud { .. }) {
+            finishing.push(Task::spawn(helpers::report_timings(home.clone())));
+        }
         Ok(Self {
             home,
             finishing,
@@ -567,10 +572,12 @@ impl Running {
     }
 
     /// Stops cleanly: stops the turns without answering them, so that the
-    /// next start goes on with them, leaves the alarm and reports the
-    /// usage, writes a cloud home's mark, then ends every task.
+    /// next start goes on with them, leaves the alarm, reports the usage, a
+    /// cloud home's start if it hasn't yet and a slow request it cut off,
+    /// writes a cloud home's mark, then ends every task.
     pub async fn stop(mut self) {
         tracing::info!("Stopping");
+        let reports_due = tokio::time::Instant::now() + Self::REPORT_GRACE;
         self.home.shutdown.send_replace(true);
         self.home.log.close();
         let finishing = self.finishing.iter_mut().map(|task| &mut task.0);
@@ -582,6 +589,11 @@ impl Running {
             tracing::warn!(
                 "Turns didn't stop in time; they go on at the next start"
             );
+        }
+        let reported = self.home.tap.reported();
+        let in_time = tokio::time::timeout_at(reports_due, reported).await;
+        if in_time.is_err() {
+            tracing::debug!("The stop cut off a slow request's report");
         }
         self.home.write_mark(Marks::AT_STOP).await;
 
@@ -823,12 +835,29 @@ mod helpers {
         }
     }
 
-    /// Reports how long a cloud home's start took, once, when the report is
-    /// due. One that fails is dropped, as on a backend without the route.
+    /// Reports how long a cloud home's start took, once: when the report is
+    /// due, or with what was timed so far if the home stops first. Once it
+    /// stops, the report has [`Running::REPORT_GRACE`] to go. One that
+    /// fails is dropped, as on a backend without the route.
     pub(super) async fn report_timings(home: Arc<Home>) {
-        let timings = home.clock.due().await;
-        if let Err(error) = home.backend.report_timings(&timings).await {
-            tracing::debug!("Failed to report the start's timings: {error}");
+        let timings = tokio::select! {
+            timings = home.clock.due() => timings,
+            () = home.stopped() => home.clock.timings(),
+        };
+        let cut_off = async {
+            home.stopped().await;
+            tokio::time::sleep(Running::REPORT_GRACE).await;
+        };
+        tokio::select! {
+            result = home.backend.report_timings(&timings) => {
+                if let Err(error) = result {
+                    tracing::debug!(
+                        "Failed to report the start's timings: {error}"
+                    );
+                }
+            }
+            () = cut_off =>
+                tracing::debug!("The stop cut off the start's timings"),
         }
     }
 

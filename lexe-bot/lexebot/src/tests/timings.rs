@@ -89,6 +89,26 @@ async fn a_first_turn_without_a_token_reports_at_the_latest() {
     running.stop().await;
 }
 
+/// A home that stops before its report is due reports what it timed so
+/// far: here a turn that asked its model and had no token yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_home_reports_its_start_so_far() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let chat = chat_id();
+    world.new_chat(chat, "hi");
+    let began = Instant::now();
+    let endpoint = ScriptedEndpoint::start([Reply::silent()]).await;
+    let running = world.start_agent(&endpoint).await;
+    let sent = |_: &_| (!endpoint.requests().is_empty()).then_some(());
+    world.until("the turn's request", sent).await;
+    assert!(began.elapsed() < StartClock::LATEST);
+    running.stop().await;
+
+    let timings = reported(&world).await;
+    assert!(timings.asked_ms.is_some(), "{timings:?}");
+    assert_eq!(timings.first_token_ms, None);
+}
+
 /// A backend without the route answers 404, and the home goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backend_without_the_route_is_ignored() {
@@ -132,6 +152,53 @@ async fn a_request_stopped_unanswered_is_reported() {
     assert!(slow.waited_ms > Running::SLOW_MS, "{slow:?}");
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// A stop gives a backend that hangs one grace for both its reports, of
+/// its start and of a slow request it cut off, short of hostd's kill.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_cuts_off_hung_reports() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.hold_reports(Duration::from_secs(60));
+    let chat = chat_id();
+    world.new_chat(chat, "hi");
+    let began = Instant::now();
+    let endpoint = ScriptedEndpoint::start([Reply::silent()]).await;
+    let running = world.start_tapped(&endpoint).await;
+    let sent = |_: &_| (!endpoint.requests().is_empty()).then_some(());
+    world.until("the turn's request", sent).await;
+    tokio::time::sleep(slow_wait()).await;
+    assert!(began.elapsed() < StartClock::LATEST);
+
+    let stopping = Instant::now();
+    running.stop().await;
+    let stopped = stopping.elapsed();
+    assert_eq!(world.backend.timings().len(), 1);
+    assert_eq!(world.backend.slow().len(), 1);
+    let grace = Running::REPORT_GRACE;
+    assert!(stopped >= grace, "{stopped:?}");
+    assert!(stopped < grace + Duration::from_secs(1), "{stopped:?}");
+}
+
+/// A stop waits for the report of a slow request it cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_waits_for_its_slow_report() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let chat = chat_id();
+    world.new_chat(chat, "hi");
+    let endpoint = ScriptedEndpoint::start([Reply::silent()]).await;
+    let running = world.start_tapped(&endpoint).await;
+    // The start's report goes at the latest, after the request was slow
+    reported(&world).await;
+    let hold = Duration::from_millis(500);
+    world.backend.hold_reports(hold);
+
+    let stopping = Instant::now();
+    running.stop().await;
+    assert!(stopping.elapsed() >= hold);
+    let slow = world.backend.slow();
+    assert_eq!(slow.len(), 1, "{slow:?}");
+    assert_eq!(slow[0].end, RequestEnd::Stopped);
 }
 
 #[tokio::test(flavor = "multi_thread")]

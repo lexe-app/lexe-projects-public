@@ -17,6 +17,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use axum::{
@@ -129,6 +130,8 @@ struct Fake {
     lack_timings: AtomicBool,
     /// Whether `home/slow` answers 404, likewise.
     lack_slow: AtomicBool,
+    /// How long `home/timings` and `home/slow` hold each answer.
+    hold_reports: Mutex<Duration>,
     /// What `home/start` gives.
     provider: Mutex<Provider>,
     /// Whether `home/start` answers 409 `NoCredit`, as for an account with
@@ -287,6 +290,7 @@ impl FakeBackend {
             refuse_busy: AtomicUsize::new(0),
             lack_timings: AtomicBool::new(false),
             lack_slow: AtomicBool::new(false),
+            hold_reports: Mutex::new(Duration::ZERO),
             provider: Mutex::new(provider),
             no_credit: AtomicBool::new(false),
             outdated: watch::channel(false).0,
@@ -549,6 +553,12 @@ impl FakeBackend {
     /// Answers each report of a slow request 404, likewise.
     pub fn lack_slow(&self) {
         self.state.lack_slow.store(true, Ordering::SeqCst);
+    }
+
+    /// Holds the answer to each report of a start's timings or a slow
+    /// request for `hold`, once it is kept, as a backend that hangs.
+    pub fn hold_reports(&self, hold: Duration) {
+        *self.state.hold_reports.lock().unwrap() = hold;
     }
 
     /// Appends the record at `seq` again, as a server replaying it would.
@@ -849,6 +859,13 @@ impl Fake {
             .and_then(|value| value.strip_prefix("Bearer "))
             .unwrap_or_default();
         self.minted(token)
+    }
+
+    /// Holds a report's answer as long as [`FakeBackend::hold_reports`]
+    /// says.
+    async fn hold_report(&self) {
+        let hold = *self.hold_reports.lock().unwrap();
+        tokio::time::sleep(hold).await;
     }
 }
 
@@ -1350,6 +1367,7 @@ async fn timings(
         return unauthorized();
     }
     fake.inner.lock().unwrap().timings.push(timings);
+    fake.hold_report().await;
     if fake.lack_timings.load(Ordering::SeqCst) {
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
     }
@@ -1365,6 +1383,7 @@ async fn slow(
         return unauthorized();
     }
     fake.inner.lock().unwrap().slow.push(slow);
+    fake.hold_report().await;
     if fake.lack_slow.load(Ordering::SeqCst) {
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
     }

@@ -1,6 +1,7 @@
 //! How long a home's start took. A cloud home's host keeps its log in
 //! memory, where nobody reads it, so the home reports its start's timings
-//! to the backend once ([`StartTimings`]), for a slow wake to be explained.
+//! to the backend once ([`StartTimings`]), for a slow wake to be explained:
+//! when they are due, or as far as they go when the home stops first.
 
 use std::time::{Duration, Instant};
 
@@ -92,6 +93,11 @@ impl StartClock {
             let settled = timed.wait_for(Timed::settled);
             let _ = tokio::time::timeout_at(by(Self::LATEST), settled).await;
         }
+        self.timings()
+    }
+
+    /// The timings so far.
+    pub fn timings(&self) -> StartTimings {
         self.timed.borrow().timings.clone()
     }
 }

@@ -28,7 +28,7 @@ use lexe_byte_array::ByteArray;
 use lexe_hex::hex;
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
-use tokio::time::Instant;
+use tokio::{task::JoinHandle, time::Instant};
 
 use crate::secrets::Secrets;
 
@@ -95,6 +95,8 @@ pub struct SlowReports {
     /// When the last report went, and how many slow requests went
     /// unreported since.
     last: Mutex<Option<(Instant, u32)>>,
+    /// The last report's send, until a stop waits for it.
+    sending: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// Times a try of a model request from its send until its answer begins,
@@ -193,6 +195,15 @@ impl Tap {
         let mut counts = self.usage.lock().unwrap();
         for (model, usage) in usage {
             Self::count(&mut counts, model, usage);
+        }
+    }
+
+    /// Waits for the last slow request's report to go, if it may be going.
+    pub async fn reported(&self) {
+        let slow = self.slow.as_ref();
+        let sending = slow.and_then(|slow| slow.sending.lock().unwrap().take());
+        if let Some(sending) = sending {
+            let _ = sending.await;
         }
     }
 
@@ -428,6 +439,7 @@ impl SlowReports {
             slow_ms,
             send,
             last: Mutex::new(None),
+            sending: Mutex::new(None),
         }
     }
 
@@ -445,7 +457,8 @@ impl SlowReports {
         report.dropped = last.map_or(0, |(_, dropped)| dropped);
         *last = Some((now, 0));
         drop(last);
-        tokio::spawn((self.send)(report));
+        let sending = tokio::spawn((self.send)(report));
+        *self.sending.lock().unwrap() = Some(sending);
     }
 }
 
