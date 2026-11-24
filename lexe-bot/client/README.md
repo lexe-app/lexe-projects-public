@@ -212,6 +212,7 @@ those of the real client.
 - Deleting a machine home takes a moment, then the home is gone. The cloud
   home can't be deleted.
 - Only the cloud home of `home_halted` halts; each other refuses `start_over`.
+- Only "Work laptop" of an `update_*` scenario has an update ready.
 - Only the cloud home of a `disk_*` scenario says its disk.
 - A checkout or a top-up opens a page on `checkout.invalid`, which resolves
   to nothing, and stays `ready` until the page closes unpaid an hour later,
@@ -291,6 +292,8 @@ takes by name, through the same reducers and views as the real client:
 | `deposit_failed` | signed in, where this device's last try to keep the key failed, and each try fails, so the cloud home's routines wait for a device |
 | `sandbox_in_force` | signed in, with "Work laptop" paired and its sandbox in force |
 | `sandbox_off` | signed in, with "Work laptop" paired and its sandbox off, so `shell` and `search` ask every time |
+| `update_ready` | signed in, with "Work laptop" paired and its `update` ready, `0.1.1-8f3c2a91d5e7`. An `update_lexebot` shows it `restarting` for 250 ms, then the home `connecting` with no `update` for 250 ms, as it restarts, then `online` on the new release, with none |
+| `update_refused` | as `update_ready`, where an `update_lexebot` shows it `restarting` for 250 ms, then fails with an error of kind `other`, "Failed to switch to lexebot 0.1.1-8f3c2a91d5e7: Another update of lexebot runs", as `lexebot` says it while another update runs; the `update` stays |
 | `plan_none` | signed in, with no plan, so that nothing can be spent, credit or not. A `sign_up` makes an account without one too, as on the server |
 | `plan_used_up` | signed in, with the week's allowance used up and no credit |
 | `plan_lapsed` | signed in, with the plan lapsed and two months owed |

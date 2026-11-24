@@ -74,6 +74,7 @@ use lexe_bot_core::{
         SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
+    release::{Commit, Release},
     session::{
         ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
         DeltaField, DiskUse, Run, RunState, SandboxState, ToClient, ToHome,
@@ -234,6 +235,12 @@ pub enum Scenario {
     /// Signed in, with "Work laptop" paired, and its sandbox off, so its
     /// programs ask for approval every time.
     SandboxOff,
+    /// Signed in, with "Work laptop" paired, and a newer release of
+    /// `lexebot` ready, which it restarts into when asked.
+    UpdateReady,
+    /// As [`Scenario::UpdateReady`], where the restart is refused, as
+    /// another update of `lexebot` runs.
+    UpdateRefused,
     /// Signed in, with no plan, so that nothing can be spent, credit or not.
     PlanNone,
     /// Signed in, with the week's allowance used up and no credit.
@@ -535,18 +542,16 @@ impl Client {
                 });
             }
             Scenario::SandboxInForce | Scenario::SandboxOff => {
-                let laptops = world.homes.values_mut();
-                let laptops = laptops.filter(|h| h.kind == HomeKind::Machine);
-                for laptop in laptops {
-                    laptop.session = true;
-                    if scenario == Scenario::SandboxOff {
-                        let why = "bubblewrap can't run here: user namespaces \
-                                   are off"
-                            .to_owned();
-                        laptop.sandbox = Some(SandboxState::Off { why });
-                    }
+                let laptop = world.pair_laptop();
+                if scenario == Scenario::SandboxOff {
+                    let why = "bubblewrap can't run here: user namespaces are \
+                               off"
+                    .to_owned();
+                    laptop.sandbox = Some(SandboxState::Off { why });
                 }
             }
+            Scenario::UpdateReady | Scenario::UpdateRefused =>
+                world.pair_laptop().update = Some(Ctx::release()),
             _ => (),
         }
         let backend = FakeBackend {
@@ -681,6 +686,9 @@ struct FakeHome {
     halted: Option<String>,
     /// A cloud home's disk, which its status says.
     disk: Option<DiskUse>,
+    /// A machine home's newer release of `lexebot`, ready to restart into,
+    /// which its status says.
+    update: Option<Release>,
 }
 
 /// `stop` interrupted the turn.
@@ -856,6 +864,23 @@ impl Ctx {
     /// says it: its `HomeLog::SHORTER_LOG`.
     const SHORTER_LOG: &str =
         "The server's log is shorter than what this home last read";
+    /// Why a home with no release ready refuses `update`, as `lexebot` says
+    /// it.
+    const NO_UPDATE: &str = "No update is ready";
+    /// Why a home fails to switch to its release in
+    /// [`Scenario::UpdateRefused`], as `lexebot` says it.
+    const ANOTHER_UPDATE: &str = "Another update of lexebot runs";
+
+    /// The newer release of `lexebot` that "Work laptop" has ready in
+    /// [`Scenario::UpdateReady`] and [`Scenario::UpdateRefused`].
+    fn release() -> Release {
+        let commit = "8f3c2a91d5e74b06a1f9c3d2e5b7a8091c4d6e2f";
+        Release {
+            version: "0.1.1".parse().expect("Semver"),
+            commit: Commit::from_str(commit).expect("Hex"),
+            built: 1_795_000_000,
+        }
+    }
 
     /// Takes the lease, asking the client that holds it to let go if
     /// `ask`, then shows the account as it starts; or shows that another
@@ -1521,6 +1546,8 @@ impl Ctx {
             | Scenario::DepositFailed
             | Scenario::SandboxInForce
             | Scenario::SandboxOff
+            | Scenario::UpdateReady
+            | Scenario::UpdateRefused
             | Scenario::PlanNone
             | Scenario::PlanUsedUp
             | Scenario::PlanLapsed
@@ -1642,6 +1669,8 @@ impl Ctx {
             | Scenario::DepositEarlier
             | Scenario::SandboxInForce
             | Scenario::SandboxOff
+            | Scenario::UpdateReady
+            | Scenario::UpdateRefused
             | Scenario::PlanNone
             | Scenario::PlanUsedUp
             | Scenario::PlanLapsed
@@ -2462,6 +2491,11 @@ impl Ctx {
             ToHome::ListFiles { .. } | ToHome::ReadFile { .. } =>
                 self.answer_files(home, message),
             ToHome::StartOver => self.start_over(&mut world, home),
+            ToHome::Update => {
+                let ctx = self.clone();
+                let update = async move { ctx.answer_update(home).await };
+                self.platform.spawn(Box::pin(update));
+            }
             _ => (),
         }
     }
@@ -2488,6 +2522,46 @@ impl Ctx {
             ctx.open_session(home);
             ctx.poke();
         }));
+    }
+
+    /// Answers this device's `update` of `home` a moment later, as `lexebot`
+    /// does: a home with a release ready restarts into it, closing its
+    /// session, and opens it again a while after, with none ready. Unless it
+    /// switches, it refuses.
+    async fn answer_update(&self, home: HomeId) {
+        self.platform.sleep(Self::LATENCY).await;
+        if let Err(why) = self.switch(home) {
+            let mut world = self.lock();
+            return self.send(
+                &mut world,
+                home,
+                ToClient::UpdateRefused { why },
+            );
+        }
+        self.platform.sleep(Self::LATENCY).await;
+        self.open_session(home);
+    }
+
+    /// Switches `home` to its release, which stops it, or says why not: it
+    /// has none, or another update runs, in [`Scenario::UpdateRefused`].
+    fn switch(&self, home: HomeId) -> Result<(), String> {
+        let mut world = self.lock();
+        let fake = world.home(home);
+        let name = fake.update.as_ref().map(Release::name);
+        let name = name.ok_or(Self::NO_UPDATE)?;
+        if self.scenario == Scenario::UpdateRefused {
+            let why = Self::ANOTHER_UPDATE;
+            return Err(format!("Failed to switch to lexebot {name}: {why}"));
+        }
+        fake.session = false;
+        fake.update = None;
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                account.state.session_ended(home);
+                account.state.set_home_state(home, HomeState::Connecting);
+            });
+        }
+        Ok(())
     }
 
     /// Streams `chat` to this device, first all of each item so far.
@@ -3773,6 +3847,17 @@ impl World {
         cloud.id
     }
 
+    /// Pairs this device with "Work laptop", whose session then opens.
+    fn pair_laptop(&mut self) -> &mut FakeHome {
+        let laptop = self
+            .homes
+            .values_mut()
+            .find(|h| h.kind == HomeKind::Machine);
+        let laptop = laptop.expect("Seeded");
+        laptop.session = true;
+        laptop
+    }
+
     /// The user's account at `provider`, as the fake's homes connect it.
     fn address(provider: ConnectionProvider) -> &'static str {
         match provider {
@@ -4253,6 +4338,7 @@ impl FakeHome {
             flow: None,
             halted: None,
             disk: None,
+            update: None,
         }
     }
 
@@ -4287,7 +4373,7 @@ impl FakeHome {
             runs: runs.collect(),
             sandbox: self.sandbox.clone(),
             lexebot: None,
-            update: None,
+            update: self.update.clone(),
             halted: self.halted.clone(),
             disk: self.disk,
         }
@@ -4866,13 +4952,13 @@ mod test {
             AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
             ChatSummary, ChatView, ConnectBy, ConnectState, ConnectableView,
             CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
-            DeletionState, DepositView, DrawnFrom, ErrorView, HomeView,
-            MissedView, ModelView, NotKeptReason, NwcWallet, OfferState,
-            PayMethod, PaymentState, PaymentView, PlanAction, PlanRenewal,
-            PlanState, PortalView, RenewsBy, RoutineView, RunView, SandboxView,
-            ScheduleView, SendMode, SendView, SessionView, SettingsView,
-            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
-            WhyOut,
+            DeletionState, DepositView, DrawnFrom, ErrorView, HomeUpdate,
+            HomeView, MissedView, ModelView, NotKeptReason, NwcWallet,
+            OfferState, PayMethod, PaymentState, PaymentView, PlanAction,
+            PlanRenewal, PlanState, PortalView, RenewsBy, RoutineView, RunView,
+            SandboxView, ScheduleView, SendMode, SendView, SessionView,
+            SettingsView, ToolStatus, TurnOutcome, WaitingView, WalletKind,
+            WalletStanding, WhyOut,
         },
     };
 
@@ -6332,6 +6418,8 @@ mod test {
             ("deposit_failed", Scenario::DepositFailed),
             ("sandbox_in_force", Scenario::SandboxInForce),
             ("sandbox_off", Scenario::SandboxOff),
+            ("update_ready", Scenario::UpdateReady),
+            ("update_refused", Scenario::UpdateRefused),
             ("plan_none", Scenario::PlanNone),
             ("plan_used_up", Scenario::PlanUsedUp),
             ("plan_lapsed", Scenario::PlanLapsed),
@@ -8077,6 +8165,62 @@ mod test {
         ui.drain();
         assert!(online(&ui.mirror), "{:?}", cloud(&ui.mirror).state);
         assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+    }
+
+    /// "Work laptop" shows its update ready. Asked, it shows restarting, then
+    /// connecting as it restarts, then online on the new release, with no
+    /// update. In `update_refused`, the restart is refused in the home's
+    /// words, and the update stays.
+    #[tokio::test(start_paused = true)]
+    async fn restarts_a_home_into_its_update() {
+        let laptop = |m: &Mirror| {
+            let laptop = m.homes.iter().find(|home| home.name == "Work laptop");
+            laptop.expect("Seeded").clone()
+        };
+        let update = |restarting| {
+            Some(HomeUpdate {
+                release: "0.1.1-8f3c2a91d5e7".to_owned(),
+                restarting,
+            })
+        };
+        let online =
+            |m: &Mirror| matches!(laptop(m).state, HomeState::Online { .. });
+        let update_lexebot =
+            |m: &Mirror| Intent::UpdateLexebot { home: laptop(m).id };
+
+        let updating = client(Scenario::UpdateReady);
+        let mut ui = Ui::new(&updating);
+        ui.until("ready", ready).await;
+        assert!(online(&ui.mirror), "{:?}", laptop(&ui.mirror).state);
+        assert_eq!(laptop(&ui.mirror).update, update(false));
+        updating.dispatch(update_lexebot(&ui.mirror));
+        ui.until("restarting", |m| laptop(m).update == update(true))
+            .await;
+        let connecting = |m: &Mirror| laptop(m).state == HomeState::Connecting;
+        ui.until("connecting", |m| {
+            connecting(m) && laptop(m).update.is_none()
+        })
+        .await;
+        ui.until("online", |m| {
+            assert!(online(m) || connecting(m), "{:?}", laptop(m).state);
+            online(m)
+        })
+        .await;
+        assert_eq!(laptop(&ui.mirror).update, None);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+
+        let refused = client(Scenario::UpdateRefused);
+        let mut ui = Ui::new(&refused);
+        ui.until("ready", ready).await;
+        refused.dispatch(update_lexebot(&ui.mirror));
+        ui.until("restarting", |m| laptop(m).update == update(true))
+            .await;
+        ui.until("refused", |m| laptop(m).update == update(false))
+            .await;
+        let why = "Failed to switch to lexebot 0.1.1-8f3c2a91d5e7: Another \
+                   update of lexebot runs";
+        assert_eq!(ui.errors, [ErrorView::new(ErrorKind::Other, why)]);
+        assert!(online(&ui.mirror), "{:?}", laptop(&ui.mirror).state);
     }
 
     #[test]
