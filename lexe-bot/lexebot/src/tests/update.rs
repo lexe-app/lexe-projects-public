@@ -4,10 +4,11 @@
 
 use std::{
     collections::HashMap,
-    fs,
+    fs, future,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use flate2::{Compression, write::GzEncoder};
@@ -27,14 +28,16 @@ use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
-use super::{World, chat_id, say};
+use super::{PATIENCE, World, before_end, chat_id, say};
 use crate::{
+    cli::Connection,
     home::Home,
     hub::{Hub, Outbound},
-    run::Running,
+    local::ToCli,
+    run::{Exit, Running},
     start::MachineFiles,
     test_utils::Account,
     update::{self, Found, Layout, Outcome, Restart, Update},
@@ -860,5 +863,123 @@ async fn a_failed_switch_is_refused() {
     assert_eq!(fixture.linked(), layout.binary(&this().name()));
     let new = world.new_chat(chat_id(), "hi");
     world.answered(new).await;
+    running.stop().await;
+}
+
+/// Runs `world`'s machine home, which updates itself with `update`, until
+/// `stop`.
+async fn run_home(
+    world: &World,
+    update: Arc<Update>,
+    stop: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<Exit> {
+    let mut start = world.start_config().await;
+    start.update = Some(update);
+    let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+    Running::run(start, &wiring, stop).await
+}
+
+/// Opens `world`'s machine home's local socket once the home serves it, as
+/// a client of its hub.
+async fn open_local(world: &World) -> Connection {
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    let mut local = loop {
+        match Connection::open(&socket).await {
+            Ok(local) => break local,
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    };
+    // The connection takes a client of the hub once it says something.
+    local
+        .send(ToHome::Typing { chat: chat_id() })
+        .await
+        .unwrap();
+    local
+}
+
+/// Waits for a status from `local` that names `release` as staged.
+async fn until_staged(local: &mut Connection, release: &Release) {
+    loop {
+        if let Some(ToCli::Session(ToClient::Status {
+            update: Some(staged),
+            ..
+        })) = local.recv().await.unwrap()
+            && staged == *release
+        {
+            return;
+        }
+    }
+}
+
+/// A machine home stages a newer release once it has served a while, and
+/// its status names it. As a client asks, the home switches the link to it
+/// and `run` ends, for `lexebot` to restart into the link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_home_stages_then_restarts_as_asked() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    fixture.publish_good(&newer);
+    let world = World::new(HomeKind::Machine).await;
+    let run = run_home(&world, fixture.update.clone(), future::pending());
+    tokio::pin!(run);
+
+    let mut local = before_end(&mut run, open_local(&world)).await;
+    before_end(&mut run, until_staged(&mut local, &newer)).await;
+    local.send(ToHome::Update).await.unwrap();
+    let exit = tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
+    let layout = &fixture.update.layout;
+    let link = layout.link.clone();
+    assert_eq!(exit, Exit::Restart { link });
+    assert_eq!(fixture.linked(), layout.binary(&newer.name()));
+    assert_eq!(fixture.downloads(&newer), 1);
+}
+
+/// A staged release alone never ends the run: the home checks again, and
+/// stages a still newer release in its place, telling the clients, but
+/// stops only as stopped, leaving the link. Started again, it finds that
+/// release staged without downloading it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_staged_release_alone_never_ends_the_run() {
+    let fixture = Fixture::new().await;
+    let (newer, newest) =
+        (release("0.1.0", 0xcc, 200), release("0.2.0", 0xdd, 150));
+    fixture.publish_good(&newer);
+    let world = World::new(HomeKind::Machine).await;
+    for staging in [&newer, &newest] {
+        let (stop, stopped) = oneshot::channel();
+        let stopped = async { stopped.await.map_err(anyhow::Error::from) };
+        let run = run_home(&world, fixture.update.clone(), stopped);
+        tokio::pin!(run);
+
+        let mut local = before_end(&mut run, open_local(&world)).await;
+        before_end(&mut run, until_staged(&mut local, staging)).await;
+        if *staging == newer {
+            fixture.publish_good(&newest);
+            before_end(&mut run, until_staged(&mut local, &newest)).await;
+        }
+        stop.send(()).unwrap();
+        let exit = tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
+        assert_eq!(exit, Exit::Stopped);
+        let layout = &fixture.update.layout;
+        assert_eq!(fixture.linked(), layout.binary(&this().name()));
+    }
+    let dirs = ["0.1.0-aaaaaaaaaaaa", "0.2.0-dddddddddddd", "notes"];
+    assert_eq!(fixture.dirs(), dirs);
+    assert_eq!(fixture.downloads(&newest), 1);
+}
+
+/// A cloud home never checks for a release, whatever its start holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_never_checks() {
+    let fixture = Fixture::new().await;
+    fixture.publish_good(&release("0.1.0", 0xcc, 200));
+    let world = World::new(HomeKind::Cloud).await;
+    let running = start_home(&world, Some(fixture.update.clone())).await;
+
+    // Past a machine home's first two checks.
+    let checks = Running::RELEASE_CHECK_FIRST + Running::RELEASE_CHECK_EVERY;
+    tokio::time::sleep(checks * 2).await;
+    assert_eq!(fixture.server.asked("/releases/latest.json"), 0);
+    assert_eq!(running.home.hub.update(), None);
     running.stop().await;
 }

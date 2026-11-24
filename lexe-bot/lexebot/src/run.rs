@@ -51,6 +51,7 @@ use crate::{
     start::{self, MachineFiles, Place, RunLock, Start},
     tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
+    update::{Found, Update},
 };
 
 /// A running home and its tasks, which end when it is dropped.
@@ -156,6 +157,25 @@ impl Running {
     /// longer to restart a home that keeps failing, may restart it as soon
     /// as at first.
     const RESET_RESTARTS: Duration = Duration::from_secs(5 * 60);
+    /// How long a machine home serves before it first checks for a newer
+    /// release of `lexebot`.
+    pub(crate) const RELEASE_CHECK_FIRST: Duration = if cfg!(test) {
+        Duration::from_millis(50)
+    } else {
+        Duration::from_secs(60)
+    };
+    /// How often it checks again.
+    pub(crate) const RELEASE_CHECK_EVERY: Duration = if cfg!(test) {
+        Duration::from_millis(200)
+    } else {
+        Duration::from_secs(24 * 60 * 60)
+    };
+    /// How soon it checks again after a check fails.
+    const RELEASE_CHECK_RETRY: Duration = if cfg!(test) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(60 * 60)
+    };
     /// How long a home that the backend says is too old waits to ask again.
     const UPDATE_RETRY: Duration = if cfg!(test) {
         Duration::from_millis(100)
@@ -288,6 +308,8 @@ impl Running {
             notify_socket: _,
             update,
         } = start;
+        // Only a machine's `lexebot` is its user's to update.
+        let update = update.filter(|_| matches!(place, Place::Machine { .. }));
         let id = config.home;
         let clock = StartClock::new(id, began);
         // Started first, so that it checks the enclave while the home signs
@@ -544,6 +566,11 @@ impl Running {
         // says how its start went.
         if matches!(home.place, Place::Cloud { .. }) {
             serving.push(Task::spawn(helpers::measure_disk(home.clone())));
+        }
+        if let Some(update) = &home.update {
+            let checking =
+                helpers::check_releases(home.clone(), update.clone());
+            serving.push(Task::spawn(checking));
         }
         if let Some(reading) = reading {
             serving.push(Task::spawn({
@@ -1030,6 +1057,33 @@ mod helpers {
             }
             tokio::time::sleep(Running::DISK_EVERY).await;
             home.hub.run_ended().await;
+        }
+    }
+
+    /// Checks for a newer release of `lexebot` once the home has served a
+    /// while, then daily, staging it and telling the clients.
+    pub(super) async fn check_releases(home: Arc<Home>, update: Arc<Update>) {
+        tokio::time::sleep(Running::RELEASE_CHECK_FIRST).await;
+        loop {
+            let staged = match update.stage().await {
+                Ok(Found::Staged(release)) => Some(release),
+                Ok(Found::Latest | Found::Older(_)) => None,
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to check for a newer lexebot: {e:#}"
+                    );
+                    tokio::time::sleep(Running::RELEASE_CHECK_RETRY).await;
+                    continue;
+                }
+            };
+            if let Some(release) = &staged
+                && home.hub.update().as_ref() != Some(release)
+            {
+                let name = release.name();
+                tracing::info!("Staged lexebot {name} to restart into");
+            }
+            home.hub.set_update(staged);
+            tokio::time::sleep(Running::RELEASE_CHECK_EVERY).await;
         }
     }
 

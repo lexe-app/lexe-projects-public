@@ -173,7 +173,8 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
     match args.command {
         Command::Run { no_sandbox, .. } => {
             logging::init("info");
-            let start = start.context("Read before the runtime")?;
+            let mut start = start.context("Read before the runtime")?;
+            start.find_update();
             let wiring = RealWiring {
                 sandbox: !no_sandbox,
                 ..RealWiring::default()

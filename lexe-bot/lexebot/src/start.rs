@@ -195,6 +195,19 @@ impl Start {
         Ok(start)
     }
 
+    /// Finds how a machine home's `lexebot` updates itself, if it is a
+    /// release as lexe.bot's installer lays one out, and says at debug why
+    /// it doesn't otherwise.
+    pub fn find_update(&mut self) {
+        let Place::Machine { state_dir, .. } = &self.place else {
+            return;
+        };
+        match Update::of_user(state_dir) {
+            Ok(update) => self.update = Some(Arc::new(update)),
+            Err(e) => tracing::debug!("lexebot doesn't update itself: {e:#}"),
+        }
+    }
+
     /// A tenant service's start: `secret` and `config` in `credentials`, its
     /// container at `tenant_addr`, with the tool server on `tool_port`, and
     /// the provider its host's image names, at `provider_url`, whatever its
