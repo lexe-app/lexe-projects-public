@@ -66,6 +66,12 @@ pub struct Running {
     _lock: Option<RunLock>,
 }
 
+/// `lexebot` switched to a newer release, as the backend refused this one as
+/// too old, and restarts into it.
+#[derive(Debug, thiserror::Error)]
+#[error("Switched to lexebot {0}, as this one is too old")]
+pub struct Switched(String);
+
 /// The log retired the home, which runs no more.
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -79,7 +85,7 @@ pub enum Exit {
     /// The home stopped, for good or until started again.
     Stopped,
     /// `lexebot` restarts into the release at the installer's `link`, to
-    /// which a client had it switch.
+    /// which it switched, as a client asked or the backend refused it.
     Restart { link: PathBuf },
 }
 
@@ -97,6 +103,15 @@ enum Ended {
     StartOver,
     /// A client had `lexebot` switch to a staged release.
     Update,
+}
+
+impl Exit {
+    /// The restart into the release that `update` switched to.
+    fn restart(update: Option<&Update>) -> Self {
+        let update = update.expect("Only an update switches");
+        let link = update.layout.link.clone();
+        Self::Restart { link }
+    }
 }
 
 /// A task that ends when dropped.
@@ -190,10 +205,11 @@ impl Running {
     /// holds. A machine home whose account was deleted or reset then forgets
     /// its secrets and what it made. A home the backend says is too old
     /// stops, and starts again, which waits until the backend takes it; one
-    /// whose log a later release reset waits for good. A halted home that a
-    /// client asks to start over stops, forgets what it read, and starts
-    /// again. A home that a client has switch to a staged release stops, for
-    /// `lexebot` to restart into it.
+    /// whose log a later release reset waits for an update. A halted home
+    /// that a client asks to start over stops, forgets what it read, and
+    /// starts again. A home that a client has switch to a staged release
+    /// stops, for `lexebot` to restart into it, as does one that switches to
+    /// a newer release while it waits for an update.
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
@@ -215,6 +231,10 @@ impl Running {
                 Err(e) if e.is::<Retired>() => {
                     tracing::warn!("{e}");
                     return Ok(Exit::Stopped);
+                }
+                Err(e) if e.is::<Switched>() => {
+                    tracing::warn!("{e}; restarting into it");
+                    return Ok(Exit::restart(start.update.as_deref()));
                 }
                 Err(e) => match backend::says_gone(&e) {
                     Some(gone) =>
@@ -251,20 +271,22 @@ impl Running {
                     }
                     return helpers::forget_gone(&config, &place, gone);
                 }
-                Ended::Update => {
-                    let update = home.update.as_ref().expect("Switched");
-                    let link = update.layout.link.clone();
-                    return Ok(Exit::Restart { link });
-                }
+                Ended::Update =>
+                    return Ok(Exit::restart(home.update.as_deref())),
                 Ended::Outdated => tracing::info!(
                     "The backend says this lexebot is too old; starting again"
                 ),
                 Ended::Reset => {
                     let why = BackendError::OtherEpoch.to_string();
                     tracing::error!("{why}; waiting to be updated");
-                    let waiting = helpers::wait_updated(&place, why);
+                    let update = start.update.as_deref();
+                    let waiting = helpers::wait_updated(&place, why, update);
                     return tokio::select! {
-                        never = waiting => match never? {},
+                        switched = waiting => {
+                            let switched = switched?;
+                            tracing::warn!("{switched}; restarting into it");
+                            Ok(Exit::restart(update))
+                        }
                         stopped = &mut stop => stopped,
                     };
                 }
@@ -361,15 +383,21 @@ impl Running {
                 }
             }
         };
-        let too_old = place.too_old();
-        let outdated = |why| waiting(LocalReply::UpdateRequired { why });
+        let too_old = match &update {
+            Some(_) => Place::MACHINE_UPDATES,
+            None => place.too_old(),
+        };
+        let outdated = |why| {
+            let waiting = waiting(LocalReply::UpdateRequired { why });
+            helpers::until_switched(update.as_deref(), waiting)
+        };
         let signed_in = helpers::until_current(
             || helpers::sign_in(&backend, waiting(LocalReply::KeyRefused)),
             too_old,
             outdated,
         );
         signed_in
-            .await
+            .await?
             .map_err(|e| helpers::failed_start(&backend, e))
             .context("Failed to sign in")?;
         // A turn's first request may go before the log is checked, so a
@@ -396,7 +424,7 @@ impl Running {
             // A later release reset the log, which only an update follows,
             // so the home waits for one, idle.
             Err(error @ BackendError::OtherEpoch) =>
-                match outdated(error.to_string()).await {},
+                return Err(outdated(error.to_string()).await.into()),
             log => log
                 .map_err(|e| helpers::failed_start(&backend, e))
                 .context("Failed to read the log")?,
@@ -419,7 +447,7 @@ impl Running {
             helpers::start_funded(|| backend.home_start(id), backoff, no_credit)
         };
         let started = helpers::until_current(start_funded, too_old, outdated)
-            .await
+            .await?
             .map_err(|e| helpers::failed_start(&backend, e))
             .context("Failed to start with the backend")?;
         clock.reached(Step::Started);
@@ -671,12 +699,13 @@ impl Running {
 mod helpers {
     use super::*;
 
-    /// Waits for good, for an update, saying `why` on a machine home's
-    /// socket.
+    /// Waits for an update, saying `why` on a machine home's socket, until
+    /// `update`, if any, switches to a newer release.
     pub(super) async fn wait_updated(
         place: &Place,
         why: String,
-    ) -> anyhow::Result<Infallible> {
+        update: Option<&Update>,
+    ) -> anyhow::Result<Switched> {
         let Place::Machine { state_dir, .. } = place else {
             return future::pending().await;
         };
@@ -684,7 +713,33 @@ mod helpers {
         let socket = local::Socket::bind(&path)
             .context("Failed to open the local socket")?;
         let reply = LocalReply::UpdateRequired { why };
-        Ok(local::serve_waiting(&socket, reply).await)
+        Ok(until_switched(update, local::serve_waiting(&socket, reply)).await)
+    }
+
+    /// Runs `waiting` until `update` switches to a newer release, which it
+    /// tries at once and after each [`Running::UPDATE_RETRY`]; for good
+    /// with no `update`.
+    pub(super) async fn until_switched(
+        update: Option<&Update>,
+        waiting: impl Future<Output = Infallible>,
+    ) -> Switched {
+        let switching = async {
+            let Some(update) = update else {
+                return future::pending().await;
+            };
+            loop {
+                match update.switch_to_latest().await {
+                    Ok(Some(release)) => return Switched(release.name()),
+                    Ok(None) => tracing::info!("No newer lexebot is out yet"),
+                    Err(e) => tracing::warn!("Failed to update lexebot: {e:#}"),
+                }
+                tokio::time::sleep(Running::UPDATE_RETRY).await;
+            }
+        };
+        tokio::select! {
+            switched = switching => switched,
+            never = waiting => match never {},
+        }
     }
 
     /// Once the home has run for [`Running::RESET_RESTARTS`], tells the
@@ -754,24 +809,25 @@ mod helpers {
     /// `call`'s result, once the backend takes this lexebot. While it says
     /// this lexebot is too old, which it logs once at error in the words
     /// `too_old`, it calls again after each [`Running::UPDATE_RETRY`],
-    /// meanwhile running `waiting` with those words. It logs one line as the
-    /// wait ends.
+    /// meanwhile running `waiting` with those words, unless that ends as
+    /// `lexebot` switches to a newer release. It logs one line as the wait
+    /// ends.
     pub(super) async fn until_current<T, C, F, W>(
         mut call: C,
         too_old: &str,
         waiting: impl FnOnce(String) -> W,
-    ) -> Result<T, BackendError>
+    ) -> Result<Result<T, BackendError>, Switched>
     where
         C: FnMut() -> F,
         F: Future<Output = Result<T, BackendError>>,
-        W: Future<Output = Infallible>,
+        W: Future<Output = Switched>,
     {
         let refused = |result: &Result<T, BackendError>| {
             result.as_ref().is_err_and(BackendError::is_too_old)
         };
         let result = call().await;
         if !refused(&result) {
-            return result;
+            return Ok(result);
         }
 
         tracing::error!("{too_old}; asking again every hour");
@@ -786,12 +842,12 @@ mod helpers {
         };
         let result = tokio::select! {
             result = tries => result,
-            never = waiting(too_old.to_owned()) => match never {},
+            switched = waiting(too_old.to_owned()) => return Err(switched),
         };
         if result.is_ok() {
             tracing::info!("The backend takes this lexebot again; starting");
         }
-        result
+        Ok(result)
     }
 
     /// Signs in to `backend`, waiting while it refuses the key, as it does a
@@ -1306,6 +1362,7 @@ mod test {
             };
             helpers::until_current(call, place.too_old(), waiting)
                 .await
+                .unwrap()
                 .unwrap();
 
             assert_eq!(said.as_deref(), Some(words), "{place:?}");

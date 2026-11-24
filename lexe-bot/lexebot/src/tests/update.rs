@@ -33,13 +33,13 @@ use tokio::{
 
 use super::{PATIENCE, World, before_end, chat_id, say};
 use crate::{
-    cli::Connection,
+    cli::{Connection, Waiting},
     home::Home,
     hub::{Hub, Outbound},
     local::ToCli,
     run::{Exit, Running},
-    start::MachineFiles,
-    test_utils::Account,
+    start::{MachineFiles, Place},
+    test_utils::{Account, backend::Epochs},
     update::{self, Found, Layout, Outcome, Restart, Update},
 };
 
@@ -982,4 +982,58 @@ async fn a_cloud_home_never_checks() {
     assert_eq!(fixture.server.asked("/releases/latest.json"), 0);
     assert_eq!(running.home.hub.update(), None);
     running.stop().await;
+}
+
+/// Why `world`'s machine home says it waits, once it does.
+async fn waiting(world: &World) -> String {
+    let socket = world.dir.path().join(MachineFiles::SOCKET);
+    loop {
+        match Connection::open(&socket).await {
+            Err(error) if error.is::<Waiting>() => return error.to_string(),
+            _ => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+}
+
+/// A machine home that the backend refuses as too old, or that meets a log
+/// a later release reset, waits while no newer release is out, asking
+/// again and again. Once one is, it switches the link to it, and `run`
+/// ends for `lexebot` to restart into it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_too_old_machine_home_restarts_into_a_newer() {
+    let outdated = format!("Waiting: {}.", Place::MACHINE_UPDATES);
+    let reset = "Waiting: This account was reset by a newer lexe.bot than \
+                 this lexebot knows: run `lexebot update`."
+        .to_owned();
+    for (refused, why) in [(true, outdated), (false, reset)] {
+        let fixture = Fixture::new().await;
+        fixture.publish_good(&this());
+        let world = World::new(HomeKind::Machine).await;
+        match refused {
+            true => world.backend.set_outdated(true),
+            false => world.backend.set_epochs(Epochs {
+                live: 1,
+                ..Epochs::default()
+            }),
+        }
+        let run = run_home(&world, fixture.update.clone(), future::pending());
+        tokio::pin!(run);
+
+        assert_eq!(before_end(&mut run, waiting(&world)).await, why);
+        let asked_again = async {
+            while fixture.server.asked("/releases/latest.json") < 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        before_end(&mut run, asked_again).await;
+        let layout = &fixture.update.layout;
+        assert_eq!(fixture.linked(), layout.binary(&this().name()));
+
+        let newer = release("0.1.0", 0xcc, 200);
+        fixture.publish_good(&newer);
+        let exit = tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
+        let link = layout.link.clone();
+        assert_eq!(exit, Exit::Restart { link }, "{why}");
+        assert_eq!(fixture.linked(), layout.binary(&newer.name()));
+    }
 }

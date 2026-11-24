@@ -146,9 +146,19 @@ impl Default for Limits {
 }
 
 impl Place {
-    /// What a machine's lexebot says while the backend refuses it as too old.
+    /// What a machine's lexebot says while the backend refuses it as too
+    /// old, unless it updates itself.
     pub const MACHINE_TOO_OLD: &str =
         "This lexebot is too old for lexe.bot: run `lexebot update`";
+    /// What a machine's lexebot that updates itself says while the backend
+    /// refuses it as too old.
+    pub const MACHINE_UPDATES: &str = if cfg!(target_os = "macos") {
+        "This lexebot is too old for lexe.bot: it updates itself once a newer \
+         release is out, and macOS then asks for the login keychain's password"
+    } else {
+        "This lexebot is too old for lexe.bot: it updates itself once a newer \
+         release is out"
+    };
 
     /// What the home says while the backend refuses its lexebot as too old.
     /// A cloud home's lexebot updates by itself, so it names no command.

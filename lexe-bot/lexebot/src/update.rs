@@ -375,6 +375,17 @@ impl Update {
     }
 
     /// Stages the deployment's latest release if it is newer than this one,
+    /// and moves the link to it, returning it. Fails if another update runs.
+    pub async fn switch_to_latest(&self) -> anyhow::Result<Option<Release>> {
+        let _lock = self.layout.lock()?;
+        let Found::Staged(release) = self.stage_locked().await? else {
+            return Ok(None);
+        };
+        self.layout.switch(&release.name())?;
+        Ok(Some(release))
+    }
+
+    /// Stages the deployment's latest release if it is newer than this one,
     /// moves the link to it, then `restart`s the service on it. Waits up to
     /// [`Self::LOCK_WAIT`] for another update to end.
     ///
