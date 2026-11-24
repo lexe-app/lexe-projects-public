@@ -140,6 +140,7 @@ mod disk;
 mod files;
 mod halted;
 mod quiet;
+mod refused;
 mod update;
 
 // --- The fake servers --- //
@@ -225,6 +226,10 @@ struct Servers {
     /// Holds the relay's refusals of a home whose `lexebot` isn't connected
     /// until cleared, though it may connect meanwhile.
     hold_refusals: bool,
+    /// Closes each socket, live or relayed, with this refusal once it has
+    /// the token, as lexe.bot's limits do, and notes its route and when.
+    refuse_sockets: Option<(BotErrorKind, &'static str)>,
+    refused_sockets: Vec<(&'static str, tokio::time::Instant)>,
     provisioned: Vec<ProvisionRequest>,
     /// The homes whose `lexebot` is connected, as each knows the account.
     lexebots: BTreeMap<HomeId, FakeLexebot>,
@@ -633,6 +638,22 @@ impl Servers {
             status: *status,
             body: serde_json::to_vec(error).unwrap(),
         })
+    }
+
+    /// Closes the socket of `route` that `to_client` reaches with the
+    /// refusal of `refuse_sockets`, if set, and notes it.
+    fn refuse_socket(
+        &mut self,
+        route: &'static str,
+        to_client: &mut mpsc::Sender<SocketMessage>,
+    ) -> bool {
+        let Some((kind, msg)) = self.refuse_sockets else {
+            return false;
+        };
+        let at = tokio::time::Instant::now();
+        self.refused_sockets.push((route, at));
+        let _ = to_client.try_send(close_refused(kind, msg));
+        true
     }
 
     /// Takes lexe.bot down, so that its requests fail as `down` says, its
@@ -2210,6 +2231,9 @@ async fn lexebot(
             let _ = to_client.try_send(deleted_close());
             return;
         }
+        if servers.refuse_socket("/v1/relay", &mut to_client) {
+            return;
+        }
         *servers.relayed.entry(home).or_default() += 1;
         let connected = servers.lexebots.get(&home).map(|lexebot| {
             let session = HomeSession::new(
@@ -2341,6 +2365,9 @@ async fn live_log(
     };
     if servers.deleted_accounts.contains(&account) {
         let _ = to_client.try_send(deleted_close());
+        return;
+    }
+    if servers.refuse_socket("/v1/log/live", &mut to_client) {
         return;
     }
     let epoch = json!({ "epoch": servers.epochs.live }).to_string();

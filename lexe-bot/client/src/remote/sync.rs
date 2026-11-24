@@ -488,21 +488,12 @@ impl Ctx {
         };
         let start = serde_json::to_string(&start).expect("Serializes");
         let _ = tx.unbounded_send(SocketMessage::Text(start));
-        self.set_sync(SyncState::Live);
-        self.refresh_credit();
-        // A home that the log names only now, as after a sign-in, is acted on
-        // at once, not at the next read of the homes.
-        if rejoin {
-            let ctx = self.clone();
-            self.spawn_task(Box::pin(async move { ctx.rejoined().await }));
-        } else if let Err(e) = self.show_homes().await {
-            self.error(e);
-        }
 
         let socket = helpers::batches(rx)
             .map(Input::Socket)
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), inputs);
+        // The server says the log's epoch first, once it takes the socket.
         let mut epoch_said = false;
         loop {
             match self.send_outbox(sync).await {
@@ -513,20 +504,20 @@ impl Ctx {
             }
             match inputs.next().await {
                 Some(Input::Socket(messages)) => {
-                    // Told to whom it concerns, which stops this.
-                    let refused = messages.iter().any(|message| {
-                        let refusal = self.bot.close_refusal(message);
-                        matches!(
-                            refusal.and_then(|e| e.bot_kind()),
+                    // A refusal that stops the client stops this too; any
+                    // other fails it, as a refused read does.
+                    let refusal = messages
+                        .iter()
+                        .find_map(|message| self.bot.close_refusal(message));
+                    if let Some(e) = refusal {
+                        return match e.bot_kind() {
                             Some(
                                 BotErrorKind::AccountDeleted
-                                    | BotErrorKind::AccountReset
-                                    | BotErrorKind::UpdateRequired
-                            )
-                        )
-                    });
-                    if refused {
-                        return Ok(Ended::Stopped);
+                                | BotErrorKind::AccountReset
+                                | BotErrorKind::UpdateRequired,
+                            ) => Ok(Ended::Stopped),
+                            _ => Err(e.into()),
+                        };
                     }
                     useful = true;
                     let mut entries = Vec::new();
@@ -535,6 +526,9 @@ impl Ctx {
                             LiveMessage::Epoch(said) => {
                                 if self.reset(said).await? {
                                     return Ok(Ended::Stopped);
+                                }
+                                if !epoch_said {
+                                    self.go_live(rejoin).await;
                                 }
                                 epoch_said = true;
                             }
@@ -559,6 +553,21 @@ impl Ctx {
                 Some(Input::Closed) => return Ok(Ended::Closed { useful }),
                 Some(Input::Stop) | None => return Ok(Ended::Stopped),
             }
+        }
+    }
+
+    /// Shows the sync live, as the server took its socket, and reads what
+    /// the account and its homes are now.
+    async fn go_live(&self, rejoin: bool) {
+        self.set_sync(SyncState::Live);
+        self.refresh_credit();
+        // A home that the log names only now, as after a sign-in, is acted on
+        // at once, not at the next read of the homes.
+        if rejoin {
+            let ctx = self.clone();
+            self.spawn_task(Box::pin(async move { ctx.rejoined().await }));
+        } else if let Err(e) = self.show_homes().await {
+            self.error(e);
         }
     }
 
