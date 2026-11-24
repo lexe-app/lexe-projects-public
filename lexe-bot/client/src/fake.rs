@@ -214,6 +214,9 @@ pub enum Scenario {
     /// Signed in, where mailing a code to a new email is refused, as too
     /// many were sent, and removing the email fails, as the network would.
     EmailRefused,
+    /// Signed in, where the mail provider no longer sends to the account's
+    /// email, so that it is `email_refused` until the email changes.
+    EmailUndeliverable,
     /// Signed in, with the week's allowance used up and the credit below
     /// zero: each turn ends out of credit, and waking the cloud home is
     /// refused. Its server takes cards alone, so no wallet may be connected.
@@ -391,6 +394,7 @@ impl Client {
             }
             Scenario::EmailChanging =>
                 world.new_email = Some(NEW_EMAIL.to_owned()),
+            Scenario::EmailUndeliverable => world.email_refused = true,
             Scenario::NoCredit | Scenario::PlanUsedUp => {
                 let allowance = plan.allowance.as_mut().expect("Active");
                 allowance.used_micro = allowance.micro;
@@ -594,6 +598,8 @@ struct World {
     account_key: ed25519::KeyPair,
     account: AccountNumber,
     email: Option<String>,
+    /// The mail provider no longer sends to `email`.
+    email_refused: bool,
     /// A sign-up or a sign-in by email, awaiting its code.
     code: Option<CodeFlow>,
     /// The address that the last `set_email` mailed its code to.
@@ -1456,14 +1462,20 @@ impl Ctx {
         }
     }
 
-    /// Makes `email` the account's, which ends its change.
+    /// Makes `email` the account's, which ends its change and any refusal
+    /// of the last.
     fn email_set(&self, email: Option<String>) {
         let Some(client) = self.client.upgrade() else {
             return;
         };
-        self.lock().email = email.clone();
+        {
+            let mut world = self.lock();
+            world.email = email.clone();
+            world.email_refused = false;
+        }
         client.update_account(|account| {
             account.email = email;
+            account.email_refused = false;
             account.email_change = None;
         });
     }
@@ -1551,6 +1563,7 @@ impl Ctx {
             | Scenario::EmailAdding
             | Scenario::EmailChanging
             | Scenario::EmailRefused
+            | Scenario::EmailUndeliverable
             | Scenario::NoCredit
             | Scenario::CreditsFail
             | Scenario::DepositKept
@@ -1676,6 +1689,7 @@ impl Ctx {
             | Scenario::EmailAdding
             | Scenario::EmailChanging
             | Scenario::EmailRefused
+            | Scenario::EmailUndeliverable
             | Scenario::NoCredit
             | Scenario::CreditsFail
             | Scenario::DepositKept
@@ -3565,6 +3579,7 @@ impl World {
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::new(2_345_678_900).expect("10 digits"),
             email,
+            email_refused: false,
             code: None,
             new_email: None,
             balance_micro: 10_000_000,
@@ -4345,7 +4360,7 @@ impl World {
         Account {
             number: self.account,
             email: self.email.clone(),
-            email_refused: false,
+            email_refused: self.email_refused,
             changing_password: false,
             deletion: None,
             email_change: None,
@@ -5656,6 +5671,41 @@ mod test {
         .await;
     }
 
+    /// The account's email is refused in its scenario, until a new one is
+    /// set.
+    #[tokio::test(start_paused = true)]
+    async fn starts_with_an_email_undeliverable() {
+        let shows = |email: &'static str, refused: bool| {
+            move |m: &Mirror| {
+                account(m).is_some_and(|account| {
+                    account.email.as_deref() == Some(email)
+                        && account.email_refused == refused
+                })
+            }
+        };
+        let client = client(Scenario::EmailUndeliverable);
+        let mut ui = Ui::new(&client);
+        ui.until("refused", shows(EMAIL, true)).await;
+
+        client.dispatch(Intent::SetEmail {
+            email: NEW_EMAIL.to_owned(),
+        });
+        ui.until("awaiting", |m| {
+            account(m).is_some_and(|account| {
+                matches!(
+                    account.email_change,
+                    Some(EmailChange::AwaitingCode { .. })
+                )
+            })
+        })
+        .await;
+        client.dispatch(Intent::ConfirmEmail {
+            code: Secret::new(MAILED_CODE),
+            password: Secret::new("correct horse"),
+        });
+        ui.until("set", shows(NEW_EMAIL, false)).await;
+    }
+
     /// The fake is the same each run: its homes and chats, and a new
     /// account's recovery code, number and home, so that a screen of it is
     /// too.
@@ -6488,6 +6538,7 @@ mod test {
             ("email_adding", Scenario::EmailAdding),
             ("email_changing", Scenario::EmailChanging),
             ("email_refused", Scenario::EmailRefused),
+            ("email_undeliverable", Scenario::EmailUndeliverable),
             ("no_credit", Scenario::NoCredit),
             ("credits_fail", Scenario::CreditsFail),
             ("deposit_kept", Scenario::DepositKept),

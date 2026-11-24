@@ -285,6 +285,7 @@ takes by name, through the same reducers and views as the real client:
 | `email_adding` | signed in with no email, its `email_change` `awaiting_code` for `new@example.com` |
 | `email_changing` | signed in, its `email_change` `awaiting_code` for `new@example.com` |
 | `email_refused` | signed in, where `set_email` is `refused` with an error of kind `rate_limited`, and `remove_email` with one of kind `network` |
+| `email_undeliverable` | signed in, with `email_refused`, as the mail provider no longer sends to the email, until `confirm_email` sets a new one or `remove_email` removes it |
 | `no_credit` | signed in, with the week's allowance used up and the credit below zero: each turn ends `no_credit`, and waking the cloud home fails with an error of kind `no_credit`. Its server takes cards alone, so `can.connect_wallet` is false |
 | `credits_fail` | signed in, where the first read of each page of the credit history fails with a `network` error, and reading it again succeeds |
 | `deposit_kept` | signed in, with the cloud home's key kept for unattended wakes |
