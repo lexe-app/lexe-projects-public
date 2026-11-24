@@ -1582,11 +1582,12 @@ impl Ctx {
         }
     }
 
-    /// Makes `email` the account's, which ends its change, here and in what
-    /// the device keeps.
+    /// Makes `email` the account's, here and in what the device keeps, which
+    /// ends its change and, as on lexe.bot, any refusal of the last.
     async fn keep_email(&self, email: Option<String>) {
         self.update_account(|account| {
             account.email = email.clone();
+            account.email_refused = false;
             account.email_change = None;
         });
         if let Err(e) = self.keep_stored_email(email).await {

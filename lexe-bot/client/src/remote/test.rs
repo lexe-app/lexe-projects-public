@@ -404,6 +404,8 @@ struct FakeAccount {
     auth_hash: [u8; 32],
     sealed_seed: SealedSeed,
     email: Option<String>,
+    /// The mail provider refuses `email`, until it changes.
+    email_refused: bool,
 }
 
 /// A mailed link, as lexe.bot keeps it: it works once.
@@ -712,6 +714,7 @@ impl Servers {
                 auth_hash: signup.auth_secret.sha256(),
                 sealed_seed: signup.sealed_seed,
                 email,
+                email_refused: false,
             },
         );
         Ok(json!(SignupResponse { account: number }))
@@ -899,7 +902,9 @@ impl Servers {
         let purpose = MailPurpose::SetEmail(number);
         let email = self.redeem(purpose, &request.code)?;
         self.untaken(&email)?;
-        self.accounts.get_mut(&number).unwrap().email = Some(email);
+        let account = self.accounts.get_mut(&number).unwrap();
+        account.email = Some(email);
+        account.email_refused = false;
         Ok(json!({}))
     }
 
@@ -907,7 +912,9 @@ impl Servers {
         let number = bot_account(bearer)?;
         let request = parse::<RemoveEmailRequest>(body)?;
         self.prove_password(number, &request.auth_secret)?;
-        self.accounts.get_mut(&number).unwrap().email = None;
+        let account = self.accounts.get_mut(&number).unwrap();
+        account.email = None;
+        account.email_refused = false;
         Ok(json!({}))
     }
 
@@ -1056,6 +1063,7 @@ impl Servers {
             auth_hash: [0; 32],
             sealed_seed: SealedSeed(Vec::new()),
             email: Some(email.to_owned()),
+            email_refused: false,
         };
         let number = AccountNumber::from_rng(&mut SysRng::new());
         self.accounts.insert(number, account);
@@ -1111,10 +1119,11 @@ impl Servers {
                 .clone()
                 .filter(|_| put.kind == HomeKind::Cloud),
         });
+        let found = &self.accounts[&account];
         Ok(json!(BotAccount {
             account,
-            email: self.accounts[&account].email.clone(),
-            email_refused: false,
+            email: found.email.clone(),
+            email_refused: found.email_refused,
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
@@ -8733,6 +8742,60 @@ async fn keeps_an_email_set_elsewhere() {
     poll_until("kept here", kept).await;
 }
 
+/// An email that the mail provider refuses is `email_refused` once the
+/// account is read. Setting a new email clears that at once, with no read,
+/// and so does removing it.
+#[tokio::test]
+async fn shows_an_email_the_mail_provider_refuses() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let (_, number) =
+        signed_up_with_email(&client, &platform, &mut watch).await;
+    let refuse = || {
+        let mut servers = platform.servers();
+        servers.accounts.get_mut(&number).unwrap().email_refused = true;
+    };
+    let refused = |w: &Watch| match &w.session {
+        Some(SessionView::Ready { account }) => Some(account.email_refused),
+        _ => None,
+    };
+    let awaiting = |w: &Watch| match &w.session {
+        Some(SessionView::Ready { account }) => matches!(
+            account.email_change,
+            Some(EmailChange::AwaitingCode { .. })
+        ),
+        _ => false,
+    };
+
+    refuse();
+    watch.until("refused", |w| refused(w) == Some(true)).await;
+    // With reads refused from here, only the change itself can clear it.
+    platform.servers().refuse_account_reads = u32::MAX;
+    const OTHER: &str = "other@example.com";
+    client.dispatch(Intent::SetEmail {
+        email: OTHER.to_owned(),
+    });
+    watch.until("awaiting", awaiting).await;
+    client.dispatch(Intent::ConfirmEmail {
+        code: Secret::new(platform.servers().code_for(OTHER)),
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("set", |w| email_of(w) == Some(Some(OTHER)))
+        .await;
+    assert_eq!(refused(&watch), Some(false));
+
+    platform.servers().refuse_account_reads = 0;
+    refuse();
+    watch.until("refused", |w| refused(w) == Some(true)).await;
+    platform.servers().refuse_account_reads = u32::MAX;
+    client.dispatch(Intent::RemoveEmail {
+        password: Secret::new(PASSWORD),
+    });
+    watch.until("removed", |w| email_of(w) == Some(None)).await;
+    assert_eq!(refused(&watch), Some(false));
+}
+
 /// Waking the cloud home provisions its host with the `lexe-bot` service.
 #[tokio::test]
 async fn wakes_and_provisions_the_cloud_home() {
@@ -9474,6 +9537,7 @@ async fn reads_the_sample_logs() {
                 auth_hash: [0; 32],
                 sealed_seed: SealedSeed(Vec::new()),
                 email: None,
+                email_refused: false,
             };
             servers.accounts.insert(number, account);
             let entries = sample.entries.iter();

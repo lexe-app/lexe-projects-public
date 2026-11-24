@@ -33,6 +33,8 @@ impl Ctx {
             // The email follows lexe.bot's, which another device or a reset
             // may change.
             account.email = found.email.clone();
+            account.email_refused =
+                found.email.is_some() && found.email_refused;
             account.state.read_credit(Credits::from(&found))
         });
         self.credit_read(read.unwrap_or_default());

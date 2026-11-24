@@ -364,9 +364,9 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `delete_account` | password | `ready`'s `deletion`: `stretching`, then `disconnecting` while the homes disconnect the account's connections, then `deleting`; then `session`: `signed_out`, or `deletion`: `refused` with an error. Nothing while one is under way |
 | `dismiss_account_deletion` | | a `refused` `deletion`: null |
 | `set_email` | email | `ready`'s `email_change`: `sending`, then `awaiting_code`, or `refused` with an error. Nothing while one is under way |
-| `confirm_email` | code, password | from `awaiting_code`: `confirming`, then `email` set and `email_change` null, or `awaiting_code` with an error of kind `bad_code` or `bad_login`, or `refused` |
+| `confirm_email` | code, password | from `awaiting_code`: `confirming`, then `email` set, `email_refused` false and `email_change` null, or `awaiting_code` with an error of kind `bad_code` or `bad_login`, or `refused` |
 | `cancel_email_change` | | an `awaiting_code` or `refused` `email_change`: null |
-| `remove_email` | password | with an email: `email_change` `removing`, then `email` and `email_change` null, or `refused`, as with an error of kind `bad_login` |
+| `remove_email` | password | with an email: `email_change` `removing`, then `email` null, `email_refused` false and `email_change` null, or `refused`, as with an error of kind `bad_login` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
 | `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block; wakes the chat's cloud home as `focus` does |
 | `stop` | chat | a `turn_end` block |
@@ -614,7 +614,7 @@ replacing the one connected. Only the server's word connects a wallet:
 
 | `kind` | Holds |
 |---|---|
-| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` or `account_reset` that the account was deleted or reset), `working` (task, step, and the task's steps in order), `awaiting_code` (task, `sign_up` or `sign_in`, the email it was mailed to, and an error, as of kind `bad_code`), `recovery_code` (code, account number, and email or null), `ready` (account, with its email, sync, `deletion` and `email_change`), `locked`, `open_elsewhere`, `failed` (an error, and `unreadable` where what the device keeps can't be read, so that `reset_device` is the way out) |
+| `session` | `starting`, `signed_out` (an error: why the last attempt failed, or with kind `account_deleted` or `account_reset` that the account was deleted or reset), `working` (task, step, and the task's steps in order), `awaiting_code` (task, `sign_up` or `sign_in`, the email it was mailed to, and an error, as of kind `bad_code`), `recovery_code` (code, account number, and email or null), `ready` (account, with its email, `email_refused` while the mail provider no longer sends to it, sync, `deletion` and `email_change`), `locked`, `open_elsewhere`, `failed` (an error, and `unreadable` where what the device keeps can't be read, so that `reset_device` is the way out) |
 | `chats` | every chat, newest first: title, when it changed, `run`, as `chat` has it, and pending |
 | `chat` | the open chat: title, model, what the agent is doing (`run`: `waiting_approval` while its turn waits for the user at a gated call, its home awake or not, and `halted` while a turn waits for a home that halted), `model_quiet` while the run is `thinking` and its home has said nothing of the chat for 20 s, since the run began to think, the chat opened, or its last delta, pending; or null |
 | `blocks` | the open chat's new or changed blocks, and every key if the order changed |

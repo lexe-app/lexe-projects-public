@@ -158,6 +158,10 @@ pub struct AccountView {
     /// The account number, as `1234 567 894`.
     pub number: String,
     pub email: Option<String>,
+    /// The mail provider no longer sends to `email`, after a hard bounce,
+    /// a spam complaint or a suppression by hand, so its user should change
+    /// it. False without an email.
+    pub email_refused: bool,
     /// A `change_password` is under way. A `password_changed` update says
     /// how it ended.
     pub changing_password: bool,

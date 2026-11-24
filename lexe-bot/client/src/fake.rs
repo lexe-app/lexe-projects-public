@@ -4345,6 +4345,7 @@ impl World {
         Account {
             number: self.account,
             email: self.email.clone(),
+            email_refused: false,
             changing_password: false,
             deletion: None,
             email_change: None,

@@ -1145,6 +1145,7 @@ mod bench {
         Box::new(Account {
             number: AccountNumber::new(1_234_567_894).unwrap(),
             email: None,
+            email_refused: false,
             changing_password: false,
             deletion: None,
             email_change: None,

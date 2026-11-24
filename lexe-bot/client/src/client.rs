@@ -253,6 +253,8 @@ pub(crate) enum Session {
 pub(crate) struct Account {
     pub number: AccountNumber,
     pub email: Option<String>,
+    /// As [`AccountView::email_refused`].
+    pub email_refused: bool,
     /// A `change_password` is under way.
     pub changing_password: bool,
     /// A `delete_account` under way, or why the last was refused.
@@ -656,6 +658,7 @@ impl State {
                 account: AccountView {
                     number: account.number.to_string(),
                     email: account.email.clone(),
+                    email_refused: account.email_refused,
                     changing_password: account.changing_password,
                     deletion: account.deletion.clone(),
                     email_change: account.email_change.clone(),

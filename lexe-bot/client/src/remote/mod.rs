@@ -832,6 +832,7 @@ impl Ctx {
         Ok(Box::new(Account {
             number: account.number,
             email: account.email.clone(),
+            email_refused: false,
             changing_password: false,
             deletion: None,
             email_change: None,
