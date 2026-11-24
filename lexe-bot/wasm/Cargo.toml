@@ -19,6 +19,7 @@ lexe-bot-core = { path = "../core" }
 
 futures-util = { workspace = true }
 js-sys = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["registry"] }

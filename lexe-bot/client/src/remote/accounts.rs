@@ -8,11 +8,12 @@ use lexe_bot_core::{
     api::{
         Account as BotAccount, AuthResponse, BotErrorKind, CloudSignup,
         CloudSponsorResponse, DeleteAccountRequest, EmailRequest, Empty,
-        FlowResponse, HomeStatus, LoginCodeRequest, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
-        PutHomeRequest, RemoveEmailRequest, SetEmailRequest,
-        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
-        SignupRequest, SignupResponse,
+        FlowResponse, HomeStatus, LinkRequest, LinkResponse, LoginCodeRequest,
+        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        LoginStartResponse, MailedCode, PutHomeRequest, RemoveEmailRequest,
+        Renewal, ResetRequest, ResetResponse, ResetStartRequest,
+        SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
+        SignupCodeRequest, SignupRequest, SignupResponse,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -40,12 +41,12 @@ use crate::{
     keys::Keys,
     password::check_password,
     remote::{
-        Ctx, StoredAccount, TaskError, Unlocked, auth_request, http::ApiError,
-        sessions::MadeHome,
+        Ctx, Job, StoredAccount, TaskError, Unlocked, auth_request,
+        http::ApiError, sessions::MadeHome,
     },
     view::{
-        AccountDeletion, CodeTask, EmailChange, ErrorKind, ErrorView,
-        SessionStep, SessionTask,
+        AccountDeletion, CodeTask, EmailChange, ErrorKind, ErrorView, LinkView,
+        RenewalView, SessionStep, SessionTask,
     },
 };
 
@@ -84,13 +85,13 @@ impl Drop for Stretched {
     }
 }
 
-/// A sign-up ready to send: its keys, its password stretched, and what the
-/// device keeps of it.
+/// A sign-up or a reset ready to send: its keys, its password stretched,
+/// and what the device keeps of it.
 struct SignUpAttempt {
     keys: Keys,
     stretched: Stretched,
     unfinished: UnfinishedSignUp,
-    /// The sign-up this device began, which may have gone through.
+    /// The sign-up or reset this device began, which may have gone through.
     repeated: bool,
 }
 
@@ -131,7 +132,8 @@ pub(super) struct EmailFlow {
 
 /// A sign-up begun on this device, as it keeps it until the sign-up
 /// completes: what sending it again takes, its seed sealed under the
-/// password, as the server keeps it too.
+/// password, as the server keeps it too. A reset is kept likewise, with no
+/// invite.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct UnfinishedSignUp {
     kdf: KdfParams,
@@ -143,6 +145,7 @@ pub(super) struct UnfinishedSignUp {
 impl Ctx {
     const CLOUD_HOME_NAME: &str = "Cloud";
     const SIGN_UP: &str = "sign-up";
+    const RESET: &str = "reset";
     /// How many times a request that signs a lexe.cloud user up is tried
     /// while another for the same user is under way, and how long apart.
     const SIGNUP_TRIES: u32 = 5;
@@ -311,6 +314,16 @@ impl Ctx {
         }
 
         check_password(password.expose(), email).map_err(TaskError::Other)?;
+        self.new_sign_up(password, invite).await
+    }
+
+    /// A new sign-up under `password`, which passed the checks: new keys,
+    /// with the seed sealed under the password.
+    async fn new_sign_up(
+        &self,
+        password: Secret,
+        invite: Option<String>,
+    ) -> Result<SignUpAttempt, TaskError> {
         let keys = Keys::from_rng(&mut SysRng::new());
         let kdf = KdfParams::from_rng(&mut SysRng::new());
         let stretched = self.stretch(password, kdf.clone()).await?;
@@ -338,55 +351,69 @@ impl Ctx {
         number: AccountNumber,
         email: Option<String>,
     ) {
+        // A new account's log is of epoch 0.
+        let kept = self.keep_new(epoch, attempt, number, email, Some(0));
+        if let Err(e) = kept.await {
+            self.sign_up_failed(epoch, e).await;
+        }
+    }
+
+    /// Keeps the account that `attempt` made or reset, `number` with
+    /// `email`, and shows its recovery code; then the account is ready. Its
+    /// log is of `log_epoch`, if lexe.bot's answer said; else the first read
+    /// tells, and the cloud home's record waits for it.
+    async fn keep_new(
+        &self,
+        epoch: u64,
+        attempt: SignUpAttempt,
+        number: AccountNumber,
+        email: Option<String>,
+        log_epoch: Option<u32>,
+    ) -> Result<(), TaskError> {
         let SignUpAttempt {
             keys, unfinished, ..
         } = attempt;
         let home = unfinished.home;
-        let opened = async {
-            // Kept first, so that whatever is lost after, this device can
-            // write the home's record again.
-            let made = MadeHome {
-                account: number,
-                home,
-            };
-            self.keep_json(Self::MADE_HOME, Some(&made)).await?;
-            let account = StoredAccount {
-                number,
-                email,
-                kdf: unfinished.kdf,
-                sealed_seed: unfinished.sealed_seed,
-            };
-            self.keep(epoch, &account, &keys).await?;
-            self.keep_sign_up(None).await?;
-            let code = keys.seed.recovery_code();
-            let code = Secret::new(code.expose_secret().clone());
-            // A new account's log is of epoch 0.
-            let mut opened = self.open(&account, keys, epoch)?;
-            self.first_writer(&mut opened, 0).await?;
-            Ok::<_, TaskError>((opened, code))
+        // Kept first, so that whatever is lost after, this device can write
+        // the home's record again.
+        let made = MadeHome {
+            account: number,
+            home,
         };
-        let (mut account, code) = match opened.await {
-            Ok(opened) => opened,
-            Err(e) => return self.sign_up_failed(epoch, e).await,
+        self.keep_json(Self::MADE_HOME, Some(&made)).await?;
+        let account = StoredAccount {
+            number,
+            email,
+            kdf: unfinished.kdf,
+            sealed_seed: unfinished.sealed_seed,
         };
+        self.keep(epoch, &account, &keys).await?;
+        self.keep_sign_up(None).await?;
+        let code = keys.seed.recovery_code();
+        let code = Secret::new(code.expose_secret().clone());
+        let mut account = self.open(&account, keys, epoch)?;
 
         // The account starts with its cloud home, which the outbox adds to
         // the log once it syncs.
-        let record = Self::cloud_home_record(&account.keys, home);
-        let now = self.platform.now_ms();
-        account
-            .state
-            .write(now, record, &account.keys)
-            .expect("A home record seals");
+        if let Some(log_epoch) = log_epoch {
+            self.first_writer(&mut account, log_epoch).await?;
+            let record = Self::cloud_home_record(&account.keys, home);
+            let now = self.platform.now_ms();
+            account
+                .state
+                .write(now, record, &account.keys)
+                .expect("A home record seals");
+        }
         let me = self.with_me(Some(Unlocked::of(&account)));
         if !self.set_session_in(epoch, Session::RecoveryCode { code, account })
         {
-            return;
+            return Ok(());
         }
         if let Err(e) = me.register_cloud_home(home).await {
             me.error(e);
         }
         me.ready();
+        Ok(())
     }
 
     /// Shows why the sign-up that `epoch` names failed. One refused as
@@ -947,6 +974,182 @@ impl Ctx {
         }
     }
 
+    // --- Reset by email --- //
+
+    /// Asks lexe.bot to mail `email` the links that reset its account, if
+    /// an account has this address.
+    pub(super) async fn ask_reset(
+        &self,
+        email: String,
+    ) -> Result<(), ErrorView> {
+        let email = check_email(&email, ErrorKind::Email)?;
+        let request = ResetStartRequest { email };
+        let asked = self.bot.post::<_, Empty>("/reset/start", &request, None);
+        match asked.await {
+            Ok(Empty {}) => Ok(()),
+            Err(e) => Err(TaskError::in_field(e, ErrorKind::Email).view()),
+        }
+    }
+
+    /// What the mailed link `token` does.
+    pub(super) async fn look_at_link(
+        &self,
+        token: &Secret,
+    ) -> Result<LinkView, ErrorView> {
+        let request = LinkRequest {
+            token: token.expose().to_owned(),
+        };
+        let link =
+            self.bot
+                .post::<_, LinkResponse>("/reset/look", &request, None);
+        link.await.map(LinkView::of).map_err(|e| e.view())
+    }
+
+    /// Stops the plan's renewal by the mailed link `token`.
+    pub(super) async fn stop_renewal(
+        &self,
+        token: &Secret,
+    ) -> Result<RenewalView, ErrorView> {
+        let request = LinkRequest {
+            token: token.expose().to_owned(),
+        };
+        let renewal =
+            self.bot
+                .post::<_, Renewal>("/reset/renewal", &request, None);
+        renewal.await.map(RenewalView::of).map_err(|e| e.view())
+    }
+
+    /// Resets the account of the mailed link `token` under `password`, as a
+    /// sign-up makes an account; then keeps it in place of all that the
+    /// device kept. As a sign-up's, the reset is kept before it is sent, so
+    /// that a lost answer loses nothing: under the same password, it is
+    /// sent again, and found done.
+    pub(super) async fn reset_account(
+        &self,
+        token: Secret,
+        password: Secret,
+    ) -> Result<(), TaskError> {
+        let (held, started) = {
+            let shared = self.lock();
+            (shared.lease.is_some(), shared.device.is_some())
+        };
+        if !held {
+            return Err(TaskError::other("It's open elsewhere"));
+        }
+        if !started {
+            return Err(TaskError::other(
+                "What this device keeps can't be read",
+            ));
+        }
+        let attempt = self.prepare_reset(password).await?;
+        let (number, email, log_epoch) =
+            match self.post_reset(&token, &attempt).await {
+                Ok(reset) => (reset.account, None, Some(reset.epoch)),
+                // It went through before, its answer lost, if the new account
+                // key has the account.
+                Err(TaskError::Api(e))
+                    if e.bot_kind() == Some(BotErrorKind::AccountExists) =>
+                {
+                    let found = self.own_account(&attempt.keys).await?;
+                    let found = found.ok_or(TaskError::Api(e))?;
+                    (found.account, found.email, None)
+                }
+                Err(e) => {
+                    if Self::made_no_reset(&e) {
+                        self.keep_json::<UnfinishedSignUp>(Self::RESET, None)
+                            .await?;
+                    }
+                    return Err(e);
+                }
+            };
+
+        // Cleared as by a sign-out, which forgets the kept reset too. If
+        // that fails, what the device keeps shows again.
+        let kept = async {
+            self.forget_account().await?;
+            let epoch = self.lock().epoch;
+            self.keep_new(epoch, attempt, number, email, log_epoch)
+                .await
+        };
+        let kept = kept.await;
+        if kept.is_err() {
+            self.start().await;
+        }
+        kept
+    }
+
+    /// The reset to send: the one this device began, if `password` opens
+    /// it, or a new one.
+    async fn prepare_reset(
+        &self,
+        password: Secret,
+    ) -> Result<SignUpAttempt, TaskError> {
+        check_password(password.expose(), None).map_err(TaskError::Other)?;
+        if let Some(kept) =
+            self.load_json::<UnfinishedSignUp>(Self::RESET).await?
+        {
+            let stretched =
+                self.stretch(password.clone(), kept.kdf.clone()).await?;
+            if let Ok(seed) = stretched.unlock().open_seed(&kept.sealed_seed) {
+                return Ok(SignUpAttempt {
+                    keys: Keys::new(seed),
+                    stretched,
+                    unfinished: kept,
+                    repeated: true,
+                });
+            }
+        }
+        self.new_sign_up(password, None).await
+    }
+
+    /// Sends the reset `attempt` for the link `token`, after keeping it.
+    async fn post_reset(
+        &self,
+        token: &Secret,
+        attempt: &SignUpAttempt,
+    ) -> Result<ResetResponse, TaskError> {
+        let SignUpAttempt {
+            keys, unfinished, ..
+        } = attempt;
+        self.keep_json(Self::RESET, Some(unfinished)).await?;
+        let grant = self.cloud_grant(keys).await?;
+        let reset = ResetRequest {
+            token: token.expose().to_owned(),
+            pk: *keys.account.public_key(),
+            issued_at: self.now_secs(),
+            agent_pk: *keys.agent.derive_agent_key_pair().public_key(),
+            kdf: unfinished.kdf.clone(),
+            auth_secret: attempt.stretched.auth(),
+            sealed_seed: unfinished.sealed_seed.clone(),
+            cloud: Some(CloudSignup {
+                home: unfinished.home,
+                grant,
+            }),
+        };
+        let signed =
+            SignedRequest::sign(&keys.account, &SignedPayload::Reset(reset));
+        let posted = self.while_signup_pending(|| {
+            self.bot.post::<_, ResetResponse>("/reset", &signed, None)
+        });
+        Ok(posted.await?)
+    }
+
+    /// Whether lexe.bot refused a reset before taking its link, so that its
+    /// keys made no account: lexe.bot checks the keys before the link.
+    fn made_no_reset(e: &TaskError) -> bool {
+        let TaskError::Api(e) = e else {
+            return false;
+        };
+        matches!(
+            e.bot_kind(),
+            Some(
+                BotErrorKind::LinkGone
+                    | BotErrorKind::Rejection
+                    | BotErrorKind::BadSignedRequest
+            )
+        )
+    }
+
     // --- Lock and sign out --- //
 
     async fn unlock(&self, password: Secret) {
@@ -1386,13 +1589,58 @@ impl Ctx {
             account.email = email.clone();
             account.email_change = None;
         });
-        let Some(account) = self.lock().account.clone() else {
-            return;
-        };
-        let account = StoredAccount { email, ..account };
-        if let Err(e) = self.keep_account(&account).await {
+        if let Err(e) = self.keep_stored_email(email).await {
             self.error(e);
         }
+    }
+
+    /// Has the account's task keep `email`, which a read found lexe.bot has,
+    /// if the device keeps another, as after a reset or another device's
+    /// change. That task changes the kept account one job at a time, so a
+    /// keep made here could race one of its, such as a password change's.
+    pub(super) fn email_read(&self, email: &Option<String>) {
+        let Some(me) = &self.me else {
+            return;
+        };
+        let differs = |kept: &StoredAccount| kept.email != *email;
+        if self.lock().account.as_ref().is_some_and(differs) {
+            let email = email.clone();
+            self.queue(Job::KeepEmail {
+                epoch: me.epoch,
+                email,
+            });
+        }
+    }
+
+    /// Keeps `email`, which a read of the unlocked account `epoch` names
+    /// found, if that account is still unlocked.
+    pub(super) async fn keep_read_email(
+        &self,
+        epoch: u64,
+        email: Option<String>,
+    ) {
+        let me = self.lock().unlocked.clone();
+        let Some(me) = me.filter(|me| me.epoch == epoch) else {
+            return;
+        };
+        if let Err(e) = self.with_me(Some(me)).keep_stored_email(email).await {
+            tracing::warn!("Couldn't keep the account's email: {e}");
+        }
+    }
+
+    /// Keeps `email` as the email of the account the device keeps, unless
+    /// it has it.
+    async fn keep_stored_email(
+        &self,
+        email: Option<String>,
+    ) -> Result<(), TaskError> {
+        let Some(account) = self.lock().account.clone() else {
+            return Ok(());
+        };
+        if account.email == email {
+            return Ok(());
+        }
+        self.keep_account(&StoredAccount { email, ..account }).await
     }
 
     // --- Helpers --- //

@@ -38,6 +38,13 @@
 //!   A `disconnect` is answered at once: Google's revoked, Microsoft's not.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
 //!   (`files`); "Work laptop" shows none.
+//! - Asking for a reset by email answers at once. The mailed links' tokens are
+//!   fixed: [`RESET_LINK`] resets the account, which keeps its number, email,
+//!   plan and credit, and shows a new recovery code; [`RESET_FAILS_LINK`] fails
+//!   as the network would; [`RESET_LOST_LINK`] loses the first answer, and goes
+//!   through when asked again. [`RENEWAL_LINK`] stops a plan that renews, and
+//!   [`NO_RENEWAL_LINK`] finds that nothing renews. Every other token is a dead
+//!   link. A used link is dead too, until the client starts again.
 //! - A [`Scenario`] starts it in a state that these flows don't reach.
 
 use std::{
@@ -103,8 +110,8 @@ use crate::{
     view::{
         self, AccountDeletion, CodeTask, ComputerView, ConnectState,
         DeletionState, EmailChange, ErrorKind, ErrorView, HomeState,
-        PairingState, PortalView, SessionStep, SessionTask, SyncState,
-        WakeStep,
+        LinkPurpose, LinkView, PairingState, PortalView, RenewalView,
+        SessionStep, SessionTask, SyncState, WakeStep,
     },
 };
 
@@ -132,6 +139,12 @@ const EMAIL: &str = "user@example.com";
 const NEW_EMAIL: &str = "new@example.com";
 /// The code that pairs this device with the fake's machine home.
 pub const PAIRING_CODE: &str = "1234 5678";
+/// The tokens of the fake's mailed links, as the module's doc says.
+pub const RESET_LINK: &str = "reset";
+pub const RESET_FAILS_LINK: &str = "reset-fails";
+pub const RESET_LOST_LINK: &str = "reset-lost";
+pub const RENEWAL_LINK: &str = "renewal";
+pub const NO_RENEWAL_LINK: &str = "no-renewal";
 
 /// The pretend key host of lexe.cloud's key service that the fake offers,
 /// by its certificate key.
@@ -587,6 +600,10 @@ struct World {
     payments: i64,
     /// How many ids [`World::next_id`] has made.
     ids: u16,
+    /// The answer to a reset by [`RESET_LOST_LINK`] was lost, once.
+    reset_lost: bool,
+    /// The tokens of the links used, which are dead from then on.
+    used_links: BTreeSet<String>,
 }
 
 /// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
@@ -766,6 +783,22 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.disconnect_wallet().await }),
             // The fake's homes answer every request.
             Effect::FilesDeadline { .. } => return,
+            Effect::AskReset { email, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.ask_reset(&email).await);
+            }),
+            Effect::LookAtLink { token, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.look_at_link(&token).await);
+            }),
+            Effect::Reset {
+                token,
+                password,
+                answer,
+            } => Box::pin(async move {
+                let _ = answer.send(ctx.reset(&token, &password).await);
+            }),
+            Effect::StopRenewal { token, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.stop_renewal(&token).await);
+            }),
         };
         inner.platform.spawn(task);
     }
@@ -805,6 +838,8 @@ impl Ctx {
     /// How long a flow that connects a wallet lasts, in seconds, as the
     /// server's.
     const FLOW_SECS: u64 = 10 * 60;
+    /// How long a mailed link lasts, in seconds, as the server's.
+    const LINK_SECS: u64 = 60 * 60;
     /// How long after it starts the account is deleted or reset elsewhere,
     /// in [`Scenario::DeletedElsewhere`] and [`Scenario::ResetElsewhere`].
     const GONE_AFTER: Duration = Duration::from_secs(3);
@@ -958,6 +993,12 @@ impl Ctx {
         if self.scenario == Scenario::PlanNone {
             world.plan = None;
         }
+        self.show_new(&mut world);
+    }
+
+    /// Shows the recovery code of `world`'s new account, which starts with
+    /// its cloud home.
+    fn show_new(&self, world: &mut World) {
         let seed = secrecy::Secret::new(world.seed);
         let code = BotSeed::new(seed).recovery_code();
         let code = Secret::new(code.expose_secret().clone());
@@ -965,11 +1006,132 @@ impl Ctx {
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
         // Holding the world, so no record reaches the client between reading
         // the log and the change.
-        let account = self.opened_account(&world);
+        let account = self.opened_account(world);
         self.update_state(|state| {
             state.sign_up_unfinished = false;
             state.session = Session::RecoveryCode { code, account };
         });
+    }
+
+    // --- The reset by email --- //
+
+    async fn ask_reset(&self, email: &str) -> Result<(), ErrorView> {
+        helpers::email(email, ErrorKind::Email)?;
+        self.platform.sleep(Self::LATENCY).await;
+        Ok(())
+    }
+
+    async fn look_at_link(
+        &self,
+        token: &Secret,
+    ) -> Result<LinkView, ErrorView> {
+        self.platform.sleep(Self::LATENCY).await;
+        let token = token.expose();
+        Self::check_unused(&self.lock(), token)?;
+        let (purpose, renewal) = match token {
+            RESET_LINK | RESET_FAILS_LINK | RESET_LOST_LINK =>
+                (LinkPurpose::Reset, None),
+            RENEWAL_LINK =>
+                (LinkPurpose::StopRenewal, Some(self.renewal(true))),
+            NO_RENEWAL_LINK =>
+                (LinkPurpose::StopRenewal, Some(self.renewal(false))),
+            _ => return Err(Self::link_gone()),
+        };
+        let now = self.platform.now_ms() / 1000;
+        Ok(LinkView {
+            purpose,
+            account: self.lock().account.to_string(),
+            expires_at: now + Self::LINK_SECS,
+            renewal,
+        })
+    }
+
+    async fn stop_renewal(
+        &self,
+        token: &Secret,
+    ) -> Result<RenewalView, ErrorView> {
+        self.platform.sleep(Self::LATENCY).await;
+        let token = token.expose();
+        let mut world = self.lock();
+        Self::check_unused(&world, token)?;
+        match token {
+            RENEWAL_LINK | NO_RENEWAL_LINK => {
+                world.used_links.insert(token.to_owned());
+                Ok(self.renewal(false))
+            }
+            _ => Err(Self::link_gone()),
+        }
+    }
+
+    /// The renewal of a plan paid for until a month from now.
+    fn renewal(&self, renews: bool) -> RenewalView {
+        let now = self.platform.now_ms() / 1000;
+        RenewalView {
+            renews,
+            paid_until: Some(now + World::MONTH_SECS),
+        }
+    }
+
+    async fn reset(
+        &self,
+        token: &Secret,
+        password: &Secret,
+    ) -> Result<(), ErrorView> {
+        if self.held().is_none() {
+            return Err(ErrorView::new(
+                ErrorKind::Other,
+                "It's open elsewhere",
+            ));
+        }
+        check_password(password.expose(), None)?;
+        // As long as stretching the password takes.
+        self.platform.sleep(Duration::from_millis(1500)).await;
+        let lost = || ErrorView::unreachable("lexe.bot");
+        let token = token.expose();
+        let mut world = self.lock();
+        Self::check_unused(&world, token)?;
+        match token {
+            RESET_LINK => (),
+            RESET_FAILS_LINK => return Err(lost()),
+            RESET_LOST_LINK
+                if !std::mem::replace(&mut world.reset_lost, true) =>
+                return Err(lost()),
+            RESET_LOST_LINK => (),
+            _ => return Err(Self::link_gone()),
+        }
+
+        // The account keeps its number, email, plan and credit, and loses
+        // the rest.
+        let old = std::mem::replace(
+            &mut *world,
+            World::new(None, self.platform.now_ms()),
+        );
+        world.epoch = old.epoch + 1;
+        world.account = old.account;
+        world.email = old.email;
+        world.balance_micro = old.balance_micro;
+        world.history = old.history;
+        world.plan = old.plan;
+        world.offer = old.offer;
+        world.reset_lost = old.reset_lost;
+        world.used_links = old.used_links;
+        world.used_links.insert(token.to_owned());
+        self.show_new(&mut world);
+        Ok(())
+    }
+
+    /// lexe.bot's refusal of a link that is unknown, expired or used.
+    fn link_gone() -> ErrorView {
+        let message = "This link has expired or was already used.";
+        ErrorView::new(ErrorKind::LinkGone, message)
+    }
+
+    /// [`Self::link_gone`] if `world` saw `token`'s link used.
+    fn check_unused(world: &World, token: &str) -> Result<(), ErrorView> {
+        match world.used_links.contains(token) {
+            true => Err(Self::link_gone()),
+            false => Ok(()),
+        }
     }
 
     /// Signs in by number, or by email once its code is entered.
@@ -3261,6 +3423,8 @@ impl World {
             failed_pages: BTreeSet::new(),
             payments: 0,
             ids: 0,
+            reset_lost: false,
+            used_links: BTreeSet::new(),
         }
     }
 
@@ -5381,6 +5545,78 @@ mod test {
         ui.until("ready", ready).await;
         let reset = signed_out_with(ErrorKind::AccountReset);
         ui.until("reset elsewhere", reset).await;
+    }
+
+    /// The reset by email, by the fake's fixed tokens: asking for the mail,
+    /// links that are good or dead, a renewal stopped, and resets that fail,
+    /// lose their first answer, and go through to a new recovery code for
+    /// the same account number.
+    #[tokio::test(start_paused = true)]
+    async fn resets_by_mailed_links() {
+        let signed_in = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&signed_in);
+        ui.until("ready", ready).await;
+        let Some(SessionView::Ready { account }) = ui.mirror.session.clone()
+        else {
+            unreachable!("Just ready");
+        };
+        let kind = |e: ErrorView| e.kind;
+        let ask = |email: &str| signed_in.ask_reset(email.to_owned());
+        assert_eq!(ask("someone@example.com").await, Ok(()));
+        assert_eq!(ask("someone").await.map_err(kind), Err(ErrorKind::Email));
+
+        let look = |token: &str| signed_in.look_at_link(Secret::new(token));
+        let link = look(RESET_LINK).await.unwrap();
+        assert_eq!(link.purpose, LinkPurpose::Reset);
+        assert_eq!(
+            (link.account, link.renewal),
+            (account.number.clone(), None)
+        );
+        let link = look(RENEWAL_LINK).await.unwrap();
+        assert_eq!(link.purpose, LinkPurpose::StopRenewal);
+        assert!(link.renewal.unwrap().renews);
+        let link = look(NO_RENEWAL_LINK).await.unwrap();
+        assert!(!link.renewal.unwrap().renews);
+        let gone = Some(ErrorKind::LinkGone);
+        assert_eq!(look("dead").await.err().map(kind), gone);
+        let stop = |token: &str| signed_in.stop_renewal(Secret::new(token));
+        let stopped = stop(RENEWAL_LINK).await.unwrap();
+        assert!(!stopped.renews && stopped.paid_until.is_some());
+        assert_eq!(stop(RESET_LINK).await.err().map(kind), gone);
+        // A link used is dead.
+        assert_eq!(stop(RENEWAL_LINK).await.err().map(kind), gone);
+        assert_eq!(look(RENEWAL_LINK).await.err().map(kind), gone);
+
+        let reset = |token: &str| {
+            let password = Secret::new("a long and unusual passphrase");
+            signed_in.reset(Secret::new(token), password)
+        };
+        let network = Err(ErrorKind::Network);
+        assert_eq!(reset(RESET_FAILS_LINK).await.map_err(kind), network);
+        assert_eq!(reset("dead").await.err().map(kind), gone);
+        assert!(ready(&ui.mirror));
+        assert_eq!(reset(RESET_LOST_LINK).await.map_err(kind), network);
+        assert_eq!(reset(RESET_LOST_LINK).await, Ok(()));
+        let new_code = |m: &Mirror| match &m.session {
+            Some(SessionView::RecoveryCode {
+                account: number, ..
+            }) => *number == account.number,
+            _ => false,
+        };
+        ui.until("the recovery code", new_code).await;
+        signed_in.dispatch(Intent::RecoveryCodeSaved);
+        ui.until("ready again", ready).await;
+        assert_eq!(reset(RESET_LINK).await, Ok(()));
+        ui.until("reset again", new_code).await;
+        for token in [RESET_LINK, RESET_LOST_LINK] {
+            assert_eq!(reset(token).await.err().map(kind), gone);
+            assert_eq!(look(token).await.err().map(kind), gone);
+        }
+
+        // Until the client starts again, as a page reloaded does.
+        let reloaded = client(Scenario::SignedIn);
+        let link = reloaded.look_at_link(Secret::new(RESET_LINK)).await;
+        assert_eq!(link.unwrap().purpose, LinkPurpose::Reset);
     }
 
     /// The cloud home's connections and the flow this device runs on it.

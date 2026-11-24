@@ -2005,6 +2005,7 @@ dependencies = [
  "js-sys",
  "lexe-bot-client",
  "lexe-bot-core",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",

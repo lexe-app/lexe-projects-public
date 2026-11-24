@@ -21,7 +21,8 @@ impl Ctx {
     /// read.
     pub(super) const CREDIT: &str = "credit";
 
-    /// Reads the account from the server, and shows its credit and email.
+    /// Reads the account from the server, and shows its credit and email,
+    /// which the device keeps too.
     pub(super) async fn read_bot_account(
         &self,
     ) -> Result<BotAccount, TaskError> {
@@ -29,11 +30,13 @@ impl Ctx {
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
         let read = self.update_account(|account| {
-            // The email follows lexe.bot's, which another device may change.
+            // The email follows lexe.bot's, which another device or a reset
+            // may change.
             account.email = found.email.clone();
             account.state.read_credit(Credits::from(&found))
         });
         self.credit_read(read.unwrap_or_default());
+        self.email_read(&found.email);
         Ok(found)
     }
 

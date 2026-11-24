@@ -808,6 +808,29 @@ code: Secret, password: Secret, } | { "kind": "cancel_email_change" } | { "kind"
 model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
 
 /**
+ * What a mailed link does.
+ */
+export type LinkPurpose = "reset" | "stop_renewal";
+
+/**
+ * What a link mailed to reset an account does, for its page to show before
+ * it is used.
+ */
+export type LinkView = { purpose: LinkPurpose, 
+/**
+ * The account's number, as `1234 567 894`.
+ */
+account: string, 
+/**
+ * When the link stops working, in unix seconds.
+ */
+expires_at: number, 
+/**
+ * For a `stop_renewal` link: the plan's renewal now.
+ */
+renewal: RenewalView | null, };
+
+/**
  * An item of a list.
  */
 export type ListItem = { 
@@ -1048,6 +1071,20 @@ size: number,
  * Each module, row by row from the top left: whether it is dark.
  */
 dark: Array<boolean>, };
+
+/**
+ * Whether an account's plan renews, and until when it is paid for.
+ */
+export type RenewalView = { 
+/**
+ * False also for an account that never had a plan: nothing renews.
+ */
+renews: boolean, 
+/**
+ * When the months paid for end, in unix seconds, if the account has
+ * had a plan.
+ */
+paid_until: number | null, };
 
 /**
  * What pays for a plan's next month.

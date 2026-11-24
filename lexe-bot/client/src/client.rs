@@ -15,7 +15,10 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures_channel::{
+    mpsc::{self, UnboundedReceiver, UnboundedSender},
+    oneshot,
+};
 use futures_core::Stream;
 use lexe_bot_core::{
     api::{self, NwcCompleteRequest, PlanCheckoutRequest, TopUpRequest},
@@ -38,10 +41,10 @@ use crate::{
     view::{
         AccountDeletion, AccountView, ApprovalMode, Block, ChatSummary,
         ChatView, CodeTask, ConnectBy, ConnectState, CreditHistoryView,
-        CreditsView, EmailChange, ErrorKind, ErrorView, HomeView, ModelView,
-        NwcWallet, PayMethod, PaymentState, PortalView, RoutineView,
-        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
-        SettingsView,
+        CreditsView, EmailChange, ErrorKind, ErrorView, HomeView, LinkView,
+        ModelView, NwcWallet, PayMethod, PaymentState, PortalView, RenewalView,
+        RoutineView, ScheduleView, SendMode, SessionStep, SessionTask,
+        SessionView, SettingsView,
     },
 };
 
@@ -141,7 +144,28 @@ pub(crate) enum Effect {
         home: HomeId,
         request: u64,
     },
+    // The reset by email's, as `Client`'s functions ask: each answers.
+    AskReset {
+        email: String,
+        answer: Answer<()>,
+    },
+    LookAtLink {
+        token: Secret,
+        answer: Answer<LinkView>,
+    },
+    Reset {
+        token: Secret,
+        password: Secret,
+        answer: Answer<()>,
+    },
+    StopRenewal {
+        token: Secret,
+        answer: Answer<RenewalView>,
+    },
 }
+
+/// Where an effect sends its answer, for a caller that awaits it.
+pub(crate) type Answer<T> = oneshot::Sender<Result<T, ErrorView>>;
 
 /// Where a client's effects go.
 pub(crate) trait Backend: MaybeSendSync {
@@ -298,6 +322,66 @@ impl Client {
         }
         state.subscribers.push(tx);
         Updates(rx)
+    }
+
+    // --- The reset by email --- //
+
+    /// Asks lexe.bot to mail `email` a link that resets its account, and one
+    /// that only stops its plan's renewal, if an account has this address.
+    /// The answer is the same either way: only a malformed address, a limit
+    /// or the network fails it.
+    pub async fn ask_reset(&self, email: String) -> Result<(), ErrorView> {
+        self.ask(|answer| Effect::AskReset { email, answer }).await
+    }
+
+    /// What the mailed link `token` does, for its page to show before it is
+    /// used, which looking doesn't. A link that is unknown, expired or used
+    /// fails with kind `link_gone`.
+    pub async fn look_at_link(
+        &self,
+        token: Secret,
+    ) -> Result<LinkView, ErrorView> {
+        self.ask(|answer| Effect::LookAtLink { token, answer })
+            .await
+    }
+
+    /// Resets the account of the mailed link `token` to a new one under
+    /// `password`, as signing up makes one, then shows its recovery code as
+    /// after signing up. What the device kept is cleared, as by a sign-out,
+    /// once lexe.bot has answered; until then, and if the reset fails, it
+    /// stays as it was. Fails without the lease, which `use_here` takes.
+    pub async fn reset(
+        &self,
+        token: Secret,
+        password: Secret,
+    ) -> Result<(), ErrorView> {
+        self.ask(|answer| Effect::Reset {
+            token,
+            password,
+            answer,
+        })
+        .await
+    }
+
+    /// Stops the renewal of the plan of the mailed link `token`'s account:
+    /// gives the renewal now.
+    pub async fn stop_renewal(
+        &self,
+        token: Secret,
+    ) -> Result<RenewalView, ErrorView> {
+        self.ask(|answer| Effect::StopRenewal { token, answer })
+            .await
+    }
+
+    /// Runs the effect that `effect` makes, and awaits its answer.
+    async fn ask<T>(
+        &self,
+        effect: impl FnOnce(Answer<T>) -> Effect,
+    ) -> Result<T, ErrorView> {
+        let (answer, answered) = oneshot::channel();
+        self.inner.backend.run(&self.inner, effect(answer));
+        let stopped = ErrorView::new(ErrorKind::Other, "Stopped");
+        answered.await.unwrap_or(Err(stopped))
     }
 }
 

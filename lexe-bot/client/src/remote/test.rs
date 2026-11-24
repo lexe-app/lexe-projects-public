@@ -23,18 +23,19 @@ use lexe_bot_core::{
         ConnectStarted, ConnectState as FlowState, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeleteAccountRequest,
         DeletedDesktop, EmailRequest, ErrorData, ErrorResponse, FlowResponse,
-        HomeConfig, HomeStatus, LiveStart, LogEntry, LoginCodeRequest,
+        HomeConfig, HomeStatus, LinkPurpose as WireLinkPurpose, LinkRequest,
+        LinkResponse, LiveStart, LogEntry, LoginCodeRequest,
         LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
         LoginStartResponse, MailedCode, NwcCompleteRequest, NwcPasteRequest,
         NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
         PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
-        ReadResponse, RemoveEmailRequest, SealedRecord, SetEmailRequest,
-        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
-        SignupResponse, TokenMessage, TopUpRequest,
-        WalletKind as WireWalletKind, WalletStanding as WireStanding,
-        WalletStatus,
+        ReadResponse, RemoveEmailRequest, Renewal, ResetResponse,
+        ResetStartRequest, SealedRecord, SetEmailRequest, SetPasswordRequest,
+        SignedPayload, SignedRequest, SignupCodeRequest, SignupResponse,
+        TokenMessage, TopUpRequest, WalletKind as WireWalletKind,
+        WalletStanding as WireStanding, WalletStatus,
     },
     ids::{
         AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
@@ -125,11 +126,12 @@ use crate::{
         CodeTask, ComputerView, ConnectBy, ConnectState, ConnectView,
         ConnectableView, ConnectionProvider, ConnectionState, CreditKind,
         DeletionState, DepositView, EmailChange, ErrorKind, ErrorView, Grant,
-        HomeConnectView, HomeState, MissedView, NextComputer, NotKeptReason,
-        NwcWallet, PairingState, PayMethod, PaymentState, PlanAction,
-        PortalView, RenewsBy, RunView, ScheduleView, SendMode, SessionStep,
-        SessionTask, SessionView, SyncState, TurnOutcome, WaitingView,
-        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
+        HomeConnectView, HomeState, LinkPurpose, MissedView, NextComputer,
+        NotKeptReason, NwcWallet, PairingState, PayMethod, PaymentState,
+        PlanAction, PortalView, RenewalView, RenewsBy, RunView, ScheduleView,
+        SendMode, SessionStep, SessionTask, SessionView, SyncState,
+        TurnOutcome, WaitingView, WakeStep, WalletKind, WalletStanding,
+        WalletView, WhyOut,
     },
 };
 
@@ -321,6 +323,10 @@ struct Servers {
     fail_makes: u32,
     /// Loses the answer to the next sign-up, which goes through.
     lose_signup_answer: bool,
+    /// The links mailed, oldest first.
+    links: Vec<FakeLink>,
+    /// Loses the answer to the next reset, which goes through.
+    lose_reset_answer: bool,
     /// What the relay proves of the host's release, and Intel's collateral
     /// with it: `fake`, and none, unless set.
     trust: Option<Value>,
@@ -397,6 +403,14 @@ struct FakeAccount {
     email: Option<String>,
 }
 
+/// A mailed link, as lexe.bot keeps it: it works once.
+struct FakeLink {
+    token: String,
+    purpose: WireLinkPurpose,
+    account: AccountNumber,
+    used: bool,
+}
+
 /// A mailed code's flow, as lexe.bot keeps it.
 struct MailFlow {
     purpose: MailPurpose,
@@ -468,6 +482,10 @@ impl Servers {
             (Method::Post, "/v1/login/start") => self.login_start(&body),
             (Method::Post, "/v1/login/code") => self.login_code(&body),
             (Method::Post, "/v1/login/finish") => self.login_finish(&body),
+            (Method::Post, "/v1/reset/start") => self.reset_start(&body),
+            (Method::Post, "/v1/reset/look") => self.look_at_link(&body, now),
+            (Method::Post, "/v1/reset/renewal") => self.stop_renewal(&body),
+            (Method::Post, "/v1/reset") => self.reset(&body, now),
             (Method::Post, "/v1/account/email/code") =>
                 self.email_code(bearer, &body),
             (Method::Put, "/v1/account/email") => self.set_email(bearer, &body),
@@ -692,6 +710,114 @@ impl Servers {
             },
         );
         Ok(json!(SignupResponse { account: number }))
+    }
+
+    /// Mails a reset link and a renewal link for the account that signs in
+    /// with the address, if any, and answers the same either way.
+    fn reset_start(&mut self, body: &[u8]) -> Answer {
+        let email = normalized(&parse::<ResetStartRequest>(body)?.email)?;
+        if let Some((account, _)) = self.email_account(&email) {
+            let purposes =
+                [WireLinkPurpose::Reset, WireLinkPurpose::StopRenewal];
+            for purpose in purposes {
+                self.links.push(FakeLink {
+                    token: format!("link-{}", self.links.len()),
+                    purpose,
+                    account,
+                    used: false,
+                });
+            }
+        }
+        Ok(json!({}))
+    }
+
+    fn look_at_link(&mut self, body: &[u8], now: u64) -> Answer {
+        let token = parse::<LinkRequest>(body)?.token;
+        let link = self.live_link(&token, None)?;
+        let (purpose, account) = (link.purpose, link.account);
+        let renewal =
+            (purpose == WireLinkPurpose::StopRenewal).then(|| self.renewal());
+        Ok(json!(LinkResponse {
+            purpose,
+            account,
+            expires_at: now + 60 * 60,
+            renewal,
+        }))
+    }
+
+    fn stop_renewal(&mut self, body: &[u8]) -> Answer {
+        let token = parse::<LinkRequest>(body)?.token;
+        let purpose = Some(WireLinkPurpose::StopRenewal);
+        self.live_link(&token, purpose)?.used = true;
+        if let Some(plan) = &mut self.plan {
+            plan.renews = false;
+            plan.renews_by = None;
+        }
+        Ok(json!(self.renewal()))
+    }
+
+    /// Gives the reset link's account the new secret, as lexe.bot does:
+    /// first the refusals of a sign-up's key, then of the link.
+    fn reset(&mut self, body: &[u8], now: u64) -> Answer {
+        let signed = parse::<SignedRequest>(body)?;
+        let Ok(SignedPayload::Reset(reset)) = signed.verify(now) else {
+            return Err(refused(400, BotErrorKind::BadSignedRequest, "reset"));
+        };
+        if self.accounts.values().any(|account| account.pk == reset.pk) {
+            let kind = BotErrorKind::AccountExists;
+            return Err(refused(409, kind, "The key has an account"));
+        }
+        let purpose = Some(WireLinkPurpose::Reset);
+        let link = self.live_link(&reset.token, purpose)?;
+        link.used = true;
+        let number = link.account;
+
+        let account = self.accounts.get_mut(&number).unwrap();
+        account.kdf = reset.kdf;
+        account.auth_hash = reset.auth_secret.sha256();
+        account.sealed_seed = reset.sealed_seed;
+        self.reset_account(number, reset.pk, now);
+        let cloud = reset.cloud.expect("A cloud home");
+        let CloudPayload::SponsorGrant(grant) =
+            cloud.grant.verify(now).expect("A signed grant")
+        else {
+            panic!("Not a grant");
+        };
+        self.cloud_user = Some(grant.user_pk);
+        self.homes
+            .retain(|home, _| self.owners.get(home) != Some(&number));
+        self.owners.retain(|_, owner| *owner != number);
+        Ok(json!(ResetResponse {
+            account: number,
+            epoch: self.epochs.read,
+            reset_at: now,
+        }))
+    }
+
+    /// The link of `token`, for `purpose` if set, unless it was used; else
+    /// `LinkGone`.
+    fn live_link(
+        &mut self,
+        token: &str,
+        purpose: Option<WireLinkPurpose>,
+    ) -> Result<&mut FakeLink, (u16, ErrorResponse)> {
+        let live = self.links.iter_mut().find(|link| {
+            link.token == token
+                && !link.used
+                && purpose.is_none_or(|purpose| link.purpose == purpose)
+        });
+        live.ok_or_else(|| {
+            let msg = "This link has expired or was already used.";
+            refused(404, BotErrorKind::LinkGone, msg)
+        })
+    }
+
+    /// The plan's renewal, as a link's page shows it.
+    fn renewal(&self) -> Renewal {
+        Renewal {
+            renews: self.plan.as_ref().is_some_and(|plan| plan.renews),
+            paid_until: self.plan.as_ref().map(|plan| plan.paid_until),
+        }
     }
 
     fn login_start(&mut self, body: &[u8]) -> Answer {
@@ -2659,6 +2785,10 @@ impl Platform for TestPlatform {
                 servers.lose_signup_answer = false;
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
+            if url.ends_with("/v1/reset") && servers.lose_reset_answer {
+                servers.lose_reset_answer = false;
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
             if url.ends_with("/v1/account/delete") && servers.lose_delete_answer
             {
                 servers.lose_delete_answer = false;
@@ -3134,17 +3264,7 @@ async fn sign_in_elsewhere_with(
     number: AccountNumber,
     config: Config,
 ) -> (Client, Watch, Arc<TestPlatform>) {
-    let platform = Arc::new(TestPlatform {
-        native: NativePlatform::new(Handle::current()),
-        servers: platform.servers.clone(),
-        full: AtomicBool::new(false),
-        leases: Arc::default(),
-        clearing: Clearing::default(),
-        tabs: OtherTabs::default(),
-        written: Mutex::default(),
-        late_appends: Mutex::default(),
-        held_load: Mutex::default(),
-    });
+    let platform = another_device(platform);
     let client = Client::new(config, platform.clone());
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
@@ -3154,6 +3274,21 @@ async fn sign_in_elsewhere_with(
     });
     watch.until("ready", Watch::ready).await;
     (client, watch, platform)
+}
+
+/// Another device's platform, of the same servers.
+fn another_device(platform: &TestPlatform) -> Arc<TestPlatform> {
+    Arc::new(TestPlatform {
+        native: NativePlatform::new(Handle::current()),
+        servers: platform.servers.clone(),
+        full: AtomicBool::new(false),
+        leases: Arc::default(),
+        clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
+        written: Mutex::default(),
+        late_appends: Mutex::default(),
+        held_load: Mutex::default(),
+    })
 }
 
 /// How long a test waits for what it expects before it fails. A wait ends
@@ -3589,6 +3724,207 @@ async fn forgets_an_account_reset_elsewhere() {
         let _ = socket.try_send(reset_close(AT));
     }
     watch.until("closed relay", reset()).await;
+}
+
+/// lexe.bot mails links for an address only if an account has it, and a
+/// link says what it does until it is used, once. A reset gives the
+/// account new keys under the new password, shown with a new recovery
+/// code, and its log starts again, of the next epoch, with the cloud
+/// home's record alone; the device keeps the account's email once it reads
+/// it. A renewal link stops the plan's renewal.
+#[tokio::test]
+async fn resets_an_account_by_a_mailed_link() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let (code, number) =
+        signed_up_with_email(&client, &platform, &mut watch).await;
+    platform.servers().plan = Some(active_plan(true));
+    let kind = |e: ErrorView| e.kind;
+    let gone = Some(ErrorKind::LinkGone);
+    let look = |token: &str| client.look_at_link(Secret::new(token));
+
+    // Asked for an address no account has, or one that isn't one.
+    let ask = |email: &str| client.ask_reset(email.to_owned());
+    assert_eq!(ask("nobody@example.com").await, Ok(()));
+    assert_eq!(ask("nobody").await.map_err(kind), Err(ErrorKind::Email));
+    assert!(platform.servers().links.is_empty());
+    ask(EMAIL).await.unwrap();
+    let [reset, renewal] = {
+        let servers = platform.servers();
+        let token = |i: usize| servers.links[i].token.clone();
+        [token(0), token(1)]
+    };
+
+    // Looked at twice, the reset link is still good.
+    for _ in 0..2 {
+        let link = look(&reset).await.unwrap();
+        assert_eq!(link.purpose, LinkPurpose::Reset);
+        assert_eq!((link.account, link.renewal), (number.to_string(), None));
+    }
+    assert_eq!(look("unknown").await.err().map(kind), gone);
+
+    // The renewal link.
+    let link = look(&renewal).await.unwrap();
+    assert_eq!(link.purpose, LinkPurpose::StopRenewal);
+    let renews = RenewalView {
+        renews: true,
+        paid_until: Some(1_802_592_000),
+    };
+    assert_eq!(link.renewal, Some(renews));
+    let stop = || client.stop_renewal(Secret::new(&renewal));
+    let stopped = RenewalView {
+        renews: false,
+        ..renews
+    };
+    assert_eq!(stop().await, Ok(stopped));
+    assert!(!platform.servers().plan.as_ref().unwrap().renews);
+    assert_eq!(stop().await.err().map(kind), gone);
+    assert_eq!(look(&renewal).await.err().map(kind), gone);
+
+    // The reset.
+    let password = || Secret::new("a brand new passphrase, quite long");
+    client.reset(Secret::new(&reset), password()).await.unwrap();
+    watch
+        .until("the new code", |w| match &w.session {
+            Some(SessionView::RecoveryCode {
+                account, code: new, ..
+            }) => *account == number.to_string() && *new != code,
+            _ => false,
+        })
+        .await;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+    assert_eq!(platform.servers().epochs.read, 1);
+    log_holds(&platform, number, 1).await;
+    let kept = async || kept_email(&platform).await.as_deref() == Some(EMAIL);
+    poll_until("the email kept", kept).await;
+    poll_until("the home's record seen", async || {
+        let made = platform.native.load(Ctx::MADE_HOME.to_owned()).await;
+        made.unwrap().is_none()
+    })
+    .await;
+    assert_eq!(platform.servers().logs[&number].len(), 1);
+    let used = client.reset(Secret::new(&reset), password()).await;
+    assert_eq!(used.err().map(kind), gone);
+
+    // The new password signs in.
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    client.dispatch(Intent::SignIn {
+        name: number.to_string(),
+        password: password(),
+    });
+    watch.until("signed in", Watch::ready).await;
+}
+
+/// A reset whose answer was lost after it went through is finished by the
+/// same password, sent again, which finds it done. The device, locked on
+/// another account, keeps that account until lexe.bot answers, and then
+/// keeps the reset account in its place; the log gets the cloud home's
+/// record once, after the replica reads the log's epoch. The account's
+/// other device is told of the reset.
+#[tokio::test]
+async fn finishes_a_reset_whose_answer_was_lost() {
+    let (owner, platform) = client();
+    let mut owner_watch = Watch::new(&owner);
+    let (_, number) =
+        signed_up_with_email(&owner, &platform, &mut owner_watch).await;
+    let device = another_device(&platform);
+    let client = Client::new(config(), device.clone());
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    client.dispatch(Intent::Lock);
+    watch
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { .. }))
+        })
+        .await;
+    let kept = || device.native.load("account".to_owned());
+    let held = kept().await.unwrap();
+
+    client.ask_reset(EMAIL.to_owned()).await.unwrap();
+    let token = Secret::new(&platform.servers().links[0].token);
+    let password = || Secret::new("a brand new passphrase, quite long");
+    platform.servers().lose_reset_answer = true;
+    let lost = client.reset(token.clone(), password()).await;
+    assert_eq!(lost.map_err(|e| e.kind), Err(ErrorKind::Network));
+    assert_eq!(kept().await.unwrap(), held);
+    owner_watch
+        .until("told", |w| w.signed_out_with(ErrorKind::AccountReset))
+        .await;
+
+    client.reset(token, password()).await.unwrap();
+    watch
+        .until("the code", |w| match &w.session {
+            Some(SessionView::RecoveryCode { account, .. }) =>
+                *account == number.to_string(),
+            _ => false,
+        })
+        .await;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+    log_holds(&platform, number, 1).await;
+    poll_until("the home's record seen", async || {
+        let made = device.native.load(Ctx::MADE_HOME.to_owned()).await;
+        made.unwrap().is_none()
+    })
+    .await;
+    assert_eq!(platform.servers().logs[&number].len(), 1);
+}
+
+/// Where two clients of one device's storage can hold the lease at once, a
+/// reset in one ends the other's session alone: the other reads, just
+/// before it would clear, that the device keeps an account other than the
+/// one it opened, so it shows the reset account and clears nothing.
+#[tokio::test]
+async fn keeps_an_account_reset_by_another_client() {
+    let (first, platform) = client();
+    let mut first_watch = Watch::new(&first);
+    let (_, number) =
+        signed_up_with_email(&first, &platform, &mut first_watch).await;
+    first_watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    let tab = Arc::new(TestPlatform {
+        native: platform.native.clone(),
+        servers: platform.servers.clone(),
+        full: AtomicBool::new(false),
+        leases: Arc::default(),
+        clearing: Clearing::default(),
+        tabs: OtherTabs::default(),
+        written: Mutex::default(),
+        late_appends: Mutex::default(),
+        held_load: Mutex::default(),
+    });
+    let second = Client::new(config(), tab);
+    let mut second_watch = Watch::new(&second);
+    second_watch.until("ready", Watch::ready).await;
+
+    // The first client's read before its clear waits for the reset.
+    let (asked, release) = platform.hold_load(Ctx::ACCOUNT);
+    second.ask_reset(EMAIL.to_owned()).await.unwrap();
+    let token = Secret::new(&platform.servers().links[0].token);
+    let password = Secret::new("a brand new passphrase, quite long");
+    second.reset(token, password).await.unwrap();
+    tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+    drop(release);
+
+    // It ends its session, and opens the account anew.
+    let reconnecting = Cell::new(false);
+    first_watch
+        .until("open again", |w| {
+            assert!(!w.signed_out_with(ErrorKind::AccountReset), "Cleared");
+            let sync = w.sync();
+            if sync == Some(&SyncState::Connecting) {
+                reconnecting.set(true);
+            }
+            reconnecting.get() && sync == Some(&SyncState::Live)
+        })
+        .await;
+    let kept = platform.native.load(Ctx::ACCOUNT.to_owned()).await.unwrap();
+    let kept = serde_json::from_slice::<StoredAccount>(&kept.unwrap());
+    let reset = platform.servers().accounts[&number].sealed_seed.clone();
+    assert!(kept.unwrap().sealed_seed == reset);
 }
 
 /// A device that locks keeps a deleted account until it unlocks: lexe.bot's
@@ -8295,6 +8631,40 @@ async fn sets_and_removes_the_email() {
     poll_until("forgotten", async || kept(None).await).await;
     let number = *platform.servers().owners.values().next().unwrap();
     assert_eq!(platform.servers().accounts[&number].email, None);
+}
+
+/// An email that another device sets is kept here too once this device
+/// reads the account, so that its next unlock shows it.
+#[tokio::test]
+async fn keeps_an_email_set_elsewhere() {
+    let (_client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
+    other.dispatch(Intent::SetEmail {
+        email: EMAIL.to_owned(),
+    });
+    other_watch
+        .until("the code mailed", |w| match &w.session {
+            Some(SessionView::Ready { account }) => matches!(
+                account.email_change,
+                Some(EmailChange::AwaitingCode { .. })
+            ),
+            _ => false,
+        })
+        .await;
+    other.dispatch(Intent::ConfirmEmail {
+        code: Secret::new(platform.servers().code_for(EMAIL)),
+        password: Secret::new(PASSWORD),
+    });
+    other_watch
+        .until("set", |w| email_of(w) == Some(Some(EMAIL)))
+        .await;
+
+    watch
+        .until("shown here", |w| email_of(w) == Some(Some(EMAIL)))
+        .await;
+    let kept = async || kept_email(&platform).await.as_deref() == Some(EMAIL);
+    poll_until("kept here", kept).await;
 }
 
 /// Waking the cloud home provisions its host with the `lexe-bot` service.

@@ -46,11 +46,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     account::{AccountState, Paying},
-    client::{Account, Backend, Client, Effect, Inner, Session, State},
+    client::{Account, Answer, Backend, Client, Effect, Inner, Session, State},
     config::Config,
-    intent::Intent,
+    intent::{Intent, Secret},
     keys::{Device, Keys},
-    platform::{BoxFuture, DEVICE_SECRET, Lease, Platform, PlatformError},
+    platform::{
+        BoxFuture, DEVICE_SECRET, Lease, MaybeSendSync, Platform, PlatformError,
+    },
     remote::{
         accounts::{AwaitingCode, EmailFlow},
         http::{ApiError, Http, Server},
@@ -147,11 +149,26 @@ struct Shared {
 /// What the task that runs the account's intents does, in turn.
 enum Job {
     Intent(Intent),
+    /// Resets the account of the mailed link `token`, and answers.
+    Reset {
+        token: Secret,
+        password: Secret,
+        answer: Answer<()>,
+    },
     /// Another client asked for the lease.
     Release,
     /// lexe.bot said that the unlocked account `epoch` names was deleted or
     /// reset, which `notice` tells the user.
-    Gone { epoch: u64, notice: ErrorView },
+    Gone {
+        epoch: u64,
+        notice: ErrorView,
+    },
+    /// A read of the unlocked account `epoch` names found `email` as its
+    /// email, which the device keeps unless it has it.
+    KeepEmail {
+        epoch: u64,
+        email: Option<String>,
+    },
     /// lexe.bot said that this client is too old, in these words.
     UpdateRequired(String),
     /// Another client opened what this device keeps in a newer layout.
@@ -274,9 +291,19 @@ impl Backend for Remote {
             while let Some(job) = queued.next().await {
                 match job {
                     Job::Intent(intent) => ctx.account(intent).await,
+                    Job::Reset {
+                        token,
+                        password,
+                        answer,
+                    } => {
+                        let reset = ctx.reset_account(token, password).await;
+                        let _ = answer.send(reset.map_err(|e| e.view()));
+                    }
                     Job::Release => ctx.release().await,
                     Job::Gone { epoch, notice } =>
                         ctx.forget_gone(epoch, notice).await,
+                    Job::KeepEmail { epoch, email } =>
+                        ctx.keep_read_email(epoch, email).await,
                     // Nothing more runs until the client starts again.
                     Job::UpdateRequired(message) =>
                         return ctx.update_required(message).await,
@@ -288,24 +315,48 @@ impl Backend for Remote {
 
     fn run(&self, inner: &Arc<Inner>, effect: Effect) {
         let ctx = self.ctx(inner);
-        if let Effect::Account(intent) = effect {
-            let mut shared = ctx.lock();
-            // A lock or a sign-out overtakes at once any attempt under way,
-            // which stops at its next step; it then runs after it.
-            if matches!(intent, Intent::Lock | Intent::SignOut) {
-                shared.epoch += 1;
+        let effect = match effect {
+            Effect::Account(intent) => return ctx.queue(Job::Intent(intent)),
+            Effect::Reset {
+                token,
+                password,
+                answer,
+            } => {
+                let job = Job::Reset {
+                    token,
+                    password,
+                    answer,
+                };
+                return ctx.queue(job);
             }
-            if let Some(intents) = &shared.intents {
-                let _ = intents.unbounded_send(Job::Intent(intent));
+            // These ask for no account, so no session ends them.
+            Effect::AskReset { email, answer } => {
+                let asker = ctx.clone();
+                let ask = async move { asker.ask_reset(email).await };
+                return ctx.answer(answer, Box::pin(ask));
             }
-            return;
-        }
+            Effect::LookAtLink { token, answer } => {
+                let asker = ctx.clone();
+                let ask = async move { asker.look_at_link(&token).await };
+                return ctx.answer(answer, Box::pin(ask));
+            }
+            Effect::StopRenewal { token, answer } => {
+                let asker = ctx.clone();
+                let ask = async move { asker.stop_renewal(&token).await };
+                return ctx.answer(answer, Box::pin(ask));
+            }
+            effect => effect,
+        };
 
         // The rest are the unlocked account's.
         let unlocked = ctx.lock().unlocked.clone();
         let ctx = ctx.with_me(unlocked);
         let task: BoxFuture<'static, ()> = match effect {
-            Effect::Account(_) => unreachable!("Run above"),
+            Effect::Account(_)
+            | Effect::Reset { .. }
+            | Effect::AskReset { .. }
+            | Effect::LookAtLink { .. }
+            | Effect::StopRenewal { .. } => unreachable!("Run above"),
             Effect::Wake(home) => {
                 // The user's own wake asks again, whatever was refused.
                 ctx.update_account(|account| account.state.refused_wake = None);
@@ -437,6 +488,30 @@ impl Ctx {
     fn jittered(backoff: Duration) -> Duration {
         let half = backoff / 2;
         half + half.mul_f64(SysRng::new().gen_f64())
+    }
+
+    /// Queues `job` for the task that runs the account's intents in turn.
+    fn queue(&self, job: Job) {
+        let mut shared = self.lock();
+        // A lock or a sign-out overtakes at once any attempt under way,
+        // which stops at its next step; it then runs after it.
+        if matches!(job, Job::Intent(Intent::Lock | Intent::SignOut)) {
+            shared.epoch += 1;
+        }
+        if let Some(intents) = &shared.intents {
+            let _ = intents.unbounded_send(job);
+        }
+    }
+
+    /// Spawns `ask`, then sends its answer to `answer`.
+    fn answer<T: MaybeSendSync + 'static>(
+        &self,
+        answer: Answer<T>,
+        ask: BoxFuture<'static, Result<T, ErrorView>>,
+    ) {
+        self.spawn_guarded(Box::pin(async move {
+            let _ = answer.send(ask.await);
+        }));
     }
 
     // --- The lease --- //

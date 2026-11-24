@@ -6,7 +6,7 @@
 use std::fmt;
 
 use lexe_bot_core::{
-    api::{ModelPrice, ModelsResponse},
+    api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
     session::DiskUse,
 };
 use serde::{Deserialize, Serialize};
@@ -727,6 +727,67 @@ pub enum ErrorKind {
     Network,
     /// Anything else.
     Other,
+}
+
+// --- Mailed links --- //
+
+/// What a link mailed to reset an account does, for its page to show before
+/// it is used.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct LinkView {
+    pub purpose: LinkPurpose,
+    /// The account's number, as `1234 567 894`.
+    pub account: String,
+    /// When the link stops working, in unix seconds.
+    pub expires_at: u64,
+    /// For a `stop_renewal` link: the plan's renewal now.
+    pub renewal: Option<RenewalView>,
+}
+
+/// What a mailed link does.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LinkPurpose {
+    /// Resets the account, by `reset`.
+    Reset,
+    /// Stops the plan's renewal, by `stop_renewal`.
+    StopRenewal,
+}
+
+/// Whether an account's plan renews, and until when it is paid for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct RenewalView {
+    /// False also for an account that never had a plan: nothing renews.
+    pub renews: bool,
+    /// When the months paid for end, in unix seconds, if the account has
+    /// had a plan.
+    pub paid_until: Option<u64>,
+}
+
+impl LinkView {
+    pub(crate) fn of(link: LinkResponse) -> Self {
+        Self {
+            purpose: match link.purpose {
+                api::LinkPurpose::Reset => LinkPurpose::Reset,
+                api::LinkPurpose::StopRenewal => LinkPurpose::StopRenewal,
+            },
+            account: link.account.to_string(),
+            expires_at: link.expires_at,
+            renewal: link.renewal.map(RenewalView::of),
+        }
+    }
+}
+
+impl RenewalView {
+    pub(crate) fn of(renewal: Renewal) -> Self {
+        Self {
+            renews: renewal.renews,
+            paid_until: renewal.paid_until,
+        }
+    }
 }
 
 // --- Chats --- //
