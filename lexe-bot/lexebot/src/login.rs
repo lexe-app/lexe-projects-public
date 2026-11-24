@@ -850,7 +850,7 @@ mod helpers {
             Backend::new(&config.backend_url, secret.derive_agent_key_pair());
         // It only reads, so it signs nothing.
         let unused = HomeKey::from_rng(&mut SysRng::new());
-        let log = HomeLog::open(
+        let log = HomeLog::new(
             WriterId::from(id),
             unused,
             secret.derive_log_key(),
@@ -858,9 +858,8 @@ mod helpers {
             Arc::new(agent),
             None,
             Limits::default(),
-        )
-        .await
-        .context("Failed to read the log")?;
+        );
+        log.catch_up().await.context("Failed to read the log")?;
         Ok((log.epoch(), log.read(|model| model.home(&id).cloned())))
     }
 

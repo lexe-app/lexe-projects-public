@@ -268,12 +268,12 @@ impl HomeLog {
     pub const CHANGED_LOG: &str =
         "The server's log differs from what this home last read";
 
-    /// Reads the log from the replica, if any, and then the backend, as
-    /// writer `me`, which signs with `signer`. A home with a replica halts
-    /// once it read more than `limits.max_unauthentic` records that no
-    /// writer signed, or that don't open, or a log that would make its
-    /// replica pass `limits.max_replica_bytes`.
-    pub async fn open(
+    /// The log as the replica, if any, has it, as writer `me`, which signs
+    /// with `signer`. [`Self::catch_up`] reads on from the backend. A home
+    /// with a replica halts once it read more than `limits.max_unauthentic`
+    /// records that no writer signed, or that don't open, or a log that
+    /// would make its replica pass `limits.max_replica_bytes`.
+    pub fn new(
         me: WriterId,
         signer: HomeKey,
         key: LogKey,
@@ -281,7 +281,7 @@ impl HomeLog {
         backend: Arc<Backend>,
         replica: Option<Replica>,
         limits: Limits,
-    ) -> Result<Arc<Self>, BackendError> {
+    ) -> Arc<Self> {
         let Limits {
             max_unauthentic,
             max_replica_bytes,
@@ -321,10 +321,7 @@ impl HomeLog {
                 }
             }
         }
-        // The backend must still have the last record the replica has, as
-        // the catch-up checks.
-        log.catch_up().await?;
-        Ok(Arc::new(log))
+        Arc::new(log)
     }
 
     /// Reads the model. `f` must not block.
@@ -1445,7 +1442,7 @@ mod test {
             let open = async || {
                 let backend =
                     Backend::new(&fake.url, agent.derive_agent_key_pair());
-                HomeLog::open(
+                let log = HomeLog::new(
                     WriterId::from_array([0x99; 16]),
                     HomeKey::from_rng(&mut SysRng::new()),
                     sample.log_key(),
@@ -1453,9 +1450,9 @@ mod test {
                     Arc::new(backend),
                     Some(Replica::open(&path).unwrap()),
                     Limits::default(),
-                )
-                .await
-                .unwrap()
+                );
+                log.catch_up().await.unwrap();
+                log
             };
             let name = &sample.name;
 

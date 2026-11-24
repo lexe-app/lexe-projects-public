@@ -410,7 +410,7 @@ impl Running {
 
         let pk = *home_key.public_key();
         let home_key_hex = hex::encode(home_key.expose_secret());
-        let log = HomeLog::open(
+        let log = HomeLog::new(
             WriterId::from(id),
             home_key,
             secret.derive_log_key(),
@@ -418,17 +418,16 @@ impl Running {
             backend.clone(),
             replica,
             limits,
-        )
-        .await;
-        let log = match log {
+        );
+        match log.catch_up().await {
             // A later release reset the log, which only an update follows,
             // so the home waits for one, idle.
             Err(error @ BackendError::OtherEpoch) =>
                 return Err(outdated(error.to_string()).await.into()),
-            log => log
+            caught_up => caught_up
                 .map_err(|e| helpers::failed_start(&backend, e))
                 .context("Failed to read the log")?,
-        };
+        }
         clock.reached(Step::CaughtUp);
         // The model drops what a home signs with a key its home record
         // doesn't name.
