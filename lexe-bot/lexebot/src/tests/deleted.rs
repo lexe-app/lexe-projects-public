@@ -56,7 +56,7 @@ async fn a_running_home_forgets_its_deleted_account() {
 
     world.backend.delete_account();
     tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
-    assert_eq!(world.backend.requests_after_gone(), 0);
+    assert_eq!(world.backend.sign_ins_after_gone(), 0);
     assert_forgotten(dir);
 }
 
@@ -80,7 +80,7 @@ async fn a_home_forgets_an_account_gone_before_it_starts() {
         Running::run(start, &wiring, future::pending())
             .await
             .unwrap();
-        assert_eq!(world.backend.requests_after_gone(), 1, "{reset}");
+        assert_eq!(world.backend.sign_ins_after_gone(), 1, "{reset}");
         assert_forgotten(dir);
     }
 }
@@ -105,7 +105,7 @@ async fn a_reset_account_is_joined_as_a_new_home() {
     let new = world.account.reset();
     world.backend.reset_account(new.keys(), RESET_AT);
     tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
-    assert_eq!(world.backend.requests_after_gone(), 0);
+    assert_eq!(world.backend.sign_ins_after_gone(), 0);
     assert_eq!(world.backend.appended(), appended);
     assert_forgotten(dir);
 
@@ -149,7 +149,7 @@ async fn either_close_tells_the_home() {
         let ran = tokio::time::timeout(PATIENCE, run).await;
         ran.unwrap_or_else(|_| panic!("Not told by {closed:?}"))
             .unwrap();
-        assert_eq!(world.backend.requests_after_gone(), 0, "{closed:?}");
+        assert_eq!(world.backend.sign_ins_after_gone(), 0, "{closed:?}");
         assert_forgotten(world.dir.path());
     }
 }
@@ -168,7 +168,7 @@ async fn a_cloud_home_forgets_nothing() {
 
     world.backend.delete_account();
     tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
-    assert_eq!(world.backend.requests_after_gone(), 0);
+    assert_eq!(world.backend.sign_ins_after_gone(), 0);
     assert_eq!(files(world.dir.path()), before);
 }
 
@@ -335,9 +335,7 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// Runs `run` until the home holds each of `sockets` open and has made each
-/// call of its start, failing if it ends first. From then on the home calls
-/// the backend only as something happens, so no call of its own is still on
-/// its way when a test deletes or resets the account.
+/// call of its start, failing if it ends first.
 pub(super) async fn until_idle(
     world: &World,
     run: &mut Pin<&mut impl Future<Output = anyhow::Result<Exit>>>,

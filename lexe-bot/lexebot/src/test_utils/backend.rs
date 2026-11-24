@@ -153,9 +153,9 @@ struct Fake {
     /// A route whose sockets the deletion leaves open, as if their close
     /// were lost.
     spared: Mutex<Option<Route>>,
-    /// How many requests came once the account was deleted, or with a key or
-    /// token of before its reset.
-    after_gone: AtomicUsize,
+    /// How many sign-ins came with a key that the account's deletion or
+    /// reset refuses.
+    gone_sign_ins: AtomicUsize,
     /// Whether `/v1/auth` refuses every key as one no account has, as a
     /// deleted account's once its keys are dropped.
     refuse_keys: AtomicBool,
@@ -312,7 +312,7 @@ impl FakeBackend {
             clients: Mutex::new(BTreeSet::new()),
             gone: watch::channel(None).0,
             spared: Mutex::new(None),
-            after_gone: AtomicUsize::new(0),
+            gone_sign_ins: AtomicUsize::new(0),
             refuse_keys: AtomicBool::new(false),
             refused_keys: watch::channel(0).0,
             password: Mutex::new(None),
@@ -467,16 +467,21 @@ impl FakeBackend {
     }
 
     /// Deletes the account, but leaves `route`'s sockets open, as if their
-    /// close were lost.
+    /// close were lost, and answers requests but sign-ins as before, so that
+    /// only the other route's close tells the home.
     pub fn delete_account_sparing(&self, route: Route) {
         *self.state.spared.lock().unwrap() = Some(route);
         self.delete_account();
     }
 
-    /// How many requests came once the account was deleted, or with a key
-    /// or token of before its reset.
-    pub fn requests_after_gone(&self) -> usize {
-        self.state.after_gone.load(Ordering::SeqCst)
+    /// How many sign-ins came with a key that the account's deletion or
+    /// reset refuses. Once a home learns that its account is gone, it asks
+    /// nothing more with the token it holds, so anything more it asks
+    /// starts with a sign-in. What it asked with that token before it
+    /// learned, as while a close was on its way, proves nothing and isn't
+    /// counted.
+    pub fn sign_ins_after_gone(&self) -> usize {
+        self.state.gone_sign_ins.load(Ordering::SeqCst)
     }
 
     /// Whether to refuse every key at `/v1/auth` with 404, as one no account
@@ -966,10 +971,11 @@ fn error(status: StatusCode, kind: BotErrorKind) -> Response {
 
 // --- Routes --- //
 
-/// Once the account is deleted, counts each request, and answers 410
-/// `AccountDeleted` but to the password's two steps and to the sockets,
-/// which close themselves. Once it is reset, does so to each request with a
-/// token of before.
+/// Once the account is deleted, answers 410 `AccountDeleted` but to
+/// sign-ins, which `auth` refuses by their key, to the password's two steps
+/// and to the sockets, which close themselves. Once it is reset, does so to
+/// each request with a token of before. A deletion that spares a route
+/// passes every request on.
 async fn gone(
     State(fake): State<Arc<Fake>>,
     request: Request,
@@ -977,10 +983,11 @@ async fn gone(
 ) -> Response {
     let client = request.headers().get(version::HEADER);
     fake.heard(client.map(|client| client.to_str().unwrap().to_owned()));
-    if let Some(error) = fake.refusal(bearer(request.headers())) {
-        fake.after_gone.fetch_add(1, Ordering::SeqCst);
+    let spares = fake.spared.lock().unwrap().is_some();
+    if !spares && let Some(error) = fake.refusal(bearer(request.headers())) {
         let path = request.uri().path();
-        let open = path.starts_with("/v1/login/")
+        let open = path == "/v1/auth"
+            || path.starts_with("/v1/login/")
             || path == "/v1/log/live"
             || path.starts_with("/v1/relay/");
         if !open {
@@ -1003,7 +1010,7 @@ async fn auth(
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
     }
     if let Some(error) = fake.key_refusal(&request.pk) {
-        fake.after_gone.fetch_add(1, Ordering::SeqCst);
+        fake.gone_sign_ins.fetch_add(1, Ordering::SeqCst);
         return gone_answer(error);
     }
     let token = fake.mint_token();

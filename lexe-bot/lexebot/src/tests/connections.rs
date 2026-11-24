@@ -97,7 +97,7 @@ async fn a_reset_revokes_the_tokens_held() {
     tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
     assert!(!google.is_live(&ada.refresh_token));
     assert_eq!(google.revocations(), 1);
-    assert_eq!(world.backend.requests_after_gone(), 0);
+    assert_eq!(world.backend.sign_ins_after_gone(), 0);
     assert_eq!(world.backend.appended(), appended);
     assert_eq!(world.backend.vault_puts(), puts);
 }
