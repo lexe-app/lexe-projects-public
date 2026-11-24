@@ -181,9 +181,17 @@ pub enum Intent {
     Focus {
         chat: Option<String>,
     },
-    /// The first keystroke in the composer: the home warms the model's
-    /// cache for `chat`.
+    /// A keystroke that changed the composer's text, in `chat` or a new
+    /// chat's. A cloud home that fell asleep wakes again, as for focus. The
+    /// first keystroke after each focus, send, or such a wake warms the
+    /// model's cache for `chat`.
     Typing {
+        chat: Option<String>,
+    },
+    /// A click or tap in the composer, which may have focus already, in
+    /// `chat` or a new chat's: a cloud home that fell asleep wakes again, as
+    /// for focus, and the next keystroke warms the model's cache.
+    Tap {
         chat: Option<String>,
     },
 

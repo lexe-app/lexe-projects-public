@@ -879,6 +879,13 @@ impl Ctx {
                 if let Some(chat) = watch.flatten() {
                     let _ = session.send(&ToHome::Watch { chat: Some(chat) });
                 }
+                // A keystroke's `typing` from while the session was closed.
+                let typing = self.update_account(|account| {
+                    account.state.take_held_typing(home)
+                });
+                if let Some(typing) = typing.flatten() {
+                    let _ = session.send(&typing);
+                }
             }
             ClientEvent::Message(message) => {
                 let idle = matches!(

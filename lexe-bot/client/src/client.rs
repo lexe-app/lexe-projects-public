@@ -812,10 +812,8 @@ impl Account {
                 (home, Some(chat), request)
             }
             Intent::Focus { chat } => {
-                let chat = chat.as_deref().map(|chat| state.known_chat(chat));
-                let chat = chat.transpose()?;
-                let home = chat.and_then(|chat| state.chat_home(&chat));
-                let Some(home) = home.or_else(|| state.new_chat_home()) else {
+                let composer = state.composer_home(chat.as_deref())?;
+                let Some((home, chat)) = composer else {
                     return Ok(Vec::new());
                 };
                 let message = ToHome::Focus { chat };
@@ -823,16 +821,32 @@ impl Account {
                 let ready = Effect::Ready { home, make: true };
                 return Ok(vec![session, ready]);
             }
-            // A new chat has nothing to warm yet.
-            Intent::Typing { chat: None } => return Ok(Vec::new()),
-            Intent::Typing { chat: Some(chat) } => {
-                let chat = state.known_chat(&chat)?;
-                if !state.take_typing() {
+            // A keystroke or a click shows the user at the composer, whose
+            // home may have fallen asleep under its focus. So a home known
+            // to be asleep wakes again, as for focus. Any other is left as
+            // it is, otherwise one whose wake failed, or whose state is
+            // unknown, would be woken at each keystroke.
+            Intent::Typing { chat } => {
+                let composer = state.composer_home(chat.as_deref())?;
+                let Some((home, chat)) = composer else {
                     return Ok(Vec::new());
-                }
-                let home = state.chat_home(&chat).expect("Known");
-                let message = ToHome::Typing { chat };
-                return Ok(vec![Effect::Session { home, message }]);
+                };
+                let wake = state
+                    .rewake(home)
+                    .then_some(Effect::Ready { home, make: true });
+                // A new chat has nothing to warm yet.
+                let typing =
+                    chat.and_then(|chat| state.take_typing(home, chat));
+                let typing =
+                    typing.map(|message| Effect::Session { home, message });
+                return Ok(wake.into_iter().chain(typing).collect());
+            }
+            Intent::Tap { chat } => {
+                let composer = state.composer_home(chat.as_deref())?;
+                let home = composer.map(|(home, _)| home);
+                let wake = home.filter(|&home| state.rewake(home));
+                let wake = wake.map(|home| Effect::Ready { home, make: true });
+                return Ok(wake.into_iter().collect());
             }
             Intent::SelectHome { home } => {
                 state.selected = Some(state.known_home(&home)?);

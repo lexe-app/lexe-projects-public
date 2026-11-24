@@ -11509,63 +11509,31 @@ fn lexebot_up(platform: &TestPlatform, client: &Client, home: HomeId) {
     );
 }
 
-/// A home hears `typing` once after each focus or send, however many the
-/// UI sends.
+/// A home online hears `typing` once after each focus or send, however many
+/// keystrokes the UI reports, and nothing of a click in the composer. Neither
+/// wakes it.
 #[tokio::test]
 async fn sends_typing_once_per_focus_or_send() {
-    let (client, platform) = client();
-    let mut watch = Watch::new(&client);
-    sign_up(&client, &mut watch).await;
-    let cloud = *platform.servers().homes.keys().next().unwrap();
-    watch.until("the cloud home", shows(cloud)).await;
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let chat = a_chat(&client, &platform, &mut watch, home).await;
+    let (received, _) = lexebot_heard(&platform, &client, home);
+    watch.until("online", online(home)).await;
+    let wakes = platform.servers().wakes;
 
-    let writer = Writer::of(&client);
-    let chat = lexe_bot_core::ids::ChatId::from_rng(&mut SysRng::new());
-    let body = Body::Chat {
-        chat,
-        home: cloud,
-        title: "Typed in".to_owned(),
-        model: None,
-        re: None,
-    };
-    writer.write(&mut platform.servers(), cloud.into(), body);
-    watch.until("the chat", |w| w.chats.len() == 1).await;
-    let received = Arc::new(Mutex::new(Vec::new()));
-    platform.servers().lexebots.insert(
-        cloud,
-        FakeLexebot {
-            psk: writer.agent.derive_session_psk(&cloud),
-            config: HomeSessionConfig {
-                home: cloud,
-                account_pk: *writer.account_key.public_key(),
-                paired: None,
-            },
-            code: None,
-            received: received.clone(),
-            sends: Arc::default(),
-        },
-    );
-    let online = |w: &Watch| {
-        let home = w.homes.iter().find(|h| h.id == cloud.to_string());
-        matches!(home.map(|h| &h.state), Some(HomeState::Online { .. }))
-    };
-    watch.until("online", online).await;
-
-    let typing = || Intent::Typing {
-        chat: Some(chat.to_string()),
-    };
-    client.dispatch(Intent::Focus {
-        chat: Some(chat.to_string()),
-    });
-    client.dispatch(typing());
-    client.dispatch(typing());
+    let id = Some(chat.to_string());
+    let typing = || client.dispatch(Intent::Typing { chat: id.clone() });
+    client.dispatch(Intent::Focus { chat: id.clone() });
+    typing();
+    client.dispatch(Intent::Tap { chat: id.clone() });
+    typing();
     client.dispatch(Intent::Send {
-        chat: Some(chat.to_string()),
+        chat: id.clone(),
         text: "Sent".to_owned(),
         model: None,
     });
-    client.dispatch(typing());
-    client.dispatch(typing());
+    typing();
+    typing();
     let expected = [
         ToHome::Focus { chat: Some(chat) },
         ToHome::Typing { chat },
@@ -11577,6 +11545,142 @@ async fn sends_typing_once_per_focus_or_send() {
     .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(*received.lock().unwrap(), expected);
+    assert_eq!(platform.servers().wakes, wakes);
+}
+
+/// A keystroke in the composer of a home that fell asleep under its focus
+/// wakes it again, once however many keystrokes follow during the wake. The
+/// home's cache went cold in its sleep, so it hears `typing` once more as its
+/// session opens, though the user typed before.
+#[tokio::test]
+async fn a_keystroke_wakes_a_home_asleep_under_focus() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let chat = a_chat(&client, &platform, &mut watch, home).await;
+    let id = Some(chat.to_string());
+    asleep_under_focus(&client, &platform, &mut watch, home, Some(chat)).await;
+
+    // Keystrokes as the wake starts, and while the server holds it.
+    let wakes = platform.servers().wakes;
+    platform.servers().hold_wakes = true;
+    let typing = || client.dispatch(Intent::Typing { chat: id.clone() });
+    for _ in 0..5 {
+        typing();
+    }
+    watch.until("waking", waking(home)).await;
+    for _ in 0..5 {
+        typing();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    platform.servers().hold_wakes = false;
+
+    servers_hold(&platform, "the wake", |s| s.wakes > wakes).await;
+    let (received, _) = lexebot_heard(&platform, &client, home);
+    watch.until("online", online(home)).await;
+    poll_until("typing", async || !received.lock().unwrap().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*received.lock().unwrap(), [ToHome::Typing { chat }]);
+    assert_eq!(platform.servers().wakes, wakes + 1);
+}
+
+/// A click in the focused composer of a home that fell asleep under that
+/// focus wakes it again. The home's cache went cold in its sleep, so a
+/// keystroke during the wake sends `typing` once more as its session opens,
+/// though the user typed before.
+#[tokio::test]
+async fn a_click_wakes_a_home_asleep_under_focus() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let chat = a_chat(&client, &platform, &mut watch, home).await;
+    let id = Some(chat.to_string());
+    asleep_under_focus(&client, &platform, &mut watch, home, Some(chat)).await;
+
+    let wakes = platform.servers().wakes;
+    client.dispatch(Intent::Tap { chat: id.clone() });
+    watch.until("waking", waking(home)).await;
+    client.dispatch(Intent::Typing { chat: id });
+
+    servers_hold(&platform, "the wake", |s| s.wakes > wakes).await;
+    let (received, _) = lexebot_heard(&platform, &client, home);
+    watch.until("online", online(home)).await;
+    poll_until("typing", async || !received.lock().unwrap().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*received.lock().unwrap(), [ToHome::Typing { chat }]);
+    assert_eq!(platform.servers().wakes, wakes + 1);
+}
+
+/// A keystroke or a click in a new chat's composer wakes the home new chats
+/// go to, once it fell asleep under that composer's focus.
+#[tokio::test]
+async fn a_new_chats_composer_wakes_the_home_new_chats_go_to() {
+    for intent in [Intent::Typing { chat: None }, Intent::Tap { chat: None }] {
+        let (client, platform, mut watch) = signed_up_with_credit().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        asleep_under_focus(&client, &platform, &mut watch, home, None).await;
+
+        let wakes = platform.servers().wakes;
+        client.dispatch(intent);
+        servers_hold(&platform, "the wake", |s| s.wakes == wakes + 1).await;
+    }
+}
+
+/// A chat that `home` wrote, once it shows.
+async fn a_chat(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+    home: HomeId,
+) -> ChatId {
+    let writer = Writer::of(client);
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let body = Body::Chat {
+        chat,
+        home,
+        title: "Typed in".to_owned(),
+        model: None,
+        re: None,
+    };
+    writer.write(&mut platform.servers(), home.into(), body);
+    let id = chat.to_string();
+    watch
+        .until("the chat", |w| w.chats.iter().any(|c| c.id == id))
+        .await;
+    chat
+}
+
+/// Focuses the composer in `chat`, or a new chat's, which wakes cloud home
+/// `home`, then puts its computer to sleep under that focus. In a chat, the
+/// user types before, which spends the focus's `typing`.
+async fn asleep_under_focus(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+    home: HomeId,
+    chat: Option<ChatId>,
+) {
+    let wakes = platform.servers().wakes;
+    let id = chat.map(|chat| chat.to_string());
+    client.dispatch(Intent::Focus { chat: id.clone() });
+    servers_hold(platform, "the focus's wake", |s| s.wakes > wakes).await;
+    let (received, _) = lexebot_heard(platform, client, home);
+    watch.until("online", online(home)).await;
+    if let Some(chat) = chat {
+        client.dispatch(Intent::Typing { chat: id });
+        let typed = [ToHome::Typing { chat }];
+        poll_until("typing", async || *received.lock().unwrap() == typed).await;
+    }
+
+    // The wake's host is placed, and the wake finds the session open.
+    servers_hold(platform, "placed", |s| s.placing == 0).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    {
+        let mut servers = platform.servers();
+        servers.lexebots.remove(&home);
+        servers.asleep = true;
+    }
+    watch
+        .until("asleep", state_is(home, HomeState::Asleep))
+        .await;
 }
 
 /// Brings `home`'s `lexebot` up; returns what its sessions receive, and

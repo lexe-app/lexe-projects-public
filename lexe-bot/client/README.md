@@ -344,7 +344,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `rename`, `set_model` | chat, title or model | `chats`, `chat`; wakes the chat's cloud home as `focus` does |
 | `delete` | chat | `chats` |
 | `approve` | chat, call, allow | the `approval` block: asked, answering, answered; wakes the chat's cloud home as `focus` does, which takes the answer once up |
-| `focus`, `typing` | chat, or null | hints: `focus` wakes the cloud home |
+| `focus`, `typing`, `tap` | chat, or null | hints: `focus` wakes the cloud home, and `typing`, at each keystroke that changes the composer's text, and `tap`, at each click or tap in the composer, wake it again if it is known to be asleep; the first `typing` after each `focus`, `send` or such a wake warms the model's cache |
 | `select_home` | home | `homes`: where a new chat goes |
 | `wake` | home | `homes`: the cloud home's wake steps |
 | `start_over` | home | `homes`: the halted home `connecting` until it is up again, having read the log anew. It goes once the home's session is open, which a cloud home asleep wakes for as `focus` does, but makes no computer, and is dropped if the home shows asleep, offline or failed first. A home that hasn't halted refuses it, which shows nothing: the home shows as its next status says, as it does 60 s after a start over that it neither refuses nor acts on |

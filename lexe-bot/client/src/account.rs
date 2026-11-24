@@ -22,7 +22,7 @@ use lexe_bot_core::{
     },
     session::{
         ComputerState, ConnectionsState, DeltaField, DiskUse, RunState,
-        SandboxState, ToClient,
+        SandboxState, ToClient, ToHome,
     },
     version::Software,
 };
@@ -119,6 +119,20 @@ pub enum Working {
     Again,
 }
 
+/// Where the composer's `typing`, which warms the model's cache, stands. The
+/// first keystroke after each focus, send, or wake from the composer sends it
+/// to the chat's home.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum TypingHint {
+    /// Sent, or not armed since.
+    Spent,
+    /// The next keystroke's goes to its home.
+    Armed,
+    /// A keystroke's, for `chat`, held until cloud home `home`'s session
+    /// opens.
+    Held { home: HomeId, chat: ChatId },
+}
+
 /// See the [module docs](self).
 pub(crate) struct AccountState {
     /// This device's writer id.
@@ -137,9 +151,7 @@ pub(crate) struct AccountState {
     /// The approval nodes that answered this device's `approve` requests,
     /// as the model says, whatever the node itself names.
     pub my_approvals: BTreeSet<NodeId>,
-    /// Whether the next `typing` goes to its home: the first after each
-    /// focus or send, and no other.
-    typing: bool,
+    typing: TypingHint,
     /// The log's records that nobody signed, dropped or unreadable.
     pub unsigned: u64,
     /// Of those, the dropped ones that the replica had, which the model
@@ -412,7 +424,7 @@ impl AccountState {
             recent: VecDeque::new(),
             my_requests: BTreeSet::new(),
             my_approvals: BTreeSet::new(),
-            typing: false,
+            typing: TypingHint::Spent,
             unsigned: 0,
             forged_before: 0,
             replica_bytes: 0,
@@ -812,15 +824,48 @@ impl AccountState {
         }
     }
 
-    /// Lets the next `typing` go to its home, after a focus or a send.
+    /// Lets the next keystroke's `typing` go to its home, after a focus or a
+    /// send.
     pub fn arm_typing(&mut self) {
-        self.typing = true;
+        self.typing = TypingHint::Armed;
     }
 
-    /// Whether this `typing` goes to its home, which only the first after
-    /// a focus or a send does.
-    pub fn take_typing(&mut self) -> bool {
-        std::mem::take(&mut self.typing)
+    /// The `typing` that a keystroke in `chat`, on `home`, sends now, which
+    /// only the first since `typing` was armed has. A cloud home that isn't
+    /// online has no session to take it until a wake opens one, so it is
+    /// held for [`Self::take_held_typing`].
+    pub fn take_typing(
+        &mut self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Option<ToHome> {
+        if self.typing != TypingHint::Armed {
+            return None;
+        }
+        let cloud = self
+            .home(&home)
+            .is_some_and(|found| *found.home_kind == LogHomeKind::Cloud);
+        let online = matches!(
+            self.home_states.get(&home),
+            Some(HomeState::Online { .. })
+        );
+        if cloud && !online {
+            self.typing = TypingHint::Held { home, chat };
+            return None;
+        }
+        self.typing = TypingHint::Spent;
+        Some(ToHome::Typing { chat })
+    }
+
+    /// The `typing` held for `home`, whose session just opened.
+    pub fn take_held_typing(&mut self, home: HomeId) -> Option<ToHome> {
+        match self.typing {
+            TypingHint::Held { home: held, chat } if held == home => {
+                self.typing = TypingHint::Spent;
+                Some(ToHome::Typing { chat })
+            }
+            _ => None,
+        }
     }
 
     /// Drops what `chat`'s home streamed and never finished, once its run
@@ -1564,6 +1609,38 @@ impl AccountState {
             found.is_some_and(|found| *found.home_kind == LogHomeKind::Cloud)
         };
         logged.chain(outbox).filter(cloud).collect()
+    }
+
+    /// The home of the composer in `chat`, or in a new chat's, with the chat
+    /// if any; `None` if a new chat has nowhere to go.
+    pub fn composer_home(
+        &self,
+        chat: Option<&str>,
+    ) -> Result<Option<(HomeId, Option<ChatId>)>, ErrorView> {
+        let Some(chat) = chat else {
+            return Ok(self.new_chat_home().map(|home| (home, None)));
+        };
+        let (chat, home) = self.known_chat_home(chat)?;
+        Ok(Some((home, Some(chat))))
+    }
+
+    /// Whether a keystroke or a click in `home`'s composer wakes it again,
+    /// which only a cloud home known to be asleep does. One whose state is
+    /// unknown shows asleep too, but isn't known to be. The model's cache
+    /// went cold while the home slept, so such a wake arms `typing` again,
+    /// unless one is held for the home already.
+    pub fn rewake(&mut self, home: HomeId) -> bool {
+        if self.home_states.get(&home) != Some(&HomeState::Asleep) {
+            return false;
+        }
+        let held = matches!(
+            self.typing,
+            TypingHint::Held { home: held, .. } if held == home
+        );
+        if !held {
+            self.typing = TypingHint::Armed;
+        }
+        true
     }
 
     /// The home that focus wakes: the open chat's, or where a new chat goes.
