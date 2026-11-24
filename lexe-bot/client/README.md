@@ -235,12 +235,12 @@ those of the real client.
   `nothing_to_resume`. Either way the plan is read again.
 - Signed out, `ask_reset` answers at once. The mailed links' tokens are
   fixed: `reset` resets the account, which keeps its number, email, plan and
-  credit, and shows a new recovery code; `reset-fails` fails as the network
-  would; `reset-lost` loses the first answer, and goes through when asked
-  again. `renewal` stops a plan that renews, and `no-renewal` finds that
-  nothing renews. Every other token is a dead link, of kind `link_gone`. A
-  used link is dead too, until the client starts again, as a reloaded page
-  does.
+  credit, and shows a new recovery code with its email, `user@example.com`
+  in `email_none`; `reset-fails` fails as the network would; `reset-lost`
+  loses the first answer, and goes through when asked again. `renewal` stops
+  a plan that renews, and `no-renewal` finds that nothing renews. Every
+  other token is a dead link, of kind `link_gone`. A used link is dead too,
+  until the client starts again, as a reloaded page does.
 - A message with "mail" or "calendar" in it gets an `offer` card, which waits
   for the user, unless a `connected` connection of the home grants it
   already; a `broken` one grants nothing until connected again. "Cloud"

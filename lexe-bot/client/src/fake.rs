@@ -1131,14 +1131,15 @@ impl Ctx {
         }
 
         // The account keeps its number, email, plan and credit, and loses
-        // the rest.
+        // the rest. A link mailed to it reset it, so it has an email, the
+        // fake's in a scenario where it had none.
         let old = std::mem::replace(
             &mut *world,
             World::new(None, self.platform.now_ms()),
         );
         world.epoch = old.epoch + 1;
         world.account = old.account;
-        world.email = old.email;
+        world.email = old.email.or_else(|| Some(EMAIL.to_owned()));
         world.balance_micro = old.balance_micro;
         world.history = old.history;
         world.plan = old.plan;
@@ -5701,7 +5702,8 @@ mod test {
     /// The reset by email, by the fake's fixed tokens: asking for the mail,
     /// links that are good or dead, a renewal stopped, and resets that fail,
     /// lose their first answer, and go through to a new recovery code for
-    /// the same account number.
+    /// the same account number and email, which an account had none of
+    /// before has after.
     #[tokio::test(start_paused = true)]
     async fn resets_by_mailed_links() {
         let signed_in = client(Scenario::SignedIn);
@@ -5750,8 +5752,10 @@ mod test {
         assert_eq!(reset(RESET_LOST_LINK).await, Ok(()));
         let new_code = |m: &Mirror| match &m.session {
             Some(SessionView::RecoveryCode {
-                account: number, ..
-            }) => *number == account.number,
+                account: number,
+                email,
+                ..
+            }) => *number == account.number && email.as_deref() == Some(EMAIL),
             _ => false,
         };
         ui.until("the recovery code", new_code).await;
@@ -5765,9 +5769,17 @@ mod test {
         }
 
         // Until the client starts again, as a page reloaded does.
-        let reloaded = client(Scenario::SignedIn);
+        let reloaded = client(Scenario::EmailNone);
         let link = reloaded.look_at_link(Secret::new(RESET_LINK)).await;
         assert_eq!(link.unwrap().purpose, LinkPurpose::Reset);
+        let mut ui = Ui::new(&reloaded);
+        ui.until("ready without an email", ready).await;
+        let password = Secret::new("a long and unusual passphrase");
+        reloaded
+            .reset(Secret::new(RESET_LINK), password)
+            .await
+            .unwrap();
+        ui.until("the code with an email", new_code).await;
     }
 
     /// The cloud home's connections and the flow this device runs on it.

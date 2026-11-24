@@ -3814,6 +3814,13 @@ async fn resets_an_account_by_a_mailed_link() {
             _ => false,
         })
         .await;
+    watch
+        .until("the email read", |w| match &w.session {
+            Some(SessionView::RecoveryCode { email, .. }) =>
+                email.as_deref() == Some(EMAIL),
+            _ => false,
+        })
+        .await;
     client.dispatch(Intent::RecoveryCodeSaved);
     watch.until("ready", Watch::ready).await;
     assert_eq!(platform.servers().epochs.read, 1);
