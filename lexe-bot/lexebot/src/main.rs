@@ -1,9 +1,17 @@
 //! `lexebot`: the daemon (`lexebot run`), the tool server (`lexebot computer`),
 //! and the CLI that talks to a running daemon.
 
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    net::SocketAddr,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process, ptr, thread,
+    time::{Duration, Instant},
+};
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use lexe_bot_core::{deploy::Origins, ids::ChatId};
 use lexebot::{
@@ -19,6 +27,10 @@ use lexebot::{
     vault::{Changed, Refused, VaultKind},
 };
 use tokio::signal::{self, unix::SignalKind};
+
+/// How long a restart waits for the children that the runtime's end killed
+/// to end, so that it reaps them.
+const REAP_WAIT: Duration = Duration::from_secs(2);
 
 /// Where every home this binary makes or runs keeps its secrets: the
 /// platform's place, the login keychain on macOS. No argument or variable
@@ -156,21 +168,31 @@ fn main() -> anyhow::Result<()> {
         }
         _ => None,
     };
+    // `start::forget_env` took it from the environment, and the release
+    // restarted into needs it again.
+    let notify_socket = start.as_ref().and_then(|s| s.notify_socket.clone());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("Failed to build the Tokio runtime")?;
-    rt.block_on(run(args, start))
+    let exit = rt.block_on(run(args, start));
+    // Ends every task, killing the children they hold, as the model proxy,
+    // which an exec would leave running.
+    drop(rt);
+    match exit? {
+        Exit::Stopped => Ok(()),
+        Exit::Restart { link } => Err(restart(&link, notify_socket)),
+    }
 }
 
 /// Runs `args`'s command; `lexebot run` from `start`.
-async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
+async fn run(args: Args, start: Option<Start>) -> anyhow::Result<Exit> {
     let state_dir = || match &args.state_dir {
         Some(dir) => Ok(dir.clone()),
         None => start::default_state_dir(),
     };
     let socket = || state_dir().map(|dir| dir.join(MachineFiles::SOCKET));
-    match args.command {
+    let ran = match args.command {
         Command::Run { no_sandbox, .. } => {
             logging::init("info");
             let mut start = start.context("Read before the runtime")?;
@@ -179,12 +201,7 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
                 sandbox: !no_sandbox,
                 ..RealWiring::default()
             };
-            match Running::run(start, &wiring, stop_signal()).await? {
-                Exit::Stopped => Ok(()),
-                // Fails, so that the service manager starts the link's.
-                Exit::Restart { .. } =>
-                    bail!("lexebot stops to restart into the release linked"),
-            }
+            return Running::run(start, &wiring, stop_signal()).await;
         }
         Command::Computer { listen } => {
             logging::init("info");
@@ -218,6 +235,51 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<()> {
         Command::Send { chat, text } =>
             cli::send(&socket()?, chat, text.join(" ")).await,
         Command::Logs => cli::logs(&socket()?).await,
+    };
+    ran.map(|()| Exit::Stopped)
+}
+
+/// Replaces this process with the release at `link`, with the same
+/// arguments and environment, and `notify_socket` as `NOTIFY_SOCKET`. A
+/// service manager sees the same process run on, and no unit changes.
+/// Returns only if the exec fails, with why.
+fn restart(link: &Path, notify_socket: Option<OsString>) -> anyhow::Error {
+    // Tokio's handlers outlive its runtime, and would swallow a stop here.
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: The default disposition runs no code of ours.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+    reap_children();
+    let shown = link.display();
+    tracing::info!("Restarting into {shown}");
+    let mut command = process::Command::new(link);
+    command.args(env::args_os().skip(1));
+    if let Some(socket) = notify_socket {
+        command.env("NOTIFY_SOCKET", socket);
+    }
+    let error = command.exec();
+    anyhow::Error::new(error).context(format!("Failed to restart into {shown}"))
+}
+
+/// Reaps the children that the runtime's end killed, as the model proxy,
+/// waiting up to [`REAP_WAIT`] for them to end, so that none outlives the
+/// exec as a zombie of the release restarted into.
+fn reap_children() {
+    let deadline = Instant::now() + REAP_WAIT;
+    loop {
+        // SAFETY: `waitpid` takes a null status pointer.
+        match unsafe { libc::waitpid(-1, ptr::null_mut(), libc::WNOHANG) } {
+            reaped if reaped > 0 => (),
+            // Some still run.
+            0 if Instant::now() < deadline =>
+                thread::sleep(Duration::from_millis(10)),
+            0 => {
+                tracing::warn!("A child of lexebot outlives the restart");
+                return;
+            }
+            // None is left.
+            _ => return,
+        }
     }
 }
 
