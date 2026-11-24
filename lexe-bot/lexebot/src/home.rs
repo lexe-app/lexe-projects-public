@@ -155,14 +155,12 @@ impl Home {
         Ok(())
     }
 
-    /// Whether the user stopped the turn of `opener`, whose acks the log
+    /// Whether the user stopped the turn of `opener`, whose acks `model`
     /// doesn't show yet. Forgets those whose acks it shows.
-    pub fn stopped_turn(&self, opener: &RecordRef) -> bool {
+    pub fn stopped_turn(&self, model: &Model, opener: &RecordRef) -> bool {
         let mut stopped = self.stopped_turns.lock().unwrap();
         let id = self.id();
-        self.log.read(|model| {
-            stopped.retain(|re| model.pending(&id).any(|p| p.re == *re));
-        });
+        stopped.retain(|re| model.pending(&id).any(|p| p.re == *re));
         stopped.contains(opener)
     }
 

@@ -200,18 +200,21 @@ impl ChatLane {
     async fn take_requests(&mut self) -> Result<(), AppendError> {
         while !self.home.stopping() && self.home.log.halted().is_none() {
             let rules = Rules::of(&self.home);
+            // A turn the user stopped isn't run again while its acks are on
+            // their way. Acks may land just after a read that plans the
+            // turn, so the check reads the same model as the plan.
             let next = self.home.log.read_moves(|model, moves| {
                 let moved = moves.get(&self.chat).copied();
-                plan::plan(model, &rules, self.chat, moved, &mut self.rng)
+                let next =
+                    plan::plan(model, &rules, self.chat, moved, &mut self.rng);
+                let stopped = matches!(&next, Plan::Turn(turn)
+                    if self.home.stopped_turn(model, &turn.opener.re));
+                (!stopped).then_some(next)
             });
-            // A turn the user stopped isn't run again while its acks are on
-            // their way.
-            if let Plan::Turn(turn) = &next
-                && self.home.stopped_turn(&turn.opener.re)
-            {
+            let Some(next) = next else {
                 self.wait(None).await?;
                 continue;
-            }
+            };
             // Before the log is checked, a step that writes waits for the
             // check, then the lane plans again.
             let checked = self.home.log.is_checked();
