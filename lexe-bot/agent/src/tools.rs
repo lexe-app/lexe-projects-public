@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use lexe_bot_core::{
     ids::NodeId,
-    log::{Gate, Mode},
+    log::{Gate, GateReason, Mode},
     session::DeltaField,
 };
 use serde::de::DeserializeOwned;
@@ -41,6 +41,11 @@ pub trait Tool: Send + Sync {
 
     /// What a call with `input` waits for before it runs, in `mode`.
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate>;
+
+    /// The [`GateReason`] a call with `input` gives in `mode`, if any.
+    fn gate_reason(&self, _mode: Mode, _input: &Value) -> Option<GateReason> {
+        None
+    }
 
     /// A line on it for the system prompt's list of tools, if it is listed.
     fn snippet(&self) -> Option<&str> {

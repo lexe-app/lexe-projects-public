@@ -428,6 +428,8 @@ pub enum GateReason {
     /// ran a program or scheduled a run. Read in older nodes, and no longer
     /// written.
     Exposed,
+    /// The call runs a program on a machine whose sandbox is off.
+    Unsandboxed,
     /// A reason this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1355,6 +1357,23 @@ mod test {
                     "input": "{\"command\": \"ls\"}",
                     "gate": "approval",
                     "reason": "exposed",
+                }),
+            ),
+            (
+                Payload::ToolCall {
+                    call: "call_3".to_owned(),
+                    name: "shell".to_owned(),
+                    input: "{\"command\": \"ls\"}".to_owned(),
+                    gate: Some(Gate::Approval),
+                    reason: Some(GateReason::Unsandboxed),
+                },
+                json!({
+                    "kind": "tool_call",
+                    "call": "call_3",
+                    "name": "shell",
+                    "input": "{\"command\": \"ls\"}",
+                    "gate": "approval",
+                    "reason": "unsandboxed",
                 }),
             ),
             (

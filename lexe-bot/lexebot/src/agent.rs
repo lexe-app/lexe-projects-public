@@ -29,7 +29,7 @@ use lexe_bot_agent::{
 use lexe_bot_core::{
     api,
     ids::{ModelId, NodeId},
-    log::{Gate, Mode, Payload, Prompt},
+    log::{Gate, GateReason, Mode, Payload, Prompt},
     session::{ComputerState, DeltaField},
 };
 use lexe_byte_array::ByteArray;
@@ -302,6 +302,13 @@ impl Tool for AlwaysAsk {
         self.0.gate(mode, input).or(Some(Gate::Approval))
     }
 
+    fn gate_reason(&self, mode: Mode, input: &Value) -> Option<GateReason> {
+        match self.0.gate(mode, input) {
+            Some(_) => self.0.gate_reason(mode, input),
+            None => Some(GateReason::Unsandboxed),
+        }
+    }
+
     fn runs_programs(&self) -> bool {
         self.0.runs_programs()
     }
@@ -408,6 +415,10 @@ impl Tool for GuardedSearch {
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         self.search.gate(mode, input)
+    }
+
+    fn gate_reason(&self, mode: Mode, input: &Value) -> Option<GateReason> {
+        self.search.gate_reason(mode, input)
     }
 
     fn runs_programs(&self) -> bool {
@@ -617,7 +628,17 @@ mod helpers {
 mod test {
     use std::fs;
 
-    use lexe_bot_agent::test_utils::{MemoryComputer, RecordingSink};
+    use lexe_bot_agent::{
+        harness::{TurnControl, TurnEnd},
+        test_utils::{
+            MemoryComputer, RecordingSink,
+            endpoint::{Reply, ScriptedEndpoint},
+        },
+    };
+    use lexe_bot_core::{
+        ids::{ChatId, WriterId},
+        log::Node,
+    };
     use serde_json::json;
 
     use super::*;
@@ -732,6 +753,66 @@ mod test {
             }
         }
         assert_eq!(running, ["shell", "search"]);
+    }
+
+    /// Outside the sandbox, a `shell` call's node says why it asks where
+    /// only the machine has it ask: in `auto` mode, and not in `ask`.
+    #[tokio::test]
+    async fn a_call_outside_the_sandbox_says_why_it_asks() {
+        let temp = tempfile::tempdir().unwrap();
+        let walls = Walls {
+            protected: Vec::new(),
+            sandbox: Sandbox::Off("Off for the test".to_owned()),
+            env: Vec::new(),
+        };
+        let input = json!({ "command": "ls" }).to_string();
+        let cases = [
+            (Mode::Auto, Some(GateReason::Unsandboxed)),
+            (Mode::Ask, None),
+        ];
+        for (mode, reason) in cases {
+            let tools = machine_tools(temp.path(), &walls);
+            let replies = [Reply::calls("", &[("c1", "shell", &input)])];
+            let endpoint = ScriptedEndpoint::start(replies).await;
+            let provider = Arc::new(OpenAi::new(endpoint.url(), None));
+            let harness = AgentHarness::new(provider, tools, models(&[]));
+
+            let user = Payload::User {
+                text: "List my files".to_owned(),
+                attachments: Vec::new(),
+                author: WriterId::from_array([1; 16]),
+                from: None,
+            };
+            let asked = Node {
+                id: NodeId::from_array([0xa0; 16]),
+                chat: ChatId::from_array([2; 16]),
+                parent: None,
+                at: 0,
+                re: None,
+                payload: user,
+                harness: None,
+            };
+            let turn = Turn {
+                path: vec![asked],
+                prompt: harness.prompt(&[]),
+                model: ModelId::from("glm-5-3"),
+                mode,
+            };
+            let computer = MemoryComputer::new(ComputerState::Ready);
+            let mut sink = RecordingSink::default();
+            let (mut ctl, _handle) = TurnControl::new();
+            let end = harness.run(turn, &computer, &mut sink, &mut ctl).await;
+            let (gated, call) = *sink.finished().last().unwrap();
+            assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+            let expected = Payload::ToolCall {
+                call: "c1".to_owned(),
+                name: "shell".to_owned(),
+                input: input.clone(),
+                gate: Some(Gate::Approval),
+                reason,
+            };
+            assert_eq!(*call, expected, "{mode:?}");
+        }
     }
 
     /// An input that `schema` takes, with each required field filled.

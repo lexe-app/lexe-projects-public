@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_core::{
     ids::{ModelId, NodeId},
-    log::{Gate, Mode, Node, Part, Payload, Prompt},
+    log::{Gate, GateReason, Mode, Node, Part, Payload, Prompt},
     session::DeltaField,
 };
 use serde_json::{Map, Value};
@@ -420,7 +420,8 @@ impl Run<'_> {
             return self.stop().await.map(Some);
         }
         let gate = tool.gate(self.mode, &input);
-        let node = self.finish_call(index, &call, gate).await?;
+        let reason = tool.gate_reason(self.mode, &input);
+        let node = self.finish_call(index, &call, gate, reason).await?;
         match gate {
             None => self.run_call(&call, &*tool, input).await,
             Some(gate) => self.gated(node, &call, gate, &*tool, input).await,
@@ -568,7 +569,7 @@ impl Run<'_> {
         why: &str,
         ended: Ended,
     ) -> Result<Option<TurnEnd>, HarnessError> {
-        self.finish_call(index, call, None).await?;
+        self.finish_call(index, call, None, None).await?;
         self.result(None, call, why, ended).await?;
         Ok(None)
     }
@@ -785,6 +786,7 @@ impl Run<'_> {
         index: usize,
         call: &Call,
         gate: Option<Gate>,
+        reason: Option<GateReason>,
     ) -> Result<NodeId, HarnessError> {
         let item = self.call_items.get_mut(index).and_then(Option::take);
         let item = item.unwrap_or_else(|| self.out.begin());
@@ -793,7 +795,7 @@ impl Run<'_> {
             name: call.name.clone(),
             input: call.arguments.text(),
             gate,
-            reason: None,
+            reason,
         };
         self.finish(item, payload, None).await?;
         Ok(item)

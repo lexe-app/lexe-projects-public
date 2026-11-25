@@ -506,6 +506,8 @@ fn asks_why(reason: Option<GateReason>) -> Option<String> {
     let why = match reason? {
         GateReason::Exposed =>
             "Asks first because this chat has read mail or calendar.",
+        GateReason::Unsandboxed =>
+            "Asks first because this computer runs commands outside a sandbox.",
         GateReason::Unknown => return None,
     };
     Some(why.to_owned())
@@ -1330,9 +1332,9 @@ mod test {
     }
 
     /// An approval says why it asks when its call's node gives a reason
-    /// this version knows: an older node's call that read mail first carries
-    /// the words, and a call that gives no reason, or a later version's,
-    /// carries none.
+    /// this version knows: a call outside a machine's sandbox, or an older
+    /// node's call that read mail first, carries the words, and a call that
+    /// gives no reason, or a later version's, carries none.
     #[test]
     fn an_approval_says_why_it_asks() {
         let mut log = started();
@@ -1343,9 +1345,10 @@ mod test {
             gate: Some(Gate::Approval),
             reason,
         };
-        log.node(id(3), call(3, Some(GateReason::Exposed)), None);
-        log.node(id(4), call(4, None), None);
-        log.node(id(5), call(5, Some(GateReason::Unknown)), None);
+        log.node(id(3), call(3, Some(GateReason::Unsandboxed)), None);
+        log.node(id(4), call(4, Some(GateReason::Exposed)), None);
+        log.node(id(5), call(5, None), None);
+        log.node(id(6), call(6, Some(GateReason::Unknown)), None);
 
         let whys = log
             .blocks()
@@ -1355,8 +1358,11 @@ mod test {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        let unsandboxed =
+            "Asks first because this computer runs commands outside a sandbox.";
         let exposed = "Asks first because this chat has read mail or calendar.";
-        assert_eq!(whys, [Some(exposed.to_owned()), None, None]);
+        let said = [Some(unsandboxed), Some(exposed), None, None];
+        assert_eq!(whys, said.map(|why| why.map(str::to_owned)));
     }
 
     /// A session speaks only for its own home's chats, and what it streams
