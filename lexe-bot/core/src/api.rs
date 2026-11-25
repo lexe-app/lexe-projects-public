@@ -617,8 +617,8 @@ pub struct PlanStatus {
 pub struct Allowance {
     /// USD micro-dollars: the whole week's.
     pub micro: i64,
-    /// What charges drew on it this week. Past `micro` by what they took
-    /// once the balance was spent.
+    /// What was drawn on it this week, counting what was owed as the week
+    /// began. Past `micro` by what is owed.
     pub used_micro: i64,
     /// When the next week starts, in unix seconds.
     pub resets_at: u64,
