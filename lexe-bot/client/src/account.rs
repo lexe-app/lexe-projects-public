@@ -172,6 +172,10 @@ pub(crate) struct AccountState {
     pub live: Vec<LiveItem>,
     /// Each chat's run, as its home's session reports it.
     runs: BTreeMap<ChatId, RunState>,
+    /// The chats that their home's open session reported running, each
+    /// with the turn requests unanswered at the last such report, which the
+    /// run takes. They stay taken after the run ends, until the session does.
+    taken: BTreeMap<ChatId, BTreeSet<RecordRef>>,
     /// Each thinking run's quiet, by chat: kept while, and only while, its
     /// run is `Thinking`.
     quiet: BTreeMap<ChatId, Quiet>,
@@ -459,6 +463,7 @@ impl AccountState {
             updated: BTreeMap::new(),
             live: Vec::new(),
             runs: BTreeMap::new(),
+            taken: BTreeMap::new(),
             quiet: BTreeMap::new(),
             quiet_counts: 0,
             home_states: BTreeMap::new(),
@@ -800,14 +805,16 @@ impl AccountState {
                 for chat in self.home_chats(home) {
                     self.runs.remove(&chat);
                     // A halted home writes nothing more, so the log will
-                    // never have what it streamed.
+                    // never have what it streamed, nor the answers to what
+                    // it took.
                     if halts {
                         self.forget_live(chat);
+                        self.taken.remove(&chat);
                     }
                 }
                 for run in runs {
                     if ours(self, &run.chat) {
-                        self.runs.insert(run.chat, run.state);
+                        self.report_run(run.chat, run.state);
                     }
                 }
             }
@@ -875,7 +882,7 @@ impl AccountState {
                     }
                     self.drop_unfinished(run.chat);
                 }
-                self.runs.insert(run.chat, run.state);
+                self.report_run(run.chat, run.state);
             }
             ToClient::Connections { state } => {
                 self.connectable.insert(home, state);
@@ -995,9 +1002,26 @@ impl AccountState {
         }
         for chat in self.home_chats(home) {
             self.runs.remove(&chat);
+            self.taken.remove(&chat);
             self.quiet.remove(&chat);
             self.forget_live(chat);
         }
+    }
+
+    /// Notes `state`, which `chat`'s home just reported of its run. A run
+    /// that isn't idle takes each turn request of the chat not yet
+    /// answered: its opener, and those it joins.
+    fn report_run(&mut self, chat: ChatId, state: RunState) {
+        self.runs.insert(chat, state);
+        if self.reported_run(&chat).is_none() {
+            return;
+        }
+        let turns = self
+            .unanswered()
+            .filter(|asked| asked.request.is_turn() && asked.chat == Some(chat))
+            .map(|asked| asked.re)
+            .collect();
+        self.taken.insert(chat, turns);
     }
 
     /// Keeps `chat`'s quiet in step with its run, which its home just
@@ -1228,9 +1252,14 @@ impl AccountState {
     /// while its home sleeps.
     fn run(&self, chat: &ChatId) -> RunView {
         let reported = self.reported_run(chat);
-        let turn = self
-            .unanswered()
-            .any(|asked| asked.request.is_turn() && asked.chat == Some(*chat));
+        // What a reported run took is answered by the time the run ends,
+        // though the log may not have the answers yet.
+        let taken = self.taken.get(chat);
+        let turn = self.unanswered().any(|asked| {
+            asked.request.is_turn()
+                && asked.chat == Some(*chat)
+                && !taken.is_some_and(|taken| taken.contains(&asked.re))
+        });
         let halted = self.chat_home(chat).is_some_and(|h| self.halted(&h));
         match (reported, turn) {
             // A halted home runs nothing, whatever it reported before.
@@ -1255,11 +1284,12 @@ impl AccountState {
     }
 
     /// Whether `chat` is asked for and not yet taken by its home: the log
-    /// doesn't have it, and its home reports no run of it. A cloud home
-    /// takes a new chat's turn, and streams it, before it can write the
-    /// chat, so its run may show the chat taken well before the log does.
+    /// doesn't have it, and its home's open session reported no run of it.
+    /// A cloud home takes a new chat's turn, and may stream and even end
+    /// it, before it can write the chat, so its run may show the chat taken
+    /// well before the log does.
     fn pending(&self, chat: &ChatId) -> bool {
-        self.model.chat(chat).is_none() && self.reported_run(chat).is_none()
+        self.model.chat(chat).is_none() && !self.taken.contains_key(chat)
     }
 
     /// `home`'s chats: those in the log, and those asked for on it.

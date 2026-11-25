@@ -2,7 +2,7 @@
 //! cloud home does while its computer starts, before which it writes
 //! nothing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use lexe_bot_core::session::{DeltaField, Run, RunState};
 
@@ -40,9 +40,10 @@ impl NewChat {
             text: TEXT.to_owned(),
             model: None,
         });
-        watch.until("the new chat queued", |w| waits(w, None)).await;
-        let chat = watch.chat.as_ref().unwrap().id.parse::<ChatId>();
-        let chat = chat.unwrap();
+        watch.until("the new chat", |w| w.chat.is_some()).await;
+        let id = watch.chat.as_ref().unwrap().id.clone();
+        watch.until("the new chat queued", |w| queued(w, &id)).await;
+        let chat = id.parse::<ChatId>().unwrap();
 
         let writer = Writer::of(&client);
         let asked = || {
@@ -82,7 +83,7 @@ impl NewChat {
         };
         let delta = ToClient::Delta {
             chat: self.chat,
-            item: NodeId::from_array([7; 16]),
+            item: Self::reply(),
             field: DeltaField::Text,
             text: "Day one".to_owned(),
         };
@@ -90,6 +91,27 @@ impl NewChat {
         self.sends.lock().unwrap().extend(sends);
         let id = self.chat.to_string();
         self.watch.until("the turn taken", |w| taken(w, &id)).await;
+    }
+
+    /// Has the home report the run ended, as it does once the log took its
+    /// answer, which the client may read later.
+    fn end(&self) {
+        let run = Run {
+            chat: self.chat,
+            state: RunState::Idle,
+            error: None,
+        };
+        let status = ToClient::Status {
+            computer: ComputerState::Ready,
+            runs: Vec::new(),
+            sandbox: None,
+            lexebot: None,
+            update: None,
+            halted: None,
+            disk: None,
+        };
+        let sends = [ToClient::Run(run), status];
+        self.sends.lock().unwrap().extend(sends);
     }
 
     /// Has the home write what it prepared for the turn, as it does once
@@ -121,20 +143,43 @@ impl NewChat {
         };
         writer.write(&mut servers, self.home.into(), Body::Node(node));
     }
+
+    /// Has the home write the reply it streamed, and the turn's end.
+    fn answer(&self) {
+        let writer = Writer::of(&self.client);
+        let mut servers = self.platform.servers();
+        let parent = writer.read(&servers).chat(&self.chat).unwrap().head;
+        let node = Node {
+            id: Self::reply(),
+            chat: self.chat,
+            parent,
+            at: 0,
+            re: None,
+            payload: Payload::Assistant {
+                text: "Day one".to_owned(),
+                reasoning: None,
+                model: ModelId::from("glm-5.3"),
+                usage: None,
+            },
+            harness: None,
+        };
+        writer.write(&mut servers, self.home.into(), Body::Node(node));
+        let ack = Body::Ack {
+            re: self.re,
+            outcome: Outcome::Done,
+        };
+        writer.write(&mut servers, self.home.into(), ack);
+    }
+
+    /// The reply the home streams.
+    fn reply() -> NodeId {
+        NodeId::from_array([7; 16])
+    }
 }
 
 /// Whether `w` shows chat `id` thinking, open and in the list, under the
 /// answer it streams.
 fn taken(w: &Watch, id: &str) -> bool {
-    let thinking = |pending: bool, run| !pending && run == RunView::Thinking;
-    let open = w
-        .chat
-        .as_ref()
-        .is_some_and(|chat| chat.id == id && thinking(chat.pending, chat.run));
-    let listed = w
-        .chats
-        .iter()
-        .any(|chat| chat.id == id && thinking(chat.pending, chat.run));
     let streams = w.blocks.iter().any(|block| {
         matches!(
             block.content,
@@ -144,26 +189,56 @@ fn taken(w: &Watch, id: &str) -> bool {
             }
         )
     });
-    open && listed && streams
+    shown_all(w, id, |pending, run| !pending && run == RunView::Thinking)
+        && streams
 }
 
-/// Whether `w` shows the open chat, `id` if given, waiting for its home,
-/// open and in the list, with no answer.
-fn waits(w: &Watch, id: Option<&str>) -> bool {
-    let queued = |pending: bool, run| pending && run == RunView::Queued;
-    let Some(open) = w.chat.as_ref() else {
-        return false;
-    };
-    let ours = id.is_none_or(|id| open.id == id);
-    let listed = w
-        .chats
-        .iter()
-        .any(|chat| chat.id == open.id && queued(chat.pending, chat.run));
+/// Whether `w` shows chat `id` idle, open and in the list.
+fn idle(w: &Watch, id: &str) -> bool {
+    shown_all(w, id, |pending, run| !pending && run == RunView::Idle)
+}
+
+/// Whether `w` shows chat `id` queued for its home, open and in the list,
+/// with no answer.
+fn queued(w: &Watch, id: &str) -> bool {
     let answer = w
         .blocks
         .iter()
         .any(|block| matches!(block.content, BlockContent::Assistant { .. }));
-    ours && queued(open.pending, open.run) && listed && !answer
+    shown_all(w, id, |pending, run| pending && run == RunView::Queued)
+        && !answer
+}
+
+/// Whether `w` shows chat `id` pending or queued, open or in the list.
+fn waiting(w: &Watch, id: &str) -> bool {
+    let waits =
+        |&(pending, run): &(bool, RunView)| pending || run == RunView::Queued;
+    shown(w, id).iter().any(waits)
+}
+
+/// Whether `w` shows chat `id` open and in the list, each as `holds` of its
+/// `pending` and run.
+fn shown_all(
+    w: &Watch,
+    id: &str,
+    holds: impl Fn(bool, RunView) -> bool,
+) -> bool {
+    let shown = shown(w, id);
+    shown.len() == 2
+        && shown.into_iter().all(|(pending, run)| holds(pending, run))
+}
+
+/// Chat `id`'s `pending` and run as `w` shows it, open and in the list.
+fn shown(w: &Watch, id: &str) -> Vec<(bool, RunView)> {
+    let open = w.chat.iter().map(|chat| (&chat.id, chat.pending, chat.run));
+    let listed = w
+        .chats
+        .iter()
+        .map(|chat| (&chat.id, chat.pending, chat.run));
+    open.chain(listed)
+        .filter(|(chat, ..)| *chat == id)
+        .map(|(_, pending, run)| (pending, run))
+        .collect()
 }
 
 /// A new chat that its home took shows thinking, not waiting for the home,
@@ -200,7 +275,38 @@ async fn a_new_chat_waits_again_once_its_home_goes() {
 
     new.platform.servers().lexebots.remove(&new.home);
     let id = new.chat.to_string();
+    new.watch.until("waiting again", |w| queued(w, &id)).await;
+}
+
+/// A new chat whose home ended its turn before the log had the chat, and
+/// then before it had the turn's end, never shows waiting for its home
+/// again, open or in the list: its run shows idle until the log catches
+/// up.
+#[tokio::test]
+async fn a_new_chat_stays_taken_once_its_run_ends() {
+    let mut new = NewChat::new().await;
+    new.take().await;
+    let id = new.chat.to_string();
+    let waited = Cell::new(false);
+    let noted = |w: &Watch| {
+        waited.set(waited.get() || waiting(w, &id));
+        idle(w, &id)
+    };
+
+    new.end();
+    new.watch.until("the run ended", noted).await;
+
+    new.prepare();
+    let written = |w: &Watch| w.messages() == [(true, TEXT.to_owned())];
     new.watch
-        .until("waiting again", |w| waits(w, Some(&id)))
+        .until("the chat in the log", |w| noted(w) && written(w))
         .await;
+
+    new.answer();
+    let reply = NewChat::reply().to_string();
+    let answered = |w: &Watch| w.last_reply() == Some(reply.as_str());
+    new.watch
+        .until("the turn's end in the log", |w| noted(w) && answered(w))
+        .await;
+    assert!(!waited.get());
 }
