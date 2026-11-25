@@ -2853,8 +2853,9 @@ mod helpers {
         }
     }
 
-    /// How long a pending chat's title is, from its first message.
-    const PENDING_TITLE_LEN: usize = 40;
+    /// How long a pending chat's title is, from its first message: as long
+    /// as its home cuts it, so that it stays once the log has the chat.
+    const PENDING_TITLE_LEN: usize = 60;
 
     /// The chat a record is about, if any.
     pub(super) fn record_chat(body: &Body) -> Option<ChatId> {

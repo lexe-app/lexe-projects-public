@@ -2,6 +2,8 @@
 //! cloud home does while its computer starts, before which it writes
 //! nothing.
 
+use std::cell::RefCell;
+
 use lexe_bot_core::session::{DeltaField, Run, RunState};
 
 use super::*;
@@ -166,7 +168,7 @@ fn waits(w: &Watch, id: Option<&str>) -> bool {
 
 /// A new chat that its home took shows thinking, not waiting for the home,
 /// open and in the list, under the answer it streams, before the log has
-/// the chat and after.
+/// the chat and after. Its title is its home's throughout.
 #[tokio::test]
 async fn shows_a_new_chat_taken_before_the_log_has_it() {
     let mut new = NewChat::new().await;
@@ -174,10 +176,19 @@ async fn shows_a_new_chat_taken_before_the_log_has_it() {
 
     new.prepare();
     let id = new.chat.to_string();
-    let written = |w: &Watch| w.messages() == [(true, TEXT.to_owned())];
-    new.watch
-        .until("the message in the log", |w| taken(w, &id) && written(w))
-        .await;
+    let titles = RefCell::new(BTreeSet::new());
+    let written = |w: &Watch| {
+        let open = w.chat.iter().map(|chat| (&chat.id, &chat.title));
+        let listed = w.chats.iter().map(|chat| (&chat.id, &chat.title));
+        let ours = open.chain(listed).filter(|(chat, _)| **chat == id);
+        titles
+            .borrow_mut()
+            .extend(ours.map(|(_, title)| title.clone()));
+        taken(w, &id) && w.messages() == [(true, TEXT.to_owned())]
+    };
+    new.watch.until("the message in the log", written).await;
+    // Those shown before the log had the chat, and after.
+    assert_eq!(titles.into_inner(), BTreeSet::from([TITLE.to_owned()]));
 }
 
 /// A new chat that its home took waits for its home again, with nothing of
