@@ -139,6 +139,7 @@ use crate::{
 mod disk;
 mod files;
 mod halted;
+mod opened;
 mod quiet;
 mod refused;
 mod secrets;
@@ -403,6 +404,25 @@ struct FakeLexebot {
     received: Arc<Mutex<Vec<ToHome>>>,
     /// What its sessions are to send, each once.
     sends: Arc<Mutex<Vec<ToClient>>>,
+    /// What it sends a device that its session admits, before anything
+    /// else.
+    greeting: Vec<ToClient>,
+}
+
+impl FakeLexebot {
+    /// A greeting as `lexebot`'s: its status, with its computer ready and
+    /// nothing running.
+    fn greeting() -> Vec<ToClient> {
+        vec![ToClient::Status {
+            computer: ComputerState::Ready,
+            runs: Vec::new(),
+            sandbox: None,
+            lexebot: None,
+            update: None,
+            halted: None,
+            disk: None,
+        }]
+    }
 }
 
 struct FakeAccount {
@@ -2243,14 +2263,16 @@ async fn lexebot(
                 &lexebot.psk,
                 lexebot.config.clone(),
             );
-            (session, lexebot.received.clone(), lexebot.sends.clone())
+            let received = lexebot.received.clone();
+            let sends = lexebot.sends.clone();
+            (session, received, sends, lexebot.greeting.clone())
         });
         if connected.is_some() {
             servers.relays.push((account, to_client.clone()));
         }
         connected
     };
-    let Some((mut session, received, sends)) = connected else {
+    let Some((mut session, received, sends, greeting)) = connected else {
         while servers.lock().unwrap().hold_refusals {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -2304,18 +2326,10 @@ async fn lexebot(
         }
         match event {
             Some(HomeEvent::Authenticated { admitted: true, .. })
-            | Some(HomeEvent::Paired { .. }) => {
-                let status = ToClient::Status {
-                    computer: ComputerState::Ready,
-                    runs: Vec::new(),
-                    sandbox: None,
-                    lexebot: None,
-                    update: None,
-                    halted: None,
-                    disk: None,
-                };
-                session.send(&status).unwrap();
-            }
+            | Some(HomeEvent::Paired { .. }) =>
+                for message in &greeting {
+                    session.send(message).unwrap();
+                },
             Some(HomeEvent::PairRequested) => {
                 let mut servers = servers.lock().unwrap();
                 let lexebot = servers.lexebots.get_mut(&home).unwrap();
@@ -4732,6 +4746,7 @@ async fn relay_to_lexebot(client: &Client, platform: &TestPlatform) {
             code: None,
             received: Arc::default(),
             sends: Arc::default(),
+            greeting: FakeLexebot::greeting(),
         },
     );
     servers_hold(platform, "a relay", |s| !s.relays.is_empty()).await;
@@ -9070,6 +9085,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
             code: None,
             received: Arc::new(Mutex::new(Vec::new())),
             sends: Arc::default(),
+            greeting: FakeLexebot::greeting(),
         },
     );
     drop(watch);
@@ -9189,6 +9205,7 @@ async fn waits_for_a_woken_home_to_start() {
             code: None,
             received: Arc::new(Mutex::new(Vec::new())),
             sends: Arc::default(),
+            greeting: FakeLexebot::greeting(),
         },
     );
     let connected = std::time::Instant::now();
@@ -9261,6 +9278,7 @@ async fn opens_sessions_and_pairs() {
                     code,
                     received: received.clone(),
                     sends: Arc::default(),
+                    greeting: FakeLexebot::greeting(),
                 },
             );
         }
@@ -10615,6 +10633,7 @@ async fn reaches_only_the_homes_the_log_names() {
                 code: None,
                 received: Arc::default(),
                 sends: Arc::default(),
+                greeting: FakeLexebot::greeting(),
             },
         );
     }
@@ -12178,6 +12197,17 @@ fn state_is(home: HomeId, state: HomeState) -> impl Fn(&Watch) -> bool {
 
 /// Brings `home`'s `lexebot` up, unpaired, as a cloud home's is.
 fn lexebot_up(platform: &TestPlatform, client: &Client, home: HomeId) {
+    lexebot_greets(platform, client, home, FakeLexebot::greeting());
+}
+
+/// Brings `home`'s `lexebot` up, unpaired, greeting each session with
+/// `greeting`.
+fn lexebot_greets(
+    platform: &TestPlatform,
+    client: &Client,
+    home: HomeId,
+    greeting: Vec<ToClient>,
+) {
     let writer = Writer::of(client);
     platform.servers().lexebots.insert(
         home,
@@ -12191,6 +12221,7 @@ fn lexebot_up(platform: &TestPlatform, client: &Client, home: HomeId) {
             code: None,
             received: Arc::default(),
             sends: Arc::default(),
+            greeting,
         },
     );
 }

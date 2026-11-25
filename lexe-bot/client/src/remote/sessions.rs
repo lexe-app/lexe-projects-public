@@ -31,8 +31,8 @@ use crate::{
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
     view::{
-        ComputerView, DeletionState, ErrorKind, ErrorView, HomeState,
-        PairingState, SyncState, WakeStep,
+        DeletionState, ErrorKind, ErrorView, HomeState, PairingState,
+        SyncState, WakeStep,
     },
 };
 
@@ -894,12 +894,9 @@ impl Ctx {
                 if self.is_cloud(home) {
                     self.keep_deposit();
                 }
-                self.set_home_state(
-                    home,
-                    HomeState::Online {
-                        computer: ComputerView::Absent,
-                    },
-                );
+                self.update_account(|account| {
+                    account.state.session_opened(home);
+                });
                 // Stream the open chat if it is this home's. The home's first
                 // delta per item then carries all of it.
                 let watch = self.update_account(|account| {

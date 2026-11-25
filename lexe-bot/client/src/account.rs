@@ -184,6 +184,9 @@ pub(crate) struct AccountState {
     /// Each home's state: whether its session is open, as the backend
     /// reports it, with the computer an online home's session reports.
     pub home_states: BTreeMap<HomeId, HomeState>,
+    /// The homes whose session opened and said nothing yet, each with how
+    /// it showed before, as it shows until then.
+    unheard: BTreeMap<HomeId, Option<HomeState>>,
     /// Why each home whose session is open halted, as its status says. The
     /// device knows nothing of a halt while the session is closed.
     halts: BTreeMap<HomeId, String>,
@@ -467,6 +470,7 @@ impl AccountState {
             quiet: BTreeMap::new(),
             quiet_counts: 0,
             home_states: BTreeMap::new(),
+            unheard: BTreeMap::new(),
             halts: BTreeMap::new(),
             updates: BTreeMap::new(),
             disks: BTreeMap::new(),
@@ -729,6 +733,7 @@ impl AccountState {
             _ => None,
         };
         let status = matches!(message, ToClient::Status { .. });
+        self.unheard.remove(&home);
         self.take_message(home, message, now);
 
         let ours =
@@ -995,6 +1000,7 @@ impl AccountState {
     /// Forgets what `home`'s session said, once it ends. A halted home
     /// shows connecting in the same update, never online.
     pub fn session_ended(&mut self, home: HomeId) {
+        self.unheard.remove(&home);
         self.connectable.remove(&home);
         self.updates.remove(&home);
         if self.halts.remove(&home).is_some() {
@@ -1080,10 +1086,22 @@ impl AccountState {
         }
     }
 
+    /// Notes that `home`'s session opened, which the client acts on at
+    /// once. A home greets a session with its `status`, which says what
+    /// runs, so it shows as before until its first message: what waits on
+    /// it then goes from its wake straight to its run.
+    pub fn session_opened(&mut self, home: HomeId) {
+        let shown = self.home_states.get(&home).cloned();
+        let computer = ComputerView::Absent;
+        self.set_home_state(home, HomeState::Online { computer });
+        self.unheard.insert(home, shown);
+    }
+
     /// Stores how `home` shows. A start over asked of it rides the session,
     /// wake or connection under way, so a home that shows none coming, as
     /// asleep, offline or failed, starts over no more.
     pub fn set_home_state(&mut self, home: HomeId, state: HomeState) {
+        self.unheard.remove(&home);
         let coming = matches!(
             state,
             HomeState::Waking { .. }
@@ -2241,7 +2259,11 @@ impl AccountState {
                     LogHomeKind::Unknown => return None,
                 };
                 let halt = self.halts.get(&home.home);
-                let state = match (self.home_states.get(&home.home), halt) {
+                let state = match self.unheard.get(&home.home) {
+                    Some(shown) => shown.as_ref(),
+                    None => self.home_states.get(&home.home),
+                };
+                let state = match (state, halt) {
                     (Some(HomeState::Online { .. }), _)
                         if self.starting_over.contains_key(&home.home) =>
                         HomeState::Connecting,

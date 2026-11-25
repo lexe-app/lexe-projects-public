@@ -2495,10 +2495,7 @@ impl Ctx {
                 let mut opened = None;
                 client.update_account(|account| {
                     let state = &mut account.state;
-                    let computer = ComputerView::Absent;
-                    state
-                        .home_states
-                        .insert(home, HomeState::Online { computer });
+                    state.session_opened(home);
                     let open = state
                         .open
                         .filter(|chat| state.chat_home(chat) == Some(home));
