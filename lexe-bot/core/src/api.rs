@@ -1065,7 +1065,7 @@ pub struct LiveStart {
     pub token: String,
     pub after: u64,
     /// What reads it, as a [`TokenMessage`] says.
-    // compat: Absent before 0.1.0, as from staging's older builds.
+    // compat: Absent from builds before numbered releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<Software>,
 }
@@ -2301,7 +2301,7 @@ pub struct TokenMessage {
     pub token: String,
     /// What opened the socket, as the [`HEADER`](crate::version::HEADER)
     /// header says of a request, which a browser can't set on a WebSocket.
-    // compat: Absent before 0.1.0, as from staging's older builds.
+    // compat: Absent from builds before numbered releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<Software>,
 }

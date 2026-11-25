@@ -534,7 +534,7 @@ pub async fn status(
     // since have replaced.
     let shown = running
         .as_deref()
-        .map_or("before 0.1.0".into(), helpers::shown);
+        .map_or("from before numbered releases".into(), helpers::shown);
     println!("version   {shown}");
     let this = release::VERSION.as_str();
     if running.as_deref() != Some(this) {

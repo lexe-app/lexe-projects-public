@@ -83,7 +83,7 @@ pub enum ToHome {
         device_sig: ed25519::Signature,
         /// What the client says it is, which the home logs. Unsigned, as
         /// it proves nothing.
-        // compat: Absent before 0.1.0, as from staging's older builds.
+        // compat: Absent from builds before numbered releases.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<Software>,
     },
@@ -150,7 +150,7 @@ pub enum ToClient {
         #[serde(default)]
         sandbox: Option<SandboxState>,
         /// The home's `lexebot`, as it names itself.
-        // compat: Absent before 0.1.0, as from staging's older builds.
+        // compat: Absent from builds before numbered releases.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lexebot: Option<Software>,
         /// A newer release this machine's `lexebot` has downloaded and

@@ -145,7 +145,7 @@ pub struct About {
     /// The sequence numbers of the last few.
     pub unauthentic_last: Vec<u64>,
     /// The daemon's [`VERSION`](crate::release::VERSION).
-    // compat: Absent before 0.1.0.
+    // compat: Absent from builds before numbered releases.
     #[serde(default)]
     pub version: Option<String>,
     /// How the model's enclave is checked, if the home's turns go through
