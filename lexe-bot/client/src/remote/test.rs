@@ -141,6 +141,7 @@ mod files;
 mod halted;
 mod quiet;
 mod refused;
+mod secrets;
 mod update;
 
 // --- The fake servers --- //

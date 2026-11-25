@@ -131,6 +131,12 @@ A real client keeps its database in a directory, and its secrets in the OS
 keychain through the app's `SecretStore`, or else in the database, which only
 its user can read.
 It keeps the account's seed there too, so the app opens unlocked.
+A build that gains a store opens with `NativePlatform::open_moving_into`,
+which clears the store of what an earlier install left, moves the database's
+secrets into it and marks the database, or leaves them in the database if the
+store fails.
+A build without a store refuses a database so marked, rather than find no
+secrets there and make the device a new identity.
 
 ```rust
 let platform = NativePlatform::open(runtime, &data_dir, Some(keychain))?;

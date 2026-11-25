@@ -93,6 +93,13 @@ impl NativePlatform {
              value BLOB NOT NULL
          );",
     ];
+    /// The platform's own marks on the database, which the client's clear
+    /// leaves. An older build passes over a table it doesn't know, so they
+    /// are outside the versioned layout.
+    const MARKS: &str =
+        "CREATE TABLE IF NOT EXISTS marks (mark TEXT PRIMARY KEY);";
+    /// The mark that the database's secrets are in a [`SecretStore`].
+    const SECRETS_IN_STORE: &str = "secrets_in_store";
 
     /// A platform that keeps everything in memory, as the fake client needs.
     /// Spawns on `runtime`, whose timer must be enabled, and its IO too for
@@ -125,6 +132,63 @@ impl NativePlatform {
         })
     }
 
+    /// A platform that keeps its database in `dir`, as [`Self::open`] does,
+    /// and its secrets in `store`, into which it first moves those that the
+    /// database keeps, as a build that gains a store does. If the move fails,
+    /// the secrets stay in the database, which this platform goes on using,
+    /// and the next open tries again.
+    pub async fn open_moving_into(
+        runtime: Handle,
+        dir: &Path,
+        store: Arc<dyn SecretStore>,
+    ) -> Result<Self, PlatformError> {
+        let mut platform = Self::open(runtime, dir, Some(store.clone()))?;
+        if let Err(e) = platform.move_secrets(&*store).await {
+            let why = "The database keeps the secrets until the next open";
+            tracing::warn!("{why}: {e}");
+            platform.secrets = None;
+        }
+        Ok(platform)
+    }
+
+    /// Moves the secrets that the database keeps into `store`, and marks
+    /// them as there, unless the database marks them as there already and
+    /// keeps none.
+    ///
+    /// Until a move finishes, the client reads and writes the secrets in the
+    /// database, so its copies are the newest, and any in the store are what
+    /// a move cut short or an earlier install left. So this clears the
+    /// store, writes each secret to it and reads it back, and only once
+    /// every one reads back equal removes the database's and marks them as
+    /// in the store, in one transaction.
+    async fn move_secrets(
+        &self,
+        store: &dyn SecretStore,
+    ) -> Result<(), PlatformError> {
+        let (in_store, kept) = self
+            .db(|db| {
+                let in_store = helpers::marked(db, Self::SECRETS_IN_STORE)?;
+                Ok((in_store, helpers::secrets(db)?))
+            })
+            .await?;
+        if in_store && kept.is_empty() {
+            return Ok(());
+        }
+
+        store.clear().await?;
+        for (key, value) in &kept {
+            store.store(key.clone(), Some(value.clone())).await?;
+            if store.load(key.clone()).await?.as_ref() != Some(value) {
+                let error = format!("The store read back another {key}");
+                return Err(PlatformError::Storage(error));
+            }
+        }
+        let moved = kept.len();
+        self.db(move |db| helpers::moved(db, &kept)).await?;
+        tracing::info!(moved, "Moved the secrets into the store");
+        Ok(())
+    }
+
     fn with_db(
         runtime: Handle,
         mut db: Connection,
@@ -134,6 +198,14 @@ impl NativePlatform {
         db.execute_batch("PRAGMA secure_delete = ON;")
             .map_err(storage)?;
         let newer = helpers::upgrade(&mut db).map_err(storage)?;
+        // Without the store, the client would find no secrets, and make the
+        // device a new identity.
+        if secrets.is_none()
+            && !newer
+            && helpers::marked(&db, Self::SECRETS_IN_STORE).map_err(storage)?
+        {
+            return Err(PlatformError::in_store());
+        }
 
         let provider = rustls::crypto::ring::default_provider();
         let roots = rustls::RootCertStore::from_iter(
@@ -532,12 +604,17 @@ impl Platform for NativePlatform {
             // asked for before then is turned away.
             let (clears, newer) =
                 (platform.clears.clone(), platform.newer.clone());
+            let in_store = platform.secrets.is_some();
             let db = platform.holding_db(move |db| {
                 clears.fetch_add(1, Ordering::SeqCst);
                 // A newer build's layout, which this one can't know, goes
-                // whole.
+                // whole, its marks too.
                 if newer.load(Ordering::SeqCst) {
                     helpers::reset(db).map_err(storage)?;
+                    if in_store {
+                        let mark = NativePlatform::SECRETS_IN_STORE;
+                        helpers::mark(db, mark).map_err(storage)?;
+                    }
                     newer.store(false, Ordering::SeqCst);
                     return Ok(());
                 }
@@ -641,8 +718,9 @@ mod helpers {
         Ok(())
     }
 
-    /// Upgrades `db` to [`NativePlatform::STORE_VERSION`], as one: whether
-    /// it was newer, which leaves it as it is.
+    /// Upgrades `db` to [`NativePlatform::STORE_VERSION`], with the
+    /// [`NativePlatform::MARKS`], as one: whether it was newer, which leaves
+    /// it as it is.
     pub(super) fn upgrade(db: &mut Connection) -> rusqlite::Result<bool> {
         let tx = db.transaction()?;
         let version = tx.pragma_query_value(None, "user_version", |row| {
@@ -655,6 +733,9 @@ mod helpers {
             }
             let version = NativePlatform::STORE_VERSION;
             tx.pragma_update(None, "user_version", version)?;
+        }
+        if !newer {
+            tx.execute_batch(NativePlatform::MARKS)?;
         }
         tx.commit()?;
         Ok(newer)
@@ -715,6 +796,47 @@ mod helpers {
             }
         }
         Ok(())
+    }
+
+    /// Every secret that `db` keeps, by key.
+    pub(super) fn secrets(
+        db: &Connection,
+    ) -> rusqlite::Result<Vec<(String, Vec<u8>)>> {
+        let mut query =
+            db.prepare("SELECT key, value FROM secrets ORDER BY key")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Removes `secrets` from `db`, each only if its value is unchanged,
+    /// and marks them as in the store, in one transaction.
+    pub(super) fn moved(
+        db: &mut Connection,
+        secrets: &[(String, Vec<u8>)],
+    ) -> rusqlite::Result<()> {
+        let tx = db.transaction()?;
+        for (key, value) in secrets {
+            tx.execute(
+                "DELETE FROM secrets WHERE key = ?1 AND value = ?2",
+                params![key, value],
+            )?;
+        }
+        mark(&tx, NativePlatform::SECRETS_IN_STORE)?;
+        tx.commit()
+    }
+
+    /// Whether `db` has `mark`.
+    pub(super) fn marked(
+        db: &Connection,
+        mark: &str,
+    ) -> rusqlite::Result<bool> {
+        let query = "SELECT EXISTS (SELECT 1 FROM marks WHERE mark = ?1)";
+        db.query_row(query, [mark], |row| row.get(0))
+    }
+
+    pub(super) fn mark(db: &Connection, mark: &str) -> rusqlite::Result<()> {
+        let query = "INSERT OR IGNORE INTO marks (mark) VALUES (?1)";
+        db.execute(query, [mark]).map(drop)
     }
 }
 
@@ -829,7 +951,7 @@ mod test {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(tables, ["kv", "replica", "secrets"]);
+        assert_eq!(tables, ["kv", "marks", "replica", "secrets"]);
         let version = db
             .pragma_query_value(None, "user_version", |row| {
                 row.get::<_, u32>(0)

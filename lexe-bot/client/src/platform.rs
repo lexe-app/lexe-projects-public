@@ -342,4 +342,13 @@ impl PlatformError {
         let message = "A newer lexe.bot wrote what this device keeps";
         Self::Storage(message.to_owned())
     }
+
+    /// What a build without a secret store finds where an earlier build
+    /// moved the secrets into one, as the Mac app signed for release does.
+    pub fn in_store() -> Self {
+        let message = "This install keeps its keys in the keychain, which \
+                       this build doesn't use. Open it with a build that \
+                       does, such as the one you downloaded.";
+        Self::Storage(message.to_owned())
+    }
 }
