@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{BlobRef, Gate, Node, Part, Payload, RecordRef, Request},
+    log::{BlobRef, Gate, GateReason, Node, Part, Payload, RecordRef, Request},
 };
 
 use crate::{
@@ -140,8 +140,11 @@ impl Renderer<'_> {
                 name,
                 input,
                 gate,
-                ..
-            } => return self.tool_call(node, rest, call, name, input, *gate),
+                reason,
+            } => {
+                let gate = gate.map(|gate| (gate, *reason));
+                return self.tool_call(node, rest, call, name, input, gate);
+            }
             Payload::Summary { text } => BlockContent::Summary {
                 node: node.id.to_string(),
                 markdown: self.parsed(node.id, MarkdownField::Text, text),
@@ -160,7 +163,7 @@ impl Renderer<'_> {
     }
 
     /// A tool call's block, with its result from `rest`, and its approval's
-    /// if it is gated.
+    /// if it is gated, with why it asks.
     fn tool_call(
         &mut self,
         node: &Node,
@@ -168,7 +171,7 @@ impl Renderer<'_> {
         call: &str,
         name: &str,
         input: &str,
-        gate: Option<Gate>,
+        gate: Option<(Gate, Option<GateReason>)>,
     ) {
         let approval = rest.iter().find_map(|later| match &later.payload {
             Payload::Approval { call, allow, .. } if *call == node.id =>
@@ -193,8 +196,13 @@ impl Renderer<'_> {
             });
 
         if name == connections::helpers::OFFER_CONNECTION
-            && let Some(offer) =
-                self.offer(node, input, allowed, result.is_some(), gate)
+            && let Some(offer) = self.offer(
+                node,
+                input,
+                allowed,
+                result.is_some(),
+                gate.map(|(gate, _)| gate),
+            )
         {
             return self.push(node.id.to_string(), Some(node.at), offer);
         }
@@ -222,7 +230,7 @@ impl Renderer<'_> {
             },
         );
 
-        let Some(gate) = gate else { return };
+        let Some((gate, reason)) = gate else { return };
         let (state, at) = match approval {
             Some((allow, answer)) => {
                 // The `approve` the model says it answers is the answering
@@ -250,6 +258,7 @@ impl Renderer<'_> {
                 name: name.to_owned(),
                 input: input.to_owned(),
                 state,
+                why: asks_why(reason),
             },
         );
     }
@@ -489,6 +498,17 @@ fn output_part(part: &Part) -> Option<OutputPart> {
         }),
         Part::Unknown => None,
     }
+}
+
+/// Why a gated call asks, in words for the user, for the `reason` its node
+/// gives: none for a reason this version doesn't know.
+fn asks_why(reason: Option<GateReason>) -> Option<String> {
+    let why = match reason? {
+        GateReason::Exposed =>
+            "Asks first because this chat has read mail or calendar.",
+        GateReason::Unknown => return None,
+    };
+    Some(why.to_owned())
 }
 
 #[cfg(test)]
@@ -1307,6 +1327,35 @@ mod test {
             )
         });
         assert!(failed);
+    }
+
+    /// An approval says why it asks when its call's node gives a reason
+    /// this version knows: an exposed chat's call carries the words, and a
+    /// call that gives no reason, or a later version's, carries none.
+    #[test]
+    fn an_approval_says_why_it_asks() {
+        let mut log = started();
+        let call = |n: u8, reason| Payload::ToolCall {
+            call: format!("call_{n}"),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: Some(Gate::Approval),
+            reason,
+        };
+        log.node(id(3), call(3, Some(GateReason::Exposed)), None);
+        log.node(id(4), call(4, None), None);
+        log.node(id(5), call(5, Some(GateReason::Unknown)), None);
+
+        let whys = log
+            .blocks()
+            .into_iter()
+            .filter_map(|block| match block.content {
+                BlockContent::Approval { why, .. } => Some(why),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let exposed = "Asks first because this chat has read mail or calendar.";
+        assert_eq!(whys, [Some(exposed.to_owned()), None, None]);
     }
 
     /// A session speaks only for its own home's chats, and what it streams

@@ -69,9 +69,9 @@ use lexe_bot_core::{
     keys::{BotSeed, HomeKey},
     log::{
         Body, Connection, ConnectionProvider, ConnectionState, Deposit, Gate,
-        Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node, Outcome, Part,
-        Payload, Record, RecordRef, Request, Routine, RoutineRun, Schedule,
-        SendMode, Settings, SignedRecord, Usage,
+        GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node,
+        Outcome, Part, Payload, Record, RecordRef, Request, Routine,
+        RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     release::{Commit, Release},
@@ -334,6 +334,10 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and a chat on it waiting at the
     /// agent's offer to connect the user's mail.
     OfferWaiting,
+    /// As `MailConnected`, with a chat that read a mail, waiting at a
+    /// command that asks first only because of it, though the mode runs
+    /// commands unasked.
+    ExposedWaiting,
     /// Signed in, with the cloud home awake, where each flow that connects
     /// the user's mail or calendar fails a few seconds after it opens, as
     /// the user said no at the provider.
@@ -501,14 +505,18 @@ impl Client {
             | Scenario::ModelQuiet => {
                 world.wake_cloud();
             }
-            Scenario::MailConnected | Scenario::SendAuto => {
+            Scenario::MailConnected
+            | Scenario::SendAuto
+            | Scenario::ExposedWaiting => {
                 let cloud = world.wake_cloud();
                 let google = ConnectionProvider::Google;
                 let state = ConnectionState::Connected;
                 let mail = vec![Grant::Mail];
                 world.connect(cloud, now - day * 1000, google, mail, state);
-                if scenario == Scenario::SendAuto {
-                    world.sends_unasked(cloud, now);
+                match scenario {
+                    Scenario::SendAuto => world.sends_unasked(cloud, now),
+                    Scenario::ExposedWaiting => world.exposed_waits(cloud, now),
+                    _ => (),
                 }
             }
             Scenario::ConnectionBroken => {
@@ -1604,6 +1612,7 @@ impl Ctx {
             | Scenario::ConnectionFlowOpen
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
+            | Scenario::ExposedWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -1728,6 +1737,7 @@ impl Ctx {
             | Scenario::ConnectionBroken
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
+            | Scenario::ExposedWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -3671,11 +3681,15 @@ impl World {
             Some(script::TIDY_REASONING),
             "Let me see what's there first.",
         );
-        let ls =
-            seed.tool_call("shell", &script::shell("ls ~/Downloads"), None);
+        let ls = seed.tool_call(
+            "shell",
+            &script::shell("ls ~/Downloads"),
+            None,
+            None,
+        );
         seed.tool_result(&ls, script::DOWNLOADS, false);
         seed.assistant(None, script::TIDY_PLAN);
-        let mv = seed.tool_call("shell", &script::tidy_call(), None);
+        let mv = seed.tool_call("shell", &script::tidy_call(), None, None);
         seed.tool_result(&mv, "", false);
         seed.assistant(None, script::TIDY_DONE);
         seed.ack(Outcome::Done);
@@ -3704,6 +3718,7 @@ impl World {
             "send_email",
             &script::email_call(),
             Some(Gate::Approval),
+            None,
         );
         seed.approve(device, true);
         seed.node(Payload::Effect {
@@ -3859,7 +3874,8 @@ impl World {
         };
         let mut seed = Seeder::new(self, cloud, at);
         seed.routine_run(routine, at, "Today's date");
-        seed.tool_call("shell", &script::shell("date"), Some(Gate::Approval));
+        let date = script::shell("date");
+        seed.tool_call("shell", &date, Some(Gate::Approval), None);
     }
 
     /// Stops the plan's renewal, or resumes it by its card, else by a
@@ -3979,7 +3995,25 @@ impl World {
         seed.new_chat(device, script::OFFER_ASK, "Acme's invoice");
         seed.assistant(None, script::OFFER_MAIL_REPLY);
         let input = json!({ "kind": Grant::Mail }).to_string();
-        seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval));
+        seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
+    }
+
+    /// A chat on `home` from a few minutes before `now` that read a mail,
+    /// then waits at a command, which asks first only because of it.
+    fn exposed_waits(&mut self, home: HomeId, now: u64) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::EXPOSED_ASK, "Acme's invoice");
+        seed.assistant(None, "");
+        let search = json!({ "from": "acme", "subject": "invoice" });
+        let search = search.to_string();
+        let search = seed.tool_call("search_mail", &search, None, None);
+        seed.tool_result(&search, script::ACME_MAIL, false);
+        seed.assistant(None, script::EXPOSED_REPLY);
+        let input = script::shell(script::EXPOSED_COMMAND);
+        let gate = Some(Gate::Approval);
+        let exposed = Some(GateReason::Exposed);
+        seed.tool_call("shell", &input, gate, exposed);
     }
 
     /// `auto` mode with `send: auto`, and a chat on `home` from a few minutes
@@ -3999,7 +4033,8 @@ impl World {
         let mut seed = Seeder::new(self, home, at);
         seed.new_chat(device, script::LATE_ASK, "Running late");
         seed.assistant(None, "");
-        let send = seed.tool_call("send_mail", &script::late_mail(), None);
+        let send =
+            seed.tool_call("send_mail", &script::late_mail(), None, None);
         let sent = json!({ "account": EMAIL, "sent": "m-late" });
         seed.tool_result(&send, &sent.to_string(), false);
         seed.node(Payload::Effect {
@@ -4615,6 +4650,7 @@ impl<'a> Seeder<'a> {
         name: &str,
         input: &str,
         gate: Option<Gate>,
+        reason: Option<GateReason>,
     ) -> String {
         let call = format!("call_{}", self.world.log.len());
         let id = self.node(Payload::ToolCall {
@@ -4622,7 +4658,7 @@ impl<'a> Seeder<'a> {
             name: name.to_owned(),
             input: input.to_owned(),
             gate,
-            reason: None,
+            reason,
         });
         self.call = Some(id);
         call
@@ -4764,6 +4800,22 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
 
     pub(super) const NOT_NOW_REPLY: &str =
         "Alright, I'll do without it. Tell me when you'd like to connect it.";
+
+    pub(super) const EXPOSED_ASK: &str =
+        "Save the invoice Acme mailed me last week to ~/invoices";
+
+    /// What `search_mail` finds of [`EXPOSED_ASK`].
+    pub(super) const ACME_MAIL: &str = "\
+From: billing@acme.example
+Subject: Invoice 2041
+Your invoice is ready: https://acme.example/invoices/2041.pdf
+";
+
+    pub(super) const EXPOSED_REPLY: &str =
+        "Found it. I'll download the invoice from the link in the mail.";
+
+    pub(super) const EXPOSED_COMMAND: &str = "mkdir -p ~/invoices && curl -o \
+        ~/invoices/acme-2041.pdf https://acme.example/invoices/2041.pdf";
 
     pub(super) const LATE_ASK: &str = "Tell Sam I'm ten minutes late";
 
@@ -5940,6 +5992,50 @@ mod test {
         assert!(!has(&ui.mirror, approval));
     }
 
+    /// A chat that read a mail waits at a command that asks first for it,
+    /// in `auto` mode, and its approval says why. Approved, it runs.
+    #[tokio::test(start_paused = true)]
+    async fn says_why_a_command_asks_after_mail() {
+        let client = client(Scenario::ExposedWaiting);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let chat = ui.mirror.chats.iter().find(|c| c.title == "Acme's invoice");
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let approval = |m: &Mirror| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::Approval {
+                    call, state, why, ..
+                } => Some((call.clone(), state.clone(), why.clone())),
+                _ => None,
+            })
+        };
+        ui.until("the approval", |m| approval(m).is_some()).await;
+        let (call, state, why) = approval(&ui.mirror).unwrap();
+        assert_eq!(state, ApprovalState::Asked { signed: false });
+        let exposed = "Asks first because this chat has read mail or calendar.";
+        assert_eq!(why.as_deref(), Some(exposed));
+
+        client.dispatch(Intent::Approve {
+            chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),
+            call,
+            allow: true,
+        });
+        let ran = |m: &Mirror| {
+            has(m, |block| {
+                matches!(
+                    block,
+                    BlockContent::ToolCall {
+                        name: Some(name),
+                        status: ToolStatus::Done,
+                        ..
+                    } if name == "shell"
+                )
+            })
+        };
+        ui.until("the command run", ran).await;
+    }
+
     /// Opens the chat waiting at the agent's offer, in
     /// [`Scenario::OfferWaiting`]; returns the cloud home's id.
     async fn open_offer(client: &Client, ui: &mut Ui) -> String {
@@ -6579,6 +6675,7 @@ mod test {
             ("connection_flow_open", Scenario::ConnectionFlowOpen),
             ("connections_unavailable", Scenario::ConnectionsUnavailable),
             ("offer_waiting", Scenario::OfferWaiting),
+            ("exposed_waiting", Scenario::ExposedWaiting),
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),
             ("home_halted", Scenario::HomeHalted),

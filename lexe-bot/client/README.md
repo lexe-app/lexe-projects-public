@@ -326,6 +326,7 @@ takes by name, through the same reducers and views as the real client:
 | `connection_flow_open` | signed in, with the cloud home awake and a flow open on it that connects the user's mail at Google, which nobody finishes |
 | `connections_unavailable` | signed in, with the cloud home awake and its connections `unavailable` with "This home's connections don't open", as its vault doesn't open: `connect` fails at once |
 | `offer_waiting` | signed in, with the cloud home awake and a chat on it, "Acme's invoice", waiting at the agent's offer to connect the user's mail |
+| `exposed_waiting` | as `mail_connected`, with a chat on the cloud home, "Acme's invoice", that read a mail, then waits at a `shell` call that asks first only for that, though `auto` runs commands unasked: its approval's `why` says so |
 | `connection_fails` | signed in, with the cloud home awake, where each flow that connects mail or calendar `failed` 3 s after it opens with "You said no at Google, so nothing was connected", or at Microsoft for a Microsoft flow |
 | `connection_expires` | signed in, with the cloud home awake, where nobody finishes a flow that connects mail or calendar: `expired` 3 s after it opens |
 | `home_halted` | signed in, with the cloud home awake and `halted`, as it refused the server's log for being shorter than what it last read, and a chat on it, "Packing", holding a request sent before the halt: its run `halted`. A `start_over` shows the cloud home `connecting` for 250 ms, then `online`, and the request runs; then it refuses another, as a home that hasn't halted does in every scenario |
@@ -640,7 +641,9 @@ the `grant` offered, and its `state`: `waiting`, `connected` with the
 the turn past it. Its "Not now" is `approve` of its `call` with `allow`
 false.
 An answered approval's `at` is when it was answered, and its `by` names the
-device that answered, if that was this one.
+device that answered, if that was this one. Its `why` says why it asks where
+neither the mode nor the tool has it ask, as for a command in a chat that
+read mail, or is null.
 
 `settings`' `deposit` is the copy of the cloud home's key that lets lexe.cloud
 wake it with nobody present, on the key host lexe.cloud offers now: `kept`

@@ -924,6 +924,9 @@ pub enum BlockContent {
         /// The call's arguments, as JSON text.
         input: String,
         state: ApprovalState,
+        /// Why it asks, in words for the user, when neither the mode nor
+        /// the tool has it ask.
+        why: Option<String>,
     },
     /// The agent offers to connect the user's mail or calendar, by an
     /// `offer_connection` call, which a connection answers: a card with a
