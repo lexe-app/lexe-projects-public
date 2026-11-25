@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-agent"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-channel",
@@ -1927,7 +1927,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-client"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dcap-qvl",
  "der 0.8.3",
@@ -1973,7 +1973,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "argon2",
  "lexe-byte-array",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-wasm"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures-util",
  "js-sys",
@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "lexebot"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",

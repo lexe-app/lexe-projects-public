@@ -9,7 +9,7 @@ resolver = "2"
 # lexe.bot's version, which every crate here takes. The app and the web client
 # carry the same number, as `just lexe-bot version-check` checks.
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 
 [workspace.dependencies]
 anyhow = "1"
