@@ -299,6 +299,7 @@ takes by name, through the same reducers and views as the real client:
 | `deposit_failed` | signed in, where this device's last try to keep the key failed, and each try fails, so the cloud home's routines wait for a device |
 | `sandbox_in_force` | signed in, with "Work laptop" paired and its sandbox in force |
 | `sandbox_off` | signed in, with "Work laptop" paired and its sandbox off, so `shell` and `search` ask every time |
+| `sandbox_off_waiting` | as `sandbox_off`, with a chat on "Work laptop", "This week's notes", waiting at a `shell` call that asks first only for that, though `auto` runs commands unasked: its approval's `why` says so |
 | `update_ready` | signed in, with "Work laptop" paired and its `update` ready, `0.1.1-8f3c2a91d5e7`. An `update_lexebot` shows it `restarting` for 250 ms, then the home `connecting` with no `update` for 250 ms, as it restarts, then `online` on the new release, with none |
 | `update_refused` | as `update_ready`, where an `update_lexebot` shows it `restarting` for 250 ms, then fails with an error of kind `other`, "Failed to switch to lexebot 0.1.1-8f3c2a91d5e7: Another update of lexebot runs", as `lexebot` says it while another update runs; the `update` stays |
 | `plan_none` | signed in, with no plan, so that nothing can be spent, credit or not. A `sign_up` makes an account without one too, as on the server |
@@ -332,7 +333,6 @@ takes by name, through the same reducers and views as the real client:
 | `connection_flow_open` | signed in, with the cloud home awake and a flow open on it that connects the user's mail at Google, which nobody finishes |
 | `connections_unavailable` | signed in, with the cloud home awake and its connections `unavailable` with "This home's connections don't open", as its vault doesn't open: `connect` fails at once |
 | `offer_waiting` | signed in, with the cloud home awake and a chat on it, "Acme's invoice", waiting at the agent's offer to connect the user's mail |
-| `exposed_waiting` | as `mail_connected`, with a chat on the cloud home, "Acme's invoice", that read a mail, then waits at a `shell` call that asks first only for that, though `auto` runs commands unasked: its approval's `why` says so |
 | `connection_fails` | signed in, with the cloud home awake, where each flow that connects mail or calendar `failed` 3 s after it opens with "You said no at Google, so nothing was connected", or at Microsoft for a Microsoft flow |
 | `connection_expires` | signed in, with the cloud home awake, where nobody finishes a flow that connects mail or calendar: `expired` 3 s after it opens |
 | `home_halted` | signed in, with the cloud home awake and `halted`, as it refused the server's log for being shorter than what it last read, and a chat on it, "Packing", holding a request sent before the halt: its run `halted`. A `start_over` shows the cloud home `connecting` for 250 ms, then `online`, and the request runs; then it refuses another, as a home that hasn't halted does in every scenario |

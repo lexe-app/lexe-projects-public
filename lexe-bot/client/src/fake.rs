@@ -238,6 +238,10 @@ pub enum Scenario {
     /// Signed in, with "Work laptop" paired, and its sandbox off, so its
     /// programs ask for approval every time.
     SandboxOff,
+    /// As [`Scenario::SandboxOff`], with a chat on "Work laptop" waiting at
+    /// a command that asks first only because the sandbox is off, though
+    /// the mode runs commands unasked.
+    SandboxOffWaiting,
     /// Signed in, with "Work laptop" paired, and a newer release of
     /// `lexebot` ready, which it restarts into when asked.
     UpdateReady,
@@ -334,10 +338,6 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and a chat on it waiting at the
     /// agent's offer to connect the user's mail.
     OfferWaiting,
-    /// As `MailConnected`, with a chat that read a mail, waiting at a
-    /// command that asks first only because of it, though the mode runs
-    /// commands unasked.
-    ExposedWaiting,
     /// Signed in, with the cloud home awake, where each flow that connects
     /// the user's mail or calendar fails a few seconds after it opens, as
     /// the user said no at the provider.
@@ -509,18 +509,14 @@ impl Client {
             | Scenario::ModelQuiet => {
                 world.wake_cloud();
             }
-            Scenario::MailConnected
-            | Scenario::SendAuto
-            | Scenario::ExposedWaiting => {
+            Scenario::MailConnected | Scenario::SendAuto => {
                 let cloud = world.wake_cloud();
                 let google = ConnectionProvider::Google;
                 let state = ConnectionState::Connected;
                 let mail = vec![Grant::Mail];
                 world.connect(cloud, now - day * 1000, google, mail, state);
-                match scenario {
-                    Scenario::SendAuto => world.sends_unasked(cloud, now),
-                    Scenario::ExposedWaiting => world.exposed_waits(cloud, now),
-                    _ => (),
+                if scenario == Scenario::SendAuto {
+                    world.sends_unasked(cloud, now);
                 }
             }
             Scenario::ConnectionBroken => {
@@ -566,13 +562,17 @@ impl Client {
                     used_bytes: used_gib << 30,
                 });
             }
-            Scenario::SandboxInForce | Scenario::SandboxOff => {
+            Scenario::SandboxInForce => {
+                world.pair_laptop();
+            }
+            Scenario::SandboxOff | Scenario::SandboxOffWaiting => {
                 let laptop = world.pair_laptop();
-                if scenario == Scenario::SandboxOff {
-                    let why = "bubblewrap can't run here: user namespaces are \
-                               off"
+                let why = "bubblewrap can't run here: user namespaces are off"
                     .to_owned();
-                    laptop.sandbox = Some(SandboxState::Off { why });
+                laptop.sandbox = Some(SandboxState::Off { why });
+                let laptop = laptop.id;
+                if scenario == Scenario::SandboxOffWaiting {
+                    world.unsandboxed_waits(laptop, now);
                 }
             }
             Scenario::UpdateReady | Scenario::UpdateRefused =>
@@ -1587,6 +1587,7 @@ impl Ctx {
             | Scenario::DepositFailed
             | Scenario::SandboxInForce
             | Scenario::SandboxOff
+            | Scenario::SandboxOffWaiting
             | Scenario::UpdateReady
             | Scenario::UpdateRefused
             | Scenario::PlanNone
@@ -1620,7 +1621,6 @@ impl Ctx {
             | Scenario::ConnectionFlowOpen
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
-            | Scenario::ExposedWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -1724,6 +1724,7 @@ impl Ctx {
             | Scenario::DepositEarlier
             | Scenario::SandboxInForce
             | Scenario::SandboxOff
+            | Scenario::SandboxOffWaiting
             | Scenario::UpdateReady
             | Scenario::UpdateRefused
             | Scenario::PlanNone
@@ -1756,7 +1757,6 @@ impl Ctx {
             | Scenario::ConnectionBroken
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
-            | Scenario::ExposedWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -4024,22 +4024,18 @@ impl World {
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
     }
 
-    /// A chat on `home` from a few minutes before `now` that read a mail,
-    /// then waits at a command, which asks first only because of it.
-    fn exposed_waits(&mut self, home: HomeId, now: u64) {
+    /// A chat on machine home `home` from a few minutes before `now`,
+    /// waiting at a command that asks first only because its sandbox is
+    /// off.
+    fn unsandboxed_waits(&mut self, home: HomeId, now: u64) {
         let device = self.device;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
-        seed.new_chat(device, script::EXPOSED_ASK, "Acme's invoice");
-        seed.assistant(None, "");
-        let search = json!({ "from": "acme", "subject": "invoice" });
-        let search = search.to_string();
-        let search = seed.tool_call("search_mail", &search, None, None);
-        seed.tool_result(&search, script::ACME_MAIL, false);
-        seed.assistant(None, script::EXPOSED_REPLY);
-        let input = script::shell(script::EXPOSED_COMMAND);
+        seed.new_chat(device, script::UNSANDBOXED_ASK, "This week's notes");
+        seed.assistant(None, script::UNSANDBOXED_REPLY);
+        let input = script::shell(script::UNSANDBOXED_COMMAND);
         let gate = Some(Gate::Approval);
-        let exposed = Some(GateReason::Exposed);
-        seed.tool_call("shell", &input, gate, exposed);
+        let unsandboxed = Some(GateReason::Unsandboxed);
+        seed.tool_call("shell", &input, gate, unsandboxed);
     }
 
     /// `auto` mode with `send: auto`, and a chat on `home` from a few minutes
@@ -4827,21 +4823,14 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const NOT_NOW_REPLY: &str =
         "Alright, I'll do without it. Tell me when you'd like to connect it.";
 
-    pub(super) const EXPOSED_ASK: &str =
-        "Save the invoice Acme mailed me last week to ~/invoices";
+    pub(super) const UNSANDBOXED_ASK: &str =
+        "Put this week's notes together in ~/notes/summary.md";
 
-    /// What `search_mail` finds of [`EXPOSED_ASK`].
-    pub(super) const ACME_MAIL: &str = "\
-From: billing@acme.example
-Subject: Invoice 2041
-Your invoice is ready: https://acme.example/invoices/2041.pdf
-";
+    pub(super) const UNSANDBOXED_REPLY: &str =
+        "I'll join the week's notes into one file.";
 
-    pub(super) const EXPOSED_REPLY: &str =
-        "Found it. I'll download the invoice from the link in the mail.";
-
-    pub(super) const EXPOSED_COMMAND: &str = "mkdir -p ~/invoices && curl -o \
-        ~/invoices/acme-2041.pdf https://acme.example/invoices/2041.pdf";
+    pub(super) const UNSANDBOXED_COMMAND: &str =
+        "cat ~/notes/week-47/*.md > ~/notes/summary.md";
 
     pub(super) const LATE_ASK: &str = "Tell Sam I'm ten minutes late";
 
@@ -6018,14 +6007,16 @@ mod test {
         assert!(!has(&ui.mirror, approval));
     }
 
-    /// A chat that read a mail waits at a command that asks first for it,
-    /// in `auto` mode, and its approval says why. Approved, it runs.
+    /// A chat on a machine whose sandbox is off waits at a command that
+    /// asks first for it, in `auto` mode, and its approval says why.
+    /// Approved, it runs.
     #[tokio::test(start_paused = true)]
-    async fn says_why_a_command_asks_after_mail() {
-        let client = client(Scenario::ExposedWaiting);
+    async fn says_why_a_command_asks_outside_the_sandbox() {
+        let client = client(Scenario::SandboxOffWaiting);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
-        let chat = ui.mirror.chats.iter().find(|c| c.title == "Acme's invoice");
+        let notes = |c: &&ChatSummary| c.title == "This week's notes";
+        let chat = ui.mirror.chats.iter().find(notes);
         let chat = chat.expect("Seeded").id.clone();
         client.dispatch(Intent::OpenChat { chat: Some(chat) });
         let approval = |m: &Mirror| {
@@ -6039,8 +6030,9 @@ mod test {
         ui.until("the approval", |m| approval(m).is_some()).await;
         let (call, state, why) = approval(&ui.mirror).unwrap();
         assert_eq!(state, ApprovalState::Asked { signed: false });
-        let exposed = "Asks first because this chat has read mail or calendar.";
-        assert_eq!(why.as_deref(), Some(exposed));
+        let unsandboxed =
+            "Asks first because this computer runs commands outside a sandbox.";
+        assert_eq!(why.as_deref(), Some(unsandboxed));
 
         client.dispatch(Intent::Approve {
             chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),
@@ -6668,6 +6660,7 @@ mod test {
             ("deposit_failed", Scenario::DepositFailed),
             ("sandbox_in_force", Scenario::SandboxInForce),
             ("sandbox_off", Scenario::SandboxOff),
+            ("sandbox_off_waiting", Scenario::SandboxOffWaiting),
             ("update_ready", Scenario::UpdateReady),
             ("update_refused", Scenario::UpdateRefused),
             ("plan_none", Scenario::PlanNone),
@@ -6701,7 +6694,6 @@ mod test {
             ("connection_flow_open", Scenario::ConnectionFlowOpen),
             ("connections_unavailable", Scenario::ConnectionsUnavailable),
             ("offer_waiting", Scenario::OfferWaiting),
-            ("exposed_waiting", Scenario::ExposedWaiting),
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),
             ("home_halted", Scenario::HomeHalted),
