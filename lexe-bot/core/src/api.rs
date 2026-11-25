@@ -833,7 +833,9 @@ pub struct CreditEntry {
     /// took from the balance.
     pub micro: i64,
     /// USD micro-dollars: a charge's whole, of which the week's allowance
-    /// paid what `micro` doesn't; `micro` for any other entry.
+    /// paid what `micro` doesn't; a credit's whole, of which `micro` is
+    /// what was left once it paid what was owed; `micro` for any other
+    /// entry.
     pub total_micro: i64,
     /// An adjustment's reason.
     pub note: Option<String>,
