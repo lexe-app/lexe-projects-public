@@ -100,11 +100,12 @@ async fn connects_again_after_a_plain_close() {
     assert!(!offline.get());
 }
 
-/// A relay socket that lexe.bot closes with a refusal fails the home's
-/// session with lexe.bot's words, whether the session was open or its
-/// socket is refused as it opens. The session tries again no sooner than
-/// its backoff says, which doubles each time, and opens once the server
-/// takes the socket.
+/// A relay socket that lexe.bot closes with a refusal shows the home
+/// unreachable with lexe.bot's words, whether the session was open or its
+/// socket is refused as it opens. It shows them through each try, never
+/// connecting, and the session tries again no sooner than its backoff
+/// says, which doubles each time. A newer refusal's words replace them,
+/// and the session opens once the server takes the socket.
 #[tokio::test]
 async fn backs_off_a_refused_relay() {
     let (client, platform, mut watch) = signed_up().await;
@@ -122,19 +123,23 @@ async fn backs_off_a_refused_relay() {
         }
         servers.lexebots.remove(&home);
     }
-    let failed = state_is(home, HomeState::Failed { error: limited() });
-    watch.until("failed", &failed).await;
+    let unreachable = |error| state_is(home, HomeState::Unreachable { error });
+    let limited_shown = unreachable(limited());
+    watch.until("unreachable", &limited_shown).await;
 
-    // It shows the refusal again after each try.
-    let connecting = state_is(home, HomeState::Connecting);
-    let other = Cell::new(false);
+    let left = Cell::new(false);
     let watching = watch.until("nothing", |w| {
-        other.set(other.get() || !(failed(w) || connecting(w)));
+        left.set(left.get() || !limited_shown(w));
         false
     });
     let _ = tokio::time::timeout(Duration::from_secs(20), watching).await;
-    assert!(!other.get());
+    assert!(!left.get());
     backed_off(&platform, "/v1/relay");
+
+    let spent = (BotErrorKind::RateLimited, "Read as much as it may for now");
+    platform.servers().refuse_sockets = Some(spent);
+    let spent = ErrorView::new(ErrorKind::RateLimited, spent.1);
+    watch.until("the newer words", unreachable(spent)).await;
 
     platform.servers().refuse_sockets = None;
     lexebot_up(&platform, &client, home);

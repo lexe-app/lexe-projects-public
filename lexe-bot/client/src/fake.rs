@@ -351,6 +351,10 @@ pub enum Scenario {
     /// it holding a request sent before the halt: a `start_over` has it
     /// start over, then run the request.
     HomeHalted,
+    /// Signed in, with the cloud home awake and unreachable, as lexe.bot
+    /// refuses its session for the sockets the account has open: it shows
+    /// lexe.bot's words, and never connects.
+    HomeUnreachable,
     /// Signed in, with the cloud home awake and its disk a third used: 13 GB
     /// of 40 GB.
     DiskThirdUsed,
@@ -546,6 +550,10 @@ impl Client {
             Scenario::HomeHalted => {
                 let cloud = world.wake_cloud();
                 world.halts(cloud, now);
+            }
+            Scenario::HomeUnreachable => {
+                let cloud = world.wake_cloud();
+                world.home(cloud).session = false;
             }
             Scenario::DiskThirdUsed | Scenario::DiskAlmostFull => {
                 let cloud = world.wake_cloud();
@@ -1616,6 +1624,7 @@ impl Ctx {
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
+            | Scenario::HomeUnreachable
             | Scenario::DiskThirdUsed
             | Scenario::DiskAlmostFull
             | Scenario::ModelQuiet => {
@@ -1679,6 +1688,16 @@ impl Ctx {
                         error: Self::start_failed(),
                     };
                     state.home_states.insert(cloud.id, failed);
+                }
+            }
+            Scenario::HomeUnreachable => {
+                let clouds = world.homes.values();
+                let clouds = clouds.filter(|home| home.kind == HomeKind::Cloud);
+                for cloud in clouds {
+                    let unreachable = HomeState::Unreachable {
+                        error: Self::sockets_limited(),
+                    };
+                    state.home_states.insert(cloud.id, unreachable);
                 }
             }
             Scenario::SignedOut
@@ -1832,6 +1851,13 @@ impl Ctx {
     fn start_failed() -> ErrorView {
         let message = "The cloud home's host took too long to start";
         ErrorView::new(ErrorKind::Other, message)
+    }
+
+    /// Why lexe.bot refuses the cloud home's session, in
+    /// [`Scenario::HomeUnreachable`], as it says it.
+    fn sockets_limited() -> ErrorView {
+        let message = "At most 32 sockets open at a time";
+        ErrorView::new(ErrorKind::RateLimited, message)
     }
 }
 
@@ -6679,6 +6705,7 @@ mod test {
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),
             ("home_halted", Scenario::HomeHalted),
+            ("home_unreachable", Scenario::HomeUnreachable),
             ("disk_third_used", Scenario::DiskThirdUsed),
             ("disk_almost_full", Scenario::DiskAlmostFull),
             ("model_quiet", Scenario::ModelQuiet),
@@ -6865,6 +6892,33 @@ mod test {
         })
         .await;
         ui.until("failed again", failed).await;
+    }
+
+    /// The cloud home shows unreachable, with lexe.bot's words, and stays
+    /// so: a wake, which the screens don't offer for it, does nothing.
+    #[tokio::test(start_paused = true)]
+    async fn shows_the_cloud_home_unreachable() {
+        let client = client(Scenario::HomeUnreachable);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| {
+            let cloud = m.homes.iter().find(|home| home.name == "Cloud");
+            cloud.expect("Seeded").clone()
+        };
+        let unreachable = HomeState::Unreachable {
+            error: ErrorView::new(
+                ErrorKind::RateLimited,
+                "At most 32 sockets open at a time",
+            ),
+        };
+        assert_eq!(cloud(&ui.mirror).state, unreachable);
+
+        client.dispatch(Intent::Wake {
+            home: cloud(&ui.mirror).id,
+        });
+        tokio::time::sleep(Ctx::LATENCY * 4).await;
+        ui.drain();
+        assert_eq!(cloud(&ui.mirror).state, unreachable);
     }
 
     /// Out of credit, the account says so, waking the cloud home is refused

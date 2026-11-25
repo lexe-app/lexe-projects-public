@@ -1303,6 +1303,13 @@ pub enum HomeState {
     /// Opening the session to its `lexebot`, or, once asked to
     /// `start_over`, starting over.
     Connecting,
+    /// Its session failed to open, or broke, as `error` says, and the
+    /// client tries it again by itself. Each try shows this still, with the
+    /// latest failure's words, until the session opens or finds the home
+    /// asleep or offline.
+    Unreachable {
+        error: ErrorView,
+    },
     /// This device must pair with the machine before using it: `pair` with
     /// the code the machine shows.
     Unpaired {
@@ -1317,6 +1324,10 @@ pub enum HomeState {
     Halted {
         halt: HaltView,
     },
+    /// A wake of the home's failed, or the home didn't connect in the time
+    /// that a wake or a start over gave it, as `error` says. The client
+    /// doesn't try again: this shows until a wake, or until its session
+    /// opens.
     Failed {
         error: ErrorView,
     },

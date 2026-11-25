@@ -1066,6 +1066,7 @@ impl AccountState {
             state,
             HomeState::Waking { .. }
                 | HomeState::Connecting
+                | HomeState::Unreachable { .. }
                 | HomeState::Online { .. }
         );
         if !coming {

@@ -520,6 +520,17 @@ impl Ctx {
         self.set_home_state(home, state);
     }
 
+    /// Shows `home` connecting, unless it shows why its session failed,
+    /// which stays through each try.
+    fn show_connecting(&self, home: HomeId) {
+        self.update_account(|account| {
+            let shown = account.state.home_states.get(&home);
+            if !matches!(shown, Some(HomeState::Unreachable { .. })) {
+                account.state.set_home_state(home, HomeState::Connecting);
+            }
+        });
+    }
+
     /// Hands `command` to `home`'s session; `false` if there is none.
     pub(super) fn command(&self, home: HomeId, command: Command) -> bool {
         let shared = self.lock();
@@ -543,10 +554,11 @@ impl Ctx {
         let mut start_tries = None::<(u64, u32)>;
         while self.check_epoch(epoch).is_ok() {
             // A home starting shows that, or what a wake since shows, and
-            // one whose start failed shows why, until its session opens.
+            // one whose start or session failed shows why, until its
+            // session opens.
             let failed = self.lock().failed_starts.contains(&home);
             if start_tries.is_none() && !self.is_starting(home) && !failed {
-                self.set_home_state(home, HomeState::Connecting);
+                self.show_connecting(home);
             }
             // A starting home heard from during the try is up, so the wait
             // after the try ends at once.
@@ -613,7 +625,7 @@ impl Ctx {
                 Err(e) if !self.lock().failed_starts.contains(&home) => self
                     .set_home_state(
                         home,
-                        HomeState::Failed { error: e.view() },
+                        HomeState::Unreachable { error: e.view() },
                     ),
                 Err(_) => (),
             }

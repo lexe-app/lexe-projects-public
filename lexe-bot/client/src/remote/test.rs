@@ -4532,15 +4532,21 @@ async fn stays_offline_while_the_sync_tries_again() {
     watch.until("live", live).await;
 }
 
-/// While lexe.bot can't be reached, no home is failed for it: an open
-/// session's home shows connecting as the session tries again, and a wake
-/// that lexe.bot's absence ends leaves the home asleep, as it was.
+/// While lexe.bot can't be reached, no home is failed or unreachable for
+/// it: an open session's home shows connecting as the session tries again,
+/// and a wake that lexe.bot's absence ends leaves the home asleep, as it
+/// was.
 #[tokio::test]
 async fn fails_no_home_for_lexe_bots_absence() {
     let failed = |home: HomeId| {
         move |w: &Watch| {
             let found = w.homes.iter().find(|h| h.id == home.to_string());
-            found.is_some_and(|h| matches!(h.state, HomeState::Failed { .. }))
+            found.is_some_and(|h| {
+                matches!(
+                    h.state,
+                    HomeState::Failed { .. } | HomeState::Unreachable { .. }
+                )
+            })
         }
     };
     let (client, platform, mut watch) = signed_up().await;
@@ -4630,6 +4636,21 @@ async fn wakes_again_for_a_send_once_lexe_bot_is_back() {
         lexebot_up(&platform, &client, home);
         watch.until("online", state_is(home, ONLINE)).await;
     }
+}
+
+/// A home's first session, with no failure behind it, shows connecting
+/// until it opens.
+#[tokio::test]
+async fn shows_a_first_session_connecting() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    lexebot_up(&platform, &client, home);
+    let online = |state: &HomeState| matches!(state, HomeState::Online { .. });
+    let shown = shown_until(&mut watch, home, online).await;
+    let [.., before, _] = shown.as_slice() else {
+        panic!("Online at once: {shown:?}");
+    };
+    assert_eq!(*before, HomeState::Connecting, "{shown:?}");
 }
 
 /// A session that lexe.bot's absence left waiting to try again tries at once
