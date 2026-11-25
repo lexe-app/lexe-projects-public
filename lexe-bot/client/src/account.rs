@@ -797,8 +797,7 @@ impl AccountState {
                 {
                     *shown = helpers::computer_view(computer);
                 }
-                let chats = self.model.chats().filter(|c| c.home == home);
-                for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
+                for chat in self.home_chats(home) {
                     self.runs.remove(&chat);
                     // A halted home writes nothing more, so the log will
                     // never have what it streamed.
@@ -994,8 +993,7 @@ impl AccountState {
         if self.halts.remove(&home).is_some() {
             self.set_home_state(home, HomeState::Connecting);
         }
-        let chats = self.model.chats().filter(|chat| chat.home == home);
-        for chat in chats.map(|chat| chat.id).collect::<Vec<_>>() {
+        for chat in self.home_chats(home) {
             self.runs.remove(&chat);
             self.quiet.remove(&chat);
             self.forget_live(chat);
@@ -1229,13 +1227,7 @@ impl AccountState {
     /// as the log has its turn, which may wait for the user at a gated call
     /// while its home sleeps.
     fn run(&self, chat: &ChatId) -> RunView {
-        let reported = match self.runs.get(chat) {
-            Some(RunState::Thinking) => Some(RunView::Thinking),
-            Some(RunState::Tool) => Some(RunView::Tool),
-            Some(RunState::WaitingApproval) => Some(RunView::WaitingApproval),
-            Some(RunState::Waking) => Some(RunView::Waking),
-            Some(RunState::Idle | RunState::Unknown) | None => None,
-        };
+        let reported = self.reported_run(chat);
         let turn = self
             .unanswered()
             .any(|asked| asked.request.is_turn() && asked.chat == Some(*chat));
@@ -1249,6 +1241,35 @@ impl AccountState {
             (None, true) => RunView::Queued,
             (None, false) => RunView::Idle,
         }
+    }
+
+    /// `chat`'s run as its home's open session reports it, unless idle.
+    fn reported_run(&self, chat: &ChatId) -> Option<RunView> {
+        match self.runs.get(chat)? {
+            RunState::Thinking => Some(RunView::Thinking),
+            RunState::Tool => Some(RunView::Tool),
+            RunState::WaitingApproval => Some(RunView::WaitingApproval),
+            RunState::Waking => Some(RunView::Waking),
+            RunState::Idle | RunState::Unknown => None,
+        }
+    }
+
+    /// Whether `chat` is asked for and not yet taken by its home: the log
+    /// doesn't have it, and its home reports no run of it. A cloud home
+    /// takes a new chat's turn, and streams it, before it can write the
+    /// chat, so its run may show the chat taken well before the log does.
+    fn pending(&self, chat: &ChatId) -> bool {
+        self.model.chat(chat).is_none() && self.reported_run(chat).is_none()
+    }
+
+    /// `home`'s chats: those in the log, and those asked for on it.
+    fn home_chats(&self, home: HomeId) -> Vec<ChatId> {
+        let logged = self.model.chats().filter(|chat| chat.home == home);
+        let asked = self.unanswered().filter(|asked| asked.home == home);
+        logged
+            .map(|chat| chat.id)
+            .chain(asked.filter_map(|asked| asked.request.creates()))
+            .collect()
     }
 
     /// `routine`'s run, while it waits for the user at a gated call.
@@ -1450,11 +1471,12 @@ impl AccountState {
                 home: asked.home.to_string(),
                 title,
                 updated_at: asked.at,
+                // A fork isn't a turn, but it waits for a halted home too.
                 run: match self.halted(&asked.home) {
                     true => RunView::Halted,
-                    false => RunView::Queued,
+                    false => self.run(chat),
                 },
-                pending: true,
+                pending: self.pending(chat),
             })
         });
         chats.extend(requested);
@@ -1501,7 +1523,7 @@ impl AccountState {
             model: model.map(|model| model.0),
             run,
             model_quiet,
-            pending: true,
+            pending: self.pending(&id),
         })
     }
 

@@ -142,6 +142,7 @@ mod halted;
 mod quiet;
 mod refused;
 mod secrets;
+mod taken;
 mod update;
 
 // --- The fake servers --- //
