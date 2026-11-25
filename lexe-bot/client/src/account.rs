@@ -2683,7 +2683,8 @@ mod helpers {
         }
     }
 
-    /// `allowance`, as the share of it used. One of none is used up.
+    /// `allowance`, as the share of it used, and what is owed past it. One
+    /// of none is used up, and owes nothing.
     pub(super) fn allowance_view(allowance: &Allowance) -> AllowanceView {
         let Allowance {
             micro,
@@ -2691,6 +2692,16 @@ mod helpers {
             resets_at,
         } = *allowance;
         let used_up = micro <= 0 || used_micro >= micro;
+        // `percent_used` floors, so a debt under 1% of the allowance starts
+        // the next week at 0% used, and needs no word. Nor does one under a
+        // credit.
+        let over = (micro > 0 && used_micro > micro)
+            .then(|| used_micro - micro)
+            .filter(|&owed| {
+                i128::from(owed) * 100 >= i128::from(micro)
+                    && owed >= credit::CREDIT_MICRO
+            })
+            .map(credit::words);
         let percent_used = match used_up {
             true => 100,
             false => {
@@ -2702,6 +2713,7 @@ mod helpers {
         AllowanceView {
             percent_used,
             used_up,
+            over,
             resets_at,
         }
     }
@@ -2784,6 +2796,12 @@ mod helpers {
         };
         let day = matches!(kind, CreditKind::Compute | CreditKind::Models);
         let total = entry.total_micro;
+        // A credit's entry is what was left once it paid what was owed. A
+        // part under a credit goes unsaid.
+        let owed = (0 <= entry.micro && entry.micro < total)
+            .then(|| total - entry.micro)
+            .filter(|&owed| owed >= credit::CREDIT_MICRO)
+            .map(credit::words);
         CreditEntryView {
             kind,
             at: entry.at,
@@ -2796,6 +2814,7 @@ mod helpers {
                 .period
                 .map(|Period { from, to }| PeriodView { from, to }),
             from: day.then(|| drawn_from(entry)),
+            owed,
             note: entry.note.clone(),
         }
     }
@@ -3052,6 +3071,72 @@ mod test {
                 period: None,
             };
             assert_eq!(helpers::credit_entry(&entry).from, from, "{micro}");
+        }
+    }
+
+    /// The allowance says what the account owes past it from 1% of the
+    /// allowance and a whole credit, and nothing for less.
+    #[test]
+    fn says_what_is_owed_past_the_allowance() {
+        let cases = [
+            // (micro, used_micro, percent_used, used_up, over)
+            (5_000_000, 2_000_000, 40, false, None),
+            (5_000_000, 5_000_000, 100, true, None),
+            (5_000_000, 5_049_999, 100, true, None),
+            (5_000_000, 5_050_000, 100, true, Some("50 credits")),
+            (5_000_000, 6_234_000, 100, true, Some("1,234 credits")),
+            // 1% of the allowance is under a credit.
+            (50_000, 50_500, 100, true, None),
+            (50_000, 50_999, 100, true, None),
+            (50_000, 51_000, 100, true, Some("1 credit")),
+        ];
+        for (micro, used_micro, percent_used, used_up, over) in cases {
+            let allowance = Allowance {
+                micro,
+                used_micro,
+                resets_at: 1_794_614_400,
+            };
+            let expected = AllowanceView {
+                percent_used,
+                used_up,
+                over: over.map(str::to_owned),
+                resets_at: 1_794_614_400,
+            };
+            let view = helpers::allowance_view(&allowance);
+            assert_eq!(view, expected, "{micro} {used_micro}");
+        }
+    }
+
+    /// A credit says what part of it paid what was owed, from a whole
+    /// credit, its amount the whole; a day's charge says nothing of it.
+    #[test]
+    fn says_what_a_credit_paid_of_what_was_owed() {
+        use CreditEntryKind::{Adjustment, Compute, TopUp};
+        let cases = [
+            // (kind, micro, total_micro, owed)
+            (TopUp, 10_000_000, 10_000_000, None),
+            (TopUp, 8_766_000, 10_000_000, Some("1,234 credits")),
+            (TopUp, 0, 10_000_000, Some("10,000 credits")),
+            (TopUp, 9_999_001, 10_000_000, None),
+            (TopUp, 9_999_000, 10_000_000, Some("1 credit")),
+            (Adjustment, 4_000_000, 5_000_000, Some("1,000 credits")),
+            (Compute, 0, -250_000, None),
+            (Compute, -144_000, -250_000, None),
+        ];
+        for (kind, micro, total_micro, owed) in cases {
+            let entry = CreditEntry {
+                kind,
+                at: 1_794_614_400,
+                micro,
+                total_micro,
+                note: None,
+                paid_cents: None,
+                period: None,
+            };
+            let view = helpers::credit_entry(&entry);
+            assert_eq!(view.owed.as_deref(), owed, "{kind:?} {micro}");
+            let amount = credit::signed_words(total_micro);
+            assert_eq!(view.amount, Some(amount), "{kind:?} {micro}");
         }
     }
 

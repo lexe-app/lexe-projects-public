@@ -56,6 +56,11 @@ export type AllowanceView = {
  */
 percent_used: number, used_up: boolean, 
 /**
+ * What the account owes past it, in words: `1,234 credits`. None for
+ * less than 1% of the allowance or less than a credit.
+ */
+over: string | null, 
+/**
  * When the next week's allowance starts, in unix seconds.
  */
 resets_at: number, };
@@ -409,6 +414,11 @@ period: PeriodView | null,
  * What paid for a day's usage.
  */
 from: DrawnFrom | null, 
+/**
+ * The part of a credit that paid what the account owed, in words:
+ * `1,234 credits`. None for less than a credit.
+ */
+owed: string | null, 
 /**
  * An adjustment's reason.
  */

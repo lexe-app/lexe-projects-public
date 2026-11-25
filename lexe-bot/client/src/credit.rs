@@ -2,7 +2,7 @@
 //! text, which the UIs call through their bindings.
 
 /// One credit, in USD micro-dollars: a tenth of a cent.
-const CREDIT_MICRO: i64 = 1_000;
+pub(crate) const CREDIT_MICRO: i64 = 1_000;
 /// One cent, in USD micro-dollars.
 pub(crate) const CENT_MICRO: i64 = 10_000;
 

@@ -250,7 +250,8 @@ pub enum Scenario {
     UpdateRefused,
     /// Signed in, with no plan, so that nothing can be spent, credit or not.
     PlanNone,
-    /// Signed in, with the week's allowance used up and no credit.
+    /// Signed in, with the week's allowance used up, 1,234 credits owed past
+    /// it, and no credit.
     PlanUsedUp,
     /// Signed in, with the plan lapsed, two months owed.
     PlanLapsed,
@@ -404,12 +405,13 @@ impl Client {
                 world.new_email = Some(NEW_EMAIL.to_owned()),
             Scenario::EmailUndeliverable => world.email_refused = true,
             Scenario::NoCredit | Scenario::PlanUsedUp => {
-                let allowance = plan.allowance.as_mut().expect("Active");
-                allowance.used_micro = allowance.micro;
-                world.balance_micro = match scenario {
-                    Scenario::NoCredit => -420_000,
-                    _ => 0,
+                let (owed_micro, balance_micro) = match scenario {
+                    Scenario::NoCredit => (0, -420_000),
+                    _ => (1_234_000, 0),
                 };
+                let allowance = plan.allowance.as_mut().expect("Active");
+                allowance.used_micro = allowance.micro + owed_micro;
+                world.balance_micro = balance_micro;
                 if scenario == Scenario::NoCredit {
                     world.cards_only();
                 }
@@ -4330,8 +4332,9 @@ impl World {
     /// A credit history, newest first, as of `now` in unix seconds, long
     /// enough to read in pages: each of the last 75 days' compute and models,
     /// paid for by the week's allowance, the credit or both, a monthly
-    /// payment for the plan, a top-up, a welcome adjustment with its note,
-    /// and an entry of a kind this version doesn't know.
+    /// payment for the plan, a top-up that first paid what was owed, a
+    /// welcome adjustment with its note, and an entry of a kind this version
+    /// doesn't know.
     fn history(now: u64) -> Vec<CreditEntry> {
         let day = 24 * 60 * 60;
         let today = now - now % day;
@@ -4377,6 +4380,8 @@ impl World {
         }
         let at = today - 9 * day + 15 * 60 * 60;
         history.push(CreditEntry {
+            // 1,234 credits of it paid what was owed.
+            micro: 25_000_000 - 1_234_000,
             paid_cents: Some(OFFER.topup_default_cents),
             ..entry(CreditEntryKind::TopUp, at, 25_000_000)
         });
@@ -6583,6 +6588,7 @@ mod test {
         let top_up = of(CreditKind::TopUp).next().unwrap();
         assert_eq!(top_up.amount.as_deref(), Some("+25,000 credits"));
         assert_eq!(top_up.paid.as_deref(), Some("$25"));
+        assert_eq!(top_up.owed.as_deref(), Some("1,234 credits"));
         let others = entries.iter().filter(|e| e.kind != CreditKind::Payment);
         let words = |e: &CreditEntryView| credit::signed_words(e.micro);
         assert!(others.clone().all(|e| e.amount == Some(words(e))));
@@ -7033,7 +7039,10 @@ mod test {
                 }
                 Scenario::PlanUsedUp => {
                     assert_eq!(credits.balance, "0 credits");
-                    assert!(plan.allowance.unwrap().used_up);
+                    let allowance = plan.allowance.unwrap();
+                    assert!(allowance.used_up);
+                    let over = allowance.over.as_deref();
+                    assert_eq!(over, Some("1,234 credits"));
                 }
                 Scenario::PlanLapsed => {
                     assert_eq!(plan.state, PlanState::Lapsed);

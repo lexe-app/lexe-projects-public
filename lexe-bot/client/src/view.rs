@@ -1678,6 +1678,9 @@ pub struct AllowanceView {
     /// only once `used_up`.
     pub percent_used: u8,
     pub used_up: bool,
+    /// What the account owes past it, in words: `1,234 credits`. None for
+    /// less than 1% of the allowance or less than a credit.
+    pub over: Option<String>,
     /// When the next week's allowance starts, in unix seconds.
     pub resets_at: u64,
 }
@@ -2030,6 +2033,9 @@ pub struct CreditEntryView {
     pub period: Option<PeriodView>,
     /// What paid for a day's usage.
     pub from: Option<DrawnFrom>,
+    /// The part of a credit that paid what the account owed, in words:
+    /// `1,234 credits`. None for less than a credit.
+    pub owed: Option<String>,
     /// An adjustment's reason.
     pub note: Option<String>,
 }
