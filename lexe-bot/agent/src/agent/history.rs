@@ -287,33 +287,6 @@ pub(super) fn since_summary(items: &[Item]) -> &[Item] {
     &items[helpers::context_start(items)..]
 }
 
-/// Whether the path exposes its chat: it holds a result of a tool whose
-/// results do, as `exposes` says by the tool's name.
-///
-/// A tool that `exposes` doesn't know, such as a later version's, may have
-/// exposed the chat, so its result does too, unless it is an error. An
-/// error is most likely this harness's answer to a call of a tool there is
-/// none of, which models sometimes make.
-pub(super) fn exposed(
-    items: &[Item],
-    exposes: impl Fn(&str) -> Option<bool>,
-) -> bool {
-    // A result follows its call's node, with no other call's in between.
-    let mut called = None;
-    items.iter().any(|item| match &item.payload {
-        Payload::ToolCall { name, .. } => {
-            called = Some(name.as_str());
-            false
-        }
-        Payload::ToolResult { is_error, .. } =>
-            match called.take().and_then(&exposes) {
-                Some(known) => known,
-                None => !is_error,
-            },
-        _ => false,
-    })
-}
-
 /// The response whose calls the path hasn't all finished, if there is one.
 pub(super) fn open_batch(items: &[Item]) -> Option<Batch> {
     let at = items

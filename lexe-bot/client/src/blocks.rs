@@ -1330,8 +1330,9 @@ mod test {
     }
 
     /// An approval says why it asks when its call's node gives a reason
-    /// this version knows: an exposed chat's call carries the words, and a
-    /// call that gives no reason, or a later version's, carries none.
+    /// this version knows: an older node's call that read mail first carries
+    /// the words, and a call that gives no reason, or a later version's,
+    /// carries none.
     #[test]
     fn an_approval_says_why_it_asks() {
         let mut log = started();

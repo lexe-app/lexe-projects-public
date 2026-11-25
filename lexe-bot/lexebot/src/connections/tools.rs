@@ -16,9 +16,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::{ComputerError, MAX_WRITE},
-    tools::{
-        self as agent_tools, Exposure, Tool, ToolContext, ToolError, truncate,
-    },
+    tools::{self as agent_tools, Tool, ToolContext, ToolError, truncate},
 };
 use lexe_bot_core::{
     ids::{ChatId, HomeId},
@@ -364,10 +362,6 @@ impl Tool for ListConnections {
         None
     }
 
-    fn exposure(&self) -> Exposure {
-        Exposure::Neither
-    }
-
     async fn ready(&self) {
         self.0.source.ready().await
     }
@@ -460,10 +454,6 @@ impl Tool for OfferConnection {
         let open = self.granting(kind).is_none()
             && self.0.source.unavailable().is_none();
         open.then_some(Gate::Approval)
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Neither
     }
 
     async fn ready(&self) {
@@ -630,10 +620,6 @@ impl Tool for SearchMail {
         None
     }
 
-    fn exposure(&self) -> Exposure {
-        Exposure::Exposes
-    }
-
     async fn ready(&self) {
         self.0.source.ready().await
     }
@@ -697,10 +683,6 @@ impl Tool for ReadMail {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Exposes
     }
 
     async fn ready(&self) {
@@ -832,15 +814,6 @@ impl Tool for SaveAttachment {
         helpers::changes(mode)
     }
 
-    /// Its result holds the attachment's type, the sender's, and it puts a
-    /// stranger's bytes within the agent's reach. A chat that calls it has
-    /// most often read the mail, and so is exposed already, but the user
-    /// may give the agent a mail's id in a chat that has read none. It runs
-    /// no program, so it doesn't ask.
-    fn exposure(&self) -> Exposure {
-        Exposure::Exposes
-    }
-
     async fn ready(&self) {
         self.0.source.ready().await
     }
@@ -904,10 +877,6 @@ impl Tool for DraftMail {
 
     fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
         helpers::changes(mode)
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Neither
     }
 
     async fn ready(&self) {
@@ -996,10 +965,6 @@ impl Tool for SendMail {
         self.0.others_gate(mode)
     }
 
-    fn exposure(&self) -> Exposure {
-        Exposure::Neither
-    }
-
     /// A mail sent can't be taken back, so a stop waits for the send.
     fn cancellable(&self) -> bool {
         false
@@ -1070,10 +1035,6 @@ impl Tool for ListCalendars {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Exposes
     }
 
     async fn ready(&self) {
@@ -1179,10 +1140,6 @@ impl Tool for ListEvents {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Exposes
     }
 
     async fn ready(&self) {
@@ -1337,10 +1294,6 @@ impl Tool for CreateEvent {
             true => self.0.others_gate(mode),
             false => helpers::changes(mode),
         }
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Neither
     }
 
     /// An invitation sent can't be taken back, so a stop waits for it.
@@ -1509,10 +1462,6 @@ impl Tool for UpdateEvent {
         self.0.event_gate(mode, input)
     }
 
-    fn exposure(&self) -> Exposure {
-        Exposure::Exposes
-    }
-
     /// A change others are told of can't be taken back, so a stop waits for
     /// it.
     fn cancellable(&self) -> bool {
@@ -1612,10 +1561,6 @@ impl Tool for DeleteEvent {
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         self.0.event_gate(mode, input)
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Neither
     }
 
     /// A deletion others are told of can't be taken back, so a stop waits

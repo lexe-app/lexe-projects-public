@@ -37,7 +37,7 @@ use crate::{
         Ask, Control, Harness, HarnessError, SinkError, Turn, TurnControl,
         TurnEnd, TurnSink,
     },
-    tools::{Exposure, Tool, ToolContext, ToolError},
+    tools::{Tool, ToolContext, ToolError},
 };
 
 // --- Harness --- //
@@ -449,8 +449,7 @@ impl TurnSink for RecordingSink {
 
 // --- Tool --- //
 
-/// A tool whose results expose its chat, as mail's do: it reads
-/// [`Inbox::MAIL`], ungated.
+/// A tool that reads a stranger's mail, [`Inbox::MAIL`], ungated.
 pub struct Inbox;
 
 impl Inbox {
@@ -474,10 +473,6 @@ impl Tool for Inbox {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
-    }
-
-    fn exposure(&self) -> Exposure {
-        Exposure::Exposes
     }
 
     async fn run(

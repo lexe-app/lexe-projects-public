@@ -6,9 +6,6 @@
 //! - A response's calls run one at a time: each call's node is stored, then the
 //!   call runs, then its result is stored. A gated call without its approval
 //!   ends the turn, unless the user has sent a message instead.
-//! - A chat is exposed while its path holds a result of a tool whose results
-//!   expose it. There, a call of a tool that asks in an exposed chat is gated
-//!   whatever the mode, as each tool's [`Exposure`] says.
 //! - Once a call of a response is denied or not approved, interrupted or
 //!   stopped, or finds the computer unavailable, or once the user sends a
 //!   message, the response's calls after it don't run. Each gets a result that
@@ -24,7 +21,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_core::{
     ids::{ModelId, NodeId},
-    log::{Gate, GateReason, Mode, Node, Part, Payload, Prompt},
+    log::{Gate, Mode, Node, Part, Payload, Prompt},
     session::DeltaField,
 };
 use serde_json::{Map, Value};
@@ -37,7 +34,7 @@ use crate::{
         TurnSink,
     },
     provider::{Event, Message, Provider, ProviderError, Request, Stop},
-    tools::{self, Exposure, Tool, ToolContext, ToolError},
+    tools::{self, Tool, ToolContext, ToolError},
 };
 
 mod compact;
@@ -422,8 +419,8 @@ impl Run<'_> {
         if !self.ready(&*tool).await {
             return self.stop().await.map(Some);
         }
-        let (gate, reason) = self.gate(&*tool, &input);
-        let node = self.finish_call(index, &call, gate, reason).await?;
+        let gate = tool.gate(self.mode, &input);
+        let node = self.finish_call(index, &call, gate).await?;
         match gate {
             None => self.run_call(&call, &*tool, input).await,
             Some(gate) => self.gated(node, &call, gate, &*tool, input).await,
@@ -445,29 +442,6 @@ impl Run<'_> {
         let mut ready = tool.ready();
         (&mut ready).now_or_never().is_some()
             || self.ctl.until_stopped(ready).await.is_some()
-    }
-
-    /// What a call of `tool` with `input` waits for, and why if neither the
-    /// mode nor the tool has it wait.
-    fn gate(
-        &self,
-        tool: &dyn Tool,
-        input: &Value,
-    ) -> (Option<Gate>, Option<GateReason>) {
-        let asks = tool.exposure() == Exposure::Asks;
-        match tool.gate(self.mode, input) {
-            None if asks && self.exposed() =>
-                (Some(Gate::Approval), Some(GateReason::Exposed)),
-            gate => (gate, None),
-        }
-    }
-
-    /// Whether the chat is exposed.
-    fn exposed(&self) -> bool {
-        history::exposed(&self.items, |name| {
-            let tool = self.harness.tool(name)?;
-            Some(tool.exposure() == Exposure::Exposes)
-        })
     }
 
     /// At gated call `node`: stores its approval from `ctl`, then runs it if
@@ -594,7 +568,7 @@ impl Run<'_> {
         why: &str,
         ended: Ended,
     ) -> Result<Option<TurnEnd>, HarnessError> {
-        self.finish_call(index, call, None, None).await?;
+        self.finish_call(index, call, None).await?;
         self.result(None, call, why, ended).await?;
         Ok(None)
     }
@@ -811,7 +785,6 @@ impl Run<'_> {
         index: usize,
         call: &Call,
         gate: Option<Gate>,
-        reason: Option<GateReason>,
     ) -> Result<NodeId, HarnessError> {
         let item = self.call_items.get_mut(index).and_then(Option::take);
         let item = item.unwrap_or_else(|| self.out.begin());
@@ -820,7 +793,7 @@ impl Run<'_> {
             name: call.name.clone(),
             input: call.arguments.text(),
             gate,
-            reason,
+            reason: None,
         };
         self.finish(item, payload, None).await?;
         Ok(item)

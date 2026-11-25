@@ -292,8 +292,10 @@ pub struct Settings {
 pub enum Mode {
     /// Calls that change something wait.
     Ask,
-    /// Calls run without asking, payments over the budget excepted. The
-    /// default: an account's mode until its first `settings` record.
+    /// Calls run without asking, but for those that reach other people
+    /// while [`SendMode`] is `ask`, and those that run a program on a
+    /// machine whose sandbox is off. The default: an account's mode until
+    /// its first `settings` record.
     #[default]
     Auto,
     /// A mode this version doesn't know, which it reads as `ask`.
@@ -422,8 +424,9 @@ pub enum Gate {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateReason {
-    /// The chat is exposed: its path holds text a stranger wrote, such as
-    /// mail, and the call runs a program or schedules a run.
+    /// The chat had read text a stranger wrote, such as mail, and the call
+    /// ran a program or scheduled a run. Read in older nodes, and no longer
+    /// written.
     Exposed,
     /// A reason this version doesn't know.
     #[serde(other)]

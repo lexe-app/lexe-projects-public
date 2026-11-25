@@ -927,7 +927,7 @@ async fn an_offer_during_the_start_shows_its_card() {
 /// a stop can't cancel once it runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ends_a_wait_for_the_start() {
-    let (mut world, google) = sending().await;
+    let (mut world, google) = sending(SendMode::Auto).await;
     let replies = [Reply::calls("", &[("m1", "send_mail", TO_BOB)])];
     let endpoint = ScriptedEndpoint::start(replies).await;
     let (running, chat, new) = starting(&mut world, &endpoint).await;
@@ -948,7 +948,7 @@ async fn a_stop_ends_a_wait_for_the_start() {
 /// A home that stops ends a call's wait for the start at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_home_stop_ends_a_wait_for_the_start() {
-    let (mut world, google) = sending().await;
+    let (mut world, google) = sending(SendMode::Auto).await;
     let replies = [Reply::calls("", &[("m1", "send_mail", TO_BOB)])];
     let endpoint = ScriptedEndpoint::start(replies).await;
     let (running, _, _) = starting(&mut world, &endpoint).await;
@@ -1085,25 +1085,62 @@ async fn without_a_provider_an_offer_says_so() {
 /// A `send_mail` call to Bob.
 const TO_BOB: &str = "{\"to\": [\"bob@example.com\"], \"subject\": \"Lunch\", \"text\": \"Yes\"}";
 
-/// With `send: auto` in `auto` mode, a chat exposed by a stranger's mail
-/// sends to Bob without a gate, and the send is written as its effect, as
-/// a send that was asked for is. `shell` still asks there.
+/// A `create_routine` call: once, years ahead.
+const LATER: &str =
+    "{\"prompt\": \"Check the mail\", \"at\": \"2030-01-01T09:00:00Z\"}";
+
+/// In `auto` mode, a chat that read a stranger's mail runs `shell` and
+/// `create_routine` unasked, and its send to Bob waits for a signed
+/// approval while `send` is `ask`, its node giving no reason.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_exposed_chat_sends_unasked_with_send_on() {
-    let (mut world, google) = sending().await;
+async fn a_chat_that_read_mail_asks_only_to_send() {
+    let (mut world, google) = sending(SendMode::Ask).await;
     let replies = [
         Reply::calls("", &[("r1", "search_mail", "{}")]),
-        Reply::calls("", &[("m1", "send_mail", TO_BOB)]),
         Reply::calls("", &[("s1", "shell", "{\"command\": \"ls\"}")]),
+        Reply::calls("", &[("c1", "create_routine", LATER)]),
+        Reply::calls("", &[("m1", "send_mail", TO_BOB)]),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;
     let running = world.start_agent(&endpoint).await;
     let chat = chat_id();
     world.new_chat(chat, "Answer Bob");
     let model = world
-        .until("the shell's gate", |model| {
+        .until("the send's gate", |model| {
             let last = path(model, &chat).last()?.clone();
-            (last == "call s1 (gated)").then(|| model.clone())
+            (last == "call m1 (gated)").then(|| model.clone())
+        })
+        .await;
+
+    assert_eq!(gate_of(&model, &chat, "s1"), (None, None));
+    assert_eq!(gate_of(&model, &chat, "c1"), (None, None));
+    let signed = (Some(Gate::SignedApproval), None);
+    assert_eq!(gate_of(&model, &chat, "m1"), signed);
+    assert_eq!(world.computer.execs().len(), 1);
+    assert_eq!(model.routines().count(), 1);
+    assert!(google.sent(&ada()).is_empty());
+    running.stop().await;
+}
+
+/// With `send: auto` in `auto` mode, a chat that read a stranger's mail
+/// sends to Bob without a gate, and the send is written as its effect, as
+/// a send that was asked for is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_read_mail_sends_unasked_with_send_on() {
+    let (mut world, google) = sending(SendMode::Auto).await;
+    let replies = [
+        Reply::calls("", &[("r1", "search_mail", "{}")]),
+        Reply::calls("", &[("m1", "send_mail", TO_BOB)]),
+        Reply::text("Sent"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Answer Bob");
+    let model = world
+        .until("the answer", |model| {
+            let last = path(model, &chat).last()?.clone();
+            (last == "assistant: Sent").then(|| model.clone())
         })
         .await;
 
@@ -1112,9 +1149,6 @@ async fn an_exposed_chat_sends_unasked_with_send_on() {
     assert!(path[sent + 1].starts_with("result m1: "), "{path:?}");
     assert_eq!(path[sent + 2], "effect: Sent a mail");
     assert_eq!(google.sent(&ada()).len(), 1);
-    let (_, reason) = gate_of(&model, &chat, "s1");
-    assert_eq!(reason, Some(GateReason::Exposed));
-    assert!(world.computer.execs().is_empty());
     running.stop().await;
 }
 
@@ -1122,7 +1156,7 @@ async fn an_exposed_chat_sends_unasked_with_send_on() {
 /// signed, though the first went ahead unasked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_turned_off_mid_turn_asks_next() {
-    let (mut world, google) = sending().await;
+    let (mut world, google) = sending(SendMode::Auto).await;
     // The second send's call, held after its first chunk.
     let Reply::Stream(second) =
         Reply::calls("", &[("m2", "send_mail", TO_BOB)])
@@ -1178,14 +1212,14 @@ fn sends(send: SendMode) -> Body {
     })
 }
 
-/// A cloud home's world in `auto` mode with `send: auto`, where Ada's mail
-/// is connected, able to send, and holds a mail from Bob.
-async fn sending() -> (World, FakeGoogle) {
+/// A cloud home's world in `auto` mode with `send` as given, where Ada's
+/// mail is connected, able to send, and holds a mail from Bob.
+async fn sending(send: SendMode) -> (World, FakeGoogle) {
     let (mut world, google) = world().await;
     let (entry, record) = world.grant_scopes(&google, &ada(), &[MAIL, SEND]);
     world.set_vault(1, &vault_of(&[&entry]));
     world.write_as_home(vec![record]);
-    world.device.write(&world.backend, sends(SendMode::Auto));
+    world.device.write(&world.backend, sends(send));
     let lunch = FakeMail::new("b1", "Bob <bob@example.com>", "Lunch?", "Hi");
     google.add_mail(&ada(), lunch);
     (world, google)

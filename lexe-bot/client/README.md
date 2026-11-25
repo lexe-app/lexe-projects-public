@@ -654,8 +654,7 @@ the turn past it. Its "Not now" is `approve` of its `call` with `allow`
 false.
 An answered approval's `at` is when it was answered, and its `by` names the
 device that answered, if that was this one. Its `why` says why it asks where
-neither the mode nor the tool has it ask, as for a command in a chat that
-read mail, or is null.
+neither the mode nor the tool has it ask, or is null.
 
 `settings`' `deposit` is the copy of the cloud home's key that lets lexe.cloud
 wake it with nobody present, on the key host lexe.cloud offers now: `kept`
