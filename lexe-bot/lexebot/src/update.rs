@@ -7,10 +7,9 @@
 //! names it; once a client asks, it switches, then replaces itself with the
 //! link's `lexebot` in the same process, so the service manager sees it run
 //! on and no unit is rewritten. One that the backend refuses as too old, or
-//! whose log a later release reset, switches and restarts by itself. On a
-//! Mac, the new release's first start asks for the login keychain's password
-//! at that Mac, until `lexebot` is signed. `lexebot update`, which a person
-//! runs, stages, switches and restarts the service.
+//! whose log a later release reset, switches and restarts by itself.
+//! `lexebot update`, which a person runs, stages, switches and restarts the
+//! service.
 //!
 //! The deployment is the home's, or on a machine that is no home, the one
 //! whose origin was last recorded: by the installer, or by an update from a

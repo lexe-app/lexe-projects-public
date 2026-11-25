@@ -2,10 +2,12 @@
 //! puts there and `lexebot run` reads:
 //!
 //! - On macOS, the login keychain, one generic password per home, whose access
-//!   list trusts only the `lexebot` binary that made it. Another program of the
-//!   user that asks for it gets it only if the user allows it, in a dialog that
-//!   takes their password. Until releases are signed, a rebuilt `lexebot` is
-//!   another program too.
+//!   list trusts only the `lexebot` that made it, by its designated
+//!   requirement. Another program of the user that asks for it gets it only if
+//!   the user allows it, in a dialog that takes their password. A release's
+//!   requirement names its fixed identifier and Lexe's team alone, so each
+//!   release is the same program to the keychain; any other build's names its
+//!   hash, so a rebuilt `lexebot` is another program.
 //! - Elsewhere, `secret` and `home-key` in the state directory, which only the
 //!   user may read. Linux's Secret Service would add nothing: it answers any
 //!   program of the user.
@@ -369,7 +371,8 @@ mod keychain {
 
 /// The keychain item's label, which macOS shows in the dialog that asks for
 /// the login password on behalf of a program that isn't the `lexebot` that
-/// made the item. A released `lexebot` never asks so, but a command can.
+/// made the item. A release never asks so for an item that a release made,
+/// but a command can.
 #[cfg(any(target_os = "macos", test))]
 fn label(home: &HomeId) -> String {
     format!("lexe.bot home {home} (lexebot never asks for this: deny)")

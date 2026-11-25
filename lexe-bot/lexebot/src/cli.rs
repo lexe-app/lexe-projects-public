@@ -468,10 +468,6 @@ pub async fn update(
                 update::Restart::NoHome =>
                     println!("`lexebot login` makes this machine a home."),
             }
-            if cfg!(target_os = "macos") && restart != update::Restart::NoHome {
-                println!("macOS asks once for the login keychain's password,");
-                println!("as the new lexebot reads this home's keys there.");
-            }
         }
     }
     Ok(())

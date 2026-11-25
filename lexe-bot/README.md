@@ -439,19 +439,23 @@ Where the secrets rest, and what that keeps out:
 
 - macOS: the login keychain, as a generic password whose service is
   `lexe.bot` and whose account is the home's id.
-  Its access list trusts the `lexebot` binary that made it, by its code
-  signature: any other program of the user that asks for it, `security
-  find-generic-password` included, gets it only if the user allows it in a
-  dialog that asks for their login password.
+  Its access list trusts the `lexebot` that made it, by its code signature's
+  designated requirement: any other program of the user that asks for it,
+  `security find-generic-password` included, gets it only if the user allows
+  it in a dialog that asks for their login password.
   So a program can't read it silently, but one can ask, and a user who
   allows it gives it away.
-  Until releases are signed, a `lexebot` built anew, or replaced, is another
-  program too, and asks the same way when it starts, in a dialog that
-  names `lexebot`.
-  The item's label says that `lexebot` never asks for it, as a signed release
-  won't; until then, allow only the dialog that a `lexebot` you just built or
-  installed raises as it starts, as a command could name a program of its
-  own `lexebot`.
+  A release's requirement names its identifier and Lexe's team alone, so
+  each release reads the item an earlier one made, with no dialog.
+  Any other build's requirement is its code's hash, so a `lexebot` built
+  anew is another program, and asks the same way when it starts, in a
+  dialog that names `lexebot`; so does the first release to start on a home
+  that such a build logged in.
+  The item's label says that `lexebot` never asks for it, as a release
+  doesn't for an item that a release made.
+  So allow only the dialog that a `lexebot` you just built or installed
+  raises as it starts, as a command could name a program of its own
+  `lexebot`.
   A `lexebot run` the keychain refuses says why in its log and exits cleanly,
   so its service doesn't start it again, and ask again, until the next login
   or `lexebot install`.
@@ -486,9 +490,8 @@ loads no library that `DYLD_INSERT_LIBRARIES` or the like names into it;
 otherwise any program of the user could run its code inside the binary the
 keychain's item trusts, or have the service do so at its next start.
 A debugger can still attach to a build without hardened runtime, once an
-administrator allows it, or at once in Developer Mode; a release must be
-signed with hardened runtime, which keeps it out, and gives the keychain a
-stable identity to trust across versions.
+administrator allows it, or at once in Developer Mode; a release is signed
+with hardened runtime, which keeps it out.
 
 `lexebot install` installs a user service that runs `lexebot run` for the state
 directory whenever the user is logged in, and starts it again 30 s after it
@@ -534,6 +537,19 @@ A release of `lexebot` is named by lexe.bot's version and the first 12 hex
 digits of the commit it was built from, as `0.1.0-27347bf13d3d`;
 `lexebot --version` shows it, or that a build, as one from source or Nix's,
 is no release.
+Lexe's CI signs a release for macOS with Lexe's Developer ID, with hardened
+runtime and a secure timestamp, under the fixed identifier
+`bot.lexe.lexebot`, which keeps the home's keychain item readable from one
+release to the next ("Where the secrets rest", above).
+A `lexebot` built anywhere else is unsigned, so it is never published for a
+Mac.
+The certificate ends on 2027-12-23.
+Apple says that code signed while its Developer ID certificate was valid
+still installs and runs after the certificate ends, so a release installed
+by then goes on running.
+The next certificate is of the same team, which a release's requirement
+names rather than the certificate, so its releases still read the item with
+no dialog.
 lexe.bot's installer unpacks each release in
 `~/.local/share/lexebot/<name>/`, links `~/.local/bin/lexebot` to its
 `lexebot/bin/lexebot`, and records the origin it installed from in
@@ -548,6 +564,9 @@ deployment's release keys, which `lexebot` is built with, must sign.
 It checks the download's size and SHA-256 against the manifest before it
 unpacks it, and unpacks nothing but files and directories inside the
 release's own.
+On a Mac with Apple silicon, a signed binary written over in place can be
+killed at its next start, so it unpacks them as they are into a new
+directory, which it renames into place, as the installer does.
 It runs the release's `lexebot --version`, which must name the release, so
 that one that can't run here is never linked; it removes a download that fails
 it, and replaces one found there that fails it.
@@ -572,8 +591,9 @@ While its home can run, nothing else restarts it.
 A daemon that the backend refuses as too old, or whose log a later release
 reset, can run nothing, so it looks for a newer release at once and every
 hour, and restarts into it without asking.
-On macOS, the new release's first start asks for the login keychain's password
-at that Mac, until `lexebot` is signed.
+On macOS a release starts with no dialog, as each is signed alike, but the
+first release to start on a home that an unsigned `lexebot` logged in asks
+once for the login keychain's password, at that Mac.
 
 ### The sandbox
 
