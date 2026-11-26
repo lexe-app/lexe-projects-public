@@ -1,13 +1,22 @@
 //! Markdown, parsed in the core so that both UIs render the same tree.
 //!
-//! [`parse`] reads CommonMark, with GitHub's tables, strikethrough and task
-//! lists, and `$` math, into [`MdBlock`]s of [`Inline`]s. A `$` that begins an
-//! amount, as in `$5`, is text, not math. A model's output is untrusted, so
-//! the tree is safe to render as it is:
+//! [`parse`] reads CommonMark, with GitHub's tables, strikethrough, task
+//! lists, footnotes and bare links, and `$` math, into [`MdBlock`]s of
+//! [`Inline`]s. A `$` that begins an amount, as in `$5`, is text, not math.
+//!
+//! Footnotes are numbered 1, 2, 3 in the order first referenced, whatever
+//! their labels, and their notes gather in one [`MdBlock::Footnotes`] at the
+//! end. As on GitHub, a reference with no note is the text written, so while
+//! a message streams, a reference is text until its note begins.
+//!
+//! A model's output is untrusted, so the tree is safe to render as it is:
 //!
 //! - Raw HTML is text, and an HTML block is a code block.
-//! - A link keeps its URL only for `http`, `https` and `mailto`; any other
-//!   becomes its text.
+//! - A link keeps its URL only for `http`, `https` and `mailto`, and not for an
+//!   `http` or `https` URL with userinfo or a `\` before its path, which opens
+//!   a host other than the one it reads as. Any other becomes its text. A bare
+//!   URL is a link only for `http` and `https`, and a footnote's reference
+//!   links only to its note's link.
 //! - An image becomes a link to it, labelled with its alt text, so that no
 //!   message makes a UI load anything; and no link is inside another, so an
 //!   image inside a link is only its alt text.
@@ -17,7 +26,10 @@
 //! [`MarkdownStream`] parses a message as it streams in, reparsing only its
 //! unfinished tail.
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser,
@@ -71,6 +83,13 @@ pub enum MdBlock {
     },
     /// A thematic break.
     Rule,
+    /// The footnotes' notes, at the end: those referenced, in the order first
+    /// referenced, then those never referenced. Each is numbered by its
+    /// place, from 1. A note that is only a link to a URL is labelled with
+    /// the URL's host and path.
+    Footnotes {
+        notes: Vec<Vec<MdBlock>>,
+    },
 }
 
 /// An item of a list.
@@ -131,6 +150,12 @@ pub enum Inline {
     SoftBreak,
     /// A line break shown as one.
     HardBreak,
+    /// A reference to the footnote numbered `number`, with its note's link
+    /// if the note is only a link.
+    FootnoteRef {
+        number: u32,
+        url: Option<String>,
+    },
 }
 
 /// Parses `text`.
@@ -143,9 +168,9 @@ pub fn parse(text: &str) -> Vec<MdBlock> {
 /// [`push`](Self::push) reparses the text from the line where the last such
 /// block starts.
 ///
-/// A link reference definition can change any earlier block, and so can a
-/// DEL character, which turns off `amounts::hide` for the whole text. So a
-/// text with either is reparsed whole each time.
+/// A link reference or footnote definition can change any earlier block, and
+/// so can a DEL character, which turns off `amounts::hide` for the whole text.
+/// So a text with any of them is reparsed whole each time.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownStream {
     text: String,
@@ -154,7 +179,7 @@ pub struct MarkdownStream {
     /// Where the unfinished tail starts: the start of a line.
     tail: usize,
     tail_blocks: Vec<MdBlock>,
-    /// Whether the text has a reference definition.
+    /// Whether the text has a definition or a DEL.
     whole: bool,
     /// How many bytes all parses so far have read.
     #[cfg(test)]
@@ -228,10 +253,10 @@ impl MarkdownStream {
 // --- Parsing --- //
 
 /// A text's blocks, where each starts, and whether it has a link reference
-/// definition.
+/// or footnote definition.
 struct Parsed {
     blocks: Vec<MdBlock>,
-    /// The byte offset of each block's first event.
+    /// The byte offset of each block's first event, but the footnotes'.
     starts: Vec<usize>,
     has_definitions: bool,
 }
@@ -268,7 +293,11 @@ enum Frame {
 enum BlocksKind {
     Root,
     Quote,
-    Item { checked: Option<bool> },
+    Item {
+        checked: Option<bool>,
+    },
+    /// A footnote's note, by its label's key.
+    Note(String),
 }
 
 enum InlinesKind {
@@ -293,11 +322,13 @@ struct Builder {
     /// The offset of the latest event at the top level.
     top_start: usize,
     starts: Vec<usize>,
+    footnotes: Footnotes,
 }
 
 impl Parsed {
     fn new(text: &str) -> Self {
         let options = Options::ENABLE_TABLES
+            | Options::ENABLE_FOOTNOTES
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_MATH;
@@ -315,6 +346,7 @@ impl Parsed {
             inline_depth: 0,
             top_start: 0,
             starts: Vec::new(),
+            footnotes: Footnotes::default(),
         };
         for (event, range) in parser.into_offset_iter() {
             if builder.stack.len() == 1 {
@@ -323,17 +355,24 @@ impl Parsed {
             builder.event(event);
         }
         builder.close_implicit();
-        let Some(Frame::Blocks { mut blocks, .. }) =
-            builder.stack.into_iter().next()
+        let Builder {
+            stack,
+            starts,
+            footnotes,
+            ..
+        } = builder;
+        let Some(Frame::Blocks { mut blocks, .. }) = stack.into_iter().next()
         else {
             unreachable!("The root is never popped");
         };
+        let has_definitions = has_definitions || footnotes.has_notes();
+        footnotes.gather(&mut blocks);
         if matches!(hidden, Cow::Owned(_)) {
             amounts::show(&mut blocks);
         }
         Self {
             blocks,
-            starts: builder.starts,
+            starts,
             has_definitions,
         }
     }
@@ -353,8 +392,10 @@ impl Builder {
                 _ => self.push_text(&html),
             },
             Event::InlineHtml(html) => self.push_text(&html),
-            Event::FootnoteReference(label) =>
-                self.push_text(&format!("[^{label}]")),
+            Event::FootnoteReference(label) => {
+                let reference = self.footnotes.reference(&label);
+                self.push_inline(reference);
+            }
             Event::Code(text) => self.push_inline(Inline::Code {
                 text: text.into_string(),
             }),
@@ -484,8 +525,16 @@ impl Builder {
                 let url = safe_url(url).filter(|_| !self.in_link());
                 self.nest_inline(InlinesKind::Link(url))
             }
-            Tag::FootnoteDefinition(_)
-            | Tag::DefinitionList
+            // Never flat, so that each note its references number is kept.
+            Tag::FootnoteDefinition(label) => {
+                self.close_implicit();
+                self.block_depth += 1;
+                Frame::Blocks {
+                    kind: BlocksKind::Note(Footnotes::key(&label)),
+                    blocks: Vec::new(),
+                }
+            }
+            Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition
             | Tag::Superscript
@@ -547,6 +596,10 @@ impl Builder {
                         items.push(ListItem { checked, blocks });
                     }
                 }
+                BlocksKind::Note(key) => {
+                    self.block_depth -= 1;
+                    self.footnotes.notes.push((key, blocks));
+                }
             },
             Frame::List { start, items } => {
                 self.block_depth -= 1;
@@ -576,13 +629,17 @@ impl Builder {
 
     fn end_inlines(&mut self, kind: InlinesKind, inlines: Vec<Inline>) {
         let span = match kind {
-            InlinesKind::Paragraph | InlinesKind::ImplicitParagraph =>
-                return self.push_block(MdBlock::Paragraph { inlines }),
-            InlinesKind::Heading(level) =>
-                return self.push_block(MdBlock::Heading { level, inlines }),
+            InlinesKind::Paragraph | InlinesKind::ImplicitParagraph => {
+                let inlines = autolinks::linkify(inlines);
+                return self.push_block(MdBlock::Paragraph { inlines });
+            }
+            InlinesKind::Heading(level) => {
+                let inlines = autolinks::linkify(inlines);
+                return self.push_block(MdBlock::Heading { level, inlines });
+            }
             InlinesKind::Cell => {
                 if let Some(Frame::Row { cells, .. }) = self.stack.last_mut() {
-                    cells.push(inlines);
+                    cells.push(autolinks::linkify(inlines));
                 }
                 return;
             }
@@ -671,17 +728,216 @@ impl Builder {
         let Some(Frame::Inlines { inlines, .. }) = self.stack.pop() else {
             unreachable!("Just matched");
         };
-        self.push_block(MdBlock::Paragraph { inlines });
+        self.end_inlines(InlinesKind::ImplicitParagraph, inlines);
+    }
+}
+
+/// A text's footnotes, as it is parsed.
+#[derive(Default)]
+struct Footnotes {
+    /// The labels referenced, as first written, in the order first
+    /// referenced.
+    labels: Vec<String>,
+    /// Each label's place in `labels`, by its key.
+    places: HashMap<String, usize>,
+    /// Each note, by its label's key, in the order defined.
+    notes: Vec<(String, Vec<MdBlock>)>,
+}
+
+impl Footnotes {
+    /// The most characters of a URL shown as the text of a note's link.
+    const LINK_TEXT_MAX: usize = 40;
+
+    /// What a label matches by. pulldown-cmark matches labels by their case
+    /// folding, which differs from lowercase only in a few letters, such as
+    /// `ß`; a reference whose label matches its note's only there is text.
+    fn key(label: &str) -> String {
+        label.to_lowercase()
+    }
+
+    fn has_notes(&self) -> bool {
+        !self.notes.is_empty()
+    }
+
+    /// A reference to `label`, numbered by the label's place in `labels`
+    /// until [`gather`](Self::gather) numbers it as its note.
+    fn reference(&mut self, label: &str) -> Inline {
+        let next = self.labels.len();
+        let place = *self.places.entry(Self::key(label)).or_insert(next);
+        if place == next {
+            self.labels.push(label.to_owned());
+        }
+        Inline::FootnoteRef {
+            number: Self::number(place),
+            url: None,
+        }
+    }
+
+    /// The number of the footnote at `place`, from 0.
+    fn number(place: usize) -> u32 {
+        u32::try_from(place + 1).unwrap_or(u32::MAX)
+    }
+
+    /// Adds the notes to the end of `blocks`, the first of each label, and
+    /// numbers each reference as its note.
+    fn gather(self, blocks: &mut Vec<MdBlock>) {
+        let Self {
+            labels,
+            places,
+            notes,
+        } = self;
+        if labels.is_empty() && notes.is_empty() {
+            return;
+        }
+
+        // Those referenced, in the order first referenced, then the rest in
+        // the order defined.
+        let mut seen = HashSet::new();
+        let mut notes = notes
+            .into_iter()
+            .filter(|(key, _)| seen.insert(key.clone()))
+            .collect::<Vec<_>>();
+        notes.sort_by_key(|(key, _)| {
+            places.get(key).copied().unwrap_or(usize::MAX)
+        });
+
+        // What each label's references become.
+        let mut references = vec![None; labels.len()];
+        for (place, (key, note)) in notes.iter_mut().enumerate() {
+            if let Some(&label) = places.get(key) {
+                references[label] = Some(Inline::FootnoteRef {
+                    number: Self::number(place),
+                    url: Self::only_link(note),
+                });
+            }
+        }
+
+        if !notes.is_empty() {
+            let notes = notes.into_iter().map(|(_, note)| note).collect();
+            blocks.push(MdBlock::Footnotes { notes });
+        }
+        let number_each = &mut |inline: &mut Inline| {
+            let Inline::FootnoteRef { number, .. } = inline else {
+                return;
+            };
+            let label = *number as usize - 1;
+            *inline = references[label].clone().unwrap_or_else(|| {
+                let label = &labels[label];
+                Inline::Text {
+                    text: format!("[^{label}]"),
+                }
+            });
+        };
+        visit(blocks, &mut |_: &mut MdBlock| (), number_each);
+    }
+
+    /// The link of a note that is only a link. If the link's text is its
+    /// URL, it becomes the URL's host and path, cut in the middle when long.
+    fn only_link(note: &mut [MdBlock]) -> Option<String> {
+        let [MdBlock::Paragraph { inlines }] = note else {
+            return None;
+        };
+        let [Inline::Link { url, inlines }] = inlines.as_mut_slice() else {
+            return None;
+        };
+        if let [Inline::Text { text }] = inlines.as_mut_slice()
+            && text == url
+        {
+            *text = Self::link_text(url);
+        }
+        Some(url.clone())
+    }
+
+    /// `url`'s host, less `www.`, and path, as `example.com/a/page.html`,
+    /// or cut in the middle when long: `example.com/…/page.html`.
+    fn link_text(url: &str) -> String {
+        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+        let rest = rest.strip_prefix("www.").unwrap_or(rest);
+        let end = rest.find(['?', '#']).unwrap_or(rest.len());
+        let shown = rest[..end].trim_end_matches('/');
+        let max = Self::LINK_TEXT_MAX;
+        let len = shown.chars().count();
+        if len <= max {
+            return if shown.is_empty() { url } else { shown }.to_owned();
+        }
+
+        // The host and the path's last part, if they fit, else as many
+        // characters from each end.
+        if let Some((host, path)) = shown.split_once('/')
+            && let Some((_, last)) = path.rsplit_once('/')
+        {
+            let cut = format!("{host}/…/{last}");
+            if cut.chars().count() <= max {
+                return cut;
+            }
+        }
+        let at = |n| shown.char_indices().nth(n).map_or(shown.len(), |c| c.0);
+        let (head, tail) = (max / 2, max - 1 - max / 2);
+        format!("{}…{}", &shown[..at(head)], &shown[at(len - tail)..])
+    }
+}
+
+/// Calls `on_block` on each block of `blocks` and `on_inline` on each inline,
+/// each before what it holds.
+fn visit(
+    blocks: &mut [MdBlock],
+    on_block: &mut impl FnMut(&mut MdBlock),
+    on_inline: &mut impl FnMut(&mut Inline),
+) {
+    for block in blocks {
+        on_block(block);
+        match block {
+            MdBlock::Paragraph { inlines }
+            | MdBlock::Heading { inlines, .. } =>
+                visit_inlines(inlines, on_inline),
+            MdBlock::Quote { blocks } => visit(blocks, on_block, on_inline),
+            MdBlock::List { items, .. } => items
+                .iter_mut()
+                .for_each(|item| visit(&mut item.blocks, on_block, on_inline)),
+            MdBlock::Table { head, rows, .. } => head
+                .iter_mut()
+                .chain(rows.iter_mut().flatten())
+                .for_each(|cell| visit_inlines(cell, on_inline)),
+            MdBlock::Footnotes { notes } => notes
+                .iter_mut()
+                .for_each(|note| visit(note, on_block, on_inline)),
+            MdBlock::Code { .. } | MdBlock::Rule => (),
+        }
+    }
+}
+
+fn visit_inlines(
+    inlines: &mut [Inline],
+    on_inline: &mut impl FnMut(&mut Inline),
+) {
+    for inline in inlines {
+        on_inline(inline);
+        match inline {
+            Inline::Emphasis { inlines }
+            | Inline::Strong { inlines }
+            | Inline::Strikethrough { inlines }
+            | Inline::Link { inlines, .. } => visit_inlines(inlines, on_inline),
+            _ => (),
+        }
     }
 }
 
 /// `url`, if a UI may link to it.
 fn safe_url(url: String) -> Option<String> {
-    let (scheme, _) = url.split_once(':')?;
-    let safe = ["http", "https", "mailto"]
-        .iter()
-        .any(|safe| scheme.eq_ignore_ascii_case(safe));
-    safe.then_some(url)
+    let (scheme, rest) = url.split_once(':')?;
+    let is = |name: &str| scheme.eq_ignore_ascii_case(name);
+    if is("mailto") {
+        return Some(url);
+    }
+
+    // Browsers skip any `/` and `\` after the scheme, then take what comes
+    // before an `@` as userinfo and a `\` as the path's start. Either makes
+    // the host opened other than the one shown, as
+    // `https://bank.example@evil.example` opens `evil.example`.
+    let authority = rest.trim_start_matches(['/', '\\']);
+    let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+    let misleads = authority[..end].contains(['@', '\\']);
+    ((is("http") || is("https")) && !misleads).then_some(url)
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {
@@ -756,46 +1012,124 @@ mod amounts {
 
     /// Puts back each `$` in `blocks` that [`hide`] replaced.
     pub(super) fn show(blocks: &mut [MdBlock]) {
-        for block in blocks {
-            match block {
-                MdBlock::Paragraph { inlines }
-                | MdBlock::Heading { inlines, .. } => show_inlines(inlines),
-                MdBlock::Quote { blocks } => show(blocks),
-                MdBlock::List { items, .. } =>
-                    items.iter_mut().for_each(|item| show(&mut item.blocks)),
-                MdBlock::Code { lang, text } =>
-                    lang.iter_mut().chain([text]).for_each(show_dollars),
-                MdBlock::Table { head, rows, .. } => head
-                    .iter_mut()
-                    .chain(rows.iter_mut().flatten())
-                    .for_each(|cell| show_inlines(cell)),
-                MdBlock::Rule => (),
+        let on_block = &mut |block: &mut MdBlock| {
+            if let MdBlock::Code { lang, text } = block {
+                lang.iter_mut().chain([text]).for_each(show_dollars);
             }
-        }
-    }
-
-    fn show_inlines(inlines: &mut [Inline]) {
-        for inline in inlines {
-            match inline {
-                Inline::Text { text }
-                | Inline::Code { text }
-                | Inline::Math { text, .. } => show_dollars(text),
-                Inline::Emphasis { inlines }
-                | Inline::Strong { inlines }
-                | Inline::Strikethrough { inlines } => show_inlines(inlines),
-                Inline::Link { url, inlines } => {
-                    show_dollars(url);
-                    show_inlines(inlines);
-                }
-                Inline::SoftBreak | Inline::HardBreak => (),
-            }
-        }
+        };
+        let on_inline = &mut |inline: &mut Inline| match inline {
+            Inline::Text { text }
+            | Inline::Code { text }
+            | Inline::Math { text, .. }
+            | Inline::Link { url: text, .. }
+            | Inline::FootnoteRef {
+                url: Some(text), ..
+            } => show_dollars(text),
+            _ => (),
+        };
+        visit(blocks, on_block, on_inline);
     }
 
     fn show_dollars(text: &mut String) {
         if text.contains(STAND_IN) {
             *text = text.replace(STAND_IN, "$");
         }
+    }
+}
+
+/// Bare URLs, which GitHub links as it does those in `<>`.
+mod autolinks {
+    use super::*;
+
+    /// `inlines` with each bare `http` or `https` URL in their text, outside
+    /// links, a link.
+    pub(super) fn linkify(inlines: Vec<Inline>) -> Vec<Inline> {
+        let mut linked = Vec::with_capacity(inlines.len());
+        for inline in inlines {
+            match inline {
+                Inline::Text { text } => split(&text, &mut linked),
+                Inline::Emphasis { inlines } => linked.push(Inline::Emphasis {
+                    inlines: linkify(inlines),
+                }),
+                Inline::Strong { inlines } => linked.push(Inline::Strong {
+                    inlines: linkify(inlines),
+                }),
+                Inline::Strikethrough { inlines } =>
+                    linked.push(Inline::Strikethrough {
+                        inlines: linkify(inlines),
+                    }),
+                inline => linked.push(inline),
+            }
+        }
+        linked
+    }
+
+    /// Adds `text` to `inlines`, each URL in it that begins a word a link
+    /// unless [`safe_url`] refuses it, which leaves it text.
+    fn split(text: &str, inlines: &mut Vec<Inline>) {
+        let mut added = 0;
+        let mut from = 0;
+        while let Some(start) = text[from..].find("http").map(|i| from + i) {
+            let begins_word = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || "(*_~".contains(c));
+            let Some(len) = url_len(&text[start..]).filter(|_| begins_word)
+            else {
+                from = start + "http".len();
+                continue;
+            };
+            let end = start + len;
+            from = end;
+            let Some(url) = safe_url(text[start..end].to_owned()) else {
+                continue;
+            };
+            if added < start {
+                inlines.push(Inline::Text {
+                    text: text[added..start].to_owned(),
+                });
+            }
+            let shown = Inline::Text { text: url.clone() };
+            inlines.push(Inline::Link {
+                url,
+                inlines: vec![shown],
+            });
+            added = end;
+        }
+        if added < text.len() {
+            inlines.push(Inline::Text {
+                text: text[added..].to_owned(),
+            });
+        }
+    }
+
+    /// The length of the URL that `text` begins with, if any: `http://` or
+    /// `https://`, a host, and the rest up to a space or a `<`, less the
+    /// punctuation that ends a sentence and any `)` that closes nothing.
+    fn url_len(text: &str) -> Option<usize> {
+        let rest = text
+            .strip_prefix("https://")
+            .or_else(|| text.strip_prefix("http://"))?;
+        let scheme = text.len() - rest.len();
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap_or(rest.len());
+        let mut url = &text[..scheme + end];
+        loop {
+            let trimmed =
+                url.trim_end_matches(['?', '!', '.', ',', ':', '*', '_', '~']);
+            let opens = trimmed.matches('(').count();
+            let trimmed = match trimmed.strip_suffix(')') {
+                Some(inner) if trimmed.matches(')').count() > opens => inner,
+                _ => trimmed,
+            };
+            if trimmed.len() == url.len() {
+                break;
+            }
+            url = trimmed;
+        }
+        let host = &url[scheme..];
+        host.starts_with(char::is_alphanumeric).then_some(url.len())
     }
 }
 
@@ -826,6 +1160,25 @@ mod test {
 
     fn strong(inlines: Vec<Inline>) -> Inline {
         Inline::Strong { inlines }
+    }
+
+    fn link(url: &str, inlines: Vec<Inline>) -> Inline {
+        Inline::Link {
+            url: url.to_owned(),
+            inlines,
+        }
+    }
+
+    /// A bare URL's link.
+    fn bare(url: &str) -> Inline {
+        link(url, vec![text(url)])
+    }
+
+    fn reference(number: u32, url: Option<&str>) -> Inline {
+        Inline::FootnoteRef {
+            number,
+            url: url.map(str::to_owned),
+        }
     }
 
     /// Streams `text` in pieces of `len` bytes, or less to keep characters
@@ -881,6 +1234,13 @@ mod test {
                 MdBlock::Table { head, rows, .. } => {
                     let cells = head.iter().chain(rows.iter().flatten());
                     (0, cells.map(|c| inlines_depth(c)).max().unwrap_or(0))
+                }
+                MdBlock::Footnotes { notes } => {
+                    let (blocks, inlines) = notes
+                        .iter()
+                        .map(|note| depth(note))
+                        .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                    (blocks + 1, inlines)
                 }
                 MdBlock::Code { .. } | MdBlock::Rule => (0, 0),
             })
@@ -1178,6 +1538,297 @@ costs $5 or $10
         assert_eq!(stream(reply, 1).blocks(), parse(reply));
     }
 
+    /// Footnotes are numbered in the order first referenced, whatever their
+    /// labels and wherever their notes are, and the notes gather at the end.
+    #[test]
+    fn footnotes_gather_at_the_end() {
+        let reply = "\
+[^unused]: Never referenced.
+
+b[^b], then a[^A], b again[^b], and none[^none].
+
+[^a]: <https://www.example.com/a/?utm=1>
+[^b]: Notes, with [a link](https://b.example/) and [^a].
+[^b]: A second note for b, which doesn't count.
+";
+        let a = "https://www.example.com/a/?utm=1";
+        let expected = vec![
+            paragraph(vec![
+                text("b"),
+                reference(1, None),
+                text(", then a"),
+                reference(2, Some(a)),
+                text(", b again"),
+                reference(1, None),
+                text(", and none[^none]."),
+            ]),
+            MdBlock::Footnotes {
+                notes: vec![
+                    vec![paragraph(vec![
+                        text("Notes, with "),
+                        link("https://b.example/", vec![text("a link")]),
+                        text(" and "),
+                        reference(2, Some(a)),
+                        text("."),
+                    ])],
+                    vec![paragraph(vec![link(a, vec![text("example.com/a")])])],
+                    vec![paragraph(vec![text("Never referenced.")])],
+                ],
+            },
+        ];
+        assert_eq!(parse(reply), expected);
+        for len in [1, 7] {
+            assert_eq!(stream(reply, len).blocks(), expected);
+        }
+    }
+
+    /// A note that is only a link keeps its title, or shows its URL's host
+    /// and path, cut in the middle when long.
+    #[test]
+    fn a_note_that_is_a_link() {
+        let reply = "\
+x[^1] y[^2] z[^3]
+
+[^1]: https://www.ipma.pt/en/oclima/normais.clima/1991-2020/lisboa/monthly-normals.html
+[^2]: [Visitors by month](https://visitlisboa.com/en/visitors)
+[^3]: https://example.com/page.
+";
+        let long = "https://www.ipma.pt/en/oclima/normais.clima/1991-2020/\
+                    lisboa/monthly-normals.html";
+        let titled = "https://visitlisboa.com/en/visitors";
+        let expected = vec![
+            paragraph(vec![
+                text("x"),
+                reference(1, Some(long)),
+                text(" y"),
+                reference(2, Some(titled)),
+                text(" z"),
+                reference(3, None),
+            ]),
+            MdBlock::Footnotes {
+                notes: vec![
+                    vec![paragraph(vec![link(
+                        long,
+                        vec![text("ipma.pt/…/monthly-normals.html")],
+                    )])],
+                    vec![paragraph(vec![link(
+                        titled,
+                        vec![text("Visitors by month")],
+                    )])],
+                    vec![paragraph(vec![
+                        bare("https://example.com/page"),
+                        text("."),
+                    ])],
+                ],
+            },
+        ];
+        assert_eq!(parse(reply), expected);
+
+        let cases = [
+            ("https://www.example.com/", "example.com"),
+            ("http://example.com/a/b?q=1#top", "example.com/a/b"),
+            ("https://example.com/#/a/b/c", "example.com"),
+            (
+                "https://example.com/a-path-of-one-very-long-segment-indeed",
+                "example.com/a-path-o…long-segment-indeed",
+            ),
+            (
+                "https://a-very-very-long-host-name.example.com/b/c",
+                "a-very-very-long-hos…ame.example.com/b/c",
+            ),
+            ("https://", "https://"),
+        ];
+        for (url, shown) in cases {
+            assert_eq!(Footnotes::link_text(url), shown, "{url}");
+            assert!(shown.chars().count() <= Footnotes::LINK_TEXT_MAX);
+        }
+    }
+
+    /// A footnote makes no link but those a link may be, and its reference
+    /// links only to its note's link.
+    #[test]
+    fn a_footnote_makes_no_new_link() {
+        let reply = "\
+a[^1] b[^2] c[^3] d[^4]
+
+[^1]: javascript:alert(1)
+[^2]: [click](javascript:alert(1))
+[^3]: <javascript:alert(1)>
+[^4]: <a href=\"https://x.example\">https://y.example</a>
+";
+        let expected = vec![
+            paragraph(vec![
+                text("a"),
+                reference(1, None),
+                text(" b"),
+                reference(2, None),
+                text(" c"),
+                reference(3, None),
+                text(" d"),
+                reference(4, None),
+            ]),
+            MdBlock::Footnotes {
+                notes: vec![
+                    vec![paragraph(vec![text("javascript:alert(1)")])],
+                    vec![paragraph(vec![text("click")])],
+                    vec![paragraph(vec![text("javascript:alert(1)")])],
+                    vec![paragraph(vec![text(
+                        "<a href=\"https://x.example\">https://y.example</a>",
+                    )])],
+                ],
+            },
+        ];
+        assert_eq!(parse(reply), expected);
+    }
+
+    /// A reference is the text written until its note begins, in a later
+    /// piece, and then its number, without going back.
+    #[test]
+    fn streaming_a_footnote() {
+        let url = "https://a.example/page";
+        let mut streamed = MarkdownStream::new();
+        streamed.push("Mild[^1] in March.\n\n[^1");
+        let written = paragraph(vec![text("Mild[^1] in March.")]);
+        assert_eq!(
+            streamed.blocks(),
+            vec![written.clone(), paragraph(vec![text("[^1")])]
+        );
+        streamed.push("]");
+        assert_eq!(
+            streamed.blocks(),
+            vec![written, paragraph(vec![text("[^1]")])]
+        );
+
+        streamed.push(": https://a.example/pa");
+        let numbered = |url: &str, shown: &str| {
+            vec![
+                paragraph(vec![
+                    text("Mild"),
+                    reference(1, Some(url)),
+                    text(" in March."),
+                ]),
+                MdBlock::Footnotes {
+                    notes: vec![vec![paragraph(vec![link(
+                        url,
+                        vec![text(shown)],
+                    )])]],
+                },
+            ]
+        };
+        let partial = "https://a.example/pa";
+        assert_eq!(streamed.blocks(), numbered(partial, "a.example/pa"));
+        streamed.push("ge\n");
+        assert_eq!(streamed.blocks(), numbered(url, "a.example/page"));
+        assert_eq!(streamed.blocks(), parse(streamed.text()));
+    }
+
+    /// A bare `http` or `https` URL that begins a word is a link, less the
+    /// punctuation after it, outside code and links.
+    #[test]
+    fn a_bare_url_is_a_link() {
+        let reply = "\
+See https://a.example/x. Or (https://b.example/y_(z)), \
+*https://c.example/?a=1&b=2*, `https://d.example`, \
+[https://e.example](https://f.example), xhttps://g.example, http://.
+
+| https://h.example |
+|---|
+";
+        let expected = vec![
+            paragraph(vec![
+                text("See "),
+                bare("https://a.example/x"),
+                text(". Or ("),
+                bare("https://b.example/y_(z)"),
+                text("), "),
+                Inline::Emphasis {
+                    inlines: vec![bare("https://c.example/?a=1&b=2")],
+                },
+                text(", "),
+                Inline::Code {
+                    text: "https://d.example".to_owned(),
+                },
+                text(", "),
+                link("https://f.example", vec![text("https://e.example")]),
+                text(", xhttps://g.example, http://."),
+            ]),
+            MdBlock::Table {
+                align: vec![Align::None],
+                head: vec![vec![bare("https://h.example")]],
+                rows: Vec::new(),
+            },
+        ];
+        assert_eq!(parse(reply), expected);
+    }
+
+    /// An `http` or `https` URL with userinfo or a `\` before its path,
+    /// written, bare or a footnote's, is no link, as a browser opens a host
+    /// other than the one it reads as. A bare one stays text whole.
+    #[test]
+    fn a_link_opens_the_host_it_reads_as() {
+        let reply = "\
+[a](https://bank.example@evil.example/pay) \
+[b](HTTPS://bank.example:pw@evil.example) \
+[c](http:bank.example@evil.example) [d](http:/bank.example@evil.example) \
+[e](http:\\bank.example@evil.example) \
+[f](https://evil.example\\\\.bank.example) \
+[g](https://evil.example\\\\@bank.example) \
+<https://bank.example@evil.example> https://bank.example&#64;evil.example \
+https://bank.example@evil.example/pay(https://x.example) see[^1]
+
+[^1]: https://bank.example@evil.example/invoice
+";
+        let expected = vec![
+            paragraph(vec![
+                text(
+                    "a b c d e f g https://bank.example@evil.example \
+                     https://bank.example@evil.example \
+                     https://bank.example@evil.example/pay(https://x.example) \
+                     see",
+                ),
+                reference(1, None),
+            ]),
+            MdBlock::Footnotes {
+                notes: vec![vec![paragraph(vec![text(
+                    "https://bank.example@evil.example/invoice",
+                )])]],
+            },
+        ];
+        assert_eq!(parse(reply), expected);
+    }
+
+    /// An `@` after the host, an empty host, a space or a control character
+    /// opens no host but the one shown, if any, so each stays a link. A bare
+    /// URL ends at a space.
+    #[test]
+    fn a_link_that_reads_as_its_host_stays() {
+        let reply = "[a](https://evil.example?@bank.example) \
+                     [b](https://evil.example#@bank.example) \
+                     [c](http:///evil.example) [d](https://) \
+                     [e](<https://evil.example .bank.example>) \
+                     https://evil.example/@bank.example \
+                     https://evil.example .bank.example \
+                     https://evil.example\u{1}.bank.example";
+        let expected = vec![paragraph(vec![
+            link("https://evil.example?@bank.example", vec![text("a")]),
+            text(" "),
+            link("https://evil.example#@bank.example", vec![text("b")]),
+            text(" "),
+            link("http:///evil.example", vec![text("c")]),
+            text(" "),
+            link("https://", vec![text("d")]),
+            text(" "),
+            link("https://evil.example .bank.example", vec![text("e")]),
+            text(" "),
+            bare("https://evil.example/@bank.example"),
+            text(" "),
+            bare("https://evil.example"),
+            text(" .bank.example "),
+            bare("https://evil.example\u{1}.bank.example"),
+        ])];
+        assert_eq!(parse(reply), expected);
+    }
+
     #[test]
     fn deep_nesting_is_flattened() {
         let quotes = ">".repeat(10_000) + " deep";
@@ -1307,6 +1958,10 @@ costs $5 or $10
             "[x]",
             "[x]: https://x\n",
             "(https://y)",
+            "https://z.test/(p",
+            "[^a]",
+            "[^A]: ",
+            "[^b]:",
             "![",
             "](",
             ")",

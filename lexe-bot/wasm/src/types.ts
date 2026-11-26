@@ -860,7 +860,7 @@ memory: MemoryView, };
 /**
  * A span of text, tagged by its `kind`.
  */
-export type Inline = { "kind": "text", text: string, } | { "kind": "code", text: string, } | { "kind": "math", text: string, display: boolean, } | { "kind": "emphasis", inlines: Array<Inline>, } | { "kind": "strong", inlines: Array<Inline>, } | { "kind": "strikethrough", inlines: Array<Inline>, } | { "kind": "link", url: string, inlines: Array<Inline>, } | { "kind": "soft_break" } | { "kind": "hard_break" };
+export type Inline = { "kind": "text", text: string, } | { "kind": "code", text: string, } | { "kind": "math", text: string, display: boolean, } | { "kind": "emphasis", inlines: Array<Inline>, } | { "kind": "strong", inlines: Array<Inline>, } | { "kind": "strikethrough", inlines: Array<Inline>, } | { "kind": "link", url: string, inlines: Array<Inline>, } | { "kind": "soft_break" } | { "kind": "hard_break" } | { "kind": "footnote_ref", number: number, url: string | null, };
 
 /**
  * Something the user did, tagged by its `kind`. Ids are those the views
@@ -974,7 +974,7 @@ head: Array<Array<Inline>>,
 /**
  * Each row's cells, which may be fewer or more than the columns.
  */
-rows: Array<Array<Array<Inline>>>, } | { "kind": "rule" };
+rows: Array<Array<Array<Inline>>>, } | { "kind": "rule" } | { "kind": "footnotes", notes: Array<Array<MdBlock>>, };
 
 /**
  * Who changed a home's memory.
