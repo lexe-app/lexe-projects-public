@@ -663,7 +663,15 @@ pub struct SponsoredDesktop {
     /// Its user.
     pub user_pk: UserPk,
     pub instance_id: InstanceId,
+    /// As in [`Desktop::data_disk_id`]. `None` only from an older server,
+    /// which sends neither this nor `placement`.
+    #[serde(default)]
+    pub data_disk_id: Option<DataDiskId>,
     pub state: DesktopState,
+    /// Where it runs, while it wakes, is awake or goes to sleep, as in
+    /// [`Desktop::placement`]. `None` from an older server too.
+    #[serde(default)]
+    pub placement: Option<Placement>,
     /// When it entered `state`, in unix seconds, while it is on a host.
     pub since: Option<u64>,
     /// As in [`Desktop::sleeps_at`].
@@ -1107,6 +1115,26 @@ mod test {
              4b5f41ccc931a995165247dda99071a12eb4756ea383bc4ade7c8bc2f943030f",
         );
         assert_eq!(req.verify(NOW).unwrap(), succession);
+    }
+
+    /// A sponsored desktop from a server that predates its data disk's id
+    /// and its placement parses, without them.
+    #[test]
+    fn sponsored_desktops_of_older_servers_parse() {
+        let json = serde_json::json!({
+            "user_pk": user_pk(),
+            "instance_id": "01".repeat(16),
+            "state": "awake",
+            "since": NOW,
+            "disk_gb": 32,
+            "sent_bytes": 0,
+            "held_at": null,
+            "policy": { "idle_timeout_secs": null },
+            "created_at": NOW,
+        });
+        let desktop = serde_json::from_value::<SponsoredDesktop>(json).unwrap();
+        assert_eq!(desktop.state, DesktopState::Awake);
+        assert_eq!((desktop.data_disk_id, desktop.placement), (None, None));
     }
 
     #[test]
