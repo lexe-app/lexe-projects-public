@@ -218,6 +218,10 @@ pub(crate) enum Session {
         email: String,
         mail_kept: bool,
         error: Option<ErrorView>,
+        flow: Secret,
+        invite: Option<String>,
+        mailed_at: u64,
+        password_needed: bool,
     },
     /// A new account, until its recovery code is saved.
     RecoveryCode {
@@ -482,7 +486,7 @@ impl State {
             | Intent::ChangePassword { .. }
             | Intent::UseHere
             | Intent::ResetDevice => vec![Effect::Account(intent)],
-            Intent::ResendCode => {
+            Intent::ResendCode { .. } => {
                 // The last error clears while a code is asked for, so that
                 // a refusal shows anew, even one the same as the last.
                 if let Session::AwaitingCode { error, .. } = &mut self.session {
@@ -490,6 +494,10 @@ impl State {
                 }
                 vec![Effect::Account(intent)]
             }
+            Intent::ResumeCode { .. } => match self.session {
+                Session::SignedOut { .. } => vec![Effect::Account(intent)],
+                _ => Vec::new(),
+            },
             Intent::DeleteAccount { .. } => {
                 let Session::Ready(account) = &mut self.session else {
                     return Vec::new();
@@ -655,11 +663,19 @@ impl State {
                 email,
                 mail_kept,
                 error,
+                flow,
+                invite,
+                mailed_at,
+                password_needed,
             } => SessionView::AwaitingCode {
                 task: *task,
                 email: email.clone(),
                 mail_kept: *mail_kept,
                 error: error.clone(),
+                flow: flow.clone(),
+                invite: invite.clone(),
+                mailed_at: *mailed_at,
+                password_needed: *password_needed,
             },
             Session::RecoveryCode { code, account } =>
                 SessionView::RecoveryCode {
@@ -1195,7 +1211,8 @@ impl Account {
             | Intent::DeleteAccount { .. }
             | Intent::DismissAccountDeletion
             | Intent::EnterCode { .. }
-            | Intent::ResendCode
+            | Intent::ResendCode { .. }
+            | Intent::ResumeCode { .. }
             | Intent::CancelCode
             | Intent::SetEmail { .. }
             | Intent::ConfirmEmail { .. }

@@ -44,7 +44,7 @@ pub enum SessionView {
         steps: Vec<SessionStep>,
     },
     /// A sign-up or a sign-in by email, waiting for the code mailed to
-    /// `email`: `enter_code` sends it, `resend_code` mails a new one, and
+    /// `email`: `enter_code` sends it, `resend_code` mails another, and
     /// `cancel_code` gives up.
     AwaitingCode {
         task: CodeTask,
@@ -55,6 +55,17 @@ pub enum SessionView {
         mail_kept: bool,
         /// Why the last code was refused, as with kind `bad_code`.
         error: Option<ErrorView>,
+        /// The flow that the code redeems. With the fields beside it, all
+        /// that `resume_code` takes to come back to this step, and none of
+        /// them the password.
+        flow: Secret,
+        /// The sign-up's invite, if it has one.
+        invite: Option<String>,
+        /// When the last code was mailed. Each works for 10 minutes.
+        mailed_at: u64,
+        /// The password is asked again, with the code, as after
+        /// `resume_code`: `enter_code` and a sign-in's `resend_code` take it.
+        password_needed: bool,
     },
     /// A new account's recovery code, shown once. The UI asks the user to
     /// write it down, then sends `recovery_code_saved`.

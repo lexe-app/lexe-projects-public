@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::view::{
-    ApprovalMode, ConnectionProvider, Grant, NwcWallet, PayMethod,
+    ApprovalMode, CodeTask, ConnectionProvider, Grant, NwcWallet, PayMethod,
     ScheduleView, SendMode,
 };
 
@@ -60,10 +60,28 @@ pub enum Intent {
     EnterCode {
         /// As typed: case, spaces and dashes don't matter.
         code: Secret,
+        /// The password, where the session asks for it again, as its
+        /// `password_needed` says; ignored otherwise.
+        password: Option<Secret>,
     },
     /// Mails another code, while the session is `awaiting_code`. Those
     /// mailed before still work, until their flow ends.
-    ResendCode,
+    ResendCode {
+        /// As for `enter_code`, for a sign-in: lexe.bot mails it another
+        /// code only for its password.
+        password: Option<Secret>,
+    },
+    /// Puts the session back at a code step that this device lost, as on a
+    /// reload, while signed out: with the fields that its `awaiting_code`
+    /// showed. Its password is asked again, as `password_needed` says.
+    ResumeCode {
+        task: CodeTask,
+        flow: Secret,
+        email: String,
+        mail_kept: bool,
+        invite: Option<String>,
+        mailed_at: u64,
+    },
     /// Gives up on the code, while the session is `awaiting_code`: it is
     /// then `signed_out`.
     CancelCode,

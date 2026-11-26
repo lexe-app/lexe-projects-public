@@ -8055,21 +8055,95 @@ fn awaiting(
     email: &str,
     kind: Option<ErrorKind>,
 ) -> impl Fn(&Watch) -> bool {
+    code_step(task, email, kind, false)
+}
+
+/// As [`awaiting`], at a step that `resume_code` took up again, which asks
+/// for the password.
+fn resumed(
+    task: CodeTask,
+    email: &str,
+    kind: Option<ErrorKind>,
+) -> impl Fn(&Watch) -> bool {
+    code_step(task, email, kind, true)
+}
+
+fn code_step(
+    task: CodeTask,
+    email: &str,
+    kind: Option<ErrorKind>,
+    password_needed: bool,
+) -> impl Fn(&Watch) -> bool {
     move |w| match &w.session {
         Some(SessionView::AwaitingCode {
             task: t,
             email: e,
             mail_kept: true,
             error,
+            password_needed: p,
+            ..
         }) =>
-            *t == task && e == email && error.as_ref().map(|e| e.kind) == kind,
+            *t == task
+                && e == email
+                && error.as_ref().map(|e| e.kind) == kind
+                && *p == password_needed,
         _ => false,
+    }
+}
+
+/// What a UI keeps of the code step shown, to take it up again with.
+fn resume_code(w: &Watch) -> Intent {
+    let Some(SessionView::AwaitingCode {
+        task,
+        email,
+        mail_kept,
+        flow,
+        invite,
+        mailed_at,
+        ..
+    }) = w.session.clone()
+    else {
+        panic!("No code step");
+    };
+    Intent::ResumeCode {
+        task,
+        flow,
+        email,
+        mail_kept,
+        invite,
+        mailed_at,
+    }
+}
+
+/// `client` started again on `platform`, as by a reload: what it held in
+/// memory, the code step's attempt with it, is gone.
+async fn reloaded(
+    client: Client,
+    watch: Watch,
+    platform: &Arc<TestPlatform>,
+) -> (Client, Watch) {
+    drop(watch);
+    drop(client);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    (client, watch)
+}
+
+/// The code `code` with `password`, as a step taken up again takes them.
+fn enter_with(code: &str, password: &str) -> Intent {
+    Intent::EnterCode {
+        code: Secret::new(code),
+        password: Some(Secret::new(password)),
     }
 }
 
 fn enter_code(code: &str) -> Intent {
     let code = Secret::new(code);
-    Intent::EnterCode { code }
+    Intent::EnterCode {
+        code,
+        password: None,
+    }
 }
 
 fn sign_up_with(email: &str) -> Intent {
@@ -8294,7 +8368,7 @@ async fn signs_up_with_a_mailed_code() {
     watch
         .until("refused", awaiting(task, EMAIL, bad_code))
         .await;
-    client.dispatch(Intent::ResendCode);
+    client.dispatch(Intent::ResendCode { password: None });
     until_mailed(&platform, 2).await;
     let code = platform.servers().code_for(EMAIL);
     client.dispatch(enter_code(&format!(" {} ", code.to_uppercase())));
@@ -8351,10 +8425,10 @@ async fn refuses_a_sign_up_for_its_invite_before_mailing() {
     });
     let task = CodeTask::SignUp;
     watch.until("awaiting", awaiting(task, EMAIL, None)).await;
-    client.dispatch(Intent::ResendCode);
+    client.dispatch(Intent::ResendCode { password: None });
     until_mailed(&platform, 2).await;
     platform.servers().invite = Some("Another".to_owned());
-    client.dispatch(Intent::ResendCode);
+    client.dispatch(Intent::ResendCode { password: None });
     watch.until("no invite on resending", no_invite).await;
     assert_eq!(platform.servers().mailbox.len(), 2);
     assert_eq!(kept().await.unwrap(), None);
@@ -8372,9 +8446,9 @@ async fn shows_each_refused_resend() {
     watch.until("awaiting", awaiting(task, EMAIL, None)).await;
     platform.servers().mail_limited = true;
     let limited = Some(ErrorKind::RateLimited);
-    client.dispatch(Intent::ResendCode);
+    client.dispatch(Intent::ResendCode { password: None });
     watch.until("refused", awaiting(task, EMAIL, limited)).await;
-    client.dispatch(Intent::ResendCode);
+    client.dispatch(Intent::ResendCode { password: None });
     watch.until("cleared", awaiting(task, EMAIL, None)).await;
     watch
         .until("refused again", awaiting(task, EMAIL, limited))
@@ -8547,7 +8621,7 @@ async fn signs_in_by_email_with_a_mailed_code() {
         .get_mut(&number)
         .unwrap()
         .auth_hash = [0; 32];
-    client.dispatch(Intent::ResendCode);
+    client.dispatch(Intent::ResendCode { password: None });
     watch
         .until("not mailed again", |w| match &w.session {
             Some(SessionView::AwaitingCode {
@@ -8598,7 +8672,7 @@ async fn mails_a_sign_in_code_again() {
         .until("refused", awaiting(task, EMAIL, bad_code))
         .await;
     let mailed = platform.servers().mailbox.len();
-    client.dispatch(Intent::ResendCode);
+    client.dispatch(Intent::ResendCode { password: None });
     until_mailed(&platform, mailed + 1).await;
     client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
     watch.until("signed in", Watch::ready).await;
@@ -8634,7 +8708,7 @@ async fn drops_the_stretched_password() {
         assert_eq!(held(), 0);
         let asked = signing_in();
         client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
-        client.dispatch(Intent::ResendCode);
+        client.dispatch(Intent::ResendCode { password: None });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(signing_in(), asked);
         assert!(!matches!(
@@ -8867,7 +8941,7 @@ async fn resends_in_the_same_flow() {
     client.dispatch(sign_up_with(EMAIL));
     let task = CodeTask::SignUp;
     watch.until("awaiting", awaiting(task, EMAIL, None)).await;
-    let first = resend(Intent::ResendCode, EMAIL).await;
+    let first = resend(Intent::ResendCode { password: None }, EMAIL).await;
     client.dispatch(enter_code(&first));
     watch
         .until("the recovery code", |w| {
@@ -8882,7 +8956,7 @@ async fn resends_in_the_same_flow() {
     client.dispatch(sign_in_as(EMAIL, PASSWORD));
     let task = CodeTask::SignIn;
     watch.until("awaiting", awaiting(task, EMAIL, None)).await;
-    let first = resend(Intent::ResendCode, EMAIL).await;
+    let first = resend(Intent::ResendCode { password: None }, EMAIL).await;
     client.dispatch(enter_code(&first));
     watch.until("signed in", Watch::ready).await;
 
@@ -8906,6 +8980,174 @@ async fn resends_in_the_same_flow() {
     watch
         .until("set", |w| email_of(w) == Some(Some(OTHER)))
         .await;
+}
+
+/// A sign-up's code step comes back after a reload from what its view
+/// showed, with its invite, asking for the password again, and nothing
+/// goes without it. With the password, a wrong code awaits another, as a
+/// live step does, and the code mailed before the reload makes the
+/// account, after a resend too.
+#[tokio::test]
+async fn resumes_a_sign_up_code_step() {
+    const INVITE: &str = "Let me in";
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    platform.servers().invite = Some(INVITE.to_owned());
+    client.dispatch(Intent::SignUp {
+        password: Secret::new(PASSWORD),
+        email: Some(EMAIL.to_owned()),
+        invite: Some(INVITE.to_owned()),
+    });
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    let first = platform.servers().code_for(EMAIL);
+    let kept = resume_code(&watch);
+    let (client, mut watch) = reloaded(client, watch, &platform).await;
+
+    client.dispatch(kept.clone());
+    watch.until("taken up", resumed(task, EMAIL, None)).await;
+    assert_eq!(resume_code(&watch), kept);
+    let requests = platform.servers().requests;
+    client.dispatch(enter_code(&first));
+    let password = Some(ErrorKind::Password);
+    watch
+        .until("no password", resumed(task, EMAIL, password))
+        .await;
+    assert_eq!(platform.servers().requests, requests);
+
+    // A password that breaks the rules is asked for again.
+    client.dispatch(enter_with(&first, "short"));
+    watch
+        .until("stretching", |w| {
+            matches!(w.session, Some(SessionView::Working { .. }))
+        })
+        .await;
+    watch.until("refused", resumed(task, EMAIL, password)).await;
+    assert!(platform.servers().accounts.is_empty());
+
+    let bad_code = Some(ErrorKind::BadCode);
+    client.dispatch(enter_with("not the code", PASSWORD));
+    watch
+        .until("a wrong code", awaiting(task, EMAIL, bad_code))
+        .await;
+    client.dispatch(Intent::ResendCode { password: None });
+    until_mailed(&platform, 2).await;
+    client.dispatch(enter_code(&first));
+    watch
+        .until("the recovery code", |w| {
+            matches!(
+                &w.session,
+                Some(SessionView::RecoveryCode { email: Some(email), .. })
+                    if email == EMAIL
+            )
+        })
+        .await;
+}
+
+/// A sign-in's code step taken up again asks for the password for a new
+/// code too, as lexe.bot mails one only for it: a wrong one is asked for
+/// again, and the right one mails another code, which moves the step's
+/// `mailed_at` on, in the same flow. The step comes back only while signed
+/// out.
+#[tokio::test]
+async fn resumes_a_sign_in_code_step() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    signed_up_with_email(&client, &platform, &mut watch).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    client.dispatch(sign_in_as(EMAIL, PASSWORD));
+    let task = CodeTask::SignIn;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    let first = platform.servers().code_for(EMAIL);
+    let mut kept = resume_code(&watch);
+    // As if mailed a minute before.
+    let Intent::ResumeCode { mailed_at, .. } = &mut kept else {
+        unreachable!("Just made");
+    };
+    *mailed_at -= 60_000;
+    let kept_at = *mailed_at;
+    // Given up, which drops the attempt, as a reload does.
+    client.dispatch(Intent::CancelCode);
+    watch.until("given up", signed_out(true)).await;
+    client.dispatch(kept.clone());
+    watch.until("taken up", resumed(task, EMAIL, None)).await;
+
+    let mailed = platform.servers().mailbox.len();
+    client.dispatch(Intent::ResendCode { password: None });
+    let password = Some(ErrorKind::Password);
+    watch
+        .until("no password", resumed(task, EMAIL, password))
+        .await;
+    client.dispatch(Intent::ResendCode {
+        password: Some(Secret::new("not the password at all")),
+    });
+    let bad_login = Some(ErrorKind::BadLogin);
+    watch
+        .until("a wrong password", resumed(task, EMAIL, bad_login))
+        .await;
+    assert_eq!(super::accounts::STRETCHED.with(Cell::get), 0);
+    assert_eq!(platform.servers().mailbox.len(), mailed);
+    client.dispatch(Intent::ResendCode {
+        password: Some(Secret::new(PASSWORD)),
+    });
+    watch
+        .until("mailed again", awaiting(task, EMAIL, None))
+        .await;
+    assert_eq!(platform.servers().mailbox.len(), mailed + 1);
+    let Some(SessionView::AwaitingCode { mailed_at, .. }) = &watch.session
+    else {
+        unreachable!("Just matched");
+    };
+    assert!(*mailed_at > kept_at);
+    client.dispatch(enter_code(&first));
+    watch.until("signed in", Watch::ready).await;
+
+    // Signed in, it takes nothing up.
+    client.dispatch(kept);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut now = Watch::new(&client);
+    now.until("the session", Watch::started).await;
+    assert!(now.ready());
+}
+
+/// A sign-in's code step taken up again, entered with a wrong password, is
+/// asked for the password again; with the right one, a code whose flow
+/// ended is refused as on a live step, until a new code is mailed.
+#[tokio::test]
+async fn resumes_a_sign_in_whose_flow_ended() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    signed_up_with_email(&client, &platform, &mut watch).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    client.dispatch(sign_in_as(EMAIL, PASSWORD));
+    let task = CodeTask::SignIn;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    let kept = resume_code(&watch);
+    client.dispatch(Intent::CancelCode);
+    watch.until("given up", signed_out(true)).await;
+    client.dispatch(kept);
+    watch.until("taken up", resumed(task, EMAIL, None)).await;
+
+    let code = platform.servers().code_for(EMAIL);
+    client.dispatch(enter_with(&code, "not the password at all"));
+    let bad_login = Some(ErrorKind::BadLogin);
+    watch
+        .until("a wrong password", resumed(task, EMAIL, bad_login))
+        .await;
+    assert_eq!(super::accounts::STRETCHED.with(Cell::get), 0);
+
+    platform.servers().expire_codes();
+    client.dispatch(enter_with(&code, PASSWORD));
+    let bad_code = Some(ErrorKind::BadCode);
+    watch.until("ended", awaiting(task, EMAIL, bad_code)).await;
+    let mailed = platform.servers().mailbox.len();
+    client.dispatch(Intent::ResendCode { password: None });
+    until_mailed(&platform, mailed + 1).await;
+    client.dispatch(enter_code(&platform.servers().code_for(EMAIL)));
+    watch.until("signed in", Watch::ready).await;
 }
 
 /// An email that another device sets is kept here too once this device

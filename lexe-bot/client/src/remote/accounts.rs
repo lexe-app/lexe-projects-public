@@ -101,8 +101,10 @@ struct SignUpAttempt {
 pub(super) struct AwaitingCode {
     epoch: u64,
     email: String,
-    /// The server's answer to the request for the code.
+    /// The server's answer to the last request for a code.
     mailed: FlowResponse,
+    /// When that answer came.
+    mailed_at: u64,
     attempt: CodeAttempt,
 }
 
@@ -112,13 +114,38 @@ enum CodeAttempt {
         kdf: KdfParams,
         stretched: Stretched,
     },
+    /// Taken up again by `resume_code`, with no password, which the next
+    /// entry takes, making the attempt one of the two above.
+    Resumed {
+        task: CodeTask,
+        invite: Option<String>,
+    },
 }
 
 impl CodeAttempt {
+    /// A sign-in taken up again, whose password lexe.bot refused: it asks
+    /// for the password again.
+    fn sign_in_without_password() -> Self {
+        Self::Resumed {
+            task: CodeTask::SignIn,
+            invite: None,
+        }
+    }
+
     fn task(&self) -> CodeTask {
         match self {
             Self::SignUp(_) => CodeTask::SignUp,
             Self::SignIn { .. } => CodeTask::SignIn,
+            Self::Resumed { task, .. } => *task,
+        }
+    }
+
+    /// A sign-up's invite.
+    fn invite(&self) -> Option<String> {
+        match self {
+            Self::SignUp(attempt) => attempt.unfinished.invite.clone(),
+            Self::SignIn { .. } => None,
+            Self::Resumed { invite, .. } => invite.clone(),
         }
     }
 }
@@ -189,8 +216,24 @@ impl Ctx {
                 self.sign_in(name, password).await,
             Intent::Recover { code, password } =>
                 self.recover(code, password).await,
-            Intent::EnterCode { code } => self.enter_code(code).await,
-            Intent::ResendCode => self.resend_code().await,
+            Intent::EnterCode { code, password } =>
+                self.enter_code(code, password).await,
+            Intent::ResendCode { password } => self.resend_code(password).await,
+            Intent::ResumeCode {
+                task,
+                flow,
+                email,
+                mail_kept,
+                invite,
+                mailed_at,
+            } => {
+                let mailed = FlowResponse {
+                    flow: flow.expose().to_owned(),
+                    mail_kept,
+                };
+                let attempt = CodeAttempt::Resumed { task, invite };
+                self.resume_code(email, mailed, mailed_at, attempt).await
+            }
             Intent::CancelCode => self.cancel_code(),
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.lock_account().await,
@@ -274,6 +317,7 @@ impl Ctx {
                             epoch,
                             email,
                             mailed,
+                            mailed_at: self.platform.now_ms(),
                             attempt: CodeAttempt::SignUp(Box::new(attempt)),
                         },
                         None,
@@ -695,6 +739,7 @@ impl Ctx {
                 epoch,
                 email,
                 mailed,
+                mailed_at: self.platform.now_ms(),
                 attempt: CodeAttempt::SignIn {
                     kdf: start.kdf,
                     stretched,
@@ -731,6 +776,13 @@ impl Ctx {
             email: awaiting.email.clone(),
             mail_kept: awaiting.mailed.mail_kept,
             error,
+            flow: Secret::new(awaiting.mailed.flow.clone()),
+            invite: awaiting.attempt.invite(),
+            mailed_at: awaiting.mailed_at,
+            password_needed: matches!(
+                awaiting.attempt,
+                CodeAttempt::Resumed { .. }
+            ),
         };
         {
             let mut shared = self.lock();
@@ -750,26 +802,31 @@ impl Ctx {
         (awaiting.epoch == shared.epoch).then_some(awaiting)
     }
 
-    /// Ends the sign-up or the sign-in that awaits `code`. A wrong one, or
-    /// one whose flow ended, awaits another.
-    async fn enter_code(&self, code: Secret) {
+    /// Ends the sign-up or the sign-in that awaits `code`, once a step taken
+    /// up again has its password. A wrong code, or one whose flow ended,
+    /// awaits another; a wrong password, where the step asked for it, is
+    /// asked for again.
+    async fn enter_code(&self, code: Secret, password: Option<Secret>) {
         let Some(awaiting) = self.take_awaiting() else {
+            return;
+        };
+        let resumed = matches!(awaiting.attempt, CodeAttempt::Resumed { .. });
+        let Some(awaiting) = self.with_password(awaiting, password).await
+        else {
             return;
         };
         let AwaitingCode {
             epoch,
             email,
             mailed,
+            mailed_at,
             attempt,
         } = awaiting;
         let entered = MailedCode {
             flow: mailed.flow.clone(),
             code: code.expose().trim().to_owned(),
         };
-        let bad_code = |e: &TaskError| match e {
-            TaskError::Api(e) => e.bot_kind() == Some(BotErrorKind::BadCode),
-            _ => false,
-        };
+        let refused = |e: &TaskError, kind| e.bot_kind() == Some(kind);
 
         match attempt {
             CodeAttempt::SignUp(attempt) => {
@@ -779,7 +836,7 @@ impl Ctx {
                     Ok(number) =>
                         self.signed_up(epoch, *attempt, number, Some(email))
                             .await,
-                    Err(e) if bad_code(&e) => {
+                    Err(e) if refused(&e, BotErrorKind::BadCode) => {
                         // No account was made, so none may yet be.
                         if let Err(e) = self.keep_sign_up(None).await {
                             self.error(e);
@@ -789,6 +846,7 @@ impl Ctx {
                             epoch,
                             email,
                             mailed,
+                            mailed_at,
                             attempt,
                         };
                         self.await_code(awaiting, Some(e.view()));
@@ -807,22 +865,28 @@ impl Ctx {
                 let finished = self
                     .finish_sign_in_by_email(epoch, &request, &kdf, &stretched)
                     .await;
+                let retry = |attempt, e: TaskError| {
+                    let awaiting = AwaitingCode {
+                        epoch,
+                        email,
+                        mailed,
+                        mailed_at,
+                        attempt,
+                    };
+                    self.await_code(awaiting, Some(e.sign_in_view(true)));
+                };
                 match finished {
                     Ok((account, keys)) =>
                         self.unlocked(epoch, task, &account, keys).await,
-                    Err(e) if bad_code(&e) => {
-                        let attempt = CodeAttempt::SignIn { kdf, stretched };
-                        let awaiting = AwaitingCode {
-                            epoch,
-                            email,
-                            mailed,
-                            attempt,
-                        };
-                        self.await_code(awaiting, Some(e.view()));
-                    }
+                    Err(e) if refused(&e, BotErrorKind::BadCode) =>
+                        retry(CodeAttempt::SignIn { kdf, stretched }, e),
+                    Err(e)
+                        if resumed && refused(&e, BotErrorKind::BadLogin) =>
+                        retry(CodeAttempt::sign_in_without_password(), e),
                     Err(e) => self.signed_out(epoch, e.sign_in_view(true)),
                 }
             }
+            CodeAttempt::Resumed { .. } => unreachable!("Given its password"),
         }
     }
 
@@ -854,24 +918,30 @@ impl Ctx {
     }
 
     /// Mails another code in the same flow, so that one mailed before still
-    /// works, or in a new flow, if the last has ended.
-    async fn resend_code(&self) {
-        let Some(mut awaiting) = self.take_awaiting() else {
+    /// works, or in a new flow, if the last has ended. A sign-in taken up
+    /// again takes its password first, as lexe.bot mails it a code only for
+    /// that.
+    async fn resend_code(&self, password: Option<Secret>) {
+        let Some(awaiting) = self.take_awaiting() else {
+            return;
+        };
+        let resumed = matches!(
+            awaiting.attempt,
+            CodeAttempt::Resumed {
+                task: CodeTask::SignIn,
+                ..
+            }
+        );
+        let awaiting = match resumed {
+            true => self.with_password(awaiting, password).await,
+            false => Some(awaiting),
+        };
+        let Some(mut awaiting) = awaiting else {
             return;
         };
         let email = awaiting.email.clone();
         let flow = Some(awaiting.mailed.flow.clone());
         let mailed = match &awaiting.attempt {
-            CodeAttempt::SignUp(attempt) => {
-                let request = SignupCodeRequest {
-                    email,
-                    invite: attempt.unfinished.invite.clone(),
-                    flow,
-                };
-                self.bot
-                    .post::<_, FlowResponse>("/signup/code", &request, None)
-                    .await
-            }
             CodeAttempt::SignIn { stretched, .. } => {
                 let request = LoginCodeRequest {
                     email,
@@ -882,28 +952,134 @@ impl Ctx {
                     .post::<_, FlowResponse>("/login/code", &request, None)
                     .await
             }
+            CodeAttempt::SignUp(_) | CodeAttempt::Resumed { .. } => {
+                let request = SignupCodeRequest {
+                    email,
+                    invite: awaiting.attempt.invite(),
+                    flow,
+                };
+                self.bot
+                    .post::<_, FlowResponse>("/signup/code", &request, None)
+                    .await
+            }
         };
         let error = match mailed {
             Ok(mailed) => {
                 awaiting.mailed = mailed;
+                awaiting.mailed_at = self.platform.now_ms();
                 None
             }
             Err(e) => {
                 // A sign-up refused for good, as for an invite revoked
                 // since, ends.
                 let e = TaskError::from(e);
-                let signing_up =
-                    matches!(awaiting.attempt, CodeAttempt::SignUp(_));
-                if signing_up && Self::made_no_account(&e) {
+                let task = awaiting.attempt.task();
+                if task == CodeTask::SignUp && Self::made_no_account(&e) {
                     return self.sign_up_failed(awaiting.epoch, e).await;
                 }
-                Some(match signing_up {
-                    true => e.view(),
-                    false => e.sign_in_view(true),
-                })
+                if resumed && e.bot_kind() == Some(BotErrorKind::BadLogin) {
+                    awaiting.attempt = CodeAttempt::sign_in_without_password();
+                }
+                Some(Self::code_error(task, &e))
             }
         };
         self.await_code(awaiting, error);
+    }
+
+    /// Takes the session back to a code step that this device lost: the
+    /// password is asked again. Only while signed out.
+    async fn resume_code(
+        &self,
+        email: String,
+        mailed: FlowResponse,
+        mailed_at: u64,
+        attempt: CodeAttempt,
+    ) {
+        let signed_out = self
+            .update(|state| matches!(state.session, Session::SignedOut { .. }));
+        if signed_out != Some(true) {
+            return;
+        }
+        let epoch = self.begin().await;
+        let awaiting = AwaitingCode {
+            epoch,
+            email,
+            mailed,
+            mailed_at,
+            attempt,
+        };
+        self.await_code(awaiting, None);
+    }
+
+    /// `awaiting`, with the password that a step taken up again asks for:
+    /// a sign-up under it, or a sign-in with it stretched. Otherwise the
+    /// step shows why, and asks for it again.
+    async fn with_password(
+        &self,
+        mut awaiting: AwaitingCode,
+        password: Option<Secret>,
+    ) -> Option<AwaitingCode> {
+        let CodeAttempt::Resumed { task, invite } = &awaiting.attempt else {
+            return Some(awaiting);
+        };
+        let task = *task;
+        let epoch = awaiting.epoch;
+        let attempt = async {
+            let password = password.ok_or_else(|| {
+                let message = "Enter your password";
+                TaskError::Other(ErrorView::new(ErrorKind::Password, message))
+            })?;
+            self.clear_leftover().await?;
+            match task {
+                CodeTask::SignUp => {
+                    let email = Some(awaiting.email.as_str());
+                    let attempt = self
+                        .prepare_sign_up(epoch, password, email, invite.clone())
+                        .await?;
+                    Ok(CodeAttempt::SignUp(Box::new(attempt)))
+                }
+                CodeTask::SignIn => {
+                    let step = SessionTask::SignIn;
+                    self.step(epoch, step, SessionStep::Contacting);
+                    let request =
+                        LoginStartRequest::Email(awaiting.email.clone());
+                    let start = self
+                        .bot
+                        .post::<_, LoginStartResponse>(
+                            "/login/start",
+                            &request,
+                            None,
+                        )
+                        .await?;
+                    self.step(epoch, step, SessionStep::Stretching);
+                    let stretched =
+                        self.stretch(password, start.kdf.clone()).await?;
+                    Ok::<_, TaskError>(CodeAttempt::SignIn {
+                        kdf: start.kdf,
+                        stretched,
+                    })
+                }
+            }
+        };
+        match attempt.await {
+            Ok(attempt) => {
+                awaiting.attempt = attempt;
+                Some(awaiting)
+            }
+            Err(TaskError::Stopped) => None,
+            Err(e) => {
+                self.await_code(awaiting, Some(Self::code_error(task, &e)));
+                None
+            }
+        }
+    }
+
+    /// What to tell the user of a refusal at a `task`'s code step.
+    fn code_error(task: CodeTask, e: &TaskError) -> ErrorView {
+        match task {
+            CodeTask::SignUp => e.view(),
+            CodeTask::SignIn => e.sign_in_view(true),
+        }
     }
 
     /// Gives up on the code: what the password stretched into is dropped.

@@ -1241,6 +1241,14 @@ impl TaskError {
         matches!(self, Self::Api(e) if e.unanswered())
     }
 
+    /// The kind of lexe.bot's refusal, if it refused.
+    fn bot_kind(&self) -> Option<BotErrorKind> {
+        match self {
+            Self::Api(e) => e.bot_kind(),
+            _ => None,
+        }
+    }
+
     /// Whether lexe.bot can't be reached, which says nothing of a home.
     fn bot_unreachable(&self) -> bool {
         matches!(

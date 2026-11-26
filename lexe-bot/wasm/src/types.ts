@@ -845,7 +845,17 @@ code: Secret, password: Secret, } | { "kind": "enter_code",
 /**
  * As typed: case, spaces and dashes don't matter.
  */
-code: Secret, } | { "kind": "resend_code" } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
+code: Secret, 
+/**
+ * The password, where the session asks for it again, as its
+ * `password_needed` says; ignored otherwise.
+ */
+password: Secret | null, } | { "kind": "resend_code", 
+/**
+ * As for `enter_code`, for a sign-in: lexe.bot mails it another
+ * code only for its password.
+ */
+password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
 /**
  * As typed: case, spaces and dashes don't matter.
  */
@@ -1274,7 +1284,26 @@ mail_kept: boolean,
 /**
  * Why the last code was refused, as with kind `bad_code`.
  */
-error: ErrorView | null, } | { "kind": "recovery_code", 
+error: ErrorView | null, 
+/**
+ * The flow that the code redeems. With the fields beside it, all
+ * that `resume_code` takes to come back to this step, and none of
+ * them the password.
+ */
+flow: Secret, 
+/**
+ * The sign-up's invite, if it has one.
+ */
+invite: string | null, 
+/**
+ * When the last code was mailed. Each works for 10 minutes.
+ */
+mailed_at: number, 
+/**
+ * The password is asked again, with the code, as after
+ * `resume_code`: `enter_code` and a sign-in's `resend_code` take it.
+ */
+password_needed: boolean, } | { "kind": "recovery_code", 
 /**
  * The account number, as `1234 567 894`.
  */

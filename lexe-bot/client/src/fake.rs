@@ -388,11 +388,12 @@ impl Client {
         let plan = world.plan.as_mut().expect("Seeded");
         match scenario {
             Scenario::CodeSignUp | Scenario::EmailTaken =>
-                world.code = Some(CodeFlow::new(CodeTask::SignUp, NEW_EMAIL)),
+                world.code =
+                    Some(CodeFlow::new(CodeTask::SignUp, NEW_EMAIL, now)),
             Scenario::CodeSignIn | Scenario::CodeWrong =>
-                world.code = Some(CodeFlow::new(CodeTask::SignIn, EMAIL)),
+                world.code = Some(CodeFlow::new(CodeTask::SignIn, EMAIL, now)),
             Scenario::CodeSpent => {
-                let mut flow = CodeFlow::new(CodeTask::SignIn, EMAIL);
+                let mut flow = CodeFlow::new(CodeTask::SignIn, EMAIL, now);
                 flow.spent = true;
                 world.code = Some(flow);
             }
@@ -647,20 +648,33 @@ struct World {
 struct CodeFlow {
     task: CodeTask,
     email: String,
+    invite: Option<String>,
+    /// When its code was last mailed.
+    mailed_at: u64,
     /// Its code expired, so that each is wrong until a new one is mailed.
     spent: bool,
     /// Its code was mailed again, after which it isn't, as too many were
     /// sent.
     resent: bool,
+    /// Taken up again by `resume_code`, it asks for the password: any but
+    /// [`WRONG_PASSWORD`] for a sign-in, and one that passes the rules for a
+    /// sign-up.
+    password_needed: bool,
 }
 
 impl CodeFlow {
-    fn new(task: CodeTask, email: &str) -> Self {
+    /// The fake's flow id, which only the views show.
+    const FLOW: &str = "fake-flow";
+
+    fn new(task: CodeTask, email: &str, mailed_at: u64) -> Self {
         Self {
             task,
             email: email.to_owned(),
+            invite: None,
+            mailed_at,
             spent: false,
             resent: false,
+            password_needed: false,
         }
     }
 
@@ -671,7 +685,35 @@ impl CodeFlow {
             email: self.email.clone(),
             mail_kept: true,
             error,
+            flow: Secret::new(Self::FLOW),
+            invite: self.invite.clone(),
+            mailed_at: self.mailed_at,
+            password_needed: self.password_needed,
         }
+    }
+
+    /// Takes the password that a flow taken up again asks for: why it is
+    /// refused, if it is.
+    fn take_password(
+        &mut self,
+        password: Option<Secret>,
+    ) -> Result<(), ErrorView> {
+        if !self.password_needed {
+            return Ok(());
+        }
+        let Some(password) = password else {
+            let message = "Enter your password";
+            return Err(ErrorView::new(ErrorKind::Password, message));
+        };
+        match self.task {
+            CodeTask::SignUp =>
+                check_password(password.expose(), Some(&self.email))?,
+            CodeTask::SignIn if password.expose() == WRONG_PASSWORD =>
+                return Err(ErrorView::bad_login(true)),
+            CodeTask::SignIn => (),
+        }
+        self.password_needed = false;
+        Ok(())
     }
 }
 
@@ -971,8 +1013,16 @@ impl Ctx {
                 self.sign_in(name, password).await,
             Intent::Recover { code, password } =>
                 self.recover(code, password).await,
-            Intent::EnterCode { code } => self.enter_code(code).await,
-            Intent::ResendCode => self.resend_code().await,
+            Intent::EnterCode { code, password } =>
+                self.enter_code(code, password).await,
+            Intent::ResendCode { password } => self.resend_code(password).await,
+            Intent::ResumeCode {
+                task,
+                email,
+                invite,
+                mailed_at,
+                ..
+            } => self.resume_code(task, email, invite, mailed_at),
             Intent::CancelCode => {
                 self.lock().code = None;
                 self.update(|session| {
@@ -1042,13 +1092,13 @@ impl Ctx {
         }
         self.step(SessionTask::SignUp, SessionStep::Contacting)
             .await;
-        let invited = invite.is_some_and(|invite| !invite.trim().is_empty());
+        let invited = invite.as_deref().is_some_and(|i| !i.trim().is_empty());
         if self.scenario == Scenario::InviteRequired && !invited {
             let message = "Sign-up needs a valid invite code";
             return self.signed_out(ErrorView::new(ErrorKind::Invite, message));
         }
         match email {
-            Some(email) => self.mail_code(CodeTask::SignUp, email),
+            Some(email) => self.mail_code(CodeTask::SignUp, email, invite),
             None => self.signed_up(None),
         }
     }
@@ -1224,7 +1274,7 @@ impl Ctx {
             return self.signed_out(ErrorView::bad_login(email.is_some()));
         }
         match email {
-            Some(email) => self.mail_code(CodeTask::SignIn, email),
+            Some(email) => self.mail_code(CodeTask::SignIn, email, None),
             None => self.signed_in(number).await,
         }
     }
@@ -1254,21 +1304,53 @@ impl Ctx {
     }
 
     /// Mails a code for `task` to `email`, which the session then awaits.
-    fn mail_code(&self, task: CodeTask, email: String) {
-        let flow = CodeFlow::new(task, &email);
+    fn mail_code(&self, task: CodeTask, email: String, invite: Option<String>) {
+        let mut flow = CodeFlow::new(task, &email, self.platform.now_ms());
+        flow.invite = invite;
+        self.await_code(flow);
+    }
+
+    /// Awaits `flow`'s code.
+    fn await_code(&self, flow: CodeFlow) {
         let session = flow.session(None);
         self.lock().code = Some(flow);
         self.update(|current| *current = session);
     }
 
+    /// Takes up again a code step that this device lost, while signed out.
+    fn resume_code(
+        &self,
+        task: CodeTask,
+        email: String,
+        invite: Option<String>,
+        mailed_at: u64,
+    ) {
+        let signed_out = self.read_state(|state| {
+            matches!(state.session, Session::SignedOut { .. })
+        });
+        if !signed_out {
+            return;
+        }
+        let mut flow = CodeFlow::new(task, &email, mailed_at);
+        flow.invite = invite;
+        flow.password_needed = true;
+        self.await_code(flow);
+    }
+
     /// Ends the sign-up or the sign-in that awaits a code, if `code` is
-    /// [`MAILED_CODE`] and the flow's code hasn't expired.
-    async fn enter_code(&self, code: Secret) {
+    /// [`MAILED_CODE`] and the flow's code hasn't expired, once a flow
+    /// taken up again has its password.
+    async fn enter_code(&self, code: Secret, password: Option<Secret>) {
         let awaiting = self.read_state(|state| {
             matches!(state.session, Session::AwaitingCode { .. })
         });
         let flow = awaiting.then(|| self.lock().code.take()).flatten();
-        let Some(flow) = flow else { return };
+        let Some(mut flow) = flow else { return };
+        if let Err(error) = flow.take_password(password) {
+            let session = flow.session(Some(error));
+            self.lock().code = Some(flow);
+            return self.update(|current| *current = session);
+        }
         let task = match flow.task {
             CodeTask::SignUp => SessionTask::SignUp,
             CodeTask::SignIn => SessionTask::SignIn,
@@ -1295,25 +1377,34 @@ impl Ctx {
         }
     }
 
-    /// Mails a new code in place of the last, which may have expired, once:
-    /// after that, refuses, as too many codes were sent. The new code is
+    /// Mails another code, in place of one that expired, once: after that,
+    /// refuses, as too many codes were sent. The new code is
     /// mailed at once, so that one entered meanwhile is taken, as the real
     /// client's intents run in turn.
-    async fn resend_code(&self) {
-        let refused = {
+    async fn resend_code(&self, password: Option<Secret>) {
+        let now = self.platform.now_ms();
+        let error = {
             let mut world = self.lock();
             let Some(flow) = world.code.as_mut() else {
                 return;
             };
-            let refused = flow.resent;
-            if !refused {
-                flow.resent = true;
-                flow.spent = false;
+            // A sign-in's needs its password, as lexe.bot's does.
+            let checked = match flow.task {
+                CodeTask::SignIn => flow.take_password(password),
+                CodeTask::SignUp => Ok(()),
+            };
+            match checked {
+                Err(error) => Some(error),
+                Ok(()) if flow.resent => Some(Self::too_many_codes()),
+                Ok(()) => {
+                    flow.resent = true;
+                    flow.spent = false;
+                    flow.mailed_at = now;
+                    None
+                }
             }
-            refused
         };
         self.platform.sleep(Self::LATENCY).await;
-        let error = refused.then(Self::too_many_codes);
         let session = self.lock().code.as_ref().map(|flow| flow.session(error));
         let Some(session) = session else { return };
         self.update(|current| {
@@ -5416,13 +5507,18 @@ mod test {
         email: &str,
         error: Option<ErrorView>,
     ) -> impl Fn(&Mirror) -> bool {
-        let awaiting = SessionView::AwaitingCode {
-            task,
-            email: email.to_owned(),
-            mail_kept: true,
-            error,
-        };
-        move |m| m.session.as_ref() == Some(&awaiting)
+        let email = email.to_owned();
+        move |m| match &m.session {
+            Some(SessionView::AwaitingCode {
+                task: t,
+                email: e,
+                mail_kept: true,
+                error: shown,
+                password_needed: false,
+                ..
+            }) => *t == task && *e == email && *shown == error,
+            _ => false,
+        }
     }
 
     fn account(mirror: &Mirror) -> Option<&AccountView> {
@@ -5447,7 +5543,10 @@ mod test {
 
     fn code(code: &str) -> Intent {
         let code = Secret::new(code);
-        Intent::EnterCode { code }
+        Intent::EnterCode {
+            code,
+            password: None,
+        }
     }
 
     /// A sign-up with an email awaits the code mailed there: a wrong one
@@ -5553,7 +5652,7 @@ mod test {
         client.dispatch(code(MAILED_CODE));
         ui.until("refused", awaiting(sign_in, EMAIL, bad_code()))
             .await;
-        client.dispatch(Intent::ResendCode);
+        client.dispatch(Intent::ResendCode { password: None });
         ui.until("sent again", awaiting(sign_in, EMAIL, None)).await;
         client.dispatch(code(MAILED_CODE));
         ui.until("ready", ready).await;
@@ -5582,13 +5681,13 @@ mod test {
         let client = client(Scenario::CodeSignIn);
         let mut ui = Ui::new(&client);
         ui.until("awaiting", awaiting(task, EMAIL, None)).await;
-        client.dispatch(Intent::ResendCode);
+        client.dispatch(Intent::ResendCode { password: None });
         // Mailed again, which shows nothing new.
         tokio::time::sleep(Ctx::LATENCY * 2).await;
 
-        client.dispatch(Intent::ResendCode);
+        client.dispatch(Intent::ResendCode { password: None });
         ui.until("refused", awaiting(task, EMAIL, refused())).await;
-        client.dispatch(Intent::ResendCode);
+        client.dispatch(Intent::ResendCode { password: None });
         ui.until("cleared", awaiting(task, EMAIL, None)).await;
         ui.until("refused again", awaiting(task, EMAIL, refused()))
             .await;
