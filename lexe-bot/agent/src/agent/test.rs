@@ -1193,6 +1193,11 @@ fn the_prompt_lists_the_tools_and_their_rules() {
     assert!(prompt.system.contains(
         "<rules>\n- Use read to examine files instead of cat or sed.\n"
     ));
+    assert!(prompt.system.contains(
+        "\n- When you use what you read in a file, a mail or a web page, \
+         say where it is from: the link of a page, the name and page of a \
+         file.\n"
+    ));
     assert!(
         prompt
             .system
