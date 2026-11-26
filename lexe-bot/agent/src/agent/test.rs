@@ -102,6 +102,7 @@ fn turn(harness: &AgentHarness, path: Vec<Node>, mode: Mode) -> Turn {
         prompt: harness.prompt(&[]),
         model: ModelId::from(MODEL),
         mode,
+        unattended: false,
     }
 }
 
@@ -1318,6 +1319,72 @@ impl Tool for Says {
         _: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         Ok(self.0.clone())
+    }
+}
+
+/// A tool that says whether anybody attends its call's turn.
+struct Attended;
+
+#[async_trait]
+impl Tool for Attended {
+    fn name(&self) -> &str {
+        "attended"
+    }
+
+    fn description(&self) -> &str {
+        "Says whether anybody attends"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        let attended = if cx.unattended() {
+            "nobody"
+        } else {
+            "somebody"
+        };
+        Ok(attended.to_owned())
+    }
+}
+
+/// A call knows whether anybody attends its turn, as the turn says.
+#[tokio::test]
+async fn a_call_knows_whether_anybody_attends() {
+    for unattended in [false, true] {
+        let calls = [("a1", "attended", "{}")];
+        let replies = [Reply::calls("", &calls), Reply::text("Done")];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let harness = harness_with(&endpoint, vec![Arc::new(Attended)], None);
+        let asked = asked("Who is there?");
+        let turn = Turn {
+            unattended,
+            ..turn(&harness, asked.clone(), Mode::Auto)
+        };
+        let sink = RecordingSink::default();
+        let (end, sink, _) =
+            run(&harness, turn, &computer(), sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        let result = sink.path(&asked).into_iter().find_map(|node| match node
+            .payload
+        {
+            Payload::ToolResult { output, .. } => Some(output),
+            _ => None,
+        });
+        let said = if unattended { "nobody" } else { "somebody" };
+        let said = vec![Part::Text {
+            text: said.to_owned(),
+        }];
+        assert_eq!(result, Some(said));
     }
 }
 

@@ -189,6 +189,7 @@ async fn turn(
         prompt: harness.prompt(&[]),
         model: ModelId::from("glm-5-3"),
         mode,
+        unattended: false,
     };
     let computer = MemoryComputer::new(ComputerState::Ready);
     let (mut ctl, handle) = TurnControl::new();

@@ -168,6 +168,7 @@ impl TurnPlan {
             prompt: prompt.clone(),
             model: rules.turn_model(model, wanted.as_ref()),
             mode: Home::turn_mode(model, Some(&self.opener)),
+            unattended: Home::unattended(Some(&self.opener)),
         }
     }
 }

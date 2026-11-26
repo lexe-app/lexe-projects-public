@@ -238,6 +238,7 @@ impl Harness for AgentHarness {
             config: self.models.get(&turn.model),
             model: turn.model,
             mode: turn.mode,
+            unattended: turn.unattended,
             pin_prompt: prompt.is_none(),
             prompt: prompt.unwrap_or(turn.prompt),
             cache_key: helpers::cache_key(&turn.path),
@@ -280,6 +281,7 @@ struct Run<'a> {
     config: ModelConfig,
     model: ModelId,
     mode: Mode,
+    unattended: bool,
     /// The prompt the chat runs on.
     prompt: Prompt,
     /// Whether the next assistant node carries the prompt, as nothing on
@@ -555,7 +557,8 @@ impl Run<'_> {
 
         let item = self.out.begin();
         let (outcome, effects) = {
-            let mut cx = ToolContext::new(self.computer, &mut *self.out, item);
+            let mut cx = ToolContext::new(self.computer, &mut *self.out, item)
+                .with_unattended(self.unattended);
             let run = tool.run(input, &mut cx);
             let outcome = match tool.cancellable() {
                 true => self.ctl.until_stopped(run).await,

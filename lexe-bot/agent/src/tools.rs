@@ -89,6 +89,7 @@ pub struct ToolContext<'a> {
     computer: &'a dyn Computer,
     out: &'a mut dyn TurnSink,
     item: NodeId,
+    unattended: bool,
     /// What the call did that can't be taken back, as `(what, detail)`, in
     /// order.
     effects: Vec<(String, Value)>,
@@ -116,8 +117,19 @@ impl<'a> ToolContext<'a> {
             computer,
             out,
             item,
+            unattended: false,
             effects: Vec::new(),
         }
+    }
+
+    /// The context of a call in a turn nobody attends, if `unattended`.
+    pub fn with_unattended(self, unattended: bool) -> Self {
+        Self { unattended, ..self }
+    }
+
+    /// Whether nobody attends the call's turn, as in a routine's run.
+    pub fn unattended(&self) -> bool {
+        self.unattended
     }
 
     /// The computer, once it is ready.

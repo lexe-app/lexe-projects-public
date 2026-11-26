@@ -232,6 +232,7 @@ impl Home {
             prompt,
             model: Rules::of(self).turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),
+            unattended: Self::unattended(opener),
         }
     }
 
@@ -243,6 +244,11 @@ impl Home {
             true => Mode::Auto,
             false => Self::mode(model),
         }
+    }
+
+    /// Whether nobody attends a turn of `opener`: a routine's run.
+    pub fn unattended(opener: Option<&PendingRequest>) -> bool {
+        opener.is_some_and(|opener| opener.run.is_some())
     }
 
     /// Prefills the provider's cache for `chat`'s next turn, in the

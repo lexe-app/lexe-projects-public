@@ -797,6 +797,7 @@ mod test {
                 prompt: harness.prompt(&[]),
                 model: ModelId::from("glm-5-3"),
                 mode,
+                unattended: false,
             };
             let computer = MemoryComputer::new(ComputerState::Ready);
             let mut sink = RecordingSink::default();

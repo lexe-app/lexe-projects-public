@@ -772,6 +772,7 @@ mod test {
             },
             model: ModelId::from("glm-5.3"),
             mode: Mode::Ask,
+            unattended: false,
         }
     }
 

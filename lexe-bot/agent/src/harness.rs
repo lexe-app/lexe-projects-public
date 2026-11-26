@@ -97,6 +97,10 @@ pub struct Turn {
     pub model: ModelId,
     /// Which tool calls are gated.
     pub mode: Mode,
+    /// Whether nobody attends the turn, as in a routine's run, so that a
+    /// tool may refuse what only the user should have it do
+    /// ([`ToolContext::unattended`](crate::tools::ToolContext::unattended)).
+    pub unattended: bool,
 }
 
 /// How a turn ended.
