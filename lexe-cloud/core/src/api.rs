@@ -199,7 +199,13 @@ pub struct AuthResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub user_pk: UserPk,
+    /// For receipts, once verified.
     pub email: Option<String>,
+    /// Whether a code mailed to `email` was entered, proving that it
+    /// receives mail. Only then do receipts go to it. False when absent, as
+    /// from an older server.
+    #[serde(default)]
+    pub email_verified: bool,
     /// Whether the account may use the admin endpoints.
     pub admin: bool,
     /// Unix seconds.
@@ -460,6 +466,9 @@ pub struct UserCounts {
 pub struct UserRow {
     pub user_pk: UserPk,
     pub email: Option<String>,
+    /// As in [`Account::email_verified`].
+    #[serde(default)]
+    pub email_verified: bool,
     /// On staging, the address that signed in to the staging gate to sign
     /// the account up, if any.
     pub gate_email: Option<String>,
