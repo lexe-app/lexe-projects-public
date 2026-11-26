@@ -133,6 +133,9 @@ keeps none of a composer's files: the UI holds what it attached until it
 sends, and gets them back from a rewind's `composer` or a refused send's
 `unsent`. Sealing runs on the page's one thread: a file of 31.5 MiB holds
 it for about 3 s, as `just wasm-smoke` measures in Node.
+The app has `attach`, whose `Attached` holds the `AttachmentView`,
+`download`, `max_attachment_bytes` and `max_attachments`; the calls throw
+a `FailedCallException`.
 
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
