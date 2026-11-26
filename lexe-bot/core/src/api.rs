@@ -1534,7 +1534,7 @@ pub struct AccountRow {
 /// such account; 400 unless `days` is at most [`Self::MAX_DAYS`].
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AccountDetailQuery {
-    /// How many UTC days of compute and inference to sum, today's included:
+    /// How many UTC days of usage to sum, today's included:
     /// [`Self::DEFAULT_DAYS`] if not given.
     pub days: Option<u32>,
 }
@@ -1593,9 +1593,9 @@ pub struct AccountDetail {
     /// and the agent key, which its homes share.
     pub auth_keys: Vec<AuthKeyRow>,
     pub payments: Vec<PaymentRow>,
-    /// Its ledger but compute and inference, which `days` sums.
+    /// Its ledger but usage, which `days` sums.
     pub entries: Vec<LedgerRow>,
-    /// Compute and inference by UTC day, over the days asked.
+    /// Usage by UTC day, over the days asked.
     pub days: Vec<LedgerDayRow>,
     pub lapse_mails: Vec<LapseMailRow>,
 }
@@ -1751,11 +1751,11 @@ pub struct LedgerRow {
     pub created_at: u64,
 }
 
-/// A UTC day's compute or inference.
+/// A UTC day's usage of one kind.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LedgerDayRow {
     pub day_start: u64,
-    /// `compute` or `models`.
+    /// `compute`, `models` or `web_search`.
     pub kind: CreditKind,
     /// What came out of the balance.
     pub micro: i64,
@@ -1907,10 +1907,10 @@ pub struct Books {
     pub to: u64,
     /// The payments paid in the month, in the order they were.
     pub payments: Vec<BooksPayment>,
-    /// The month's ledger entries but compute and inference, by id.
+    /// The month's ledger entries but usage, by id.
     pub credits: Vec<BooksCredit>,
-    /// Each account's compute and inference on each UTC day of the month,
-    /// by day, then account.
+    /// Each account's usage on each UTC day of the month, by day, then
+    /// account.
     pub usage: Vec<BooksUsage>,
     pub summary: BooksSummary,
 }
@@ -1927,7 +1927,7 @@ pub struct BooksPayment {
     pub row: PaymentRow,
 }
 
-/// A ledger entry that isn't compute or inference.
+/// A ledger entry that isn't usage.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BooksCredit {
     pub account: AccountNumber,
@@ -1935,7 +1935,7 @@ pub struct BooksCredit {
     pub entry: LedgerRow,
 }
 
-/// An account's compute and inference on a UTC day.
+/// An account's usage on a UTC day.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BooksUsage {
     pub account: AccountNumber,
@@ -1944,9 +1944,10 @@ pub struct BooksUsage {
     pub charged: Charged,
 }
 
-/// Compute and inference charged, in USD micro-dollars: the whole; what of
-/// it the plan's allowance paid; what came out of the balance, and of that
-/// what was bought, the rest given. The rest of the whole went unpaid.
+/// Compute, inference and web searches charged, in USD micro-dollars: the
+/// whole; what of it the plan's allowance paid; what came out of the
+/// balance, and of that what was bought, the rest given. The rest of the
+/// whole went unpaid. A backend from before web searches sends none.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Charged {
     pub compute_micro: i64,
@@ -1957,6 +1958,14 @@ pub struct Charged {
     pub inference_allowance_micro: i64,
     pub inference_balance_micro: i64,
     pub inference_bought_micro: i64,
+    #[serde(default)]
+    pub web_search_micro: i64,
+    #[serde(default)]
+    pub web_search_allowance_micro: i64,
+    #[serde(default)]
+    pub web_search_balance_micro: i64,
+    #[serde(default)]
+    pub web_search_bought_micro: i64,
 }
 
 /// The month's totals, each the sum of its rows but the credit at its
