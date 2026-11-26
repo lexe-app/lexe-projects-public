@@ -8,6 +8,7 @@ use std::{cell::Cell, rc::Rc};
 use futures_util::StreamExt;
 use lexe_bot_client::{
     client, credit,
+    files::FileRangeView,
     intent::{Intent, Secret},
     password, qr,
     view::ErrorView,
@@ -191,6 +192,97 @@ impl Client {
         let client = self.0.clone();
         promise(async move { client.stop_renewal(Secret::new(token)).await })
     }
+
+    // --- A home's files --- //
+    // Each but `cancelUpload` returns a promise that rejects with an
+    // `ErrorView`. Offsets and lengths are whole numbers of bytes.
+
+    /// Reads up to `len` bytes, at most 1 MiB, from `offset` of the file at
+    /// `path` on `home`: its `data` is a `Uint8Array`. See
+    /// `Client::read_file_range`.
+    #[wasm_bindgen(
+        js_name = readFileRange,
+        unchecked_return_type = "Promise<FileRangeView>"
+    )]
+    pub fn read_file_range(
+        &self,
+        home: String,
+        path: String,
+        offset: f64,
+        len: f64,
+    ) -> js_sys::Promise {
+        let client = self.0.clone();
+        let (offset, len) = (offset as u64, len as u64);
+        wasm_bindgen_futures::future_to_promise(async move {
+            let read = client.read_file_range(home, path, offset, len).await;
+            read.map(|range| file_range(&range)).map_err(|e| to_js(&e))
+        })
+    }
+
+    /// Uploads `data` at `offset` of the file to be at `path` on `home`: a
+    /// piece of upload `upload`, or of a new one without. See
+    /// `Client::write_file`.
+    #[wasm_bindgen(
+        js_name = writeFile,
+        unchecked_return_type = "Promise<FileWrittenView>"
+    )]
+    pub fn write_file(
+        &self,
+        home: String,
+        path: String,
+        upload: Option<String>,
+        offset: f64,
+        data: Vec<u8>,
+        last: bool,
+        replace: bool,
+    ) -> js_sys::Promise {
+        let client = self.0.clone();
+        let offset = offset as u64;
+        promise(async move {
+            client
+                .write_file(home, path, upload, offset, data, last, replace)
+                .await
+        })
+    }
+
+    /// Cancels upload `upload` to `home`. See `Client::cancel_upload`.
+    #[wasm_bindgen(js_name = cancelUpload)]
+    pub fn cancel_upload(&self, home: String, upload: String) {
+        self.0.cancel_upload(home, upload);
+    }
+
+    /// Makes a folder at `path` on `home`. See `Client::make_folder`.
+    #[wasm_bindgen(js_name = makeFolder, unchecked_return_type = "Promise<void>")]
+    pub fn make_folder(&self, home: String, path: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.make_folder(home, path).await })
+    }
+
+    /// Renames the file or folder at `from` on `home` to `to`. See
+    /// `Client::rename_file`.
+    #[wasm_bindgen(js_name = renameFile, unchecked_return_type = "Promise<void>")]
+    pub fn rename_file(
+        &self,
+        home: String,
+        from: String,
+        to: String,
+    ) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.rename_file(home, from, to).await })
+    }
+
+    /// Removes the file or folder at `path` on `home`, a folder with what is
+    /// in it if `recursive`. See `Client::remove_file`.
+    #[wasm_bindgen(js_name = removeFile, unchecked_return_type = "Promise<void>")]
+    pub fn remove_file(
+        &self,
+        home: String,
+        path: String,
+        recursive: bool,
+    ) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.remove_file(home, path, recursive).await })
+    }
 }
 
 /// Checks a new password, as the user types it: the error that signing up
@@ -248,6 +340,25 @@ fn promise<T: Serialize>(
             .map(|value| to_js(&value))
             .map_err(|e| to_js(&e))
     })
+}
+
+/// `range` as the `FileRangeView` that `types.ts` declares: its `data` a
+/// `Uint8Array`, which JSON can't carry.
+fn file_range(range: &FileRangeView) -> JsValue {
+    let object = js_sys::Object::new();
+    let fields = [
+        ("offset", JsValue::from(range.offset as f64)),
+        ("size", JsValue::from(range.size as f64)),
+        (
+            "data",
+            js_sys::Uint8Array::from(range.data.as_slice()).into(),
+        ),
+    ];
+    for (key, value) in fields {
+        js_sys::Reflect::set(&object, &key.into(), &value)
+            .expect("A plain object takes a field");
+    }
+    object.into()
 }
 
 /// `value` as a plain JS object, in the JSON shape that `types.ts` declares.
@@ -320,6 +431,8 @@ mod test {
         declarations.visit::<lexe_bot_client::fake::Scenario>();
         declarations.visit::<lexe_bot_client::qr::QrCode>();
         declarations.visit::<lexe_bot_client::view::LinkView>();
+        declarations.visit::<FileRangeView>();
+        declarations.visit::<lexe_bot_client::files::FileWrittenView>();
         let header = "// The types of lexe-bot-client's API, as JSON. \
                       Generated by `cargo test -p\n// lexe-bot-wasm`, \
                       which fails while this file is out of date: run it \

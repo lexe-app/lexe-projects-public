@@ -647,6 +647,25 @@ size: number | null, };
 export type FileKind = "file" | "dir" | "other";
 
 /**
+ * A range of a file, as `read_file_range` reads it.
+ */
+export type FileRangeView = { 
+/**
+ * Where `data` starts in the file.
+ */
+offset: number, 
+/**
+ * The file's whole size as it is now, which a transfer checks stays
+ * the same.
+ */
+size: number, 
+/**
+ * Shorter than asked only at the file's end. On the web, a
+ * `Uint8Array`.
+ */
+data: Uint8Array<ArrayBuffer>, };
+
+/**
  * Where a file is, tagged by its `kind`.
  */
 export type FileState = { "kind": "loading" } | { "kind": "text", 
@@ -671,6 +690,19 @@ path: string,
  * The path's last part, under which it downloads.
  */
 name: string, state: FileState, };
+
+/**
+ * How far an upload is, as `write_file` answers.
+ */
+export type FileWrittenView = { 
+/**
+ * The upload's id, which its next pieces and `cancel_upload` give.
+ */
+upload: string, 
+/**
+ * The bytes the home holds of it, which the next piece starts at.
+ */
+taken: number, };
 
 /**
  * Where a folder's listing is, tagged by its `kind`.
@@ -735,7 +767,13 @@ folder: FolderView | null,
 /**
  * The file `read_file` asked for last, until `close_file`.
  */
-file: FileView | null, };
+file: FileView | null, 
+/**
+ * The home takes the calls that read a file by ranges and change
+ * files, as its status said while its session is open; false from a
+ * home too old to know them.
+ */
+changes_files: boolean, };
 
 export type HomeKind = "cloud" | "machine";
 
