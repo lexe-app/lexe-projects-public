@@ -526,6 +526,8 @@ struct Memory {
     writes: usize,
     /// How it refuses each write and append, while set.
     refuse_writes: Option<ComputerError>,
+    /// How it refuses to start each command, while set.
+    refuse_execs: Option<ComputerError>,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
     disk: Option<Disk>,
@@ -554,6 +556,7 @@ impl MemoryComputer {
             dirs: BTreeSet::new(),
             writes: 0,
             refuse_writes: None,
+            refuse_execs: None,
             execs: Vec::new(),
             handler: None,
             disk: None,
@@ -612,6 +615,12 @@ impl MemoryComputer {
     pub fn refuse_writes(&self, error: Option<ComputerError>) {
         self.0.lock().unwrap().refuse_writes = error;
     }
+
+    /// Refuses to start each command with `error` while it is set, as a
+    /// computer without the program does.
+    pub fn refuse_execs(&self, error: Option<ComputerError>) {
+        self.0.lock().unwrap().refuse_execs = error;
+    }
 }
 
 #[async_trait]
@@ -645,6 +654,9 @@ impl Computer for MemoryComputer {
         let mut memory = self.0.lock().unwrap();
         if memory.state != ComputerState::Ready {
             return Err(ComputerError::Unavailable);
+        }
+        if let Some(error) = &memory.refuse_execs {
+            return Err(error.clone());
         }
         let output = match &memory.handler {
             Some(handler) => handler(&cmd),

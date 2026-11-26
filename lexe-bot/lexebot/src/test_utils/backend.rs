@@ -1,9 +1,9 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
 //! a home uses: auth, the log and its blobs' downloads, `home/start`, the
 //! alarm, usage, the start's timings, the relay's two ends, the connect
-//! flows and the vault; the providers' return route; and those `lexebot
-//! login` uses: the password's two steps and `PUT /v1/homes`. It checks
-//! signatures and tokens but not scopes, and keeps one account.
+//! flows, the vault and web search; the providers' return route; and those
+//! `lexebot login` uses: the password's two steps and `PUT /v1/homes`. It
+//! checks signatures and tokens but not scopes, and keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
 //! killed between two of its records, and then drop them unapplied, and
@@ -40,9 +40,9 @@ use lexe_bot_core::{
         HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
         Offer, Provider, PutHomeRequest, PutVaultRequest, ReadQuery,
-        ReadResponse, RelayEvent, RelayMessage, SealedRecord, SignedPayload,
-        SignedRequest, SlowRequest, StartTimings, TokenMessage, UsageReport,
-        VaultResponse,
+        ReadResponse, RelayEvent, RelayMessage, SealedRecord, SearchRequest,
+        SearchResponse, SearchResult, SignedPayload, SignedRequest,
+        SlowRequest, StartTimings, TokenMessage, UsageReport, VaultResponse,
     },
     ids::{AccountNumber, BlobHash, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
@@ -211,6 +211,8 @@ struct Fake {
     blob_reads: AtomicUsize,
     /// How many reads of a blob to refuse, as a spent read budget does.
     refuse_blob_reads: AtomicUsize,
+    /// How to refuse each search, while set.
+    refuse_searches: Mutex<Option<(StatusCode, ErrorResponse)>>,
 }
 
 /// How the fake refuses an account that was deleted or reset.
@@ -251,6 +253,8 @@ struct Inner {
     timings: Vec<StartTimings>,
     /// The slow requests reported, answered or not.
     slow: Vec<SlowRequest>,
+    /// The searches asked for, answered or not.
+    searches: Vec<SearchRequest>,
     /// Each home's end of the relay.
     homes: BTreeMap<HomeId, mpsc::UnboundedSender<RelayMessage>>,
     /// Each client's end of the relay: its home, and its socket.
@@ -353,6 +357,7 @@ impl FakeBackend {
             blobs: Mutex::default(),
             blob_reads: AtomicUsize::new(0),
             refuse_blob_reads: AtomicUsize::new(0),
+            refuse_searches: Mutex::new(None),
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
@@ -370,6 +375,7 @@ impl FakeBackend {
             .route("/v1/home/busy", put(busy))
             .route("/v1/home/timings", post(timings))
             .route("/v1/home/slow", post(slow))
+            .route("/v1/home/search", post(search))
             .route("/v1/relay/home", get(relay_home))
             .route("/v1/relay/client", get(relay_client))
             .route("/v1/home/connect", post(open_flow).get(flow_return))
@@ -788,6 +794,23 @@ impl FakeBackend {
     /// Gives `clients` from `home/start`.
     pub fn set_connect(&self, clients: ConnectClients) {
         *self.state.connect.lock().unwrap() = clients;
+    }
+
+    /// The searches asked for so far, those refused included.
+    pub fn searches(&self) -> Vec<SearchRequest> {
+        self.state.inner.lock().unwrap().searches.clone()
+    }
+
+    /// Refuses each search with `status`, `kind` and `msg` while `refusal`
+    /// is set.
+    pub fn refuse_searches(
+        &self,
+        refusal: Option<(StatusCode, BotErrorKind, &str)>,
+    ) {
+        let refusal = refusal.map(|(status, kind, msg)| {
+            (status, ErrorResponse::new(kind, msg.to_owned()))
+        });
+        *self.state.refuse_searches.lock().unwrap() = refusal;
     }
 
     /// Refuses the next connect flow opened with `status` and `kind`.
@@ -1552,6 +1575,34 @@ async fn slow(
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
     }
     Json(Empty {}).into_response()
+}
+
+/// Answers a search with made-up results, as the backend's fake provider
+/// does: "Result {n} for {query}", at `https://example.com/{n}`.
+async fn search(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<SearchRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    fake.inner.lock().unwrap().searches.push(request.clone());
+    if let Some((status, error)) = fake.refuse_searches.lock().unwrap().clone()
+    {
+        return (status, Json(error)).into_response();
+    }
+    let query = &request.query;
+    let count = request.count.unwrap_or(SearchRequest::DEFAULT_COUNT);
+    let results = (1..=count).map(|n| SearchResult {
+        title: format!("Result {n} for {query}"),
+        url: format!("https://example.com/{n}"),
+        description: format!("What page {n} says of {query}"),
+        snippets: vec![format!("More of page {n}")],
+        age: Some("2026-11-20T00:00:00".to_owned()),
+    });
+    let results = results.collect();
+    Json(SearchResponse { results }).into_response()
 }
 
 /// Opens a flow for 10 minutes, at most 4 at once for a home.

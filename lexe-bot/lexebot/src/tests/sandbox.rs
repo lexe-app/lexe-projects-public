@@ -16,7 +16,7 @@ use std::{
 use lexe_bot_agent::{
     computer::local::{Access, LocalComputer},
     test_utils::{RecordingSink, checks},
-    tools::{Tool, ToolContext},
+    tools::{self, Tool, ToolContext},
 };
 use lexe_bot_core::{
     ids::NodeId,
@@ -72,7 +72,7 @@ impl World {
             ..Machine::of(&home, &state_dir)
         };
         let walls = Walls::build(&adjust(&home, machine), sandbox).await;
-        let tools = agent::machine_tools(&home, &walls);
+        let tools = agent::machine_tools(&home, &walls, tools::builtin());
         let computer = LocalComputer::fenced(home.clone(), walls.fence());
         Self {
             _temp: temp,

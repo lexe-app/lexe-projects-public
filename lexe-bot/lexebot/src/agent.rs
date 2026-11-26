@@ -130,11 +130,11 @@ impl Wiring for RealWiring {
         site: &Site,
     ) -> Arc<dyn Agent> {
         let models = models(tap.models());
-        let builtin = match site {
-            Site::Machine(walls) => machine_tools(&self.home, walls),
-            Site::Cloud(_) => tools::builtin(),
+        let tools = tools.into_iter().chain(tools::builtin());
+        let tools = match site {
+            Site::Machine(walls) => machine_tools(&self.home, walls, tools),
+            Site::Cloud(_) => tools.collect(),
         };
-        let tools = tools.into_iter().chain(builtin).collect();
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
@@ -149,13 +149,17 @@ impl Wiring for RealWiring {
     }
 }
 
-/// The built-in tools as a machine home within `walls` has them, its
-/// relative paths resolving against `home`. `search` refuses the places
-/// hidden from the agent, as it runs through `exec`, which no file call
-/// sees. While the sandbox is off, each tool that runs a program, `search`
+/// `tools` as a machine home within `walls` has them, its relative paths
+/// resolving against `home`. `search` refuses the places hidden from the
+/// agent, as it runs through `exec`, which no file call sees. While the
+/// sandbox is off, each tool that runs a program, `search` and `read_page`
 /// as well as `shell`, asks for approval whatever the mode, as nothing then
 /// keeps its processes from what `lexebot` keeps.
-pub fn machine_tools(home: &Path, walls: &Walls) -> Vec<Arc<dyn Tool>> {
+pub fn machine_tools(
+    home: &Path,
+    walls: &Walls,
+    tools: impl IntoIterator<Item = Arc<dyn Tool>>,
+) -> Vec<Arc<dyn Tool>> {
     let hidden = Arc::new(Hidden::new(home, walls));
     let guarded = |tool: Arc<dyn Tool>| -> Arc<dyn Tool> {
         let tool: Arc<dyn Tool> = match tool.name() {
@@ -170,7 +174,7 @@ pub fn machine_tools(home: &Path, walls: &Walls) -> Vec<Arc<dyn Tool>> {
             false => tool,
         }
     };
-    tools::builtin().into_iter().map(guarded).collect()
+    tools.into_iter().map(guarded).collect()
 }
 
 impl Agent for AgentHarness {
@@ -672,7 +676,7 @@ mod test {
     use serde_json::json;
 
     use super::*;
-    use crate::sandbox::Sandbox;
+    use crate::{sandbox::Sandbox, web::ReadPage};
 
     /// Runs `search` on `computer`, as a harness would.
     async fn search(
@@ -738,7 +742,7 @@ mod test {
                 sandbox,
                 env: Vec::new(),
             };
-            machine_tools(temp.path(), &walls)
+            machine_tools(temp.path(), &walls, tools::builtin())
         };
         let off = machine(Sandbox::Off("Off for the test".to_owned()));
         let in_force = machine(Sandbox::InForce(Vec::new()));
@@ -767,8 +771,10 @@ mod test {
             sandbox: Sandbox::Off("Off for the test".to_owned()),
             env: Vec::new(),
         };
+        let read_page = Arc::new(ReadPage) as Arc<dyn Tool>;
+        let tools = tools::builtin().into_iter().chain([read_page]);
         let mut running = Vec::new();
-        for tool in machine_tools(temp.path(), &walls) {
+        for tool in machine_tools(temp.path(), &walls, tools) {
             let input = sample(&tool.schema());
             let computer = MemoryComputer::new(ComputerState::Ready);
             let mut sink = RecordingSink::default();
@@ -782,7 +788,7 @@ mod test {
                 running.push(name.to_owned());
             }
         }
-        assert_eq!(running, ["shell", "search"]);
+        assert_eq!(running, ["shell", "search", "read_page"]);
     }
 
     /// Outside the sandbox, a `shell` call's node says why it asks where
@@ -801,7 +807,7 @@ mod test {
             (Mode::Ask, None),
         ];
         for (mode, reason) in cases {
-            let tools = machine_tools(temp.path(), &walls);
+            let tools = machine_tools(temp.path(), &walls, tools::builtin());
             let replies = [Reply::calls("", &[("c1", "shell", &input)])];
             let endpoint = ScriptedEndpoint::start(replies).await;
             let provider = Arc::new(OpenAi::new(endpoint.url(), None));
@@ -860,6 +866,7 @@ mod test {
             Some("array") => json!([sample(&schema["items"])]),
             Some("integer" | "number") => json!(1),
             Some("boolean") => json!(false),
+            _ if schema["format"] == "uri" => json!("https://example.com"),
             _ => json!("x"),
         }
     }

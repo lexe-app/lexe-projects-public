@@ -33,13 +33,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::api::Api;
-use crate::connections::{
-    ApiError, ConnectionSource, Moment, Wrote, html,
-    mail::{
-        Address, Attachment, AttachmentError, Mail, MailQuery, MailSummary,
-        Mailbox, Outgoing,
+use crate::{
+    connections::{
+        ApiError, ConnectionSource, Moment, Wrote,
+        mail::{
+            Address, Attachment, AttachmentError, Mail, MailQuery, MailSummary,
+            Mailbox, Outgoing,
+        },
+        mime::{self, Replied},
     },
-    mime::{self, Replied},
+    html,
 };
 
 /// A connection's Gmail.

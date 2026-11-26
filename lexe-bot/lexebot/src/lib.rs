@@ -28,6 +28,7 @@ pub mod connections;
 mod cron;
 mod files;
 mod home;
+mod html;
 mod hub;
 mod in_use;
 mod lanes;
@@ -55,9 +56,11 @@ pub mod test_utils;
 mod tests;
 mod time;
 mod timings;
+mod untrusted;
 mod update;
 mod uploads;
 pub mod vault;
+mod web;
 
 /// Installs ring as rustls' crypto provider, for TLS to the backend.
 pub fn install_crypto() {

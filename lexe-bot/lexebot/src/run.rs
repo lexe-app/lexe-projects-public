@@ -54,6 +54,7 @@ use crate::{
     tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
     update::{Found, Update},
+    web,
 };
 
 /// A running home and its tasks, which end when it is dropped.
@@ -531,6 +532,7 @@ impl Running {
             .into_iter()
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
+            .chain(web::tools(backend.clone()))
             .collect();
         let site = match &place {
             Place::Machine { state_dir, .. } => {
