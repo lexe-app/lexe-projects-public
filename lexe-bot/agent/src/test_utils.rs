@@ -31,7 +31,7 @@ pub mod endpoint;
 use crate::{
     computer::{
         Computer, ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent,
-        ExecStream, ExitStatus,
+        ExecStream, ExitStatus, FileRead,
     },
     harness::{
         Ask, AttachError, Control, Harness, HarnessError, SinkError, Turn,
@@ -662,20 +662,22 @@ impl Computer for MemoryComputer {
         &self,
         path: &Path,
         range: Option<Range<u64>>,
-    ) -> Result<Vec<u8>, ComputerError> {
+    ) -> Result<FileRead, ComputerError> {
         self.ready().await?;
         let memory = self.0.lock().unwrap();
         let data = memory
             .files
             .get(path)
             .ok_or_else(|| ComputerError::NotFound(path.to_owned()))?;
+        let (len, size) = (data.len(), data.len() as u64);
         let Some(range) = range else {
-            return Ok(data.clone());
+            let data = data.clone();
+            return Ok(FileRead { data, size });
         };
-        let len = data.len();
         let clamp = |at: u64| usize::try_from(at).unwrap_or(len).min(len);
         let (start, end) = (clamp(range.start), clamp(range.end));
-        Ok(data[start..end.max(start)].to_vec())
+        let data = data[start..end.max(start)].to_vec();
+        Ok(FileRead { data, size })
     }
 
     async fn write(
@@ -1204,11 +1206,12 @@ mod test {
             computer.write(path("/homes"), b"").await.unwrap();
 
             let read = computer.read(path("/home/a.txt"), None).await;
-            assert_eq!(read.unwrap(), b"hello");
+            assert_eq!(read.unwrap().data, b"hello");
             let read = computer.read(path("/home/a.txt"), Some(1..3)).await;
-            assert_eq!(read.unwrap(), b"el");
+            let read = read.unwrap();
+            assert_eq!((&read.data[..], read.size), (&b"el"[..], 5));
             let read = computer.read(path("/home/a.txt"), Some(4..99)).await;
-            assert_eq!(read.unwrap(), b"o");
+            assert_eq!(read.unwrap().data, b"o");
             assert_eq!(
                 computer.read(path("/home/c.txt"), None).await,
                 Err(ComputerError::NotFound(path("/home/c.txt").to_owned())),

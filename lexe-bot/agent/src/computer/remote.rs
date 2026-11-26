@@ -1,13 +1,15 @@
 //! A computer reached over TCP, through the tool server on it.
 
-use std::{net::SocketAddr, ops::Range, path::Path, time::Duration};
+use std::{
+    ffi::OsStr, net::SocketAddr, ops::Range, path::Path, time::Duration,
+};
 
 use async_trait::async_trait;
 use lexe_bot_core::session::ComputerState;
 use tokio::{net::TcpStream, sync::watch};
 
 use crate::computer::{
-    Computer, ComputerError, DirEntry, Disk, Exec, ExecStream,
+    Computer, ComputerError, DirEntry, Disk, Exec, ExecStream, FileRead,
     protocol::{self, Call, Reply},
 };
 
@@ -54,6 +56,15 @@ impl RemoteComputer {
         let mut stream = self.call(call).await?;
         helpers::reply(&mut stream).await
     }
+
+    /// The size of the file at `path`, as its directory lists it.
+    async fn listed_size(&self, path: &Path) -> Option<u64> {
+        let (dir, name) = (path.parent()?, path.file_name()?);
+        let entries = self.list(dir).await.ok()?;
+        let entry =
+            entries.into_iter().find(|e| OsStr::new(&e.name) == name)?;
+        Some(entry.size)
+    }
 }
 
 #[async_trait]
@@ -96,15 +107,28 @@ impl Computer for RemoteComputer {
         &self,
         path: &Path,
         range: Option<Range<u64>>,
-    ) -> Result<Vec<u8>, ComputerError> {
+    ) -> Result<FileRead, ComputerError> {
         let call = Call::Read {
             path: path.to_owned(),
-            range: range.map(|range| (range.start, range.end)),
+            range: range.as_ref().map(|range| (range.start, range.end)),
         };
-        match self.call_once(&call).await? {
-            Reply::Data { data } => Ok(data),
-            other => Err(helpers::unexpected(other)),
-        }
+        let (data, size) = match self.call_once(&call).await? {
+            Reply::Data { data, size } => (data, size),
+            other => return Err(helpers::unexpected(other)),
+        };
+        let read = data.len() as u64;
+        let size = match (size, range) {
+            (Some(size), _) => size,
+            (None, None) => read,
+            // compat: A tool server older than the size leaves it out, so it
+            // is as the directory lists the file, or else at least what was
+            // read.
+            (None, Some(range)) => {
+                let read = range.start.saturating_add(read);
+                self.listed_size(path).await.unwrap_or(read)
+            }
+        };
+        Ok(FileRead { data, size })
     }
 
     async fn write(
@@ -247,9 +271,10 @@ mod test {
             &self,
             _: &Path,
             _: Option<Range<u64>>,
-        ) -> Result<Vec<u8>, ComputerError> {
+        ) -> Result<FileRead, ComputerError> {
             tokio::time::sleep(protocol::PATIENCE * 4).await;
-            Ok(b"late".to_vec())
+            let data = b"late".to_vec();
+            Ok(FileRead { data, size: 4 })
         }
 
         async fn write(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
@@ -274,7 +299,7 @@ mod test {
         let addr = server(Arc::new(Slow)).await;
         let remote = RemoteComputer::new(addr, ComputerState::Ready);
         let read = remote.read(Path::new("a"), None).await;
-        assert_eq!(read.unwrap(), b"late");
+        assert_eq!(read.unwrap().data, b"late");
 
         let home = tempfile::tempdir().unwrap();
         let local = LocalComputer::new(home.path().to_owned());
@@ -325,6 +350,36 @@ mod test {
         let remote = RemoteComputer::new(addr, ComputerState::Ready);
         let disk = remote.disk().await;
         assert!(matches!(disk, Err(ComputerError::Other(_))), "{disk:?}");
+    }
+
+    /// A tool server older than the size leaves it out of a read, which has
+    /// it from the directory's listing instead.
+    #[tokio::test]
+    async fn an_older_tool_servers_read_has_a_size() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let call = protocol::recv(&mut stream).await.unwrap().unwrap();
+                let reply = match call {
+                    Call::Read { .. } =>
+                        serde_json::json!({ "kind": "data", "data": "aGk=" }),
+                    Call::List { .. } => serde_json::json!({
+                        "kind": "entries",
+                        "entries": [{ "name": "a.txt", "kind": "file", "size": 9 }],
+                    }),
+                    other => panic!("{other:?}"),
+                };
+                protocol::send(&mut stream, &reply).await.unwrap();
+            }
+        });
+        let remote = RemoteComputer::new(addr, ComputerState::Ready);
+        let path = Path::new("docs/a.txt");
+        let read = remote.read(path, Some(0..2)).await.unwrap();
+        let data = b"hi".to_vec();
+        assert_eq!(read, FileRead { data, size: 9 });
+        // A whole file's size is what was read.
+        assert_eq!(remote.read(path, None).await.unwrap().size, 2);
     }
 
     /// Its state is its owner's to set, and a call made before it is ready

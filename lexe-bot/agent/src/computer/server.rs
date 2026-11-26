@@ -69,9 +69,10 @@ async fn answer(
         Call::Read { path, range } => {
             let range = range.map(|(start, end)| start..end);
             let read = computer.read(&path, range);
-            beating(&mut stream, read)
-                .await?
-                .map(|data| Reply::Data { data })
+            beating(&mut stream, read).await?.map(|read| Reply::Data {
+                data: read.data,
+                size: Some(read.size),
+            })
         }
         Call::Write { path, data } =>
             beating(&mut stream, computer.write(&path, &data))

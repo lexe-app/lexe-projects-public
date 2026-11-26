@@ -31,7 +31,7 @@ use tokio::{
 
 use crate::computer::{
     Computer, ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent,
-    ExecStream, ExitStatus,
+    ExecStream, ExitStatus, FileRead,
 };
 
 /// This machine. Commands run with `lexebot`'s environment, under the agent's
@@ -171,7 +171,7 @@ impl Computer for LocalComputer {
         &self,
         path: &Path,
         range: Option<Range<u64>>,
-    ) -> Result<Vec<u8>, ComputerError> {
+    ) -> Result<FileRead, ComputerError> {
         let fence = self.fence.clone();
         helpers::blocking(self.path(path), move |path| {
             let mut file = fence.open(path)?;
@@ -181,10 +181,11 @@ impl Computer for LocalComputer {
                 Some(range) => {
                     file.seek(io::SeekFrom::Start(range.start))?;
                     let len = range.end.saturating_sub(range.start);
-                    file.take(len).read_to_end(&mut data)?
+                    (&file).take(len).read_to_end(&mut data)?
                 }
             };
-            Ok(data)
+            let size = file.metadata()?.len();
+            Ok(FileRead { data, size })
         })
         .await
     }
@@ -683,7 +684,7 @@ mod test {
         for file in ["ro/plist", "to-plist", "to-ro/plist"] {
             let file = Path::new(file);
             let read = computer.read(file, None).await;
-            assert_eq!(read.unwrap(), b"kept", "{file:?}");
+            assert_eq!(read.unwrap().data, b"kept", "{file:?}");
             assert!(denied(computer.write(file, b"x").await), "{file:?}");
         }
         for new in ["ro/new", "to-ro/new", "ro/made/new"] {
@@ -707,7 +708,7 @@ mod test {
 
         computer.write(Path::new("a/b.txt"), b"hi").await.unwrap();
         let read = computer.read(Path::new("a/b.txt"), None).await;
-        assert_eq!(read.unwrap(), b"hi");
+        assert_eq!(read.unwrap().data, b"hi");
         assert!(computer.list(Path::new("")).await.is_ok());
     }
 
@@ -734,7 +735,7 @@ mod test {
 
         // Unswapped, the plain file is read, and the link refused.
         fs::write(&swapped, "plain").unwrap();
-        assert_eq!(computer.read(name, None).await.unwrap(), b"plain");
+        assert_eq!(computer.read(name, None).await.unwrap().data, b"plain");
         symlink(&key, &next).unwrap();
         fs::rename(&next, &swapped).unwrap();
         assert!(denied(computer.read(name, None).await));
@@ -757,8 +758,8 @@ mod test {
         // Which the calls meet depends on how the threads run, but none
         // reads or writes the key.
         for _ in 0..500 {
-            if let Ok(data) = computer.read(name, None).await {
-                assert_ne!(data, b"the key");
+            if let Ok(read) = computer.read(name, None).await {
+                assert_ne!(read.data, b"the key");
             }
             let _ = computer.write(name, b"written").await;
         }

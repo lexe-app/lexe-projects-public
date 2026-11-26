@@ -5,7 +5,7 @@
 //! [`Call`], and the server answers with [`Reply`]s:
 //!
 //! - `ping`, `write`: `ok`.
-//! - `read`: `data`.
+//! - `read`: `data`, with the file's size.
 //! - `list`: `entries`.
 //! - `disk`: `disk`, the filesystem that holds the agent's home. A server older
 //!   than the call hangs up on it, as on any call it can't read.
@@ -87,6 +87,10 @@ pub(super) enum Reply {
     Data {
         #[serde(with = "lexe_serde::base64_or_bytes")]
         data: Vec<u8>,
+        /// The whole file's size.
+        // compat: Absent from a server older than the field.
+        #[serde(default)]
+        size: Option<u64>,
     },
     Entries {
         entries: Vec<Entry>,

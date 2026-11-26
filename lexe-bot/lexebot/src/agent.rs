@@ -18,6 +18,7 @@ use lexe_bot_agent::{
     agent::{AgentHarness, ModelConfig, Models},
     computer::{
         Computer, ComputerError, DirEntry, Disk, Exec, ExecEvent, ExecStream,
+        FileRead,
         local::{Access, LocalComputer},
         remote::RemoteComputer,
         server,
@@ -506,7 +507,7 @@ impl Computer for Excluding<'_> {
         &self,
         path: &Path,
         range: Option<Range<u64>>,
-    ) -> Result<Vec<u8>, ComputerError> {
+    ) -> Result<FileRead, ComputerError> {
         self.computer.read(path, range).await
     }
 

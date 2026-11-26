@@ -100,13 +100,13 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
         .write(Path::new("docs/a.txt"), b"hello")
         .await
         .unwrap();
-    let read = computer.read(Path::new("docs/a.txt"), None).await;
-    assert_eq!(read.unwrap(), b"hello");
+    let read = computer.read(Path::new("docs/a.txt"), None).await.unwrap();
+    assert_eq!((&read.data[..], read.size), (&b"hello"[..], 5));
     let absolute = home.join("docs/a.txt");
-    let read = computer.read(&absolute, Some(1..3)).await;
-    assert_eq!(read.unwrap(), b"el");
+    let read = computer.read(&absolute, Some(1..3)).await.unwrap();
+    assert_eq!((&read.data[..], read.size), (&b"el"[..], 5));
     let read = computer.read(&absolute, Some(4..99)).await;
-    assert_eq!(read.unwrap(), b"o");
+    assert_eq!(read.unwrap().data, b"o");
     let missing = computer.read(Path::new("docs/b.txt"), None).await;
     assert_eq!(
         missing,

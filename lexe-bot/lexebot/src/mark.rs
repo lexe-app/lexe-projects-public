@@ -148,7 +148,8 @@ impl Marks {
         self.computer.ready().await?;
         let mut read = [const { Err(NoMark::Absent) }; 2];
         for (slot, read) in Self::SLOTS.iter().zip(&mut read) {
-            *read = match self.computer.read(Path::new(slot), None).await {
+            let signed = self.computer.read(Path::new(slot), None).await;
+            *read = match signed.map(|read| read.data) {
                 Ok(signed) if signed.len() < Mark::LEN =>
                     Err(NoMark::Short(signed.len())),
                 Ok(signed) => self.key.verify(&signed).ok_or(NoMark::Unsigned),

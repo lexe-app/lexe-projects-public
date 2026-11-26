@@ -82,7 +82,7 @@ impl Tool for ReadTool {
             limit,
         } = args(input)?;
         let computer = cx.computer().await?;
-        let data = computer.read(&path(&shown), Some(0..MAX_FILE)).await?;
+        let data = computer.read(&path(&shown), Some(0..MAX_FILE)).await?.data;
         if data[..data.len().min(BINARY_CHECK)].contains(&0) {
             let size = truncate::size(data.len());
             return Ok(format!(

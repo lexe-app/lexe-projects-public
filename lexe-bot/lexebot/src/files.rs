@@ -8,14 +8,13 @@
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    ffi::OsStr,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use lexe_bot_agent::{
-    computer::{ComputerError, EntryKind},
+    computer::{ComputerError, EntryKind, FileRead},
     tools,
 };
 use lexe_bot_core::session::{
@@ -143,23 +142,17 @@ async fn listing(home: &Home, path: &str) -> Result<FilesOutcome, String> {
 /// The file at `path`, or its size if a message can't carry it.
 async fn reading(home: &Home, path: &str) -> Result<FileOutcome, String> {
     let path = helpers::ready(home, path).await?;
-    let data = home
+    let FileRead { data, size } = home
         .computer
-        .read(&path, Some(0..MAX_FILE_LEN + 1))
+        .read(&path, Some(0..MAX_FILE_LEN))
         .await
         .map_err(|e| Target::File.why(e))?;
-    let size = data.len() as u64;
-    if size <= MAX_FILE_LEN {
-        let path = helpers::shown(&path);
-        return Ok(FileOutcome::Read { path, size, data });
+    if size > MAX_FILE_LEN {
+        let limit = MAX_FILE_LEN;
+        return Ok(FileOutcome::TooLarge { size, limit });
     }
-    // The read stopped past the limit, so the size comes from the folder's
-    // listing, or failing that, is at least what was read.
-    let size = helpers::size(home, &path).await.unwrap_or(size);
-    Ok(FileOutcome::TooLarge {
-        size,
-        limit: MAX_FILE_LEN,
-    })
+    let (path, size) = (helpers::shown(&path), data.len() as u64);
+    Ok(FileOutcome::Read { path, size, data })
 }
 
 /// How many requests each client has in flight.
@@ -244,15 +237,6 @@ mod helpers {
             Err(_) => "The computer is still starting. Try again in a moment.",
         };
         Err(why.to_owned())
-    }
-
-    /// The size of the file at `path`, as its folder lists it.
-    pub(super) async fn size(home: &Home, path: &Path) -> Option<u64> {
-        let (folder, name) = (path.parent()?, path.file_name()?);
-        let entries = home.computer.list(folder).await.ok()?;
-        let entry =
-            entries.into_iter().find(|e| OsStr::new(&e.name) == name)?;
-        Some(entry.size)
     }
 
     /// `path` as the agent's tools resolve it, without its `.`s: relative to

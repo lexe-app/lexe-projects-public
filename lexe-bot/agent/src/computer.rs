@@ -38,12 +38,12 @@ pub trait Computer: Send + Sync {
     /// Starts `cmd`. Dropping the stream kills it.
     async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError>;
 
-    /// The file at `path`, or the bytes of it in `range`.
+    /// The file at `path`, or the bytes of it in `range`, with its size.
     async fn read(
         &self,
         path: &Path,
         range: Option<Range<u64>>,
-    ) -> Result<Vec<u8>, ComputerError>;
+    ) -> Result<FileRead, ComputerError>;
 
     /// Writes `data`, at most [`MAX_WRITE`] bytes, to `path`, replacing the
     /// file, and creating it and its parent directories if missing.
@@ -92,6 +92,14 @@ pub enum ExitStatus {
     Code(i32),
     /// Killed by a signal, or for its timeout.
     Killed,
+}
+
+/// What a [`Computer::read`] read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileRead {
+    pub data: Vec<u8>,
+    /// The whole file's size, in bytes, as it was read.
+    pub size: u64,
 }
 
 /// An entry of a directory.

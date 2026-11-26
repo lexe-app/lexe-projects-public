@@ -122,7 +122,10 @@ impl Tool for EditTool {
         let computer = cx.computer().await?;
         let path = path(&shown);
         // One byte past the cap tells a file over it.
-        let raw = computer.read(&path, Some(0..read::MAX_FILE + 1)).await?;
+        let raw = computer
+            .read(&path, Some(0..read::MAX_FILE + 1))
+            .await?
+            .data;
         if u64::try_from(raw.len()).is_ok_and(|len| len > read::MAX_FILE) {
             return Err(ToolError::Failed(format!(
                 "{shown} is too large to edit. Use shell to change it."
