@@ -478,6 +478,9 @@ pub struct UserRow {
     /// When an admin froze the account, in unix seconds: its desktop sleeps
     /// and may not wake, and it takes no top-ups.
     pub frozen_at: Option<u64>,
+    /// As in [`Credits::disk_expiry`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_expiry: Option<DiskExpiry>,
 }
 
 /// `POST /api/v1/admin/accounts/{pk}/adjust`: credits or debits the
@@ -767,6 +770,28 @@ pub struct Credits {
     pub sleeping_for_balance: bool,
     /// Whether the account has paid a top-up since it was created.
     pub topped_up: bool,
+    /// When the desktop's data disk is deleted for want of credit, or when
+    /// it was, if either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_expiry: Option<DiskExpiry>,
+}
+
+/// When a desktop's data disk is deleted for want of credit, as the balance
+/// stays at zero, or when it was.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiskExpiry {
+    /// The balance reached zero at `ran_out_at`, in unix seconds: the disk,
+    /// and everything on it, is deleted at `deletes_at` unless credit is
+    /// added first.
+    Due { ran_out_at: u64, deletes_at: u64 },
+    /// The disk was deleted at `deleted_at`, `days` after the balance reached
+    /// zero at `ran_out_at`. Until the desktop's next disk is made.
+    Deleted {
+        ran_out_at: u64,
+        deleted_at: u64,
+        days: u32,
+    },
 }
 
 /// A line of the credit ledger, which is append-only, or in [`Credits`] a
