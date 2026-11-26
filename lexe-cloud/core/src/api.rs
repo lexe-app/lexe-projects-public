@@ -751,7 +751,8 @@ pub struct Credits {
     /// negative only after an adjustment, or for a sponsor, which pays for
     /// its desktops whatever its balance.
     pub balance_cents: i64,
-    /// The latest entries, newest first.
+    /// The latest entries, newest first, with each UTC day's usage of a
+    /// kind summed into one, at its latest charge.
     pub entries: Vec<LedgerEntry>,
     pub prices: Prices,
     /// The providers this deployment can take a top-up through.
@@ -760,18 +761,20 @@ pub struct Credits {
     pub sleeping_for_balance: bool,
 }
 
-/// A line of the credit ledger, which is append-only.
+/// A line of the credit ledger, which is append-only, or in [`Credits`] a
+/// day's sum of a kind of usage.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LedgerEntry {
+    /// The entry's id; a sum's latest entry's.
     pub id: i64,
     /// Positive for credit, negative for charges.
     pub cents: i64,
     pub kind: LedgerKind,
     /// Who was paid, for a top-up.
     pub provider: Option<TopupProvider>,
-    /// What it was for, e.g. "Awake 5 min".
+    /// What it was for, e.g. "Desktop awake".
     pub note: Option<String>,
-    /// Unix seconds.
+    /// Unix seconds; a sum's latest entry's.
     pub created_at: u64,
 }
 
