@@ -102,6 +102,21 @@ logs it. A reset that loses its answer can be asked again with the same
 password, and ends signed in to the new account.
 The app has `ask_reset` alone, so that a reset happens on the web.
 
+The Files page moves and changes a home's files with calls of its own,
+each a promise that rejects with an `ErrorView`. `readFileRange(home, path,
+offset, len)` gives a `FileRangeView`: up to 1 MiB of the file from
+`offset`, as a `Uint8Array` in `data`, and the file's whole `size` as it is
+now, which a reader by ranges checks stays the same. `writeFile(home, path,
+upload, offset, data, last, replace)` uploads a piece of at most 1 MiB:
+`upload` is null for the first, for which the client draws the upload's id,
+and the `FileWrittenView` it gives has that id and the bytes `taken` so far.
+`cancelUpload(home, upload)` cancels one under way. `makeFolder(home, path)`,
+`renameFile(home, from, to)`, which never replaces, and `removeFile(home,
+path, recursive)` resolve once done. Paths are as for `list_files`. Each call
+fails at once while the home's session isn't open or the home is too old to
+take it, which `files.changes_files` says, and after 2 minutes unanswered.
+The app has the same as async methods, which throw `CallError`.
+
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
 `just wasm-smoke` builds the module and drives the fake through a chat from
@@ -226,6 +241,10 @@ those of the real client.
 - Only the cloud home of `home_halted` halts; each other refuses `start_over`.
 - Only "Work laptop" of an `update_*` scenario has an update ready.
 - Only the cloud home of a `disk_*` scenario says its disk.
+- The cloud home's files are a tree in memory, which its calls change, and
+  answer 250 ms later. `heatmap.svg` and `recording.wav` are larger than
+  `read_file` reads, `server.log` too, which grows as each range of it is
+  read, and the agent may not open `private`. A machine home has no files.
 - A checkout or a top-up opens a page on `checkout.invalid`, which resolves
   to nothing, and stays `ready` until the page closes unpaid an hour later,
   unless a `checkout_*` scenario settles it. With the plan's card saved, a
