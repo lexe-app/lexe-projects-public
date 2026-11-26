@@ -319,10 +319,13 @@ pub struct LoginStartResponse {
 /// `POST /v1/login/code`: proves the password of the account that signs in
 /// with `email`, which mails it a code for [`LoginFinishRequest::Email`].
 /// `BadLogin` otherwise, an unknown address included.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct LoginCodeRequest {
     pub email: String,
     pub auth_secret: AuthSecret,
+    /// As [`SignupCodeRequest::flow`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
 }
 
 /// `POST /v1/login/finish`: proves the password, and for a sign-in by email
@@ -408,18 +411,27 @@ pub struct Account {
 /// instead, under the same answer. Where signups need an invite, a bad or
 /// missing one is refused first, with `InviteRequired`, before any mail;
 /// the sign-up then uses it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SignupCodeRequest {
     pub email: String,
     pub invite: Option<String>,
+    /// An earlier answer's flow, as "Send a new code" sends it. While that
+    /// flow is live for this address and purpose, it takes the new code
+    /// beside its others and is the answer again, so that an earlier mail's
+    /// code still works. Otherwise, as when absent, a new flow starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
 }
 
 /// `POST /v1/account/email/code`: mails a code for `PUT /v1/account/email`
 /// to `email`. An address that another account signs in with is mailed a
 /// notice instead, under the same answer.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EmailRequest {
     pub email: String,
+    /// As [`SignupCodeRequest::flow`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
 }
 
 /// A mailed code's flow, for [`MailedCode::flow`].
@@ -2626,6 +2638,35 @@ impl fmt::Debug for LiveStart {
 }
 
 /// Redacts the flow, which redeems its code.
+impl fmt::Debug for LoginCodeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginCodeRequest")
+            .field("email", &self.email)
+            .field("auth_secret", &self.auth_secret)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the flow, which redeems its code.
+impl fmt::Debug for SignupCodeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignupCodeRequest")
+            .field("email", &self.email)
+            .field("invite", &self.invite)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the flow, which redeems its code.
+impl fmt::Debug for EmailRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmailRequest")
+            .field("email", &self.email)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the flow, which redeems its code.
 impl fmt::Debug for FlowResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FlowResponse").finish_non_exhaustive()
@@ -2991,9 +3032,21 @@ mod test {
         let login_code = LoginCodeRequest {
             email: "a@b.co".to_owned(),
             auth_secret: auth_secret(),
+            flow: None,
         };
         let json = json!({ "email": "a@b.co", "auth_secret": "01".repeat(32) });
         assert_eq!(serde_json::to_value(&login_code).unwrap(), json);
+        let again = LoginCodeRequest {
+            flow: Some("flow".to_owned()),
+            ..login_code
+        };
+        let json = json!({
+            "email": "a@b.co",
+            "auth_secret": "01".repeat(32),
+            "flow": "flow",
+        });
+        assert_eq!(serde_json::to_value(&again).unwrap(), json);
+        assert!(!format!("{again:?}").contains("flow"));
 
         // By number without a code, by email with one, and nothing else.
         let finish = LoginFinishRequest::Account {
@@ -3226,19 +3279,39 @@ mod test {
 
     #[test]
     fn mailed_code_json_snapshots() {
+        let signup = SignupCodeRequest {
+            email: "a@b.co".to_owned(),
+            invite: Some("invite".to_owned()),
+            flow: None,
+        };
         assert_round_trips(
-            &SignupCodeRequest {
-                email: "a@b.co".to_owned(),
-                invite: Some("invite".to_owned()),
-            },
+            &signup,
             json!({ "email": "a@b.co", "invite": "invite" }),
         );
+        // Another code, in an earlier answer's flow.
+        let again = SignupCodeRequest {
+            flow: Some("flow".to_owned()),
+            ..signup
+        };
         assert_round_trips(
-            &EmailRequest {
-                email: "a@b.co".to_owned(),
-            },
-            json!({ "email": "a@b.co" }),
+            &again,
+            json!({ "email": "a@b.co", "invite": "invite", "flow": "flow" }),
         );
+        assert!(!format!("{again:?}").contains("flow"));
+        let email = EmailRequest {
+            email: "a@b.co".to_owned(),
+            flow: None,
+        };
+        assert_round_trips(&email, json!({ "email": "a@b.co" }));
+        let again = EmailRequest {
+            flow: Some("flow".to_owned()),
+            ..email
+        };
+        assert_round_trips(
+            &again,
+            json!({ "email": "a@b.co", "flow": "flow" }),
+        );
+        assert!(!format!("{again:?}").contains("flow"));
         let flow = FlowResponse {
             flow: "flow".to_owned(),
             mail_kept: true,

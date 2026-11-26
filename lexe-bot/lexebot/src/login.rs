@@ -632,6 +632,7 @@ mod helpers {
         let request = LoginCodeRequest {
             email: email.clone(),
             auth_secret: stretched.derive_auth_secret(),
+            flow: None,
         };
         let FlowResponse { flow, mail_kept } =
             match Backend::login_code(url, &request).await {

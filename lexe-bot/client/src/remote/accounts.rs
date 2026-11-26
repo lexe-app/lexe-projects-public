@@ -262,6 +262,7 @@ impl Ctx {
                 let request = SignupCodeRequest {
                     email: email.clone(),
                     invite: attempt.unfinished.invite.clone(),
+                    flow: None,
                 };
                 let mailed = self
                     .bot
@@ -684,6 +685,7 @@ impl Ctx {
             let request = LoginCodeRequest {
                 email: email.clone(),
                 auth_secret: stretched.auth(),
+                flow: None,
             };
             let mailed = self
                 .bot
@@ -862,6 +864,7 @@ impl Ctx {
                 let request = SignupCodeRequest {
                     email,
                     invite: attempt.unfinished.invite.clone(),
+                    flow: None,
                 };
                 self.bot
                     .post::<_, FlowResponse>("/signup/code", &request, None)
@@ -871,6 +874,7 @@ impl Ctx {
                 let request = LoginCodeRequest {
                     email,
                     auth_secret: stretched.auth(),
+                    flow: None,
                 };
                 self.bot
                     .post::<_, FlowResponse>("/login/code", &request, None)
@@ -1465,6 +1469,7 @@ impl Ctx {
             let token = ctx.token().await?;
             let request = EmailRequest {
                 email: email.clone(),
+                flow: None,
             };
             let path = "/account/email/code";
             let mailed =
@@ -1562,6 +1567,7 @@ impl Ctx {
         };
         let request = EmailRequest {
             email: flow.email.clone(),
+            flow: None,
         };
         let mailed = async {
             let token = ctx.token().await?;
