@@ -182,7 +182,9 @@ those of the real client.
 - Signing up with an email, or in with one once the password is right, mails
   the code `1234-5678` there, which the session then awaits; any other code
   is wrong. `resend_code` mails it again once, and is then refused with an
-  error of kind `rate_limited`. Setting the account's email mails it
+  error of kind `rate_limited`. `resume_code` takes up a step that then asks
+  for the password, which any but `wrong password` is, or a sign-up's too
+  weak. Setting the account's email mails it
   likewise, and removing it takes a moment.
 - The account starts with three chats: a markdown reply, tool calls with an
   approval, and a report with an edited message, an email sent (an effect), and
@@ -363,8 +365,9 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `use_here` | | from `open_elsewhere`: the other tab or window locks and lets go, and this one starts |
 | `reset_device` | | from `failed` as `unreadable`: everything the device keeps forgotten, then `signed_out`, or still `failed` with why the reset failed |
 | `sign_in` | name: an email or an account number, as typed; password | `session`: working, then `ready`; by email, `awaiting_code` first |
-| `enter_code` | code | from `awaiting_code`: working, then as its task goes on, or `awaiting_code` with an error of kind `bad_code` |
-| `resend_code` | | from `awaiting_code`: a new code mailed in place of the last, and the error cleared |
+| `enter_code` | code; password, or null but where `password_needed` asks for it | from `awaiting_code`: working, then as its task goes on, or `awaiting_code` with an error of kind `bad_code`; where the password was asked for, one refused shows as of kind `password` or `bad_login`, still asked for |
+| `resend_code` | password, or null but for a sign-in where `password_needed` asks for it | from `awaiting_code`: another code mailed in the same flow, so that one mailed before still works, a later `mailed_at`, and the error cleared |
+| `resume_code` | task, flow, email, mail_kept, invite, mailed_at, as `awaiting_code` showed them | from `signed_out`: `awaiting_code` again, `password_needed`, as after a reload that lost the step |
 | `cancel_code` | | from `awaiting_code`: `signed_out` |
 | `recover` | code, password | as for `sign_in` by number |
 | `recovery_code_saved` | | `session`: `ready` |
@@ -375,6 +378,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `dismiss_account_deletion` | | a `refused` `deletion`: null |
 | `set_email` | email | `ready`'s `email_change`: `sending`, then `awaiting_code`, or `refused` with an error. Nothing while one is under way |
 | `confirm_email` | code, password | from `awaiting_code`: `confirming`, then `email` set, `email_refused` false and `email_change` null, or `awaiting_code` with an error of kind `bad_code` or `bad_login`, or `refused` |
+| `resend_email_code` | | from `awaiting_code`: another code mailed in the same flow, as for `resend_code`, and the error cleared |
 | `cancel_email_change` | | an `awaiting_code` or `refused` `email_change`: null |
 | `remove_email` | password | with an email: `email_change` `removing`, then `email` null, `email_refused` false and `email_change` null, or `refused`, as with an error of kind `bad_login` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
