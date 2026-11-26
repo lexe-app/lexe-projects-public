@@ -33,6 +33,7 @@ use tokio::{net::UnixDatagram, sync::watch, task::JoinHandle};
 
 use crate::{
     agent::{Site, Wiring},
+    agent_memory,
     backend::{
         self, Backend, BackendError, Backoff, Gone, StartFunding, Unreachable,
     },
@@ -529,6 +530,7 @@ impl Running {
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(log.clone(), id))
+            .chain(agent_memory::tools(log.clone(), id))
             .collect();
         let site = match &place {
             Place::Machine { state_dir, .. } => {

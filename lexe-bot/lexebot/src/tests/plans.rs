@@ -1,6 +1,7 @@
 //! The turn a plan runs, worked out before its preparation is written.
 
-use lexe_bot_core::log::{Gate, HomeKind, Outcome};
+use lexe_bot_core::log::{Gate, HomeKind, Memory, Outcome};
+use serde_json::Map;
 
 use super::*;
 use crate::plan::{self, Plan, Rules, TurnPlan};
@@ -14,6 +15,15 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
     let mut world = World::new(HomeKind::Machine).await;
     let (reader, _dir) = reader(&mut world).await;
     let [c, d, e, f, g] = std::array::from_fn(|_| chat_id());
+    // Each home's new chats start with its memory, the same for both.
+    for home in [world.home, reader.home.id()] {
+        let memory = Memory {
+            home,
+            text: "Likes tea".to_owned(),
+            rest: Map::new(),
+        };
+        world.device.write(&world.backend, Body::Memory(memory));
+    }
 
     // A new chat, a message, an edit and a regeneration.
     world.new_chat(c, "hi");

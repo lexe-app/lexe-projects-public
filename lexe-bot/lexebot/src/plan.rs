@@ -33,7 +33,7 @@ use lexe_bot_core::{
 };
 use lexe_crypto::{ed25519, rng::Crng};
 
-use crate::{home::Home, log::HeadMove, tap::Tap, time};
+use crate::{agent_memory, home::Home, log::HeadMove, tap::Tap, time};
 
 /// What a chat's lane may need besides the model.
 pub struct Rules<'a> {
@@ -125,6 +125,7 @@ impl Plan {
 impl TurnPlan {
     /// The turn [`Home::turn`] reads once the log has applied `prepare` and
     /// holds `prompt` as the home's, worked out from `model` before either.
+    /// A new chat starts from `prompt` with the home's memory now.
     pub fn turn(
         &self,
         model: &Model,
@@ -165,7 +166,7 @@ impl TurnPlan {
 
         Turn {
             path,
-            prompt: prompt.clone(),
+            prompt: agent_memory::prompt(model, rules.home, prompt),
             model: rules.turn_model(model, wanted.as_ref()),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),

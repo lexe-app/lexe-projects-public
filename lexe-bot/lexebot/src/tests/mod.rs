@@ -15,6 +15,7 @@ mod files;
 mod forged;
 mod in_use;
 mod login;
+mod memory;
 mod models;
 mod plans;
 mod proxy;

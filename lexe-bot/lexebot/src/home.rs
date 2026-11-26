@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     agent::Agent,
+    agent_memory,
     backend::Backend,
     connections::{Connections, flow},
     files::{self, InFlight},
@@ -226,10 +227,10 @@ impl Home {
     ) -> Turn {
         let path = model.path(chat).into_iter().cloned().collect();
         let wanted = model.chat(chat).and_then(|chat| chat.model.as_ref());
-        let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt).clone();
+        let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt);
         Turn {
             path,
-            prompt,
+            prompt: agent_memory::prompt(model, self.id(), prompt),
             model: Rules::of(self).turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),
             unattended: Self::unattended(opener),
