@@ -7,12 +7,26 @@
 //! opens. Each that is sent gets a new number, and an answer counts only if
 //! it is to the latest sent for its folder or file. One unanswered for
 //! [`ANSWER_WAIT`], as from a home too old to know the request, fails.
+//!
+//! The calls that read a file by ranges, upload one in pieces, and make,
+//! rename and remove files answer their caller rather than a view, as a
+//! file's bytes can't ride a view. Each is sent at once, to a home whose
+//! session is open and whose status says it takes them, and fails
+//! otherwise; it fails too if the session ends before its answer, or none
+//! comes in [`CALL_WAIT`]. The UI drives a transfer, a call at a time: the
+//! client keeps nothing of it but the call in flight.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use lexe_bot_core::{
-    ids::HomeId,
-    session::{FileKind as WireKind, FileOutcome, FilesOutcome, ToHome},
+    ids::{HomeId, UploadId},
+    session::{
+        FileChangedOutcome, FileKind as WireKind, FileOutcome,
+        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, ToHome,
+    },
 };
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -20,9 +34,9 @@ use ts_rs::TS;
 
 use crate::{
     account::AccountState,
-    client::Effect,
+    client::{Answer, Effect},
     markdown::{self, MdBlock},
-    view::HomeState,
+    view::{ErrorKind, ErrorView, HomeState},
 };
 
 /// How long a home has to answer: more than the 30 s it may wait for its
@@ -30,6 +44,12 @@ use crate::{
 pub const ANSWER_WAIT: Duration = match cfg!(test) {
     true => Duration::from_millis(500),
     false => Duration::from_secs(45),
+};
+/// How long a home has to answer a call: more than the 30 s it may wait for
+/// its computer and a piece's minute on a slow link, about 200 kbit/s.
+pub const CALL_WAIT: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(2 * 60),
 };
 
 // --- Views --- //
@@ -43,6 +63,10 @@ pub struct HomeFilesView {
     pub folder: Option<FolderView>,
     /// The file `read_file` asked for last, until `close_file`.
     pub file: Option<FileView>,
+    /// The home takes the calls that read a file by ranges and change
+    /// files, as its status said while its session is open; false from a
+    /// home too old to know them.
+    pub changes_files: bool,
 }
 
 /// A folder on a home's computer.
@@ -140,14 +164,56 @@ pub enum FileState {
     Failed { why: String },
 }
 
+/// A range of a file, as `read_file_range` reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct FileRangeView {
+    /// Where `data` starts in the file.
+    pub offset: u64,
+    /// The file's whole size as it is now, which a transfer checks stays
+    /// the same.
+    pub size: u64,
+    /// Shorter than asked only at the file's end. On the web, a
+    /// `Uint8Array`.
+    #[cfg_attr(feature = "ts", ts(type = "Uint8Array<ArrayBuffer>"))]
+    pub data: Vec<u8>,
+}
+
+/// How far an upload is, as `write_file` answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct FileWrittenView {
+    /// The upload's id, which its next pieces and `cancel_upload` give.
+    pub upload: String,
+    /// The bytes the home holds of it, which the next piece starts at.
+    pub taken: u64,
+}
+
 // --- State --- //
 
 /// What this device browses on each home.
 #[derive(Default)]
 pub(crate) struct Files {
     homes: BTreeMap<HomeId, HomeFiles>,
-    /// The number of the last request sent.
+    /// The number of the last request sent, a call's or not.
     requests: u64,
+    /// The calls sent, by request, until answered.
+    calls: BTreeMap<u64, (HomeId, Call)>,
+    /// The homes that take calls, as their status says.
+    takes_calls: BTreeSet<HomeId>,
+}
+
+/// A call of this device's, and where its answer goes.
+pub(crate) enum Call {
+    Range(Answer<FileRangeView>),
+    Write {
+        upload: UploadId,
+        answer: Answer<FileWrittenView>,
+    },
+    /// A folder made, a rename or a removal.
+    Change(Answer<()>),
 }
 
 #[derive(Default)]
@@ -165,6 +231,183 @@ struct Asked<S> {
 }
 
 impl AccountState {
+    // --- Calls --- //
+
+    /// Sends `home`, named as its view names it, the call that `message`
+    /// makes of a new request number, whose answer goes to `call`; or
+    /// fails it at once, unless the home's session is open and the home
+    /// takes calls.
+    pub fn call_files(
+        &mut self,
+        home: &str,
+        message: impl FnOnce(u64) -> ToHome,
+        call: Call,
+    ) -> Vec<Effect> {
+        let reads = matches!(call, Call::Range(_));
+        let home = match self.callable_home(home, reads) {
+            Ok(home) => home,
+            Err(error) => {
+                call.fail(error);
+                return Vec::new();
+            }
+        };
+        self.files.requests += 1;
+        let request = self.files.requests;
+        self.files.calls.insert(request, (home, call));
+        let message = message(request);
+        let wait = CALL_WAIT;
+        vec![
+            Effect::Session { home, message },
+            Effect::FilesDeadline {
+                home,
+                request,
+                wait,
+            },
+        ]
+    }
+
+    /// Cancels upload `upload` to `home`, if the home can be told.
+    pub fn cancel_upload(&self, home: &str, upload: &str) -> Vec<Effect> {
+        let Ok(upload) = upload.parse::<UploadId>() else {
+            return Vec::new();
+        };
+        let Ok(home) = self.callable_home(home, false) else {
+            return Vec::new();
+        };
+        let message = ToHome::WriteCancel { upload };
+        vec![Effect::Session { home, message }]
+    }
+
+    /// `home`, if a call can go to it now: one that only `reads`, or one
+    /// that changes its files.
+    fn callable_home(
+        &self,
+        home: &str,
+        reads: bool,
+    ) -> Result<HomeId, ErrorView> {
+        let home = self.known_home(home)?;
+        let online = matches!(
+            self.home_states.get(&home),
+            Some(HomeState::Online { .. })
+        );
+        if !online {
+            let why = "This computer isn't online, so its files can't be \
+                       reached now.";
+            return Err(ErrorView::new(ErrorKind::Other, why));
+        }
+        if !self.files.takes_calls.contains(&home) {
+            let why = match reads {
+                true =>
+                    "This computer needs an update before large files \
+                         can be opened or downloaded there.",
+                false =>
+                    "This computer needs an update before files can be \
+                          changed there.",
+            };
+            return Err(ErrorView::new(ErrorKind::Other, why));
+        }
+        Ok(home)
+    }
+
+    /// `home` answered `read_file_range` `request` with `outcome`.
+    pub fn file_range_read(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        outcome: FileRangeOutcome,
+    ) {
+        let answer = match outcome {
+            FileRangeOutcome::Read { offset, size, data } =>
+                Ok(FileRangeView { offset, size, data }),
+            FileRangeOutcome::Failed { why } => Err(helpers::failed(why)),
+            FileRangeOutcome::Unknown => Err(helpers::unknown()),
+        };
+        match self.take_call(home, request) {
+            Some(Call::Range(call)) => {
+                let _ = call.send(answer);
+            }
+            Some(call) => call.fail(helpers::unknown()),
+            None => (),
+        }
+    }
+
+    /// `home` answered `write_file` `request` with `outcome`.
+    pub fn file_written(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        outcome: FileWrittenOutcome,
+    ) {
+        match (self.take_call(home, request), outcome) {
+            (
+                Some(Call::Write { upload, answer }),
+                FileWrittenOutcome::Written { taken },
+            ) => {
+                let upload = upload.to_string();
+                let _ = answer.send(Ok(FileWrittenView { upload, taken }));
+            }
+            (Some(call), FileWrittenOutcome::Failed { why }) =>
+                call.fail(helpers::failed(why)),
+            (Some(call), _) => call.fail(helpers::unknown()),
+            (None, _) => (),
+        }
+    }
+
+    /// `home` answered `make_folder`, `rename_file` or `remove_file`
+    /// `request` with `outcome`.
+    pub fn file_changed(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        outcome: FileChangedOutcome,
+    ) {
+        match (self.take_call(home, request), outcome) {
+            (Some(Call::Change(answer)), FileChangedOutcome::Done) => {
+                let _ = answer.send(Ok(()));
+            }
+            (Some(call), FileChangedOutcome::Failed { why }) =>
+                call.fail(helpers::failed(why)),
+            (Some(call), _) => call.fail(helpers::unknown()),
+            (None, _) => (),
+        }
+    }
+
+    /// `home`'s status said whether it `takes_calls`.
+    pub fn files_status(&mut self, home: HomeId, takes_calls: bool) {
+        match takes_calls {
+            true => self.files.takes_calls.insert(home),
+            false => self.files.takes_calls.remove(&home),
+        };
+    }
+
+    /// Fails each call of `home`'s still in flight, as `why` says: its
+    /// session ended, so no answer will come.
+    pub fn fail_calls(&mut self, home: HomeId, why: ErrorView) {
+        let ended = self
+            .files
+            .calls
+            .extract_if(.., |_, (on, _)| *on == home)
+            .map(|(_, (_, call))| call);
+        for call in ended {
+            call.fail(why.clone());
+        }
+    }
+
+    /// `home`'s session ended: its calls in flight fail, and whether it
+    /// takes calls waits for its next status.
+    pub fn files_session_ended(&mut self, home: HomeId) {
+        let why = "The connection to this computer broke. Try again.";
+        self.fail_calls(home, ErrorView::new(ErrorKind::Network, why));
+        self.files.takes_calls.remove(&home);
+    }
+
+    /// The call of `home`'s that `request` names, which its answer ends.
+    fn take_call(&mut self, home: HomeId, request: u64) -> Option<Call> {
+        let calls = &mut self.files.calls;
+        let (on, _) = calls.get(&request)?;
+        (*on == home).then(|| calls.remove(&request).expect("Just got").1)
+    }
+
     // --- Intents --- //
 
     /// Lists the folder at `path` on `home`, in the place of the one shown.
@@ -201,7 +444,13 @@ impl AccountState {
             .into_iter()
             .flat_map(|(request, message)| {
                 let session = Effect::Session { home, message };
-                [session, Effect::FilesDeadline { home, request }]
+                let wait = ANSWER_WAIT;
+                let deadline = Effect::FilesDeadline {
+                    home,
+                    request,
+                    wait,
+                };
+                [session, deadline]
             })
             .collect()
     }
@@ -303,7 +552,7 @@ impl AccountState {
         };
     }
 
-    /// `home` left `request` unanswered for [`ANSWER_WAIT`]: what it was
+    /// `home` left `request` unanswered for as long as it had: what it was
     /// for fails, if it still waits for it.
     pub fn files_unanswered(&mut self, home: HomeId, request: u64) {
         let why = || helpers::UNANSWERED.to_owned();
@@ -312,6 +561,10 @@ impl AccountState {
         }
         if let Some(file) = self.file_asked(home, request) {
             file.state = FileState::Failed { why: why() };
+        }
+        if let Some(call) = self.take_call(home, request) {
+            let why = "This computer didn't answer in time. Try again.";
+            call.fail(ErrorView::new(ErrorKind::Other, why));
         }
     }
 
@@ -341,8 +594,12 @@ impl AccountState {
 
     /// What this device browses on `home`.
     pub fn home_files_view(&self, home: HomeId) -> HomeFilesView {
+        let changes_files = self.files.takes_calls.contains(&home);
         let Some(files) = self.files.homes.get(&home) else {
-            return HomeFilesView::default();
+            return HomeFilesView {
+                changes_files,
+                ..HomeFilesView::default()
+            };
         };
         let folder = files.folder.as_ref().map(|folder| FolderView {
             path: folder.path.clone(),
@@ -353,7 +610,23 @@ impl AccountState {
             name: helpers::name(&file.path).to_owned(),
             state: file.state.clone(),
         });
-        HomeFilesView { folder, file }
+        HomeFilesView {
+            folder,
+            file,
+            changes_files,
+        }
+    }
+}
+
+impl Call {
+    /// Answers the caller with `error`.
+    pub fn fail(self, error: ErrorView) {
+        // A caller that stopped waiting needs no answer.
+        let _ = match self {
+            Self::Range(answer) => answer.send(Err(error)).is_ok(),
+            Self::Write { answer, .. } => answer.send(Err(error)).is_ok(),
+            Self::Change(answer) => answer.send(Err(error)).is_ok(),
+        };
     }
 }
 
@@ -376,6 +649,16 @@ mod helpers {
     /// Why a request failed whose answer this version doesn't know.
     pub(super) const UNKNOWN: &str = "This computer answered in a way this version of lexe.bot doesn't \
          know. Update it to see this.";
+
+    /// A call failed, as `why` says.
+    pub(super) fn failed(why: String) -> ErrorView {
+        ErrorView::new(ErrorKind::Other, why)
+    }
+
+    /// A call answered in a way this version doesn't know.
+    pub(super) fn unknown() -> ErrorView {
+        ErrorView::new(ErrorKind::Other, UNKNOWN)
+    }
 
     /// The last part of `path`.
     pub(super) fn name(path: &str) -> &str {

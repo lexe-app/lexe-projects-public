@@ -1,5 +1,7 @@
 //! The fake homes' files, as a UI sees them.
 
+use lexe_bot_core::session::MAX_FILE_LEN;
+
 use super::*;
 use crate::files::{FileKind, FileState, FolderState, HomeFilesView};
 
@@ -69,9 +71,12 @@ async fn lists_and_reads_the_cloud_homes_files() {
         "companies",
         "notes",
         "private",
+        "archive.zip",
         "data.csv",
+        "heatmap.svg",
         "logo.png",
         "recording.wav",
+        "server.log",
     ];
     assert_eq!((names.as_slice(), more), (expected.as_slice(), false));
 
@@ -82,7 +87,7 @@ async fn lists_and_reads_the_cloud_homes_files() {
     let FolderState::Listed { entries, .. } = folder.state else {
         panic!("Not listed: {folder:?}");
     };
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 4);
 
     list("private");
     ui.until("a refusal", listed("Cloud", "private")).await;
@@ -108,7 +113,7 @@ async fn lists_and_reads_the_cloud_homes_files() {
     read_file("logo.png");
     ui.until("the logo", read("Cloud", "logo.png")).await;
     let state = files(&ui.mirror, "Cloud").file.clone().unwrap().state;
-    assert!(matches!(state, FileState::Binary { size: 33, .. }));
+    assert!(matches!(state, FileState::Binary { size: 180, .. }));
 
     read_file("recording.wav");
     ui.until("the recording", read("Cloud", "recording.wav"))
@@ -197,7 +202,7 @@ async fn lists_once_the_home_wakes() {
     assert!(matches!(folder.state, FolderState::Listed { .. }));
 }
 
-/// A machine home shows no files yet.
+/// A machine home shows no files yet, and changes none.
 #[tokio::test(start_paused = true)]
 async fn a_machine_home_shows_none() {
     // A scenario whose machine home is paired.
@@ -206,9 +211,92 @@ async fn a_machine_home_shows_none() {
     ui.until("online", online("Work laptop")).await;
     let home = home_id(&ui.mirror, "Work laptop");
     let path = String::new();
-    client.dispatch(Intent::ListFiles { home, path });
+    client.dispatch(Intent::ListFiles {
+        home: home.clone(),
+        path,
+    });
     ui.until("refused", listed("Work laptop", "")).await;
     let folder = files(&ui.mirror, "Work laptop").folder.clone().unwrap();
     let why = "Files aren't available on this computer yet.".to_owned();
-    assert_eq!(folder.state, FolderState::Failed { why });
+    assert_eq!(folder.state, FolderState::Failed { why: why.clone() });
+
+    let path = "notes".to_owned();
+    let refused = client.make_folder(home, path).await.unwrap_err();
+    assert_eq!(refused.message, why);
+}
+
+/// The cloud home's tree takes the calls: a file read by ranges, the log
+/// growing as it is read, an upload in pieces, a folder made, a rename and a
+/// removal, each listed after.
+#[tokio::test(start_paused = true)]
+async fn the_cloud_home_takes_calls() {
+    // A scenario whose cloud home is awake.
+    let client = client(Scenario::ConnectionsNone);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    ui.until("taking calls", |m| files(m, "Cloud").changes_files)
+        .await;
+    let home = home_id(&ui.mirror, "Cloud");
+
+    let range = |path: &str, offset| {
+        client.read_file_range(home.clone(), path.to_owned(), offset, 1 << 20)
+    };
+    let first = range("recording.wav", 0).await.unwrap();
+    assert_eq!((first.size, first.data.len()), (3_481_600, 1 << 20));
+    let last = range("recording.wav", 3 << 20).await.unwrap();
+    assert_eq!(last.data.len(), 3_481_600 - (3 << 20));
+    let log = range("server.log", 0).await.unwrap();
+    let grown = range("server.log", 1 << 20).await.unwrap();
+    assert!(grown.size > log.size, "{} {}", grown.size, log.size);
+    let svg = range("heatmap.svg", 0).await.unwrap();
+    assert!(svg.size > MAX_FILE_LEN);
+    assert!(svg.data.starts_with(b"<svg "));
+
+    let write = |path: &str, upload, offset, data: &[u8], last| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.write_file(
+            home,
+            path,
+            upload,
+            offset,
+            data.to_vec(),
+            last,
+            false,
+        )
+    };
+    let first = write("notes/new.txt", None, 0, b"Hello, ", false)
+        .await
+        .unwrap();
+    let upload = Some(first.upload);
+    write("notes/new.txt", upload, 7, b"world", true)
+        .await
+        .unwrap();
+    let error = write("notes/new.txt", None, 0, b"Again", true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "new.txt is already there.");
+
+    let call = |result: Result<(), ErrorView>| result.unwrap();
+    let path = |path: &str| path.to_owned();
+    call(client.make_folder(home.clone(), path("notes/2027")).await);
+    let moved = (path("notes/new.txt"), path("notes/2027/hello.txt"));
+    call(client.rename_file(home.clone(), moved.0, moved.1).await);
+    call(
+        client
+            .remove_file(home.clone(), path("notes/drafts"), false)
+            .await,
+    );
+
+    client.dispatch(Intent::ListFiles {
+        home: home.clone(),
+        path: path("notes/2027"),
+    });
+    ui.until("the new folder", listed("Cloud", "notes/2027"))
+        .await;
+    let folder = files(&ui.mirror, "Cloud").folder.clone().unwrap();
+    let FolderState::Listed { entries, .. } = folder.state else {
+        panic!("Not listed: {folder:?}");
+    };
+    assert_eq!(entries[0].name, "hello.txt");
+    assert_eq!(entries[0].size, Some(12));
 }

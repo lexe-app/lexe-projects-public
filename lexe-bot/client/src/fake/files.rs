@@ -1,23 +1,41 @@
-//! "Cloud"'s files: a small tree on its computer, which its sessions list and
-//! read a moment after they are asked, as a real cloud home's do. "Work
-//! laptop", a machine home, refuses, as a real one does.
+//! "Cloud"'s files: a small tree on its computer, which its sessions list,
+//! read and change a moment after they are asked, as a real cloud home's do.
+//! "Work laptop", a machine home, refuses, as a real one does.
 
-use lexe_bot_core::session::{
-    FileEntry, FileKind, FileOutcome, FilesOutcome, MAX_FILE_LEN,
+use std::{borrow::Cow, ops::Range};
+
+use lexe_bot_core::{
+    ids::UploadId,
+    session::{
+        FileChangedOutcome, FileEntry, FileKind, FileOutcome, FileRangeOutcome,
+        FileWrittenOutcome, FilesOutcome, MAX_FILE_LEN,
+    },
 };
 
 use super::*;
 
-/// A file of the tree, or a folder or link with something odd about it.
+/// A home's files, by path from the agent's working directory, each folder
+/// listed as well as what is in it; and the uploads under way.
+#[derive(Default)]
+pub(super) struct Tree {
+    entries: BTreeMap<String, Content>,
+    uploads: BTreeMap<UploadId, Upload>,
+}
+
+/// A file of the tree, or a folder, or a link.
 enum Content {
-    Text(&'static str),
-    Bytes(&'static [u8]),
-    /// Too large to send: this many bytes.
-    Large(u64),
+    File(Cow<'static, [u8]>),
+    /// A file of `size` bytes, too many to keep, of which `make` makes any
+    /// range. It grows by `growth` bytes as each range is read, as a log
+    /// being written does.
+    Made {
+        size: u64,
+        make: fn(Range<u64>) -> Vec<u8>,
+        growth: u64,
+    },
+    Folder,
     /// A folder the agent may not open.
     Denied,
-    /// A folder with nothing in it.
-    Empty,
     /// A folder whose listing sends only the files under it here, and says
     /// there are more.
     Partial,
@@ -25,22 +43,44 @@ enum Content {
     Link,
 }
 
-/// The tree, by path from the agent's working directory.
-const TREE: &[(&str, Content)] = &[
-    ("companies/acme/brief.md", Content::Text(BRIEF)),
-    ("companies/acme/log.md", Content::Text(LOG)),
-    ("companies/acme/open-questions.md", Content::Text(QUESTIONS)),
-    ("data.csv", Content::Text(DATA)),
-    ("logo.png", Content::Bytes(LOGO)),
-    ("notes/daily", Content::Partial),
-    ("notes/daily/2026-11-17.md", Content::Text(DAY)),
-    ("notes/daily/2026-11-18.md", Content::Text(DAY)),
-    ("notes/drafts", Content::Empty),
-    ("notes/latest", Content::Link),
-    ("notes/summary.md", Content::Text(script::SUMMARY)),
-    ("private", Content::Denied),
-    ("recording.wav", Content::Large(3_481_600)),
-];
+/// An upload under way: the bytes taken so far for the file at `path`.
+struct Upload {
+    path: String,
+    data: Vec<u8>,
+}
+
+/// What "Cloud" starts with, by path. The folders that hold these are made
+/// too.
+fn seed() -> Vec<(&'static str, Content)> {
+    let text = |text: &'static str| Content::File(text.as_bytes().into());
+    let bytes = |bytes: &'static [u8]| Content::File(bytes.into());
+    vec![
+        ("archive.zip", bytes(ARCHIVE)),
+        ("companies/acme/brief.md", text(BRIEF)),
+        ("companies/acme/log.md", text(LOG)),
+        ("companies/acme/open-questions.md", text(QUESTIONS)),
+        ("companies/acme/proposal.pdf", bytes(PROPOSAL)),
+        ("data.csv", text(DATA)),
+        ("heatmap.svg", heatmap::content()),
+        ("logo.png", bytes(LOGO)),
+        ("notes/daily", Content::Partial),
+        ("notes/daily/2026-11-17.md", text(DAY)),
+        ("notes/daily/2026-11-18.md", text(DAY)),
+        ("notes/drafts", Content::Folder),
+        ("notes/latest", Content::Link),
+        ("notes/summary.md", text(script::SUMMARY)),
+        ("private", Content::Denied),
+        (
+            "recording.wav",
+            Content::Made {
+                size: 3_481_600,
+                make: recording,
+                growth: 0,
+            },
+        ),
+        ("server.log", server_log::content()),
+    ]
+}
 
 const BRIEF: &str = "\
 # Acme Robotics
@@ -103,134 +143,544 @@ Poland,18,PLN
 Sweden,9,SEK
 ";
 
-/// A PNG's first bytes, which aren't UTF-8.
+/// A logo: a 32 by 32 pixel PNG.
 const LOGO: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x40,
-    0x08, 0x06, 0x00, 0x00, 0x00, 0xaa, 0x69, 0x71, 0xde,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x73, 0x7a, 0x7a, 0xf4, 0x00, 0x00, 0x00,
+    0x7b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0xed, 0x97, 0xdb, 0x0d, 0x00,
+    0x21, 0x08, 0x04, 0xed, 0xe4, 0x4a, 0xb4, 0x70, 0x8b, 0xb8, 0xab, 0xc0,
+    0xc7, 0xc2, 0x22, 0x9b, 0x0b, 0x24, 0xfe, 0x3a, 0x23, 0x89, 0x3c, 0x5a,
+    0xab, 0x00, 0xe3, 0xe9, 0xe3, 0x5d, 0x9d, 0x34, 0x70, 0x98, 0x08, 0x0a,
+    0xa6, 0x8a, 0x78, 0xe1, 0x2e, 0x09, 0x16, 0xdc, 0x24, 0xc1, 0x86, 0x43,
+    0x12, 0x27, 0x17, 0xcd, 0x82, 0x22, 0x61, 0x01, 0x23, 0x22, 0xe1, 0x70,
+    0x97, 0x04, 0x0b, 0xbe, 0x93, 0x08, 0x7f, 0xbd, 0x29, 0x0b, 0x6c, 0x38,
+    0x9c, 0x85, 0x12, 0x28, 0x01, 0x59, 0x81, 0x6b, 0xdf, 0x30, 0xbd, 0x10,
+    0x49, 0x94, 0xe2, 0xf4, 0x66, 0x24, 0xd1, 0x8e, 0xd3, 0x07, 0x12, 0x89,
+    0x91, 0x4c, 0x62, 0x28, 0x95, 0x18, 0xcb, 0x25, 0x16, 0x13, 0x99, 0xd5,
+    0xec, 0xb7, 0xf1, 0x01, 0xb9, 0x2d, 0x2c, 0x6a, 0x9d, 0xf5, 0x60, 0x40,
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
+/// The start of a zip archive, which isn't UTF-8.
+const ARCHIVE: &[u8] = &[
+    0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0x8f, 0x5a,
+    0x7a, 0x5b, 0xd3, 0x1c, 0x9e, 0x41,
+];
+
+/// A one-page PDF.
+const PROPOSAL: &[u8] = b"\
+    %PDF-1.4\n\
+    1 0 obj\n\
+    << /Type /Catalog /Pages 2 0 R >>\n\
+    endobj\n\
+    2 0 obj\n\
+    << /Type /Pages /Kids [3 0 R] /Count 1 >>\n\
+    endobj\n\
+    3 0 obj\n\
+    << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 \
+    0 R /Resources << /Font << /F1 5 0 R >> >> >>\n\
+    endobj\n\
+    4 0 obj\n\
+    << /Length 129 >>\n\
+    stream\n\
+    BT /F1 24 Tf 72 700 Td (Proposal for Acme Robotics) Tj /F1 12 Tf \
+    0 -36 Td (Payouts to contractors in 9 countries, from Q2.) Tj ET\n\
+    endstream\n\
+    endobj\n\
+    5 0 obj\n\
+    << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n\
+    endobj\n\
+    xref\n\
+    0 6\n\
+    0000000000 65535 f \n\
+    0000000009 00000 n \n\
+    0000000058 00000 n \n\
+    0000000115 00000 n \n\
+    0000000241 00000 n \n\
+    0000000421 00000 n \n\
+    trailer\n\
+    << /Size 6 /Root 1 0 R >>\n\
+    startxref\n\
+    491\n\
+    %%EOF\n";
+
+/// The bytes from `range` of "recording.wav", which only a download reads.
+fn recording(range: Range<u64>) -> Vec<u8> {
+    range.map(|at| (at % 251) as u8).collect()
+}
+
+/// "heatmap.svg": a grid of coloured cells, larger than a `file` message
+/// carries. Each cell is a line of the same length, so that any range of
+/// the picture is made alone.
+mod heatmap {
+    use super::*;
+
+    const HEAD: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+                        viewBox=\"0 0 2000 1280\">\n";
+    const TAIL: &str = "</svg>\n";
+    const COLUMNS: u64 = 250;
+    const ROWS: u64 = 160;
+    /// A cell's line, as [`cell`] makes it.
+    pub(super) const CELL_LEN: u64 = 62;
+
+    pub(super) fn content() -> Content {
+        let size = (HEAD.len() + TAIL.len()) as u64 + COLUMNS * ROWS * CELL_LEN;
+        Content::Made {
+            size,
+            make,
+            growth: 0,
+        }
+    }
+
+    fn make(range: Range<u64>) -> Vec<u8> {
+        let cells = COLUMNS * ROWS;
+        let head = HEAD.len() as u64;
+        let line = |n: u64| match n {
+            0 => HEAD.to_owned(),
+            n if n <= cells => cell(n - 1),
+            _ => TAIL.to_owned(),
+        };
+        // The lines that hold `range`: the head is line 0, each cell's
+        // follows, then the tail's.
+        let line_of = |at: u64| match at.checked_sub(head) {
+            None => 0,
+            Some(at) => (at / CELL_LEN + 1).min(cells + 1),
+        };
+        let start_of = |n: u64| match n {
+            0 => 0,
+            n => head + (n - 1) * CELL_LEN,
+        };
+        let first = line_of(range.start);
+        let mut made = Vec::new();
+        for n in first..=line_of(range.end.saturating_sub(1)) {
+            made.extend_from_slice(line(n).as_bytes());
+        }
+        let skip = (range.start - start_of(first)) as usize;
+        let take = (range.end - range.start) as usize;
+        made.into_iter().skip(skip).take(take).collect()
+    }
+
+    /// Cell `n`'s line: a square coloured by where it is.
+    pub(super) fn cell(n: u64) -> String {
+        let (column, row) = (n % COLUMNS, n / COLUMNS);
+        let x = column as f64 / COLUMNS as f64 * 6.0;
+        let y = row as f64 / ROWS as f64 * 4.0;
+        let heat = ((x.sin() + y.cos() + 2.0) / 4.0 * 255.0) as u8;
+        let (red, blue) = (heat, 255 - heat);
+        let (x, y) = (column * 8, row * 8);
+        format!(
+            "<rect x=\"{x:04}\" y=\"{y:04}\" width=\"8\" height=\"8\" \
+             fill=\"#{red:02x}40{blue:02x}\"/>\n"
+        )
+    }
+}
+
+/// "server.log": a log larger than a `file` message carries, which a
+/// server writes to as it is read.
+mod server_log {
+    use super::*;
+
+    /// A line of the log, as [`line()`] makes it.
+    pub(super) const LINE_LEN: u64 = 40;
+
+    pub(super) fn content() -> Content {
+        Content::Made {
+            size: 60_000 * LINE_LEN,
+            make,
+            growth: 100 * LINE_LEN,
+        }
+    }
+
+    fn make(range: Range<u64>) -> Vec<u8> {
+        let first = range.start / LINE_LEN;
+        let last = range.end.div_ceil(LINE_LEN);
+        let made = (first..last).flat_map(|n| line(n).into_bytes());
+        let skip = (range.start - first * LINE_LEN) as usize;
+        let take = (range.end - range.start) as usize;
+        made.skip(skip).take(take).collect()
+    }
+
+    /// Line `n`: a request, a second after the one before.
+    pub(super) fn line(n: u64) -> String {
+        let (hours, minutes, seconds) = (n / 3600 % 24, n / 60 % 60, n % 60);
+        let status = if n.is_multiple_of(17) { 404 } else { 200 };
+        format!(
+            "{hours:02}:{minutes:02}:{seconds:02} GET /api/items/{:05} {status} \
+             {:03}ms\n",
+            n % 100_000,
+            n % 997,
+        )
+    }
+}
 impl Ctx {
-    /// Answers `message`, a `list_files` or a `read_file` of this device's
-    /// session with `home`, a moment later.
+    /// Answers `message`, a request of this device's session with `home` for
+    /// its files, a moment later. A cancelled upload is gone at once.
     pub(super) fn answer_files(&self, home: HomeId, message: ToHome) {
+        if let ToHome::WriteCancel { upload } = message {
+            self.lock().home(home).files.uploads.remove(&upload);
+            return;
+        }
         let ctx = self.clone();
         self.platform.spawn(Box::pin(async move {
             ctx.platform.sleep(Self::LATENCY).await;
             let mut world = ctx.lock();
-            let machine = world.home(home).kind == HomeKind::Machine;
-            let refused = "Files aren't available on this computer yet.";
-            let answer = match message {
-                ToHome::ListFiles { request, path } => ToClient::Files {
-                    request,
-                    outcome: match machine {
-                        true => FilesOutcome::Failed {
-                            why: refused.to_owned(),
-                        },
-                        false => list(&path),
-                    },
-                },
-                ToHome::ReadFile { request, path } => ToClient::File {
-                    request,
-                    outcome: match machine {
-                        true => FileOutcome::Failed {
-                            why: refused.to_owned(),
-                        },
-                        false => read(&path),
-                    },
-                },
-                _ => return,
-            };
-            ctx.send(&mut world, home, answer);
+            let fake = world.home(home);
+            let machine = fake.kind == HomeKind::Machine;
+            let answer = fake.files.answer(message, machine);
+            if let Some(answer) = answer {
+                ctx.send(&mut world, home, answer);
+            }
         }));
     }
 }
 
-/// The folder at `path`: folders first, then by name.
-fn list(path: &str) -> FilesOutcome {
-    let path = resolve(path);
-    let failed = |why: &str| FilesOutcome::Failed {
-        why: why.to_owned(),
-    };
-    let here = content(&path);
-    if matches!(here, Some(Content::Denied)) {
-        return failed("The computer doesn't let the agent open this folder.");
-    }
-    let prefix = match path.is_empty() {
-        true => String::new(),
-        false => format!("{path}/"),
-    };
-    let mut entries = Vec::<FileEntry>::new();
-    for (file, content) in TREE {
-        let Some(rest) = file.strip_prefix(&prefix) else {
-            continue;
-        };
-        let (name, kind, size) = match (rest.split_once('/'), content) {
-            (Some(_), _)
-            | (None, Content::Denied | Content::Empty | Content::Partial) =>
-                (dir_name(rest), FileKind::Dir, None),
-            (None, Content::Link) => (rest, FileKind::Other, None),
-            (None, Content::Text(text)) =>
-                (rest, FileKind::File, Some(text.len() as u64)),
-            (None, Content::Bytes(data)) =>
-                (rest, FileKind::File, Some(data.len() as u64)),
-            (None, Content::Large(size)) => (rest, FileKind::File, Some(*size)),
-        };
-        if !entries.iter().any(|entry| entry.name == name) {
-            let name = name.to_owned();
-            entries.push(FileEntry { name, kind, size });
+impl Tree {
+    /// "Cloud"'s files as it starts, and the folders that hold them.
+    pub(super) fn cloud() -> Self {
+        let mut entries = BTreeMap::new();
+        for (path, content) in seed() {
+            let mut folder = parent(path);
+            while !folder.is_empty() {
+                entries.entry(folder.to_owned()).or_insert(Content::Folder);
+                folder = parent(folder);
+            }
+            entries.insert(path.to_owned(), content);
+        }
+        Self {
+            entries,
+            uploads: BTreeMap::new(),
         }
     }
-    if entries.is_empty() && !matches!(here, Some(Content::Empty)) {
-        return failed("No such folder.");
+
+    /// The answer to `message`, a home's: a machine home's refuses.
+    fn answer(&mut self, message: ToHome, machine: bool) -> Option<ToClient> {
+        let refused =
+            || "Files aren't available on this computer yet.".to_owned();
+        let answer = match message {
+            ToHome::ListFiles { request, path } => ToClient::Files {
+                request,
+                outcome: match machine {
+                    true => FilesOutcome::Failed { why: refused() },
+                    false => self.list(&path),
+                },
+            },
+            ToHome::ReadFile { request, path } => ToClient::File {
+                request,
+                outcome: match machine {
+                    true => FileOutcome::Failed { why: refused() },
+                    false => self.read(&path),
+                },
+            },
+            ToHome::ReadFileRange {
+                request,
+                path,
+                offset,
+                len,
+            } => ToClient::FileRange {
+                request,
+                outcome: match machine {
+                    true => FileRangeOutcome::Failed { why: refused() },
+                    false => self
+                        .read_range(&path, offset, len)
+                        .unwrap_or_else(|why| FileRangeOutcome::Failed { why }),
+                },
+            },
+            ToHome::WriteFile {
+                request,
+                path,
+                upload,
+                offset,
+                data,
+                last,
+                replace,
+            } => ToClient::FileWritten {
+                request,
+                outcome: match machine {
+                    true => FileWrittenOutcome::Failed { why: refused() },
+                    false => {
+                        let written = self
+                            .write(&path, upload, offset, data, last, replace);
+                        if written.is_err() {
+                            self.uploads.remove(&upload);
+                        }
+                        written.unwrap_or_else(|why| {
+                            FileWrittenOutcome::Failed { why }
+                        })
+                    }
+                },
+            },
+            ToHome::MakeFolder { request, path } => ToClient::FileChanged {
+                request,
+                outcome: changed(machine, || self.make_folder(&path)),
+            },
+            ToHome::RenameFile { request, from, to } => ToClient::FileChanged {
+                request,
+                outcome: changed(machine, || self.rename(&from, &to)),
+            },
+            ToHome::RemoveFile {
+                request,
+                path,
+                recursive,
+            } => ToClient::FileChanged {
+                request,
+                outcome: changed(machine, || self.remove(&path, recursive)),
+            },
+            _ => return None,
+        };
+        Some(answer)
     }
-    entries.sort_by_key(|entry| {
-        (entry.kind != FileKind::Dir, entry.name.to_lowercase())
-    });
-    FilesOutcome::Listed {
-        path,
-        entries,
-        more: matches!(here, Some(Content::Partial)),
+
+    /// The folder at `path`: folders first, then by name.
+    fn list(&self, path: &str) -> FilesOutcome {
+        let path = resolve(path);
+        let failed = |why: &str| FilesOutcome::Failed {
+            why: why.to_owned(),
+        };
+        match self.entries.get(&path) {
+            Some(Content::Denied) =>
+                return failed(
+                    "The computer doesn't let the agent open this folder.",
+                ),
+            _ if !self.is_folder(&path) => return failed("No such folder."),
+            _ => (),
+        }
+        let mut entries = self
+            .children(&path)
+            .map(|(name, content)| {
+                let (kind, size) = match content {
+                    Content::File(data) =>
+                        (FileKind::File, Some(data.len() as u64)),
+                    Content::Made { size, .. } => (FileKind::File, Some(*size)),
+                    Content::Link => (FileKind::Other, None),
+                    Content::Folder | Content::Denied | Content::Partial =>
+                        (FileKind::Dir, None),
+                };
+                let name = name.to_owned();
+                FileEntry { name, kind, size }
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|entry| {
+            (entry.kind != FileKind::Dir, entry.name.to_lowercase())
+        });
+        let more = matches!(self.entries.get(&path), Some(Content::Partial));
+        FilesOutcome::Listed {
+            path,
+            entries,
+            more,
+        }
+    }
+
+    /// The file at `path`, if a `file` message carries it.
+    fn read(&mut self, path: &str) -> FileOutcome {
+        let path = resolve(path);
+        let size = match self.size(&path) {
+            Ok(size) => size,
+            Err(why) => return FileOutcome::Failed { why },
+        };
+        if size > MAX_FILE_LEN {
+            let limit = MAX_FILE_LEN;
+            return FileOutcome::TooLarge { size, limit };
+        }
+        match self.read_range(&path, 0, size) {
+            Ok(FileRangeOutcome::Read { size, data, .. }) =>
+                FileOutcome::Read { path, size, data },
+            _ => FileOutcome::Failed {
+                why: "Couldn't read this file.".to_owned(),
+            },
+        }
+    }
+
+    /// Up to `len` bytes from `offset` of the file at `path`.
+    fn read_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        len: u64,
+    ) -> Result<FileRangeOutcome, String> {
+        let path = resolve(path);
+        let size = self.size(&path)?;
+        let range = offset.min(size)..offset.saturating_add(len).min(size);
+        let data = match self.entries.get_mut(&path) {
+            Some(Content::File(data)) =>
+                data[range.start as usize..range.end as usize].to_vec(),
+            Some(Content::Made { size, make, growth }) => {
+                let data = make(range);
+                *size += *growth;
+                data
+            }
+            _ => unreachable!("`size` found a file"),
+        };
+        Ok(FileRangeOutcome::Read { offset, size, data })
+    }
+
+    /// Takes a piece of upload `upload`, as [`ToHome::WriteFile`] says.
+    fn write(
+        &mut self,
+        path: &str,
+        upload: UploadId,
+        offset: u64,
+        data: Vec<u8>,
+        last: bool,
+        replace: bool,
+    ) -> Result<FileWrittenOutcome, String> {
+        let path = resolve(path);
+        if offset == 0 {
+            self.check_new(&path, replace)?;
+            self.uploads.insert(
+                upload,
+                Upload {
+                    path: path.clone(),
+                    data: Vec::new(),
+                },
+            );
+        }
+        let taken = match self.uploads.get_mut(&upload) {
+            Some(taken)
+                if taken.path == path && taken.data.len() as u64 == offset =>
+                taken,
+            _ => return Err("This upload broke off. Try again.".to_owned()),
+        };
+        taken.data.extend(data);
+        let taken = taken.data.len() as u64;
+        if last {
+            self.check_new(&path, replace)?;
+            let upload = self.uploads.remove(&upload).expect("Just found");
+            self.entries.insert(path, Content::File(upload.data.into()));
+        }
+        Ok(FileWrittenOutcome::Written { taken })
+    }
+
+    /// Makes a folder at `path`.
+    fn make_folder(&mut self, path: &str) -> Result<(), String> {
+        let path = resolve(path);
+        self.check_new(&path, false)?;
+        self.entries.insert(path, Content::Folder);
+        Ok(())
+    }
+
+    /// Renames what is at `from` to `to`, with all a folder holds.
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let (from, to) = (resolve(from), resolve(to));
+        self.check_changeable(&from)?;
+        if to == from || to.starts_with(&format!("{from}/")) {
+            return Err("A folder can't go inside itself.".to_owned());
+        }
+        self.check_new(&to, false)?;
+        let moved = self.take(&from);
+        for (path, content) in moved {
+            let path = format!("{to}{}", &path[from.len()..]);
+            self.entries.insert(path, content);
+        }
+        Ok(())
+    }
+
+    /// Removes what is at `path`: a folder only if empty, unless
+    /// `recursive`.
+    fn remove(&mut self, path: &str, recursive: bool) -> Result<(), String> {
+        let path = resolve(path);
+        self.check_changeable(&path)?;
+        if !recursive && self.children(&path).next().is_some() {
+            return Err("This folder isn't empty.".to_owned());
+        }
+        self.take(&path);
+        Ok(())
+    }
+
+    /// Takes what is at `path` out of the tree, with all a folder holds.
+    fn take(&mut self, path: &str) -> Vec<(String, Content)> {
+        let under = format!("{path}/");
+        self.entries
+            .extract_if(.., |at, _| at == path || at.starts_with(&under))
+            .collect()
+    }
+
+    /// The size of the file at `path`, or why it can't be read.
+    fn size(&self, path: &str) -> Result<u64, String> {
+        match self.entries.get(path) {
+            Some(Content::File(data)) => Ok(data.len() as u64),
+            Some(Content::Made { size, .. }) => Ok(*size),
+            Some(_) => Err("Couldn't read this file.".to_owned()),
+            None => Err("No such file.".to_owned()),
+        }
+    }
+
+    /// Fails unless a file or folder may be put at `path`: in a folder that
+    /// is there, and in the place of a file only if `replace`.
+    fn check_new(&self, path: &str, replace: bool) -> Result<(), String> {
+        if !self.is_folder(parent(path)) {
+            return Err("No such folder.".to_owned());
+        }
+        if matches!(self.entries.get(parent(path)), Some(Content::Denied)) {
+            return Err(DENIED.to_owned());
+        }
+        match self.entries.get(path) {
+            None => Ok(()),
+            Some(Content::File(_) | Content::Made { .. }) if replace => Ok(()),
+            Some(_) => Err(format!("{} is already there.", name(path))),
+        }
+    }
+
+    /// Fails unless what is at `path` may be renamed or removed.
+    fn check_changeable(&self, path: &str) -> Result<(), String> {
+        match self.entries.get(path) {
+            None => Err("No such file or folder.".to_owned()),
+            Some(Content::Denied) => Err(DENIED.to_owned()),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Whether `path` is a folder: the agent's working directory, or one in
+    /// the tree.
+    fn is_folder(&self, path: &str) -> bool {
+        path.is_empty()
+            || matches!(
+                self.entries.get(path),
+                Some(Content::Folder | Content::Denied | Content::Partial)
+            )
+    }
+
+    /// What the folder at `path` holds, by name.
+    fn children<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a Content)> + 'a {
+        self.entries.iter().filter_map(move |(at, content)| {
+            let name = match path.is_empty() {
+                true => at.as_str(),
+                false => at.strip_prefix(path)?.strip_prefix('/')?,
+            };
+            (!name.contains('/')).then_some((name, content))
+        })
     }
 }
 
-/// The file at `path`.
-fn read(path: &str) -> FileOutcome {
-    let path = resolve(path);
-    let failed = |why: &str| FileOutcome::Failed {
-        why: why.to_owned(),
+/// Why the computer refuses a change in a folder the agent may not open.
+const DENIED: &str = "The computer doesn't let the agent change this folder.";
+
+/// What a change came to: a machine home's refuses.
+fn changed(
+    machine: bool,
+    change: impl FnOnce() -> Result<(), String>,
+) -> FileChangedOutcome {
+    let result = match machine {
+        true => Err("Files aren't available on this computer yet.".to_owned()),
+        false => change(),
     };
-    let read = |data: &[u8]| FileOutcome::Read {
-        path: path.clone(),
-        size: data.len() as u64,
-        data: data.to_vec(),
-    };
-    match content(&path) {
-        Some(Content::Text(text)) => read(text.as_bytes()),
-        Some(Content::Bytes(data)) => read(data),
-        Some(Content::Large(size)) => FileOutcome::TooLarge {
-            size: *size,
-            limit: MAX_FILE_LEN,
-        },
-        Some(
-            Content::Denied | Content::Empty | Content::Partial | Content::Link,
-        ) => failed("Couldn't read this file."),
-        None if TREE.iter().any(|(file, _)| file.starts_with(&path)) =>
-            failed("Couldn't read this file."),
-        None => failed("No such file."),
+    match result {
+        Ok(()) => FileChangedOutcome::Done,
+        Err(why) => FileChangedOutcome::Failed { why },
     }
 }
 
-/// What the tree holds at `path`, if a file or a folder of note.
-fn content(path: &str) -> Option<&'static Content> {
-    TREE.iter()
-        .find(|(file, _)| *file == path)
-        .map(|(_, content)| content)
+/// The folder that holds `path`: `""` for the agent's working directory.
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
-/// The first part of `rest`.
-fn dir_name(rest: &str) -> &str {
-    rest.split('/').next().unwrap_or(rest)
+/// The last part of `path`.
+fn name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 /// `path` as the agent's tools resolve it, in the tree's terms: `~/` and
@@ -247,5 +697,25 @@ fn resolve(path: &str) -> String {
     match absolute {
         true => format!("/{relative}"),
         false => relative,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// The made files are as their names say: each line of the made ones the
+    /// length the ranges count on, and the PDF's index where it says.
+    #[test]
+    fn the_made_files_hold_together() {
+        assert_eq!(heatmap::cell(39_999).len() as u64, heatmap::CELL_LEN);
+        assert_eq!(server_log::line(86_399).len() as u64, server_log::LINE_LEN);
+        let at = PROPOSAL
+            .windows(10)
+            .position(|w| w == b"startxref\n")
+            .unwrap();
+        let xref = std::str::from_utf8(&PROPOSAL[at + 10..]).unwrap();
+        let xref = xref.lines().next().unwrap().parse::<usize>().unwrap();
+        assert_eq!(&PROPOSAL[xref..xref + 4], b"xref");
     }
 }

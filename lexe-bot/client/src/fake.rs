@@ -763,6 +763,8 @@ struct FakeHome {
     /// A machine home's newer release of `lexebot`, ready to restart into,
     /// which its status says.
     update: Option<Release>,
+    /// A cloud home's files, which its sessions read and change.
+    files: files::Tree,
 }
 
 /// `stop` interrupted the turn.
@@ -2654,8 +2656,14 @@ impl Ctx {
             } => self.start_flow(&mut world, home, flow, provider, grants),
             ToHome::ConnectCancel { flow } if fake.flow == Some(flow) =>
                 fake.flow = None,
-            ToHome::ListFiles { .. } | ToHome::ReadFile { .. } =>
-                self.answer_files(home, message),
+            ToHome::ListFiles { .. }
+            | ToHome::ReadFile { .. }
+            | ToHome::ReadFileRange { .. }
+            | ToHome::WriteFile { .. }
+            | ToHome::WriteCancel { .. }
+            | ToHome::MakeFolder { .. }
+            | ToHome::RenameFile { .. }
+            | ToHome::RemoveFile { .. } => self.answer_files(home, message),
             ToHome::StartOver => self.start_over(&mut world, home),
             ToHome::Update => {
                 let ctx = self.clone();
@@ -4621,6 +4629,10 @@ impl FakeHome {
             halted: None,
             disk: None,
             update: None,
+            files: match kind {
+                HomeKind::Cloud => files::Tree::cloud(),
+                _ => files::Tree::default(),
+            },
         }
     }
 
@@ -4658,7 +4670,7 @@ impl FakeHome {
             update: self.update.clone(),
             halted: self.halted.clone(),
             disk: self.disk,
-            changes_files: false,
+            changes_files: true,
         }
     }
 }

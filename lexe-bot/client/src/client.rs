@@ -13,6 +13,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, Weak},
     task::{Context, Poll},
+    time::Duration,
 };
 
 use futures_channel::{
@@ -22,18 +23,19 @@ use futures_channel::{
 use futures_core::Stream;
 use lexe_bot_core::{
     api::{self, NwcCompleteRequest, PlanCheckoutRequest, TopUpRequest},
-    ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId},
+    ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId, UploadId},
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
         Routine, Schedule, SendMode as LogSendMode,
     },
-    session::ToHome,
+    session::{MAX_FILE_CHUNK_LEN, ToHome},
 };
 use lexe_crypto::rng::{RngExt, SysRng};
 use serde_json::Map;
 
 use crate::{
     account::{AccountState, Paying, Purchase},
+    files::{Call, FileRangeView, FileWrittenView},
     intent::{Intent, Secret},
     keys::Keys,
     platform::{MaybeSendSync, Platform},
@@ -143,10 +145,12 @@ pub(crate) enum Effect {
     /// Disconnects the wallet.
     Disconnect,
     /// Fails `home`'s file request `request` if it is still unanswered
-    /// after [`ANSWER_WAIT`](crate::files::ANSWER_WAIT).
+    /// after `wait`: [`ANSWER_WAIT`](crate::files::ANSWER_WAIT), or a
+    /// call's [`CALL_WAIT`](crate::files::CALL_WAIT).
     FilesDeadline {
         home: HomeId,
         request: u64,
+        wait: Duration,
     },
     /// Waits out count `count` of the quiet of `chat`'s run, which then
     /// shows: [`AccountState::quiet_left`] says how long.
@@ -387,6 +391,146 @@ impl Client {
     ) -> Result<RenewalView, ErrorView> {
         self.ask(|answer| Effect::StopRenewal { token, answer })
             .await
+    }
+
+    // --- A home's files --- //
+    // Each fails at once unless `home`, as its view names it, is online and
+    // takes these calls (its `files.changes_files`); and fails if its
+    // session ends before the answer. A path resolves as for `list_files`.
+
+    /// Reads up to `len` bytes, at most [`MAX_FILE_CHUNK_LEN`], from
+    /// `offset` of the file at `path` on `home`, with the file's size as it
+    /// is now.
+    pub async fn read_file_range(
+        &self,
+        home: String,
+        path: String,
+        offset: u64,
+        len: u64,
+    ) -> Result<FileRangeView, ErrorView> {
+        let len = len.min(MAX_FILE_CHUNK_LEN);
+        let message = |request| ToHome::ReadFileRange {
+            request,
+            path,
+            offset,
+            len,
+        };
+        self.call_files(&home, message, Call::Range).await
+    }
+
+    /// Uploads `data`, at most [`MAX_FILE_CHUNK_LEN`] bytes, at `offset` of
+    /// the file to be at `path` on `home`: a piece of upload `upload`, or of
+    /// a new one, at offset 0, without. Pieces go in order, one at a time,
+    /// each where the one before ended. The `last` puts the file at `path`;
+    /// until then, nothing is there. A file at `path` fails it unless
+    /// `replace`. An upload that fails, or that `cancel_upload` cancels,
+    /// leaves nothing.
+    pub async fn write_file(
+        &self,
+        home: String,
+        path: String,
+        upload: Option<String>,
+        offset: u64,
+        data: Vec<u8>,
+        last: bool,
+        replace: bool,
+    ) -> Result<FileWrittenView, ErrorView> {
+        let other = |message| ErrorView::new(ErrorKind::Other, message);
+        if data.len() as u64 > MAX_FILE_CHUNK_LEN {
+            return Err(other("A piece of a file is at most 1 MiB"));
+        }
+        let upload = match upload {
+            Some(upload) => upload
+                .parse::<UploadId>()
+                .map_err(|_| other("No such upload"))?,
+            None => UploadId::from_rng(&mut SysRng::new()),
+        };
+        let message = |request| ToHome::WriteFile {
+            request,
+            path,
+            upload,
+            offset,
+            data,
+            last,
+            replace,
+        };
+        let call = |answer| Call::Write { upload, answer };
+        self.call_files(&home, message, call).await
+    }
+
+    /// Cancels upload `upload` to `home`, which leaves nothing. The home
+    /// isn't told while its session is closed, and drops the upload as the
+    /// session ends.
+    pub fn cancel_upload(&self, home: String, upload: String) {
+        let effects = match self.inner.lock().session.account_mut() {
+            Some(account) => account.state.cancel_upload(&home, &upload),
+            None => Vec::new(),
+        };
+        self.inner.run(effects);
+    }
+
+    /// Makes a folder at `path` on `home`, in a folder that is there.
+    /// Anything at `path` fails it.
+    pub async fn make_folder(
+        &self,
+        home: String,
+        path: String,
+    ) -> Result<(), ErrorView> {
+        let message = |request| ToHome::MakeFolder { request, path };
+        self.call_files(&home, message, Call::Change).await
+    }
+
+    /// Renames the file or folder at `from` on `home` to `to`, which may be
+    /// in another folder. Anything at `to` fails it, and is never
+    /// replaced.
+    pub async fn rename_file(
+        &self,
+        home: String,
+        from: String,
+        to: String,
+    ) -> Result<(), ErrorView> {
+        let message = |request| ToHome::RenameFile { request, from, to };
+        self.call_files(&home, message, Call::Change).await
+    }
+
+    /// Removes the file at `path` on `home`, or the folder: with what is in
+    /// it if `recursive`, else only if it is empty.
+    pub async fn remove_file(
+        &self,
+        home: String,
+        path: String,
+        recursive: bool,
+    ) -> Result<(), ErrorView> {
+        let message = |request| ToHome::RemoveFile {
+            request,
+            path,
+            recursive,
+        };
+        self.call_files(&home, message, Call::Change).await
+    }
+
+    /// Sends `home` the call that `message` makes of its request number, and
+    /// awaits its answer, which `call` routes.
+    async fn call_files<T>(
+        &self,
+        home: &str,
+        message: impl FnOnce(u64) -> ToHome,
+        call: impl FnOnce(Answer<T>) -> Call,
+    ) -> Result<T, ErrorView> {
+        let (answer, answered) = oneshot::channel();
+        let call = call(answer);
+        // No view changes until the answer, so none is rendered.
+        let effects = match self.inner.lock().session.account_mut() {
+            Some(account) => account.state.call_files(home, message, call),
+            None => {
+                let why = "The account is locked or signed out.";
+                call.fail(ErrorView::new(ErrorKind::Other, why));
+                Vec::new()
+            }
+        };
+        self.inner.run(effects);
+        let stopped = ErrorView::new(ErrorKind::Other, "Stopped");
+        answered.await.unwrap_or(Err(stopped))
     }
 
     /// Runs the effect that `effect` makes, and awaits its answer.

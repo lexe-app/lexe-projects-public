@@ -564,7 +564,14 @@ impl Ctx {
             // after the try ends at once.
             let up = self.hear_retry(home);
             let ended = self.session(home, &mut commands).await;
-            self.update_account(|account| account.state.session_ended(home));
+            self.update_account(|account| {
+                // A call in flight fails as the session did, such as for a
+                // read budget spent; else as `session_ended` says.
+                if let Err(e) = &ended {
+                    account.state.fail_calls(home, e.view());
+                }
+                account.state.session_ended(home);
+            });
             match ended {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
                 Ok(Ended::NotConnected) => {
@@ -739,8 +746,10 @@ impl Ctx {
                             for (request, message) in files {
                                 let _ = session.send(&message);
                                 let ctx = self.clone();
+                                let wait = files::ANSWER_WAIT;
                                 self.spawn_task(Box::pin(async move {
-                                    ctx.files_deadline(home, request).await
+                                    ctx.files_deadline(home, request, wait)
+                                        .await
                                 }));
                             }
                         }
@@ -840,9 +849,14 @@ impl Ctx {
     }
 
     /// Fails `home`'s file request `request` if it is still unanswered after
-    /// [`files::ANSWER_WAIT`].
-    pub(super) async fn files_deadline(&self, home: HomeId, request: u64) {
-        self.platform.sleep(files::ANSWER_WAIT).await;
+    /// `wait`.
+    pub(super) async fn files_deadline(
+        &self,
+        home: HomeId,
+        request: u64,
+        wait: Duration,
+    ) {
+        self.platform.sleep(wait).await;
         self.update_account(|account| {
             account.state.files_unanswered(home, request);
         });

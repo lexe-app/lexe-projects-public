@@ -407,6 +407,8 @@ struct FakeLexebot {
     /// What it sends a device that its session admits, before anything
     /// else.
     greeting: Vec<ToClient>,
+    /// What its sessions answer a message with at once, if anything.
+    answer: Option<Arc<dyn Fn(&ToHome) -> Option<ToClient> + Send + Sync>>,
 }
 
 impl FakeLexebot {
@@ -2289,14 +2291,16 @@ async fn lexebot(
             );
             let received = lexebot.received.clone();
             let sends = lexebot.sends.clone();
-            (session, received, sends, lexebot.greeting.clone())
+            let answer = lexebot.answer.clone();
+            (session, received, sends, lexebot.greeting.clone(), answer)
         });
         if connected.is_some() {
             servers.relays.push((account, to_client.clone()));
         }
         connected
     };
-    let Some((mut session, received, sends, greeting)) = connected else {
+    let Some((mut session, received, sends, greeting, answer)) = connected
+    else {
         while servers.lock().unwrap().hold_refusals {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -2367,8 +2371,13 @@ async fn lexebot(
                     now,
                 );
             }
-            Some(HomeEvent::Message(message)) =>
-                received.lock().unwrap().push(message),
+            Some(HomeEvent::Message(message)) => {
+                if let Some(answer) = answer.as_ref().and_then(|a| a(&message))
+                {
+                    session.send(&answer).unwrap();
+                }
+                received.lock().unwrap().push(message);
+            }
             Some(HomeEvent::Authenticated { .. } | HomeEvent::PairFailed)
             | None => (),
         }
@@ -4771,6 +4780,7 @@ async fn relay_to_lexebot(client: &Client, platform: &TestPlatform) {
             received: Arc::default(),
             sends: Arc::default(),
             greeting: FakeLexebot::greeting(),
+            answer: None,
         },
     );
     servers_hold(platform, "a relay", |s| !s.relays.is_empty()).await;
@@ -9589,6 +9599,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
             received: Arc::new(Mutex::new(Vec::new())),
             sends: Arc::default(),
             greeting: FakeLexebot::greeting(),
+            answer: None,
         },
     );
     drop(watch);
@@ -9709,6 +9720,7 @@ async fn waits_for_a_woken_home_to_start() {
             received: Arc::new(Mutex::new(Vec::new())),
             sends: Arc::default(),
             greeting: FakeLexebot::greeting(),
+            answer: None,
         },
     );
     let connected = std::time::Instant::now();
@@ -9782,6 +9794,7 @@ async fn opens_sessions_and_pairs() {
                     received: received.clone(),
                     sends: Arc::default(),
                     greeting: FakeLexebot::greeting(),
+                    answer: None,
                 },
             );
         }
@@ -11137,6 +11150,7 @@ async fn reaches_only_the_homes_the_log_names() {
                 received: Arc::default(),
                 sends: Arc::default(),
                 greeting: FakeLexebot::greeting(),
+                answer: None,
             },
         );
     }
@@ -12725,6 +12739,7 @@ fn lexebot_greets(
             received: Arc::default(),
             sends: Arc::default(),
             greeting,
+            answer: None,
         },
     );
 }

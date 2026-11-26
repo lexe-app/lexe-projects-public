@@ -774,8 +774,9 @@ impl AccountState {
                 update,
                 halted,
                 disk,
-                changes_files: _,
+                changes_files,
             } => {
+                self.files_status(home, changes_files);
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
                     None => self.sandboxes.remove(&home),
@@ -908,10 +909,12 @@ impl AccountState {
                 self.files_listed(home, request, outcome),
             ToClient::File { request, outcome } =>
                 self.file_read(home, request, outcome),
-            // No request of this version's asks for these.
-            ToClient::FileRange { .. }
-            | ToClient::FileWritten { .. }
-            | ToClient::FileChanged { .. } => (),
+            ToClient::FileRange { request, outcome } =>
+                self.file_range_read(home, request, outcome),
+            ToClient::FileWritten { request, outcome } =>
+                self.file_written(home, request, outcome),
+            ToClient::FileChanged { request, outcome } =>
+                self.file_changed(home, request, outcome),
             // Its next status says what it is.
             ToClient::StartOverRefused { .. } => {
                 self.starting_over.remove(&home);
@@ -1006,6 +1009,7 @@ impl AccountState {
     /// Forgets what `home`'s session said, once it ends. A halted home
     /// shows connecting in the same update, never online.
     pub fn session_ended(&mut self, home: HomeId) {
+        self.files_session_ended(home);
         self.unheard.remove(&home);
         self.connectable.remove(&home);
         self.updates.remove(&home);
