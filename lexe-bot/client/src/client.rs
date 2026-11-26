@@ -1077,6 +1077,7 @@ impl Account {
                 mode,
                 send,
                 unattended,
+                memory,
             } => {
                 let mode = match mode {
                     ApprovalMode::Ask => Mode::Ask,
@@ -1088,7 +1089,7 @@ impl Account {
                 };
                 let model = model.map(ModelId);
                 let settings =
-                    state.new_settings(model, mode, send, unattended);
+                    state.new_settings(model, mode, send, unattended, memory);
                 let changed = state.unattended() != unattended;
                 let record =
                     state.write(now, Body::Settings(settings), &self.keys)?;
@@ -1103,6 +1104,15 @@ impl Account {
                     effects.extend(homes.map(ready));
                 }
                 return Ok(effects);
+            }
+            // A device writes it itself, so that it holds at once, with
+            // the home asleep and nothing woken.
+            Intent::SetMemory { home, text } => {
+                let home = state.known_home(&home)?;
+                let memory = state.new_memory(home, text)?;
+                let record =
+                    state.write(now, Body::Memory(memory), &self.keys)?;
+                return Ok(vec![Effect::Append(vec![record])]);
             }
             Intent::SaveRoutine {
                 id,

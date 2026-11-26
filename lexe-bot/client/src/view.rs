@@ -329,6 +329,10 @@ pub struct SettingsView {
     pub send: SendView,
     /// Whether homes may work with nobody present, as routines need.
     pub unattended: bool,
+    /// Whether a new chat starts with its home's memory, and the agent may
+    /// change it. Off, each home's memory stays as it is, and the user may
+    /// still edit or clear it.
+    pub memory: bool,
     /// The copy of the cloud home's key that lets lexe.cloud wake it with
     /// nobody present, on the key host lexe.cloud's key service offers now.
     pub deposit: DepositView,
@@ -1120,6 +1124,48 @@ pub struct HomeView {
     pub connect: HomeConnectView,
     /// What this device browses on its computer.
     pub files: HomeFilesView,
+    /// What its agent keeps about the user, which a new chat on it starts
+    /// with.
+    pub memory: MemoryView,
+}
+
+/// What a home's agent keeps about the user from one chat for the next:
+/// who they are, what they work on, how they like things done. The agent
+/// changes it with its `remember` and `edit_memory` tools, and the user
+/// with `set_memory`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct MemoryView {
+    /// Empty until someone writes it, and once cleared.
+    pub text: String,
+    /// The most bytes `text` may hold, in UTF-8: `set_memory` refuses a
+    /// longer text.
+    pub max_len: u32,
+    /// Who changed it last, and when; `None` until someone does.
+    pub changed: Option<MemoryChange>,
+}
+
+/// A change of a home's memory.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct MemoryChange {
+    pub by: MemoryAuthor,
+    /// In unix milliseconds, by its writer's clock.
+    pub at: u64,
+}
+
+/// Who changed a home's memory.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryAuthor {
+    /// The home's agent, with its tools.
+    Agent,
+    /// The user, on a device: this one or another.
+    User,
 }
 
 /// A home's connection to the user's mail or calendar at a provider.

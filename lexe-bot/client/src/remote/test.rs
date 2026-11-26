@@ -49,9 +49,9 @@ use lexe_bot_core::{
     log::{
         Body, Connection, ConnectionProvider as WireProvider,
         ConnectionState as WireConnectionState, Deposit, Gate,
-        Grant as WireGrant, HeldDeposit, Home, HomeKind, Node, Outcome,
-        Payload, Prompt, REPLICA_VERSION, Record, RecordRef, Request, Routine,
-        RoutineRun, Schedule, Settings,
+        Grant as WireGrant, HeldDeposit, Home, HomeKind, MAX_MEMORY_LEN,
+        Memory, Node, Outcome, Payload, Prompt, REPLICA_VERSION, Record,
+        RecordRef, Request, Routine, RoutineRun, Schedule, Settings,
         model::{DropCause, Model, PendingRequest},
         samples::Sample,
     },
@@ -127,11 +127,11 @@ use crate::{
         CodeTask, ComputerView, ConnectBy, ConnectState, ConnectView,
         ConnectableView, ConnectionProvider, ConnectionState, CreditKind,
         DeletionState, DepositView, EmailChange, ErrorKind, ErrorView, Grant,
-        HomeConnectView, HomeState, LinkPurpose, MissedView, NextComputer,
-        NotKeptReason, NwcWallet, PairingState, PayMethod, PaymentState,
-        PlanAction, PlanRenewal, PortalView, RenewalView, RenewsBy, RunView,
-        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
-        SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
+        HomeConnectView, HomeState, LinkPurpose, MemoryAuthor, MissedView,
+        NextComputer, NotKeptReason, NwcWallet, PairingState, PayMethod,
+        PaymentState, PlanAction, PlanRenewal, PortalView, RenewalView,
+        RenewsBy, RunView, ScheduleView, SendMode, SessionStep, SessionTask,
+        SessionView, SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
         WalletStanding, WalletView, WhyOut,
     },
 };
@@ -5047,6 +5047,7 @@ async fn a_setting_changed_keeps_what_a_later_device_wrote() {
         mode,
         send,
         unattended: false,
+        memory: true,
     };
     let ask = SendMode::Ask;
     client.dispatch(set("kimi-k2.5", ApprovalMode::Ask, ask));
@@ -5177,6 +5178,129 @@ async fn a_deleted_home_keeps_what_a_later_device_wrote() {
     assert_eq!(retired.unwrap(), later);
 }
 
+// --- Memory --- //
+
+/// A home's memory shows who changed it last. The user's text holds at once
+/// and wakes nothing, the home's own record shows as the agent's, and the
+/// empty text clears it.
+#[tokio::test]
+async fn sets_a_homes_memory_without_waking_it() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let memory = |w: &Watch| {
+        let view = w.homes.iter().find(|h| h.id == home.to_string());
+        view.map(|h| h.memory.clone()).unwrap()
+    };
+    let by = |w: &Watch| memory(w).changed.map(|change| change.by);
+    let logged = |s: &Servers| {
+        let model = writer.read(s);
+        model.memory(&home).map(|entry| entry.memory.text.clone())
+    };
+    let shown = memory(&watch);
+    assert_eq!(shown.text, "");
+    assert_eq!(shown.max_len, 8_000);
+    assert_eq!(shown.changed, None);
+
+    let set = |text: &str| Intent::SetMemory {
+        home: home.to_string(),
+        text: text.to_owned(),
+    };
+    client.dispatch(set("Likes tea"));
+    watch
+        .until("the user's", |w| by(w) == Some(MemoryAuthor::User))
+        .await;
+    assert_eq!(memory(&watch).text, "Likes tea");
+    let tea = |s: &Servers| logged(s).as_deref() == Some("Likes tea");
+    servers_hold(&platform, "the user's memory", tea).await;
+
+    let text = "Likes tea\nWorks on boats".to_owned();
+    let body = Body::Memory(Memory {
+        home,
+        text: text.clone(),
+        rest: Map::new(),
+    });
+    writer.write(&mut platform.servers(), home.into(), body);
+    watch
+        .until("the agent's", |w| by(w) == Some(MemoryAuthor::Agent))
+        .await;
+    assert_eq!(memory(&watch).text, text);
+
+    client.dispatch(set(""));
+    watch
+        .until("cleared", |w| by(w) == Some(MemoryAuthor::User))
+        .await;
+    assert_eq!(memory(&watch).text, "");
+    let cleared = |s: &Servers| logged(s).as_deref() == Some("");
+    servers_hold(&platform, "the cleared memory", cleared).await;
+    assert_eq!(platform.servers().wakes, 0);
+}
+
+/// A memory as long as a memory may be is written, and a longer one is
+/// refused.
+#[tokio::test]
+async fn refuses_a_memory_over_the_limit() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let logged = |s: &Servers| {
+        let model = writer.read(s);
+        model.memory(&home).map(|entry| entry.memory.text.len())
+    };
+    let set = |len| Intent::SetMemory {
+        home: home.to_string(),
+        text: "a".repeat(len),
+    };
+
+    client.dispatch(set(MAX_MEMORY_LEN));
+    let full = |s: &Servers| logged(s) == Some(MAX_MEMORY_LEN);
+    servers_hold(&platform, "the full memory", full).await;
+
+    client.dispatch(set(MAX_MEMORY_LEN + 1));
+    watch.until("the refusal", |w| !w.errors.is_empty()).await;
+    let messages = watch.errors.iter().map(|e| e.message.as_str());
+    let messages = messages.collect::<Vec<_>>();
+    assert_eq!(messages, ["Too long: 8,001 of 8,000 bytes"]);
+    assert_eq!(logged(&platform.servers()), Some(MAX_MEMORY_LEN));
+}
+
+/// Memory turned off shows at once and is written as `false`; turned on
+/// again, it is written as an older device writes it, without the field.
+/// Neither wakes a home.
+#[tokio::test]
+async fn turns_memory_off_and_on() {
+    let (client, platform, mut watch) = signed_up().await;
+    let writer = Writer::of(&client);
+    let written = |s: &Servers| {
+        let settings = writer.read(s).settings().cloned();
+        serde_json::to_value(settings).unwrap()
+    };
+    let shown = |w: &Watch| w.settings.as_ref().map(|s| s.memory);
+    let set = |memory| Intent::SetSettings {
+        model: None,
+        mode: ApprovalMode::Ask,
+        send: SendMode::Ask,
+        unattended: false,
+        memory,
+    };
+    watch.until("the settings", |w| shown(w).is_some()).await;
+    assert_eq!(shown(&watch), Some(true));
+
+    client.dispatch(set(false));
+    watch.until("off", |w| shown(w) == Some(false)).await;
+    let off = |s: &Servers| written(s)["memory"] == false;
+    servers_hold(&platform, "off", off).await;
+
+    client.dispatch(set(true));
+    watch.until("on", |w| shown(w) == Some(true)).await;
+    let on = |s: &Servers| {
+        let written = written(s);
+        written.is_object() && written.get("memory").is_none()
+    };
+    servers_hold(&platform, "on", on).await;
+    assert_eq!(platform.servers().wakes, 0);
+}
+
 // --- Unattended wakes --- //
 
 /// The cloud home's data disk, as the fake host has it.
@@ -5204,6 +5328,7 @@ fn unattended(on: bool) -> Intent {
         mode: ApprovalMode::Ask,
         send: SendMode::Ask,
         unattended: on,
+        memory: true,
     }
 }
 

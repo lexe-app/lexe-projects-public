@@ -331,6 +331,14 @@ pub enum Intent {
         mode: ApprovalMode,
         send: SendMode,
         unattended: bool,
+        memory: bool,
+    },
+    /// Sets `home`'s memory to `text`; the empty text clears it. It holds at
+    /// once, wakes nothing, and starts the home's next new chats. A text over
+    /// `memory.max_len` bytes is refused.
+    SetMemory {
+        home: String,
+        text: String,
     },
     /// Asks `home` to create a routine, or to change routine `id`, which
     /// stays on its home. With `auto`, its runs go ahead without asking,

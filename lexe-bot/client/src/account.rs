@@ -18,9 +18,9 @@ use lexe_bot_core::{
     },
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
-        Body, Deposit, Home, HomeKind as LogHomeKind, Lossless, Mode, Node,
-        Outcome, Payload, Record, RecordRef, Request, Routine, Schedule,
-        SendMode as LogSendMode, Settings, SignedRecord,
+        Body, Deposit, Home, HomeKind as LogHomeKind, Lossless, MAX_MEMORY_LEN,
+        Memory, Mode, Node, Outcome, Payload, Record, RecordRef, Request,
+        Routine, Schedule, SendMode as LogSendMode, Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
@@ -50,12 +50,13 @@ use crate::{
         CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
         DeletionState, DeletionView, DepositView, DiskView, DrawnFrom,
         EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
-        HomeState, HomeUpdate, HomeView, MissedView, ModelView, NextComputer,
-        NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
-        PaymentView, PeriodView, PlanAction, PlanRenewal, PlanState, PlanView,
-        PortalView, RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
-        SendMode, SendView, SettingsView, SyncState, SyncView, TurnOutcome,
-        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
+        HomeState, HomeUpdate, HomeView, MemoryAuthor, MemoryChange,
+        MemoryView, MissedView, ModelView, NextComputer, NotKeptReason,
+        OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
+        PeriodView, PlanAction, PlanRenewal, PlanState, PlanView, PortalView,
+        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView, SendMode,
+        SendView, SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
+        WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -1620,15 +1621,17 @@ impl AccountState {
         written.or(self.model.settings())
     }
 
-    /// The `settings` record that sets `model`, `mode`, `send` and
-    /// `unattended`. It is the latest with those changed, so that the rest,
-    /// and what this version doesn't know, is written back as it was read.
+    /// The `settings` record that sets `model`, `mode`, `send`,
+    /// `unattended` and `memory`. It is the latest with those changed, so
+    /// that the rest, and what this version doesn't know, is written back as
+    /// it was read.
     pub fn new_settings(
         &self,
         model: Option<ModelId>,
         mode: Mode,
         send: LogSendMode,
         unattended: bool,
+        memory: bool,
     ) -> Settings {
         let Some(latest) = self.settings() else {
             return Settings {
@@ -1637,7 +1640,7 @@ impl AccountState {
                 send: send.into(),
                 unattended,
                 wallet_budget: None,
-                memory: true,
+                memory,
                 rest: Map::new(),
             };
         };
@@ -1649,8 +1652,49 @@ impl AccountState {
             mode,
             send,
             unattended,
+            memory,
             ..latest.clone()
         }
+    }
+
+    /// `home`'s memory, with this device's change that the log doesn't
+    /// have yet, and who wrote it when; `None` until someone writes one.
+    pub fn memory(&self, home: &HomeId) -> Option<(&Memory, WriterId, u64)> {
+        let mine = self.outbox.iter().rev().find_map(|mine| {
+            let record = &mine.record;
+            match &record.body {
+                Body::Memory(memory) if memory.home == *home =>
+                    Some((memory, record.writer, record.at)),
+                _ => None,
+            }
+        });
+        let logged = || {
+            let entry = self.model.memory(home)?;
+            Some((&entry.memory, entry.writer, entry.at))
+        };
+        mine.or_else(logged)
+    }
+
+    /// The `memory` record that sets `home`'s to `text`, unless it is
+    /// longer than a memory may be. It keeps what this version doesn't know
+    /// of the latest.
+    pub fn new_memory(
+        &self,
+        home: HomeId,
+        text: String,
+    ) -> Result<Memory, ErrorView> {
+        if text.len() > MAX_MEMORY_LEN {
+            let len = credit::helpers::grouped(text.len() as u64);
+            let max = credit::helpers::grouped(MAX_MEMORY_LEN as u64);
+            let message = format!("Too long: {len} of {max} bytes");
+            return Err(ErrorView::new(ErrorKind::Other, message));
+        }
+        let rest = self.memory(&home).map(|(memory, ..)| memory.rest.clone());
+        Ok(Memory {
+            home,
+            text,
+            rest: rest.unwrap_or_default(),
+        })
     }
 
     /// The deposits, with this device's records that the log doesn't have
@@ -2094,6 +2138,7 @@ impl AccountState {
             mode: helpers::approval_mode(mode),
             send: SendView::new(helpers::send_mode(send)),
             unattended: settings.is_some_and(|s| s.unattended),
+            memory: settings.is_none_or(|s| s.memory),
             deposit,
             earlier_deposits,
         }
@@ -2334,9 +2379,29 @@ impl AccountState {
                     connections: self.connection_views(home.home),
                     connect: self.home_connect_view(home.home),
                     files: self.home_files_view(home.home),
+                    memory: self.memory_view(&home.home),
                 })
             })
             .collect()
+    }
+
+    /// `home`'s memory, as this device has it.
+    fn memory_view(&self, home: &HomeId) -> MemoryView {
+        let memory = self.memory(home);
+        let changed = memory.map(|(_, writer, at)| MemoryChange {
+            by: match writer == WriterId::from(*home) {
+                true => MemoryAuthor::Agent,
+                false => MemoryAuthor::User,
+            },
+            at,
+        });
+        MemoryView {
+            text: memory
+                .map(|(memory, ..)| memory.text.clone())
+                .unwrap_or_default(),
+            max_len: MAX_MEMORY_LEN as u32,
+            changed,
+        }
     }
 }
 

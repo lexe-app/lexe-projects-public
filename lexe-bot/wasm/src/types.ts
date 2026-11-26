@@ -812,7 +812,12 @@ connect: HomeConnectView,
 /**
  * What this device browses on its computer.
  */
-files: HomeFilesView, };
+files: HomeFilesView, 
+/**
+ * What its agent keeps about the user, which a new chat on it starts
+ * with.
+ */
+memory: MemoryView, };
 
 /**
  * A span of text, tagged by its `kind`.
@@ -864,7 +869,7 @@ code: Secret, password: Secret, } | { "kind": "resend_email_code" } | { "kind": 
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.
  */
-model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
+model: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
 
 /**
  * What a mailed link does.
@@ -926,6 +931,41 @@ head: Array<Array<Inline>>,
  * Each row's cells, which may be fewer or more than the columns.
  */
 rows: Array<Array<Array<Inline>>>, } | { "kind": "rule" };
+
+/**
+ * Who changed a home's memory.
+ */
+export type MemoryAuthor = "agent" | "user";
+
+/**
+ * A change of a home's memory.
+ */
+export type MemoryChange = { by: MemoryAuthor, 
+/**
+ * In unix milliseconds, by its writer's clock.
+ */
+at: number, };
+
+/**
+ * What a home's agent keeps about the user from one chat for the next:
+ * who they are, what they work on, how they like things done. The agent
+ * changes it with its `remember` and `edit_memory` tools, and the user
+ * with `set_memory`.
+ */
+export type MemoryView = { 
+/**
+ * Empty until someone writes it, and once cleared.
+ */
+text: string, 
+/**
+ * The most bytes `text` may hold, in UTF-8: `set_memory` refuses a
+ * longer text.
+ */
+max_len: number, 
+/**
+ * Who changed it last, and when; `None` until someone does.
+ */
+changed: MemoryChange | null, };
 
 /**
  * What becomes of a routine that runs once, whose time `at`, in unix
@@ -1343,6 +1383,12 @@ model: string | null, mode: ApprovalMode, send: SendView,
  * Whether homes may work with nobody present, as routines need.
  */
 unattended: boolean, 
+/**
+ * Whether a new chat starts with its home's memory, and the agent may
+ * change it. Off, each home's memory stays as it is, and the user may
+ * still edit or clear it.
+ */
+memory: boolean, 
 /**
  * The copy of the cloud home's key that lets lexe.cloud wake it with
  * nobody present, on the key host lexe.cloud's key service offers now.

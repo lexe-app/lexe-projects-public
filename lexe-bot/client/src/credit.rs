@@ -57,7 +57,7 @@ pub fn top_up_words(cents: i64) -> String {
     words(cents.saturating_mul(CENT_MICRO))
 }
 
-mod helpers {
+pub(crate) mod helpers {
     /// `credits`, with `sign` in front of their count: `−1 credit`.
     pub(super) fn signed(sign: &str, credits: i64) -> String {
         let credits = credits.unsigned_abs();
@@ -67,7 +67,7 @@ mod helpers {
     }
 
     /// `n`, its digits grouped by thousands: `1,234,567`.
-    pub(super) fn grouped(n: u64) -> String {
+    pub(crate) fn grouped(n: u64) -> String {
         let digits = n.to_string();
         let mut grouped = String::with_capacity(digits.len() * 4 / 3);
         for (i, digit) in digits.chars().enumerate() {

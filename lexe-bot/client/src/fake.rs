@@ -6584,6 +6584,7 @@ mod test {
             mode: ApprovalMode::Ask,
             send: SendMode::Ask,
             unattended,
+            memory: true,
         };
         client.dispatch(set(false));
         ui.until("off", |m| deposit(m) == DepositView::Off).await;
@@ -7907,6 +7908,7 @@ mod test {
             mode: ApprovalMode::Ask,
             send: SendMode::Ask,
             unattended: true,
+            memory: true,
         });
         ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
         let routine = |m: &Mirror, prompt: &str| {
@@ -8395,6 +8397,7 @@ mod test {
             mode: ApprovalMode::Ask,
             send: SendView::new(SendMode::Ask),
             unattended: true,
+            memory: false,
             deposit: DepositView::NotKept {
                 reason: NotKeptReason::Waiting,
             },
@@ -8405,6 +8408,7 @@ mod test {
             mode: asking.mode,
             send: asking.send.mode,
             unattended: asking.unattended,
+            memory: asking.memory,
         });
         assert_eq!(Mirror::snapshot(&client).settings, Some(asking));
 
