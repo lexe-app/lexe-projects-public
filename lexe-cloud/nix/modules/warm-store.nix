@@ -50,8 +50,10 @@ let
       "gcc-wrapper"
       "git"
       "gnumake"
+      "pandoc-cli"
       "poppler-utils"
       "python3"
+      "tesseract"
       "vim"
     ]
   ) tenant.environment.systemPackages;

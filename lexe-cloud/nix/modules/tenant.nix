@@ -392,13 +392,26 @@ in
     openssl
     openssl.dev
     pkg-config
-    # Readers for the documents the agent saves, such as mail's
-    # attachments: `pdftotext` and pypdf for PDFs, openpyxl for spreadsheets.
+    # Readers for the documents the agent is given, such as attachments:
+    # `pdftotext` and pypdf for PDFs, openpyxl for spreadsheets, python-docx
+    # and python-pptx for Word and PowerPoint, `pandoc` for Word, OpenDocument,
+    # EPUB, RTF and HTML, and `tesseract` for text in images and scans.
+    pandoc
     poppler-utils
     (python3.withPackages (ps: [
       ps.openpyxl
       ps.pypdf
+      ps.python-docx
+      ps.python-pptx
     ]))
+    # English and `osd` (page orientation) only: every language's data would
+    # add a gigabyte.
+    (tesseract.override {
+      enableLanguages = [
+        "eng"
+        "osd"
+      ];
+    })
     ripgrep
     tmux
     unzip
