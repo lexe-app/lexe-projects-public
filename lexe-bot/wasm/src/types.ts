@@ -453,7 +453,7 @@ error: ErrorView | null, };
 /**
  * What a credit entry is.
  */
-export type CreditKind = "payment" | "top_up" | "adjustment" | "compute" | "models" | "other";
+export type CreditKind = "payment" | "top_up" | "adjustment" | "compute" | "models" | "web_search" | "other";
 
 /**
  * The account's credit and plan, and what the user may do about them.

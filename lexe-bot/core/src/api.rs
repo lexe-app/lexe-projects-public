@@ -872,6 +872,8 @@ pub enum CreditKind {
     Compute,
     /// A day's use of models.
     Models,
+    /// A day's web searches.
+    WebSearch,
     /// A kind this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -4134,10 +4136,10 @@ mod test {
             },
             json!({ "url": "https://billing.stripe.com/p/session/test" }),
         );
+        let kinds = (PaymentPurpose::TopUp, CreditKind::TopUp);
         assert_eq!(
-            serde_json::to_value((PaymentPurpose::TopUp, CreditKind::TopUp))
-                .unwrap(),
-            json!(["top_up", "top_up"])
+            serde_json::to_value((kinds, CreditKind::WebSearch)).unwrap(),
+            json!([["top_up", "top_up"], "web_search"])
         );
         let lapsed = Comeback {
             periods: 2,

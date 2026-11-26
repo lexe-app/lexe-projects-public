@@ -3023,9 +3023,13 @@ mod helpers {
             CreditEntryKind::Adjustment => CreditKind::Adjustment,
             CreditEntryKind::Compute => CreditKind::Compute,
             CreditEntryKind::Models => CreditKind::Models,
+            CreditEntryKind::WebSearch => CreditKind::WebSearch,
             CreditEntryKind::Unknown => CreditKind::Other,
         };
-        let day = matches!(kind, CreditKind::Compute | CreditKind::Models);
+        let day = matches!(
+            kind,
+            CreditKind::Compute | CreditKind::Models | CreditKind::WebSearch
+        );
         let total = entry.total_micro;
         // A credit's entry is what was left once it paid what was owed. A
         // part under a credit goes unsaid.
@@ -3279,6 +3283,34 @@ mod test {
                 ..credits(0)
             };
             assert_eq!(credits.plan_renewal(), renewal, "{credits:?}");
+        }
+    }
+
+    /// Each kind of entry shows as its own, a day's use of each kind as a
+    /// day's, and a kind this version doesn't know as another.
+    #[test]
+    fn each_kind_shows_as_its_own() {
+        let cases = [
+            (CreditEntryKind::Payment, CreditKind::Payment, false),
+            (CreditEntryKind::TopUp, CreditKind::TopUp, false),
+            (CreditEntryKind::Adjustment, CreditKind::Adjustment, false),
+            (CreditEntryKind::Compute, CreditKind::Compute, true),
+            (CreditEntryKind::Models, CreditKind::Models, true),
+            (CreditEntryKind::WebSearch, CreditKind::WebSearch, true),
+            (CreditEntryKind::Unknown, CreditKind::Other, false),
+        ];
+        for (kind, shown, day) in cases {
+            let entry = CreditEntry {
+                kind,
+                at: 1_794_614_400,
+                micro: -5_000,
+                total_micro: -5_000,
+                note: None,
+                paid_cents: None,
+                period: None,
+            };
+            let view = helpers::credit_entry(&entry);
+            assert_eq!((view.kind, view.day), (shown, day), "{kind:?}");
         }
     }
 

@@ -2159,6 +2159,8 @@ pub enum CreditKind {
     Compute,
     /// A day's use of models.
     Models,
+    /// A day's web searches.
+    WebSearch,
     /// One this version doesn't know.
     Other,
 }
