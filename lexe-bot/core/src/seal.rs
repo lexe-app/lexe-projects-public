@@ -70,6 +70,9 @@ pub const MAX_RECORD_JSON_LEN: usize =
     frame::max_data_len(MAX_RECORD_LEN) - ed25519::Signature::LEN;
 /// The most a sealed blob may take: 32 MiB.
 pub const MAX_BLOB_LEN: usize = 32 * 1024 * 1024;
+/// The most data a blob may hold, so that it seals within [`MAX_BLOB_LEN`]:
+/// the largest file a message may carry, about 31.5 MiB.
+pub const MAX_BLOB_DATA_LEN: usize = frame::max_data_len(MAX_BLOB_LEN);
 
 impl LogKey {
     const RECORD_AAD: &[u8] = b"lexe.bot/record/v1";
@@ -455,6 +458,16 @@ mod test {
         assert!(sealed.len() <= MAX_RECORD_LEN);
         key.seal_record(&mut rng, &writer, &record(title_len + 1))
             .unwrap_err();
+
+        // Likewise for a blob of the most data a blob holds.
+        assert_eq!(MAX_BLOB_DATA_LEN, 33_030_140);
+        let data = vec![7; MAX_BLOB_DATA_LEN];
+        let sealed = key.seal_blob(&mut rng, &data).unwrap();
+        assert!(sealed.data.len() <= MAX_BLOB_LEN);
+        assert_eq!(key.open_blob(&sealed.hash, &sealed.data).unwrap(), data);
+        let over = vec![7; MAX_BLOB_DATA_LEN + 1];
+        let err = key.seal_blob(&mut rng, &over).unwrap_err();
+        assert_eq!(err.max, MAX_BLOB_LEN);
     }
 
     #[test]

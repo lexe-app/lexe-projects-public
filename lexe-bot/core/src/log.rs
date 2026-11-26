@@ -453,6 +453,9 @@ pub enum GateReason {
     Unknown,
 }
 
+/// The most files a device attaches to one message.
+pub const MAX_ATTACHMENTS: usize = 10;
+
 /// A sealed blob a node or request refers to.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct BlobRef {
