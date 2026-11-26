@@ -809,7 +809,8 @@ pub struct ChatSummary {
     pub updated_at: u64,
     /// What the agent is doing in it, as for the open chat.
     pub run: RunView,
-    /// Asked for, and not yet started by its home.
+    /// Asked for, not yet made, and waiting for its home as a `queued` turn
+    /// does.
     pub pending: bool,
 }
 
@@ -828,7 +829,8 @@ pub struct ChatView {
     /// 20 s: since the run began to think, the chat opened, or its last
     /// delta.
     pub model_quiet: bool,
-    /// Asked for, and not yet started by its home.
+    /// Asked for, not yet made, and waiting for its home as a `queued` turn
+    /// does.
     pub pending: bool,
 }
 
@@ -839,9 +841,11 @@ pub struct ChatView {
 #[serde(rename_all = "snake_case")]
 pub enum RunView {
     Idle,
-    /// A request waits for its home, which may be asleep.
+    /// A turn waits for its home, which can't take it yet: asleep, waking,
+    /// not connected, or its session not open or not yet heard from.
     Queued,
-    /// The model is answering.
+    /// The model is answering, or is about to: a turn asked of a home whose
+    /// open session was heard from thinks until the home reports it.
     Thinking,
     /// A tool runs.
     Tool,

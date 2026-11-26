@@ -217,7 +217,8 @@ updated_at: number,
  */
 run: RunView, 
 /**
- * Asked for, and not yet started by its home.
+ * Asked for, not yet made, and waiting for its home as a `queued` turn
+ * does.
  */
 pending: boolean, };
 
@@ -236,7 +237,8 @@ model: string | null, run: RunView,
  */
 model_quiet: boolean, 
 /**
- * Asked for, and not yet started by its home.
+ * Asked for, not yet made, and waiting for its home as a `queued` turn
+ * does.
  */
 pending: boolean, };
 

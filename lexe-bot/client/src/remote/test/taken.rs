@@ -1,6 +1,7 @@
-//! A new chat whose home takes its turn before the log has the chat, as a
-//! cloud home does while its computer starts, before which it writes
-//! nothing.
+//! A chat whose home took its turn or is heard from, which shows working,
+//! not waiting for its home, though the log may not have the chat: a cloud
+//! home takes a new chat's turn while its computer starts, before which it
+//! writes nothing.
 
 use std::cell::{Cell, RefCell};
 
@@ -42,7 +43,9 @@ impl NewChat {
         });
         watch.until("the new chat", |w| w.chat.is_some()).await;
         let id = watch.chat.as_ref().unwrap().id.clone();
-        watch.until("the new chat queued", |w| queued(w, &id)).await;
+        watch
+            .until("the new chat working", |w| working(w, &id))
+            .await;
         let chat = id.parse::<ChatId>().unwrap();
 
         let writer = Writer::of(&client);
@@ -189,8 +192,12 @@ fn taken(w: &Watch, id: &str) -> bool {
             }
         )
     });
+    working(w, id) && streams
+}
+
+/// Whether `w` shows chat `id` thinking, open and in the list.
+fn working(w: &Watch, id: &str) -> bool {
     shown_all(w, id, |pending, run| !pending && run == RunView::Thinking)
-        && streams
 }
 
 /// Whether `w` shows chat `id` idle, open and in the list.
@@ -309,4 +316,66 @@ async fn a_new_chat_stays_taken_once_its_run_ends() {
         .until("the turn's end in the log", |w| noted(w) && answered(w))
         .await;
     assert!(!waited.get());
+}
+
+/// A turn sent to a home whose open session was heard from shows working,
+/// never waiting for its home, from its send until the log has it, though
+/// the home hasn't reported it: in a chat of the log's and in a new one.
+/// Once the session ends before the home took it, it waits again.
+#[tokio::test]
+async fn a_sent_turn_works_until_its_session_ends() {
+    for new in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        lexebot_heard(&platform, &client, home);
+        watch.until("online", online(home)).await;
+        let chat = match new {
+            true => None,
+            false => {
+                let chat = a_chat(&client, &platform, &mut watch, home).await;
+                let chat = Some(chat.to_string());
+                client.dispatch(Intent::OpenChat { chat: chat.clone() });
+                chat
+            }
+        };
+        client.dispatch(Intent::Send {
+            chat,
+            text: TEXT.to_owned(),
+            model: None,
+        });
+
+        // Whether a view since the send showed a chat waiting for its home.
+        let waited = Cell::new(false);
+        let noted = |w: &Watch| {
+            let open = w.chat.iter().map(|chat| (chat.pending, chat.run));
+            let listed = w.chats.iter().map(|chat| (chat.pending, chat.run));
+            let waits = open
+                .chain(listed)
+                .any(|(pending, run)| pending || run == RunView::Queued);
+            waited.set(waited.get() || waits);
+            w.chat.is_some()
+        };
+        watch.until("the chat open", noted).await;
+        let id = watch.chat.as_ref().unwrap().id.clone();
+        let chat = id.parse::<ChatId>().unwrap();
+        let writer = Writer::of(&client);
+        let asked = || {
+            let model = writer.read(&platform.servers());
+            model.pending(&home).any(|asked| asked.chat == Some(chat))
+        };
+        watch
+            .until("the turn in the log", |w| {
+                noted(w) && working(w, &id) && asked()
+            })
+            .await;
+        assert!(!waited.get());
+
+        platform.servers().lexebots.remove(&home);
+        let waits = |w: &Watch| {
+            shown_all(w, &id, |pending, run| {
+                pending == new && run == RunView::Queued
+            })
+        };
+        watch.until("waiting again", waits).await;
+    }
 }

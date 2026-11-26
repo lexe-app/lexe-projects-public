@@ -78,7 +78,7 @@ async fn start_over_sent(received: &Mutex<Vec<ToHome>>) {
 
 /// A home shows halted while its status says so, and so does the run of
 /// each request that waits for it, a new chat's and a message's. A status
-/// that no longer says so shows the home online, and the requests queued.
+/// that no longer says so shows the home online, and the requests thinking.
 #[tokio::test]
 async fn shows_a_halted_home_as_halted() {
     let (client, platform, mut watch) = signed_up().await;
@@ -88,8 +88,8 @@ async fn shows_a_halted_home_as_halted() {
     watch.until("online", online(cloud)).await;
     client.dispatch(send(Some(chat)));
     client.dispatch(send(None));
-    let queued = vec![RunView::Queued; 2];
-    watch.until("queued", |w| runs(w) == queued).await;
+    let thinking = vec![RunView::Thinking; 2];
+    watch.until("thinking", |w| runs(w) == thinking).await;
 
     sends.lock().unwrap().push(status(Some(CHANGED_LOG)));
     let halted = state_is(cloud, halted_home());
@@ -101,7 +101,7 @@ async fn shows_a_halted_home_as_halted() {
     sends.lock().unwrap().push(status(None));
     let online = state_is(cloud, ONLINE);
     watch
-        .until("online again", |w| online(w) && runs(w) == queued)
+        .until("online again", |w| online(w) && runs(w) == thinking)
         .await;
 }
 

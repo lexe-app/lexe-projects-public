@@ -1256,6 +1256,16 @@ impl AccountState {
         self.halts.contains_key(home)
     }
 
+    /// Whether `home`'s session is open and the home has said something on
+    /// it, so that it takes what is asked of it as soon as the log has it.
+    fn heard(&self, home: &HomeId) -> bool {
+        let online = matches!(
+            self.home_states.get(home),
+            Some(HomeState::Online { .. })
+        );
+        online && !self.unheard.contains_key(home)
+    }
+
     /// Refuses an act of the user's on `home` while its open session says
     /// it halted, in the halt's words.
     pub fn refuse_halted(&self, home: &HomeId) -> Result<(), ErrorView> {
@@ -1267,7 +1277,8 @@ impl AccountState {
 
     /// What the agent is doing in `chat`: as its home reports it, or else
     /// as the log has its turn, which may wait for the user at a gated call
-    /// while its home sleeps.
+    /// while its home sleeps. A turn its home hasn't reported thinks while
+    /// the home is heard from, and waits for the home otherwise.
     fn run(&self, chat: &ChatId) -> RunView {
         let reported = self.reported_run(chat);
         // What a reported run took is answered by the time the run ends,
@@ -1278,13 +1289,16 @@ impl AccountState {
                 && asked.chat == Some(*chat)
                 && !taken.is_some_and(|taken| taken.contains(&asked.re))
         });
-        let halted = self.chat_home(chat).is_some_and(|h| self.halted(&h));
+        let home = self.chat_home(chat);
+        let halted = home.is_some_and(|h| self.halted(&h));
         match (reported, turn) {
             // A halted home runs nothing, whatever it reported before.
             (Some(_), _) | (None, true) if halted => RunView::Halted,
             (Some(run), _) => run,
             (None, true) if self.waiting_call(chat).is_some() =>
                 RunView::WaitingApproval,
+            (None, true) if home.is_some_and(|h| self.heard(&h)) =>
+                RunView::Thinking,
             (None, true) => RunView::Queued,
             (None, false) => RunView::Idle,
         }
@@ -1301,13 +1315,16 @@ impl AccountState {
         }
     }
 
-    /// Whether `chat` is asked for and not yet taken by its home: the log
-    /// doesn't have it, and its home's open session reported no run of it.
-    /// A cloud home takes a new chat's turn, and may stream and even end
-    /// it, before it can write the chat, so its run may show the chat taken
-    /// well before the log does.
+    /// Whether `chat` is asked for and waits for its home: the log doesn't
+    /// have it, its home's open session reported no run of it, and the home
+    /// isn't heard from. A cloud home takes a new chat's turn, and may
+    /// stream and even end it, before it can write the chat, so its run may
+    /// show the chat taken well before the log does.
     fn pending(&self, chat: &ChatId) -> bool {
-        self.model.chat(chat).is_none() && !self.taken.contains_key(chat)
+        let heard = self.chat_home(chat).is_some_and(|h| self.heard(&h));
+        self.model.chat(chat).is_none()
+            && !self.taken.contains_key(chat)
+            && !heard
     }
 
     /// `home`'s chats: those in the log, and those asked for on it.
