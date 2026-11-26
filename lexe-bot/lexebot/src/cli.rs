@@ -305,7 +305,8 @@ pub async fn login(
                 let mut ask_code = |ask| {
                     match ask {
                         CodeAsk::First { mail_kept: true } => println!(
-                            "This server sends no mail; read it at {fake_mail}"
+                            "Mail to this address is kept here, not sent. \
+                             Read it at {fake_mail}"
                         ),
                         CodeAsk::First { mail_kept: false } => (),
                         CodeAsk::Again => println!("Wrong or expired code."),
