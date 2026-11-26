@@ -223,6 +223,12 @@ pub struct Desktop {
     /// an older one, if the fleet sets a deadline for that. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleeps_at: Option<u64>,
+    /// How long it stays awake neither woken nor active, as its user's input
+    /// keeps it, before the fleet puts it to sleep: its sponsor's idle
+    /// timeout, or else the fleet's, in seconds. Absent where it never
+    /// sleeps idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_secs: Option<u64>,
     /// Unix seconds.
     pub created_at: u64,
     /// Who provides it, if a sponsor does. The sponsor pays for it, and may

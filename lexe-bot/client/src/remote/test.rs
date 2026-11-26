@@ -1788,6 +1788,7 @@ impl Servers {
             state,
             placement,
             sleeps_at: None,
+            idle_timeout_secs: None,
             created_at: 0,
             sponsored_by: None,
             unattended: false,
