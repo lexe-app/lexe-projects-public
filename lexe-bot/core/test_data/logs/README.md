@@ -41,6 +41,10 @@ The keys are test keys, for these logs alone.
 - `signatures-and-epochs`: records dropped without counting for their
   writer: a home's before a home record names it, one a host signed as
   another home, and one of another epoch.
+- `memory`: each home's memory, from a device or the home itself, the
+  latest winning; one from another home, or for a home unknown or
+  retired, rejected; one over the cap, cut at a character's edge; a
+  field no release knows, kept; and memory turned off in the settings.
 
 ## Adding samples
 

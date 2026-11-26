@@ -1,0 +1,98 @@
+{
+  "epoch": 0,
+  "seq": 11,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "d8b2c3d6d484bf9a308405dbc4c941776087c69d35efcf3e528cc1e36109c174",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Laptop",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    },
+    {
+      "home": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "home_kind": "machine",
+      "name": "Old laptop",
+      "pk": "5526f742941711b3bc530ba44ff6f6dab0f0ab71af832f41a7fe3b9fdaed9c60",
+      "retired": true
+    }
+  ],
+  "settings": {
+    "model": null,
+    "mode": "auto",
+    "unattended": true,
+    "wallet_budget": null,
+    "memory": false
+  },
+  "deposits": [],
+  "prompts": [],
+  "memories": [
+    {
+      "memory": {
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "text": "Likes tea\nWorks on a novel"
+      },
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "at": 1800000300000
+    },
+    {
+      "memory": {
+        "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+        "text": "Likes tea",
+        "unknown_field": "kept"
+      },
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "at": 1800000600000
+    }
+  ],
+  "chats": [],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 1
+    },
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 2
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 7
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 1
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 6,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 7,
+      "why": "unknown_home"
+    },
+    {
+      "seq": 8,
+      "why": "home_retired"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

@@ -250,6 +250,7 @@ async fn an_account_on_ask_is_asked() {
         send: Default::default(),
         unattended: false,
         wallet_budget: None,
+        memory: true,
         rest: Map::new(),
     };
     world.device.write(&world.backend, Body::Settings(settings));

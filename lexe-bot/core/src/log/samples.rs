@@ -58,6 +58,10 @@ struct Summary {
     /// The latest `deposit` record of each key host, the latest last.
     deposits: Vec<Value>,
     prompts: Vec<HomePrompt>,
+    /// Each home's latest `memory` record, as the model cut it. Absent
+    /// while there are none, as in the samples from before it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    memories: Vec<MemorySummary>,
     chats: Vec<ChatSummary>,
     pending: Vec<PendingSummary>,
     routines: Vec<RoutineSummary>,
@@ -78,6 +82,13 @@ struct Summary {
 struct HomePrompt {
     home: HomeId,
     prompt: Value,
+}
+
+#[derive(Serialize)]
+struct MemorySummary {
+    memory: Value,
+    writer: WriterId,
+    at: u64,
 }
 
 /// A chat that isn't deleted.
@@ -268,6 +279,14 @@ impl Sample {
             settings: model.settings().map(helpers::json),
             deposits: model.deposits().iter().map(helpers::json).collect(),
             prompts: prompts.collect(),
+            memories: model
+                .memories()
+                .map(|entry| MemorySummary {
+                    memory: helpers::json(&entry.memory),
+                    writer: entry.writer,
+                    at: entry.at,
+                })
+                .collect(),
             chats: chats.into_iter().map(|c| helpers::chat(model, c)).collect(),
             pending,
             routines: routines
@@ -632,7 +651,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 12] = [
+        pub(super) const RECORDS: [&str; 13] = [
             "home",
             "settings",
             "request",
@@ -643,6 +662,7 @@ mod test {
             "ack",
             "routine",
             "prompt",
+            "memory",
             "connection",
             "deposit",
         ];
@@ -681,6 +701,7 @@ mod test {
                 Body::Ack { .. } => "ack",
                 Body::Routine { .. } => "routine",
                 Body::Prompt(_) => "prompt",
+                Body::Memory(_) => "memory",
                 Body::Connection { .. } => "connection",
                 Body::Deposit(_) => "deposit",
                 Body::Unknown => "unknown",

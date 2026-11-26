@@ -66,6 +66,11 @@ pub mod samples;
 /// raises it when either changes.
 pub const REPLICA_VERSION: u32 = 1;
 
+/// The most bytes of a home's [`Memory`] that its readers keep: a longer
+/// text is cut to this, at a character's edge, and a writer that checks
+/// writes none longer.
+pub const MAX_MEMORY_LEN: usize = 8_000;
+
 /// A record's plaintext, as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -165,6 +170,10 @@ pub enum Body {
     /// From a home: the opening prompt and tool declarations a new chat on
     /// it starts from, written whenever they change. The latest wins.
     Prompt(Prompt),
+    /// From a device, or from the memory's home: what the agent keeps on
+    /// that home about the user, which a new chat there starts with. The
+    /// latest for a home wins.
+    Memory(Memory),
     /// From the connection's home: a connection as it is now. The latest
     /// for an id wins, and a disconnected one is final.
     Connection {
@@ -280,6 +289,15 @@ pub struct Settings {
     pub unattended: bool,
     /// Without one, the agent may not pay.
     pub wallet_budget: Option<Lossless<WalletBudget>>,
+    /// Whether a home's memory goes into its new chats, and its agent may
+    /// change it.
+    // compat: An older device's settings lack it, and are on, which
+    // serializes as before it existed.
+    #[serde(
+        default = "Settings::memory_default",
+        skip_serializing_if = "Settings::is_memory_default"
+    )]
+    pub memory: bool,
     /// Fields this version doesn't know, kept as they came.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -672,6 +690,18 @@ pub struct Prompt {
     pub tools: Vec<Value>,
 }
 
+/// What the agent keeps about the user on a home, from one chat for the
+/// next: who they are, what they work on, how they like things done.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Memory {
+    pub home: HomeId,
+    /// The whole text, empty once cleared.
+    pub text: String,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
 /// A value that a copy writes back as it was read. It holds `T` as this
 /// version reads it, and the JSON it was read from if `T` would write back
 /// something else, as for a kind or a field this version doesn't know.
@@ -691,6 +721,17 @@ impl Record {
             writer: self.writer,
             n: self.n,
         }
+    }
+}
+
+impl Settings {
+    /// `memory` as an older device's settings leave it: on.
+    fn memory_default() -> bool {
+        true
+    }
+
+    fn is_memory_default(memory: &bool) -> bool {
+        *memory
     }
 }
 
@@ -1050,6 +1091,7 @@ mod test {
                         }
                         .into(),
                     ),
+                    memory: false,
                     rest: Map::new(),
                 }),
                 json!({
@@ -1059,6 +1101,7 @@ mod test {
                     "send": "auto",
                     "unattended": true,
                     "wallet_budget": { "per_day_sat": 10_000 },
+                    "memory": false,
                 }),
             ),
             (
@@ -1186,6 +1229,18 @@ mod test {
                     "kind": "prompt",
                     "system": "You are helpful.",
                     "tools": [{ "type": "function" }],
+                }),
+            ),
+            (
+                Body::Memory(Memory {
+                    home: home(),
+                    text: "Likes tea".to_owned(),
+                    rest: Map::new(),
+                }),
+                json!({
+                    "kind": "memory",
+                    "home": "03".repeat(16),
+                    "text": "Likes tea",
                 }),
             ),
             (
@@ -1450,7 +1505,8 @@ mod test {
     }
 
     /// An older device's settings, which have no `send`, read as `ask`, and
-    /// a copy leaves it out, as does one of settings set to `ask`.
+    /// have memory on, and a copy leaves both out, as does one of settings
+    /// set to `ask`.
     #[test]
     fn settings_without_send_ask() {
         let older = json!({
@@ -1462,6 +1518,7 @@ mod test {
         let settings = serde_json::from_value::<Settings>(older.clone());
         let settings = settings.unwrap();
         assert_eq!(*settings.send, SendMode::Ask);
+        assert!(settings.memory);
         assert_eq!(serde_json::to_value(&settings).unwrap(), older);
 
         let mut asked = older.clone();
@@ -1512,6 +1569,14 @@ mod test {
         let mut later = blob_json();
         later["thumbnail"] = json!({ "hash": "07".repeat(32) });
         copy::<BlobRef>(&later);
+
+        let later = json!({
+            "kind": "memory",
+            "home": "03".repeat(16),
+            "text": "Likes tea",
+            "pinned": ["Likes tea"],
+        });
+        copy::<Body>(&later);
 
         let mut later = Value::Object(routine_json());
         later["schedule"] = json!({ "kind": "sunrise", "lat": 52 });

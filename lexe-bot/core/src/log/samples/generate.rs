@@ -24,9 +24,10 @@ use crate::{
     keys::{AgentSecret, HomeKey},
     log::{
         BlobRef, Connection, ConnectionProvider, ConnectionState, Deposit,
-        Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode,
-        Node, Outcome, Part, Payload, Prompt, Record, Request, Routine,
-        Schedule, Settings, Usage, WalletBudget, model::NotApplied,
+        Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
+        MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload, Prompt,
+        Record, Request, Routine, Schedule, Settings, Usage, WalletBudget,
+        model::NotApplied,
     },
 };
 
@@ -49,6 +50,7 @@ pub(super) fn logs() -> Vec<Log> {
         answers(),
         counts_and_unknowns(),
         signatures_and_epochs(),
+        memory(),
     ]
 }
 
@@ -1740,6 +1742,80 @@ fn signatures_and_epochs() -> Log {
     log
 }
 
+fn memory() -> Log {
+    let mut log = Log::new(
+        "memory",
+        "Each home's memory, a device's or the home's own, the latest \
+         winning, cut to its cap; and the settings' switch for it.",
+        0x07,
+    );
+    let cloud = log.cloud(cloud_home());
+    let mac = log.machine(machine_home(), 0x2c);
+    let old = log.machine(old_home(), 0x3c);
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let body = home(machine_home(), HomeKind::Machine, "Laptop", mac, false);
+    log.write(d1(), body, "And a machine home.");
+    let body = home(old_home(), HomeKind::Machine, "Old laptop", old, true);
+    log.write(d1(), body, "And a retired one.");
+    log.write(
+        d1(),
+        memory_body(cloud_home(), "Likes tea"),
+        "A device writes the cloud home's memory.",
+    );
+    log.write(
+        cloud_home(),
+        memory_body(cloud_home(), "Likes tea\nWorks on a novel"),
+        "The home writes its own, which wins.",
+    );
+    log.reject(
+        machine_home(),
+        memory_body(cloud_home(), "Likes coffee"),
+        Rejection::NotItsHome,
+        "Another home's is rejected.",
+    );
+    log.reject(
+        d1(),
+        memory_body(nobodys_home(), "Likes coffee"),
+        Rejection::UnknownHome,
+        "As is one for a home no home record names,",
+    );
+    log.reject(
+        d1(),
+        memory_body(old_home(), "Likes coffee"),
+        Rejection::HomeRetired,
+        "or for a retired home.",
+    );
+    let long = "a".repeat(MAX_MEMORY_LEN - 1) + "é, and more";
+    log.write(
+        d2(),
+        memory_body(machine_home(), &long),
+        "One over the cap, which readers cut at the last character that \
+         fits whole.",
+    );
+    log.edited(
+        machine_home(),
+        memory_body(machine_home(), "Likes tea"),
+        |json| json["body"]["unknown_field"] = json!("kept"),
+        Expect::Applied,
+        "The machine home's own, with a field no release knows.",
+    );
+    let Body::Settings(on) = settings(None, Mode::Auto, true, None) else {
+        unreachable!("Settings");
+    };
+    let off = Settings {
+        memory: false,
+        ..on
+    };
+    log.write(
+        d1(),
+        Body::Settings(off),
+        "Memory is turned off, which leaves the memories as they are.",
+    );
+    log
+}
+
 // --- Ids --- //
 
 fn d1() -> WriterId {
@@ -1831,6 +1907,15 @@ fn settings(
         unattended,
         wallet_budget: per_day_sat
             .map(|per_day_sat| WalletBudget { per_day_sat }.into()),
+        memory: true,
+        rest: Map::new(),
+    })
+}
+
+fn memory_body(home: HomeId, text: &str) -> Body {
+    Body::Memory(Memory {
+        home,
+        text: text.to_owned(),
         rest: Map::new(),
     })
 }

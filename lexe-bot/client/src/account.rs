@@ -1637,6 +1637,7 @@ impl AccountState {
                 send: send.into(),
                 unattended,
                 wallet_budget: None,
+                memory: true,
                 rest: Map::new(),
             };
         };

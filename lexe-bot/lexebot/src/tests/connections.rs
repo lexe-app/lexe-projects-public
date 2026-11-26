@@ -1208,6 +1208,7 @@ fn sends(send: SendMode) -> Body {
         send: send.into(),
         unattended: false,
         wallet_budget: None,
+        memory: true,
         rest: Default::default(),
     })
 }

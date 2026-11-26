@@ -25,6 +25,9 @@
 //! - A chat's `chat`, `node` and `head` records are its home's, and a routine's
 //!   and a connection's are its home's: another writer's are rejected. A home
 //!   is a writer some `home` record named.
+//! - A home's `memory` is a device's or that home's: another home's is
+//!   rejected, as is one for a home unknown or retired. A text longer than
+//!   [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
 //! - A connection's `disconnected` state is final: a later record for it is
 //!   rejected.
 //! - A home's key never changes: a `home` record that names another for a known
@@ -84,8 +87,9 @@ use lexe_crypto::ed25519;
 use crate::{
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
-        Body, Connection, Deposit, Home, Node, Payload, Prompt, Record,
-        RecordRef, Request, Routine, RoutineRun, Settings, SignedRecord,
+        Body, Connection, Deposit, Home, MAX_MEMORY_LEN, Memory, Node, Payload,
+        Prompt, Record, RecordRef, Request, Routine, RoutineRun, Settings,
+        SignedRecord,
     },
 };
 
@@ -115,6 +119,7 @@ pub struct Model {
     /// The occurrence of each routine last run.
     last_runs: BTreeMap<RoutineId, u64>,
     prompts: BTreeMap<HomeId, Prompt>,
+    memories: BTreeMap<HomeId, MemoryEntry>,
     connections: BTreeMap<ConnectionId, Connection>,
     /// Every request routed, by its name.
     requests: BTreeMap<RecordRef, RequestState>,
@@ -153,6 +158,17 @@ pub struct Entry {
     pub seq: u64,
     /// In log order.
     pub children: Vec<NodeId>,
+}
+
+/// A home's memory, as its latest `memory` record leaves it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MemoryEntry {
+    /// The record's, its text cut to [`MAX_MEMORY_LEN`].
+    pub memory: Memory,
+    /// A device, or the home.
+    pub writer: WriterId,
+    /// When it was written, in unix milliseconds by its writer's clock.
+    pub at: u64,
 }
 
 /// A request no record has answered yet.
@@ -248,7 +264,7 @@ pub enum Rejection {
     NotDevice,
     #[error("Only homes write this kind")]
     NotHome,
-    #[error("Not from the home of the chat or routine")]
+    #[error("Not from the home of the chat, routine or memory")]
     NotItsHome,
     #[error("No such home")]
     UnknownHome,
@@ -365,6 +381,7 @@ impl Model {
             routines: BTreeMap::new(),
             last_runs: BTreeMap::new(),
             prompts: BTreeMap::new(),
+            memories: BTreeMap::new(),
             connections: BTreeMap::new(),
             requests: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -575,6 +592,24 @@ impl Model {
             Body::Prompt(prompt) => {
                 let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
                 self.prompts.insert(home, prompt);
+                None
+            }
+            Body::Memory(mut memory) => {
+                let home = memory.home;
+                if self.home_of(writer).is_some_and(|its| its != home) {
+                    return Err(Rejection::NotItsHome);
+                }
+                match self.homes.get(&home) {
+                    None => return Err(Rejection::UnknownHome),
+                    Some(home) if home.retired =>
+                        return Err(Rejection::HomeRetired),
+                    Some(_) => (),
+                }
+                let len = memory.text.floor_char_boundary(MAX_MEMORY_LEN);
+                memory.text.truncate(len);
+                let at = record.at;
+                let entry = MemoryEntry { memory, writer, at };
+                self.memories.insert(home, entry);
                 None
             }
             Body::Connection { connection, re } => {
@@ -1100,6 +1135,16 @@ impl Model {
     /// What a new chat on `home` starts from.
     pub fn prompt(&self, home: &HomeId) -> Option<&Prompt> {
         self.prompts.get(home)
+    }
+
+    /// `home`'s memory, unless nobody wrote one.
+    pub fn memory(&self, home: &HomeId) -> Option<&MemoryEntry> {
+        self.memories.get(home)
+    }
+
+    /// Every home's memory.
+    pub fn memories(&self) -> impl Iterator<Item = &MemoryEntry> {
+        self.memories.values()
     }
 
     /// A connection as its latest record says, disconnected or not.
@@ -1939,6 +1984,59 @@ mod test {
         assert_eq!(retired.pk, pk);
     }
 
+    /// `home`'s memory of `text`.
+    fn memory_body(home: HomeId, text: &str) -> Body {
+        Body::Memory(Memory {
+            home,
+            text: text.to_owned(),
+            rest: Map::new(),
+        })
+    }
+
+    /// A home's memory is a device's or that home's, and the latest wins. A
+    /// text longer than the cap is cut to it, at a character's edge.
+    #[test]
+    fn a_memorys_writers() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let text = |model: &Model, home| {
+            model.memory(&home).map(|entry| entry.memory.text.clone())
+        };
+        assert_eq!(text(&log.model, home()), None);
+
+        log.ok(device(), memory_body(home(), "Likes tea"));
+        let entry = log.model.memory(&home()).unwrap();
+        assert_eq!(entry.writer, device());
+        log.ok(home(), memory_body(home(), "Likes tea\nWorks on a novel"));
+        let entry = log.model.memory(&home()).unwrap();
+        assert_eq!(entry.writer, WriterId::from(home()));
+        assert_eq!(entry.memory.text, "Likes tea\nWorks on a novel");
+
+        // Another home's, and one for a home unknown or retired, are
+        // rejected.
+        let theirs = memory_body(home(), "Likes coffee");
+        let rejection = log.rejects(other_home(), theirs);
+        assert_eq!(rejection, Rejection::NotItsHome);
+        let unknown = memory_body(third_home(), "Likes coffee");
+        let rejection = log.rejects(device(), unknown);
+        assert_eq!(rejection, Rejection::UnknownHome);
+        log.ok(device(), home_body(other_home(), true));
+        let retired = memory_body(other_home(), "Likes coffee");
+        let rejection = log.rejects(device(), retired);
+        assert_eq!(rejection, Rejection::HomeRetired);
+        assert_eq!(text(&log.model, other_home()), None);
+
+        // Cut at a character's edge: the last `é` would straddle the cap.
+        let long = "a".repeat(MAX_MEMORY_LEN - 1) + "é and more";
+        log.ok(device(), memory_body(home(), &long));
+        let cut = "a".repeat(MAX_MEMORY_LEN - 1);
+        assert_eq!(text(&log.model, home()), Some(cut));
+
+        log.ok(device(), memory_body(home(), ""));
+        assert_eq!(text(&log.model, home()), Some(String::new()));
+        assert_eq!(log.model.memories().count(), 1);
+    }
+
     /// Connection `id` of `home`, in `state`, answering `re`.
     fn connection_body(
         home: HomeId,
@@ -2174,6 +2272,7 @@ mod test {
                 send: Default::default(),
                 unattended: true,
                 wallet_budget: None,
+                memory: true,
                 rest: Map::new(),
             }),
             home_body(third_home(), false),
@@ -2559,6 +2658,7 @@ mod test {
             send: Default::default(),
             unattended: false,
             wallet_budget: None,
+            memory: true,
             rest: Map::new(),
         });
         let cases = vec![

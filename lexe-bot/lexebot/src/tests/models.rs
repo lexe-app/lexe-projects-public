@@ -21,6 +21,7 @@ fn settings(model: Option<&str>) -> Body {
         send: Default::default(),
         unattended: false,
         wallet_budget: None,
+        memory: true,
         rest: Map::new(),
     })
 }

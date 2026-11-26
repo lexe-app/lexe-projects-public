@@ -153,6 +153,7 @@ async fn unattended_off() {
             send: Default::default(),
             unattended,
             wallet_budget: None,
+            memory: true,
             rest: Map::new(),
         })
     };
@@ -288,6 +289,7 @@ async fn only_an_auto_routines_run_goes_ahead_unasked() {
         send: Default::default(),
         unattended: true,
         wallet_budget: None,
+        memory: true,
         rest: Map::new(),
     };
     world.device.write(&world.backend, Body::Settings(settings));

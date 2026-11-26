@@ -3772,6 +3772,7 @@ impl World {
                 send: Default::default(),
                 unattended: true,
                 wallet_budget: None,
+                memory: true,
                 rest: Map::new(),
             }),
         );
@@ -3937,6 +3938,7 @@ impl World {
             send: Default::default(),
             unattended: false,
             wallet_budget: None,
+            memory: true,
             rest: Map::new(),
         };
         self.write(self.device, saved, Body::Settings(settings));
@@ -3977,6 +3979,7 @@ impl World {
             send: Default::default(),
             unattended: true,
             wallet_budget: None,
+            memory: true,
             rest: Map::new(),
         };
         self.write(self.device, at, Body::Settings(settings));
@@ -4141,6 +4144,7 @@ impl World {
             send: SendMode::Auto.into(),
             unattended: false,
             wallet_budget: None,
+            memory: true,
             rest: Map::new(),
         };
         self.write(self.device, at, Body::Settings(settings));

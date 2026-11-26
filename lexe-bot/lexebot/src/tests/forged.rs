@@ -83,6 +83,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
             send: Default::default(),
             unattended: true,
             wallet_budget: None,
+            memory: true,
             rest: Map::new(),
         }),
         request(
@@ -177,6 +178,7 @@ async fn a_forged_send_changes_no_gate() {
             send: send.into(),
             unattended: false,
             wallet_budget: None,
+            memory: true,
             rest: Map::new(),
         })
     };
