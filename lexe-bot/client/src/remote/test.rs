@@ -447,8 +447,9 @@ struct FakeLink {
 struct MailFlow {
     purpose: MailPurpose,
     email: String,
-    /// `None` where a notice went in its place, so that no code redeems it.
-    code: Option<String>,
+    /// The codes mailed in it, the newest last, any of which redeems it;
+    /// none where notices went in their place.
+    codes: Vec<String>,
     /// The wrong codes it takes before it ends; none once used or expired.
     tries: u32,
 }
@@ -916,7 +917,7 @@ impl Servers {
         self.check_invite(request.invite.as_ref())?;
         let email = normalized(&request.email)?;
         let taken = self.email_account(&email).is_some();
-        self.mail(MailPurpose::SignUp, email, taken)
+        self.mail(MailPurpose::SignUp, email, taken, request.flow)
     }
 
     /// Mails a sign-in code, once the password is the account's.
@@ -924,18 +925,19 @@ impl Servers {
         let request = parse::<LoginCodeRequest>(body)?;
         let (number, email) =
             self.login(&request.email, &request.auth_secret)?;
-        self.mail(MailPurpose::SignIn(number), email, false)
+        self.mail(MailPurpose::SignIn(number), email, false, request.flow)
     }
 
     fn email_code(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
         let number = bot_account(bearer)?;
-        let email = normalized(&parse::<EmailRequest>(body)?.email)?;
+        let request = parse::<EmailRequest>(body)?;
+        let email = normalized(&request.email)?;
         if self.accounts[&number].email.as_ref() == Some(&email) {
             let kind = BotErrorKind::Rejection;
             return Err(refused(400, kind, "That's your email already"));
         }
         let taken = self.email_account(&email).is_some();
-        self.mail(MailPurpose::SetEmail(number), email, taken)
+        self.mail(MailPurpose::SetEmail(number), email, taken, request.flow)
     }
 
     fn set_email(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
@@ -1016,13 +1018,15 @@ impl Servers {
     }
 
     /// Mails a code for `purpose` to `email`, or where it is `taken` a
-    /// notice in its place: its flow either way. `RateLimited` while
-    /// `mail_limited`.
+    /// notice in its place: in `flow`, if it is live and for the same
+    /// purpose and address, else in a new one. Its flow either way.
+    /// `RateLimited` while `mail_limited`.
     fn mail(
         &mut self,
         purpose: MailPurpose,
         email: String,
         taken: bool,
+        flow: Option<String>,
     ) -> Answer {
         if self.mail_limited {
             let kind = BotErrorKind::RateLimited;
@@ -1035,14 +1039,28 @@ impl Servers {
         // As on staging, the mail to example.com's addresses is kept.
         let mail_kept = email.to_lowercase().ends_with("@example.com");
         self.mailbox.push((email.clone(), code.clone()));
-        let flow = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
-        let mail_flow = MailFlow {
-            purpose,
-            email,
-            code,
-            tries: 5,
-        };
-        self.mail_flows.insert(flow.clone(), mail_flow);
+        let live = flow.filter(|flow| {
+            self.mail_flows.get(flow).is_some_and(|flow| {
+                flow.purpose == purpose && flow.email == email && flow.tries > 0
+            })
+        });
+        let flow = live.unwrap_or_else(|| {
+            let flow = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
+            let mail_flow = MailFlow {
+                purpose,
+                email,
+                codes: Vec::new(),
+                tries: 5,
+            };
+            self.mail_flows.insert(flow.clone(), mail_flow);
+            flow
+        });
+        // As lexe.bot's, a flow holds its newest three codes.
+        let codes = &mut self.mail_flows.get_mut(&flow).unwrap().codes;
+        codes.extend(code);
+        if codes.len() > 3 {
+            codes.remove(0);
+        }
         Ok(json!(FlowResponse { flow, mail_kept }))
     }
 
@@ -1063,7 +1081,11 @@ impl Servers {
             let code = code.chars().filter(|c| *c != '-' && !c.is_whitespace());
             code.collect::<String>().to_lowercase()
         };
-        if flow.code.as_deref().map(bare) != Some(bare(&mailed.code)) {
+        if !flow
+            .codes
+            .iter()
+            .any(|code| bare(code) == bare(&mailed.code))
+        {
             flow.tries -= 1;
             return Err(bad());
         }
@@ -8817,6 +8839,72 @@ async fn mails_an_email_code_again() {
     client.dispatch(confirm(&platform.servers().code_for(EMAIL)));
     watch
         .until("set", |w| email_of(w) == Some(Some(EMAIL)))
+        .await;
+}
+
+/// Each resend names the flow it holds, which mails another code in it, so
+/// that the code mailed before still works: a sign-up's, a sign-in's and a
+/// new email's.
+#[tokio::test]
+async fn resends_in_the_same_flow() {
+    const OTHER: &str = "other@example.com";
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    // Mails `to` again by `intent`, in the same flow: the code before.
+    let resend = async |intent: Intent, to: &str| {
+        let first = platform.servers().code_for(to);
+        let (flows, mailed) = {
+            let servers = platform.servers();
+            (servers.mail_flows.len(), servers.mailbox.len())
+        };
+        client.dispatch(intent);
+        until_mailed(&platform, mailed + 1).await;
+        assert_eq!(platform.servers().mail_flows.len(), flows);
+        first
+    };
+
+    client.dispatch(sign_up_with(EMAIL));
+    let task = CodeTask::SignUp;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    let first = resend(Intent::ResendCode, EMAIL).await;
+    client.dispatch(enter_code(&first));
+    watch
+        .until("the recovery code", |w| {
+            matches!(w.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    client.dispatch(sign_in_as(EMAIL, PASSWORD));
+    let task = CodeTask::SignIn;
+    watch.until("awaiting", awaiting(task, EMAIL, None)).await;
+    let first = resend(Intent::ResendCode, EMAIL).await;
+    client.dispatch(enter_code(&first));
+    watch.until("signed in", Watch::ready).await;
+
+    client.dispatch(Intent::SetEmail {
+        email: OTHER.to_owned(),
+    });
+    watch
+        .until("awaiting", |w| match &w.session {
+            Some(SessionView::Ready { account }) => matches!(
+                account.email_change,
+                Some(EmailChange::AwaitingCode { .. })
+            ),
+            _ => false,
+        })
+        .await;
+    let first = resend(Intent::ResendEmailCode, OTHER).await;
+    client.dispatch(Intent::ConfirmEmail {
+        code: Secret::new(first),
+        password: Secret::new(PASSWORD),
+    });
+    watch
+        .until("set", |w| email_of(w) == Some(Some(OTHER)))
         .await;
 }
 

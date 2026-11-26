@@ -61,8 +61,8 @@ pub enum Intent {
         /// As typed: case, spaces and dashes don't matter.
         code: Secret,
     },
-    /// Mails a new code, in place of the last, while the session is
-    /// `awaiting_code`.
+    /// Mails another code, while the session is `awaiting_code`. Those
+    /// mailed before still work, until their flow ends.
     ResendCode,
     /// Gives up on the code, while the session is `awaiting_code`: it is
     /// then `signed_out`.
@@ -101,8 +101,9 @@ pub enum Intent {
         code: Secret,
         password: Secret,
     },
-    /// Mails a new code to the address that `set_email` mailed, in place of
-    /// the last, while the account's `email_change` is `awaiting_code`.
+    /// Mails another code to the address that `set_email` mailed, as
+    /// `resend_code` does, while the account's `email_change` is
+    /// `awaiting_code`.
     ResendEmailCode,
     /// Forgets an `email_change` that awaits its code or was refused.
     CancelEmailChange,

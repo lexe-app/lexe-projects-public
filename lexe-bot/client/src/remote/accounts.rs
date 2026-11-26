@@ -853,18 +853,20 @@ impl Ctx {
         Ok((account, keys))
     }
 
-    /// Mails a new code in place of the last, which may have expired.
+    /// Mails another code in the same flow, so that one mailed before still
+    /// works, or in a new flow, if the last has ended.
     async fn resend_code(&self) {
         let Some(mut awaiting) = self.take_awaiting() else {
             return;
         };
         let email = awaiting.email.clone();
+        let flow = Some(awaiting.mailed.flow.clone());
         let mailed = match &awaiting.attempt {
             CodeAttempt::SignUp(attempt) => {
                 let request = SignupCodeRequest {
                     email,
                     invite: attempt.unfinished.invite.clone(),
-                    flow: None,
+                    flow,
                 };
                 self.bot
                     .post::<_, FlowResponse>("/signup/code", &request, None)
@@ -874,7 +876,7 @@ impl Ctx {
                 let request = LoginCodeRequest {
                     email,
                     auth_secret: stretched.auth(),
-                    flow: None,
+                    flow,
                 };
                 self.bot
                     .post::<_, FlowResponse>("/login/code", &request, None)
@@ -1555,8 +1557,8 @@ impl Ctx {
         ctx.update_account(|account| account.email_change = Some(change));
     }
 
-    /// Mails a new code to the address that `set_email` mailed, in place of
-    /// the last, which may have expired. A refusal leaves the last.
+    /// Mails another code to the address that `set_email` mailed, as
+    /// `resend_code` does. A refusal leaves the last.
     async fn resend_email_code(&self) {
         let Some(me) = self.lock().unlocked.clone() else {
             return;
@@ -1567,7 +1569,7 @@ impl Ctx {
         };
         let request = EmailRequest {
             email: flow.email.clone(),
-            flow: None,
+            flow: Some(flow.mailed.flow.clone()),
         };
         let mailed = async {
             let token = ctx.token().await?;
