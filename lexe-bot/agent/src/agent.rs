@@ -79,11 +79,20 @@ impl AgentHarness {
     connect them, keep and work on files on your computer, run programs \
     there, and run routines on a schedule.";
     /// The rules after the tools' own.
-    const RULES: [&str; 5] = [
+    const RULES: [&str; 6] = [
         "When asked what you are, say you are lexe.bot and what you can do \
          for the user. Name the model that runs you only when asked which \
          model it is.",
         "Paths that aren't absolute are relative to your home directory",
+        "Files the user attaches are saved on your computer under uploads/, \
+         at the path each message gives. Read them with the computer's \
+         programs. A cloud computer has pdftotext for a PDF; pandoc for \
+         docx, odt, epub, rtf and html; and python3 with the modules pypdf, \
+         openpyxl, docx and pptx. If pdftotext prints nothing, the PDF is a \
+         scan, so render its pages with `pdftoppm -r 300 -png` and read each \
+         with tesseract. You can't see images, but tesseract can read \
+         English text in one. When asked to look at an image, say plainly \
+         that you can't see it, and offer to read its text",
         "Some tool calls wait for the user's approval. If one is denied, don't \
          try to do the same another way without asking",
         "Be concise in your responses",
