@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::view::{
-    ApprovalMode, CodeTask, ConnectionProvider, Grant, NwcWallet, PayMethod,
-    ScheduleView, SendMode,
+    ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, Grant,
+    NwcWallet, PayMethod, ScheduleView, SendMode,
 };
 
 /// Something the user did, tagged by its `kind`. Ids are those the views
@@ -144,18 +144,25 @@ pub enum Intent {
         /// A new chat's model, from `models`; none for the default. An
         /// existing chat keeps its own: `set_model` changes it.
         model: Option<String>,
+        /// The files it carries, each as `attach` answered, or as a block
+        /// or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
+        /// message with files may have no text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        attachments: Vec<AttachmentView>,
     },
     /// Interrupts the chat's turn.
     Stop {
         chat: String,
     },
-    /// Rewinds to just before user message `node`, and puts its text back
-    /// in the composer.
+    /// Rewinds to just before user message `node`, and puts its text and
+    /// files back in the composer.
     Rewind {
         chat: String,
         node: String,
     },
-    /// Sends `text` in place of user message `node`, as a new branch.
+    /// Sends `text` in place of user message `node`, as a new branch, with
+    /// the message's files.
     Edit {
         chat: String,
         node: String,

@@ -68,6 +68,7 @@ fn send(chat: Option<ChatId>) -> Intent {
         chat: chat.map(|chat| chat.to_string()),
         text: "Waits".to_owned(),
         model: None,
+        attachments: Vec::new(),
     }
 }
 

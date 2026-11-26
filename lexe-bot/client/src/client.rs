@@ -802,9 +802,15 @@ impl State {
                     return Vec::new();
                 };
                 let unsent = match &intent {
-                    Intent::Send { chat, text, .. } => Some(Update::Unsent {
+                    Intent::Send {
+                        chat,
+                        text,
+                        attachments,
+                        ..
+                    } => Some(Update::Unsent {
                         chat: chat.clone(),
                         text: text.clone(),
+                        attachments: attachments.clone(),
                     }),
                     _ => None,
                 };
@@ -1018,7 +1024,8 @@ impl Account {
         if matches!(intent, Intent::Focus { .. } | Intent::Send { .. }) {
             state.arm_typing();
         }
-        // A rewind's text for its composer, unless the rewind is refused.
+        // A rewind's text and files for its composer, unless the rewind is
+        // refused.
         let mut composer = None;
         let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
@@ -1029,7 +1036,9 @@ impl Account {
                 chat: None,
                 text,
                 model,
+                attachments,
             } => {
+                let attachments = state.blob_refs(None, attachments)?;
                 let chat = ChatId::from_rng(&mut SysRng::new());
                 let home = state.new_chat_home().ok_or_else(|| {
                     ErrorView::new(
@@ -1040,7 +1049,7 @@ impl Account {
                 let request = Request::NewChat {
                     chat,
                     text,
-                    attachments: Vec::new(),
+                    attachments,
                     model: model.map(ModelId),
                 };
                 (home, None, request)
@@ -1048,10 +1057,11 @@ impl Account {
             Intent::Send {
                 chat: Some(chat),
                 text,
+                attachments,
                 ..
             } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
-                let attachments = Vec::new();
+                let attachments = state.blob_refs(Some(chat), attachments)?;
                 (home, Some(chat), Request::Send { text, attachments })
             }
             Intent::Stop { chat } => {
@@ -1063,22 +1073,33 @@ impl Account {
             Intent::Rewind { chat, node } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.user_node(&node)?;
-                let Payload::User { text, .. } = &node.payload else {
+                let Payload::User {
+                    text, attachments, ..
+                } = &node.payload
+                else {
                     unreachable!("A user node");
                 };
                 composer = Some(Update::Composer {
                     chat: chat.to_string(),
                     text: text.clone(),
+                    attachments: attachments
+                        .iter()
+                        .map(AttachmentView::of)
+                        .collect(),
                 });
                 let head = node.parent;
                 (home, Some(chat), Request::SetHead { head })
             }
             Intent::Edit { chat, node, text } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
+                let node = state.user_node(&node)?;
+                let Payload::User { attachments, .. } = &node.payload else {
+                    unreachable!("A user node");
+                };
                 let request = Request::Edit {
-                    node: state.user_node(&node)?.id,
+                    node: node.id,
                     text,
-                    attachments: Vec::new(),
+                    attachments: attachments.clone(),
                 };
                 (home, Some(chat), request)
             }

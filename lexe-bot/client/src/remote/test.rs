@@ -3648,6 +3648,7 @@ async fn signs_out_once_the_device_is_clear() {
         chat: None,
         text: "Too late".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     let early = watch.until("signed out early", signed_out(false));
     let early = tokio::time::timeout(Duration::from_millis(300), early);
@@ -4190,6 +4191,7 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
                 chat: None,
                 text,
                 model: None,
+                attachments: Vec::new(),
             }]
         }),
         ("/v1/credits", |_| vec![Intent::OpenCredits]),
@@ -4357,6 +4359,7 @@ async fn stops_on_a_log_of_another_epoch() {
                 chat: None,
                 text: "Unsent".to_owned(),
                 model: None,
+                attachments: Vec::new(),
             });
         }
         watch.until("told", |w| told(w, Outdated::RESET)).await;
@@ -4418,6 +4421,7 @@ async fn an_empty_replica_takes_the_epoch_it_reads() {
             chat: None,
             text: text.to_owned(),
             model: None,
+            attachments: Vec::new(),
         })
     };
     send(&client, "Before");
@@ -4715,6 +4719,7 @@ async fn wakes_again_for_a_send_once_lexe_bot_is_back() {
                 chat: None,
                 text: "Hi".to_owned(),
                 model: None,
+                attachments: Vec::new(),
             },
             false => Intent::Wake {
                 home: home.to_string(),
@@ -5858,11 +5863,13 @@ async fn a_turn_wakes_its_home() {
                 chat: None,
                 text: "New".to_owned(),
                 model: None,
+                attachments: Vec::new(),
             },
             1 => Intent::Send {
                 chat: Some(chat),
                 text: "More".to_owned(),
                 model: None,
+                attachments: Vec::new(),
             },
             2 => Intent::Edit {
                 chat,
@@ -5908,6 +5915,7 @@ async fn a_send_wakes_its_home_once_the_account_may_spend() {
         chat: None,
         text: text.to_owned(),
         model: None,
+        attachments: Vec::new(),
     };
 
     client.dispatch(send("Hi"));
@@ -5946,6 +5954,7 @@ async fn a_send_that_finds_credit_wakes_once() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     provisioned(&platform, 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -5975,6 +5984,7 @@ async fn a_send_joins_the_wake_under_way() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
     platform.servers().hold_wakes = false;
@@ -6922,6 +6932,7 @@ async fn runs_out_of_credit() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     log_holds(&platform, number, 2).await;
     writer.answer(&mut platform.servers(), home);
@@ -7188,6 +7199,7 @@ async fn a_kept_credit_wakes_nothing() {
             chat: None,
             text: "Hi".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
         {
@@ -9940,6 +9952,7 @@ async fn syncs_a_chat_across_devices() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     watch
         .until("the send", |w| {
@@ -9975,6 +9988,7 @@ async fn syncs_a_chat_across_devices() {
         chat: Some(chat),
         text: "From elsewhere".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     log_holds(&platform, number, 7).await;
     writer.answer(&mut platform.servers(), home);
@@ -10032,6 +10046,7 @@ async fn stays_refused_across_a_restart() {
             chat: None,
             text: text.to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
     }
     let offline =
@@ -10243,6 +10258,7 @@ async fn keeps_the_outbox_across_a_restart() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     let offline =
         |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
@@ -10281,6 +10297,7 @@ async fn rebuilds_a_replica_a_newer_build_stamped() {
             chat: None,
             text: text.to_owned(),
             model: None,
+            attachments: Vec::new(),
         })
     };
     send("Sent");
@@ -10342,6 +10359,7 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     // The replica takes the send once the live log echoes it, after the
     // server has it.
@@ -10589,6 +10607,7 @@ async fn a_restored_phone_is_another_device() {
         chat: None,
         text: "Unsent".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     let offline =
         |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
@@ -10634,6 +10653,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
             chat: None,
             text: text.to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
     }
     // The records the outbox's index names, if it is kept.
@@ -10682,6 +10702,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
         chat: None,
         text: "Fresh".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     let sent = |model: &Model| model.next_n(&device) == 1;
     poll_until("fresh record", async || {
@@ -10711,6 +10732,7 @@ async fn chats_before_its_home_syncs() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     let asked = || {
         client.inner().read(|state| {
@@ -10792,6 +10814,7 @@ async fn an_accounts_tasks_end_with_it() {
         chat: None,
         text: "For the first".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     client.dispatch(Intent::SignOut);
@@ -10825,6 +10848,7 @@ async fn an_accounts_tasks_end_with_it() {
         chat: None,
         text: "For the second".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     // A refused send fails here with its reason.
     watch
@@ -10971,6 +10995,7 @@ async fn sends_a_write_once_stored() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     watch.until("the error", |w| !w.errors.is_empty()).await;
     assert!(
@@ -11005,6 +11030,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     watch.until("not stored", |w| !w.errors.is_empty()).await;
 
@@ -11052,6 +11078,7 @@ async fn refuses_a_log_past_the_limit() {
         chat: None,
         text: "Long ".repeat(1000),
         model: None,
+        attachments: Vec::new(),
     });
     let refused = |w: &Watch| match w.sync() {
         Some(SyncState::Refused { error }) => error.message.contains("4096"),
@@ -12027,6 +12054,7 @@ async fn a_send_during_a_read_makes_a_computer() {
         chat: None,
         text: "Hi".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
     {
@@ -12828,6 +12856,7 @@ async fn sends_typing_once_per_focus_or_send() {
         chat: id.clone(),
         text: "Sent".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     typing();
     typing();
@@ -13329,6 +13358,7 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
         chat: None,
         text: text.to_owned(),
         model: None,
+        attachments: Vec::new(),
     };
     client.dispatch(send("Synced"));
     watch.until("a chat", |w| w.chats.len() == 1).await;
@@ -13433,6 +13463,7 @@ async fn fail_a_clear(
         chat: None,
         text: "The other's".to_owned(),
         model: None,
+        attachments: Vec::new(),
     });
     watch.until("its chat", |w| w.chats.len() == 1).await;
     log_holds(platform, other, 2).await;

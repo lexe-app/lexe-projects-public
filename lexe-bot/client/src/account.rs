@@ -16,11 +16,15 @@ use lexe_bot_core::{
         Payment, Period, PlanCheckoutRequest, PlanStatus, TopUpRequest,
         WalletStatus,
     },
-    ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
+    ids::{
+        BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
+        WriterId,
+    },
     log::{
-        Body, Deposit, Home, HomeKind as LogHomeKind, Lossless, MAX_MEMORY_LEN,
-        Memory, Mode, Node, Outcome, Payload, Record, RecordRef, Request,
-        Routine, Schedule, SendMode as LogSendMode, Settings, SignedRecord,
+        BlobRef, Body, Deposit, Home, HomeKind as LogHomeKind, Lossless,
+        MAX_ATTACHMENTS, MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Payload,
+        Record, RecordRef, Request, Routine, Schedule, SendMode as LogSendMode,
+        Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
@@ -45,12 +49,12 @@ use crate::{
     markdown::{MarkdownStream, MdBlock},
     update::Update,
     view::{
-        AllowanceView, ApprovalMode, CanView, ChatSummary, ChatView,
-        ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
-        CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
-        DeletionState, DeletionView, DepositView, DiskView, DrawnFrom,
-        EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
-        HomeState, HomeUpdate, HomeView, MemoryAuthor, MemoryChange,
+        AllowanceView, ApprovalMode, AttachmentView, CanView, ChatSummary,
+        ChatView, ComebackView, ComputerView, ConnectBy, ConnectState,
+        ConnectView, CreditEntryView, CreditHistoryView, CreditKind,
+        CreditsView, DeletionState, DeletionView, DepositView, DiskView,
+        DrawnFrom, EarlierDepositView, ErrorKind, ErrorView, HaltView,
+        HomeKind, HomeState, HomeUpdate, HomeView, MemoryAuthor, MemoryChange,
         MemoryView, MissedView, ModelView, NextComputer, NotKeptReason,
         OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
         PeriodView, PlanAction, PlanRenewal, PlanState, PlanView, PortalView,
@@ -370,17 +374,25 @@ fn awaits_answer(request: &Request) -> bool {
     request.is_turn() || matches!(request, Request::Approve { .. })
 }
 
-/// The text of a send in `body`, for the composer it came from.
+/// The text and files of a send in `body`, for the composer it came from.
 fn unsent(body: Body) -> Option<Update> {
     let Body::Request { chat, request, .. } = body else {
         return None;
     };
-    let (chat, text) = match request {
-        Request::Send { text, .. } => (chat.map(|c| c.to_string()), text),
-        Request::NewChat { text, .. } => (None, text),
+    let (chat, text, attachments) = match request {
+        Request::Send { text, attachments } =>
+            (chat.map(|c| c.to_string()), text, attachments),
+        Request::NewChat {
+            text, attachments, ..
+        } => (None, text, attachments),
         _ => return None,
     };
-    Some(Update::Unsent { chat, text })
+    let attachments = attachments.iter().map(AttachmentView::of).collect();
+    Some(Update::Unsent {
+        chat,
+        text,
+        attachments,
+    })
 }
 
 /// What a record of this device's does, for an error about it: a message
@@ -388,10 +400,16 @@ fn unsent(body: Body) -> Option<Update> {
 pub(crate) fn describe(body: &Body) -> String {
     let what = match body {
         Body::Request { request, .. } => match request {
-            Request::NewChat { text, .. }
-            | Request::Send { text, .. }
-            | Request::Edit { text, .. } =>
-                return format!("“{}”", helpers::pending_title(text)),
+            Request::NewChat {
+                text, attachments, ..
+            }
+            | Request::Send { text, attachments }
+            | Request::Edit {
+                text, attachments, ..
+            } => {
+                let title = helpers::pending_title(text, attachments);
+                return format!("“{title}”");
+            }
             Request::SetHead { .. } => "the rewind",
             Request::Regenerate { .. } => "the new answer",
             Request::Fork { .. } => "the fork",
@@ -1501,6 +1519,44 @@ impl AccountState {
         }
     }
 
+    /// What a message to `chat`, or to a new chat, carries of
+    /// `attachments`: each as a message of the chat's carried it, if one
+    /// did, so that it keeps what a later version wrote in it.
+    pub fn blob_refs(
+        &self,
+        chat: Option<ChatId>,
+        attachments: Vec<AttachmentView>,
+    ) -> Result<Vec<BlobRef>, ErrorView> {
+        if attachments.len() > MAX_ATTACHMENTS {
+            return Err(ErrorView::too_many_files());
+        }
+        let carried = chat.and_then(|chat| self.model.chat(&chat));
+        let carried = carried.into_iter().flat_map(|chat| &chat.nodes);
+        let carried = carried
+            .filter_map(|node| match &self.model.node(node)?.node.payload {
+                Payload::User { attachments, .. } => Some(attachments),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        attachments
+            .into_iter()
+            .map(|view| {
+                let shown = |blob: &&BlobRef| AttachmentView::of(blob) == view;
+                if let Some(blob) = carried.iter().copied().find(shown) {
+                    return Ok(blob.clone());
+                }
+                Ok(BlobRef {
+                    hash: helpers::parse_id::<BlobHash>(&view.hash)?,
+                    name: view.name,
+                    media_type: view.media_type,
+                    size: view.size,
+                    rest: Map::new(),
+                })
+            })
+            .collect()
+    }
+
     /// The newest node under `node` in `chat`, following the newest child.
     pub fn newest_leaf(&self, chat: ChatId, node: NodeId) -> NodeId {
         let mut leaf = node;
@@ -1536,8 +1592,12 @@ impl AccountState {
             .collect::<Vec<_>>();
         let requested = self.unanswered().filter_map(|asked| {
             let (chat, title) = match asked.request {
-                Request::NewChat { chat, text, .. } =>
-                    (chat, helpers::pending_title(text)),
+                Request::NewChat {
+                    chat,
+                    text,
+                    attachments,
+                    ..
+                } => (chat, helpers::pending_title(text, attachments)),
                 Request::Fork { chat, .. } => (chat, "Fork".to_owned()),
                 _ => return None,
             };
@@ -1584,9 +1644,14 @@ impl AccountState {
         let (title, model) =
             self.unanswered().find_map(|asked| match asked.request {
                 Request::NewChat {
-                    chat, text, model, ..
-                } if *chat == id =>
-                    Some((helpers::pending_title(text), model.clone())),
+                    chat,
+                    text,
+                    attachments,
+                    model,
+                } if *chat == id => {
+                    let title = helpers::pending_title(text, attachments);
+                    Some((title, model.clone()))
+                }
                 Request::Fork { chat, .. } if *chat == id =>
                     Some(("Fork".to_owned(), None)),
                 _ => None,
@@ -3011,9 +3076,15 @@ mod helpers {
         }
     }
 
-    /// A pending chat's title: its first message's first line, shortened.
-    pub(super) fn pending_title(text: &str) -> String {
+    /// A pending chat's title: its first message's first line, shortened,
+    /// or, for a message of files alone, its first file's name.
+    pub(super) fn pending_title(text: &str, attachments: &[BlobRef]) -> String {
         let line = text.lines().next().unwrap_or_default().trim();
+        let file = attachments.first().and_then(|blob| blob.name.as_deref());
+        let line = match line.is_empty() {
+            true => file.unwrap_or_default().trim(),
+            false => line,
+        };
         match line.char_indices().nth(PENDING_TITLE_LEN) {
             Some((end, _)) => format!("{}…", &line[..end]),
             None => line.to_owned(),

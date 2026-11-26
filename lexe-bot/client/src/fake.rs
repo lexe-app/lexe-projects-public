@@ -41,8 +41,8 @@
 //!   A `disconnect` is answered at once: Google's revoked, Microsoft's not.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
 //!   (`files`); "Work laptop" shows none.
-//! - A file attached is sealed and kept in memory at once, and downloads
-//!   again from there.
+//! - A file attached is sealed and kept in memory at once, and downloads again
+//!   from there. A message's files go into its node, as a home writes them.
 //! - Asking for a reset by email answers at once. The mailed links' tokens are
 //!   fixed: [`RESET_LINK`] resets the account, which keeps its number, email,
 //!   plan and credit, and shows a new recovery code; [`RESET_FAILS_LINK`] fails
@@ -73,10 +73,10 @@ use lexe_bot_core::{
     },
     keys::{BotSeed, HomeKey},
     log::{
-        Body, Connection, ConnectionProvider, ConnectionState, Deposit, Gate,
-        GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost, Memory, Mode,
-        Node, Outcome, Part, Payload, Record, RecordRef, Request, Routine,
-        RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
+        BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
+        Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
+        Memory, Mode, Node, Outcome, Part, Payload, Record, RecordRef, Request,
+        Routine, RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
     release::{Commit, Release},
@@ -3101,7 +3101,12 @@ impl Ctx {
             _ => false,
         };
         let text = match pending.request {
-            Request::NewChat { text, model, .. } => {
+            Request::NewChat {
+                text,
+                attachments,
+                model,
+                ..
+            } => {
                 self.write(
                     home,
                     Body::Chat {
@@ -3112,14 +3117,18 @@ impl Ctx {
                         re: None,
                     },
                 );
-                self.user_node(home, chat, re, &text);
+                self.user_node(home, chat, re, &text, attachments);
                 text
             }
-            Request::Send { text, .. } => {
-                self.user_node(home, chat, re, &text);
+            Request::Send { text, attachments } => {
+                self.user_node(home, chat, re, &text, attachments);
                 text
             }
-            Request::Edit { node, text, .. } => {
+            Request::Edit {
+                node,
+                text,
+                attachments,
+            } => {
                 let parent = self.with_model(home, |model| {
                     model.node(&node).and_then(|entry| entry.node.parent)
                 });
@@ -3131,7 +3140,7 @@ impl Ctx {
                         re: None,
                     },
                 );
-                self.user_node(home, chat, re, &text);
+                self.user_node(home, chat, re, &text, attachments);
                 text
             }
             Request::Regenerate { node } => {
@@ -3443,10 +3452,17 @@ impl Ctx {
         true
     }
 
-    fn user_node(&self, home: HomeId, chat: ChatId, re: RecordRef, text: &str) {
+    fn user_node(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        re: RecordRef,
+        text: &str,
+        attachments: Vec<BlobRef>,
+    ) {
         let payload = Payload::User {
             text: text.to_owned(),
-            attachments: Vec::new(),
+            attachments,
             author: re.writer,
             from: Some(re),
         };
@@ -5303,7 +5319,7 @@ mod test {
     };
 
     use futures_util::StreamExt;
-    use lexe_bot_core::seal;
+    use lexe_bot_core::{log::MAX_ATTACHMENTS, seal};
     use tokio::{runtime::Handle, time::timeout};
 
     use super::*;
@@ -5346,8 +5362,8 @@ mod test {
     struct Ui {
         mirror: Mirror,
         updates: Updates,
-        composer: Option<(String, String)>,
-        unsent: Option<(Option<String>, String)>,
+        composer: Option<(String, String, Vec<AttachmentView>)>,
+        unsent: Option<(Option<String>, String, Vec<AttachmentView>)>,
         errors: Vec<ErrorView>,
     }
 
@@ -5454,10 +5470,16 @@ mod test {
             let json = serde_json::to_string(&update).unwrap();
             let update = serde_json::from_str::<Update>(&json).unwrap();
             match update {
-                Update::Composer { chat, text } =>
-                    self.composer = Some((chat, text)),
-                Update::Unsent { chat, text } =>
-                    self.unsent = Some((chat, text)),
+                Update::Composer {
+                    chat,
+                    text,
+                    attachments,
+                } => self.composer = Some((chat, text, attachments)),
+                Update::Unsent {
+                    chat,
+                    text,
+                    attachments,
+                } => self.unsent = Some((chat, text, attachments)),
                 Update::Error { error } => self.errors.push(error),
                 Update::PasswordChanged { .. } => (),
                 update => self.mirror.apply(update),
@@ -6467,6 +6489,7 @@ mod test {
             chat: None,
             text: "Find Acme's invoice in my mail".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         let waiting = Some(OfferState::Waiting);
         ui.until("the offer", |m| offer_state(m) == waiting).await;
@@ -6499,6 +6522,7 @@ mod test {
             chat: Some(ui.mirror.chat.as_ref().expect("Open").id.clone()),
             text: "Never mind that".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         let moved = Some(OfferState::MovedOn);
         ui.until("moved on", |m| offer_state(m) == moved).await;
@@ -6521,6 +6545,7 @@ mod test {
             chat: None,
             text: "What's on my calendar tomorrow?".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         let calendar = |m: &Mirror| {
             m.blocks.iter().any(|block| {
@@ -7075,6 +7100,7 @@ mod test {
                 chat: None,
                 text: "Hi".to_owned(),
                 model: None,
+                attachments: Vec::new(),
             });
             let pending = |m: &Mirror| {
                 has(m, |b| matches!(b, BlockContent::PendingSend { .. }))
@@ -7186,6 +7212,7 @@ mod test {
             chat: None,
             text: "Hi".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         ui.until("out of credit", |m| {
             has(m, |b| {
@@ -7479,6 +7506,7 @@ mod test {
             chat: None,
             text: "Hi".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         let words = ErrorView::no_credit(Some(WhyOut::NoPlan)).message;
         ui.until("out of credit", |m| {
@@ -7792,6 +7820,7 @@ mod test {
             chat: None,
             text: "A quick one".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         ui.until("the new chat", |m| m.chat.is_some()).await;
         let chat = ui.mirror.chat.as_ref().unwrap().id.clone();
@@ -8169,6 +8198,7 @@ mod test {
             chat: Some(chat),
             text: text.to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         // Its reply follows its history.
         ui.until("the reply", |m| {
@@ -8204,6 +8234,7 @@ mod test {
             chat: None,
             text: "Look at my notes".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         ui.until("pending send", |m| {
             m.chat.as_ref().is_some_and(|chat| chat.pending)
@@ -8371,8 +8402,100 @@ mod test {
         ui.until("rewound", |m| m.blocks.is_empty()).await;
         let composer = ui.composer.clone().unwrap();
         let text = "Draft the weekly report from notes.md";
-        assert_eq!(composer, (report, text.to_owned()));
+        assert_eq!(composer, (report, text.to_owned(), Vec::new()));
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// A message carries the files attached for it, a new chat's first even
+    /// with no text, and shows them while pending and once its home has
+    /// written it. An edit keeps the message's files, a rewind gives them
+    /// back with its text, and more than a message may carry are refused
+    /// with the send. A file downloads as it was attached.
+    #[tokio::test(start_paused = true)]
+    async fn sends_files_with_a_message() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let attach = |name: &str| {
+            let data = name.as_bytes().to_vec();
+            client.attach(name.to_owned(), "text/plain".to_owned(), data)
+        };
+        let notes = attach("notes.txt").await.unwrap();
+        let plan = attach("plan.txt").await.unwrap();
+        let downloaded = client.download(notes.hash.clone()).await.unwrap();
+        assert_eq!(downloaded, b"notes.txt");
+
+        let send =
+            |chat: Option<&str>, text: &str, files: &[&AttachmentView]| {
+                client.dispatch(Intent::Send {
+                    chat: chat.map(str::to_owned),
+                    text: text.to_owned(),
+                    model: None,
+                    attachments: files.iter().copied().cloned().collect(),
+                });
+            };
+        // The node of the user's message of `text` and `files`, if shown.
+        let user = |m: &Mirror, text: &str, files: &[&AttachmentView]| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::User {
+                    node,
+                    text: shown,
+                    attachments,
+                    ..
+                } if shown == text
+                    && attachments.iter().eq(files.iter().copied()) =>
+                    Some(node.clone()),
+                _ => None,
+            })
+        };
+
+        // A new chat of a file alone, titled by it while pending.
+        send(None, "", &[&notes]);
+        ui.until("pending", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::PendingSend { text, attachments }
+                        if text.is_empty() && *attachments == [notes.clone()]
+                )
+            })
+        })
+        .await;
+        let chat = ui.mirror.chat.clone().unwrap();
+        assert_eq!(chat.title, "notes.txt");
+        ui.until("the first", |m| user(m, "", &[&notes]).is_some())
+            .await;
+
+        send(Some(&chat.id), "And this", &[&plan]);
+        ui.until("the second", |m| user(m, "And this", &[&plan]).is_some())
+            .await;
+
+        let first = user(&ui.mirror, "", &[&notes]).unwrap();
+        client.dispatch(Intent::Edit {
+            chat: chat.id.clone(),
+            node: first,
+            text: "Read this".to_owned(),
+        });
+        ui.until("edited", |m| user(m, "Read this", &[&notes]).is_some())
+            .await;
+
+        let edited = user(&ui.mirror, "Read this", &[&notes]).unwrap();
+        client.dispatch(Intent::Rewind {
+            chat: chat.id.clone(),
+            node: edited,
+        });
+        ui.until("rewound", |m| m.blocks.is_empty()).await;
+        let rewound = (chat.id.clone(), "Read this".to_owned(), vec![notes]);
+        assert_eq!(ui.composer.take(), Some(rewound));
+
+        let eleven = vec![plan; MAX_ATTACHMENTS + 1];
+        let refs = eleven.iter().collect::<Vec<_>>();
+        send(Some(&chat.id), "Too many", &refs);
+        ui.drain();
+        let unsent = (Some(chat.id), "Too many".to_owned(), eleven.clone());
+        assert_eq!(ui.unsent.take(), Some(unsent));
+        let errors = ui.errors.drain(..).collect::<Vec<_>>();
+        assert_eq!(errors, [ErrorView::too_many_files()]);
     }
 
     /// A send the client refuses says why, and gives its text back for the
@@ -8396,9 +8519,10 @@ mod test {
                 chat: chat.clone(),
                 text: text.clone(),
                 model: None,
+                attachments: Vec::new(),
             });
             ui.drain();
-            assert_eq!(ui.unsent.take(), Some((chat, text)));
+            assert_eq!(ui.unsent.take(), Some((chat, text, Vec::new())));
             let errors = ui.errors.drain(..).collect::<Vec<_>>();
             assert_eq!(errors, [ErrorView::new(ErrorKind::Other, why)]);
         }
@@ -8444,6 +8568,7 @@ mod test {
             chat: None,
             text: "Write something long".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         ui.until("streaming", |m| {
             has(m, |b| {
@@ -8522,6 +8647,7 @@ mod test {
             chat: None,
             text: text.to_owned(),
             model: None,
+            attachments: Vec::new(),
         };
         client.dispatch(send("Please remember I like tea"));
         ui.until("remembered", |m| {
@@ -8623,6 +8749,7 @@ mod test {
             chat: None,
             text: "Look at my notes".to_owned(),
             model: None,
+            attachments: Vec::new(),
         });
         ui.until("approval", |m| {
             m.chat

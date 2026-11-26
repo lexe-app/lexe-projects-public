@@ -139,6 +139,7 @@ client.dispatch(Intent::Send {
     chat: None,
     text: "Hi".to_owned(),
     model: None,
+    attachments: Vec::new(),
 });
 ```
 
@@ -237,7 +238,8 @@ those of the real client.
   owed, an `adjustment` with a note, and one of a kind this version doesn't
   know.
 - `attach` seals a file and keeps it in memory at once, with no limit but
-  the size, and `download` gives it back.
+  the size, and `download` gives it back. A message's files go into its
+  node, as a home writes them.
 - Deleting a machine home takes a moment, then the home is gone. The cloud
   home can't be deleted.
 - Only the cloud home of `home_halted` halts; each other refuses `start_over`.
@@ -406,10 +408,10 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `cancel_email_change` | | an `awaiting_code` or `refused` `email_change`: null |
 | `remove_email` | password | with an email: `email_change` `removing`, then `email` null, `email_refused` false and `email_change` null, or `refused`, as with an error of kind `bad_login` |
 | `open_chat` | chat, or null | `chat`, then all of `blocks` |
-| `send` | chat, or null for a new one, text, a new chat's model or null | a `pending_send` block, then a `user` block; wakes the chat's cloud home as `focus` does |
+| `send` | chat, or null for a new one, text, a new chat's model or null, and `attachments`, at most 10, each an `AttachmentView` that `attach` gave, or that a block or `composer` shows; none if left out | a `pending_send` block, then a `user` block; wakes the chat's cloud home as `focus` does. More than 10 files fail it, giving them back with the text in `unsent` |
 | `stop` | chat | a `turn_end` block |
-| `rewind` | chat, node of a `user` block | `composer` with its text, then `blocks`; wakes the chat's cloud home as `focus` does |
-| `edit` | chat, node of a `user` block, text | a new branch; wakes the chat's cloud home as `focus` does |
+| `rewind` | chat, node of a `user` block | `composer` with its text and files, then `blocks`; wakes the chat's cloud home as `focus` does |
+| `edit` | chat, node of a `user` block, text | a new branch, with the message's files; wakes the chat's cloud home as `focus` does |
 | `regenerate` | chat, node | a new branch; wakes the chat's cloud home as `focus` does |
 | `show_branch` | chat, node from `branches` | the other branch's `blocks`; wakes the chat's cloud home as `focus` does |
 | `fork` | chat, node or null | a new chat, which opens; wakes the chat's cloud home as `focus` does |
@@ -609,8 +611,6 @@ so its host formats it, and the key is left again for it.
 A make refused for want of credit is a wake refused for it, and one that
 lexe.cloud failed is a failed wake. One that another device's is under way
 for waits it out a few seconds, then fails the wake, saying so.
-Attachments are not in v1: messages are sent without them, and the views'
-attachment lists are empty unless another client sent some.
 Only the server marks a payment paid, so while its page is `ready`, the
 client reads it every 10 s, and on `check_payment` at once, though no sooner
 than 3 s after the last read, as the server's limit on the payment routes
@@ -668,7 +668,8 @@ replacing the one connected. Only the server's word connects a wallet:
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), `send`: whether the agent sends mail and invites people without asking (`mode`, `ask` for a value this version doesn't know) and the words a UI shows for it (`label`, `detail` for its `mode`, and `confirm`'s `title`, `body` and `action`), whether homes may work unattended, and where the cloud home's key is kept for that (below), and whether the homes keep a memory (`memory`); null until unlocked |
 | `routines` | every routine: its home, schedule, prompt, chat, enabled, `auto`, pending, last run, `waiting` while its run waits for the user to answer an approval: the `chat` it waits in, and `since` when; for a routine that runs once and never ran though its time passed, `missed`: `runs_when_on` while unattended wakes are off, as no home runs a routine then, or `wont_run` while it is off, each with its time `at`; and `waits_for_device` while its home's alarm finds no copy of the cloud home's key, or the cloud home never opened or has no computer, which only a device's wake makes it |
-| `composer` | an event: text to put in a chat's composer, after a rewind |
+| `composer` | an event: text and files to put in a chat's composer, after a rewind |
+| `unsent` | an event: the text and files of a send the client refused, for the composer it came from, which takes them only while empty |
 | `password_changed` | an event: how a `change_password` ended, with an error or null |
 | `error` | an event: something that failed, for a moment's notice |
 

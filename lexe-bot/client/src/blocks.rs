@@ -1510,6 +1510,7 @@ mod test {
         let unsent = Update::Unsent {
             chat: Some(chat.to_string()),
             text: "Nowhere".to_owned(),
+            attachments: Vec::new(),
         };
         let new_chat = Body::Request {
             home: HomeId::from_array([0xee; 16]),
@@ -1525,6 +1526,7 @@ mod test {
         let new_unsent = Update::Unsent {
             chat: None,
             text: "No home".to_owned(),
+            attachments: Vec::new(),
         };
         let rename = asks(
             Some(chat),

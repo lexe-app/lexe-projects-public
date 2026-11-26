@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::view::{
-    Block, ChatSummary, ChatView, CreditHistoryView, CreditsView, ErrorView,
-    HomeView, ModelView, RoutineView, SessionView, SettingsView,
+    AttachmentView, Block, ChatSummary, ChatView, CreditHistoryView,
+    CreditsView, ErrorView, HomeView, ModelView, RoutineView, SessionView,
+    SettingsView,
 };
 
 /// A change to a view model, tagged by its `kind`.
@@ -68,18 +69,20 @@ pub enum Update {
     Routines {
         routines: Vec<RoutineView>,
     },
-    /// Sets the composer's text, as a rewind does.
+    /// Sets the composer's text and files, as a rewind does.
     Composer {
         /// The chat whose composer it is.
         chat: String,
         text: String,
+        attachments: Vec<AttachmentView>,
     },
-    /// The text of a send the client refused, for the composer it came
-    /// from, which takes it only while empty.
+    /// The text and files of a send the client refused, for the composer
+    /// it came from, which takes them only while empty.
     Unsent {
         /// The chat it was sent to; none for a new chat.
         chat: Option<String>,
         text: String,
+        attachments: Vec<AttachmentView>,
     },
     /// How a `change_password` ended: `None` if it changed.
     PasswordChanged {
