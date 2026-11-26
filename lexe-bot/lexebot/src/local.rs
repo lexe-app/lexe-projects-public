@@ -442,7 +442,7 @@ impl Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        self.home.hub.disconnect(self.client);
+        self.home.disconnect(self.client);
     }
 }
 

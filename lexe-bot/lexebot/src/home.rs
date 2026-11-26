@@ -24,7 +24,7 @@ use crate::{
     agent_memory,
     backend::Backend,
     connections::{Connections, flow},
-    files::{self, InFlight},
+    files::{self, InFlight, Piece, Uploads},
     hub::{ClientId, Hub},
     in_use::InUse,
     lanes::LaneKey,
@@ -77,6 +77,8 @@ pub struct Home {
     pub clock: StartClock,
     /// The clients' requests for files in flight.
     pub files: InFlight,
+    /// The clients' uploads under way.
+    pub uploads: Uploads,
     /// Set once the home starts to stop.
     pub shutdown: watch::Sender<bool>,
     /// Set once a client asks the halted home to start over, which it does
@@ -295,6 +297,12 @@ impl Home {
                 | ToHome::ConnectCancel { .. }
                 | ToHome::ListFiles { .. }
                 | ToHome::ReadFile { .. }
+                | ToHome::ReadFileRange { .. }
+                | ToHome::WriteFile { .. }
+                | ToHome::WriteCancel { .. }
+                | ToHome::MakeFolder { .. }
+                | ToHome::RenameFile { .. }
+                | ToHome::RemoveFile { .. }
                 | ToHome::StartOver
                 | ToHome::Update
         );
@@ -315,22 +323,57 @@ impl Home {
                 files::list(self, client, request, path),
             ToHome::ReadFile { request, path } =>
                 files::read(self, client, request, path),
+            ToHome::ReadFileRange {
+                request,
+                path,
+                offset,
+                len,
+            } => files::read_range(self, client, request, path, offset, len),
+            ToHome::WriteFile {
+                request,
+                path,
+                upload,
+                offset,
+                data,
+                last,
+                replace,
+            } => {
+                let piece = Piece {
+                    path,
+                    upload,
+                    offset,
+                    data,
+                    last,
+                    replace,
+                };
+                files::write(self, client, request, piece);
+            }
+            ToHome::WriteCancel { upload } =>
+                files::cancel(self, client, upload),
+            ToHome::MakeFolder { request, path } =>
+                files::make_folder(self, client, request, path),
+            ToHome::RenameFile { request, from, to } =>
+                files::rename(self, client, request, from, to),
+            ToHome::RemoveFile {
+                request,
+                path,
+                recursive,
+            } => files::remove(self, client, request, path, recursive),
             ToHome::StartOver => self.start_over(client),
             ToHome::Update => self.switch_release(client),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
-            // Not taken yet, as the status says.
-            ToHome::ReadFileRange { .. }
-            | ToHome::WriteFile { .. }
-            | ToHome::WriteCancel { .. }
-            | ToHome::MakeFolder { .. }
-            | ToHome::RenameFile { .. }
-            | ToHome::RemoveFile { .. } => (),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
             | ToHome::Unknown => (),
         }
+    }
+
+    /// Forgets `client`, which has gone, and stops its uploads.
+    pub fn disconnect(self: &Arc<Self>, client: ClientId) {
+        self.hub.disconnect(client);
+        files::client_gone(self, client);
     }
 
     /// Starts the halted home over, as `client` asks, or tells it why not:

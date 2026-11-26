@@ -366,7 +366,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some((client, _)) = &self.client {
-            self.home.hub.disconnect(*client);
+            self.home.disconnect(*client);
         }
     }
 }
