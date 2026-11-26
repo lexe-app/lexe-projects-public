@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
+    attest::Nonce,
     hostd_api,
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     keys::UserPk,
@@ -325,6 +326,18 @@ pub struct Placement {
     /// The host passed attestation, so the client may provision the tenant
     /// there, even while the desktop wakes and its data disk attaches.
     pub host_ready: bool,
+}
+
+// --- Relay --- //
+
+/// `POST /api/v1/relay/{instance_id}/attest` and `POST /api/v1/keys/attest`:
+/// the host's attestation for `nonce`. Their `GET`s take it in the query,
+/// `?nonce=<hex>`, for older clients; a page on another origin posts it, as
+/// a browser caches a preflight per URL, and the `GET`'s changes with every
+/// nonce.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct AttestRequest {
+    pub nonce: Nonce,
 }
 
 // --- Admin --- //
