@@ -759,6 +759,8 @@ pub struct Credits {
     pub providers: Vec<TopupProvider>,
     /// Whether the desktop sleeps until a top-up lets it wake.
     pub sleeping_for_balance: bool,
+    /// Whether the account has paid a top-up since it was created.
+    pub topped_up: bool,
 }
 
 /// A line of the credit ledger, which is append-only, or in [`Credits`] a
