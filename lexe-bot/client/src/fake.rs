@@ -4658,6 +4658,7 @@ impl FakeHome {
             update: self.update.clone(),
             halted: self.halted.clone(),
             disk: self.disk,
+            changes_files: false,
         }
     }
 }

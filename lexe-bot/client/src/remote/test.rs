@@ -421,6 +421,7 @@ impl FakeLexebot {
             update: None,
             halted: None,
             disk: None,
+            changes_files: false,
         }]
     }
 }

@@ -1,8 +1,8 @@
 //! The agent session: a client's end-to-end encrypted channel to a home,
 //! through the backend's relay or a machine home's local socket. It carries
 //! what need not last (streamed tokens, run states, hints, the files on the
-//! home's computer, read live); everything that must last goes through the
-//! log.
+//! home's computer, read and changed live); everything that must last goes
+//! through the log.
 //!
 //! 1. Handshake: `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, the client initiating,
 //!    with the home's [`SessionPsk`] and the prologue `lexe.bot/session/v1`
@@ -47,7 +47,7 @@ use snow::{
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use crate::{
-    ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId},
+    ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId, UploadId},
     keys::SessionPsk,
     log::{ConnectionProvider, Grant},
     release::Release,
@@ -62,6 +62,10 @@ pub const MAX_MESSAGE_LEN: usize = 4 * 1024 * 1024;
 pub const MAX_FILE_LEN: u64 = 2 * 1024 * 1024;
 /// The most entries a `files` message lists.
 pub const MAX_FILE_ENTRIES: usize = 1000;
+/// The most of a file that a `read_file_range` reads, or a `write_file`
+/// carries. Its base64 is about a third of a message, in about 22 pieces,
+/// so that one in flight fits in the relay's queue of 64 messages.
+pub const MAX_FILE_CHUNK_LEN: u64 = 1024 * 1024;
 
 // --- Messages --- //
 
@@ -121,6 +125,57 @@ pub enum ToHome {
     /// Read the file at `path`, resolved as for `list_files`. The answer,
     /// `file`, echoes `request`.
     ReadFile { request: u64, path: String },
+    /// Read up to `len` bytes, at most [`MAX_FILE_CHUNK_LEN`], from `offset`
+    /// of the file at `path`, resolved as for `list_files`. The answer,
+    /// `file_range`, echoes `request`.
+    ReadFileRange {
+        request: u64,
+        path: String,
+        offset: u64,
+        len: u64,
+    },
+    /// A piece of upload `upload`, the file to be at `path`, resolved as for
+    /// `list_files`: `data` at `offset`. Its pieces come in order, one at a
+    /// time, the first at 0 and each where the one before ended. The home
+    /// gathers them in a file beside `path`, which takes `path`'s name as the
+    /// `last` is written, so that no file is seen half written. A file at
+    /// `path` fails the upload, unless `replace`. An upload that fails, that
+    /// `write_cancel` cancels, or whose client goes, leaves nothing. The
+    /// answer, `file_written`, echoes `request`.
+    WriteFile {
+        request: u64,
+        path: String,
+        upload: UploadId,
+        offset: u64,
+        /// At most [`MAX_FILE_CHUNK_LEN`] bytes: base64 in JSON.
+        #[serde(with = "base64_or_bytes")]
+        data: Vec<u8>,
+        last: bool,
+        replace: bool,
+    },
+    /// Cancel upload `upload`, unanswered.
+    WriteCancel { upload: UploadId },
+    /// Make a folder at `path`, resolved as for `list_files`, in a folder
+    /// that is there; anything at `path` fails it. The answer,
+    /// `file_changed`, echoes `request`.
+    MakeFolder { request: u64, path: String },
+    /// Rename the file or folder at `from` to `to`, both resolved as for
+    /// `list_files`, which may be in another folder; anything at `to` fails
+    /// it, and is never replaced. The answer, `file_changed`, echoes
+    /// `request`.
+    RenameFile {
+        request: u64,
+        from: String,
+        to: String,
+    },
+    /// Remove the file at `path`, resolved as for `list_files`, or the
+    /// folder: with what is in it if `recursive`, else only if empty. The
+    /// answer, `file_changed`, echoes `request`.
+    RemoveFile {
+        request: u64,
+        path: String,
+        recursive: bool,
+    },
     /// Take the server's log as it is now: the halted home forgets what it
     /// read, a machine home's replica or a cloud home's mark, and starts
     /// again, reading the log anew. Its sessions close as it stops, and the
@@ -173,6 +228,13 @@ pub enum ToClient {
         // compat: Absent from a home older than the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         disk: Option<DiskUse>,
+        /// The home takes `read_file_range`, `write_file`, `write_cancel`,
+        /// `make_folder`, `rename_file` and `remove_file`, though a machine
+        /// home refuses them as it does `list_files`. Absent when false.
+        // compat: Absent from a home older than these messages, which
+        // ignores them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes_files: bool,
     },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
@@ -222,6 +284,24 @@ pub enum ToClient {
     Files { request: u64, outcome: FilesOutcome },
     /// The answer to `read_file` `request`, to the client that asked alone.
     File { request: u64, outcome: FileOutcome },
+    /// The answer to `read_file_range` `request`, to the client that asked
+    /// alone.
+    FileRange {
+        request: u64,
+        outcome: FileRangeOutcome,
+    },
+    /// The answer to `write_file` `request`, to the client that asked
+    /// alone.
+    FileWritten {
+        request: u64,
+        outcome: FileWrittenOutcome,
+    },
+    /// The answer to `make_folder`, `rename_file` or `remove_file`
+    /// `request`, to the client that asked alone.
+    FileChanged {
+        request: u64,
+        outcome: FileChangedOutcome,
+    },
     /// Why the home didn't start over, as `start_over` asked, in words for
     /// its user, to the client that asked alone. The home changed nothing.
     StartOverRefused { why: String },
@@ -397,6 +477,55 @@ pub enum FileOutcome {
     Unknown,
 }
 
+/// What came of a `read_file_range`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileRangeOutcome {
+    /// `data`, base64 in JSON, read from `offset` of the file, which is
+    /// `size` bytes as it is now. It is shorter than asked only at the
+    /// file's end.
+    Read {
+        offset: u64,
+        size: u64,
+        #[serde(with = "base64_or_bytes")]
+        data: Vec<u8>,
+    },
+    /// As `why` says, for the user.
+    Failed { why: String },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of a `write_file`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileWrittenOutcome {
+    /// The upload holds `taken` bytes. After its last piece, they are the
+    /// file at its path.
+    Written { taken: u64 },
+    /// As `why` says, for the user. The upload is gone.
+    Failed { why: String },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of a `make_folder`, `rename_file` or `remove_file`, tagged by
+/// its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileChangedOutcome {
+    Done,
+    /// As `why` says, for the user.
+    Failed {
+        why: String,
+    },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Which part of an item a delta extends.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -539,6 +668,12 @@ impl ClientSession {
             | ToHome::ConnectCancel { .. }
             | ToHome::ListFiles { .. }
             | ToHome::ReadFile { .. }
+            | ToHome::ReadFileRange { .. }
+            | ToHome::WriteFile { .. }
+            | ToHome::WriteCancel { .. }
+            | ToHome::MakeFolder { .. }
+            | ToHome::RenameFile { .. }
+            | ToHome::RemoveFile { .. }
             | ToHome::StartOver
             | ToHome::Update => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
@@ -1521,6 +1656,7 @@ mod test {
                 total_bytes: 40 << 30,
                 used_bytes: 12 << 30,
             }),
+            changes_files: true,
         }
     }
 
@@ -2116,6 +2252,7 @@ mod test {
                     update: None,
                     halted: None,
                     disk: None,
+                    changes_files: false,
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -2158,8 +2295,8 @@ mod test {
         );
     }
 
-    /// An older home's status, without the sandbox, a halt or a disk, still
-    /// parses.
+    /// An older home's status, without the sandbox, a halt, a disk or the
+    /// files' changes, still parses.
     #[test]
     fn an_older_homes_status_parses() {
         let older =
@@ -2172,6 +2309,7 @@ mod test {
             update: None,
             halted: None,
             disk: None,
+            changes_files: false,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
     }
@@ -2327,6 +2465,85 @@ mod test {
                     "path": "companies/acme/brief.md",
                 }),
             ),
+            (
+                ToHome::ReadFileRange {
+                    request: 11,
+                    path: "recording.wav".to_owned(),
+                    offset: 1 << 20,
+                    len: 1 << 20,
+                },
+                json!({
+                    "kind": "read_file_range",
+                    "request": 11,
+                    "path": "recording.wav",
+                    "offset": 1_048_576,
+                    "len": 1_048_576,
+                }),
+            ),
+            (
+                ToHome::WriteFile {
+                    request: 12,
+                    path: "notes/report.pdf".to_owned(),
+                    upload: UploadId::from_array([8; 16]),
+                    offset: 0,
+                    data: b"hi".to_vec(),
+                    last: true,
+                    replace: false,
+                },
+                json!({
+                    "kind": "write_file",
+                    "request": 12,
+                    "path": "notes/report.pdf",
+                    "upload": "08".repeat(16),
+                    "offset": 0,
+                    "data": "aGk=",
+                    "last": true,
+                    "replace": false,
+                }),
+            ),
+            (
+                ToHome::WriteCancel {
+                    upload: UploadId::from_array([8; 16]),
+                },
+                json!({ "kind": "write_cancel", "upload": "08".repeat(16) }),
+            ),
+            (
+                ToHome::MakeFolder {
+                    request: 13,
+                    path: "notes/2027".to_owned(),
+                },
+                json!({
+                    "kind": "make_folder",
+                    "request": 13,
+                    "path": "notes/2027",
+                }),
+            ),
+            (
+                ToHome::RenameFile {
+                    request: 14,
+                    from: "data.csv".to_owned(),
+                    to: "notes/data.csv".to_owned(),
+                },
+                json!({
+                    "kind": "rename_file",
+                    "request": 14,
+                    "from": "data.csv",
+                    "to": "notes/data.csv",
+                }),
+            ),
+            (
+                ToHome::RemoveFile {
+                    request: 15,
+                    path: "notes".to_owned(),
+                    recursive: true,
+                },
+                json!({
+                    "kind": "remove_file",
+                    "request": 15,
+                    "path": "notes",
+                    "recursive": true,
+                }),
+            ),
             (ToHome::StartOver, json!({ "kind": "start_over" })),
             (ToHome::Update, json!({ "kind": "update" })),
         ];
@@ -2356,6 +2573,7 @@ mod test {
                         "total_bytes": 40u64 << 30,
                         "used_bytes": 12u64 << 30,
                     },
+                    "changes_files": true,
                 }),
             ),
             (
@@ -2367,6 +2585,7 @@ mod test {
                     update: None,
                     halted: None,
                     disk: None,
+                    changes_files: false,
                 },
                 json!({
                     "kind": "status",
@@ -2388,6 +2607,7 @@ mod test {
                     }),
                     halted: None,
                     disk: None,
+                    changes_files: false,
                 },
                 json!({
                     "kind": "status",
@@ -2638,6 +2858,90 @@ mod test {
                 }),
             ),
             (
+                ToClient::FileRange {
+                    request: 11,
+                    outcome: FileRangeOutcome::Read {
+                        offset: 3,
+                        size: 5,
+                        data: b"lo".to_vec(),
+                    },
+                },
+                json!({
+                    "kind": "file_range",
+                    "request": 11,
+                    "outcome": {
+                        "kind": "read",
+                        "offset": 3,
+                        "size": 5,
+                        "data": "bG8=",
+                    },
+                }),
+            ),
+            (
+                ToClient::FileRange {
+                    request: 11,
+                    outcome: FileRangeOutcome::Failed {
+                        why: "No such file.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "file_range",
+                    "request": 11,
+                    "outcome": { "kind": "failed", "why": "No such file." },
+                }),
+            ),
+            (
+                ToClient::FileWritten {
+                    request: 12,
+                    outcome: FileWrittenOutcome::Written { taken: 2 },
+                },
+                json!({
+                    "kind": "file_written",
+                    "request": 12,
+                    "outcome": { "kind": "written", "taken": 2 },
+                }),
+            ),
+            (
+                ToClient::FileWritten {
+                    request: 12,
+                    outcome: FileWrittenOutcome::Failed {
+                        why: "The disk is full.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "file_written",
+                    "request": 12,
+                    "outcome": { "kind": "failed", "why": "The disk is full." },
+                }),
+            ),
+            (
+                ToClient::FileChanged {
+                    request: 13,
+                    outcome: FileChangedOutcome::Done,
+                },
+                json!({
+                    "kind": "file_changed",
+                    "request": 13,
+                    "outcome": { "kind": "done" },
+                }),
+            ),
+            (
+                ToClient::FileChanged {
+                    request: 14,
+                    outcome: FileChangedOutcome::Failed {
+                        why: "Something is already there.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "file_changed",
+                    "request": 14,
+                    "outcome": {
+                        "kind": "failed",
+                        "why": "Something is already there.",
+                    },
+                }),
+            ),
+            (
                 ToClient::StartOverRefused {
                     why: "This home hasn't halted".to_owned(),
                 },
@@ -2677,6 +2981,51 @@ mod test {
         home.send(&file).unwrap();
         let (events, _) = pump(&mut client, &mut home).unwrap();
         assert_eq!(events, [ClientEvent::Message(file)]);
+    }
+
+    /// A range and a piece of [`MAX_FILE_CHUNK_LEN`] bytes, at a long path,
+    /// each fit in a message, in no more pieces than the relay queues.
+    #[test]
+    fn the_largest_piece_fits_in_a_message() {
+        let data = vec![0xff; MAX_FILE_CHUNK_LEN as usize];
+        let range = ToClient::FileRange {
+            request: u64::MAX,
+            outcome: FileRangeOutcome::Read {
+                offset: u64::MAX,
+                size: u64::MAX,
+                data: data.clone(),
+            },
+        };
+        let piece = ToHome::WriteFile {
+            request: u64::MAX,
+            path: "a".repeat(4096),
+            upload: UploadId::from_array([0xff; 16]),
+            offset: u64::MAX,
+            data,
+            last: false,
+            replace: false,
+        };
+        let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
+        // The relay's queue for a home, and for a client.
+        const RELAY_QUEUE: usize = 64;
+
+        home.send(&range).unwrap();
+        let pieces = home.outgoing();
+        assert!(pieces.len() < RELAY_QUEUE, "{}", pieces.len());
+        let events = pieces
+            .iter()
+            .filter_map(|piece| client.recv(piece).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events, [ClientEvent::Message(range)]);
+
+        client.send(&piece).unwrap();
+        let pieces = client.outgoing();
+        assert!(pieces.len() < RELAY_QUEUE, "{}", pieces.len());
+        let events = pieces
+            .iter()
+            .filter_map(|piece| home.recv(piece).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events, [HomeEvent::Message(piece)]);
     }
 
     /// A `connect_open`'s `Debug` shows no part of its link.

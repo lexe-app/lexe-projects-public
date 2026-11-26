@@ -23,6 +23,7 @@ fn status(disk: Option<DiskUse>, halted: Option<&str>) -> ToClient {
         update: None,
         halted: halted.map(str::to_owned),
         disk,
+        changes_files: false,
     }
 }
 
@@ -90,6 +91,7 @@ async fn shows_no_disk_for_a_machine_home() {
         update: None,
         halted: None,
         disk: Some(THIRD),
+        changes_files: false,
     });
     let sandboxed = |w: &Watch| {
         home(w, laptop).is_some_and(|h| h.sandbox == Some(SandboxView::InForce))

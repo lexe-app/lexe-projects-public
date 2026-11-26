@@ -774,6 +774,7 @@ impl AccountState {
                 update,
                 halted,
                 disk,
+                changes_files: _,
             } => {
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
@@ -907,6 +908,10 @@ impl AccountState {
                 self.files_listed(home, request, outcome),
             ToClient::File { request, outcome } =>
                 self.file_read(home, request, outcome),
+            // No request of this version's asks for these.
+            ToClient::FileRange { .. }
+            | ToClient::FileWritten { .. }
+            | ToClient::FileChanged { .. } => (),
             // Its next status says what it is.
             ToClient::StartOverRefused { .. } => {
                 self.starting_over.remove(&home);

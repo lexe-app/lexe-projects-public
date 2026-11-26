@@ -83,6 +83,7 @@ impl NewChat {
             update: None,
             halted: None,
             disk: None,
+            changes_files: false,
         };
         let delta = ToClient::Delta {
             chat: self.chat,
@@ -112,6 +113,7 @@ impl NewChat {
             update: None,
             halted: None,
             disk: None,
+            changes_files: false,
         };
         let sends = [ToClient::Run(run), status];
         self.sends.lock().unwrap().extend(sends);

@@ -319,6 +319,13 @@ impl Home {
             ToHome::Update => self.switch_release(client),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
+            // Not taken yet, as the status says.
+            ToHome::ReadFileRange { .. }
+            | ToHome::WriteFile { .. }
+            | ToHome::WriteCancel { .. }
+            | ToHome::MakeFolder { .. }
+            | ToHome::RenameFile { .. }
+            | ToHome::RemoveFile { .. } => (),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }

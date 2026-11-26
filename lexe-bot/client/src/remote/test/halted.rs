@@ -19,6 +19,7 @@ fn status(why: Option<&str>) -> ToClient {
         update: None,
         halted: why.map(str::to_owned),
         disk: None,
+        changes_files: false,
     }
 }
 

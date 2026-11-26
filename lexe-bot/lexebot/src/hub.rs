@@ -443,6 +443,7 @@ impl HubState {
             update: self.update.clone(),
             halted: self.halted.clone(),
             disk: self.disk,
+            changes_files: false,
         }
     }
 
@@ -561,6 +562,7 @@ mod test {
             update: None,
             halted: None,
             disk: None,
+            changes_files: false,
         };
         let connections = ToClient::Connections {
             state: ConnectionsState::Unavailable {

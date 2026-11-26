@@ -1758,6 +1758,7 @@ mod test {
             update: None,
             halted: halted.map(str::to_owned),
             disk: None,
+            changes_files: false,
         };
         log.delta(id(3), DeltaField::Text, "Cut");
         log.state.on_message(home(), status(None), 0);

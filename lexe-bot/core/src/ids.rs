@@ -62,6 +62,12 @@ pub struct ConnectionId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 #[derive(Serialize, Deserialize)]
 pub struct ConnectFlowId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
+/// An upload of a file to a home's computer, which the device that starts
+/// it draws.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct UploadId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
+
 /// A sealed blob's name: the SHA-256 of its ciphertext, which the server
 /// checks.
 /// Serialized as a 64-character hex string.
@@ -216,7 +222,8 @@ impl_from_rng!(
     WriterId,
     RoutineId,
     ConnectionId,
-    ConnectFlowId
+    ConnectFlowId,
+    UploadId
 );
 
 // --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
@@ -228,6 +235,7 @@ lexe_byte_array::impl_byte_array!(WriterId, 16);
 lexe_byte_array::impl_byte_array!(RoutineId, 16);
 lexe_byte_array::impl_byte_array!(ConnectionId, 16);
 lexe_byte_array::impl_byte_array!(ConnectFlowId, 16);
+lexe_byte_array::impl_byte_array!(UploadId, 16);
 lexe_byte_array::impl_byte_array!(BlobHash, 32);
 
 lexe_byte_array::impl_fromstr_fromhex!(HomeId, 16);
@@ -237,6 +245,7 @@ lexe_byte_array::impl_fromstr_fromhex!(WriterId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(RoutineId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ConnectionId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ConnectFlowId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(UploadId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(BlobHash, 32);
 
 lexe_byte_array::impl_debug_display_as_hex!(HomeId);
@@ -246,6 +255,7 @@ lexe_byte_array::impl_debug_display_as_hex!(WriterId);
 lexe_byte_array::impl_debug_display_as_hex!(RoutineId);
 lexe_byte_array::impl_debug_display_as_hex!(ConnectionId);
 lexe_byte_array::impl_debug_display_as_hex!(ConnectFlowId);
+lexe_byte_array::impl_debug_display_as_hex!(UploadId);
 lexe_byte_array::impl_debug_display_as_hex!(BlobHash);
 
 /// The Damm check digit, which catches every single wrong digit and every
