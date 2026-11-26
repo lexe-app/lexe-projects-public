@@ -206,12 +206,45 @@ pub struct Account {
     /// from an older server.
     #[serde(default)]
     pub email_verified: bool,
+    /// While `email` is unverified, the code last mailed to it, for the 10
+    /// minutes it works. The server keeps it in memory, so a restart
+    /// forgets it. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_code: Option<EmailCode>,
     /// Whether the account may use the admin endpoints.
     pub admin: bool,
     /// Unix seconds.
     pub created_at: u64,
     /// Who provides the account's desktop, if a sponsor does.
     pub sponsored_by: Option<Sponsor>,
+}
+
+/// A code mailed to an account's unverified email, which
+/// `POST /api/v1/me/email/verify` takes.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EmailCode {
+    /// The server kept the mail for `GET /fake/mail` and sent none: in dev
+    /// and on staging, or to an address reserved for testing.
+    pub mail_kept: bool,
+    /// The mail provider refused the mail, as it no longer sends to the
+    /// address: mail to it bounced, or was marked as spam.
+    pub refused: bool,
+}
+
+/// `PUT /api/v1/me/email`: sets the account's email, unverified, and mails
+/// it a code, or removes it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EmailRequest {
+    /// `None` or blank removes it.
+    pub email: Option<String>,
+}
+
+/// `POST /api/v1/me/email/verify`: verifies the account's email with the
+/// code mailed to it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct VerifyEmailRequest {
+    /// As mailed, case, `-` and whitespace aside.
+    pub code: String,
 }
 
 /// `GET /api/v1/desktop`: the caller's desktop. `POST /api/v1/desktop/wake`
