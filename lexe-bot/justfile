@@ -47,7 +47,7 @@ wasm-build out_dir: (_wasm "build" "--release -p lexe-bot-wasm")
         --enable-nontrapping-float-to-int --enable-reference-types \
         --enable-sign-ext "$module" -o "$module"
 
-# Build the wasm, then drive the fake through a chat from Node.
+# Build the wasm, then drive the fake through a chat and a file from Node.
 wasm-smoke: (wasm-build "target/wasm-smoke")
     node wasm/smoke.mjs target/wasm-smoke
 

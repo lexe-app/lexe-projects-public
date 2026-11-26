@@ -1,7 +1,8 @@
 //! The clients' core for the web client, built for wasm32 with wasm-bindgen.
 //! [`Client`] takes intents and calls back with updates, both as plain JS
 //! objects in the JSON shapes that `types.ts` declares; the TypeScript
-//! bindings carry those declarations.
+//! bindings carry those declarations. A file's bytes cross as a
+//! `Uint8Array`.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -13,6 +14,7 @@ use lexe_bot_client::{
     password, qr,
     view::ErrorView,
 };
+use lexe_bot_core::{log::MAX_ATTACHMENTS, seal::MAX_BLOB_DATA_LEN};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -283,6 +285,48 @@ impl Client {
         let client = self.0.clone();
         promise(async move { client.remove_file(home, path, recursive).await })
     }
+
+    // --- Attachments --- //
+    // Each returns a promise that rejects with an `ErrorView`.
+
+    /// Seals the file `name`, of `media_type` such as `image/png`, and
+    /// uploads it: what a `send` intent's `attachments` take. Sealing runs
+    /// on the page's thread. See `Client::attach`.
+    #[wasm_bindgen(unchecked_return_type = "Promise<AttachmentView>")]
+    pub fn attach(
+        &self,
+        name: String,
+        #[wasm_bindgen(js_name = mediaType)] media_type: String,
+        data: Vec<u8>,
+    ) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.attach(name, media_type, data).await })
+    }
+
+    /// The bytes of the file attached as blob `hash`. See
+    /// `Client::download`.
+    #[wasm_bindgen(unchecked_return_type = "Promise<Uint8Array>")]
+    pub fn download(&self, hash: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        wasm_bindgen_futures::future_to_promise(async move {
+            let bytes = client.download(hash).await.map_err(|e| to_js(&e))?;
+            Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
+        })
+    }
+}
+
+/// The largest file a message may carry, in bytes. See
+/// `lexe_bot_core::seal::MAX_BLOB_DATA_LEN`.
+#[wasm_bindgen(js_name = maxAttachmentBytes)]
+pub fn max_attachment_bytes() -> f64 {
+    MAX_BLOB_DATA_LEN as f64
+}
+
+/// The most files a message may carry. See
+/// `lexe_bot_core::log::MAX_ATTACHMENTS`.
+#[wasm_bindgen(js_name = maxAttachments)]
+pub fn max_attachments() -> u32 {
+    MAX_ATTACHMENTS as u32
 }
 
 /// Checks a new password, as the user types it: the error that signing up

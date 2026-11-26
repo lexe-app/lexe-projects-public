@@ -1,5 +1,6 @@
-// Drives the fake client through one chat from Node, to check that the module
-// `just wasm-build` makes works: `just wasm-smoke`.
+// Drives the fake client through one chat and a file's upload and download
+// from Node, to check that the module `just wasm-build` makes works:
+// `just wasm-smoke`.
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -7,7 +8,7 @@ import { pathToFileURL } from "node:url";
 
 const dir = resolve(process.argv[2]);
 const bindings = pathToFileURL(join(dir, "lexe_bot_wasm.js")).href;
-const { initSync, Client } = await import(bindings);
+const { initSync, Client, maxAttachmentBytes } = await import(bindings);
 initSync({ module: readFileSync(join(dir, "lexe_bot_wasm_bg.wasm")) });
 
 // What the UI would hold: the latest of each view, and the open chat's blocks.
@@ -78,5 +79,18 @@ await until("reply", () =>
 );
 await until("idle", () => views.chat?.chat?.run === "idle");
 const kinds = blocks().map((b) => b.content.kind);
-console.log("Done:", kinds.join(", "));
+console.log("Chat:", kinds.join(", "));
+
+// The largest file crosses as bytes each way. Sealing it holds the thread,
+// as it would a page's.
+const data = new Uint8Array(maxAttachmentBytes()).fill(7);
+const sealing = performance.now();
+const file = await client.attach("large.bin", "", data);
+const ms = Math.round(performance.now() - sealing);
+console.log(`Attached ${file.size} bytes in ${ms} ms`);
+const opened = await client.download(file.hash);
+if (opened.length !== data.length || opened.some((byte) => byte !== 7)) {
+  throw new Error("The download differs from the upload");
+}
+console.log("Done");
 process.exit(0);

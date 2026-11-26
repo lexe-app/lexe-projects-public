@@ -117,10 +117,28 @@ fails at once while the home's session isn't open or the home is too old to
 take it, which `files.changes_files` says, and after 2 minutes unanswered.
 The app has the same as async methods, which throw `CallError`.
 
+A message carries files uploaded before it is sent, each a promise that
+rejects with an `ErrorView`. `attach(name, mediaType, data)` seals a
+file's bytes, a `Uint8Array`, into a blob under the log key and uploads
+it, after this client's uploads before it, and gives the
+`AttachmentView` that `send`'s `attachments` take. It rejects at once,
+asking nothing of the server, with kind `too_large` for a file over
+`maxAttachmentBytes()` (33,030,140 bytes, about 31.5 MiB), and with
+`storage_full` past the account's storage, `network` when lexe.bot can't
+be reached, or `other` while no account is unlocked. A file with no type
+is `application/octet-stream`. `download(hash)` gives the bytes of the
+file that an attachment's `hash` names. A message carries at most
+`maxAttachments()` (10) files, and may be files with no text. The core
+keeps none of a composer's files: the UI holds what it attached until it
+sends, and gets them back from a rewind's `composer` or a refused send's
+`unsent`. Sealing runs on the page's one thread: a file of 31.5 MiB holds
+it for about 3 s, as `just wasm-smoke` measures in Node.
+
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
-`just wasm-smoke` builds the module and drives the fake through a chat from
-Node, with `../wasm/smoke.mjs`, which is also an example of applying updates.
+`just wasm-smoke` builds the module and drives the fake through a chat and
+the largest file's upload and download from Node, with `../wasm/smoke.mjs`,
+which is also an example of applying updates.
 Node has no Web Locks, so it takes `Client.fakeForTests(scenario)`, whose
 clients all get the account; elsewhere, a client without Web Locks shows
 `failed`.
