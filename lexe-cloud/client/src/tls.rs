@@ -2,8 +2,8 @@
 //! no CA vouches for it; the host's attestation document binds its SHA-256
 //! instead.
 //!
-//! - [`RecordingVerifier`] accepts any certificate and records it, for fetching
-//!   the document.
+//! - [`RecordingVerifier`] accepts any certificate and records the latest, for
+//!   fetching the document.
 //! - [`PinnedVerifier`] accepts only the certificate a verified document binds.
 //!
 //! Both check the handshake signature, so the host holds the certificate's
@@ -33,9 +33,10 @@ static SIGNATURE_ALGORITHMS: WebPkiSupportedAlgorithms =
         )],
     };
 
-/// Accepts the certificate the host presents and records it. A second,
-/// different certificate is refused, so that what it records is the
-/// certificate of every connection it verified.
+/// Accepts the certificate the host presents and records it, in place of any
+/// earlier one: hostd presents one certificate while it runs, so another is
+/// a restart, or a new host at the address. For a client that keeps its
+/// connections, the latest handshake may predate its latest request.
 #[derive(Debug, Default)]
 pub struct RecordingVerifier {
     presented: Mutex<Option<CertificateDer<'static>>>,
@@ -65,7 +66,7 @@ pub fn cert_hash(cert: &CertificateDer<'_>) -> Sha256Digest {
 }
 
 impl RecordingVerifier {
-    /// The DER certificate the host presented, if any.
+    /// The DER certificate the host presented last, if any.
     pub fn presented(&self) -> Option<CertificateDer<'static>> {
         self.presented.lock().unwrap().clone()
     }
@@ -86,17 +87,8 @@ impl ServerCertVerifier for RecordingVerifier {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let mut presented = self.presented.lock().unwrap();
-        match &*presented {
-            Some(recorded) if recorded != end_entity =>
-                Err(rustls::Error::General(
-                    "The host presented a second certificate".to_owned(),
-                )),
-            _ => {
-                *presented = Some(end_entity.clone().into_owned());
-                Ok(ServerCertVerified::assertion())
-            }
-        }
+        *self.presented.lock().unwrap() = Some(end_entity.clone().into_owned());
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -201,15 +193,15 @@ mod test {
     }
 
     #[test]
-    fn recorder_records_one_certificate() {
+    fn recorder_records_the_latest_certificate() {
         let (a, b) = (cert("a"), cert("b"));
         let recorder = RecordingVerifier::default();
         assert_eq!(recorder.presented(), None);
         verify(&recorder, &a).unwrap();
         verify(&recorder, &a).unwrap();
-        assert_eq!(recorder.presented(), Some(a.clone()));
-        verify(&recorder, &b).unwrap_err();
         assert_eq!(recorder.presented(), Some(a));
+        verify(&recorder, &b).unwrap();
+        assert_eq!(recorder.presented(), Some(b));
     }
 
     #[test]
