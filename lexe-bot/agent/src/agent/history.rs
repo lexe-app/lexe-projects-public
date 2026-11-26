@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::{
     harness::HarnessError,
     provider::{Message, ToolCall},
+    uploads,
 };
 
 /// What a call's result says when it never ran, as an earlier call of its
@@ -416,32 +417,38 @@ pub(super) fn latest_message(items: &[Item]) -> Option<String> {
         })
 }
 
-/// A user message's text, with a line for each attachment, which the
-/// model can't open.
+/// A user message's text, with a line for each attachment that names its
+/// path on the computer.
 pub(super) fn user_text(text: &str, attachments: &[BlobRef]) -> String {
     let mut text = text.to_owned();
     for attachment in attachments {
-        let name = attachment.name.as_deref().unwrap_or("unnamed");
-        let (kind, size) = (&attachment.media_type, attachment.size);
-        text.push_str(&format!(
-            "\n\n[Attached: {name} ({kind}, {size} bytes)]"
-        ));
+        text.push_str("\n\n");
+        text.push_str(&attached(&uploads::path(attachment), attachment));
     }
     text
 }
 
-/// A result's text.
+/// A result's text. A blob in it isn't on the computer, so only its name
+/// is given.
 pub(super) fn output_text(output: &[Part]) -> String {
     output
         .iter()
         .filter_map(|part| match part {
             Part::Text { text } => Some(text.clone()),
-            Part::Blob { blob } =>
-                Some(user_text("", std::slice::from_ref(blob))),
+            Part::Blob { blob } => {
+                let name = blob.name.as_deref().unwrap_or("unnamed");
+                Some(attached(name, blob))
+            }
             Part::Unknown => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The line for `blob`, shown as `shown`.
+fn attached(shown: &str, blob: &BlobRef) -> String {
+    let (kind, size) = (&blob.media_type, blob.size);
+    format!("[Attached: {shown} ({kind}, {size} bytes)]")
 }
 
 /// The model's context, in tokens: the last response's usage, which
@@ -864,18 +871,30 @@ mod test {
         assert_eq!(context_tokens(&items, &prompt), 1022);
     }
 
+    /// A message names where each of its attachments is on the computer,
+    /// and a result only its blob's name.
     #[test]
     fn attachments_are_named() {
-        let blob = BlobRef {
-            hash: lexe_bot_core::ids::BlobHash::from_array([0; 32]),
-            name: Some("cat.png".to_owned()),
-            media_type: "image/png".to_owned(),
-            size: 5,
+        let blob = |first: u8, name: &str, media_type: &str| BlobRef {
+            hash: lexe_bot_core::ids::BlobHash::from_array([first; 32]),
+            name: Some(name.to_owned()),
+            media_type: media_type.to_owned(),
+            size: 48211,
             rest: Map::new(),
         };
+        let report = blob(0x3f, "report.pdf", "application/pdf");
+        let cat = blob(0x0a, "../cat.png", "image/png");
         assert_eq!(
-            user_text("Look", &[blob]),
-            "Look\n\n[Attached: cat.png (image/png, 5 bytes)]"
+            user_text("Look", &[report, cat.clone()]),
+            "Look\n\n\
+             [Attached: uploads/3f3f3f3f/report.pdf (application/pdf, 48211 \
+             bytes)]\n\n\
+             [Attached: uploads/0a0a0a0a/cat.png (image/png, 48211 bytes)]"
+        );
+        let output = [Part::Blob { blob: cat }];
+        assert_eq!(
+            output_text(&output),
+            "[Attached: ../cat.png (image/png, 48211 bytes)]"
         );
     }
 }
