@@ -618,7 +618,7 @@ export type Environment = "dev" | "staging" | "prod";
 /**
  * What an `ErrorView` is about, so a UI can put it by the right field.
  */
-export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "bad_code" | "email" | "rate_limited" | "invite" | "no_credit" | "account_deleted" | "account_reset" | "link_gone" | "nothing_to_resume" | "network" | "other";
+export type ErrorKind = "password" | "account_number" | "recovery_code" | "bad_login" | "bad_code" | "email" | "rate_limited" | "invite" | "no_credit" | "account_deleted" | "account_reset" | "link_gone" | "nothing_to_resume" | "too_large" | "storage_full" | "network" | "other";
 
 /**
  * Something that failed, for the user.

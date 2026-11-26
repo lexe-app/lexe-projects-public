@@ -23,11 +23,14 @@ use futures_channel::{
 use futures_core::Stream;
 use lexe_bot_core::{
     api::{self, NwcCompleteRequest, PlanCheckoutRequest, TopUpRequest},
-    ids::{AccountNumber, ChatId, HomeId, ModelId, RoutineId, UploadId},
+    ids::{
+        AccountNumber, BlobHash, ChatId, HomeId, ModelId, RoutineId, UploadId,
+    },
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
         Routine, Schedule, SendMode as LogSendMode,
     },
+    seal::MAX_BLOB_DATA_LEN,
     session::{MAX_FILE_CHUNK_LEN, ToHome},
 };
 use lexe_crypto::rng::{RngExt, SysRng};
@@ -41,12 +44,12 @@ use crate::{
     platform::{MaybeSendSync, Platform},
     update::Update,
     view::{
-        AccountDeletion, AccountView, ApprovalMode, Block, ChatSummary,
-        ChatView, CodeTask, ConnectBy, ConnectState, CreditHistoryView,
-        CreditsView, EmailChange, ErrorKind, ErrorView, HomeView, LinkView,
-        ModelView, NwcWallet, PayMethod, PaymentState, PortalView, RenewalView,
-        RoutineView, ScheduleView, SendMode, SessionStep, SessionTask,
-        SessionView, SettingsView,
+        AccountDeletion, AccountView, ApprovalMode, AttachmentView, Block,
+        ChatSummary, ChatView, CodeTask, ConnectBy, ConnectState,
+        CreditHistoryView, CreditsView, EmailChange, ErrorKind, ErrorView,
+        HomeView, LinkView, ModelView, NwcWallet, PayMethod, PaymentState,
+        PortalView, RenewalView, RoutineView, ScheduleView, SendMode,
+        SessionStep, SessionTask, SessionView, SettingsView,
     },
 };
 
@@ -176,6 +179,27 @@ pub(crate) enum Effect {
         token: Secret,
         answer: Answer<RenewalView>,
     },
+    // The unlocked account's files, as `Client::attach` and
+    // `Client::download` ask: each answers.
+    /// Seals `file` into a blob and uploads it, once the files asked for
+    /// before it are uploaded.
+    Attach {
+        file: File,
+        answer: Answer<AttachmentView>,
+    },
+    /// Downloads blob `hash` and opens it.
+    Download {
+        hash: BlobHash,
+        answer: Answer<Vec<u8>>,
+    },
+}
+
+/// A file to attach to a message.
+pub(crate) struct File {
+    pub name: String,
+    /// e.g. `image/png`.
+    pub media_type: String,
+    pub data: Vec<u8>,
 }
 
 /// Where an effect sends its answer, for a caller that awaits it.
@@ -523,14 +547,59 @@ impl Client {
         let effects = match self.inner.lock().session.account_mut() {
             Some(account) => account.state.call_files(home, message, call),
             None => {
-                let why = "The account is locked or signed out.";
-                call.fail(ErrorView::new(ErrorKind::Other, why));
+                call.fail(ErrorView::locked());
                 Vec::new()
             }
         };
         self.inner.run(effects);
         let stopped = ErrorView::new(ErrorKind::Other, "Stopped");
         answered.await.unwrap_or(Err(stopped))
+    }
+
+    // --- Attachments --- //
+
+    /// Seals the file `name`, of `media_type` such as `image/png`, and
+    /// uploads it, once the files attached before it are uploaded: what a
+    /// `send` needs to carry it. A file over [`MAX_BLOB_DATA_LEN`] fails at
+    /// once with kind `too_large`, and one past the account's storage with
+    /// `storage_full`. Without a type, it is `application/octet-stream`.
+    pub async fn attach(
+        &self,
+        name: String,
+        media_type: String,
+        data: Vec<u8>,
+    ) -> Result<AttachmentView, ErrorView> {
+        if data.len() > MAX_BLOB_DATA_LEN {
+            return Err(ErrorView::too_large(&name));
+        }
+        self.check_unlocked()?;
+        let media_type = match media_type.is_empty() {
+            true => "application/octet-stream".to_owned(),
+            false => media_type,
+        };
+        let file = File {
+            name,
+            media_type,
+            data,
+        };
+        self.ask(|answer| Effect::Attach { file, answer }).await
+    }
+
+    /// The bytes of the file attached as blob `hash`, downloaded and opened.
+    pub async fn download(&self, hash: String) -> Result<Vec<u8>, ErrorView> {
+        let hash = hash
+            .parse::<BlobHash>()
+            .map_err(|_| ErrorView::new(ErrorKind::Other, "No such file"))?;
+        self.check_unlocked()?;
+        self.ask(|answer| Effect::Download { hash, answer }).await
+    }
+
+    /// Fails unless an account is unlocked here.
+    fn check_unlocked(&self) -> Result<(), ErrorView> {
+        let ready = self
+            .inner
+            .read(|state| matches!(state.session, Session::Ready(_)));
+        ready.then_some(()).ok_or_else(ErrorView::locked)
     }
 
     /// Runs the effect that `effect` makes, and awaits its answer.

@@ -39,8 +39,8 @@ use lexe_bot_core::{
         WalletStatus,
     },
     ids::{
-        AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
-        NodeId, RoutineId, WriterId,
+        AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
+        ModelId, NodeId, RoutineId, WriterId,
     },
     keys::{
         AgentSecret, AuthSecret, BotSeed, HomeKey, KdfParams, SealedSeed,
@@ -136,6 +136,7 @@ use crate::{
     },
 };
 
+mod blobs;
 mod disk;
 mod files;
 mod halted;
@@ -365,6 +366,10 @@ struct Servers {
     bot_down: Option<Down>,
     /// The URLs of the requests lexe.bot failed while down, in order.
     unanswered: Vec<String>,
+    /// Each account's blobs, sealed, by their hash.
+    blobs: BTreeMap<(AccountNumber, BlobHash), Vec<u8>>,
+    /// The bytes of blobs an account may keep: no limit unless set.
+    blob_quota: Option<usize>,
 }
 
 /// How a request to lexe.bot fails while it is down.
@@ -509,6 +514,11 @@ impl Servers {
                 Some(account_gone()),
             _ => None,
         };
+        if gone.is_none()
+            && let Some(hash) = path.strip_prefix("/v1/blob/")
+        {
+            return self.blob(request.method, bearer, hash, body);
+        }
         let answer = match (request.method, path.split('?').next().unwrap()) {
             _ if let Some(gone) = gone => Err(gone),
             (Method::Get, "/v1/cloud/sponsor") =>
@@ -610,6 +620,58 @@ impl Servers {
                 (status, serde_json::to_vec(&error).unwrap()),
         };
         HttpResponse { status, body }
+    }
+
+    /// `PUT` and `GET /v1/blob/{hash}`, whose bodies are bytes: keeps a blob
+    /// unless it would pass [`Self::blob_quota`], and gives one back.
+    fn blob(
+        &mut self,
+        method: Method,
+        bearer: Option<Bearer>,
+        hash: &str,
+        body: Vec<u8>,
+    ) -> HttpResponse {
+        let answer = bot_account(bearer).and_then(|account| {
+            let hash = hash.parse::<BlobHash>().map_err(|_| {
+                refused(400, BotErrorKind::Rejection, "Not a hash")
+            })?;
+            let key = (account, hash);
+            match method {
+                Method::Put => {
+                    if sha256::digest(&body).as_array() != hash.as_array() {
+                        let kind = BotErrorKind::WrongHash;
+                        return Err(refused(400, kind, "Not its hash"));
+                    }
+                    let kept = self
+                        .blobs
+                        .iter()
+                        .filter(|((of, other), _)| {
+                            *of == account && *other != hash
+                        })
+                        .map(|(_, blob)| blob.len())
+                        .sum::<usize>();
+                    if self.blob_quota.is_some_and(|q| kept + body.len() > q) {
+                        let kind = BotErrorKind::QuotaExceeded;
+                        let msg = "The account's blobs would exceed its quota";
+                        return Err(refused(413, kind, msg));
+                    }
+                    self.blobs.insert(key, body);
+                    Ok(b"{}".to_vec())
+                }
+                Method::Get => self.blobs.get(&key).cloned().ok_or_else(|| {
+                    refused(404, BotErrorKind::NotFound, "No such blob")
+                }),
+                Method::Post | Method::Delete =>
+                    Err(refused(404, BotErrorKind::NotFound, "No such route")),
+            }
+        });
+        match answer {
+            Ok(body) => HttpResponse { status: 200, body },
+            Err((status, error)) => HttpResponse {
+                status,
+                body: serde_json::to_vec(&error).unwrap(),
+            },
+        }
     }
 
     /// Deletes `account` at once, as lexe.bot does: its open sockets close,

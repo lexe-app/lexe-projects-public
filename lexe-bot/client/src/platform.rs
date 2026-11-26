@@ -34,7 +34,7 @@ impl Lease {
 /// device restored from one is another device. The account's seed travels.
 pub const DEVICE_SECRET: &str = "device";
 
-/// The longest an HTTP request may take, its body read.
+/// The longest an API's request may take, its body read.
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest opening a WebSocket may take.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -272,6 +272,9 @@ pub struct HttpRequest {
     /// The longest response body taken. A longer one fails, read no
     /// further where the platform can stop it.
     pub max_response_len: usize,
+    /// The longest the request may take, its response's body read:
+    /// [`HTTP_TIMEOUT`] for an API's.
+    pub timeout: Duration,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

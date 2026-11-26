@@ -1,7 +1,7 @@
 //! JSON over HTTP, for lexe.bot's backend and lexe.cloud's, which both answer
-//! a failure with lexe-api's `ErrorResponse`.
+//! a failure with lexe-api's `ErrorResponse`, and lexe.bot's blobs as bytes.
 
-use std::{fmt, sync::Arc};
+use std::{fmt, sync::Arc, time::Duration};
 
 use lexe_bot_core::{
     api::{BotErrorKind, ErrorData, ErrorResponse},
@@ -10,7 +10,7 @@ use lexe_bot_core::{
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    platform::{HttpRequest, Method, Platform, SocketMessage},
+    platform::{HTTP_TIMEOUT, HttpRequest, Method, Platform, SocketMessage},
     remote::{Gone, Outdated},
     view::{ErrorKind, ErrorView},
 };
@@ -212,6 +212,48 @@ impl Http {
             .await
     }
 
+    /// Puts `bytes` at `path`, unless that takes longer than `timeout`.
+    pub async fn put_bytes(
+        &self,
+        path: &str,
+        bytes: Vec<u8>,
+        token: &str,
+        timeout: Duration,
+    ) -> Result<(), ApiError> {
+        let request = Request {
+            method: Method::Put,
+            path,
+            body: Some((bytes, OCTET_STREAM)),
+            accept: JSON,
+            token: Some(token),
+            max_response_len: Self::MAX_RESPONSE,
+            timeout,
+        };
+        self.fetch(request).await?;
+        Ok(())
+    }
+
+    /// The bytes at `path`, at most `max` of them, unless they take longer
+    /// than `timeout`.
+    pub async fn get_bytes(
+        &self,
+        path: &str,
+        token: &str,
+        max: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ApiError> {
+        let request = Request {
+            method: Method::Get,
+            path,
+            body: None,
+            accept: OCTET_STREAM,
+            token: Some(token),
+            max_response_len: max,
+            timeout,
+        };
+        self.fetch(request).await
+    }
+
     async fn send<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -220,32 +262,46 @@ impl Http {
         token: Option<&str>,
         max_response_len: usize,
     ) -> Result<T, ApiError> {
-        let mut headers =
-            vec![("accept".to_owned(), "application/json".into())];
-        if body.is_some() {
-            headers.push(("content-type".into(), "application/json".into()));
+        let request = Request {
+            method,
+            path,
+            body: body.map(|body| (body, JSON)),
+            accept: JSON,
+            token,
+            max_response_len,
+            timeout: HTTP_TIMEOUT,
+        };
+        let body = self.fetch(request).await?;
+        serde_json::from_slice(&body).map_err(|e| ApiError::Malformed {
+            server: self.server,
+            message: e.to_string(),
+        })
+    }
+
+    /// Makes `request`: the response's body, if its status is a success.
+    async fn fetch(&self, request: Request<'_>) -> Result<Vec<u8>, ApiError> {
+        let mut headers = vec![("accept".to_owned(), request.accept.into())];
+        if let Some((_, content_type)) = &request.body {
+            headers.push(("content-type".into(), (*content_type).into()));
         }
-        if let Some(token) = token {
+        if let Some(token) = request.token {
             headers.push(("authorization".into(), format!("Bearer {token}")));
         }
         if let Some((software, _)) = &self.bot {
             headers.push((version::HEADER.into(), software.clone()));
         }
         let request = HttpRequest {
-            method,
-            url: format!("{}{path}", self.base),
+            method: request.method,
+            url: format!("{}{}", self.base, request.path),
             headers,
-            body,
-            max_response_len,
+            body: request.body.map(|(body, _)| body),
+            max_response_len: request.max_response_len,
+            timeout: request.timeout,
         };
         let fetched = self.platform.fetch(request).await;
         let response = fetched.map_err(|e| self.unreachable(e))?;
-        let malformed = |e: serde_json::Error| ApiError::Malformed {
-            server: self.server,
-            message: e.to_string(),
-        };
         if (200..300).contains(&response.status) {
-            return serde_json::from_slice(&response.body).map_err(malformed);
+            return Ok(response.body);
         }
         let status = response.status;
         let error = match serde_json::from_slice(&response.body) {
@@ -284,6 +340,23 @@ impl Http {
         ApiError::Network { server }
     }
 }
+
+/// A request, as [`Http::fetch`] makes it.
+struct Request<'a> {
+    method: Method,
+    /// Under the API's base.
+    path: &'a str,
+    /// The body, with its content type.
+    body: Option<(Vec<u8>, &'static str)>,
+    /// The content type taken in a success; a failure's is always JSON.
+    accept: &'static str,
+    token: Option<&'a str>,
+    max_response_len: usize,
+    timeout: Duration,
+}
+
+const JSON: &str = "application/json";
+const OCTET_STREAM: &str = "application/octet-stream";
 
 impl ApiError {
     /// lexe.bot's error kind, if lexe.bot refused with one. lexe.cloud's

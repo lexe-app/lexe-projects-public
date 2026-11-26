@@ -41,6 +41,8 @@
 //!   A `disconnect` is answered at once: Google's revoked, Microsoft's not.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
 //!   (`files`); "Work laptop" shows none.
+//! - A file attached is sealed and kept in memory at once, and downloads
+//!   again from there.
 //! - Asking for a reset by email answers at once. The mailed links' tokens are
 //!   fixed: [`RESET_LINK`] resets the account, which keeps its number, email,
 //!   plan and credit, and shows a new recovery code; [`RESET_FAILS_LINK`] fails
@@ -66,8 +68,8 @@ use lexe_bot_core::{
         WalletKind, WalletStanding, WalletStatus,
     },
     ids::{
-        AccountNumber, ChatId, ConnectFlowId, ConnectionId, HomeId, ModelId,
-        NodeId, WriterId,
+        AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
+        ModelId, NodeId, WriterId,
     },
     keys::{BotSeed, HomeKey},
     log::{
@@ -100,7 +102,7 @@ use crate::{
         AccountState, CreditRead, Credits, Purchase, ReadyWake, RefusedWake,
         Working,
     },
-    client::{Account, Backend, Client, Effect, Inner, Session, State},
+    client::{Account, Backend, Client, Effect, File, Inner, Session, State},
     connections::{
         ConnectFlow,
         helpers::{OFFER_CONNECTION, offered},
@@ -112,10 +114,10 @@ use crate::{
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     view::{
-        self, AccountDeletion, CodeTask, ComputerView, ConnectState,
-        DeletionState, EmailChange, ErrorKind, ErrorView, HomeState,
-        LinkPurpose, LinkView, PairingState, PortalView, RenewalView,
-        SessionStep, SessionTask, SyncState, WakeStep,
+        self, AccountDeletion, AttachmentView, CodeTask, ComputerView,
+        ConnectState, DeletionState, EmailChange, ErrorKind, ErrorView,
+        HomeState, LinkPurpose, LinkView, PairingState, PortalView,
+        RenewalView, SessionStep, SessionTask, SyncState, WakeStep,
     },
 };
 
@@ -645,6 +647,8 @@ struct World {
     reset_lost: bool,
     /// The tokens of the links used, which are dead from then on.
     used_links: BTreeSet<String>,
+    /// The files attached, sealed, by their hash.
+    blobs: BTreeMap<BlobHash, Vec<u8>>,
 }
 
 /// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
@@ -889,6 +893,12 @@ impl Backend for FakeBackend {
             }),
             Effect::StopRenewal { token, answer } => Box::pin(async move {
                 let _ = answer.send(ctx.stop_renewal(&token).await);
+            }),
+            Effect::Attach { file, answer } => Box::pin(async move {
+                let _ = answer.send(Ok(ctx.attach(file)));
+            }),
+            Effect::Download { hash, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.download(&hash));
             }),
         };
         inner.platform.spawn(task);
@@ -2778,6 +2788,36 @@ impl Ctx {
     }
 }
 
+// --- Files attached --- //
+
+impl Ctx {
+    /// Seals `file` under the account's log key, and keeps it.
+    fn attach(&self, file: File) -> AttachmentView {
+        let mut world = self.lock();
+        let keys = Keys::from_seed_bytes(world.seed);
+        let sealed = keys
+            .log
+            .seal_blob(&mut SysRng::new(), &file.data)
+            .expect("`Client::attach` checks the size");
+        world.blobs.insert(sealed.hash, sealed.data);
+        AttachmentView {
+            hash: sealed.hash.to_string(),
+            name: Some(file.name),
+            media_type: file.media_type,
+            size: file.data.len() as u64,
+        }
+    }
+
+    /// Opens the file kept as `hash`.
+    fn download(&self, hash: &BlobHash) -> Result<Vec<u8>, ErrorView> {
+        let world = self.lock();
+        let missing = || ErrorView::new(ErrorKind::Other, "No such file");
+        let sealed = world.blobs.get(hash).ok_or_else(missing)?;
+        let keys = Keys::from_seed_bytes(world.seed);
+        Ok(keys.log.open_blob(hash, sealed).expect("Sealed here"))
+    }
+}
+
 // --- Connections --- //
 
 impl Ctx {
@@ -3781,6 +3821,7 @@ impl World {
             ids: 0,
             reset_lost: false,
             used_links: BTreeSet::new(),
+            blobs: BTreeMap::new(),
         }
     }
 

@@ -236,6 +236,8 @@ those of the real client.
   monthly `payment` for the plan, a `top_up` that first paid 1,234 credits
   owed, an `adjustment` with a note, and one of a kind this version doesn't
   know.
+- `attach` seals a file and keeps it in memory at once, with no limit but
+  the size, and `download` gives it back.
 - Deleting a machine home takes a moment, then the home is gone. The cloud
   home can't be deleted.
 - Only the cloud home of `home_halted` halts; each other refuses `start_over`.

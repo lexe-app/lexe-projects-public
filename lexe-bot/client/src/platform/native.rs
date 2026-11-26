@@ -24,8 +24,8 @@ use tokio_tungstenite::{
 };
 
 use crate::platform::{
-    BoxFuture, CONNECT_TIMEOUT, HTTP_TIMEOUT, HttpRequest, HttpResponse, Kept,
-    KeptData, Lease, Method, Platform, PlatformError, Socket, SocketMessage,
+    BoxFuture, CONNECT_TIMEOUT, HttpRequest, HttpResponse, Kept, KeptData,
+    Lease, Method, Platform, PlatformError, Socket, SocketMessage,
 };
 
 /// The app's [`Platform`]. A clone shares its database.
@@ -219,7 +219,6 @@ impl NativePlatform {
                 .with_no_client_auth();
         let http = reqwest::Client::builder()
             .use_preconfigured_tls(tls.clone())
-            .timeout(HTTP_TIMEOUT)
             .build()
             .expect("The HTTP client builds");
 
@@ -318,7 +317,10 @@ impl Platform for NativePlatform {
             Method::Put => reqwest::Method::PUT,
             Method::Delete => reqwest::Method::DELETE,
         };
-        let mut builder = self.http.request(method, &request.url);
+        let mut builder = self
+            .http
+            .request(method, &request.url)
+            .timeout(request.timeout);
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
@@ -848,6 +850,7 @@ mod test {
     };
 
     use super::*;
+    use crate::platform::HTTP_TIMEOUT;
 
     fn entry(seq: u64) -> Kept {
         let hash = [seq as u8; 32];
@@ -1115,6 +1118,7 @@ mod test {
             headers: vec![("authorization".to_owned(), "Bearer t".to_owned())],
             body: Some(b"{}".to_vec()),
             max_response_len: 2,
+            timeout: HTTP_TIMEOUT,
         };
         let response = platform.fetch(request.clone()).await.unwrap();
         assert_eq!(response.status, 409);
@@ -1126,9 +1130,36 @@ mod test {
             headers: Vec::new(),
             body: None,
             max_response_len: 100,
+            timeout: HTTP_TIMEOUT,
         };
         let error = platform.fetch(nowhere).await.unwrap_err();
         assert!(matches!(error, PlatformError::Network(_)));
+    }
+
+    /// A request fails once its own timeout passes with no answer.
+    #[tokio::test]
+    async fn fetch_times_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        // Takes the connection, and never answers.
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+            drop(stream);
+        });
+
+        let platform = NativePlatform::new(Handle::current());
+        let request = HttpRequest {
+            method: Method::Get,
+            url,
+            headers: Vec::new(),
+            body: None,
+            max_response_len: 100,
+            timeout: Duration::from_millis(200),
+        };
+        let error = platform.fetch(request).await.unwrap_err();
+        assert!(matches!(error, PlatformError::Network(_)), "{error}");
+        server.abort();
     }
 
     #[tokio::test]
@@ -1251,6 +1282,7 @@ mod test {
                 headers: Vec::new(),
                 body: None,
                 max_response_len: 2,
+                timeout: HTTP_TIMEOUT,
             };
             let error = platform.fetch(request).await.unwrap_err();
             assert!(matches!(error, PlatformError::TooLong { max: 2 }));

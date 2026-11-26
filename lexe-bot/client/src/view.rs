@@ -7,6 +7,8 @@ use std::fmt;
 
 use lexe_bot_core::{
     api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
+    log::{BlobRef, MAX_ATTACHMENTS},
+    seal::MAX_BLOB_DATA_LEN,
     session::DiskUse,
 };
 use serde::{Deserialize, Serialize};
@@ -701,6 +703,31 @@ impl ErrorView {
         let why = why.unwrap_or(WhyOut::Unknown);
         Self::new(ErrorKind::NoCredit, why.message())
     }
+
+    /// The file `name` is larger than a message may carry. The limit is in
+    /// decimal megabytes, as the UIs give a file's size.
+    pub(crate) fn too_large(name: &str) -> Self {
+        let mb = MAX_BLOB_DATA_LEN / 1_000_000;
+        Self::new(ErrorKind::TooLarge, format!("{name} is over {mb} MB."))
+    }
+
+    /// A message with more files than one may carry.
+    pub(crate) fn too_many_files() -> Self {
+        let message =
+            format!("A message can carry {MAX_ATTACHMENTS} files at most.");
+        Self::new(ErrorKind::TooLarge, message)
+    }
+
+    /// An upload refused, as the account's files fill its storage.
+    pub(crate) fn storage_full() -> Self {
+        let message = "This account's storage for files is full.";
+        Self::new(ErrorKind::StorageFull, message)
+    }
+
+    /// A call refused, as no account is unlocked here.
+    pub(crate) fn locked() -> Self {
+        Self::new(ErrorKind::Other, "The account is locked or signed out.")
+    }
 }
 
 /// What an `ErrorView` is about, so a UI can put it by the right field.
@@ -742,6 +769,10 @@ pub enum ErrorKind {
     /// Renewal can't resume, as nothing can pay for the plan: a checkout
     /// pays, or saves a card.
     NothingToResume,
+    /// A file larger than a message may carry, or more files than it may.
+    TooLarge,
+    /// The account's files fill its storage, so it keeps no more.
+    StorageFull,
     /// The server or the network failed.
     Network,
     /// Anything else.
@@ -988,6 +1019,17 @@ pub struct AttachmentView {
     /// e.g. `image/png`.
     pub media_type: String,
     pub size: u64,
+}
+
+impl AttachmentView {
+    pub(crate) fn of(blob: &BlobRef) -> Self {
+        Self {
+            hash: blob.hash.to_string(),
+            name: blob.name.clone(),
+            media_type: blob.media_type.clone(),
+            size: blob.size,
+        }
+    }
 }
 
 /// Where a block's node sits among its siblings: the other replies to the

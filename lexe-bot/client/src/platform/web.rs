@@ -29,8 +29,8 @@ use web_sys::{
 };
 
 use crate::platform::{
-    BoxFuture, CONNECT_TIMEOUT, HTTP_TIMEOUT, HttpRequest, HttpResponse, Kept,
-    KeptData, Lease, Method, Platform, PlatformError, Socket, SocketMessage,
+    BoxFuture, CONNECT_TIMEOUT, HttpRequest, HttpResponse, Kept, KeptData,
+    Lease, Method, Platform, PlatformError, Socket, SocketMessage,
 };
 
 /// The browser's [`Platform`].
@@ -386,7 +386,7 @@ impl Platform for WebPlatform {
                 init.set_body(&Uint8Array::from(body.as_slice()));
             }
             // The deadline covers the body's read too.
-            let timeout = HTTP_TIMEOUT.as_millis() as u32;
+            let timeout = request.timeout.as_millis() as u32;
             init.set_signal(Some(&AbortSignal::timeout_with_u32(timeout)));
             let request = Request::new_with_str_and_init(&request.url, &init)
                 .map_err(network)?;
@@ -938,6 +938,7 @@ mod test {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     use super::*;
+    use crate::platform::HTTP_TIMEOUT;
 
     #[wasm_bindgen(inline_js = r#"
         const http = globalThis.process?.getBuiltinModule?.("node:http");
@@ -1049,6 +1050,7 @@ mod test {
             headers: vec![("accept".to_owned(), "text/plain".to_owned())],
             body: None,
             max_response_len: 5,
+            timeout: HTTP_TIMEOUT,
         };
         let response = platform.fetch(request.clone()).await.unwrap();
         assert_eq!(response.status, 200);
@@ -1070,6 +1072,7 @@ mod test {
             headers: Vec::new(),
             body: Some(b"{}".to_vec()),
             max_response_len: 100,
+            timeout: HTTP_TIMEOUT,
         };
         let error = platform.fetch(refused).await.unwrap_err();
         assert!(matches!(error, PlatformError::Network(_)), "{error}");

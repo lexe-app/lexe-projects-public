@@ -3,6 +3,7 @@
 //!
 //! - [`accounts`]: signing up, in and out, locking, recovering, and the
 //!   password.
+//! - [`blobs`]: the files attached to messages.
 //! - [`cloud`]: waking and provisioning the cloud home.
 //! - [`http`]: the servers' APIs.
 //! - [`payments`]: paying on Stripe's pages, and the Customer Portal.
@@ -46,7 +47,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     account::{AccountState, Paying},
-    client::{Account, Answer, Backend, Client, Effect, Inner, Session, State},
+    client::{
+        Account, Answer, Backend, Client, Effect, File, Inner, Session, State,
+    },
     config::Config,
     intent::{Intent, Secret},
     keys::{Device, Keys},
@@ -59,10 +62,11 @@ use crate::{
         outbox::Keep,
         sessions::Command,
     },
-    view::{ErrorKind, ErrorView, HomeState, ModelView},
+    view::{AttachmentView, ErrorKind, ErrorView, HomeState, ModelView},
 };
 
 mod accounts;
+mod blobs;
 mod cloud;
 mod credits;
 mod http;
@@ -138,6 +142,9 @@ struct Shared {
     outbox: Option<UnboundedSender<Keep>>,
     /// Tells the sync that the user acted.
     sync_retries: Option<UnboundedSender<()>>,
+    /// The unlocked account's files to upload, which one task uploads in
+    /// turn.
+    uploads: Option<UnboundedSender<(File, Answer<AttachmentView>)>>,
     /// The account's intents, which one task runs in turn.
     intents: Option<UnboundedSender<Job>>,
     /// Asks the task that reads the last payment started to read it now.
@@ -357,6 +364,25 @@ impl Backend for Remote {
             | Effect::AskReset { .. }
             | Effect::LookAtLink { .. }
             | Effect::StopRenewal { .. } => unreachable!("Run above"),
+            Effect::Attach { file, answer } => {
+                let uploads = ctx.lock().uploads.clone();
+                match uploads {
+                    Some(uploads) => {
+                        let _ = uploads.unbounded_send((file, answer));
+                    }
+                    None => {
+                        let _ = answer.send(Err(ErrorView::locked()));
+                    }
+                }
+                return;
+            }
+            Effect::Download { hash, answer } => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let opened = ctx.download(hash).await;
+                    let _ = answer.send(opened.map_err(|e| e.blob_view()));
+                })
+            }
             Effect::Wake(home) => {
                 // The user's own wake asks again, whatever was refused.
                 ctx.update_account(|account| account.state.refused_wake = None);
@@ -897,12 +923,14 @@ impl Ctx {
         let (outbox, changed) = mpsc::unbounded();
         let (kept, sendable) = mpsc::unbounded();
         let (sync_retries, retries) = mpsc::unbounded();
+        let (uploads, files) = mpsc::unbounded();
         let mut shared = self.lock();
         if shared.epoch != me.epoch {
             return;
         }
         shared.outbox = Some(outbox);
         shared.sync_retries = Some(sync_retries);
+        shared.uploads = Some(uploads);
         shared.unlocked = Some(me);
         drop(shared);
 
@@ -912,6 +940,8 @@ impl Ctx {
         let ctx = self.clone();
         let sync = async move { ctx.sync(sendable, retries).await };
         self.spawn_task(Box::pin(sync));
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move { ctx.upload_each(files).await }));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move { ctx.watch_homes().await }));
         let ctx = self.clone();
@@ -1001,6 +1031,7 @@ impl Ctx {
             shared.listed_homes = None;
             shared.outbox = None;
             shared.sync_retries = None;
+            shared.uploads = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };
         for task in &tasks {

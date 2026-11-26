@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{BlobRef, Gate, GateReason, Node, Part, Payload, RecordRef, Request},
+    log::{Gate, GateReason, Node, Part, Payload, RecordRef, Request},
 };
 
 use crate::{
@@ -96,7 +96,10 @@ impl Renderer<'_> {
             } => BlockContent::User {
                 node: node.id.to_string(),
                 text: text.clone(),
-                attachments: attachments.iter().map(attachment).collect(),
+                attachments: attachments
+                    .iter()
+                    .map(AttachmentView::of)
+                    .collect(),
                 mine: self.state.is_mine(node),
                 branches: self.branches(node),
             },
@@ -383,7 +386,7 @@ impl Renderer<'_> {
                         text: text.clone(),
                         attachments: attachments
                             .iter()
-                            .map(attachment)
+                            .map(AttachmentView::of)
                             .collect(),
                     },
                 }),
@@ -481,20 +484,11 @@ fn request_key(prefix: &str, re: RecordRef) -> String {
     format!("{prefix}-{}-{}", re.writer, re.n)
 }
 
-fn attachment(blob: &BlobRef) -> AttachmentView {
-    AttachmentView {
-        hash: blob.hash.to_string(),
-        name: blob.name.clone(),
-        media_type: blob.media_type.clone(),
-        size: blob.size,
-    }
-}
-
 fn output_part(part: &Part) -> Option<OutputPart> {
     match part {
         Part::Text { text } => Some(OutputPart::Text { text: text.clone() }),
         Part::Blob { blob } => Some(OutputPart::File {
-            file: attachment(blob),
+            file: AttachmentView::of(blob),
         }),
         Part::Unknown => None,
     }
