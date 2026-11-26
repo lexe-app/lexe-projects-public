@@ -4,16 +4,16 @@
 //! big-endian length, then that many bytes of JSON. The client sends one
 //! [`Call`], and the server answers with [`Reply`]s:
 //!
-//! - `ping`, `write`: `ok`.
+//! - `ping`, `write`, `append`, `create_dir`, `rename`, `remove`: `ok`.
 //! - `read`: `data`, with the file's size.
 //! - `list`: `entries`.
-//! - `disk`: `disk`, the filesystem that holds the agent's home. A server older
-//!   than the call hangs up on it, as on any call it can't read.
+//! - `disk`: `disk`, the filesystem that holds the agent's home.
 //! - `exec`: `ok` once the command has started, then `stdout` and `stderr` as
 //!   it prints, then `exit`. The client hangs up to kill the command, and the
 //!   server kills it once the client has gone.
 //!
-//! Any call may be answered with `error` instead. Byte strings are base64.
+//! Any call may be answered with `error` instead. Byte strings are base64. A
+//! server hangs up on a call it can't read, as one older than the call does.
 //!
 //! While a call runs, the server sends a `heartbeat` every [`HEARTBEAT`], and
 //! a client that hears nothing for [`PATIENCE`] gives up. The server drops a
@@ -71,8 +71,25 @@ pub(super) enum Call {
         #[serde(with = "lexe_serde::base64_or_bytes")]
         data: Vec<u8>,
     },
+    Append {
+        path: PathBuf,
+        #[serde(with = "lexe_serde::base64_or_bytes")]
+        data: Vec<u8>,
+    },
     List {
         path: PathBuf,
+    },
+    CreateDir {
+        path: PathBuf,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        replace: bool,
+    },
+    Remove {
+        path: PathBuf,
+        recursive: bool,
     },
     Disk,
 }
@@ -140,6 +157,8 @@ pub(super) enum Error {
     Unavailable,
     NotFound { path: PathBuf },
     PermissionDenied { path: PathBuf },
+    Exists { path: PathBuf },
+    NotEmpty { path: PathBuf },
     Other { message: String },
 }
 
@@ -232,6 +251,8 @@ impl From<ComputerError> for Error {
             ComputerError::NotFound(path) => Self::NotFound { path },
             ComputerError::PermissionDenied(path) =>
                 Self::PermissionDenied { path },
+            ComputerError::Exists(path) => Self::Exists { path },
+            ComputerError::NotEmpty(path) => Self::NotEmpty { path },
             ComputerError::Other(message) => Self::Other { message },
         }
     }
@@ -243,6 +264,8 @@ impl From<Error> for ComputerError {
             Error::Unavailable => Self::Unavailable,
             Error::NotFound { path } => Self::NotFound(path),
             Error::PermissionDenied { path } => Self::PermissionDenied(path),
+            Error::Exists { path } => Self::Exists(path),
+            Error::NotEmpty { path } => Self::NotEmpty(path),
             Error::Other { message } => Self::Other(message),
         }
     }
@@ -324,6 +347,23 @@ mod test {
         );
         assert_eq!(serde_json::from_value::<Call>(json).unwrap(), call);
 
+        let call = Call::Rename {
+            from: PathBuf::from("a.txt"),
+            to: PathBuf::from("b/a.txt"),
+            replace: false,
+        };
+        let json = serde_json::to_value(&call).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "kind": "rename",
+                "from": "a.txt",
+                "to": "b/a.txt",
+                "replace": false,
+            })
+        );
+        assert_eq!(serde_json::from_value::<Call>(json).unwrap(), call);
+
         let reply = Reply::Error {
             error: ComputerError::NotFound(PathBuf::from("/x")).into(),
         };
@@ -333,6 +373,13 @@ mod test {
                 "kind": "error",
                 "error": { "kind": "not_found", "path": "/x" },
             })
+        );
+        let reply = Reply::Error {
+            error: ComputerError::Exists(PathBuf::from("/x")).into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap(),
+            json!({ "kind": "error", "error": { "kind": "exists", "path": "/x" } })
         );
     }
 

@@ -131,6 +131,56 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     );
     assert!(computer.list(Path::new("nowhere")).await.is_err());
 
+    // Appended to, in a directory that exists.
+    let path = Path::new;
+    computer
+        .append(path("docs/a.txt"), b" there")
+        .await
+        .unwrap();
+    computer.append(path("docs/b.txt"), b"b").await.unwrap();
+    let read = computer.read(path("docs/a.txt"), None).await.unwrap();
+    assert_eq!(read.data, b"hello there");
+    let appended = computer.append(path("none/a.txt"), b"x").await;
+    assert!(matches!(appended, Err(ComputerError::NotFound(_))));
+
+    // A directory made where nothing is, in one that exists.
+    computer.create_dir(path("docs/sub")).await.unwrap();
+    let made = computer.create_dir(path("docs/sub")).await;
+    assert_eq!(made, Err(ComputerError::Exists(home.join("docs/sub"))));
+    let made = computer.create_dir(path("none/sub")).await;
+    assert!(matches!(made, Err(ComputerError::NotFound(_))));
+
+    // Renamed into another directory, over a file only when it may be.
+    let (b, moved) = (path("docs/b.txt"), path("docs/sub/b.txt"));
+    computer.rename(b, moved, false).await.unwrap();
+    let renamed = computer.rename(path("docs/a.txt"), moved, false).await;
+    assert_eq!(renamed, Err(ComputerError::Exists(home.join(moved))));
+    computer.write(path("docs/c.txt"), b"c").await.unwrap();
+    computer
+        .rename(path("docs/c.txt"), moved, true)
+        .await
+        .unwrap();
+    let read = computer.read(moved, None).await.unwrap();
+    assert_eq!(read.data, b"c");
+
+    // A directory removed only empty, unless with what is in it, and never
+    // the home.
+    let removed = computer.remove(path("docs/sub"), false).await;
+    assert!(
+        matches!(removed, Err(ComputerError::NotEmpty(_))),
+        "{removed:?}"
+    );
+    computer.remove(path("docs/sub"), true).await.unwrap();
+    assert!(computer.list(path("docs/sub")).await.is_err());
+    computer.remove(path("docs/a.txt"), false).await.unwrap();
+    assert!(computer.list(path("docs")).await.unwrap().is_empty());
+    for home in [path(""), home] {
+        let removed = computer.remove(home, true).await;
+        assert!(matches!(removed, Err(ComputerError::PermissionDenied(_))));
+        let renamed = computer.rename(home, path("moved"), false).await;
+        assert!(matches!(renamed, Err(ComputerError::PermissionDenied(_))));
+    }
+
     // The filesystem that holds the home.
     let disk = computer.disk().await.unwrap();
     assert!(disk.total_bytes > 0, "{disk:?}");

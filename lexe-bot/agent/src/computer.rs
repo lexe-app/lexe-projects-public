@@ -53,8 +53,41 @@ pub trait Computer: Send + Sync {
         data: &[u8],
     ) -> Result<(), ComputerError>;
 
+    /// Appends `data`, at most [`MAX_WRITE`] bytes, to the file at `path`,
+    /// creating the file, but not its directory, if missing.
+    async fn append(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError>;
+
     /// What the directory at `path` holds.
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError>;
+
+    /// Makes a directory at `path`, in one that exists. Anything at `path`
+    /// fails it.
+    async fn create_dir(&self, path: &Path) -> Result<(), ComputerError>;
+
+    /// Renames `from` to `to`, which may be in another directory. If
+    /// `replace`, it replaces what is at `to` as `rename(2)` does; otherwise
+    /// anything there fails it. Never the home directory, nor one that holds
+    /// it.
+    async fn rename(
+        &self,
+        from: &Path,
+        to: &Path,
+        replace: bool,
+    ) -> Result<(), ComputerError>;
+
+    /// Removes the file at `path`, or the directory: with what is in it if
+    /// `recursive`, and otherwise only if it is empty. A link is removed,
+    /// not what it leads to. Never the home directory, nor one that holds
+    /// it.
+    async fn remove(
+        &self,
+        path: &Path,
+        recursive: bool,
+    ) -> Result<(), ComputerError>;
 
     /// The filesystem that holds the agent's home directory.
     async fn disk(&self) -> Result<Disk, ComputerError>;
@@ -137,6 +170,10 @@ pub enum ComputerError {
     NotFound(PathBuf),
     #[error("Permission denied: {0}")]
     PermissionDenied(PathBuf),
+    #[error("Already exists: {0}")]
+    Exists(PathBuf),
+    #[error("Directory not empty: {0}")]
+    NotEmpty(PathBuf),
     #[error("{0}")]
     Other(String),
 }

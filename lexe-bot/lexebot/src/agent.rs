@@ -519,8 +519,37 @@ impl Computer for Excluding<'_> {
         self.computer.write(path, data).await
     }
 
+    async fn append(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        self.computer.append(path, data).await
+    }
+
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         self.computer.list(path).await
+    }
+
+    async fn create_dir(&self, path: &Path) -> Result<(), ComputerError> {
+        self.computer.create_dir(path).await
+    }
+
+    async fn rename(
+        &self,
+        from: &Path,
+        to: &Path,
+        replace: bool,
+    ) -> Result<(), ComputerError> {
+        self.computer.rename(from, to, replace).await
+    }
+
+    async fn remove(
+        &self,
+        path: &Path,
+        recursive: bool,
+    ) -> Result<(), ComputerError> {
+        self.computer.remove(path, recursive).await
     }
 
     async fn disk(&self) -> Result<Disk, ComputerError> {

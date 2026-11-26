@@ -207,8 +207,8 @@ impl Target {
             ComputerError::NotFound(_) => format!("No such {what}."),
             ComputerError::PermissionDenied(_) =>
                 format!("The computer doesn't let the agent open this {what}."),
-            ComputerError::Other(e) => {
-                tracing::debug!("A client's file request failed: {e}");
+            error => {
+                tracing::debug!("A client's file request failed: {error}");
                 format!("Couldn't {verb} this {what}.")
             }
         }

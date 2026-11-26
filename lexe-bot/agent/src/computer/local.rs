@@ -7,7 +7,7 @@ use std::{
     future,
     io::{self, Read, Seek, Write},
     ops::Range,
-    os::fd::{AsFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::{Component, Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use futures_core::Stream;
 use lexe_bot_core::session::ComputerState;
 use rustix::{
-    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags},
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags},
     io::Errno,
 };
 use tokio::{
@@ -202,9 +202,58 @@ impl Computer for LocalComputer {
         .await
     }
 
+    async fn append(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        let (fence, data) = (self.fence.clone(), data.to_vec());
+        helpers::blocking(self.path(path), move |path| {
+            fence.append(path)?.write_all(&data)
+        })
+        .await
+    }
+
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         let fence = self.fence.clone();
         helpers::blocking(self.path(path), move |path| fence.list(path)).await
+    }
+
+    async fn create_dir(&self, path: &Path) -> Result<(), ComputerError> {
+        let fence = self.fence.clone();
+        helpers::blocking(self.path(path), move |path| fence.create_dir(path))
+            .await
+    }
+
+    async fn rename(
+        &self,
+        from: &Path,
+        to: &Path,
+        replace: bool,
+    ) -> Result<(), ComputerError> {
+        let (fence, home, to) =
+            (self.fence.clone(), self.home.clone(), self.path(to));
+        let moved = to.clone();
+        let renamed = helpers::blocking(self.path(from), move |from| {
+            fence.rename(&home, from, &moved, replace)
+        });
+        // Only what is at `to` can be there already.
+        match renamed.await {
+            Err(ComputerError::Exists(_)) => Err(ComputerError::Exists(to)),
+            renamed => renamed,
+        }
+    }
+
+    async fn remove(
+        &self,
+        path: &Path,
+        recursive: bool,
+    ) -> Result<(), ComputerError> {
+        let (fence, home) = (self.fence.clone(), self.home.clone());
+        helpers::blocking(self.path(path), move |path| {
+            fence.remove(&home, path, recursive)
+        })
+        .await
     }
 
     async fn disk(&self) -> Result<Disk, ComputerError> {
@@ -220,7 +269,9 @@ impl Computer for LocalComputer {
 }
 
 /// File calls, each refused by what it opens: a link swapped in after a
-/// check can't lead one elsewhere, as nothing is checked by name.
+/// check can't lead one elsewhere, as nothing is checked by name. However, a
+/// rename or a removal acts by name, so what is swapped in between its check
+/// and the act is moved or removed unchecked.
 impl Fence {
     /// The file or directory at `path`, opened to read.
     fn open(&self, path: &Path) -> io::Result<File> {
@@ -237,31 +288,114 @@ impl Fence {
             return Err(io::ErrorKind::IsADirectory.into());
         };
         let dir = self.dir(parent)?;
-        // A file that is there is opened, and checked, before it is emptied.
-        // One that isn't is created in the checked directory, never through
-        // a link. Another process may create it in between, so twice.
+        // Emptied only once it is checked.
+        let file = self.writable(&dir, name, OFlags::empty())?;
+        file.set_len(0)?;
+        Ok(file)
+    }
+
+    /// The file at `path`, opened to append to: created, but not its
+    /// directory, if missing.
+    fn append(&self, path: &Path) -> io::Result<File> {
+        let (dir, name) = self.parent(path)?;
+        self.writable(&dir, name, OFlags::APPEND)
+    }
+
+    /// The file `name` in `dir`, opened to write, with `flags` besides. A
+    /// file that is there is opened, and checked. One that isn't is created
+    /// in the checked directory, never through a link.
+    fn writable(
+        &self,
+        dir: &OwnedFd,
+        name: &OsStr,
+        flags: OFlags,
+    ) -> io::Result<File> {
+        // Another process may create it in between, so twice.
+        let flags = flags | OFlags::WRONLY | OFlags::CLOEXEC;
         for _ in 0..2 {
-            let flags = OFlags::WRONLY | OFlags::CLOEXEC;
-            match rustix::fs::openat(&dir, name, flags, Mode::empty()) {
+            match rustix::fs::openat(dir, name, flags, Mode::empty()) {
                 Ok(fd) => {
                     self.check(&fd, None, true)?;
-                    let file = File::from(fd);
-                    file.set_len(0)?;
-                    return Ok(file);
+                    return Ok(File::from(fd));
                 }
                 Err(Errno::NOENT) => (),
                 Err(e) => return Err(e.into()),
             }
-            self.check(&dir, Some(name), true)?;
+            self.check(dir, Some(name), true)?;
             let flags =
                 flags | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW;
-            match rustix::fs::openat(&dir, name, flags, helpers::MODE_FILE) {
+            match rustix::fs::openat(dir, name, flags, helpers::MODE_FILE) {
                 Ok(fd) => return Ok(File::from(fd)),
                 Err(Errno::EXIST) => (),
                 Err(e) => return Err(e.into()),
             }
         }
         Err(io::Error::other("A link to a file that doesn't exist"))
+    }
+
+    /// Makes a directory at `path`, in one that exists.
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        let (dir, name) = self.parent(path)?;
+        self.check(&dir, Some(name), true)?;
+        Ok(rustix::fs::mkdirat(&dir, name, helpers::MODE_DIR)?)
+    }
+
+    /// Renames `from` to `to`, replacing what is there only if `replace`.
+    fn rename(
+        &self,
+        home: &Path,
+        from: &Path,
+        to: &Path,
+        replace: bool,
+    ) -> io::Result<()> {
+        let (from_dir, from_name) = self.parent(from)?;
+        let (to_dir, to_name) = self.parent(to)?;
+        self.check_uprooted(home, &from_dir, from_name)?;
+        self.check(&to_dir, Some(to_name), true)?;
+        let flags = match replace {
+            true => RenameFlags::empty(),
+            false => RenameFlags::NOREPLACE,
+        };
+        rustix::fs::renameat_with(
+            &from_dir, from_name, &to_dir, to_name, flags,
+        )?;
+        Ok(())
+    }
+
+    /// Removes what is at `path`: a directory only if empty, unless
+    /// `recursive`.
+    fn remove(
+        &self,
+        home: &Path,
+        path: &Path,
+        recursive: bool,
+    ) -> io::Result<()> {
+        let (dir, name) = self.parent(path)?;
+        self.check_uprooted(home, &dir, name)?;
+        let stat = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let flags = match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Directory if recursive =>
+                return helpers::remove_tree(dir.as_fd(), name),
+            FileType::Directory => AtFlags::REMOVEDIR,
+            _ => AtFlags::empty(),
+        };
+        Ok(rustix::fs::unlinkat(&dir, name, flags)?)
+    }
+
+    /// The directory that holds `path`, opened, and the name of `path` in
+    /// it.
+    fn parent<'a>(&self, path: &'a Path) -> io::Result<(OwnedFd, &'a OsStr)> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let parent = match parent.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => parent,
+        };
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let dir = rustix::fs::openat(CWD, parent, flags, Mode::empty())?;
+        Ok((dir, name))
     }
 
     /// The directory at `path`, opened, with each directory it lacks
@@ -324,6 +458,38 @@ impl Fence {
             });
         }
         Ok(entries)
+    }
+
+    /// Refuses the entry `name` of `dir`, to be moved or removed with all it
+    /// holds, if a protected place keeps it from being written, or it is or
+    /// holds the home directory `home` or a protected place.
+    fn check_uprooted(
+        &self,
+        home: &Path,
+        dir: &OwnedFd,
+        name: &OsStr,
+    ) -> io::Result<()> {
+        let flags = OFlags::RDONLY
+            | OFlags::DIRECTORY
+            | OFlags::NOFOLLOW
+            | OFlags::CLOEXEC;
+        let real = match rustix::fs::openat(dir, name, flags, Mode::empty()) {
+            Ok(fd) => helpers::real_path(fd)?,
+            // Not a directory, so it holds nothing.
+            Err(Errno::NOTDIR | Errno::LOOP) =>
+                return self.check(dir, Some(name), true),
+            Err(e) => return Err(e.into()),
+        };
+        let home = helpers::real_path(File::open(home)?)?;
+        let held = |place: &Path| place.starts_with(&real);
+        let refused = held(&home)
+            || self.protected.iter().any(|place| {
+                real.starts_with(&place.path) || held(&place.path)
+            });
+        match refused {
+            true => Err(io::ErrorKind::PermissionDenied.into()),
+            false => Ok(()),
+        }
     }
 
     /// Refuses what `opened` is, or its entry `name`, if a protected place
@@ -400,6 +566,10 @@ mod helpers {
             io::ErrorKind::NotFound => ComputerError::NotFound(path.to_owned()),
             io::ErrorKind::PermissionDenied =>
                 ComputerError::PermissionDenied(path.to_owned()),
+            io::ErrorKind::AlreadyExists =>
+                ComputerError::Exists(path.to_owned()),
+            io::ErrorKind::DirectoryNotEmpty =>
+                ComputerError::NotEmpty(path.to_owned()),
             _ => {
                 let path = path.display();
                 ComputerError::Other(format!("{path}: {e}"))
@@ -416,6 +586,46 @@ mod helpers {
         tokio::task::spawn_blocking(call).await.map_err(|e| {
             ComputerError::Other(format!("A file call failed: {e}"))
         })?
+    }
+
+    /// Removes the directory `name` in `dir` with all it holds, never
+    /// following a link.
+    pub(super) fn remove_tree(
+        dir: BorrowedFd<'_>,
+        name: impl rustix::path::Arg + Copy,
+    ) -> io::Result<()> {
+        let flags = OFlags::RDONLY
+            | OFlags::DIRECTORY
+            | OFlags::NOFOLLOW
+            | OFlags::CLOEXEC;
+        let tree = rustix::fs::openat(dir, name, flags, Mode::empty())?;
+        // Read whole before anything goes, as a directory read while its
+        // entries are removed may skip some.
+        let names = Dir::read_from(&tree)?
+            .map(|entry| entry.map(|entry| entry.file_name().to_owned()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for name in &names {
+            let name = name.as_c_str();
+            if [&b"."[..], b".."].contains(&name.to_bytes()) {
+                continue;
+            }
+            let flags = AtFlags::SYMLINK_NOFOLLOW;
+            let removed = match rustix::fs::statat(&tree, name, flags) {
+                Ok(stat)
+                    if FileType::from_raw_mode(stat.st_mode)
+                        == FileType::Directory =>
+                    remove_tree(tree.as_fd(), name),
+                Ok(_) => rustix::fs::unlinkat(&tree, name, AtFlags::empty())
+                    .map_err(io::Error::from),
+                Err(e) => Err(e.into()),
+            };
+            match removed {
+                // Gone since it was listed.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                removed => removed?,
+            }
+        }
+        Ok(rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?)
     }
 
     /// The real path of what `fd` opened, as the system reports it.
@@ -710,6 +920,94 @@ mod test {
         let read = computer.read(Path::new("a/b.txt"), None).await;
         assert_eq!(read.unwrap().data, b"hi");
         assert!(computer.list(Path::new("")).await.is_ok());
+    }
+
+    /// Appending, making a directory, renaming and removing refuse a
+    /// protected place, however the path gets there, and renaming and
+    /// removing refuse a directory that holds one or the home. Elsewhere,
+    /// and on a link to a protected place, they go through.
+    #[tokio::test]
+    async fn changes_keep_out_of_protected_places() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().canonicalize().unwrap();
+        let home = outer.join("home");
+        let (hidden, read_only) = (home.join("box/hidden"), home.join("ro"));
+        fs::create_dir_all(&hidden).unwrap();
+        fs::create_dir(&read_only).unwrap();
+        fs::write(hidden.join("key"), "the key").unwrap();
+        fs::write(read_only.join("plist"), "kept").unwrap();
+        fs::write(home.join("plain"), "plain").unwrap();
+        symlink(&hidden, home.join("to-hidden")).unwrap();
+        symlink(&read_only, home.join("to-ro")).unwrap();
+        let fence = Fence {
+            protected: vec![
+                Protected {
+                    path: hidden.clone(),
+                    access: Access::None,
+                },
+                Protected {
+                    path: read_only.clone(),
+                    access: Access::Read,
+                },
+            ],
+            ..Fence::default()
+        };
+        let computer = LocalComputer::fenced(home.clone(), fence);
+        let path = Path::new;
+
+        let files = ["box/hidden/key", "to-hidden/key", "to-hidden/new"];
+        for file in files.into_iter().chain(["ro/plist", "to-ro/new"]) {
+            let appended = computer.append(path(file), b"x").await;
+            assert!(denied(appended), "{file}");
+        }
+        for dir in ["box/hidden/made", "to-hidden/made", "ro/made", "to-ro/m"] {
+            assert!(denied(computer.create_dir(path(dir)).await), "{dir}");
+        }
+        // Out of a protected place, into one, one, what holds one, and what
+        // holds the home.
+        let moves = [
+            ("box/hidden/key", "key"),
+            ("ro/plist", "plist"),
+            ("to-ro/plist", "plist"),
+            ("plain", "box/hidden/plain"),
+            ("plain", "to-ro/plain"),
+            ("box/hidden", "hidden"),
+            ("box", "box2"),
+            ("", "home2"),
+        ];
+        for (from, to) in moves {
+            let renamed = computer.rename(path(from), path(to), false).await;
+            assert!(denied(renamed), "{from} to {to}");
+        }
+        let renamed = computer.rename(&outer, path("outer"), false).await;
+        assert!(denied(renamed));
+        let gone =
+            ["box/hidden/key", "to-hidden/key", "ro/plist", "box/hidden"];
+        for gone in gone.into_iter().chain(["box", ""]) {
+            let removed = computer.remove(path(gone), true).await;
+            assert!(denied(removed), "{gone}");
+        }
+        assert!(denied(computer.remove(&outer, true).await));
+        assert_eq!(fs::read_to_string(hidden.join("key")).unwrap(), "the key");
+        assert_eq!(fs::read(read_only.join("plist")).unwrap(), b"kept");
+        assert!(!hidden.join("made").exists());
+        assert!(!read_only.join("made").exists());
+
+        // A link is renamed and removed itself, not what it leads to.
+        computer
+            .rename(path("to-ro"), path("ro-link"), false)
+            .await
+            .unwrap();
+        computer.remove(path("ro-link"), false).await.unwrap();
+        assert!(read_only.join("plist").exists());
+
+        computer.append(path("plain"), b"!").await.unwrap();
+        computer.create_dir(path("made")).await.unwrap();
+        let moved = path("made/plain");
+        computer.rename(path("plain"), moved, false).await.unwrap();
+        assert_eq!(fs::read(home.join(moved)).unwrap(), b"plain!");
+        computer.remove(path("made"), true).await.unwrap();
+        assert!(!home.join("made").exists());
     }
 
     /// A link to a protected file, swapped in and out for a plain file as

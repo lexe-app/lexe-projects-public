@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    mem,
     ops::Range,
     path::{Path, PathBuf},
     pin::Pin,
@@ -510,17 +511,20 @@ impl Tool for Inbox {
 
 // --- Computer --- //
 
-/// A computer held in memory: files in a map, commands answered by a
-/// handler, each kept for the test to read, and a disk the test sets, as it
-/// may set writes to fail. As a real one, it acts once it is ready.
+/// A computer held in memory: files and the directories made in maps,
+/// commands answered by a handler, each kept for the test to read, and a
+/// disk the test sets, as it may set writes to fail. As a real one, it acts
+/// once it is ready.
 pub struct MemoryComputer(Mutex<Memory>);
 
 struct Memory {
     state: ComputerState,
     files: BTreeMap<PathBuf, Vec<u8>>,
-    /// How many writes it took.
+    /// The directories made, which may hold no file.
+    dirs: BTreeSet<PathBuf>,
+    /// How many writes and appends it took.
     writes: usize,
-    /// How it refuses each write, while set.
+    /// How it refuses each write and append, while set.
     refuse_writes: Option<ComputerError>,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
@@ -547,6 +551,7 @@ impl MemoryComputer {
         Self(Mutex::new(Memory {
             state,
             files: BTreeMap::new(),
+            dirs: BTreeSet::new(),
             writes: 0,
             refuse_writes: None,
             execs: Vec::new(),
@@ -597,13 +602,13 @@ impl MemoryComputer {
         self.0.lock().unwrap().files.get(path.as_ref()).cloned()
     }
 
-    /// How many writes it took.
+    /// How many writes and appends it took.
     pub fn writes(&self) -> usize {
         self.0.lock().unwrap().writes
     }
 
-    /// Refuses each write with `error` while it is set, as a full disk or a
-    /// protected place does.
+    /// Refuses each write and append with `error` while it is set, as a full
+    /// disk or a protected place does.
     pub fn refuse_writes(&self, error: Option<ComputerError>) {
         self.0.lock().unwrap().refuse_writes = error;
     }
@@ -695,32 +700,61 @@ impl Computer for MemoryComputer {
         Ok(())
     }
 
+    async fn append(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        self.ready().await?;
+        let mut memory = self.0.lock().unwrap();
+        if let Some(error) = &memory.refuse_writes {
+            return Err(error.clone());
+        }
+        match memory.kind(path) {
+            Some(EntryKind::File) => (),
+            Some(_) => {
+                let path = path.display();
+                let msg = format!("{path}: Is a directory");
+                return Err(ComputerError::Other(msg));
+            }
+            None => memory.check_parent(path)?,
+        }
+        memory.writes += 1;
+        let file = memory.files.entry(path.to_owned()).or_default();
+        file.extend_from_slice(data);
+        Ok(())
+    }
+
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         self.ready().await?;
         let memory = self.0.lock().unwrap();
+        if memory.kind(path) != Some(EntryKind::Dir) {
+            return Err(ComputerError::NotFound(path.to_owned()));
+        }
+        // Each file and directory in it, by the first component under it.
         let mut entries = Vec::new();
         let mut dirs = BTreeSet::new();
-        for (file, data) in memory.files.range(path.to_owned()..) {
-            let Ok(rest) = file.strip_prefix(path) else {
-                break;
+        let files = memory.files.iter().map(|(file, data)| (file, Some(data)));
+        let made = memory.dirs.iter().map(|dir| (dir, None));
+        for (held, data) in files.chain(made) {
+            let Ok(rest) = held.strip_prefix(path) else {
+                continue;
             };
             let mut components = rest.components();
             let Some(name) = components.next() else {
                 continue;
             };
             let name = name.as_os_str().to_string_lossy().into_owned();
-            if components.next().is_some() {
-                dirs.insert(name);
-            } else {
-                entries.push(DirEntry {
+            match (components.next(), data) {
+                (None, Some(data)) => entries.push(DirEntry {
                     name,
                     kind: EntryKind::File,
                     size: data.len() as u64,
-                });
+                }),
+                _ => {
+                    dirs.insert(name);
+                }
             }
-        }
-        if entries.is_empty() && dirs.is_empty() {
-            return Err(ComputerError::NotFound(path.to_owned()));
         }
         entries.extend(dirs.into_iter().map(|name| DirEntry {
             name,
@@ -730,12 +764,116 @@ impl Computer for MemoryComputer {
         Ok(entries)
     }
 
+    async fn create_dir(&self, path: &Path) -> Result<(), ComputerError> {
+        self.ready().await?;
+        let mut memory = self.0.lock().unwrap();
+        if memory.kind(path).is_some() {
+            return Err(ComputerError::Exists(path.to_owned()));
+        }
+        memory.check_parent(path)?;
+        memory.dirs.insert(path.to_owned());
+        Ok(())
+    }
+
+    async fn rename(
+        &self,
+        from: &Path,
+        to: &Path,
+        replace: bool,
+    ) -> Result<(), ComputerError> {
+        self.ready().await?;
+        let mut memory = self.0.lock().unwrap();
+        let kind = memory.uprooted(from)?;
+        memory.check_parent(to)?;
+        let other = |msg: &str| Err(ComputerError::Other(msg.to_owned()));
+        match memory.kind(to) {
+            None => (),
+            Some(_) if !replace => {
+                return Err(ComputerError::Exists(to.to_owned()));
+            }
+            Some(EntryKind::File) if kind == EntryKind::File => (),
+            Some(_) => return other("Only a file is replaced"),
+        }
+        if from == to {
+            return Ok(());
+        }
+        if to.starts_with(from) {
+            return other("A directory can't move into itself");
+        }
+        memory.files.remove(to);
+        let moved = |path: PathBuf| match path.strip_prefix(from) {
+            Ok(rest) if rest.as_os_str().is_empty() => to.to_owned(),
+            Ok(rest) => to.join(rest),
+            Err(_) => path,
+        };
+        let files = mem::take(&mut memory.files);
+        memory.files = files.into_iter().map(|(f, d)| (moved(f), d)).collect();
+        let dirs = mem::take(&mut memory.dirs);
+        memory.dirs = dirs.into_iter().map(moved).collect();
+        Ok(())
+    }
+
+    async fn remove(
+        &self,
+        path: &Path,
+        recursive: bool,
+    ) -> Result<(), ComputerError> {
+        self.ready().await?;
+        let mut memory = self.0.lock().unwrap();
+        if memory.uprooted(path)? == EntryKind::Dir
+            && !recursive
+            && memory.holds(path)
+        {
+            return Err(ComputerError::NotEmpty(path.to_owned()));
+        }
+        memory.files.retain(|file, _| !file.starts_with(path));
+        memory.dirs.retain(|dir| !dir.starts_with(path));
+        Ok(())
+    }
+
     async fn disk(&self) -> Result<Disk, ComputerError> {
         self.ready().await?;
         let mut memory = self.0.lock().unwrap();
         memory.measured.push(Instant::now());
         let hung_up = || "The tool server hung up".to_owned();
         memory.disk.ok_or_else(|| ComputerError::Other(hung_up()))
+    }
+}
+
+impl Memory {
+    /// What is at `path`: a file, or a directory, which the home (`""`) and
+    /// the root always are.
+    fn kind(&self, path: &Path) -> Option<EntryKind> {
+        if self.files.contains_key(path) {
+            return Some(EntryKind::File);
+        }
+        let root = path.as_os_str().is_empty() || path == Path::new("/");
+        let dir = root || self.dirs.contains(path) || self.holds(path);
+        dir.then_some(EntryKind::Dir)
+    }
+
+    /// Whether anything is under `path`.
+    fn holds(&self, path: &Path) -> bool {
+        let under = |held: &&PathBuf| held.starts_with(path) && *held != path;
+        self.files.keys().any(|file| under(&file))
+            || self.dirs.iter().any(|dir| under(&dir))
+    }
+
+    /// Fails unless the directory that holds `path` is there.
+    fn check_parent(&self, path: &Path) -> Result<(), ComputerError> {
+        match path.parent().map(|parent| self.kind(parent)) {
+            Some(Some(EntryKind::Dir)) => Ok(()),
+            _ => Err(ComputerError::NotFound(path.to_owned())),
+        }
+    }
+
+    /// What is at `path`, which is to be moved or removed: never the home.
+    fn uprooted(&self, path: &Path) -> Result<EntryKind, ComputerError> {
+        if path.as_os_str().is_empty() {
+            return Err(ComputerError::PermissionDenied(path.to_owned()));
+        }
+        self.kind(path)
+            .ok_or_else(|| ComputerError::NotFound(path.to_owned()))
     }
 }
 
@@ -1236,6 +1374,38 @@ mod test {
             assert!(computer.list(path("/nowhere")).await.is_err());
         });
         assert_eq!(computer.file("/home/docs/b.txt").unwrap(), b"hi");
+
+        // Appended to, made, renamed and removed, never over what is there.
+        block_on(async {
+            computer.append(path("/home/a.txt"), b"!").await.unwrap();
+            computer.create_dir(path("/home/made")).await.unwrap();
+            assert!(
+                computer.list(path("/home/made")).await.unwrap().is_empty()
+            );
+            let exists = |path: &str| {
+                Err(ComputerError::Exists(Path::new(path).to_owned()))
+            };
+            let made = computer.create_dir(path("/home/docs")).await;
+            assert_eq!(made, exists("/home/docs"));
+            let appended = computer.append(path("/none/a.txt"), b"").await;
+            assert!(matches!(appended, Err(ComputerError::NotFound(_))));
+
+            let (docs, moved) = (path("/home/docs"), path("/home/made/docs"));
+            computer.rename(docs, moved, false).await.unwrap();
+            let renamed =
+                computer.rename(path("/home/a.txt"), path("/homes"), false);
+            assert_eq!(renamed.await, exists("/homes"));
+            let removed = computer.remove(path("/home/made"), false).await;
+            let not_empty = path("/home/made").to_owned();
+            assert_eq!(removed, Err(ComputerError::NotEmpty(not_empty)));
+            computer.remove(path("/home/made"), true).await.unwrap();
+            let removed = computer.remove(path(""), true).await;
+            assert!(matches!(removed, Err(ComputerError::PermissionDenied(_))));
+
+            let entries = computer.list(path("/home")).await.unwrap();
+            let names = entries.iter().map(|e| (e.name.as_str(), e.size));
+            assert_eq!(names.collect::<Vec<_>>(), [("a.txt", 6)]);
+        });
 
         for state in [ComputerState::Absent, ComputerState::Unknown] {
             let computer = MemoryComputer::new(state);

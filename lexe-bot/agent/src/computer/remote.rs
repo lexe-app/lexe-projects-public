@@ -143,6 +143,18 @@ impl Computer for RemoteComputer {
         self.call_once(&call).await.and_then(helpers::ok)
     }
 
+    async fn append(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), ComputerError> {
+        let call = Call::Append {
+            path: path.to_owned(),
+            data: data.to_vec(),
+        };
+        self.call_once(&call).await.and_then(helpers::ok)
+    }
+
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         let call = Call::List {
             path: path.to_owned(),
@@ -152,6 +164,39 @@ impl Computer for RemoteComputer {
                 Ok(entries.into_iter().map(DirEntry::from).collect()),
             other => Err(helpers::unexpected(other)),
         }
+    }
+
+    async fn create_dir(&self, path: &Path) -> Result<(), ComputerError> {
+        let call = Call::CreateDir {
+            path: path.to_owned(),
+        };
+        self.call_once(&call).await.and_then(helpers::ok)
+    }
+
+    async fn rename(
+        &self,
+        from: &Path,
+        to: &Path,
+        replace: bool,
+    ) -> Result<(), ComputerError> {
+        let call = Call::Rename {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            replace,
+        };
+        self.call_once(&call).await.and_then(helpers::ok)
+    }
+
+    async fn remove(
+        &self,
+        path: &Path,
+        recursive: bool,
+    ) -> Result<(), ComputerError> {
+        let call = Call::Remove {
+            path: path.to_owned(),
+            recursive,
+        };
+        self.call_once(&call).await.and_then(helpers::ok)
     }
 
     async fn disk(&self) -> Result<Disk, ComputerError> {
@@ -281,7 +326,32 @@ mod test {
             Err(ComputerError::Unavailable)
         }
 
+        async fn append(
+            &self,
+            _: &Path,
+            _: &[u8],
+        ) -> Result<(), ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
         async fn list(&self, _: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
+        async fn create_dir(&self, _: &Path) -> Result<(), ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
+        async fn rename(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> Result<(), ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
+        async fn remove(&self, _: &Path, _: bool) -> Result<(), ComputerError> {
             Err(ComputerError::Unavailable)
         }
 
