@@ -1482,6 +1482,52 @@ pub enum RequestEnd {
     Unknown,
 }
 
+// --- Web search --- //
+
+/// `POST /v1/home/search`: a search of the web, which the backend asks its
+/// search provider for and charges to the account's credit. For a home's
+/// token or the account's.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SearchRequest {
+    /// What to search for: from 1 to [`Self::MAX_QUERY_CHARS`] characters,
+    /// once trimmed.
+    pub query: String,
+    /// How many results, from 1 to [`Self::MAX_COUNT`]:
+    /// [`Self::DEFAULT_COUNT`] if not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u8>,
+}
+
+impl SearchRequest {
+    pub const DEFAULT_COUNT: u8 = 8;
+    pub const MAX_COUNT: u8 = 20;
+    pub const MAX_QUERY_CHARS: usize = 400;
+}
+
+/// A search's results, best first. Every string is the provider's, from
+/// pages that strangers wrote.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub results: Vec<SearchResult>,
+}
+
+/// A page a search found.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub title: String,
+    pub url: String,
+    /// What the page says of the query, empty if the provider gave nothing.
+    #[serde(default)]
+    pub description: String,
+    /// More of what the page says, if the provider gave it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<String>,
+    /// When the page was published or last changed, as the provider says
+    /// it, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age: Option<String>,
+}
+
 // --- Admin --- //
 
 /// `GET /v1/admin/accounts?after=<account>&limit=<n>&email=<address>`: a
@@ -3849,6 +3895,59 @@ mod test {
         assert_eq!(
             sha256::digest(&bytes).to_string(),
             "7164ed6aaa24813688ba9eebb93ddbc9f4ae776881ba578fe1c70d29f1d74925",
+        );
+    }
+
+    #[test]
+    fn search_json_snapshots() {
+        let query = "lexe bot".to_owned();
+        assert_round_trips(
+            &SearchRequest {
+                query: query.clone(),
+                count: None,
+            },
+            json!({ "query": "lexe bot" }),
+        );
+        assert_round_trips(
+            &SearchRequest {
+                query,
+                count: Some(3),
+            },
+            json!({ "query": "lexe bot", "count": 3 }),
+        );
+        let found = SearchResult {
+            title: "lexe.bot".to_owned(),
+            url: "https://lexe.bot/".to_owned(),
+            description: "An assistant".to_owned(),
+            snippets: vec!["With a computer".to_owned()],
+            age: Some("2026-11-26T00:00:00".to_owned()),
+        };
+        let bare = SearchResult {
+            description: String::new(),
+            snippets: Vec::new(),
+            age: None,
+            ..found.clone()
+        };
+        assert_round_trips(
+            &SearchResponse {
+                results: vec![found, bare],
+            },
+            json!({
+                "results": [
+                    {
+                        "title": "lexe.bot",
+                        "url": "https://lexe.bot/",
+                        "description": "An assistant",
+                        "snippets": ["With a computer"],
+                        "age": "2026-11-26T00:00:00",
+                    },
+                    {
+                        "title": "lexe.bot",
+                        "url": "https://lexe.bot/",
+                        "description": "",
+                    },
+                ],
+            }),
         );
     }
 
