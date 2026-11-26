@@ -201,6 +201,9 @@ those of the real client.
 - A message with "quick" in it gets a short reply, "long" a long one, and
   "fail" a turn that fails.
 - `stop` stops a turn, including one waiting for an approval.
+- A message with "remember" in it gets a call to `remember`, which keeps the
+  message as a new line of its home's memory, unless the settings turn memory
+  off. The cloud home's memory starts with a few lines its agent kept.
 - Settings take effect at once, and a home writes each routine it is asked
   for, but runs none.
 - One tab at a time has the account, as with the real client: a second

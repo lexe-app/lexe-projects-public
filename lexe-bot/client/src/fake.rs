@@ -28,6 +28,9 @@
 //!   one, and "fail" a turn that fails. A turn waiting for an approval goes on
 //!   once it is answered, or once a message moves past the call, which then
 //!   ends not approved. `stop` stops a turn, waiting or not.
+//! - A message with "remember" in it gets a call to `remember`, which keeps the
+//!   message as a new line of its home's memory, unless the settings turn
+//!   memory off. "Cloud"'s memory starts with a few lines.
 //! - A flow that connects a wallet is approved a few seconds after it opens,
 //!   and a pasted `nostr+walletconnect` string connects. The wallet pays each
 //!   charge at once.
@@ -69,8 +72,8 @@ use lexe_bot_core::{
     keys::{BotSeed, HomeKey},
     log::{
         Body, Connection, ConnectionProvider, ConnectionState, Deposit, Gate,
-        GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost, Mode, Node,
-        Outcome, Part, Payload, Record, RecordRef, Request, Routine,
+        GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost, Memory, Mode,
+        Node, Outcome, Part, Payload, Record, RecordRef, Request, Routine,
         RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
@@ -3104,7 +3107,7 @@ impl Ctx {
         };
 
         self.run(home, chat, RunState::Thinking);
-        match self.reply(home, chat, &text.to_lowercase(), moved).await {
+        match self.reply(home, chat, &text, moved).await {
             Some(outcome) => self.end_turn(home, chat, outcome),
             // The turn goes on once the call is answered.
             None => self.run(home, chat, RunState::WaitingApproval),
@@ -3160,15 +3163,18 @@ impl Ctx {
         {
             return Some(Outcome::Stopped);
         }
+        let words = text.to_lowercase();
         let replied = if moved {
             self.say(home, chat, script::MOVED_ON_REPLY).await
-        } else if text.contains("fail") {
+        } else if words.contains("fail") {
             self.fail(home, chat).await
-        } else if text.contains("quick") {
+        } else if words.contains("quick") {
             self.say(home, chat, script::QUICK_REPLY).await
-        } else if text.contains("long") {
+        } else if words.contains("long") {
             self.say(home, chat, &script::long_reply()).await
-        } else if let Some(kind) = script::wants(text) {
+        } else if words.contains("remember") {
+            self.remember(home, chat, text).await
+        } else if let Some(kind) = script::wants(&words) {
             self.offer(home, chat, kind).await
         } else {
             self.look_at_notes(home, chat).await
@@ -3259,6 +3265,38 @@ impl Ctx {
         self.assistant(home, chat, None, script::CONNECTED_REPLY)
             .await?;
         Ok(Some(Outcome::Done))
+    }
+
+    /// Keeps `note` as a new line of `home`'s memory with a call to
+    /// `remember`, unless the settings turn memory off.
+    async fn remember(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        note: &str,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let input = json!({ "note": note }).to_string();
+        let call = self.tool_call(home, chat, "remember", &input, None).await?;
+        let memory = self.with_model(home, |model| {
+            let on = model.settings().is_none_or(|s| s.memory);
+            let text = model.memory(&home).map(|e| e.memory.text.as_str());
+            on.then(|| text.unwrap_or_default().trim_end().to_owned())
+        });
+        let Some(mut text) = memory else {
+            let output = script::MEMORY_OFF;
+            self.tool_result(home, chat, &call, output, true).await?;
+            return self.say(home, chat, script::MEMORY_OFF_REPLY).await;
+        };
+
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(note);
+        let output = format!("Remembered. Your memory is now:\n\n{text}");
+        let rest = Map::new();
+        self.write(home, Body::Memory(Memory { home, text, rest }));
+        self.tool_result(home, chat, &call, &output, false).await?;
+        self.say(home, chat, script::REMEMBERED_REPLY).await
     }
 
     /// A reply, a shell command, and a call that waits for approval.
@@ -3787,6 +3825,12 @@ impl World {
         );
         seed.assistant(Some(script::LISBON_REASONING), script::LISBON);
         seed.ack(Outcome::Done);
+        let memory = Memory {
+            home: cloud,
+            text: script::CLOUD_MEMORY.to_owned(),
+            rest: Map::new(),
+        };
+        seed.write(cloud.into(), Body::Memory(memory));
 
         // Tidying files: tool calls.
         at = now - 26 * hour;
@@ -4861,6 +4905,23 @@ mod script {
                                        notes. I'll list the folder first, \
                                        then offer to save a summary.";
 
+    /// What "Cloud"'s agent keeps from the chats it seeds.
+    pub(super) const CLOUD_MEMORY: &str = "Likes food and walking.\n\
+                                           Visits Lisbon for three days in \
+                                           March.";
+
+    pub(super) const REMEMBERED_REPLY: &str = "Noted in my memory for our \
+                                               next chats.";
+
+    /// Why `remember` refuses while the settings turn memory off.
+    pub(super) const MEMORY_OFF: &str = "Memory is turned off in the \
+                                         settings, so nothing is kept for \
+                                         later chats.";
+
+    pub(super) const MEMORY_OFF_REPLY: &str = "I can't keep that for later: \
+                                               memory is turned off in your \
+                                               settings.";
+
     pub(super) const FIRST_REPLY: &str =
         "Let me look at what's in `~/notes` first.";
 
@@ -5201,12 +5262,12 @@ mod test {
             ChatSummary, ChatView, ConnectBy, ConnectState, ConnectableView,
             CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
             DeletionState, DepositView, DrawnFrom, ErrorView, HomeUpdate,
-            HomeView, MissedView, ModelView, NotKeptReason, NwcWallet,
-            OfferState, PayMethod, PaymentState, PaymentView, PlanAction,
-            PlanRenewal, PlanState, PortalView, RenewsBy, RoutineView, RunView,
-            SandboxView, ScheduleView, SendMode, SendView, SessionView,
-            SettingsView, ToolStatus, TurnOutcome, WaitingView, WalletKind,
-            WalletStanding, WhyOut,
+            HomeView, MemoryAuthor, MissedView, ModelView, NotKeptReason,
+            NwcWallet, OfferState, PayMethod, PaymentState, PaymentView,
+            PlanAction, PlanRenewal, PlanState, PortalView, RenewsBy,
+            RoutineView, RunView, SandboxView, ScheduleView, SendMode,
+            SendView, SessionView, SettingsView, ToolStatus, TurnOutcome,
+            WaitingView, WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -8383,6 +8444,61 @@ mod test {
         let approval =
             |b: &BlockContent| matches!(b, BlockContent::Approval { .. });
         assert!(!has(&ui.mirror, approval));
+    }
+
+    /// "Cloud" starts with a memory its agent kept. A message with
+    /// "remember" in it keeps a line there as the agent's, unless memory is
+    /// turned off, and the user's text shows at once.
+    #[tokio::test(start_paused = true)]
+    async fn keeps_a_memory() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| {
+            let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+            cloud.unwrap().clone()
+        };
+        let by = |m: &Mirror| cloud(m).memory.changed.map(|change| change.by);
+        assert_eq!(cloud(&ui.mirror).memory.text, script::CLOUD_MEMORY);
+        assert_eq!(by(&ui.mirror), Some(MemoryAuthor::Agent));
+
+        let send = |text: &str| Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+        };
+        client.dispatch(send("Please remember I like tea"));
+        ui.until("remembered", |m| {
+            has(m, |b| finished_with(b, script::REMEMBERED_REPLY))
+        })
+        .await;
+        let memory = script::CLOUD_MEMORY;
+        let kept = format!("{memory}\nPlease remember I like tea");
+        assert_eq!(cloud(&ui.mirror).memory.text, kept);
+        assert_eq!(by(&ui.mirror), Some(MemoryAuthor::Agent));
+
+        let home = cloud(&ui.mirror).id;
+        let text = "Likes coffee".to_owned();
+        client.dispatch(Intent::SetMemory { home, text });
+        let mirror = Mirror::snapshot(&client);
+        assert_eq!(cloud(&mirror).memory.text, "Likes coffee");
+        assert_eq!(by(&mirror), Some(MemoryAuthor::User));
+
+        client.dispatch(Intent::SetSettings {
+            model: None,
+            mode: ApprovalMode::Ask,
+            send: SendMode::Ask,
+            unattended: true,
+            memory: false,
+        });
+        client.dispatch(send("Remember this too"));
+        ui.until("refused", |m| {
+            has(m, |b| finished_with(b, script::MEMORY_OFF_REPLY))
+        })
+        .await;
+        assert_eq!(cloud(&ui.mirror).memory.text, "Likes coffee");
     }
 
     /// Settings show at once; a routine shows as asked for until its home
