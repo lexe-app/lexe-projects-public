@@ -837,7 +837,8 @@ pub struct TopupRequest {
 }
 
 impl TopupRequest {
-    pub const MIN_CENTS: u32 = 500;
+    /// $1, as Stripe takes no less than 50 cents.
+    pub const MIN_CENTS: u32 = 100;
     pub const MAX_CENTS: u32 = 100_000;
 }
 
