@@ -25,7 +25,9 @@
 //! - The agent answers a message with reasoning, a markdown reply, a shell
 //!   command and its output, and a call to write a file that waits for
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
-//!   one, and "fail" a turn that fails. A turn waiting for an approval goes on
+//!   one, and "fail" a turn that fails. One with "footnote" in it gets a reply
+//!   that cites its sources in footnotes, and one with "sources" a reply with a
+//!   link and a closing list of sources. A turn waiting for an approval goes on
 //!   once it is answered, or once a message moves past the call, which then
 //!   ends not approved. `stop` stops a turn, waiting or not.
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
@@ -3229,6 +3231,10 @@ impl Ctx {
             self.say(home, chat, script::QUICK_REPLY).await
         } else if words.contains("long") {
             self.say(home, chat, &script::long_reply()).await
+        } else if words.contains("footnote") {
+            self.say(home, chat, script::FOOTNOTED_REPLY).await
+        } else if words.contains("sources") {
+            self.say(home, chat, script::SOURCES_REPLY).await
         } else if words.contains("remember") {
             self.remember(home, chat, text).await
         } else if let Some(kind) = script::wants(&words) {
@@ -5071,6 +5077,28 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const QUICK_REPLY: &str = "Sure! Here is a quick answer, with \
                                          a [link](https://lexe.app) and some \
                                          `code`.";
+
+    /// Three footnotes, with labels that aren't numbers: a bare link, a link
+    /// with a title, and a line of prose with a link in it.
+    pub(super) const FOOTNOTED_REPLY: &str = "\
+March suits a first visit: days reach about 17 °C,[^ipma] and the summer \
+crowds haven't come yet.[^visits] Pack a light rain jacket, though: it rains \
+about one day in three.[^ipma][^rain]
+
+[^ipma]: https://www.ipma.pt/en/oclima/normais.clima/1991-2020/lisboa/monthly-normals.html
+[^visits]: [Turismo de Lisboa: visitors by month](https://www.visitlisboa.com/en/about-lisbon/visitor-statistics)
+[^rain]: Days with at least 1 mm of rain, in the same normals. How they are \
+counted: https://www.ipma.pt/en/oclima/normais.clima/";
+
+    /// A link in the text, and a closing list of bare links, one of them
+    /// long.
+    pub(super) const SOURCES_REPLY: &str = "\
+The tourism board's [events calendar](https://www.visitlisboa.com/en/events) \
+lists what's on in March, and the trams keep their usual hours.
+
+Sources:
+- https://www.visitlisboa.com/en/events?month=2027-03&category=festivals-and-markets&sort=date
+- https://en.wikipedia.org/wiki/Lisbon#Climate";
 
     pub(super) const LISBON_REASONING: &str = "March in Lisbon: mild, some \
                                               rain. Group the days by \
