@@ -137,19 +137,27 @@ impl AgentHarness {
 
         let (tools, rules) = (listed.join("\n"), rules.join("\n"));
         let preamble = Self::PREAMBLE;
-        let mut system = format!(
+        let system = format!(
             "{preamble}\n\n<tools>\n{tools}\n</tools>\n\n\
              <rules>\n{rules}\n</rules>"
         );
-        for (name, content) in sections {
-            system.push_str(&format!("\n\n<{name}>\n{content}\n</{name}>"));
-        }
         let tools = self
             .tools
             .iter()
             .map(|tool| tools::declaration(&**tool))
             .collect();
-        Prompt { system, tools }
+        let mut prompt = Prompt { system, tools };
+        for (name, content) in sections {
+            Self::add_section(&mut prompt, name, content);
+        }
+        prompt
+    }
+
+    /// Adds `content` to the end of `prompt`'s system prompt, under `name`,
+    /// as [`Self::prompt`] lays out its sections.
+    pub fn add_section(prompt: &mut Prompt, name: &str, content: &str) {
+        let section = format!("\n\n<{name}>\n{content}\n</{name}>");
+        prompt.system.push_str(&section);
     }
 
     /// The model request that `turn`'s next step makes, which `lexebot` sends
