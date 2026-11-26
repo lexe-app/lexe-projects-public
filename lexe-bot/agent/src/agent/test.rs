@@ -820,6 +820,84 @@ async fn a_steer_halts_the_calls_after_it() {
     );
 }
 
+/// A message's attachments are put on the computer before the model reads
+/// it: the path's last message's as the turn starts, and a steer's once its
+/// node is stored. If they can't be, the turn ends with why, and the model
+/// isn't called on the message.
+#[tokio::test]
+async fn attachments_are_placed_before_the_model_reads_them() {
+    let blob = |first: u8, name: &str| BlobRef {
+        hash: lexe_bot_core::ids::BlobHash::from_array([first; 32]),
+        name: Some(name.to_owned()),
+        media_type: "text/plain".to_owned(),
+        size: 5,
+        rest: Map::new(),
+    };
+    let (notes, todo) = (blob(0x3f, "notes.txt"), blob(0x0a, "todo.txt"));
+    let mut opener = user("Read this");
+    if let Payload::User { attachments, .. } = &mut opener {
+        attachments.push(notes.clone());
+    }
+    let path = appended(&[], 0xa0, opener);
+    let mut with_todo = steer();
+    with_todo.attachments.push(todo.clone());
+    let steered = Payload::User {
+        text: with_todo.text.clone(),
+        attachments: vec![todo.clone()],
+        author: with_todo.author,
+        from: with_todo.from,
+    };
+
+    for unplaced in [None, Some("No room for notes.txt")] {
+        let endpoint = ScriptedEndpoint::start([Reply::text("Read")]).await;
+        let harness = harness(&endpoint);
+        let turn = turn(&harness, path.clone(), Mode::Ask);
+        let mut sink = RecordingSink::default();
+        sink.unplaced = unplaced.map(str::to_owned);
+        let (end, sink, _) =
+            run(&harness, turn, &computer(), sink, nothing).await;
+        assert_eq!(sink.attached, [(0, vec![notes.clone()])]);
+        let Some(why) = unplaced else {
+            assert_eq!(end.unwrap(), TurnEnd::Done);
+            let text = "Read this\n\n[Attached: uploads/3f3f3f3f/notes.txt \
+                        (text/plain, 5 bytes)]";
+            let message = json!({ "role": "user", "content": text });
+            assert_eq!(messages(&endpoint, 0), [message]);
+            continue;
+        };
+        let end = end.unwrap_err();
+        assert!(matches!(&end, HarnessError::Attachment(said) if said == why));
+        assert!(endpoint.requests().is_empty());
+        assert!(sink.finished().is_empty());
+    }
+
+    // A steer's, once its node is stored.
+    for unplaced in [None, Some("No room for todo.txt")] {
+        let endpoint = ScriptedEndpoint::start([Reply::text("Both")]).await;
+        let harness = harness(&endpoint);
+        let turn = turn(&harness, asked("Go"), Mode::Ask);
+        let mut sink = RecordingSink::default();
+        sink.unplaced = unplaced.map(str::to_owned);
+        let (mut ctl, handle) = TurnControl::new();
+        assert!(handle.steer(with_todo.clone()));
+        let end = harness.run(turn, &computer(), &mut sink, &mut ctl).await;
+        assert_eq!(sink.attached, [(0, vec![todo.clone()])]);
+        assert_eq!(payloads(&sink)[0], steered);
+        let Some(why) = unplaced else {
+            assert_eq!(end.unwrap(), TurnEnd::Done);
+            let text = "Also this\n\n[Attached: uploads/0a0a0a0a/todo.txt \
+                        (text/plain, 5 bytes)]";
+            let message = json!({ "role": "user", "content": text });
+            assert_eq!(messages(&endpoint, 0)[1], message);
+            continue;
+        };
+        let end = end.unwrap_err();
+        assert!(matches!(&end, HarnessError::Attachment(said) if said == why));
+        assert!(endpoint.requests().is_empty());
+        assert_eq!(payloads(&sink), std::slice::from_ref(&steered));
+    }
+}
+
 /// A provider that steers the turn as it is called, once.
 struct Steering {
     inner: OpenAi,

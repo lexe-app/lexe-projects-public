@@ -14,6 +14,9 @@
 //! - Before a model call, the path is compacted once the model's context
 //!   reaches its `compact_at` tokens, and once more if the model refuses the
 //!   request as too long.
+//! - A message's attachments are put on the computer before the model reads it:
+//!   the path's last message's as the turn starts, and a steer's once its node
+//!   is stored.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -21,7 +24,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_core::{
     ids::{ModelId, NodeId},
-    log::{Gate, GateReason, Mode, Node, Part, Payload, Prompt},
+    log::{BlobRef, Gate, GateReason, Mode, Node, Part, Payload, Prompt},
     session::DeltaField,
 };
 use serde_json::{Map, Value};
@@ -284,6 +287,13 @@ impl Run<'_> {
         if let Some(end) = self.resume().await? {
             return Ok(end);
         }
+        let attachments = match self.items.last().map(|item| &item.payload) {
+            Some(Payload::User { attachments, .. }) => attachments.clone(),
+            _ => Vec::new(),
+        };
+        if let Some(end) = self.attach(&attachments).await? {
+            return Ok(end);
+        }
         loop {
             // What arrives during the step that answers stays in `ctl`.
             if history::answered(&self.items) {
@@ -346,16 +356,34 @@ impl Run<'_> {
                     self.close(reason::MESSAGE).await?;
                     let payload = Payload::User {
                         text: steer.text,
-                        attachments: steer.attachments,
+                        attachments: steer.attachments.clone(),
                         author: steer.author,
                         from: steer.from,
                     };
                     self.finish(steer.node, payload, None).await?;
+                    if let Some(end) = self.attach(&steer.attachments).await? {
+                        return Ok(Some(end));
+                    }
                 }
                 Control::Approval(_) => (),
             }
         }
         Ok(None)
+    }
+
+    /// Has the sink put a message's `attachments` on the computer, unless a
+    /// stop comes first, which ends the turn.
+    async fn attach(
+        &mut self,
+        attachments: &[BlobRef],
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        if attachments.is_empty() {
+            return Ok(None);
+        }
+        match self.ctl.until_stopped(self.out.attach(attachments)).await {
+            Some(attached) => attached.map(|()| None).map_err(Into::into),
+            None => self.stop().await.map(Some),
+        }
     }
 
     /// Ends the turn for a stop. The open response's calls that haven't

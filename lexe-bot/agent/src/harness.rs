@@ -66,6 +66,12 @@ pub trait Harness: Send + Sync {
     /// calls, the turn is done, and `run` returns [`TurnEnd::Done`] without
     /// calling the model. Otherwise, the turn goes on with the reply's calls
     /// that aren't stored.
+    ///
+    /// The model reads a user message's attachments on the computer, so
+    /// `out` puts them there first ([`TurnSink::attach`]): those of the
+    /// path's last node, if the path ends in a message, and a steer's once
+    /// its node is stored. If one can't be put there, the turn ends with
+    /// [`HarnessError::Attachment`], and the model isn't called.
     async fn run(
         &self,
         turn: Turn,
@@ -133,6 +139,16 @@ pub trait TurnSink: Send {
         payload: Payload,
         harness: Option<String>,
     ) -> Result<(), SinkError>;
+
+    /// Puts `attachments`, a user message's, on the computer, each at its
+    /// [`uploads::path`](crate::uploads::path), and returns once they are
+    /// there.
+    async fn attach(
+        &mut self,
+        _attachments: &[BlobRef],
+    ) -> Result<(), AttachError> {
+        Ok(())
+    }
 }
 
 /// What a turn asks the model for.
@@ -148,6 +164,17 @@ pub enum Ask {
 #[derive(Debug, thiserror::Error)]
 #[error("Failed to store a node: {0}")]
 pub struct SinkError(pub String);
+
+/// Why a message's attachments aren't on the computer.
+#[derive(Debug, thiserror::Error)]
+pub enum AttachError {
+    /// The sink takes nothing more of the turn.
+    #[error(transparent)]
+    Sink(#[from] SinkError),
+    /// One couldn't be put there: why, in the user's words, naming it.
+    #[error("{0}")]
+    Unplaced(String),
+}
 
 /// What `lexebot` tells a running turn, through a [`TurnHandle`].
 #[derive(Debug)]
@@ -217,6 +244,10 @@ pub enum HarnessError {
     Computer(#[from] ComputerError),
     #[error(transparent)]
     Sink(#[from] SinkError),
+    /// A message's attachment couldn't be put on the computer: why, in the
+    /// user's words, naming it.
+    #[error("{0}")]
+    Attachment(String),
     /// The path can't be run from, such as one with another harness's
     /// entries.
     #[error("Invalid turn: {0}")]
@@ -228,6 +259,15 @@ pub enum HarnessError {
          Update lexebot to go on."
     )]
     Newer,
+}
+
+impl From<AttachError> for HarnessError {
+    fn from(error: AttachError) -> Self {
+        match error {
+            AttachError::Sink(error) => Self::Sink(error),
+            AttachError::Unplaced(why) => Self::Attachment(why),
+        }
+    }
 }
 
 impl TurnControl {

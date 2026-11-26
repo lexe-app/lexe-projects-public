@@ -18,7 +18,7 @@ use futures_channel::oneshot;
 use futures_core::Stream;
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{Gate, Mode, Node, Part, Payload},
+    log::{BlobRef, Gate, Mode, Node, Part, Payload},
     session::{ComputerState, DeltaField},
 };
 use lexe_byte_array::ByteArray;
@@ -34,8 +34,8 @@ use crate::{
         ExecStream, ExitStatus,
     },
     harness::{
-        Ask, Control, Harness, HarnessError, SinkError, Turn, TurnControl,
-        TurnEnd, TurnSink,
+        Ask, AttachError, Control, Harness, HarnessError, SinkError, Turn,
+        TurnControl, TurnEnd, TurnSink,
     },
     tools::{Tool, ToolContext, ToolError},
 };
@@ -47,9 +47,11 @@ use crate::{
 ///
 /// Before its script, it finishes what the path left open: a tool call
 /// that was interrupted, or a gated call whose approval or steer `ctl`
-/// holds. A path that ends in a reply is done, and plays no script. Before
-/// each step, it takes what `ctl` holds: a stop ends the turn, and each
-/// steer is finished as a user node. What arrives during the last step
+/// holds. A path that ends in a reply is done, and plays no script, and
+/// one that ends in a message has its attachments put on the computer
+/// first. Before each step, it takes what `ctl` holds: a stop ends the
+/// turn, and each steer is finished as a user node, then has its
+/// attachments put on the computer. What arrives during the last step
 /// stays.
 pub struct ScriptedHarness {
     scripts: Mutex<VecDeque<Vec<Step>>>,
@@ -102,7 +104,8 @@ impl ScriptedHarness {
 
     /// Finishes what `path` left open: an interrupted call, as an error,
     /// and a gated call, if `ctl` holds its approval or a steer. A path that
-    /// ends in a reply is done.
+    /// ends in a reply is done, and one that ends in a message has its
+    /// attachments put on the computer.
     async fn resume(
         path: &[Node],
         computer: &dyn Computer,
@@ -129,6 +132,8 @@ impl ScriptedHarness {
                     .await;
             }
             Payload::Assistant { .. } => return Ok(Some(TurnEnd::Done)),
+            Payload::User { attachments, .. } if !attachments.is_empty() =>
+                out.attach(attachments).await?,
             Payload::Approval { call, allow, .. } => {
                 let call = path.iter().find_map(|node| match &node.payload {
                     Payload::ToolCall { call: name, .. }
@@ -268,11 +273,14 @@ impl ScriptedHarness {
             Control::Steer(steer) => {
                 let payload = Payload::User {
                     text: steer.text,
-                    attachments: steer.attachments,
+                    attachments: steer.attachments.clone(),
                     author: steer.author,
                     from: steer.from,
                 };
                 out.finish(steer.node, payload, None).await?;
+                if !steer.attachments.is_empty() {
+                    out.attach(&steer.attachments).await?;
+                }
             }
             Control::Approval(_) => (),
         }
@@ -361,6 +369,11 @@ pub struct RecordingSink {
     pub events: Vec<SinkEvent>,
     /// What the turn asked the model for, in order.
     pub asks: Vec<Ask>,
+    /// The attachments of each message it was asked to put on the
+    /// computer, after how many asks.
+    pub attached: Vec<(usize, Vec<BlobRef>)>,
+    /// Why it can't put attachments there, while set.
+    pub unplaced: Option<String>,
 }
 
 /// What a [`RecordingSink`] was given.
@@ -445,6 +458,17 @@ impl TurnSink for RecordingSink {
         self.entries.extend(harness.map(|entry| (item, entry)));
         Ok(())
     }
+
+    async fn attach(
+        &mut self,
+        attachments: &[BlobRef],
+    ) -> Result<(), AttachError> {
+        self.attached.push((self.asks.len(), attachments.to_vec()));
+        match &self.unplaced {
+            Some(why) => Err(AttachError::Unplaced(why.clone())),
+            None => Ok(()),
+        }
+    }
 }
 
 // --- Tool --- //
@@ -487,13 +511,17 @@ impl Tool for Inbox {
 // --- Computer --- //
 
 /// A computer held in memory: files in a map, commands answered by a
-/// handler, each kept for the test to read, and a disk the test sets. As a
-/// real one, it acts once it is ready.
+/// handler, each kept for the test to read, and a disk the test sets, as it
+/// may set writes to fail. As a real one, it acts once it is ready.
 pub struct MemoryComputer(Mutex<Memory>);
 
 struct Memory {
     state: ComputerState,
     files: BTreeMap<PathBuf, Vec<u8>>,
+    /// How many writes it took.
+    writes: usize,
+    /// How it refuses each write, while set.
+    refuse_writes: Option<ComputerError>,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
     disk: Option<Disk>,
@@ -519,6 +547,8 @@ impl MemoryComputer {
         Self(Mutex::new(Memory {
             state,
             files: BTreeMap::new(),
+            writes: 0,
+            refuse_writes: None,
             execs: Vec::new(),
             handler: None,
             disk: None,
@@ -565,6 +595,17 @@ impl MemoryComputer {
 
     pub fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
         self.0.lock().unwrap().files.get(path.as_ref()).cloned()
+    }
+
+    /// How many writes it took.
+    pub fn writes(&self) -> usize {
+        self.0.lock().unwrap().writes
+    }
+
+    /// Refuses each write with `error` while it is set, as a full disk or a
+    /// protected place does.
+    pub fn refuse_writes(&self, error: Option<ComputerError>) {
+        self.0.lock().unwrap().refuse_writes = error;
     }
 }
 
@@ -644,6 +685,10 @@ impl Computer for MemoryComputer {
     ) -> Result<(), ComputerError> {
         self.ready().await?;
         let mut memory = self.0.lock().unwrap();
+        if let Some(error) = &memory.refuse_writes {
+            return Err(error.clone());
+        }
+        memory.writes += 1;
         memory.files.insert(path.to_owned(), data.to_vec());
         Ok(())
     }
