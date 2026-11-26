@@ -1004,6 +1004,9 @@ impl Ctx {
             Intent::SetEmail { email } => self.set_email(email).await,
             Intent::ConfirmEmail { code, password } =>
                 self.confirm_email(code, password).await,
+            // The fake mails the same code each time, so mailing it again
+            // shows nothing new.
+            Intent::ResendEmailCode => (),
             Intent::RemoveEmail { password } =>
                 self.remove_email(password).await,
             _ => (),
@@ -5644,6 +5647,8 @@ mod test {
         client.dispatch(confirm("8765-4321", "correct horse"));
         ui.until("wrong code", awaiting(Some(ErrorView::bad_code())))
             .await;
+        client.dispatch(Intent::ResendEmailCode);
+        ui.until("sent again", awaiting(None)).await;
         client.dispatch(confirm(MAILED_CODE, WRONG_PASSWORD));
         let wrong = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
         ui.until("wrong password", awaiting(Some(wrong))).await;

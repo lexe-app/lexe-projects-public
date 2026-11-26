@@ -202,6 +202,7 @@ impl Ctx {
             Intent::SetEmail { email } => self.set_email(email).await,
             Intent::ConfirmEmail { code, password } =>
                 self.confirm_email(code, password).await,
+            Intent::ResendEmailCode => self.resend_email_code().await,
             Intent::RemoveEmail { password } =>
                 self.remove_email(password).await,
             Intent::DiscardSignUp => {
@@ -1547,6 +1548,50 @@ impl Ctx {
             _ => EmailChange::Refused { error },
         };
         ctx.update_account(|account| account.email_change = Some(change));
+    }
+
+    /// Mails a new code to the address that `set_email` mailed, in place of
+    /// the last, which may have expired. A refusal leaves the last.
+    async fn resend_email_code(&self) {
+        let Some(me) = self.lock().unlocked.clone() else {
+            return;
+        };
+        let ctx = self.with_me(Some(me));
+        let Some(mut flow) = ctx.lock().email_flow.take() else {
+            return;
+        };
+        let request = EmailRequest {
+            email: flow.email.clone(),
+        };
+        let mailed = async {
+            let token = ctx.token().await?;
+            let path = "/account/email/code";
+            let mailed =
+                ctx.bot
+                    .post::<_, FlowResponse>(path, &request, Some(&token));
+            Ok::<_, TaskError>(mailed.await?)
+        };
+        let error = match mailed.await {
+            Ok(mailed) => {
+                flow.mailed = mailed;
+                None
+            }
+            Err(TaskError::Stopped) => return,
+            Err(e) => Some(e.view()),
+        };
+        let change = EmailChange::AwaitingCode {
+            email: flow.email.clone(),
+            mail_kept: flow.mailed.mail_kept,
+            error,
+        };
+        ctx.lock().email_flow = Some(flow);
+        // Unless the code was entered, or the change given up on, meanwhile.
+        ctx.update_account(|account| {
+            if let Some(EmailChange::AwaitingCode { .. }) = account.email_change
+            {
+                account.email_change = Some(change);
+            }
+        });
     }
 
     /// Removes the account's email, once lexe.bot takes its password, so

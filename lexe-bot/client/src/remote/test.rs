@@ -8773,6 +8773,52 @@ async fn sets_and_removes_the_email() {
     assert_eq!(platform.servers().accounts[&number].email, None);
 }
 
+/// A new email's code whose flow ended is refused until `resend_email_code`
+/// mails another. A refused resend shows on the code step, and the last
+/// error clears while a code is asked for.
+#[tokio::test]
+async fn mails_an_email_code_again() {
+    let (client, platform, mut watch) = signed_up().await;
+    let awaiting = |kind: Option<ErrorKind>| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::Ready { account }) => matches!(
+                &account.email_change,
+                Some(EmailChange::AwaitingCode { email, error, .. })
+                    if email == EMAIL && error.as_ref().map(|e| e.kind) == kind
+            ),
+            _ => false,
+        }
+    };
+    let confirm = |code: &str| Intent::ConfirmEmail {
+        code: Secret::new(code),
+        password: Secret::new(PASSWORD),
+    };
+
+    client.dispatch(Intent::SetEmail {
+        email: EMAIL.to_owned(),
+    });
+    watch.until("awaiting", awaiting(None)).await;
+    platform.servers().expire_codes();
+    client.dispatch(confirm(&platform.servers().code_for(EMAIL)));
+    let bad_code = Some(ErrorKind::BadCode);
+    watch.until("expired", awaiting(bad_code)).await;
+
+    platform.servers().mail_limited = true;
+    client.dispatch(Intent::ResendEmailCode);
+    watch.until("cleared", awaiting(None)).await;
+    let limited = Some(ErrorKind::RateLimited);
+    watch.until("refused", awaiting(limited)).await;
+
+    platform.servers().mail_limited = false;
+    let mailed = platform.servers().mailbox.len();
+    client.dispatch(Intent::ResendEmailCode);
+    until_mailed(&platform, mailed + 1).await;
+    client.dispatch(confirm(&platform.servers().code_for(EMAIL)));
+    watch
+        .until("set", |w| email_of(w) == Some(Some(EMAIL)))
+        .await;
+}
+
 /// An email that another device sets is kept here too once this device
 /// reads the account, so that its next unlock shows it.
 #[tokio::test]

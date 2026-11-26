@@ -847,7 +847,7 @@ code: Secret, } | { "kind": "resend_code" } | { "kind": "cancel_code" } | { "kin
 /**
  * As typed: case, spaces and dashes don't matter.
  */
-code: Secret, password: Secret, } | { "kind": "cancel_email_change" } | { "kind": "remove_email", password: Secret, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
+code: Secret, password: Secret, } | { "kind": "resend_email_code" } | { "kind": "cancel_email_change" } | { "kind": "remove_email", password: Secret, } | { "kind": "open_chat", chat: string | null, } | { "kind": "send", chat: string | null, text: string, 
 /**
  * A new chat's model, from `models`; none for the default. An
  * existing chat keeps its own: `set_model` changes it.

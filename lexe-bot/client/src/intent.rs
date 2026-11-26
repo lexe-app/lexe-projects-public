@@ -101,6 +101,9 @@ pub enum Intent {
         code: Secret,
         password: Secret,
     },
+    /// Mails a new code to the address that `set_email` mailed, in place of
+    /// the last, while the account's `email_change` is `awaiting_code`.
+    ResendEmailCode,
     /// Forgets an `email_change` that awaits its code or was refused.
     CancelEmailChange,
     /// Removes the account's email, with its password, so that its number

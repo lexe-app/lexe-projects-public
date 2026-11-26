@@ -535,6 +535,19 @@ impl State {
                 account.email_change = Some(next);
                 vec![Effect::Account(intent)]
             }
+            Intent::ResendEmailCode => {
+                // As for `resend_code`, the last error clears while a code
+                // is asked for.
+                let Some(EmailChange::AwaitingCode { error, .. }) = self
+                    .session
+                    .account_mut()
+                    .and_then(|account| account.email_change.as_mut())
+                else {
+                    return Vec::new();
+                };
+                *error = None;
+                vec![Effect::Account(intent)]
+            }
             Intent::CancelEmailChange => {
                 if let Some(account) = self.session.account_mut()
                     && let Some(
@@ -1186,6 +1199,7 @@ impl Account {
             | Intent::CancelCode
             | Intent::SetEmail { .. }
             | Intent::ConfirmEmail { .. }
+            | Intent::ResendEmailCode
             | Intent::CancelEmailChange
             | Intent::RemoveEmail { .. } =>
                 unreachable!("The session's intents"),
