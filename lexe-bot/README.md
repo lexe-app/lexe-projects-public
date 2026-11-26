@@ -110,6 +110,9 @@ The service's config is sealed, so the control plane never reads it.
 `lexebot run` is one home of the account.
 It reads the log, answers each request devices write there for it, once and
 in the log's order, runs the harness's turns, and keeps the routines.
+Before the model reads a message, the home puts the message's attachments on
+its computer, at `uploads/<the first 8 hex digits of the blob's hash>/<its
+name>`; a turn whose files it can't put there fails, saying which and why.
 It keeps nothing the log doesn't have, except a machine home's paired devices
 and a replica of the log's ciphertext, as a cache, so a home killed anywhere
 picks up from the log.

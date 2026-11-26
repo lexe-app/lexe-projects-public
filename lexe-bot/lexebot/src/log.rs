@@ -36,14 +36,14 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{LiveMessage, SealedRecord},
-    ids::{ChatId, NodeId, RoutineId, WriterId},
+    ids::{BlobHash, ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
         Body, REPLICA_VERSION, Record, RecordRef, SignedRecord,
         model::{Model, NotApplied, Rejection},
     },
     mark::Mark,
-    seal::{LogKey, TooLong},
+    seal::{LogKey, OpenError, TooLong},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -352,6 +352,16 @@ impl HomeLog {
     ) -> T {
         let seen = self.seen.read().unwrap();
         f(&seen.model, &seen.changed)
+    }
+
+    /// The data of `sealed`, a blob of the log's, once its hash is checked
+    /// to be `hash`.
+    pub fn open_blob(
+        &self,
+        hash: &BlobHash,
+        sealed: &[u8],
+    ) -> Result<Vec<u8>, OpenError> {
+        self.key.open_blob(hash, sealed)
     }
 
     /// The last sequence number applied, which changes as records arrive.

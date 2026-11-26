@@ -4,10 +4,11 @@
 //!
 //! A home reads the account's log (`log`) and answers each request that
 //! devices write there for it, once and in the log's order (`lanes`,
-//! `plan`). It runs the harness's turns, writing what they make back into
-//! the log, and keeps the routines (`schedule`). It streams the turns to
-//! the clients that watch them, through the backend's relay (`relay`) or
-//! a machine's local socket (`local`), in agent sessions (`hub`). Every
+//! `plan`). It runs the harness's turns, with the files the user attaches
+//! put on its computer (`uploads`), writing what they make back into the
+//! log, and keeps the routines (`schedule`). It streams the turns to the
+//! clients that watch them, through the backend's relay (`relay`) or a
+//! machine's local socket (`local`), in agent sessions (`hub`). Every
 //! model request passes through its inference tap (`tap`), and a machine
 //! home's to Tinfoil through Tinfoil's proxy, which checks the enclave
 //! (`proxy`). It connects the user's mail and calendar, keeping their tokens
@@ -53,6 +54,7 @@ mod tests;
 mod time;
 mod timings;
 mod update;
+mod uploads;
 pub mod vault;
 
 /// Installs ring as rustls' crypto provider, for TLS to the backend.

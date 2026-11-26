@@ -2,6 +2,7 @@
 //! crate's scripted harness and in-memory computer.
 
 mod approvals;
+mod attachments;
 mod catch_up;
 mod chats;
 mod connections;

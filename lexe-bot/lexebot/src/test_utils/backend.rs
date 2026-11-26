@@ -1,9 +1,9 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
-//! a home uses: auth, the log, `home/start`, the alarm, usage, the start's
-//! timings, the relay's two ends, the connect flows and the vault; the
-//! providers' return route; and those `lexebot login` uses: the password's
-//! two steps and `PUT /v1/homes`. It checks signatures and tokens but not
-//! scopes, and keeps one account.
+//! a home uses: auth, the log and its blobs' downloads, `home/start`, the
+//! alarm, usage, the start's timings, the relay's two ends, the connect
+//! flows and the vault; the providers' return route; and those `lexebot
+//! login` uses: the password's two steps and `PUT /v1/homes`. It checks
+//! signatures and tokens but not scopes, and keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
 //! killed between two of its records, and then drop them unapplied, and
@@ -44,7 +44,7 @@ use lexe_bot_core::{
         SignedRequest, SlowRequest, StartTimings, TokenMessage, UsageReport,
         VaultResponse,
     },
-    ids::{AccountNumber, HomeId, ModelId},
+    ids::{AccountNumber, BlobHash, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
     version,
 };
@@ -205,6 +205,12 @@ struct Fake {
     vault_puts: AtomicUsize,
     /// How to refuse the next flow opened, if at all.
     refuse_flow: Mutex<Option<(StatusCode, BotErrorKind)>>,
+    /// The sealed blobs, by their hashes in hex.
+    blobs: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// How many reads of a blob came.
+    blob_reads: AtomicUsize,
+    /// How many reads of a blob to refuse, as a spent read budget does.
+    refuse_blob_reads: AtomicUsize,
 }
 
 /// How the fake refuses an account that was deleted or reset.
@@ -344,6 +350,9 @@ impl FakeBackend {
             refuse_vault_reads: AtomicUsize::new(0),
             vault_puts: AtomicUsize::new(0),
             refuse_flow: Mutex::new(None),
+            blobs: Mutex::default(),
+            blob_reads: AtomicUsize::new(0),
+            refuse_blob_reads: AtomicUsize::new(0),
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
@@ -366,6 +375,7 @@ impl FakeBackend {
             .route("/v1/home/connect", post(open_flow).get(flow_return))
             .route("/v1/connect/return", get(connect_return))
             .route("/v1/home/vault", get(vault).put(put_vault))
+            .route("/v1/blob/{hash}", get(blob))
             .with_state(state.clone())
             .layer(middleware::from_fn_with_state(state.clone(), gone));
         let listener = TcpListener::bind(addr).await.expect("Binds");
@@ -409,6 +419,23 @@ impl FakeBackend {
     /// Refuses the next `appends` as bad requests.
     pub fn reject_appends(&self, appends: usize) {
         self.state.reject_appends.store(appends, Ordering::SeqCst);
+    }
+
+    /// Keeps `sealed` as the blob named `hash`, which it may not be.
+    pub fn put_blob(&self, hash: BlobHash, sealed: Vec<u8>) {
+        let mut blobs = self.state.blobs.lock().unwrap();
+        blobs.insert(hash.to_string(), sealed);
+    }
+
+    /// How many reads of a blob came.
+    pub fn blob_reads(&self) -> usize {
+        self.state.blob_reads.load(Ordering::SeqCst)
+    }
+
+    /// Refuses the next `reads` of a blob with 429 `RateLimited`, as a
+    /// spent read budget does.
+    pub fn refuse_blob_reads(&self, reads: usize) {
+        self.state.refuse_blob_reads.store(reads, Ordering::SeqCst);
     }
 
     /// Refuses the next `puts` of a home as bad requests.
@@ -1632,6 +1659,28 @@ async fn vault(
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
     Json(fake.inner.lock().unwrap().vault(&home)).into_response()
+}
+
+/// A blob's bytes, or 404 for a hash it has none of.
+async fn blob(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Path(hash): Path<String>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    fake.blob_reads.fetch_add(1, Ordering::SeqCst);
+    if take(&fake.refuse_blob_reads) {
+        return error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited);
+    }
+    match fake.blobs.lock().unwrap().get(&hash) {
+        Some(sealed) => {
+            let octets = [(header::CONTENT_TYPE, "application/octet-stream")];
+            (octets, sealed.clone()).into_response()
+        }
+        None => error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
+    }
 }
 
 /// Keeps the vault's next version, and only that.

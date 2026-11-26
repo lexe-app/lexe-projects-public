@@ -16,12 +16,12 @@ use std::{
 
 use async_trait::async_trait;
 use lexe_bot_agent::harness::{
-    Approval, Ask, HarnessError, SinkError, Steer, TurnControl, TurnEnd,
-    TurnHandle, TurnSink,
+    Approval, Ask, AttachError, HarnessError, SinkError, Steer, TurnControl,
+    TurnEnd, TurnHandle, TurnSink,
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{Body, Node, Outcome, Payload, RecordRef, Request},
+    log::{BlobRef, Body, Node, Outcome, Payload, RecordRef, Request},
     session::{ComputerState, DeltaField, RunState},
 };
 use lexe_crypto::rng::SysRng;
@@ -40,6 +40,7 @@ use crate::{
     secrets::Streamed,
     time,
     timings::Step,
+    uploads,
 };
 
 /// A lane: a chat's, or `None` for the requests about no chat.
@@ -730,6 +731,18 @@ impl TurnSink for ChatSink {
             self.home.write_mark(Marks::AT_TOOL).await;
         }
         Ok(())
+    }
+
+    /// Nothing of the turn acts until the log is checked and has the
+    /// turn's preparation, so neither do its attachments.
+    async fn attach(
+        &mut self,
+        attachments: &[BlobRef],
+    ) -> Result<(), AttachError> {
+        self.ready().await?;
+        uploads::place(&self.home, attachments)
+            .await
+            .map_err(AttachError::Unplaced)
     }
 }
 

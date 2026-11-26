@@ -27,8 +27,8 @@ use lexe_bot_core::{
         SignedPayload, SignedRequest, SlowRequest, StartTimings, TokenMessage,
         UsageReport, VaultResponse,
     },
-    ids::HomeId,
-    seal::MAX_RECORD_LEN,
+    ids::{BlobHash, HomeId},
+    seal::{MAX_BLOB_LEN, MAX_RECORD_LEN},
     vault::MAX_VAULT_LEN,
     version::{self, Software},
 };
@@ -320,6 +320,9 @@ impl Backend {
     /// How long before it expires a token is replaced.
     const TOKEN_MARGIN_SECS: u64 = 60;
     pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
+    /// The longest a response may pause, which cuts a stalled blob before
+    /// its longer time is up.
+    const STALL: Duration = Duration::from_secs(30);
     /// The most a `log/read` body may take. A reader that gets more asks for
     /// fewer records, down to one, which always fits. Smaller in tests, which
     /// send more than this.
@@ -339,6 +342,8 @@ impl Backend {
     const MAX_VAULT_BODY: usize = MAX_VAULT_LEN.div_ceil(3) * 4 + 256;
     /// The most any other response may take.
     const MAX_BODY: usize = 64 * 1024;
+    /// The slowest a blob may come, in bytes a second: 1 Mbit/s.
+    const BLOB_RATE: u64 = 125_000;
 
     pub fn new(url: &str, key_pair: ed25519::KeyPair) -> Self {
         Self {
@@ -653,6 +658,48 @@ impl Backend {
         Ok(())
     }
 
+    /// The sealed blob `hash`, of at most [`MAX_BLOB_LEN`] bytes, whose
+    /// plaintext is `size` bytes. Its time is [`Self::TIMEOUT`] and as long
+    /// again as its body takes at [`Self::BLOB_RATE`]. A token refused as
+    /// expired is replaced once.
+    pub async fn blob(
+        &self,
+        hash: &BlobHash,
+        size: u64,
+    ) -> Result<Vec<u8>, BackendError> {
+        // Sealing adds far less than the plaintext's own size.
+        let sealed = size.saturating_mul(2).min(MAX_BLOB_LEN as u64);
+        let timeout = Self::TIMEOUT
+            + Duration::from_secs(sealed.div_ceil(Self::BLOB_RATE));
+        let path = format!("/v1/blob/{hash}");
+        let mut result = self.blob_once(&path, timeout).await;
+        if let Err(BackendError::Api {
+            status: StatusCode::UNAUTHORIZED,
+            ..
+        }) = result
+        {
+            self.sign_in.lock().await.token = None;
+            result = self.blob_once(&path, timeout).await;
+        }
+        result
+    }
+
+    async fn blob_once(
+        &self,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, BackendError> {
+        let token = self.token().await?;
+        let base = &self.url;
+        let request = self.http.get(format!("{base}{path}"));
+        let request = request.bearer_auth(token).timeout(timeout);
+        let response = request.send().await?;
+        if !response.status().is_success() {
+            return self.noted(Err(Self::refusal(response).await));
+        }
+        Self::body(response, MAX_BLOB_LEN).await
+    }
+
     /// The relay's home end, each of whose messages is at most
     /// [`Self::MAX_RELAY_MESSAGE`] bytes.
     pub async fn relay(&self, home: HomeId) -> Result<WebSocket, BackendError> {
@@ -726,6 +773,7 @@ impl Backend {
         reqwest::Client::builder()
             .default_headers(headers)
             .timeout(Self::TIMEOUT)
+            .read_timeout(Self::STALL)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("A client with a timeout builds")
@@ -820,9 +868,15 @@ impl Backend {
             let body = Self::body(response, max).await?;
             return Ok(serde_json::from_slice(&body)?);
         }
+        Err(Self::refusal(response).await)
+    }
+
+    /// The error that `response`, which didn't succeed, carries.
+    async fn refusal(response: reqwest::Response) -> BackendError {
+        let status = response.status();
         // Its body may name where it redirects to.
         if status.is_redirection() {
-            return Err(BackendError::Redirected(status));
+            return BackendError::Redirected(status);
         }
         // An error too long to take still has its status.
         let body = Self::body(response, Self::MAX_BODY).await;
@@ -832,14 +886,14 @@ impl Backend {
         else {
             let msg = String::from_utf8_lossy(&body).into_owned();
             let code = None;
-            return Err(BackendError::Api { status, code, msg });
+            return BackendError::Api { status, code, msg };
         };
         let api = || BackendError::Api {
             status,
             code: Some(code),
             msg,
         };
-        Err(BackendError::answered(code, data, api))
+        BackendError::answered(code, data, api)
     }
 
     /// `response`'s body, unless it is longer than `max` bytes, which is
