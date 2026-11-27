@@ -1,7 +1,8 @@
 //! Microsoft as a connection's provider: OAuth's authorization code with
 //! PKCE (S256) at the identity platform's `common` tenant, which takes
 //! personal accounts and work or school ones, as a public client, which
-//! has no secret; and where Graph is. The pages it follows:
+//! has no secret; where Graph is; and the mailbox over it ([`outlook`]).
+//! The pages it follows:
 //!
 //! - The flow: <https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow>
 //! - Its scopes: <https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc>
@@ -21,6 +22,10 @@ use super::{
     Access, OAuthError, OAuthProvider, Redeemed, Refreshed,
     oauth::{self, ErrorBody, Tokens},
 };
+
+pub mod outlook;
+
+mod api;
 
 /// Microsoft, for one home.
 pub struct Microsoft {

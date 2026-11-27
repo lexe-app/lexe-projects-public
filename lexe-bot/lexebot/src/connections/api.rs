@@ -131,6 +131,36 @@ impl<S: Service> Api<S> {
         Self::read(reply)
     }
 
+    /// GETs `link`, a URL the API answered, such as a list's next page,
+    /// which must be under its base, so that the token goes nowhere else.
+    pub(super) async fn get_link<T: DeserializeOwned>(
+        &self,
+        link: &str,
+    ) -> Result<T, ApiError> {
+        let name = S::NAME;
+        let url = Url::parse(link)
+            .ok()
+            .filter(|url| url.as_str().starts_with(self.base.as_str()))
+            .ok_or_else(|| {
+                ApiError::Refused(format!("{name} linked to another host"))
+            })?;
+        let reply = self.call(Method::GET, url, None, Self::MAX_BODY).await?;
+        Self::read(reply)
+    }
+
+    /// GETs `path` with `query` for its content as it came, of at most
+    /// `max_body` bytes.
+    pub(super) async fn get_bytes(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+        max_body: usize,
+    ) -> Result<Vec<u8>, ApiError> {
+        let url = self.url(path, query)?;
+        let reply = self.call(Method::GET, url, None, max_body).await?;
+        Self::content(reply)
+    }
+
     /// Sends `body` to `path` with `query`, by `method`: a write.
     pub(super) async fn write<T: DeserializeOwned>(
         &self,
@@ -190,10 +220,16 @@ impl<S: Service> Api<S> {
     /// What a read's `reply` holds.
     fn read<T: DeserializeOwned>(reply: Reply) -> Result<T, ApiError> {
         let name = S::NAME;
+        serde_json::from_slice(&Self::content(reply)?).map_err(|_| {
+            ApiError::Refused(format!("{name}'s answer wasn't understood"))
+        })
+    }
+
+    /// A read's `reply`, as it came.
+    fn content(reply: Reply) -> Result<Vec<u8>, ApiError> {
+        let name = S::NAME;
         match reply {
-            Reply::Body(body) => serde_json::from_slice(&body).map_err(|_| {
-                ApiError::Refused(format!("{name}'s answer wasn't understood"))
-            }),
+            Reply::Body(body) => Ok(body),
             Reply::Unread => Err(ApiError::Refused(format!(
                 "{name}'s answer is too long to read"
             ))),

@@ -4,9 +4,11 @@
 //! test's consent says; the token endpoint takes a code with its verifier,
 //! or a refresh token, from a client that sends no secret, and answers a
 //! new refresh token at every refresh, the old one living on, as
-//! Microsoft's do. Its errors are in the shape the flow's page shows. Its
-//! routes are under `/microsoft`, Microsoft's paths after it, as a config's
-//! `connect_url` puts them.
+//! Microsoft's do. Its errors are in the shape the flow's page shows. Graph
+//! holds each account's mail ([`outlook`]), checking the bearer token and
+//! its scopes, answering Graph's own 401 and 403, and failing the next call
+//! as a test says ([`GraphFailure`]). Its routes are under `/microsoft`,
+//! Microsoft's paths after it, as a config's `connect_url` puts them.
 
 #![allow(clippy::result_large_err)] // A handler's error is its answer
 
@@ -18,8 +20,9 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    extract::{Query, State},
-    http::{StatusCode, header},
+    extract::{Query, Request, State},
+    http::{Method, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -34,7 +37,10 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 
+use self::outlook::FakeOutlook;
 use crate::time;
+
+pub mod outlook;
 
 /// The fake, serving until dropped.
 pub struct FakeMicrosoft {
@@ -69,6 +75,31 @@ pub enum Consent {
     Refuse(&'static str),
 }
 
+/// A call to Graph, as the fake took it.
+#[derive(Clone, Debug)]
+pub struct GraphCall {
+    pub method: Method,
+    /// Its path after `/v1.0/me/`, as sent.
+    pub path: String,
+    pub query: Vec<(String, String)>,
+}
+
+/// How the fake fails a call to Graph.
+#[derive(Clone, Copy, Debug)]
+pub enum GraphFailure {
+    /// Throttles it, doing nothing, as Graph's page on throttling shows.
+    Throttle { retry_after: u64 },
+    /// Refuses it with `status` and Graph's error `code` and `message`,
+    /// doing nothing.
+    Refuse {
+        status: StatusCode,
+        code: &'static str,
+        message: &'static str,
+    },
+    /// Does it, and answers a 503, as a server failing after the fact.
+    Failing,
+}
+
 /// How the token endpoint spells the scopes it gave.
 #[derive(Copy, Clone, Debug)]
 pub enum Spelling {
@@ -101,6 +132,20 @@ struct Inner {
     granted: BTreeMap<String, BTreeSet<String>>,
     redemptions: usize,
     refreshes: usize,
+    /// Each account's mail, by key.
+    mailboxes: BTreeMap<String, FakeOutlook>,
+    /// Each call to Graph so far.
+    calls: Vec<GraphCall>,
+    /// How the next call to Graph whose method and path hold the pattern
+    /// fails.
+    failing: Option<(String, GraphFailure)>,
+}
+
+/// The account that a call to Graph is for, by key, and the call.
+#[derive(Clone)]
+struct Caller {
+    key: String,
+    call: GraphCall,
 }
 
 /// A code, and what it was given for.
@@ -132,12 +177,17 @@ impl FakeMicrosoft {
                 granted: BTreeMap::new(),
                 redemptions: 0,
                 refreshes: 0,
+                mailboxes: BTreeMap::new(),
+                calls: Vec::new(),
+                failing: None,
             }),
         });
         let oauth = "/microsoft/common/oauth2/v2.0";
+        let graph = middleware::from_fn_with_state(state.clone(), graph);
         let router = Router::new()
             .route(&format!("{oauth}/authorize"), get(authorize))
             .route(&format!("{oauth}/token"), post(token))
+            .merge(outlook::routes().layer(graph))
             .with_state(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.expect("Serves");
@@ -166,6 +216,35 @@ impl FakeMicrosoft {
     /// Has the next authorizations do as `consent` says.
     pub fn consent(&self, consent: Consent) {
         self.state.inner.lock().unwrap().consent = Some(consent);
+    }
+
+    /// Grants the client `scopes` of `account`, as a sign-in would,
+    /// returning the grant's refresh token.
+    pub fn grant(&self, account: &MicrosoftAccount, scopes: &[&str]) -> String {
+        let mut inner = self.state.inner.lock().unwrap();
+        let key = account.key();
+        inner.accounts.insert(key.clone(), account.clone());
+        let granted = inner.granted.entry(key.clone()).or_default();
+        granted.extend(scopes.iter().map(|scope| scope.to_string()));
+        inner.mint("M.C5", &key)
+    }
+
+    /// A new access token for `account`, as a refresh would give.
+    pub fn access_token(&self, account: &MicrosoftAccount) -> String {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner.mint("EwA", &account.key())
+    }
+
+    /// Has the next call to Graph whose method and path hold `call`, such
+    /// as `POST messages`, fail as `failure` says.
+    pub fn fail_next(&self, call: &str, failure: GraphFailure) {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner.failing = Some((call.to_owned(), failure));
+    }
+
+    /// Each call to Graph so far.
+    pub fn calls(&self) -> Vec<GraphCall> {
+        self.state.inner.lock().unwrap().calls.clone()
     }
 
     /// Has the token endpoint spell the scopes it gave as `spelling` says.
@@ -235,9 +314,56 @@ impl MicrosoftAccount {
     }
 }
 
+impl GraphCall {
+    /// Its query's `name`, if it has one.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        let found = self.query.iter().find(|(key, _)| key == name);
+        found.map(|(_, value)| value.as_str())
+    }
+
+    /// The scopes it needs one of.
+    fn needs(&self) -> &'static [&'static str] {
+        match self.method {
+            Method::POST if self.path.ends_with("/send") => &["Mail.Send"],
+            Method::GET => &["Mail.Read", "Mail.ReadWrite"],
+            _ => &["Mail.ReadWrite"],
+        }
+    }
+}
+
 impl Drop for FakeMicrosoft {
     fn drop(&mut self) {
         self.server.abort();
+    }
+}
+
+impl Fake {
+    /// Records `call`, which `token` bears, and checks the token: its
+    /// account's key, and how the call is to fail, if the test said; else
+    /// Graph's 401 or 403.
+    fn check(
+        &self,
+        call: &GraphCall,
+        token: Option<&str>,
+    ) -> Result<(String, Option<GraphFailure>), Response> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.calls.push(call.clone());
+        let token = token.filter(|token| token.starts_with("EwA"));
+        let Some(key) = token.and_then(|t| inner.tokens.get(t)).cloned() else {
+            let why = "Access token has expired or is not yet valid.";
+            let code = "InvalidAuthenticationToken";
+            return Err(graph_error(StatusCode::UNAUTHORIZED, code, why));
+        };
+        let granted = inner.granted.get(&key);
+        let mut needed = call.needs().iter();
+        if !needed.any(|scope| granted.is_some_and(|g| g.contains(*scope))) {
+            let why = "Access is denied. Check credentials and try again.";
+            let code = "ErrorAccessDenied";
+            return Err(graph_error(StatusCode::FORBIDDEN, code, why));
+        }
+        let what = format!("{} {}", call.method, call.path);
+        let failing = inner.failing.take_if(|(of, _)| what.contains(&*of));
+        Ok((key, failing.map(|(_, failure)| failure)))
     }
 }
 
@@ -263,6 +389,93 @@ impl Inner {
         let openid = ["openid", "profile", "email"].map(str::to_owned);
         spelled.chain(openid).collect::<Vec<_>>().join(" ")
     }
+}
+
+/// Takes a call to Graph: records it, and lets it on, as the test says it
+/// fails if it does, if its token is live and grants a scope it needs.
+async fn graph(
+    State(fake): State<Arc<Fake>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let uri = request.uri();
+    let path = uri.path().strip_prefix("/microsoft/v1.0/me/");
+    let query = format!("http://fake/?{}", uri.query().unwrap_or_default());
+    let query = Url::parse(&query).expect("A query parses");
+    let call = GraphCall {
+        method: request.method().clone(),
+        path: path.unwrap_or_default().to_owned(),
+        query: query
+            .query_pairs()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect(),
+    };
+    let token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let (key, failure) = match fake.check(&call, token) {
+        Ok(checked) => checked,
+        Err(response) => return response,
+    };
+    request.extensions_mut().insert(Caller { key, call });
+    match failure {
+        None => next.run(request).await,
+        Some(GraphFailure::Throttle { retry_after }) => throttled(retry_after),
+        Some(GraphFailure::Refuse {
+            status,
+            code,
+            message,
+        }) => graph_error(status, code, message),
+        Some(GraphFailure::Failing) => {
+            next.run(request).await;
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            let why = "The service is temporarily unavailable.";
+            graph_error(status, "serviceNotAvailable", why)
+        }
+    }
+}
+
+/// Graph's error for a call with `status`, as its page on errors shows one.
+fn graph_error(status: StatusCode, code: &str, message: &str) -> Response {
+    let date = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S").to_string();
+    let error = json!({
+        "code": code,
+        "message": message,
+        "innerError": {
+            "date": date,
+            "request-id": "2a4f1c3e-7b8d-4e6f-9a0b-1c2d3e4f5a6b",
+            "client-request-id": "2a4f1c3e-7b8d-4e6f-9a0b-1c2d3e4f5a6b",
+        },
+    });
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+/// Graph's answer to a call it throttles, as its page on throttling shows
+/// one.
+fn throttled(retry_after: u64) -> Response {
+    let date = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S").to_string();
+    let error = json!({
+        "code": "TooManyRequests",
+        "innerError": {
+            "code": "429",
+            "date": date,
+            "message": "Please retry after",
+            "request-id": "94fb3b52-452a-4535-a601-69e0a90e3aa2",
+            "status": "429",
+        },
+        "message": "Please retry again later.",
+    });
+    let retry_after = [(header::RETRY_AFTER, retry_after.to_string())];
+    let body = Json(json!({ "error": error }));
+    (StatusCode::TOO_MANY_REQUESTS, retry_after, body).into_response()
+}
+
+/// A new id, as Graph's look: `prefix`, then base64.
+fn new_id(prefix: &str) -> String {
+    let id = URL_SAFE_NO_PAD.encode(SysRng::new().gen_bytes::<24>());
+    format!("{prefix}{id}")
 }
 
 /// Microsoft's OAuth error, as the flow's page shows one: `code` is the

@@ -36,6 +36,7 @@ use super::{
         Address, AttachmentError, Mail, MailQuery, MailSummary, Mailbox,
         Outgoing,
     },
+    microsoft::outlook::Outlook,
 };
 use crate::untrusted;
 
@@ -281,11 +282,15 @@ impl Reach {
         let address = connection.address.clone();
         let mailbox = match connection.provider {
             ConnectionProvider::Google =>
-                Gmail::new(self.source.clone(), connection, self.http.clone()),
+                Gmail::new(self.source.clone(), connection, self.http.clone())
+                    .map(|gmail| Box::new(gmail) as Box<dyn Mailbox>),
+            ConnectionProvider::Microsoft =>
+                Outlook::new(self.source.clone(), connection, self.http.clone())
+                    .map(|outlook| Box::new(outlook) as Box<dyn Mailbox>),
             _ => return Err(helpers::UNREACHED.to_owned()),
         };
         let mailbox = mailbox.map_err(|e| e.to_string())?;
-        Ok((address, Box::new(mailbox)))
+        Ok((address, mailbox))
     }
 
     /// The calendars at `account`, if named, and its address.
