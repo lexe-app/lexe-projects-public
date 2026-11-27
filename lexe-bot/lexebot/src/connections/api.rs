@@ -1,0 +1,348 @@
+//! A connection's calls to its provider's API, with its access token, and
+//! their errors in words for the model, which carry nothing of the request.
+//! What a provider's error body says beyond its status and message is its
+//! [`Service`]'s to read.
+
+use std::{marker::PhantomData, sync::Arc, time::Duration};
+
+use lexe_bot_core::log::{Connection, Grant};
+use reqwest::{Method, StatusCode, Url, header};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use crate::{
+    backend::{Backend, BackendError},
+    connections::{ApiError, ConnectionSource, Wrote},
+};
+
+/// A provider's API, as [`Api`] reads its answers.
+pub(super) trait Service: Send + Sync + 'static {
+    /// The provider, as the user knows it.
+    const NAME: &'static str;
+    /// Headers that every call sends.
+    const HEADERS: &'static [(&'static str, &'static str)] = &[];
+
+    /// What a refusal with `status` and `body` says that only the
+    /// provider's error body tells, such as a scope the token lacks, of a
+    /// call by `call`. `None` leaves its words to its status and message.
+    fn refusal(
+        status: StatusCode,
+        body: &[u8],
+        call: &Refused<'_>,
+    ) -> Option<ApiError>;
+}
+
+/// One connection's calls to its API for one grant.
+pub(super) struct Api<S> {
+    source: Arc<dyn ConnectionSource>,
+    connection: Connection,
+    grant: Grant,
+    /// Where the API is, before its paths.
+    base: Url,
+    http: reqwest::Client,
+    service: PhantomData<S>,
+}
+
+/// The call a refusal answered, whose account and grant its words name.
+pub(super) struct Refused<'a> {
+    pub address: &'a str,
+    pub grant: Grant,
+}
+
+/// How a call ended that the provider may have acted on.
+enum Reply {
+    /// A 2xx, and its body.
+    Body(Vec<u8>),
+    /// A 2xx whose body is too long to read.
+    Unread,
+    /// No whole answer came, as `why` says for a read.
+    Unanswered(String),
+}
+
+/// What every provider's error body has: `{ error: { message } }`.
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: ErrorMessage,
+}
+
+#[derive(Deserialize)]
+struct ErrorMessage {
+    #[serde(default)]
+    message: String,
+}
+
+impl<S: Service> Api<S> {
+    /// The most an answer may take, unless a call says: a mail read in
+    /// full, without its attachments, which the providers send apart.
+    const MAX_BODY: usize = 8 << 20;
+    /// The most a call may take, which a stop of a call that can't be
+    /// cancelled waits for.
+    const TIMEOUT: Duration = Duration::from_secs(30);
+    /// The most characters of the provider's own message an error carries.
+    const MAX_MESSAGE: usize = 200;
+
+    /// `connection`'s calls to its API for `grant`.
+    pub(super) fn new(
+        source: Arc<dyn ConnectionSource>,
+        connection: Connection,
+        grant: Grant,
+        http: reqwest::Client,
+    ) -> Result<Self, ApiError> {
+        let base = source
+            .api_base(connection.provider, grant)
+            .and_then(|base| Url::parse(&base).ok())
+            .ok_or_else(|| {
+                let name = S::NAME;
+                ApiError::Refused(format!("This home can't reach {name}"))
+            })?;
+        Ok(Self {
+            source,
+            connection,
+            grant,
+            base,
+            http,
+            service: PhantomData,
+        })
+    }
+
+    /// The account's address.
+    pub(super) fn address(&self) -> &str {
+        &self.connection.address
+    }
+
+    /// GETs `path` with `query`.
+    pub(super) async fn get<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<T, ApiError> {
+        self.get_up_to(path, query, Self::MAX_BODY).await
+    }
+
+    /// GETs `path` with `query`, whose answer may take `max_body` bytes.
+    pub(super) async fn get_up_to<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+        max_body: usize,
+    ) -> Result<T, ApiError> {
+        let url = self.url(path, query)?;
+        let reply = self.call(Method::GET, url, None, max_body).await?;
+        Self::read(reply)
+    }
+
+    /// Sends `body` to `path` with `query`, by `method`: a write.
+    pub(super) async fn write<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        body: &Value,
+    ) -> Result<Wrote<T>, ApiError> {
+        let url = self.url(path, query)?;
+        let max = Self::MAX_BODY;
+        let reply = self.call(method, url, Some(body), max).await?;
+        Ok(match reply {
+            Reply::Body(body) =>
+                serde_json::from_slice(&body).map_or(Wrote::Unread, Wrote::Done),
+            Reply::Unread => Wrote::Unread,
+            Reply::Unanswered(_) => Wrote::Unanswered,
+        })
+    }
+
+    /// Calls `path` with `query` by `method`, with `body` if any, for an
+    /// answer that is its status alone: a write.
+    pub(super) async fn act(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<Wrote<()>, ApiError> {
+        let url = self.url(path, query)?;
+        let reply = self.call(method, url, body, Self::MAX_BODY).await?;
+        Ok(match reply {
+            Reply::Body(_) | Reply::Unread => Wrote::Done(()),
+            Reply::Unanswered(_) => Wrote::Unanswered,
+        })
+    }
+
+    /// The URL of `path`, each of whose segments is encoded, with `query`.
+    fn url(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Url, ApiError> {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .map_err(|()| {
+                let name = S::NAME;
+                ApiError::Refused(format!("{name}'s URL is malformed"))
+            })?
+            .pop_if_empty()
+            .extend(path);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        Ok(url)
+    }
+
+    /// What a read's `reply` holds.
+    fn read<T: DeserializeOwned>(reply: Reply) -> Result<T, ApiError> {
+        let name = S::NAME;
+        match reply {
+            Reply::Body(body) => serde_json::from_slice(&body).map_err(|_| {
+                ApiError::Refused(format!("{name}'s answer wasn't understood"))
+            }),
+            Reply::Unread => Err(ApiError::Refused(format!(
+                "{name}'s answer is too long to read"
+            ))),
+            Reply::Unanswered(why) => Err(ApiError::Later(why)),
+        }
+    }
+
+    /// Calls `url`, for an answer of at most `max_body` bytes. A 401
+    /// forgets the token and tries once more with a fresh one. An error is
+    /// a call that never left, or that the provider refused, so nothing
+    /// happened.
+    async fn call(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+        max_body: usize,
+    ) -> Result<Reply, ApiError> {
+        let name = S::NAME;
+        let id = &self.connection.id;
+        for _ in 0..2 {
+            let token = self.source.access_token(id).await?;
+            let mut request = self
+                .http
+                .request(method.clone(), url.clone())
+                .bearer_auth(token.expose())
+                .timeout(Self::TIMEOUT);
+            for (header, value) in S::HEADERS {
+                request = request.header(*header, *value);
+            }
+            request = match body {
+                Some(body) => request.json(body),
+                // A write without a body says so, as Graph asks.
+                None if method != Method::GET =>
+                    request.header(header::CONTENT_LENGTH, "0"),
+                None => request,
+            };
+            // No error carries the URL, which holds what the call is about.
+            let cut_off =
+                || format!("{name}'s answer was cut off; try again later");
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(e) if e.is_connect() || e.is_builder() =>
+                    return Err(ApiError::Later(format!(
+                        "Couldn't reach {name}; try again later"
+                    ))),
+                Err(e) if e.is_timeout() =>
+                    return Ok(Reply::Unanswered(format!(
+                        "{name} didn't answer in time; try again later"
+                    ))),
+                Err(_) => return Ok(Reply::Unanswered(cut_off())),
+            };
+            let status = response.status();
+            if status.is_server_error() {
+                let why = format!("{name} is failing for now; try again later");
+                return Ok(Reply::Unanswered(why));
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(Self::limited(helpers::retry_after(&response)));
+            }
+            let body = match Backend::body(response, max_body).await {
+                Ok(body) => body,
+                Err(BackendError::TooLong { .. }) if status.is_success() =>
+                    return Ok(Reply::Unread),
+                // A refusal's words come from its status alone.
+                Err(BackendError::TooLong { .. }) => Vec::new(),
+                Err(_) => return Ok(Reply::Unanswered(cut_off())),
+            };
+            match status {
+                StatusCode::UNAUTHORIZED => self.source.invalidate(id),
+                status if status.is_success() => return Ok(Reply::Body(body)),
+                status => return Err(self.refusal(status, &body)),
+            }
+        }
+        let address = self.address();
+        Err(ApiError::Refused(format!(
+            "{name} refused the connection to {address}: the user must \
+             connect it again, in Settings"
+        )))
+    }
+
+    /// The error that `status` and `body`, the provider's error, say.
+    fn refusal(&self, status: StatusCode, body: &[u8]) -> ApiError {
+        let call = Refused {
+            address: self.address(),
+            grant: self.grant,
+        };
+        if let Some(error) = S::refusal(status, body, &call) {
+            return error;
+        }
+        let name = S::NAME;
+        if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
+            return ApiError::Refused(format!("{name} has nothing by that id"));
+        }
+        let error = serde_json::from_slice::<ErrorBody>(body).ok();
+        let message = error.as_ref().map_or("", |body| &body.error.message);
+        let message = message
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(Self::MAX_MESSAGE)
+            .collect::<String>();
+        match message.is_empty() {
+            true =>
+                ApiError::Refused(format!("{name} refused, answering {status}")),
+            false => ApiError::Refused(format!("{name} refused: {message}")),
+        }
+    }
+
+    /// A provider's limit on how often lexe.bot calls it, which lifts in
+    /// `retry_after` seconds if it said.
+    pub(super) fn limited(retry_after: Option<u64>) -> ApiError {
+        let name = S::NAME;
+        let when = match retry_after {
+            Some(secs) => format!("in {secs} seconds"),
+            None => "later".to_owned(),
+        };
+        ApiError::Later(format!(
+            "{name} limits how often lexe.bot calls it; try again {when}"
+        ))
+    }
+}
+
+impl Refused<'_> {
+    /// What the grant gives, in words.
+    pub(super) fn kind(&self) -> &'static str {
+        match self.grant {
+            Grant::Mail => "mail",
+            _ => "calendar",
+        }
+    }
+
+    /// A refusal for a token that lacks the grant's scopes, at `name`.
+    pub(super) fn ungranted(&self, name: &str) -> ApiError {
+        let (address, kind) = (self.address, self.kind());
+        ApiError::Refused(format!(
+            "{name} says the connection to {address} doesn't grant its \
+             {kind}: the user must connect {address}'s {kind} again, in \
+             Settings"
+        ))
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// The seconds that `response`'s `Retry-After` says to wait, if it says
+    /// them in seconds.
+    pub(super) fn retry_after(response: &reqwest::Response) -> Option<u64> {
+        let value = response.headers().get(header::RETRY_AFTER)?;
+        value.to_str().ok()?.trim().parse().ok()
+    }
+}

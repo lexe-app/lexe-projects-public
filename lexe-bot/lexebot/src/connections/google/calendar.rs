@@ -28,9 +28,10 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::api::Api;
+use super::api::GoogleApis;
 use crate::connections::{
     ApiError, ConnectionSource, Moment, Wrote,
+    api::Api,
     calendar::{
         Attendee, Calendar, CalendarInfo, Event, EventChange, EventQuery,
         EventTime, NewEvent, Organizer, Response,
@@ -40,7 +41,7 @@ use crate::connections::{
 
 /// A connection's Google Calendar.
 pub struct GoogleCalendar {
-    api: Api,
+    api: Api<GoogleApis>,
 }
 
 /// A page of a list.
@@ -299,9 +300,8 @@ impl Calendar for GoogleCalendar {
         notify: bool,
     ) -> Result<Wrote<()>, ApiError> {
         let path = helpers::path(calendar, &[id]);
-        self.api
-            .delete(&path, &[helpers::send_updates(notify)])
-            .await
+        let query = [helpers::send_updates(notify)];
+        self.api.act(Method::DELETE, &path, &query, None).await
     }
 }
 

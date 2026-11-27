@@ -48,7 +48,8 @@ pub struct MailQuery {
     pub after: Option<Timestamp>,
     pub before: Option<Timestamp>,
     pub unread: Option<bool>,
-    /// A folder (`inbox`, `sent`, `drafts`, `spam`, `trash`) or a label.
+    /// A folder (`inbox`, `sent`, `drafts`, `spam`, `trash`), or another
+    /// folder or a label by its name.
     pub folder: Option<String>,
     /// The most mails found.
     pub limit: usize,
@@ -58,6 +59,7 @@ pub struct MailQuery {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MailSummary {
     pub id: String,
+    /// The thread it is in, which a reply to it joins.
     pub thread: String,
     /// When it was received.
     pub date: Moment,

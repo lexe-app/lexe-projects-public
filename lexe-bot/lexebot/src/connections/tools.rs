@@ -592,8 +592,8 @@ impl Tool for SearchMail {
                 },
                 "folder": {
                     "type": "string",
-                    "description": "inbox, sent, drafts, spam, trash, or a \
-                                    label.",
+                    "description": "inbox, sent, drafts, spam, trash, or \
+                                    the name of another folder or a label.",
                 },
                 "limit": {
                     "type": "integer",
@@ -1372,7 +1372,7 @@ impl UpdateEvent {
                     "updated",
                 ),
             };
-            // The event as Google answered it, else as it was.
+            // The event as the provider answered it, else as it was.
             let shown = match &changed {
                 Wrote::Done(changed) => changed,
                 Wrote::Unread | Wrote::Unanswered => &event,

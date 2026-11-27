@@ -23,6 +23,7 @@ pub mod google;
 pub mod mail;
 pub mod tools;
 
+mod api;
 mod mime;
 
 use std::{

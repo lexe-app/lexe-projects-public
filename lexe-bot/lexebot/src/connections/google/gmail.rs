@@ -32,10 +32,11 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::api::Api;
+use super::api::GoogleApis;
 use crate::{
     connections::{
         ApiError, ConnectionSource, Moment, Wrote,
+        api::Api,
         mail::{
             Address, Attachment, AttachmentError, Mail, MailQuery, MailSummary,
             Mailbox, Outgoing,
@@ -47,7 +48,7 @@ use crate::{
 
 /// A connection's Gmail.
 pub struct Gmail {
-    api: Api,
+    api: Api<GoogleApis>,
 }
 
 /// A search's answer: each mail's id.
