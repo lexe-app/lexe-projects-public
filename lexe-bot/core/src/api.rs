@@ -94,8 +94,9 @@
 //! - `GET /v1/admin/status`, account (an admin's): → [`StatusResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
 //!   [`TokenMessage`], then [`RelayMessage`]s.
-//! - `GET /v1/relay/client?home=<id>`, account: a WebSocket of
-//!   [`TokenMessage`], then the session's binary messages.
+//! - `GET /v1/relay/client?home=<id>&wait=true` ([`RelayClientQuery`]),
+//!   account: a WebSocket of [`TokenMessage`], then the session's binary
+//!   messages.
 //!
 //! Browsers can't set a WebSocket's headers, so its first message carries
 //! the token. A failed request answers with a 4xx or 5xx status and an
@@ -2365,6 +2366,24 @@ pub struct SealedVault(#[serde(with = "base64_or_bytes")] pub Vec<u8>);
 pub struct HomeQuery {
     pub home: HomeId,
 }
+
+/// `?home=<id>&wait=true` on the relay's client end.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RelayClientQuery {
+    pub home: HomeId,
+    /// Whether a client of a home that isn't connected waits for it to
+    /// join, as [`RELAY_WAITING`] says, rather than be refused at once.
+    // compat: Absent from clients before the relay held them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait: bool,
+}
+
+/// The text the relay's client end sends a client that asked to wait, once
+/// it holds the client for a home that isn't connected. The client may
+/// send its first messages meanwhile, which the relay keeps for the home.
+/// The home's join serves the client as if it came after; else the wait's
+/// end closes it with 409 `NotConnected`.
+pub const RELAY_WAITING: &str = r#"{"waiting":true}"#;
 
 /// The first message on a WebSocket that authenticates in band.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
