@@ -36,7 +36,8 @@ use crate::{
     log::{AppendError, HomeLog},
     test_utils::{
         backend::Route,
-        google::{Consent, FakeGoogle, GoogleAccount, gmail::FakeMail},
+        google::{Consent, FakeGoogle, GoogleAccount},
+        mail::FakeMail,
         microsoft::{
             Consent as MicrosoftConsent, FakeMicrosoft, MicrosoftAccount,
             Spelling,

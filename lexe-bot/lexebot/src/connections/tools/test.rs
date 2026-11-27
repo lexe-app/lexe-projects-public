@@ -26,10 +26,8 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use super::*;
 use crate::test_utils::{
     connections::FakeConnections,
-    google::{
-        FakeGoogle, GoogleAccount, WriteFailure,
-        gmail::{FakeAttachment, FakeMail, INVOICE_CSV, INVOICE_PDF},
-    },
+    google::{FakeGoogle, GoogleAccount, WriteFailure},
+    mail::{FakeAttachment, FakeMail, INVOICE_CSV, INVOICE_PDF},
 };
 
 const MAIL: &[&str] = &[

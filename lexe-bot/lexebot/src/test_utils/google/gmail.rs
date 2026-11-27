@@ -5,22 +5,15 @@
 
 use axum::extract::{Path, RawQuery};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
-use jiff::{Timestamp, fmt::rfc2822};
+use jiff::fmt::rfc2822;
 
 use super::*;
+use crate::test_utils::mail::FakeMail;
 
 /// The scopes that let a call read mail, and those that let it write.
 const READ: &[&str] = &["gmail.readonly", "gmail.modify"];
 const COMPOSE: &[&str] = &["gmail.compose", "gmail.modify"];
 const SEND: &[&str] = &["gmail.send", "gmail.compose", "gmail.modify"];
-
-/// [`FakeMail::invoice`]'s attachments: a PDF, with bytes that aren't text,
-/// and a CSV.
-pub const INVOICE_PDF: &[u8] = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n\
-    1 0 obj << /Length 4 >> stream\n\x00\x01\xfe\xff\nendstream endobj\n\
-    trailer << >>\n%%EOF\n";
-pub const INVOICE_CSV: &[u8] =
-    b"item,amount\r\nHosting,40.00\r\nSupport,2.00\r\n";
 
 /// An account's mail.
 #[derive(Default)]
@@ -28,37 +21,6 @@ pub struct FakeMailbox {
     mails: Vec<FakeMail>,
     sent: Vec<Written>,
     drafts: Vec<Written>,
-}
-
-/// A mail in a mailbox.
-#[derive(Clone, Debug)]
-pub struct FakeMail {
-    pub id: String,
-    pub thread: String,
-    /// When Gmail took it.
-    pub at: Timestamp,
-    pub from: String,
-    pub to: String,
-    pub cc: String,
-    pub subject: String,
-    pub message_id: String,
-    pub references: String,
-    pub text: Option<String>,
-    pub html: Option<String>,
-    pub attachments: Vec<FakeAttachment>,
-    /// Its labels, such as `INBOX` and `UNREAD`.
-    pub labels: Vec<String>,
-}
-
-/// An attachment of a mail.
-#[derive(Clone, Debug)]
-pub struct FakeAttachment {
-    pub name: String,
-    pub media_type: String,
-    pub data: Vec<u8>,
-    /// Whether a read gives its content in its part, as Gmail may a small
-    /// one's, rather than apart, for `attachments.get`.
-    pub inline: bool,
 }
 
 /// A mail written by a draft or a send: the thread it joins, and the
@@ -97,51 +59,13 @@ impl FakeGoogle {
 }
 
 impl FakeMail {
-    /// A mail in the inbox, unread, with `text`.
-    pub fn new(id: &str, from: &str, subject: &str, text: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            thread: id.to_owned(),
-            at: Timestamp::from_second(1_800_000_000).unwrap(),
-            from: from.to_owned(),
-            to: "ada@example.com".to_owned(),
-            cc: String::new(),
-            subject: subject.to_owned(),
-            message_id: format!("<{id}@mail.example.com>"),
-            references: String::new(),
-            text: Some(text.to_owned()),
-            html: None,
-            attachments: Vec::new(),
-            labels: vec!["INBOX".to_owned(), "UNREAD".to_owned()],
-        }
-    }
-
-    /// A bill with two attachments: [`INVOICE_PDF`], whose content is
-    /// apart, and [`INVOICE_CSV`], whose content is in its part.
-    pub fn invoice(id: &str) -> Self {
-        let from = "Billing <billing@shop.example>";
-        let mut mail = Self::new(id, from, "Invoice 42", "Attached.");
-        let pdf = FakeAttachment::new(
-            "invoice-42.pdf",
-            "application/pdf",
-            INVOICE_PDF,
-        );
-        let mut csv =
-            FakeAttachment::new("invoice-42.csv", "text/csv", INVOICE_CSV);
-        csv.inline = true;
-        mail.attachments = vec![pdf, csv];
-        mail
-    }
-
     /// Whether it matches every term of `q`, a search's, as Gmail's search
     /// box takes it; `None` for a term the fake doesn't know.
     fn matches(&self, q: &str) -> Option<bool> {
         let has = |field: &str, value: &str| {
             field.to_lowercase().contains(&value.to_lowercase())
         };
-        let label = |label: &str| {
-            self.labels.iter().any(|l| l.eq_ignore_ascii_case(label))
-        };
+        let label = |label: &str| self.has_label(label);
         let mut matched = true;
         for term in terms(q) {
             let quoted = |value: &str| {
@@ -292,18 +216,6 @@ impl FakeMail {
             "body": { "size": 0 },
             "parts": parts.collect::<Vec<_>>(),
         })
-    }
-}
-
-impl FakeAttachment {
-    /// One whose content a read gives apart.
-    pub fn new(name: &str, media_type: &str, data: &[u8]) -> Self {
-        Self {
-            name: name.to_owned(),
-            media_type: media_type.to_owned(),
-            data: data.to_vec(),
-            inline: false,
-        }
     }
 }
 

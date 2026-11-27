@@ -457,10 +457,8 @@ mod test {
     use super::*;
     use crate::test_utils::{
         connections::FakeConnections,
-        google::{
-            FakeGoogle, GoogleAccount,
-            gmail::{FakeMail, INVOICE_CSV, INVOICE_PDF},
-        },
+        google::{FakeGoogle, GoogleAccount},
+        mail::{FakeMail, INVOICE_CSV, INVOICE_PDF},
     };
 
     /// Ada's Gmail, at a fake Google whose mailbox holds `mails`.
