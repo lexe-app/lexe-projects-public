@@ -400,23 +400,36 @@ impl Ctx {
         // host secret and starts by itself. Provisioning it again would find
         // its disk only as its start left it, blank if the start formatted
         // it, which reads as the home's disk gone missing. Few wakes find
-        // one, so the host is attested while the tenant is read.
+        // one, so the host's attestation and its key, for one nonce, are
+        // fetched while the tenant is read, and dropped if it is provisioned.
         let (instance, tenant) = (desktop.instance_id, placement.tenant_id);
+        let key_request = ProvisionKeyRequest {
+            tenant_id: tenant,
+            instance_id: instance,
+            data_disk_id: desktop.data_disk_id,
+            nonce: Nonce::new(SysRng::new().gen_bytes()),
+        };
+        let (host_reads, dropper) = future::abortable(future::try_join(
+            self.verify_host(instance, key_request.nonce),
+            self.provision_key(&key_request),
+        ));
         let provisioned = async {
             let provisioned = self.provisioned(instance, tenant).await;
-            if !provisioned {
-                step(WakeStep::Verifying);
+            match provisioned {
+                true => dropper.abort(),
+                false => step(WakeStep::Verifying),
             }
             provisioned
         };
-        let (provisioned, attested) =
-            future::join(provisioned, self.verify_host(&desktop)).await;
+        let (provisioned, host_reads) =
+            future::join(provisioned, host_reads).await;
         if !provisioned {
-            let attested = attested?;
+            // Only a provisioned tenant drops the host's reads.
+            let (attested, key) =
+                host_reads.map_err(|_| TaskError::Stopped)??;
 
             step(WakeStep::Provisioning);
-            self.provision(home, &desktop, &placement, &attested)
-                .await?;
+            self.provision(home, &key_request, key, &attested).await?;
             self.check_current()?;
         }
         self.follow_tenant(home, instance, tenant, desktop.data_disk_id);
@@ -527,27 +540,28 @@ impl Ctx {
         ))
     }
 
-    /// Verifies the desktop's host, through the relay, against the pinned
-    /// release log.
+    /// Verifies desktop `instance`'s host, through the relay, for `nonce`,
+    /// against the pinned release log.
     async fn verify_host(
         &self,
-        desktop: &Desktop,
+        instance: InstanceId,
+        nonce: Nonce,
     ) -> Result<Attested, TaskError> {
-        let instance = desktop.instance_id;
         let path = format!("/relay/{instance}/attest");
-        self.verify_relayed(&path, "The cloud home's host").await
+        self.verify_relayed(&path, nonce, "The cloud home's host")
+            .await
     }
 
     /// Verifies the host whose attestation lexe.cloud relays at `path`, for
-    /// a fresh nonce, against the pinned release log; on a dev stack, which
+    /// fresh `nonce`, against the pinned release log; on a dev stack, which
     /// pins none, its fake evidence's binding alone. `host` names it in an
     /// error.
     pub(super) async fn verify_relayed(
         &self,
         path: &str,
+        nonce: Nonce,
         host: &str,
     ) -> Result<Attested, TaskError> {
-        let nonce = Nonce::new(SysRng::new().gen_bytes());
         let token = self.cloud_token().await?;
         let nonce_hex = lexe_hex::hex::encode(nonce.as_slice());
         let path = format!("{path}?nonce={nonce_hex}");
@@ -631,32 +645,31 @@ impl Ctx {
         })
     }
 
-    /// Gives the attested host the cloud home's host secret, and has it run
-    /// `lexebot` with its config.
+    /// Asks the host that `request` names, through the relay, for the key to
+    /// seal its provisioning to, signed for `request`'s nonce.
+    async fn provision_key(
+        &self,
+        request: &ProvisionKeyRequest,
+    ) -> Result<ProvisionKeyResponse, TaskError> {
+        let token = self.cloud_token().await?;
+        let path = format!("/relay/{}/provision/key", request.instance_id);
+        let key = self.cloud.post(&path, request, Some(&token)).await?;
+        Ok(key)
+    }
+
+    /// Gives the attested host the cloud home's host secret, sealed to the
+    /// `key` it gave for `key_request`, which its attested key must have
+    /// signed, and has it run `lexebot` with its config.
     async fn provision(
         &self,
         home: HomeId,
-        desktop: &Desktop,
-        placement: &Placement,
+        key_request: &ProvisionKeyRequest,
+        key: ProvisionKeyResponse,
         attested: &Attested,
     ) -> Result<(), TaskError> {
-        let token = self.cloud_token().await?;
-        let instance = desktop.instance_id;
-        let key_request = ProvisionKeyRequest {
-            tenant_id: placement.tenant_id,
-            instance_id: instance,
-            data_disk_id: desktop.data_disk_id,
-            nonce: attested.nonce,
-        };
-        let path = format!("/relay/{instance}/provision/key");
-        let key = self
-            .cloud
-            .post::<_, ProvisionKeyResponse>(&path, &key_request, Some(&token))
-            .await?;
-
         // A blank disk where this device saw one opened before is not a new
         // home but a missing one.
-        let disk = Self::disk_key(desktop.data_disk_id);
+        let disk = Self::disk_key(key_request.data_disk_id);
         let knows_disk = self.platform.load(disk).await?.is_some();
         if knows_disk && key.data_disk == DataDiskState::Blank {
             let error = "The cloud home's disk is missing: its host found \
@@ -680,7 +693,7 @@ impl Ctx {
             request.wait = ProvisionWait::Claimed;
             key.seal(
                 &mut SysRng::new(),
-                &key_request,
+                key_request,
                 &attested.host_pk,
                 request,
             )
@@ -688,7 +701,8 @@ impl Ctx {
                 TaskError::other(&format!("Not sealing to the host: {e}"))
             })
         })??;
-        let path = format!("/relay/{instance}/provision");
+        let token = self.cloud_token().await?;
+        let path = format!("/relay/{}/provision", key_request.instance_id);
         self.cloud
             .post::<_, serde_json::Value>(&path, &sealed, Some(&token))
             .await?;

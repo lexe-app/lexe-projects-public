@@ -229,6 +229,13 @@ struct Servers {
     hold_tenant_reads: bool,
     /// Holds lexe.cloud's tokens until cleared.
     hold_cloud_auth: bool,
+    /// Holds the relay's attestations of the desktop's host until cleared.
+    hold_attestations: bool,
+    /// Attests the desktop's host for another nonce, which fails its check.
+    misattest: bool,
+    /// Signs the host's provision key with a key other than its attested
+    /// one.
+    other_key_signs: bool,
     /// Holds the relay's refusals of a home whose `lexebot` isn't connected
     /// until cleared, though it may connect meanwhile.
     hold_refusals: bool,
@@ -1894,6 +1901,8 @@ impl Servers {
     /// The desktop's host's document for `nonce`.
     fn attest(&mut self, nonce: &str) -> Answer {
         let host = self.host.as_ref().unwrap();
+        let other = "0".repeat(nonce.len());
+        let nonce = if self.misattest { &other } else { nonce };
         Ok(self.attestation(host, "RkFLRQ==", nonce))
     }
 
@@ -1990,7 +1999,10 @@ impl Servers {
         let host = self.host.as_mut().unwrap();
         let disk = self.disk.unwrap_or(DataDiskState::Blank);
         let key = ProvisionKey::new(&mut SysRng::new(), request, disk);
-        let sig = host.sign(&key.transcript());
+        let sig = match self.other_key_signs {
+            true => FakeHost::new().sign(&key.transcript()),
+            false => host.sign(&key.transcript()),
+        };
         let response = key.response(sig);
         host.key = Some(key);
         Ok(json!(response))
@@ -2931,6 +2943,9 @@ impl Platform for TestPlatform {
                     || (url.ends_with("/tenant") && servers.hold_tenant_reads)
                     || (url.ends_with("/api/v1/auth")
                         && servers.hold_cloud_auth)
+                    || (url.contains("/relay/")
+                        && url.contains("/attest")
+                        && servers.hold_attestations)
             };
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -12647,22 +12662,22 @@ async fn a_wake_whose_host_never_readies_times_out() {
     assert!(shown[..shown.len() - 1].iter().all(is_waking), "{shown:?}");
 }
 
-/// A wake attests the host while it reads whether the tenant is
-/// provisioned already, and provisions it once the read finds it isn't.
+/// A wake fetches the host's attestation and its provision key while it
+/// reads whether the tenant is provisioned already, and provisions it once
+/// the read finds it isn't.
 #[tokio::test]
-async fn a_wake_attests_the_host_while_it_reads_the_tenant() {
+async fn a_wake_reads_the_host_three_ways_at_once() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     platform.servers().hold_tenant_reads = true;
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
-    let attested = |s: &Servers| {
-        s.urls
-            .iter()
-            .any(|url| url.contains("/relay/") && url.contains("/attest?"))
+    let read = |s: &Servers| {
+        let answered = |end: &str| s.urls.iter().any(|u| route_ends(u, end));
+        answered("/attest") && answered("/provision/key")
     };
-    servers_hold(&platform, "an attestation", attested).await;
+    servers_hold(&platform, "the host's reads", read).await;
     assert!(platform.servers().provisioned.is_empty());
 
     platform.servers().hold_tenant_reads = false;
@@ -12671,6 +12686,88 @@ async fn a_wake_attests_the_host_while_it_reads_the_tenant() {
     };
     shown_until(&mut watch, home, |s| *s == starting).await;
     assert_eq!(platform.servers().provisioned.len(), 1);
+}
+
+/// A wake whose host's attestation is slow sends the host nothing until
+/// the attestation is verified, though the tenant was read and the key
+/// fetched.
+#[tokio::test]
+async fn a_wake_sends_the_host_nothing_until_it_is_attested() {
+    let (client, platform, _watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    platform.servers().hold_attestations = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let read = |s: &Servers| {
+        let answered = |end: &str| s.urls.iter().any(|u| route_ends(u, end));
+        answered("/tenant") && answered("/provision/key")
+    };
+    servers_hold(&platform, "the tenant and the key", read).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!sent_the_host_secret(&platform.servers()));
+
+    platform.servers().hold_attestations = false;
+    provisioned(&platform, 1).await;
+}
+
+/// A host that fails its attestation, or whose provision key its attested
+/// key didn't sign, fails the wake, and is sent nothing.
+#[tokio::test]
+async fn a_host_that_fails_a_check_is_sent_nothing() {
+    for misattest in [true, false] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        {
+            let mut servers = platform.servers();
+            servers.misattest = misattest;
+            servers.other_key_signs = !misattest;
+        }
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        let shown = shown_until(&mut watch, home, failed).await;
+        let Some(HomeState::Failed { error }) = shown.last() else {
+            unreachable!("Failed");
+        };
+        let refusal = match misattest {
+            true => "failed a check",
+            false => "Not sealing to the host",
+        };
+        assert!(error.message.contains(refusal), "{}", error.message);
+        assert!(!sent_the_host_secret(&platform.servers()));
+    }
+}
+
+/// A wake that finds its tenant running already leaves it to start without
+/// waiting for the host's attestation.
+#[tokio::test]
+async fn a_running_tenant_doesnt_wait_for_its_attestation() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    {
+        let mut servers = platform.servers();
+        servers.tenant = Some(TenantState::Running);
+        servers.hold_attestations = true;
+    }
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    shown_until(&mut watch, home, |s| *s == starting).await;
+    assert!(!sent_the_host_secret(&platform.servers()));
+}
+
+/// Whether `url` is of a request to a route that ends `end`.
+fn route_ends(url: &str, end: &str) -> bool {
+    url.split('?').next().unwrap().ends_with(end)
+}
+
+/// Whether the relay was sent a sealed provisioning for the host.
+fn sent_the_host_secret(servers: &Servers) -> bool {
+    servers.urls.iter().any(|u| route_ends(u, "/provision"))
 }
 
 /// A wake that finds the desktop going to sleep wakes nothing, so it asks

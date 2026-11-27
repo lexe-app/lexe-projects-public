@@ -27,6 +27,7 @@ use lexe_bot_core::{
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
+    attest::Nonce,
     key_service::{
         self, CertKey, Deposit, DepositKeyRequest, DepositKeyResponse,
         DepositResponse, DepositState, Handoffs, RecordsRequest,
@@ -35,7 +36,7 @@ use lexe_cloud_core::{
     keys::UserPk,
     measure::Sha256Digest,
 };
-use lexe_crypto::rng::SysRng;
+use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
 
@@ -237,8 +238,9 @@ impl Ctx {
             }
         }
 
+        let nonce = Nonce::new(SysRng::new().gen_bytes());
         let attested = self
-            .verify_relayed("/keys/attest", "lexe.cloud's key host")
+            .verify_relayed("/keys/attest", nonce, "lexe.cloud's key host")
             .await?;
         let here = KeyHost {
             cert_key: attested.host_pk.clone(),
