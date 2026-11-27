@@ -31,10 +31,10 @@ use lexe_bot_core::{
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
         PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
-        ReadResponse, RemoveEmailRequest, Renewal, RenewalRequest,
-        ResetResponse, ResetStartRequest, SealedRecord, SetEmailRequest,
-        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
-        SignupResponse, TokenMessage, TopUpRequest,
+        RELAY_WAITING, ReadResponse, RemoveEmailRequest, Renewal,
+        RenewalRequest, ResetResponse, ResetStartRequest, SealedRecord,
+        SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
+        SignupCodeRequest, SignupResponse, TokenMessage, TopUpRequest,
         WalletKind as WireWalletKind, WalletStanding as WireStanding,
         WalletStatus,
     },
@@ -239,6 +239,11 @@ struct Servers {
     /// Holds the relay's refusals of a home whose `lexebot` isn't connected
     /// until cleared, though it may connect meanwhile.
     hold_refusals: bool,
+    /// Refuses a client of a home whose `lexebot` isn't connected at once,
+    /// though it asks to wait, as a relay that holds no client does.
+    old_relay: bool,
+    /// How many times the relay held a client for its home.
+    waits: u32,
     /// Closes each socket, live or relayed, with this refusal once it has
     /// the token, as lexe.bot's limits do, and notes its route and when.
     refuse_sockets: Option<(BotErrorKind, &'static str)>,
@@ -1898,6 +1903,35 @@ impl Servers {
         Ok(desktop)
     }
 
+    /// A session with `home`'s `lexebot` for `to_client`, `account`'s, if
+    /// it is connected, which the relay then carries.
+    #[allow(clippy::type_complexity)]
+    fn reach(
+        &mut self,
+        account: AccountNumber,
+        home: HomeId,
+        to_client: &mpsc::Sender<SocketMessage>,
+    ) -> Option<(
+        HomeSession,
+        Arc<Mutex<Vec<ToHome>>>,
+        Arc<Mutex<Vec<ToClient>>>,
+        Vec<ToClient>,
+        Option<Arc<dyn Fn(&ToHome) -> Option<ToClient> + Send + Sync>>,
+    )> {
+        let lexebot = self.lexebots.get(&home)?;
+        let session = HomeSession::new(
+            &mut SysRng::new(),
+            &lexebot.psk,
+            lexebot.config.clone(),
+        );
+        let received = lexebot.received.clone();
+        let sends = lexebot.sends.clone();
+        let answer = lexebot.answer.clone();
+        let greeting = lexebot.greeting.clone();
+        self.relays.push((account, to_client.clone()));
+        Some((session, received, sends, greeting, answer))
+    }
+
     /// The desktop's host's document for `nonce`.
     fn attest(&mut self, nonce: &str) -> Answer {
         let host = self.host.as_ref().unwrap();
@@ -2331,16 +2365,16 @@ fn base64(bytes: &[u8]) -> String {
 async fn lexebot(
     servers: Arc<Mutex<Servers>>,
     home: HomeId,
+    wait: bool,
     mut from_client: mpsc::UnboundedReceiver<SocketMessage>,
     mut to_client: mpsc::Sender<SocketMessage>,
 ) {
-    // The relay takes the token, and refuses a deleted account and a home
-    // that isn't connected.
+    // The relay takes the token, and refuses a deleted account.
     let Some(SocketMessage::Text(first)) = from_client.next().await else {
         return;
     };
     let first = serde_json::from_str::<TokenMessage>(&first).unwrap();
-    let connected = {
+    let account = {
         let mut servers = servers.lock().unwrap();
         servers.clients.push(("/v1/relay".to_owned(), first.client));
         let account = match servers.tokens.get(&first.token).cloned() {
@@ -2359,21 +2393,32 @@ async fn lexebot(
             return;
         }
         *servers.relayed.entry(home).or_default() += 1;
-        let connected = servers.lexebots.get(&home).map(|lexebot| {
-            let session = HomeSession::new(
-                &mut SysRng::new(),
-                &lexebot.psk,
-                lexebot.config.clone(),
-            );
-            let received = lexebot.received.clone();
-            let sends = lexebot.sends.clone();
-            let answer = lexebot.answer.clone();
-            (session, received, sends, lexebot.greeting.clone(), answer)
-        });
+        account
+    };
+
+    // It refuses a home that isn't connected, after holding a client that
+    // asks to wait for it a while, leaving what the client sends meanwhile
+    // for the home.
+    let wait = wait && !servers.lock().unwrap().old_relay;
+    let mut until = None;
+    let connected = loop {
+        let connected =
+            servers.lock().unwrap().reach(account, home, &to_client);
         if connected.is_some() {
-            servers.relays.push((account, to_client.clone()));
+            break connected;
         }
-        connected
+        let now = tokio::time::Instant::now();
+        match until {
+            None if wait => {
+                until = Some(now + RELAY_WAIT);
+                servers.lock().unwrap().waits += 1;
+                let waiting = SocketMessage::Text(RELAY_WAITING.to_owned());
+                let _ = to_client.try_send(waiting);
+            }
+            Some(until) if now < until => (),
+            _ => break None,
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     };
     let Some((mut session, received, sends, greeting, answer)) = connected
     else {
@@ -3018,9 +3063,13 @@ impl Platform for TestPlatform {
         let (to_server, from_client) = mpsc::unbounded();
         let (to_client, from_server) = mpsc::channel(Socket::QUEUE);
         let server: BoxFuture<'static, ()> = match url.split_once("home=") {
-            Some((_, home)) => {
+            Some((_, query)) => {
+                let (home, wait) = match query.split_once("&wait=") {
+                    Some((home, wait)) => (home, wait == "true"),
+                    None => (query, false),
+                };
                 let home = home.parse::<HomeId>().unwrap();
-                Box::pin(lexebot(servers, home, from_client, to_client))
+                Box::pin(lexebot(servers, home, wait, from_client, to_client))
             }
             None => Box::pin(live_log(servers, from_client, to_client)),
         };
@@ -3495,6 +3544,9 @@ fn another_device(platform: &TestPlatform) -> Arc<TestPlatform> {
 /// once what it waits for holds, so a generous one costs nothing, and this
 /// one leaves room for a machine many times slower than a developer's.
 const WAIT: Duration = Duration::from_secs(60);
+
+/// How long the fake relay holds a client that asks to wait for its home.
+const RELAY_WAIT: Duration = Duration::from_millis(500);
 
 /// Waits until `done` holds, checking every 10 ms, for at most [`WAIT`].
 async fn poll_until(what: &str, mut done: impl AsyncFnMut() -> bool) {
@@ -12338,28 +12390,31 @@ async fn reads_the_desktop_often_only_early_in_a_wake() {
     }
 }
 
-/// A session that waits to try a starting cloud home again tries at once
-/// when the home is up: when the server lists it connected, or when the log
-/// brings a record that it wrote.
+/// On a relay that holds no session, as an older one, a session that waits
+/// to try a starting cloud home again tries at once when the home is up:
+/// when the server lists it connected, or when the log brings a record that
+/// it wrote.
 #[tokio::test]
 async fn opens_a_starting_homes_session_once_it_is_up() {
     for by_record in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
         tokio::time::pause();
+        platform.servers().old_relay = true;
         client.dispatch(Intent::Wake {
             home: home.to_string(),
         });
         // Its `lexebot` isn't up, so the session waits longer after each
-        // try: 200 ms after the fifth, and 250 ms after the sixth.
+        // try once the wake's tries are done: 200 ms after the schedule's
+        // fifth, and 250 ms after its sixth.
         let tries = |n| {
             move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n
         };
-        servers_hold(&platform, "five tries", tries(5)).await;
+        servers_hold(&platform, "five tries", tries(6)).await;
         // Reads of the homes wait, so that only what follows tells the
         // client that the home is up.
         platform.servers().hold_homes = true;
-        servers_hold(&platform, "a sixth try", tries(6)).await;
+        servers_hold(&platform, "a sixth try", tries(7)).await;
 
         lexebot_up(&platform, &client, home);
         let up = tokio::time::Instant::now();
@@ -12381,26 +12436,27 @@ async fn opens_a_starting_homes_session_once_it_is_up() {
             waited < Duration::from_millis(100),
             "{by_record}: {waited:?}"
         );
-        assert_eq!(platform.servers().relayed[&home], 7, "{by_record}");
+        assert_eq!(platform.servers().relayed[&home], 8, "{by_record}");
     }
 }
 
-/// A starting cloud home heard from during a try of its session, before the
-/// relay says that its `lexebot` isn't connected, has the session try again
-/// at once.
+/// On a relay that holds no session, a starting cloud home heard from
+/// during a try of its session, before the relay says that its `lexebot`
+/// isn't connected, has the session try again at once.
 #[tokio::test]
 async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     tokio::time::pause();
+    platform.servers().old_relay = true;
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
-    // Its `lexebot` isn't up, so the session would wait 250 ms after its
-    // sixth try, which the relay holds.
+    // Its `lexebot` isn't up, so the session would wait 250 ms after the
+    // schedule's sixth try, which the relay holds.
     let tries =
         |n| move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n;
-    servers_hold(&platform, "five tries", tries(5)).await;
+    servers_hold(&platform, "five tries", tries(6)).await;
     {
         let mut servers = platform.servers();
         // Reads of the homes wait, so that only the record tells the
@@ -12408,7 +12464,7 @@ async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
         servers.hold_homes = true;
         servers.hold_refusals = true;
     }
-    servers_hold(&platform, "a sixth try", tries(6)).await;
+    servers_hold(&platform, "a sixth try", tries(7)).await;
 
     // The home comes up and writes, and the client keeps the record, while
     // the relay's refusal waits.
@@ -12432,25 +12488,30 @@ async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
     let waited = refused.elapsed();
     tokio::time::resume();
     assert!(waited < Duration::from_millis(100), "{waited:?}");
-    assert_eq!(platform.servers().relayed[&home], 7);
+    assert_eq!(platform.servers().relayed[&home], 8);
 }
 
-/// A woken cloud home's first session try, refused as its `lexebot` hasn't
-/// joined the relay yet, is soon followed by another, which reaches a
-/// `lexebot` that joined just after.
+/// On a relay that holds no session, the session a wake opens is refused
+/// at once and tries again at the wake's last step. That try, refused as
+/// the home's `lexebot` hasn't joined yet, is soon followed by another,
+/// which reaches a `lexebot` that joined just after.
 #[tokio::test]
 async fn tries_a_woken_home_again_soon_after_its_first_refusal() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     tokio::time::pause();
-    platform.servers().hold_refusals = true;
+    platform.servers().old_relay = true;
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
-    // Its `lexebot` joins while the relay holds the first refusal, and
-    // reads of the homes wait, so that only a try finds it up.
-    let tried = |s: &Servers| s.relayed.contains_key(&home);
-    servers_hold(&platform, "a first try", tried).await;
+    let tries =
+        |n| move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n;
+    servers_hold(&platform, "the wake's first try", tries(1)).await;
+    platform.servers().hold_refusals = true;
+
+    // Its `lexebot` joins while the relay holds the next refusal, and reads
+    // of the homes wait, so that only a try finds it up.
+    servers_hold(&platform, "the try after the wake", tries(2)).await;
     platform.servers().hold_homes = true;
     lexebot_up(&platform, &client, home);
 
@@ -12461,7 +12522,73 @@ async fn tries_a_woken_home_again_soon_after_its_first_refusal() {
     tokio::time::resume();
     // Before the third retry, due 50 ms after the refusal.
     assert!(waited < Duration::from_millis(50), "{waited:?}");
-    assert_eq!(platform.servers().relayed[&home], 2);
+    assert_eq!(platform.servers().relayed[&home], 3);
+}
+
+/// A wake opens its home's session at once, which the relay holds until
+/// `lexebot` joins, and asks again at once each time the hold runs out:
+/// the session opens as `lexebot` joins, with none of the schedule's tries.
+#[tokio::test]
+async fn a_wake_opens_its_session_as_lexebot_joins() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    watch.until("starting", state_is(home, starting)).await;
+    tokio::time::sleep(RELAY_WAIT + Duration::from_millis(200)).await;
+
+    lexebot_up(&platform, &client, home);
+    let up = tokio::time::Instant::now();
+    watch.until("online", online(home)).await;
+    let waited = up.elapsed();
+    tokio::time::resume();
+    assert!(waited < Duration::from_millis(50), "{waited:?}");
+    let servers = platform.servers();
+    assert!(servers.waits >= 2, "{}", servers.waits);
+    assert_eq!(servers.relayed[&home], servers.waits);
+}
+
+/// On a relay that holds no session, the session a wake opens is refused at
+/// once, and tries again only at the wake's last step: the schedule, and
+/// its reads of the desktop, come after the wake.
+#[tokio::test]
+async fn an_old_relay_has_a_wake_try_again_once_it_is_done() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    {
+        let mut servers = platform.servers();
+        servers.old_relay = true;
+        servers.place_after = Some(6);
+    }
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let tries =
+        |n| move |s: &Servers| s.relayed.get(&home).copied().unwrap_or(0) >= n;
+    servers_hold(&platform, "the wake's first try", tries(1)).await;
+    let reads = platform.servers().desktop_reads.len();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    {
+        let servers = platform.servers();
+        assert_eq!(servers.relayed[&home], 1);
+        assert_eq!(servers.waits, 0);
+        assert!(servers.desktop_reads.len() <= reads + 3);
+    }
+
+    let starting = HomeState::Waking {
+        step: WakeStep::Starting,
+    };
+    watch.until("starting", state_is(home, starting)).await;
+    servers_hold(&platform, "the schedule's tries", tries(4)).await;
+    lexebot_up(&platform, &client, home);
+    watch.until("online", online(home)).await;
+    tokio::time::resume();
 }
 
 /// A starting home's session is tried again twice in the first 50 ms after

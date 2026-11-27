@@ -250,13 +250,15 @@ impl Ctx {
         }
     }
 
-    /// Shows how a wake of `home` ended, `woken`.
+    /// Shows how a wake of `home` ended, `woken`. A session that waits for
+    /// the wake to try again tries now.
     async fn end_wake(
         &self,
         home: HomeId,
         make: bool,
         woken: Result<Woken, TaskError>,
     ) {
+        self.retry_session(home);
         match woken {
             Ok(Woken::Up) => {
                 self.update_account(|account| {
@@ -341,7 +343,10 @@ impl Ctx {
         }
         let step = |step| self.wake_step(home, step, began);
 
+        // The session opens now, and the relay holds it until `lexebot`
+        // joins, so it opens once `lexebot` is up.
         step(WakeStep::Placing);
+        self.connect(home);
         let token = self.token().await?;
         if make && self.read_account(|a| a.state.has_no_computer(&home))? {
             self.make_computer(home, &token).await?;

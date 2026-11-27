@@ -14,7 +14,7 @@ use futures_channel::{
 };
 use futures_util::{StreamExt, future, stream};
 use lexe_bot_core::{
-    api::{BotErrorKind, DesktopState, Empty, TokenMessage},
+    api::{BotErrorKind, DesktopState, Empty, RELAY_WAITING, TokenMessage},
     ids::{AccountNumber, ChatId, HomeId},
     log::{Body, HomeKind},
     session::{
@@ -81,8 +81,9 @@ enum Ended {
     /// sooner if the session did any good.
     Closed { useful: bool },
     /// The relay said the home isn't connected: connect again once the
-    /// server says it is, or a wake.
-    NotConnected,
+    /// server says it is, or a wake. `waited` if the relay held the
+    /// session for the home first.
+    NotConnected { waited: bool },
     /// The socket closed while a `start_over` that the session sent still
     /// held, so the home starts over: connect again once it is up.
     StartedOver,
@@ -442,16 +443,23 @@ impl Ctx {
         by.is_some_and(|by| self.platform.now_ms() < by)
     }
 
+    /// Whether this client wakes `home` now.
+    fn is_waking(&self, home: HomeId) -> bool {
+        self.lock().waking.contains_key(&home)
+    }
+
     /// Ends `home`'s session of `epoch`, which didn't connect, and returns
     /// whether this client had started the home, or `None` if the home is
-    /// still starting. A wake on another thread may expect the home to start
-    /// and connect it at any moment, so its start is read and the session
-    /// ended under one lock. The wake then finds either the home starting,
-    /// for this session to try again, or no session, and opens one.
+    /// still waking or starting. A wake on another thread may expect the home
+    /// to start and connect it at any moment, so its start is read and the
+    /// session ended under one lock. The wake then finds either the home
+    /// starting, for this session to try again, or no session, and opens one.
     fn end_unconnected(&self, home: HomeId, epoch: u64) -> Option<bool> {
         let now = self.platform.now_ms();
         let mut shared = self.lock();
-        if shared.starting.get(&home).is_some_and(|&by| now < by) {
+        if shared.waking.contains_key(&home)
+            || shared.starting.get(&home).is_some_and(|&by| now < by)
+        {
             return None;
         }
         if shared.epoch == epoch {
@@ -465,7 +473,7 @@ impl Ctx {
     /// to start. If so, its start and its session of `epoch` end, under one
     /// lock, as in [`Self::end_unconnected`].
     async fn start_slept(&self, home: HomeId, epoch: u64) -> bool {
-        if !self.is_cloud(home) {
+        if !self.is_cloud(home) || self.is_waking(home) {
             return false;
         }
         let by = self.lock().starting.get(&home).copied();
@@ -553,11 +561,12 @@ impl Ctx {
         // many times it was tried since.
         let mut start_tries = None::<(u64, u32)>;
         while self.check_epoch(epoch).is_ok() {
-            // A home starting shows that, or what a wake since shows, and
-            // one whose start or session failed shows why, until its
-            // session opens.
+            // A home waking or starting shows that, or what a wake since
+            // shows, and one whose start or session failed shows why, until
+            // its session opens.
             let failed = self.lock().failed_starts.contains(&home);
-            if start_tries.is_none() && !self.is_starting(home) && !failed {
+            let starting = self.is_waking(home) || self.is_starting(home);
+            if start_tries.is_none() && !starting && !failed {
                 self.show_connecting(home);
             }
             // A starting home heard from during the try is up, so the wait
@@ -574,11 +583,25 @@ impl Ctx {
             });
             match ended {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
-                Ok(Ended::NotConnected) => {
+                Ok(Ended::NotConnected { waited }) => {
                     let Some(started) = self.end_unconnected(home, epoch)
                     else {
                         if self.start_slept(home, epoch).await {
                             return self.show_slept(home);
+                        }
+                        // The relay held the session as long as it holds
+                        // one, so it asks again at once.
+                        if waited {
+                            start_tries = None;
+                            continue;
+                        }
+                        // A relay that holds no session, as an older one,
+                        // refuses at once: the wake's next step has the
+                        // session try again, and the schedule follows it.
+                        if self.is_waking(home) {
+                            self.wait_to_retry(home, up, Self::START_GRACE)
+                                .await;
+                            continue;
                         }
                         let now = self.platform.now_ms();
                         let (first, tries) = start_tries.unwrap_or((now, 0));
@@ -645,7 +668,9 @@ impl Ctx {
         }
     }
 
-    /// One session with `home`, until its socket closes.
+    /// One session with `home`, until its socket closes. While the home
+    /// wakes or starts, the session asks the relay to hold it until the home
+    /// joins.
     async fn session(
         &self,
         home: HomeId,
@@ -653,7 +678,9 @@ impl Ctx {
     ) -> Result<Ended, TaskError> {
         let token = self.token().await?;
         let base = self.ws_base();
-        let url = format!("{base}/v1/relay/client?home={home}");
+        let wait = self.is_waking(home) || self.is_starting(home);
+        let wait = if wait { "&wait=true" } else { "" };
+        let url = format!("{base}/v1/relay/client?home={home}{wait}");
         let connected =
             self.platform
                 .connect(url, Self::MAX_RELAYED, Self::READ_IDLE);
@@ -694,6 +721,8 @@ impl Ctx {
         let mut sent_start_over = None;
         // Whether the home has streamed anything this session.
         let mut streamed = false;
+        // Whether the relay held the session for the home.
+        let mut waited = false;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
@@ -755,13 +784,16 @@ impl Ctx {
                         }
                     }
                 }
+                Input::Socket(SocketMessage::Text(text))
+                    if text == RELAY_WAITING =>
+                    waited = true,
                 // A refusal that stops the client stops this too; any other
                 // but the home's absence fails it.
                 Input::Socket(message) =>
                     if let Some(e) = self.bot.close_refusal(&message) {
                         return match e.bot_kind() {
                             Some(BotErrorKind::NotConnected) =>
-                                Ok(Ended::NotConnected),
+                                Ok(Ended::NotConnected { waited }),
                             Some(
                                 BotErrorKind::AccountDeleted
                                 | BotErrorKind::AccountReset
