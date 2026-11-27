@@ -265,7 +265,7 @@ impl OAuthProvider for Google {
     /// Revokes every grant of the account to Google's project, every
     /// home's. The token goes in the body, not the query, so that no error
     /// that quotes the URL carries it.
-    async fn revoke(&self, refresh_token: &str) -> Result<(), OAuthError> {
+    async fn revoke(&self, refresh_token: &str) -> Result<bool, OAuthError> {
         let form = [("token", refresh_token)];
         let response = self
             .http
@@ -276,7 +276,7 @@ impl OAuthProvider for Google {
             .map_err(|e| oauth::unreached("Google", e))?;
         let status = response.status();
         if status.is_success() {
-            return Ok(());
+            return Ok(true);
         }
         let body = Backend::body(response, oauth::MAX_BODY)
             .await
@@ -294,6 +294,13 @@ impl OAuthProvider for Google {
                     .to_owned(),
             error => format!("Google refused the sign-in ({error})"),
         }
+    }
+
+    fn ungranted_why(&self, ungiven: &str) -> String {
+        format!(
+            "The access to {ungiven} was left unticked, so nothing was \
+             connected: connect again, and tick every box"
+        )
     }
 }
 

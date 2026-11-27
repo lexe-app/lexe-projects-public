@@ -197,7 +197,7 @@ async fn connect(
             provider.scopes(*grant).iter().all(given)
         })
         .collect::<Vec<_>>();
-    let unticked = grants
+    let ungiven = grants
         .iter()
         .filter(|grant| !granted.contains(grant))
         .map(|grant| match grant {
@@ -205,12 +205,8 @@ async fn connect(
             _ => "your calendar",
         })
         .collect::<Vec<_>>();
-    if !unticked.is_empty() {
-        let unticked = unticked.join(" and ");
-        return failed(&format!(
-            "The access to {unticked} was left unticked, so nothing was \
-             connected: connect again, and tick every box"
-        ));
+    if !ungiven.is_empty() {
+        return failed(&provider.ungranted_why(&ungiven.join(" and ")));
     }
     match connections
         .add(provider.provider(), granted, redeemed)

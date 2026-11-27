@@ -21,6 +21,7 @@ pub mod calendar;
 pub mod flow;
 pub mod google;
 pub mod mail;
+pub mod microsoft;
 pub mod tools;
 
 mod api;
@@ -55,7 +56,7 @@ use lexe_crypto::rng::SysRng;
 use secrecy::{ExposeSecret, Secret};
 use tokio::{sync::watch, task::AbortHandle};
 
-use self::google::Google;
+use self::{google::Google, microsoft::Microsoft};
 use crate::{
     backend::{Backend, BackendError, Backoff, Unreachable},
     home::Home,
@@ -268,12 +269,17 @@ pub trait OAuthProvider: Send + Sync {
         refresh_token: &str,
     ) -> Result<Refreshed, OAuthError>;
 
-    /// Revokes the grant that `refresh_token` holds.
-    async fn revoke(&self, refresh_token: &str) -> Result<(), OAuthError>;
+    /// Revokes the grant that `refresh_token` holds, if the provider can,
+    /// returning whether it did.
+    async fn revoke(&self, refresh_token: &str) -> Result<bool, OAuthError>;
 
     /// Why the user's sign-in failed, for the OAuth `error` its redirect
     /// carried, in words they can act on.
     fn refusal_why(&self, error: &str) -> String;
+
+    /// Why a sign-in whose token lacks `ungiven`, such as "your calendar",
+    /// connected nothing, in words the user can act on.
+    fn ungranted_why(&self, ungiven: &str) -> String;
 }
 
 /// A redeemed code: the account, and its tokens, which are secret.
@@ -283,7 +289,8 @@ pub struct Redeemed {
     pub address: String,
     pub refresh_token: String,
     pub access: Access,
-    /// The scopes the user gave.
+    /// The scopes the user gave, spelled as [`OAuthProvider::scopes`]
+    /// spells those it names.
     pub scopes: Vec<String>,
 }
 
@@ -457,19 +464,26 @@ pub fn providers(
     let backend = config.backend_url.trim_end_matches('/');
     let redirect_uri = format!("{backend}/v1/connect/return");
     let mut providers = Vec::<Arc<dyn OAuthProvider>>::new();
-    if let Some(client) = &clients.google {
-        let endpoints = match &config.connect_url {
-            Some(url) => google::Endpoints::fake(url),
-            None => Ok(google::Endpoints::real()),
-        };
-        match endpoints {
-            Ok(endpoints) => providers.push(Arc::new(Google::new(
-                client.clone(),
-                redirect_uri,
-                endpoints,
-            ))),
-            Err(e) => tracing::warn!("The config's connect_url: {e}"),
-        }
+    if let Some(client) = &clients.google
+        && let Some(endpoints) = helpers::endpoints(
+            config,
+            google::Endpoints::fake,
+            google::Endpoints::real,
+        )
+    {
+        let redirect_uri = redirect_uri.clone();
+        let google = Google::new(client.clone(), redirect_uri, endpoints);
+        providers.push(Arc::new(google));
+    }
+    if let Some(client) = &clients.microsoft
+        && let Some(endpoints) = helpers::endpoints(
+            config,
+            microsoft::Endpoints::fake,
+            microsoft::Endpoints::real,
+        )
+    {
+        let microsoft = Microsoft::new(client.clone(), redirect_uri, endpoints);
+        providers.push(Arc::new(microsoft));
     }
     providers
 }
@@ -954,7 +968,7 @@ impl Connections {
             return false;
         };
         match provider.revoke(&entry.refresh_token).await {
-            Ok(()) => true,
+            Ok(revoked) => revoked,
             Err(e) => {
                 let id = entry.connection;
                 tracing::warn!("Failed to revoke connection {id}'s token: {e}");
@@ -1233,6 +1247,21 @@ impl<'a> Retries<'a> {
 
 mod helpers {
     use super::*;
+
+    /// A provider's endpoints for `config`: `fake` under its `connect_url`
+    /// if it has one, else `real`.
+    pub(super) fn endpoints<E>(
+        config: &HomeConfig,
+        fake: fn(&str) -> Result<E, String>,
+        real: fn() -> E,
+    ) -> Option<E> {
+        let Some(url) = &config.connect_url else {
+            return Some(real());
+        };
+        fake(url)
+            .inspect_err(|e| tracing::warn!("The config's connect_url: {e}"))
+            .ok()
+    }
 
     /// The OAuth entries of `vault`.
     pub(super) fn entries(vault: &Vault) -> impl Iterator<Item = &OAuthEntry> {

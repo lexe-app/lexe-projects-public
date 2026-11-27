@@ -1,6 +1,6 @@
-//! Connecting Google: the vault, squared with the log at each start;
-//! disconnecting; access tokens; and the flow, against the fake backend and
-//! the fake of Google's OAuth.
+//! Connecting Google and Microsoft: the vault, squared with the log at each
+//! start; disconnecting; access tokens; and the flow, against the fake
+//! backend and the fakes of Google's and Microsoft's OAuth.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,6 +37,10 @@ use crate::{
     test_utils::{
         backend::Route,
         google::{Consent, FakeGoogle, GoogleAccount, gmail::FakeMail},
+        microsoft::{
+            Consent as MicrosoftConsent, FakeMicrosoft, MicrosoftAccount,
+            Spelling,
+        },
     },
 };
 
@@ -639,6 +643,173 @@ async fn a_failed_flow_says_why() {
 
     assert_eq!(world.model().connections().count(), 0);
     assert_eq!(world.vault().0, 0);
+    running.stop().await;
+}
+
+// --- Microsoft --- //
+
+/// A flow connects a personal Microsoft account: it asks the `common`
+/// tenant, as a public client with PKCE, for the grants' scopes and the
+/// account's, and keeps the account by its tenant and its id there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_connects_microsoft() {
+    let (world, microsoft) = microsoft_world().await;
+    microsoft.consent(MicrosoftConsent::Give(carol()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+
+    let (flow, url) = client.open(&[Grant::Mail, Grant::Calendar]).await;
+    let url = Url::parse(&url).unwrap();
+    let authorize =
+        format!("{}/microsoft/common/oauth2/v2.0/authorize", microsoft.url);
+    assert_eq!(url.as_str().split('?').next(), Some(authorize.as_str()));
+    let query = url.query_pairs().into_owned().collect::<BTreeMap<_, _>>();
+    let redirect_uri = format!("{}/v1/connect/return", world.backend.url);
+    assert_eq!(query["client_id"], microsoft.client.client_id);
+    assert_eq!(query["redirect_uri"], redirect_uri);
+    assert_eq!(query["code_challenge_method"], "S256");
+    let scopes = query["scope"].split(' ').collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from([
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "Mail.ReadWrite",
+        "Mail.Send",
+        "Calendars.ReadWrite",
+    ]);
+    assert_eq!(scopes, expected);
+
+    browse(url.as_str()).await;
+    let id = connected(client.ended(flow).await);
+    let connection = world.connection(id, |_| true).await;
+    assert_eq!(connection.provider, ConnectionProvider::Microsoft);
+    assert_eq!(connection.address, "carol@outlook.com");
+    assert_eq!(connection.grants, [Grant::Mail, Grant::Calendar]);
+    let (_, vault) = world.vault();
+    let [entry] = entries(&vault)[..] else {
+        panic!("Not one entry")
+    };
+    assert_eq!(entry.subject, carol().key());
+    assert!(entry.scopes.iter().any(|s| s == "Calendars.ReadWrite"));
+
+    let connections = &running.home.connections;
+    let token = connections.access_token(&id).await.unwrap();
+    assert_eq!(microsoft.refreshes(), 0);
+    for secret in [entry.refresh_token.as_str(), token.expose()] {
+        assert_eq!(running.home.secrets.scrub(secret), "[secret]");
+    }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A work account whose ID token has no `email` connects by the name it
+/// signs in with, its scopes answered in full; connecting it again for
+/// another grant keeps the connection, with both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_account_connects_by_its_sign_in_name() {
+    let (world, microsoft) = microsoft_world().await;
+    microsoft.consent(MicrosoftConsent::Give(dan()));
+    microsoft.spell_scopes(Spelling::Full);
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let connection = world.connection(id, |_| true).await;
+    assert_eq!(connection.address, "dan@contoso.example");
+    assert_eq!(connection.grants, [Grant::Mail]);
+    let again = connected(client.connect(&[Grant::Calendar]).await);
+    assert_eq!(again, id);
+    let both = [Grant::Mail, Grant::Calendar];
+    world
+        .until("both grants", |model| {
+            (model.connection(&id)?.grants == both).then_some(())
+        })
+        .await;
+    let (_, vault) = world.vault();
+    assert_eq!(entries(&vault)[0].subject, dan().key());
+    running.stop().await;
+}
+
+/// Each refresh rolls the refresh token, and the vault keeps the new one.
+/// Once the user takes access away at Microsoft, a refresh is refused and
+/// the connection is broken.
+#[tokio::test(flavor = "multi_thread")]
+async fn microsoft_tokens_roll_until_refused() {
+    let (world, microsoft) = microsoft_world().await;
+    microsoft.consent(MicrosoftConsent::Give(carol()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let first = entries(&world.vault().1)[0].refresh_token.clone();
+
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    connections.access_token(&id).await.unwrap();
+    assert_eq!(microsoft.refreshes(), 1);
+    let (version, vault) = world.vault();
+    assert_eq!(version, 2);
+    let rolled = entries(&vault)[0].refresh_token.clone();
+    assert_ne!(rolled, first);
+    assert_eq!(running.home.secrets.scrub(&rolled), "[secret]");
+
+    // The next refresh sends the new token.
+    microsoft.expire(&first);
+    connections.invalidate(&id);
+    connections.access_token(&id).await.unwrap();
+    assert_eq!(microsoft.refreshes(), 2);
+
+    microsoft.revoke_account(&carol());
+    connections.invalidate(&id);
+    let error = connections.access_token(&id).await.unwrap_err();
+    assert!(matches!(error, TokenError::Broken { .. }), "{error:?}");
+    world.connection(id, is_broken).await;
+    running.stop().await;
+}
+
+/// A disconnect drops the token from the vault, but Microsoft can't revoke
+/// it, so the connection is written disconnected, not revoked, and the
+/// user takes access away at Microsoft.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microsoft_disconnect_revokes_nothing() {
+    let (mut world, microsoft) = microsoft_world().await;
+    microsoft.consent(MicrosoftConsent::Give(carol()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let token = entries(&world.vault().1)[0].refresh_token.clone();
+
+    let re = world.disconnect(id);
+    world.answered(re).await;
+    let connection =
+        world.connection(id, ConnectionState::is_disconnected).await;
+    let unrevoked = ConnectionState::Disconnected { revoked: false };
+    assert_eq!(connection.state, unrevoked);
+    assert!(microsoft.is_live(&token));
+    assert_eq!(world.vault().1.entries.len(), 0);
+    running.stop().await;
+}
+
+/// A sign-in that Microsoft sends back refused connects nothing, and says
+/// that the user said no or that their organisation must approve first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_microsoft_sign_in_says_why() {
+    let (world, microsoft) = microsoft_world().await;
+    microsoft.consent(MicrosoftConsent::Refuse("access_denied"));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+
+    let outcome = client.connect(&[Grant::Mail]).await;
+    let ConnectOutcome::Failed { why } = outcome else {
+        panic!("Not failed: {outcome:?}")
+    };
+    assert!(why.contains("organisation must approve"), "{why}");
+    assert_eq!(world.model().connections().count(), 0);
     running.stop().await;
 }
 
@@ -1253,13 +1424,31 @@ fn gate_of(
 /// A cloud home's world, whose backend gives Google's client, and whose
 /// config puts Google's fake in Google's place.
 async fn world() -> (World, FakeGoogle) {
-    let mut world = World::new(HomeKind::Cloud).await;
     let google = FakeGoogle::start().await;
-    world.backend.set_connect(clients(&google));
-    world.account.connect_url = Some(google.url.clone());
+    let world = world_of(clients(&google), &google.url).await;
+    (world, google)
+}
+
+/// The same, for Microsoft alone.
+async fn microsoft_world() -> (World, FakeMicrosoft) {
+    let microsoft = FakeMicrosoft::start().await;
+    let clients = ConnectClients {
+        google: None,
+        microsoft: Some(microsoft.client.clone()),
+    };
+    let world = world_of(clients, &microsoft.url).await;
+    (world, microsoft)
+}
+
+/// A cloud home's world, whose backend gives `clients`, and whose config's
+/// `connect_url` is `connect_url`.
+async fn world_of(clients: ConnectClients, connect_url: &str) -> World {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_connect(clients);
+    world.account.connect_url = Some(connect_url.to_owned());
     let (dir, url) = (world.dir.path(), &world.backend.url);
     world.account.write_credentials(dir, url, world.home);
-    (world, google)
+    world
 }
 
 fn clients(google: &FakeGoogle) -> ConnectClients {
@@ -1275,6 +1464,19 @@ fn ada() -> GoogleAccount {
 
 fn bob() -> GoogleAccount {
     GoogleAccount::new("1002", "bob@example.com")
+}
+
+/// A personal Microsoft account.
+fn carol() -> MicrosoftAccount {
+    let id = "00000000-0000-0000-66f3-3332eca7ea81";
+    MicrosoftAccount::personal(id, "carol@outlook.com")
+}
+
+/// A work account, whose ID token has no `email`.
+fn dan() -> MicrosoftAccount {
+    let tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+    let id = "9f4880d8-80ba-4c40-97bc-f7a23c703084";
+    MicrosoftAccount::work(tenant, id, "dan@contoso.example")
 }
 
 /// Signs in as `account`, ticking every scope.
@@ -1319,7 +1521,7 @@ fn connected(outcome: ConnectOutcome) -> ConnectionId {
     }
 }
 
-/// Follows `url`, Google's, to the backend's return route, as a browser
+/// Follows `url`, a provider's, to the backend's return route, as a browser
 /// would.
 async fn browse(url: &str) {
     let redirect = FakeGoogle::sign_in(url).await;
@@ -1359,19 +1561,41 @@ struct Client<'a> {
     running: &'a Running,
     id: ClientId,
     rx: mpsc::Receiver<(ClientId, Outbound)>,
+    /// The provider its flows connect.
+    provider: ConnectionProvider,
 }
 
 impl<'a> Client<'a> {
     fn new(running: &'a Running) -> Self {
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let id = running.home.hub.connect(tx);
-        Self { running, id, rx }
+        let provider = ConnectionProvider::Google;
+        Self {
+            running,
+            id,
+            rx,
+            provider,
+        }
     }
 
     /// A client, once the home can connect Google.
     async fn ready(running: &'a Running) -> Self {
-        let mut client = Self::new(running);
-        client.connections(ready()).await;
+        Self::ready_at(running, ConnectionProvider::Google).await
+    }
+
+    /// A client of `provider`, once the home can connect it alone.
+    async fn ready_at(
+        running: &'a Running,
+        provider: ConnectionProvider,
+    ) -> Self {
+        let mut client = Self {
+            provider,
+            ..Self::new(running)
+        };
+        let providers = vec![provider];
+        client
+            .connections(ConnectionsState::Ready { providers })
+            .await;
         client
     }
 
@@ -1407,12 +1631,12 @@ impl<'a> Client<'a> {
         .await;
     }
 
-    /// Starts a flow for `grants` at Google.
+    /// Starts a flow for `grants` at its provider.
     fn begin(&self, grants: &[Grant]) -> ConnectFlowId {
         let flow = ConnectFlowId::from_rng(&mut SysRng::new());
         let connect = ToHome::Connect {
             flow,
-            provider: ConnectionProvider::Google,
+            provider: self.provider,
             grants: grants.to_vec(),
         };
         self.running.home.take(self.id, connect);
@@ -1441,8 +1665,8 @@ impl<'a> Client<'a> {
         .await
     }
 
-    /// Runs a flow for `grants` through Google's fake, as the browser
-    /// would, to its end.
+    /// Runs a flow for `grants` through its provider's fake, as the
+    /// browser would, to its end.
     async fn connect(&mut self, grants: &[Grant]) -> ConnectOutcome {
         let (flow, url) = self.open(grants).await;
         browse(&url).await;

@@ -6,6 +6,7 @@
 pub mod backend;
 pub mod connections;
 pub mod google;
+pub mod microsoft;
 
 use std::{env, fs, path::Path, sync::Arc};
 
