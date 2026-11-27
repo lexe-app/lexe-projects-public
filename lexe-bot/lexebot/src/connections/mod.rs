@@ -25,6 +25,7 @@ pub mod tools;
 
 mod api;
 mod mime;
+mod oauth;
 
 use std::{
     collections::BTreeMap,

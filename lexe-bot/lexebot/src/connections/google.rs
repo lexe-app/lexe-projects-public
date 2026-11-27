@@ -3,19 +3,19 @@
 //! rests on the secret but PKCE; where Gmail's and Calendar's APIs are; and
 //! the mailbox and the calendar over them ([`gmail`], [`calendar`]).
 
-use std::time::Duration;
-
 use async_trait::async_trait;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use lexe_bot_core::{
     api::GoogleClient,
     log::{ConnectionProvider, Grant},
 };
 use reqwest::{StatusCode, Url};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 
-use super::{Access, OAuthError, OAuthProvider, Redeemed, Refreshed};
-use crate::backend::{Backend, BackendError};
+use super::{
+    Access, OAuthError, OAuthProvider, Redeemed, Refreshed,
+    oauth::{self, ErrorBody, Tokens},
+};
+use crate::backend::Backend;
 
 pub mod calendar;
 pub mod gmail;
@@ -43,24 +43,6 @@ pub struct Endpoints {
     calendar: String,
     /// What an ID token's `iss` may be.
     issuers: Vec<String>,
-}
-
-/// The token endpoint's answer, to a code or a refresh token. Its tokens
-/// are secret.
-#[derive(Deserialize)]
-struct Tokens {
-    access_token: String,
-    expires_in: u64,
-    refresh_token: Option<String>,
-    /// The scopes given, space-delimited.
-    scope: Option<String>,
-    id_token: Option<String>,
-}
-
-/// An OAuth error's body.
-#[derive(Deserialize)]
-struct ErrorBody {
-    error: String,
 }
 
 /// What `lexebot` reads of an ID token.
@@ -118,9 +100,6 @@ impl Google {
         "https://www.googleapis.com/auth/calendar.events",
         "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
     ];
-    const TIMEOUT: Duration = Duration::from_secs(30);
-    /// The most a token endpoint's answer may take.
-    const MAX_BODY: usize = 64 * 1024;
 
     /// Google with `client`, redirecting to `redirect_uri`, at `endpoints`.
     pub fn new(
@@ -128,63 +107,22 @@ impl Google {
         redirect_uri: String,
         endpoints: Endpoints,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Self::TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("A client with a timeout builds");
         Self {
             client,
             redirect_uri,
             endpoints,
-            http,
+            http: oauth::http(),
         }
     }
 
-    /// Posts `form` to `url`, and takes its JSON, or the OAuth error it
-    /// answers: `invalid_grant` refuses the grant for good.
-    async fn post<R: DeserializeOwned>(
-        &self,
-        url: &str,
-        form: &[(&str, &str)],
-    ) -> Result<R, OAuthError> {
-        let failed = |why: String| OAuthError::Failed(why);
-        let response = self
-            .http
-            .post(url)
-            .form(form)
-            .send()
-            .await
-            .map_err(Self::unreached)?;
-        let status = response.status();
-        let body =
-            Backend::body(response, Self::MAX_BODY).await.map_err(|e| {
-                let why = match e {
-                    BackendError::TooLong { .. } =>
-                        "Google's answer is too long",
-                    _ => "Google's answer was cut off",
-                };
-                failed(why.to_owned())
-            })?;
-        if status.is_success() {
-            return serde_json::from_slice(&body).map_err(|e| {
-                failed(format!("Google's answer is malformed: {e}"))
-            });
-        }
-        Err(Self::refusal(status, &body))
+    /// Posts `form` to the token endpoint.
+    async fn post(&self, form: &[(&str, &str)]) -> Result<Tokens, OAuthError> {
+        let url = &self.endpoints.token;
+        oauth::post(&self.http, "Google", url, form, Self::refusal).await
     }
 
-    /// Why a request to Google got no answer. A `reqwest::Error`'s words
-    /// carry the request's URL, so these are words of its own.
-    fn unreached(e: reqwest::Error) -> OAuthError {
-        let why = match e.is_timeout() {
-            true => "Google didn't answer in time",
-            false => "Couldn't reach Google",
-        };
-        OAuthError::Failed(why.to_owned())
-    }
-
-    /// The error that `status` and `body`, an OAuth error's, say.
+    /// The error that `status` and `body`, an OAuth error's, say:
+    /// `invalid_grant` refuses the grant for good.
     fn refusal(status: StatusCode, body: &[u8]) -> OAuthError {
         match serde_json::from_slice::<ErrorBody>(body) {
             Ok(ErrorBody { error }) if error == "invalid_grant" => {
@@ -199,17 +137,10 @@ impl Google {
         }
     }
 
-    /// The account's id and address, from `id_token`, which came straight
-    /// from Google's token endpoint over TLS, so that its signature needn't
-    /// be checked: only that it is Google's, and for this client.
+    /// The account's id and address, from `id_token`, if it is Google's,
+    /// and for this client.
     fn identity(&self, id_token: &str) -> Result<(String, String), OAuthError> {
-        let malformed =
-            || OAuthError::Failed("Google's ID token is malformed".to_owned());
-        let payload = id_token.split('.').nth(1).ok_or_else(malformed)?;
-        let payload =
-            URL_SAFE_NO_PAD.decode(payload).map_err(|_| malformed())?;
-        let claims = serde_json::from_slice::<Claims>(&payload)
-            .map_err(|_| malformed())?;
+        let claims = oauth::claims::<Claims>("Google", id_token)?;
         if !self.endpoints.issuers.contains(&claims.iss) {
             return Err(OAuthError::Failed(format!(
                 "The ID token's issuer isn't Google: {}",
@@ -295,7 +226,7 @@ impl OAuthProvider for Google {
             ("redirect_uri", &self.redirect_uri),
             ("code_verifier", verifier),
         ];
-        let tokens = self.post::<Tokens>(&self.endpoints.token, &form).await?;
+        let tokens = self.post(&form).await?;
         let missing = |what: &str| {
             OAuthError::Failed(format!("Google gave no {what}; try again"))
         };
@@ -324,7 +255,7 @@ impl OAuthProvider for Google {
             ("client_id", &self.client.client_id),
             ("client_secret", &self.client.client_secret),
         ];
-        let tokens = self.post::<Tokens>(&self.endpoints.token, &form).await?;
+        let tokens = self.post(&form).await?;
         Ok(Refreshed {
             access: Access::new(tokens.access_token, tokens.expires_in),
             refresh_token: tokens.refresh_token,
@@ -342,12 +273,12 @@ impl OAuthProvider for Google {
             .form(&form)
             .send()
             .await
-            .map_err(Self::unreached)?;
+            .map_err(|e| oauth::unreached("Google", e))?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
         }
-        let body = Backend::body(response, Self::MAX_BODY)
+        let body = Backend::body(response, oauth::MAX_BODY)
             .await
             .unwrap_or_default();
         Err(Self::refusal(status, &body))
@@ -368,6 +299,7 @@ impl OAuthProvider for Google {
 
 #[cfg(test)]
 mod test {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use lexe_byte_array::ByteArray;
     use lexe_sha256::sha256;
     use serde_json::json;
