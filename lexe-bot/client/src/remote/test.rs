@@ -227,6 +227,8 @@ struct Servers {
     hold_wakes: bool,
     /// Holds the relay's reads of the cloud home's tenant until cleared.
     hold_tenant_reads: bool,
+    /// Holds lexe.cloud's tokens until cleared.
+    hold_cloud_auth: bool,
     /// Holds the relay's refusals of a home whose `lexebot` isn't connected
     /// until cleared, though it may connect meanwhile.
     hold_refusals: bool,
@@ -2927,6 +2929,8 @@ impl Platform for TestPlatform {
                         && servers.hold_delete)
                     || (url.ends_with("/wake") && servers.hold_wakes)
                     || (url.ends_with("/tenant") && servers.hold_tenant_reads)
+                    || (url.ends_with("/api/v1/auth")
+                        && servers.hold_cloud_auth)
             };
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -7000,20 +7004,67 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
     servers_hold(&platform, "woken", wakes(1, 1)).await;
 }
 
-/// Focus before the credit's first read asks no wake until a read finds the
-/// account may spend.
+/// Focus wakes the cloud home while the credit's first read is under way.
 #[tokio::test]
-async fn focus_waits_for_the_first_read() {
+async fn a_slow_credit_read_doesnt_hold_the_wake() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     platform.servers().hold_homes = true;
     sign_up(&client, &mut watch).await;
     client.dispatch(Intent::Focus { chat: None });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(platform.servers().wakes, 0);
+    servers_hold(&platform, "woken", |s| s.wakes == 1).await;
+    assert_eq!(platform.servers().homes_reads, 0);
+}
+
+/// A wake that the server refuses for want of credit, before the credit's
+/// first read, shows as the credit does, never as a failure, and says why
+/// once the read is answered.
+#[tokio::test]
+async fn a_wake_refused_before_the_credit_read_shows_the_credit() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    {
+        let mut servers = platform.servers();
+        servers.balance_micro = -1;
+        servers.hold_homes = true;
+    }
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    client.dispatch(Intent::Focus { chat: None });
+    let shown = shown_until(&mut watch, home, failed).await;
+    let refused = |why| HomeState::Failed {
+        error: ErrorView::no_credit(why),
+    };
+    assert_eq!(shown.last(), Some(&refused(None)));
+    assert_eq!(platform.servers().refused_wakes, 1);
 
     platform.servers().hold_homes = false;
+    let why = refused(Some(WhyOut::NoPlan));
+    shown_until(&mut watch, home, |s| *s == why).await;
+}
+
+/// A wake asks lexe.cloud for its token beside lexe.bot's wake, which a
+/// slow token doesn't hold.
+#[tokio::test]
+async fn a_slow_cloud_token_doesnt_hold_the_wake() {
+    let (client, platform, _watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let tokens = |s: &Servers| {
+        s.urls
+            .iter()
+            .filter(|u| u.ends_with("/api/v1/auth"))
+            .count()
+    };
+    let before = tokens(&platform.servers());
+    platform.servers().hold_cloud_auth = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
     servers_hold(&platform, "woken", |s| s.wakes == 1).await;
+
+    platform.servers().hold_cloud_auth = false;
+    provisioned(&platform, 1).await;
+    assert_eq!(tokens(&platform.servers()), before + 1);
 }
 
 /// The credit the device keeps, if any.
@@ -7182,44 +7233,32 @@ async fn forgets_the_kept_credit_with_the_account() {
     assert!(kept_credit(&platform).await.is_none());
 }
 
-/// A kept credit that may spend wakes nothing: focus and a send wait for
-/// this session's read, which wakes the home if it finds the account may
-/// spend, and nothing if it can't.
+/// A kept credit that may spend holds no wake: focus and a send wake the
+/// home before this session's read, once, and the read wakes nothing more.
 #[tokio::test]
-async fn a_kept_credit_wakes_nothing() {
-    for spends in [true, false] {
-        let (client, platform, mut watch) = signed_up().await;
-        kept_until(&platform, "kept", |k| k.spendable_micro > 0).await;
-        lock_unread(&client, &mut watch, &platform).await;
-        unlock(&client);
-        watch.until("the kept credit", out_of_credit(false)).await;
+async fn a_kept_credit_that_may_spend_wakes_before_the_read() {
+    let (client, platform, mut watch) = signed_up().await;
+    kept_until(&platform, "kept", |k| k.spendable_micro > 0).await;
+    lock_unread(&client, &mut watch, &platform).await;
+    unlock(&client);
+    watch.until("the kept credit", out_of_credit(false)).await;
 
-        client.dispatch(Intent::Focus { chat: None });
-        client.dispatch(Intent::Send {
-            chat: None,
-            text: "Hi".to_owned(),
-            model: None,
-            attachments: Vec::new(),
-        });
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        {
-            let mut servers = platform.servers();
-            assert_eq!((servers.refused_wakes, servers.wakes), (0, 0));
-            if !spends {
-                servers.spendable_micro = Some(0);
-            }
-            servers.hold_homes = false;
-        }
-
-        if spends {
-            servers_hold(&platform, "woken", |s| s.wakes == 1).await;
-        } else {
-            watch.until("no credit", out_of_credit(true)).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let servers = platform.servers();
-            assert_eq!((servers.refused_wakes, servers.wakes), (0, 0));
-        }
-    }
+    client.dispatch(Intent::Focus { chat: None });
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    servers_hold(&platform, "woken", |s| s.wakes == 1).await;
+    let reads = {
+        let mut servers = platform.servers();
+        servers.hold_homes = false;
+        servers.homes_reads
+    };
+    servers_hold(&platform, "read", |s| s.homes_reads > reads).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(platform.servers().wakes, 1);
 }
 
 /// This session's first read, finding the account may spend where the kept

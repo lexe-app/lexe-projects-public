@@ -16,7 +16,7 @@ use std::{
 
 use dcap_qvl::QuoteCollateralV3;
 use der::Decode;
-use futures_util::future;
+use futures_util::{FutureExt, future};
 use lexe_bot_core::{
     api::{
         BotErrorKind, DesktopState, Empty, HomeConfig, HomeStatus,
@@ -352,7 +352,11 @@ impl Ctx {
                 .post::<_, HomeStatus>(&path, &Empty {}, Some(&token))
         };
         let wake = async || -> Result<HomeStatus, TaskError> {
-            match post().await {
+            // lexe.cloud's token, which all that follows needs, is asked for
+            // beside the wake. A failed ask fails where it is next needed.
+            let warm = self.cloud_token().map(|_| Ok(()));
+            let posted = future::try_join(post(), warm).await;
+            match posted.map(|(status, ())| status) {
                 // A stale status hid that it has no computer, so read it
                 // again, make it one and wake it once more.
                 Err(e)

@@ -1823,10 +1823,10 @@ impl AccountState {
 
     /// What focus, a request of the user's, or a routine does about waking
     /// cloud home `home`, at `now`, in unix milliseconds, making it a
-    /// computer if `make`. It wakes the home once a read this session found
-    /// the account may spend, unless a wake refused for want of credit
-    /// stands. Otherwise the server would refuse the wake, so it has the
-    /// credit read again instead, at most once every
+    /// computer if `make`. It wakes the home at once unless the credit
+    /// shown says the account may spend nothing, or a wake refused for want
+    /// of credit stands. Otherwise the server would refuse the wake, so it
+    /// has the credit read again instead, at most once every
     /// [`Self::CREDIT_RECHECK_MS`], for the read to wake the home.
     pub fn ready_wake(
         &mut self,
@@ -1867,10 +1867,12 @@ impl AccountState {
     }
 
     /// Whether focus, a request of the user's, or a routine may wake a cloud
-    /// home: once a read this session found the account may spend, and not
-    /// while a wake refused for want of credit stands.
+    /// home: unless the credit shown, kept or read, says the account may
+    /// spend nothing, and not while a wake refused for want of credit
+    /// stands. Before any credit is shown, it may. A wake the server
+    /// refuses for want of credit shows as the credit does.
     pub fn wakes_on_ready(&self) -> bool {
-        let spends = self.credits.as_ref().is_some_and(Credits::spends);
+        let spends = self.shown_credits().is_none_or(Credits::spends);
         spends && self.refused_wake.is_none()
     }
 
@@ -3149,10 +3151,11 @@ mod test {
 
     use super::*;
 
-    /// Focus wakes a cloud home once a read found the account may spend.
-    /// Before that, and while it may spend nothing, it has the credit read
-    /// again instead, at most once every 10 s, and one asked meanwhile has
-    /// the read wake the home, making it a computer if any asks so.
+    /// Focus wakes a cloud home before the credit is read. While a read or
+    /// the kept credit says the account may spend nothing, it has the
+    /// credit read again instead, at most once every 10 s, and one asked
+    /// meanwhile has the read wake the home, making it a computer if any
+    /// asks so.
     #[test]
     fn focus_wakes_once_the_credit_allows() {
         let account = Keys::from_seed_bytes([1; 32]).account;
@@ -3161,6 +3164,8 @@ mod test {
             AccountState::new(device, Model::new(*account.public_key(), 0));
 
         let home = HomeId::from_array([3; 16]);
+        assert_eq!(state.ready_wake(0, home, false), ReadyWake::Now);
+        state.kept_credits = Some(credits(0));
         assert_eq!(state.ready_wake(0, home, false), ReadyWake::AfterRead);
         assert_eq!(state.ready_wake(9_999, home, true), ReadyWake::Skip);
         state.read_credit(credits(0));
