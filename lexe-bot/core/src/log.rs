@@ -453,8 +453,15 @@ pub enum GateReason {
     Unknown,
 }
 
-/// The most files a device attaches to one message.
+/// The most files a message carries. A device attaches no more, and a home
+/// refuses a message of more.
 pub const MAX_ATTACHMENTS: usize = 10;
+
+/// Why a message of more than [`MAX_ATTACHMENTS`] files is refused, in the
+/// user's words.
+pub fn too_many_files() -> String {
+    format!("A message can carry {MAX_ATTACHMENTS} files at most.")
+}
 
 /// A sealed blob a node or request refers to.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]

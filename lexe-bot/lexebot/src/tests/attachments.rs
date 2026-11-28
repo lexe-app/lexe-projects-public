@@ -6,10 +6,11 @@ use lexe_bot_agent::{
     test_utils::endpoint::{Reply, ScriptedEndpoint},
     uploads,
 };
-use lexe_bot_core::log::{BlobRef, Outcome};
+use lexe_bot_core::log::{self, BlobRef, MAX_ATTACHMENTS, Outcome};
 use serde_json::{Map, json};
 
 use super::*;
+use crate::plan;
 
 /// A message's two attachments, of one name, are put at their two paths
 /// before the model reads it, which names them. Run again, the turn finds
@@ -190,6 +191,112 @@ async fn an_unplaced_steer_ends_the_turn_after_its_message() {
     assert_eq!(helpers::failure(&world, steer).as_deref(), Some(why));
     let kept = ["user: hi", "assistant: Thinking", "user: Also this"];
     world.path_is(chat, &kept).await;
+    running.stop().await;
+}
+
+/// A message of more files than one may carry is refused at once, in a
+/// device's words for it, and none of its files is fetched: a new chat's
+/// first, a message that opens a turn, and one sent while a turn runs,
+/// which goes on to take the next, of as many files as one may carry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_of_too_many_files_is_refused() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![say("Hello")],
+        vec![say("Thinking"), Step::Wait, say("Seen")],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let too_many = (0..=MAX_ATTACHMENTS)
+        .map(|n| helpers::attach(&world, &format!("{n}.txt"), b"file"))
+        .collect::<Vec<_>>();
+    let most = too_many[..MAX_ATTACHMENTS].to_vec();
+    let why = Some(log::too_many_files());
+
+    let unmade = chat_id();
+    let new = world.request(
+        None,
+        Request::NewChat {
+            chat: unmade,
+            text: "Read these".to_owned(),
+            attachments: too_many.clone(),
+            model: None,
+        },
+    );
+    world.answered(new).await;
+    assert_eq!(helpers::failure(&world, new), why);
+    assert!(world.model().chat(&unmade).is_none());
+
+    let chat = chat_id();
+    let hi = world.new_chat(chat, "hi");
+    world.answered(hi).await;
+    let opens = helpers::send(&mut world, chat, "Read these", too_many.clone());
+    world.answered(opens).await;
+    assert_eq!(helpers::failure(&world, opens), why);
+
+    let first = world.send(chat, "first");
+    let running_turn = [
+        "user: hi",
+        "assistant: Hello",
+        "user: first",
+        "assistant: Thinking",
+    ];
+    world.path_is(chat, &running_turn).await;
+    let steer = helpers::send(&mut world, chat, "Also these", too_many);
+    world.answered(steer).await;
+    assert_eq!(helpers::failure(&world, steer), why);
+    assert_eq!(world.backend.blob_reads(), 0);
+
+    let steer = helpers::send(&mut world, chat, "Read these", most);
+    world.answered(first).await;
+    world.answered(steer).await;
+    assert_eq!(helpers::failure(&world, steer), None);
+    let tail = &path(&world.model(), &chat)[2..];
+    let ran = [
+        "user: first",
+        "assistant: Thinking",
+        "user: Read these",
+        "assistant: Seen",
+    ];
+    assert_eq!(tail, ran);
+    assert_eq!(world.computer.writes(), MAX_ATTACHMENTS);
+    running.stop().await;
+}
+
+/// A message of more files than one may carry, sent while a turn waits at
+/// its gate, is refused at once and leaves the gate waiting for its
+/// approval, which still opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_of_too_many_files_at_a_gate_is_refused() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![gated("c1", "rm a.txt")], vec![say("Removed")]];
+    let (running, _) = world.start(scripts).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "remove a.txt");
+    let gate = ["user: remove a.txt", "call c1 (gated)"];
+    world.path_is(chat, &gate).await;
+    Watcher::new(&running, chat)
+        .until_run(RunState::WaitingApproval)
+        .await;
+    assert!(!plan::goes_on(&world.model(), &chat));
+
+    let too_many = (0..=MAX_ATTACHMENTS)
+        .map(|n| helpers::attach(&world, &format!("{n}.txt"), b"file"))
+        .collect::<Vec<_>>();
+    let sent = helpers::send(&mut world, chat, "Read these", too_many);
+    world.answered(sent).await;
+    assert_eq!(helpers::failure(&world, sent), Some(log::too_many_files()));
+    let model = world.model();
+    assert_eq!(path(&model, &chat), gate);
+    assert!(model.running(&chat));
+    assert!(!plan::goes_on(&model, &chat));
+    assert_eq!(world.backend.blob_reads(), 0);
+
+    let call = head(&model, &chat).unwrap();
+    world.approve(chat, call, true);
+    world.answered(new).await;
+    assert_eq!(helpers::failure(&world, new), None);
+    let ran = ["allowed", "result c1: ran rm a.txt", "assistant: Removed"];
+    world.path_is(chat, &[&gate[..], &ran[..]].concat()).await;
     running.stop().await;
 }
 

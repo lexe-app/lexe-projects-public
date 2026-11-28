@@ -20,6 +20,8 @@
 //! - `rename` and `set_model` are answered at once, even while a turn runs, as
 //!   is a request of a kind the home doesn't know, which it refuses; `set_head`
 //!   waits for the turn to end.
+//! - A message of more files than one may carry is refused at once too, so that
+//!   the home neither places its files nor names them to the model.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +29,8 @@ use lexe_bot_agent::harness::{Approval, Steer, Turn};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
-        Body, Gate, Node, Outcome, Payload, Prompt, RecordRef, Request,
+        self, Body, Gate, MAX_ATTACHMENTS, Node, Outcome, Payload, Prompt,
+        RecordRef, Request,
         model::{Model, PendingRequest},
     },
 };
@@ -262,6 +265,9 @@ pub fn plan(
         if no_chat {
             return helpers::refuse(pending, "No such chat");
         }
+        if let Some(refused) = helpers::too_many_files(pending) {
+            return Plan::Answer(refused);
+        }
         let step = match &pending.request {
             Request::Rename { .. }
             | Request::SetModel { .. }
@@ -314,7 +320,8 @@ pub fn plan(
 }
 
 /// The answer to `chat`'s first request that a running turn doesn't hold
-/// up: a `rename`, a `set_model` or one of a kind the home doesn't know.
+/// up: a `rename`, a `set_model` or one of a kind the home doesn't know; or
+/// a message of more files than one may carry, which it refuses.
 pub fn change(
     model: &Model,
     rules: &Rules<'_>,
@@ -323,7 +330,10 @@ pub fn change(
     model
         .pending(&rules.home)
         .filter(|pending| pending.chat == Some(chat))
-        .find_map(|pending| helpers::change(model, rules, pending))
+        .find_map(|pending| {
+            helpers::too_many_files(pending)
+                .or_else(|| helpers::change(model, rules, pending))
+        })
 }
 
 /// Whether `chat`'s open turn can go on without the user: it waits at no
@@ -347,10 +357,10 @@ pub fn goes_on(model: &Model, chat: &ChatId) -> bool {
 }
 
 /// The `send`s after `opener` that join its turn: those before any request
-/// that waits for the turn to end, whose user nodes aren't written, and
-/// which aren't `taken` already. An `approve` waits too, so that it opens
-/// its gate before the sends after it reach the turn, as the log orders
-/// them.
+/// that waits for the turn to end, whose user nodes aren't written, which
+/// aren't `taken` already, and which [`change`] doesn't refuse for their
+/// files. An `approve` waits too, so that it opens its gate before the
+/// sends after it reach the turn, as the log orders them.
 pub fn steers(
     model: &Model,
     rules: &Rules<'_>,
@@ -368,7 +378,10 @@ pub fn steers(
             Request::Send {
                 text, attachments, ..
             } => {
-                if pending.user_node.is_some() || taken.contains(&pending.re) {
+                if pending.user_node.is_some()
+                    || taken.contains(&pending.re)
+                    || attachments.len() > MAX_ATTACHMENTS
+                {
                     continue;
                 }
                 let steer = Steer {
@@ -733,6 +746,19 @@ mod helpers {
             re: Some(pending.re),
         };
         Some(Answers::done(pending.re, vec![body]))
+    }
+
+    /// The refusal of `pending` if it is a message of more files than one
+    /// may carry.
+    pub(super) fn too_many_files(pending: &PendingRequest) -> Option<Answers> {
+        let attachments = match &pending.request {
+            Request::NewChat { attachments, .. }
+            | Request::Send { attachments, .. }
+            | Request::Edit { attachments, .. } => attachments,
+            _ => return None,
+        };
+        (attachments.len() > MAX_ATTACHMENTS)
+            .then(|| Answers::refused([pending.re], &log::too_many_files()))
     }
 
     /// The record that keeps `chat` on the model its turn runs on, if it

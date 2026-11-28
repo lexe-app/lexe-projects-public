@@ -7,7 +7,7 @@ use std::fmt;
 
 use lexe_bot_core::{
     api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
-    log::{BlobRef, MAX_ATTACHMENTS},
+    log::{self, BlobRef},
     seal::MAX_BLOB_DATA_LEN,
     session::DiskUse,
 };
@@ -713,9 +713,7 @@ impl ErrorView {
 
     /// A message with more files than one may carry.
     pub(crate) fn too_many_files() -> Self {
-        let message =
-            format!("A message can carry {MAX_ATTACHMENTS} files at most.");
-        Self::new(ErrorKind::TooLarge, message)
+        Self::new(ErrorKind::TooLarge, log::too_many_files())
     }
 
     /// An upload refused, as the account's files fill its storage.
