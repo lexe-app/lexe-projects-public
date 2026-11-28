@@ -43,7 +43,7 @@
 //! - `PUT /v1/homes/{home}`, account: [`PutHomeRequest`] → [`HomeStatus`].
 //! - `DELETE /v1/homes/{home}`, account: → [`Empty`].
 //! - `GET /v1/homes`, account: → [`HomesResponse`].
-//! - `POST /v1/homes/{home}/wake`, account: → [`HomeStatus`].
+//! - `POST /v1/homes/{home}/wake`, account: → [`WakeResponse`].
 //! - `PUT /v1/homes/{home}/desktop`, account: [`PutDesktopRequest`] →
 //!   [`HomeStatus`].
 //! - `POST /v1/home/start`, agent: [`HomeStartRequest`] →
@@ -111,8 +111,10 @@ use std::{collections::BTreeMap, fmt};
 
 use lexe_cloud_core::{
     api::{
-        DesktopState as CloudDesktopState, SignedRequest as CloudSignedRequest,
+        DesktopState as CloudDesktopState, Placement,
+        SignedRequest as CloudSignedRequest,
     },
+    ids::{DataDiskId, InstanceId},
     keys::UserPk,
 };
 use lexe_crypto::ed25519;
@@ -1171,6 +1173,26 @@ pub struct HomeStatus {
     /// broke, by an operator, or found gone at lexe.cloud.
     #[serde(default)]
     pub deleted: Option<DeletedDesktop>,
+}
+
+/// `POST /v1/homes/{home}/wake`'s answer: the home's status, and where
+/// lexe.cloud placed the cloud home's desktop, if it says.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WakeResponse {
+    #[serde(flatten)]
+    pub status: HomeStatus,
+    // compat: Absent from backends before the wake answered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<PlacedDesktop>,
+}
+
+/// A cloud home's desktop and its placement, as lexe.cloud's `Desktop`
+/// says them: what a client provisions its host by.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlacedDesktop {
+    pub instance_id: InstanceId,
+    pub data_disk_id: DataDiskId,
+    pub placement: Placement,
 }
 
 /// Where a cloud home's desktop is in its life: lexe.cloud's

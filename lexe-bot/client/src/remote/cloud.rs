@@ -20,7 +20,7 @@ use futures_util::{FutureExt, future};
 use lexe_bot_core::{
     api::{
         BotErrorKind, DesktopState, Empty, HomeConfig, HomeStatus,
-        PutDesktopRequest,
+        PlacedDesktop, PutDesktopRequest, WakeResponse,
     },
     ids::HomeId,
 };
@@ -100,7 +100,7 @@ enum Woken {
 /// How a wake's wait for its desktop's host ended.
 enum Placed {
     /// The host is ready to be provisioned.
-    Ready(Desktop, Placement),
+    Ready(PlacedDesktop),
     /// The desktop went to sleep, or was deleted, after it was woken.
     Slept,
     /// The wake found the desktop going to sleep, which woke nothing, and
@@ -354,9 +354,9 @@ impl Ctx {
         let path = format!("/homes/{home}/wake");
         let post = || {
             self.bot
-                .post::<_, HomeStatus>(&path, &Empty {}, Some(&token))
+                .post::<_, WakeResponse>(&path, &Empty {}, Some(&token))
         };
-        let wake = async || -> Result<HomeStatus, TaskError> {
+        let wake = async || -> Result<WakeResponse, TaskError> {
             // lexe.cloud's token, which all that follows needs, is asked for
             // beside the wake. A failed ask fails where it is next needed.
             let warm = self.cloud_token().map(|_| Ok(()));
@@ -383,19 +383,27 @@ impl Ctx {
         // A wake that finds the desktop going to sleep wakes nothing, so it
         // asks again once the desktop is asleep. A sleep after that came
         // after this wake, so ends it.
-        let mut woke = woken.desktop != Some(DesktopState::Sleeping);
-        let (desktop, placement) = loop {
-            match self.placed(woke_at, until, woke).await? {
-                Placed::Ready(desktop, placement) =>
-                    break (desktop, placement),
-                Placed::Slept => return Ok(Woken::Slept),
-                Placed::Unwoken => {
-                    woke_at = self.platform.now_ms();
-                    wake().await?;
-                    self.expect_start(home);
-                    woke = true;
+        let state = woken.status.desktop;
+        let mut woke = state != Some(DesktopState::Sleeping);
+
+        // A host ready by the wake's answer needs no read of the desktop.
+        let placing =
+            matches!(state, Some(DesktopState::Waking | DesktopState::Awake));
+        let ready = woken.placed.filter(|p| placing && p.placement.host_ready);
+        let placed = match ready {
+            Some(placed) => placed,
+            None => loop {
+                match self.placed(woke_at, until, woke).await? {
+                    Placed::Ready(placed) => break placed,
+                    Placed::Slept => return Ok(Woken::Slept),
+                    Placed::Unwoken => {
+                        woke_at = self.platform.now_ms();
+                        wake().await?;
+                        self.expect_start(home);
+                        woke = true;
+                    }
                 }
-            }
+            },
         };
         if self.is_online(home) {
             return Ok(Woken::Up);
@@ -407,11 +415,12 @@ impl Ctx {
         // it, which reads as the home's disk gone missing. Few wakes find
         // one, so the host's attestation and its key, for one nonce, are
         // fetched while the tenant is read, and dropped if it is provisioned.
-        let (instance, tenant) = (desktop.instance_id, placement.tenant_id);
+        let (instance, tenant) =
+            (placed.instance_id, placed.placement.tenant_id);
         let key_request = ProvisionKeyRequest {
             tenant_id: tenant,
             instance_id: instance,
-            data_disk_id: desktop.data_disk_id,
+            data_disk_id: placed.data_disk_id,
             nonce: Nonce::new(SysRng::new().gen_bytes()),
         };
         let (host_reads, dropper) = future::abortable(future::try_join(
@@ -437,7 +446,7 @@ impl Ctx {
             self.provision(home, &key_request, key, &attested).await?;
             self.check_current()?;
         }
-        self.follow_tenant(home, instance, tenant, desktop.data_disk_id);
+        self.follow_tenant(home, instance, tenant, placed.data_disk_id);
         self.expect_start(home);
 
         // `lexebot` starts now: its session follows once it is up.
@@ -516,9 +525,13 @@ impl Ctx {
                 _ if desktop.asleep() && woke => return Ok(Placed::Slept),
                 DesktopState::Asleep => return Ok(Placed::Unwoken),
                 DesktopState::Waking | DesktopState::Awake => {
-                    let ready = desktop.placement.clone();
-                    if let Some(placement) = ready.filter(|p| p.host_ready) {
-                        return Ok(Placed::Ready(desktop, placement));
+                    let ready = desktop.placement.filter(|p| p.host_ready);
+                    if let Some(placement) = ready {
+                        return Ok(Placed::Ready(PlacedDesktop {
+                            instance_id: desktop.instance_id,
+                            data_disk_id: desktop.data_disk_id,
+                            placement,
+                        }));
                     }
                     woke = true;
                 }

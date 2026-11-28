@@ -29,14 +29,14 @@ use lexe_bot_core::{
         LoginStartResponse, MailedCode, NwcCompleteRequest, NwcPasteRequest,
         NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
-        PaymentState as WireState, Period, PlanCheckoutRequest, PlanState,
-        PlanStatus, PortalResponse, PutDesktopRequest, PutHomeRequest,
-        RELAY_WAITING, ReadResponse, RemoveEmailRequest, Renewal,
-        RenewalRequest, ResetResponse, ResetStartRequest, SealedRecord,
-        SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupResponse, TokenMessage, TopUpRequest,
-        WalletKind as WireWalletKind, WalletStanding as WireStanding,
-        WalletStatus,
+        PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
+        PlanState, PlanStatus, PortalResponse, PutDesktopRequest,
+        PutHomeRequest, RELAY_WAITING, ReadResponse, RemoveEmailRequest,
+        Renewal, RenewalRequest, ResetResponse, ResetStartRequest,
+        SealedRecord, SetEmailRequest, SetPasswordRequest, SignedPayload,
+        SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
+        TopUpRequest, WakeResponse, WalletKind as WireWalletKind,
+        WalletStanding as WireStanding, WalletStatus,
     },
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
@@ -212,8 +212,11 @@ struct Servers {
     check_ends: u32,
     /// The desktop's polls left before its host is ready.
     placing: u32,
-    /// How many polls a wake's host takes to be ready: 2, unless set.
+    /// How many polls a wake's host takes to be ready: 2, unless set. A
+    /// host the first poll would find ready is ready by the wake's answer.
     place_after: Option<u32>,
+    /// The wake answers no placement, as a backend before it did.
+    old_wake: bool,
     /// When the desktop was read, in unix milliseconds by the test's clock.
     desktop_reads: Vec<u64>,
     /// No host runs the desktop: it reads asleep until a wake places it.
@@ -1758,16 +1761,18 @@ impl Servers {
             .parse::<HomeId>()
             .unwrap();
         let put = &self.homes[&home];
-        let state = match self.sleeping_reads {
+        let host = self.host.get_or_insert_with(FakeHost::new);
+        // A host this wake's first read finds ready is ready by its answer.
+        let (state, host_ready) = match self.sleeping_reads {
             0 => {
                 self.asleep = false;
                 self.placing = self.place_after.unwrap_or(2);
-                DesktopState::Waking
+                (DesktopState::Waking, self.placing <= 1)
             }
-            _ => DesktopState::Sleeping,
+            _ => (DesktopState::Sleeping, true),
         };
         self.wakes += 1;
-        Ok(json!(HomeStatus {
+        let status = HomeStatus {
             home,
             kind: put.kind,
             name: put.name.clone(),
@@ -1775,7 +1780,14 @@ impl Servers {
             desktop: Some(state.into()),
             alarm: None,
             deleted: None,
-        }))
+        };
+        let placed = PlacedDesktop {
+            instance_id: host.instance,
+            data_disk_id: host.data_disk,
+            placement: host.placement(host_ready),
+        };
+        let placed = (!self.old_wake).then_some(placed);
+        Ok(json!(WakeResponse { status, placed }))
     }
 
     /// Makes the cloud home a computer, unless it has one: lexe.cloud signs
@@ -1862,12 +1874,7 @@ impl Servers {
             return Err(refused(404, BotErrorKind::NotFound, "No desktop"));
         }
         let host = self.host.get_or_insert_with(FakeHost::new);
-        let placement = |host_ready| Placement {
-            host_id: HostId::from_array([1; 16]),
-            tenant_id: host.tenant,
-            hostd_url: Some("https://hostd".to_owned()),
-            host_ready,
-        };
+        let placement = |host_ready| host.placement(host_ready);
         // lexe.cloud names the host of a desktop going to sleep, as ready.
         let (state, placement) = if self.sleeping_reads > 0 {
             self.sleeping_reads -= 1;
@@ -2193,6 +2200,15 @@ impl FakeKeyHost {
 }
 
 impl FakeHost {
+    fn placement(&self, host_ready: bool) -> Placement {
+        Placement {
+            host_id: HostId::from_array([1; 16]),
+            tenant_id: self.tenant,
+            hostd_url: Some("https://hostd".to_owned()),
+            host_ready,
+        }
+    }
+
     /// Its certificate's key, an uncompressed P-256 point.
     fn cert_key(&self) -> CertKey {
         CertKey::try_from_slice(self.signer.public_key().as_ref()).unwrap()
@@ -12589,6 +12605,30 @@ async fn an_old_relay_has_a_wake_try_again_once_it_is_done() {
     lexebot_up(&platform, &client, home);
     watch.until("online", online(home)).await;
     tokio::time::resume();
+}
+
+/// A wake whose answer has its host ready provisions it with no read of the
+/// desktop. An older backend's answer, without the host, has it read.
+#[tokio::test]
+async fn a_wake_answered_with_its_host_ready_reads_no_desktop() {
+    for old_wake in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        {
+            let mut servers = platform.servers();
+            servers.old_wake = old_wake;
+            servers.place_after = Some(1);
+        }
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        provisioned(&platform, 1).await;
+        lexebot_up(&platform, &client, home);
+        watch.until("online", online(home)).await;
+
+        let reads = platform.servers().desktop_reads.len();
+        assert_eq!(reads > 0, old_wake, "{reads} reads");
+    }
 }
 
 /// A starting home's session is tried again twice in the first 50 ms after
