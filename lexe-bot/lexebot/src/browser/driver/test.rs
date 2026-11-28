@@ -274,6 +274,7 @@ fn test_driver() -> Driver {
     Driver::new(Config {
         command: "test-browser".to_owned(),
         display: ":7".to_owned(),
+        max_read: Config::MAX_READ,
     })
 }
 

@@ -5,3 +5,4 @@ mod cdp;
 mod driver;
 #[cfg(test)]
 mod fake;
+mod page;

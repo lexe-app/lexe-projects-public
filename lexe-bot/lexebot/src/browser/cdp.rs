@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -29,7 +29,7 @@ use tokio::{
 };
 use tokio_tungstenite::{
     WebSocketStream,
-    tungstenite::{Message, protocol::WebSocketConfig},
+    tungstenite::{self, Message, protocol::WebSocketConfig},
 };
 
 /// A connection to a browser's DevTools endpoint. Dropping it closes it.
@@ -39,6 +39,8 @@ pub struct Cdp {
     open: Arc<Mutex<Option<Open>>>,
     next_id: AtomicU64,
     reader: JoinHandle<()>,
+    /// Whether the connection ended at a message over the longest it takes.
+    too_long: Arc<AtomicBool>,
 }
 
 /// A command, with its parameters, and what the browser answers it with.
@@ -84,6 +86,8 @@ pub enum CdpError {
         method: &'static str,
         message: String,
     },
+    #[error("The browser's answer to {0} is too large")]
+    TooLarge(&'static str),
     #[error("The browser's answer to {method} is unreadable: {error}")]
     Unreadable {
         method: &'static str,
@@ -139,25 +143,26 @@ impl Cdp {
     pub const TIMEOUT: Duration = Duration::from_secs(30);
     /// How long the endpoint may take to accept the WebSocket.
     const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-    /// The longest message, such as a large page's tree, in bytes.
-    const MAX_MESSAGE: usize = 64 << 20;
     /// How many events wait for a slow listener before it misses the
     /// oldest.
     const BACKLOG: usize = 1024;
 
     /// Opens the endpoint at `path` over `stream`, which reaches the
-    /// browser's DevTools port, `port`.
+    /// browser's DevTools port, `port`. A message over `max_message` bytes
+    /// ends the connection, and fails the commands waiting as
+    /// [`CdpError::TooLarge`].
     pub async fn open(
         stream: Connection,
         port: u16,
         path: &str,
+        max_message: usize,
     ) -> Result<Self, CdpError> {
         // No `Origin`, which Chromium refuses unless told to take it, as a
         // page's would be.
         let url = format!("ws://127.0.0.1:{port}{path}");
         let config = WebSocketConfig::default()
-            .max_message_size(Some(Self::MAX_MESSAGE))
-            .max_frame_size(Some(Self::MAX_MESSAGE));
+            .max_message_size(Some(max_message))
+            .max_frame_size(Some(max_message));
         let handshake = tokio_tungstenite::client_async_with_config(
             url,
             stream,
@@ -176,12 +181,15 @@ impl Cdp {
             events: broadcast::channel(Self::BACKLOG).0,
         };
         let open = Arc::new(Mutex::new(Some(open)));
-        let reader = tokio::spawn(Self::read(stream, open.clone()));
+        let too_long = Arc::<AtomicBool>::default();
+        let reader =
+            tokio::spawn(Self::read(stream, open.clone(), too_long.clone()));
         Ok(Self {
             sink: tokio::sync::Mutex::new(sink),
             open,
             next_id: AtomicU64::new(1),
             reader,
+            too_long,
         })
     }
 
@@ -192,6 +200,19 @@ impl Cdp {
         session: Option<&SessionId>,
         command: &C,
     ) -> Result<C::Returns, CdpError> {
+        let (answer, _) =
+            self.call_within(session, command, usize::MAX).await?;
+        Ok(answer)
+    }
+
+    /// As [`Self::call`], with the answer's size in bytes as the browser
+    /// sent it, which is [`CdpError::TooLarge`] if over `max_bytes`.
+    pub async fn call_within<C: Command>(
+        &self,
+        session: Option<&SessionId>,
+        command: &C,
+        max_bytes: usize,
+    ) -> Result<(C::Returns, usize), CdpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         match &mut *self.open.lock().unwrap() {
@@ -216,23 +237,31 @@ impl Cdp {
                 .await
                 .map_err(|_| CdpError::Closed)?;
             drop(sink);
-            rx.await.map_err(|_| CdpError::Closed)
+            rx.await
+                .map_err(|_| match self.too_long.load(Ordering::Relaxed) {
+                    true => CdpError::TooLarge(C::METHOD),
+                    false => CdpError::Closed,
+                })
         };
         let answer = tokio::time::timeout(Self::TIMEOUT, answer)
             .await
             .map_err(|_| CdpError::Timeout(C::METHOD))??;
-        match answer {
-            Ok(result) => serde_json::from_str(result.get()).map_err(|error| {
-                CdpError::Unreadable {
-                    method: C::METHOD,
-                    error,
-                }
-            }),
-            Err(error) => Err(CdpError::Refused {
-                method: C::METHOD,
-                message: error.message,
-            }),
+        let result = answer.map_err(|error| CdpError::Refused {
+            method: C::METHOD,
+            message: error.message,
+        })?;
+
+        let bytes = result.get().len();
+        if bytes > max_bytes {
+            return Err(CdpError::TooLarge(C::METHOD));
         }
+        let answer = serde_json::from_str(result.get()).map_err(|error| {
+            CdpError::Unreadable {
+                method: C::METHOD,
+                error,
+            }
+        })?;
+        Ok((answer, bytes))
     }
 
     /// The events from now on, of every session.
@@ -250,14 +279,22 @@ impl Cdp {
     }
 
     /// Hands each answer to its command, and each event to whoever listens,
-    /// until the connection ends, which ends every wait.
+    /// until the connection ends, which ends every wait. A message too long
+    /// to take ends it, as the rest of the message is never read.
     async fn read(
         mut stream: SplitStream<Socket>,
         open: Arc<Mutex<Option<Open>>>,
+        too_long: Arc<AtomicBool>,
     ) {
-        while let Some(Ok(message)) = stream.next().await {
-            let Message::Text(text) = message else {
-                continue;
+        while let Some(message) = stream.next().await {
+            let text = match message {
+                Ok(Message::Text(text)) => text,
+                Ok(_) => continue,
+                Err(tungstenite::Error::Capacity(_)) => {
+                    too_long.store(true, Ordering::Relaxed);
+                    break;
+                }
+                Err(_) => break,
             };
             let Ok(incoming) = serde_json::from_str::<Incoming>(&text) else {
                 continue;
@@ -623,7 +660,7 @@ pub mod page {
 
 /// The `DOM` domain, for what the accessibility tree leaves out.
 pub mod dom {
-    use super::*;
+    use super::{page::FrameId, *};
 
     /// A node's id, which stays its own while its document lives.
     #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -654,6 +691,24 @@ pub mod dom {
     impl Command for DescribeNode {
         const METHOD: &'static str = "DOM.describeNode";
         type Returns = Described;
+    }
+
+    /// `DOM.getFrameOwner`: the `iframe` element that holds a frame.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GetFrameOwner {
+        pub frame_id: FrameId,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Owner {
+        pub backend_node_id: BackendNodeId,
+    }
+
+    impl Command for GetFrameOwner {
+        const METHOD: &'static str = "DOM.getFrameOwner";
+        type Returns = Owner;
     }
 }
 

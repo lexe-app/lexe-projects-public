@@ -11,6 +11,9 @@ use tokio_tungstenite::{
 
 use super::*;
 
+/// The longest message the tests' connections take.
+const MAX_MESSAGE: usize = 1024;
+
 /// `Browser.getVersion`, a command the tests send.
 #[derive(Serialize)]
 struct GetVersion {}
@@ -145,6 +148,38 @@ async fn a_dead_stream_ends_every_wait() {
     assert!(matches!(answer, Err(CdpError::Closed)));
 }
 
+/// An answer over a command's most bytes fails it unread. A message over
+/// the longest the connection takes ends the connection, and fails the
+/// command it answers the same way.
+#[tokio::test]
+async fn a_too_large_answer_fails_its_command() {
+    let (cdp, mut browser) = connected().await;
+
+    let browser_side = async {
+        let products = ["Chrome/142".to_owned(), "x".repeat(200)];
+        for product in products.into_iter().chain(["x".repeat(MAX_MESSAGE)]) {
+            let command = browser.command().await;
+            let result = json!({ "product": product });
+            browser
+                .send(json!({ "id": command["id"], "result": result }))
+                .await;
+        }
+    };
+    let calls = async {
+        let fits = cdp.call_within(None, &GetVersion {}, 100).await;
+        let over = cdp.call_within(None, &GetVersion {}, 100).await;
+        (fits, over, cdp.call(None, &GetVersion {}).await)
+    };
+    let ((fits, over, too_long), ()) = tokio::join!(calls, browser_side);
+    let (version, bytes) = fits.unwrap();
+    assert_eq!(version.product, "Chrome/142");
+    assert_eq!(bytes, r#"{"product":"Chrome/142"}"#.len());
+    let method = "Browser.getVersion";
+    assert!(matches!(over, Err(CdpError::TooLarge(m)) if m == method));
+    assert!(matches!(too_long, Err(CdpError::TooLarge(m)) if m == method));
+    assert!(cdp.is_closed());
+}
+
 /// A [`Cdp`] connected to a browser the test plays.
 async fn connected() -> (Cdp, FakeBrowser) {
     let (client, server) = tokio::io::duplex(1 << 16);
@@ -158,7 +193,7 @@ async fn connected() -> (Cdp, FakeBrowser) {
         Ok::<_, ErrorResponse>(response)
     };
     let (cdp, socket) = tokio::join!(
-        Cdp::open(Box::new(client), 9222, path),
+        Cdp::open(Box::new(client), 9222, path, MAX_MESSAGE),
         tokio_tungstenite::accept_hdr_async(server, check),
     );
     (cdp.unwrap(), FakeBrowser(socket.unwrap()))

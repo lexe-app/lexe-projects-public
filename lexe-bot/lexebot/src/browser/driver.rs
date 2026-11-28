@@ -14,7 +14,7 @@
 //!   half written. The browser keeps its own stores safe.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     path::Path,
     sync::{Arc, Mutex},
@@ -32,11 +32,15 @@ use tokio::{
     time::{self, Instant},
 };
 
-use super::cdp::{
-    Cdp, CdpError, Events, SessionId,
-    browser::{self, DownloadBehavior},
-    page,
-    target::{self, TargetId},
+use super::{
+    cdp::{
+        Cdp, CdpError, Events, SessionId,
+        accessibility::{self, AxNode},
+        browser::{self, DownloadBehavior},
+        dom, page,
+        target::{self, TargetId},
+    },
+    page::{Frame, FrameText, Refs, Text},
 };
 
 #[cfg(test)]
@@ -48,20 +52,24 @@ pub struct Driver {
     state: Arc<AsyncMutex<State>>,
 }
 
-/// What starts the browser.
+/// What starts the browser, and how much of a page a read takes.
 pub struct Config {
     /// Its command, on the computer's `PATH`.
     pub command: String,
     /// The X display it shows on.
     pub display: String,
+    /// The most bytes of a page's trees, as the browser sends them, that a
+    /// read takes, across the page's frames. No message may be longer.
+    pub max_read: usize,
 }
 
-/// A page loaded in the tab.
+/// The page in the tab.
 pub struct Loaded {
     pub url: String,
     pub title: String,
     /// Whether the wait for its load ended before it did.
     pub loading: bool,
+    pub text: Text,
 }
 
 #[derive(Default)]
@@ -75,6 +83,8 @@ struct State {
 struct Open {
     cdp: Cdp,
     tab: Tab,
+    /// [`Config::max_read`].
+    max_read: usize,
 }
 
 /// The tab the tools drive.
@@ -85,6 +95,7 @@ struct Tab {
     frames: Arc<Mutex<HashMap<SessionId, TargetId>>>,
     /// Keeps `frames`.
     tracker: JoinHandle<()>,
+    refs: Refs,
 }
 
 /// The browser's DevTools endpoint.
@@ -191,6 +202,16 @@ impl Driver {
         using.open().go(url).await
     }
 
+    /// The page in the tab, as it is now.
+    pub async fn read(
+        &self,
+        computer: &dyn Computer,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Loaded, ToolError> {
+        let mut using = self.using(computer, say).await?;
+        using.open().read(false).await
+    }
+
     /// The browser, attached or started, for one call.
     async fn using(
         &self,
@@ -221,15 +242,17 @@ impl Driver {
         computer: &dyn Computer,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Open, ToolError> {
+        let max_read = self.config.max_read;
         if let Some(endpoint) = Endpoint::read(computer).await
-            && let Ok(open) = Open::connect(computer, &endpoint).await
+            && let Ok(open) = Open::connect(computer, &endpoint, max_read).await
         {
             return Ok(open);
         }
 
         say("Starting the browser\n");
         let endpoint = self.start(computer).await?;
-        Open::connect(computer, &endpoint).await.map_err(|e| {
+        let open = Open::connect(computer, &endpoint, max_read).await;
+        open.map_err(|e| {
             let why = format!("The browser started, but didn't answer: {e}");
             ToolError::Failed(why)
         })
@@ -291,6 +314,9 @@ impl Config {
     /// desktop on Xvnc's display `:1`.
     const COMMAND: &str = "brave";
     const DISPLAY: &str = ":1";
+    /// Wikipedia's "Bitcoin" comes to 5.6 MB, and its list of Falcon 9
+    /// launches to 26 MB.
+    const MAX_READ: usize = 64 << 20;
     /// Each names another, as for a test.
     pub const COMMAND_VAR: &str = "LEXEBOT_BROWSER";
     pub const DISPLAY_VAR: &str = "LEXEBOT_BROWSER_DISPLAY";
@@ -304,19 +330,30 @@ impl Config {
         Self {
             command: var(Self::COMMAND_VAR, Self::COMMAND),
             display: var(Self::DISPLAY_VAR, Self::DISPLAY),
+            max_read: Self::MAX_READ,
         }
     }
 }
 
 impl Open {
-    /// Connects to the browser at `endpoint`, and attaches to its tab.
+    /// The most frames of a page read, the main frame's among them.
+    const MAX_FRAMES: usize = 20;
+    /// The most fields of a frame checked for a password's.
+    const MAX_FIELDS: usize = 50;
+    /// What a page too large to read says.
+    const TOO_LARGE: &str = "The page is too large for the browser tools to \
+                             read. read_page may read it.";
+
+    /// Connects to the browser at `endpoint`, and attaches to its tab, to
+    /// read at most `max_read` bytes of a page ([`Config::max_read`]).
     async fn connect(
         computer: &dyn Computer,
         endpoint: &Endpoint,
+        max_read: usize,
     ) -> Result<Self, String> {
         let port = endpoint.port;
         let stream = computer.connect(port).await.map_err(|e| e.to_string())?;
-        let cdp = Cdp::open(stream, port, &endpoint.path)
+        let cdp = Cdp::open(stream, port, &endpoint.path, max_read)
             .await
             .map_err(|e| e.to_string())?;
         // This job keeps no download.
@@ -328,7 +365,7 @@ impl Open {
             .await
             .map_err(|e| e.to_string())?;
         let tab = Tab::attach(&cdp).await.map_err(|e| e.to_string())?;
-        Ok(Self { cdp, tab })
+        Ok(Self { cdp, tab, max_read })
     }
 
     /// Whether the browser still runs, with a tab, attached again if the
@@ -388,15 +425,148 @@ impl Open {
             // Within the document, which has loaded.
             None => false,
         };
+        self.read(loading).await
+    }
+
+    /// The page in the tab: its main frame, its frames of the same process,
+    /// at any depth, and its frames of other processes, with theirs. Each
+    /// frame's tree is made lines before the next is fetched, and the trees
+    /// come to [`Config::max_read`] bytes at most: a frame past it shows as
+    /// a line that says so, and a main frame past it fails the read.
+    async fn read(&mut self, loading: bool) -> Result<Loaded, ToolError> {
+        let failed = helpers::failed;
+        let tab = &mut self.tab;
+        let on = Some(&tab.session);
         let info = target::GetTargetInfo {
-            target_id: self.tab.target.clone(),
+            target_id: tab.target.clone(),
         };
-        let info = self.cdp.call(None, &info).await.map_err(helpers::failed)?;
+        let info = self.cdp.call(None, &info).await.map_err(failed)?;
+        let (url, title) = (info.target_info.url, info.target_info.title);
+        let tree = self.cdp.call(on, &page::GetFrameTree {}).await;
+        let tree = tree.map_err(failed)?.frame_tree;
+        if tree.frame.mime_type == "application/pdf" {
+            return Err(ToolError::Failed(
+                "The page is a PDF, which browser_read doesn't read. The \
+                 shell can download it, with `curl -LO <url>`, for \
+                 pdftotext to read."
+                    .to_owned(),
+            ));
+        }
+        tab.refs.keep_for(&tree.frame.loader_id);
+
+        let mut left = self.max_read;
+        let main = Self::frame(&self.cdp, &tab.session, None, None, left).await;
+        let (main, bytes) = main.map_err(|error| match error {
+            CdpError::TooLarge(_) =>
+                ToolError::Failed(Self::TOO_LARGE.to_owned()),
+            error => failed(error),
+        })?;
+        left -= bytes;
+        let mut frames = vec![FrameText::new(&main, &url, &mut tab.refs)];
+        // So that one frame's tree is held at a time.
+        drop(main);
+
+        // The other frames: each one's session, its id there unless it is
+        // the session's main frame, and its id in the tab's session.
+        let mut others = Vec::new();
+        // In the page's order, a frame before those it holds.
+        let mut children = tree.child_frames.iter().rev().collect::<Vec<_>>();
+        while let Some(child) = children.pop() {
+            children.extend(child.child_frames.iter().rev());
+            let id = child.frame.id.clone();
+            others.push((tab.session.clone(), Some(id.clone()), id));
+        }
+        let processes = tab.frames.lock().unwrap().clone();
+        // Their targets' main frames, whose ids are the targets'.
+        let processes = processes
+            .into_iter()
+            .map(|(session, target)| (session, None, page::FrameId(target.0)));
+        others.extend(processes);
+        for (session, id, in_tab) in
+            others.into_iter().take(Self::MAX_FRAMES - 1)
+        {
+            // Frames that go as they are read are left out.
+            let owner = dom::GetFrameOwner { frame_id: in_tab };
+            let Ok(owner) = self.cdp.call(on, &owner).await else {
+                continue;
+            };
+            let owner = (tab.session.clone(), owner.backend_node_id);
+            let frame =
+                Self::frame(&self.cdp, &session, id, Some(owner.clone()), left);
+            match frame.await {
+                Ok((frame, bytes)) => {
+                    left -= bytes;
+                    frames.push(FrameText::new(&frame, &url, &mut tab.refs));
+                }
+                Err(CdpError::TooLarge(_)) =>
+                    frames.push(FrameText::too_large(owner)),
+                Err(_) => (),
+            }
+        }
+
         Ok(Loaded {
-            url: info.target_info.url,
-            title: info.target_info.title,
+            url,
+            title,
             loading,
+            text: Text::new(frames),
         })
+    }
+
+    /// The document of frame `id` of `session`'s target, or of its main
+    /// frame, held by `owner`, and its tree's size in bytes as the browser
+    /// sent it, which is at most `max_bytes`.
+    async fn frame(
+        cdp: &Cdp,
+        session: &SessionId,
+        id: Option<page::FrameId>,
+        owner: Option<(SessionId, dom::BackendNodeId)>,
+        max_bytes: usize,
+    ) -> Result<(Frame, usize), CdpError> {
+        let tree = accessibility::GetFullAxTree { frame_id: id };
+        let (tree, bytes) =
+            cdp.call_within(Some(session), &tree, max_bytes).await?;
+        let passwords = Self::passwords(cdp, session, &tree.nodes).await;
+        let frame = Frame {
+            session: session.clone(),
+            nodes: tree.nodes,
+            owner,
+            passwords,
+        };
+        Ok((frame, bytes))
+    }
+
+    /// The password fields of `nodes`, which the accessibility tree doesn't
+    /// mark, as their elements' `type` says.
+    async fn passwords(
+        cdp: &Cdp,
+        session: &SessionId,
+        nodes: &[AxNode],
+    ) -> HashSet<dom::BackendNodeId> {
+        let fields = nodes.iter().filter(|node| {
+            let role = node.role.as_ref().and_then(|role| role.value.as_ref());
+            role.is_some_and(|role| role == "textbox")
+        });
+        let ids = fields.filter_map(|node| node.backend_dom_node_id);
+        let mut passwords = HashSet::new();
+        for id in ids.take(Self::MAX_FIELDS) {
+            let describe = dom::DescribeNode {
+                backend_node_id: id,
+            };
+            let Ok(described) = cdp.call(Some(session), &describe).await else {
+                continue;
+            };
+            let attributes = described.node.attributes;
+            let password = attributes.chunks(2).any(|pair| {
+                pair[0].eq_ignore_ascii_case("type")
+                    && pair
+                        .get(1)
+                        .is_some_and(|t| t.eq_ignore_ascii_case("password"))
+            });
+            if password {
+                passwords.insert(id);
+            }
+        }
+        passwords
     }
 
     /// Waits for `loader`'s document to load, for [`Driver::LOAD`] at most,
@@ -489,6 +659,7 @@ impl Tab {
             session,
             frames,
             tracker,
+            refs: Refs::default(),
         })
     }
 
