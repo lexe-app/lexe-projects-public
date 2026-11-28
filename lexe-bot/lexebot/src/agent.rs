@@ -17,8 +17,8 @@ use futures_util::{FutureExt, future::BoxFuture, stream};
 use lexe_bot_agent::{
     agent::{AgentHarness, ModelConfig, Models},
     computer::{
-        Computer, ComputerError, DirEntry, Disk, Exec, ExecEvent, ExecStream,
-        FileRead,
+        Computer, ComputerError, Connection, DirEntry, Disk, Exec, ExecEvent,
+        ExecStream, FileRead,
         local::{Access, LocalComputer},
         remote::RemoteComputer,
         server,
@@ -644,6 +644,10 @@ impl Computer for Excluding<'_> {
 
     async fn disk(&self) -> Result<Disk, ComputerError> {
         self.computer.disk().await
+    }
+
+    async fn connect(&self, port: u16) -> Result<Connection, ComputerError> {
+        self.computer.connect(port).await
     }
 }
 

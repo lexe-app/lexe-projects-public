@@ -9,7 +9,8 @@ use lexe_bot_core::session::ComputerState;
 use tokio::{net::TcpStream, sync::watch};
 
 use crate::computer::{
-    Computer, ComputerError, DirEntry, Disk, Exec, ExecStream, FileRead,
+    Computer, ComputerError, Connection, DirEntry, Disk, Exec, ExecStream,
+    FileRead,
     protocol::{self, Call, Reply},
 };
 
@@ -211,6 +212,12 @@ impl Computer for RemoteComputer {
             other => Err(helpers::unexpected(other)),
         }
     }
+
+    async fn connect(&self, port: u16) -> Result<Connection, ComputerError> {
+        let mut stream = self.call(&Call::Connect { port }).await?;
+        helpers::ok(helpers::reply(&mut stream).await?)?;
+        Ok(Box::new(stream))
+    }
 }
 
 mod helpers {
@@ -252,7 +259,10 @@ mod helpers {
 mod test {
     use std::sync::Arc;
 
-    use tokio::net::TcpListener;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
 
     use super::*;
     use crate::{
@@ -293,6 +303,74 @@ mod test {
         let pid = String::from_utf8(pid).unwrap().trim().parse().unwrap();
         drop(events);
         assert!(gone(pid).await, "{pid} still runs");
+    }
+
+    /// Through the tool server, a connection carries a port's bytes both
+    /// ways. Once the client closes its half, the port reads to its end;
+    /// once the port closes, the client does. A connection that carries
+    /// nothing for a while is closed, and one to a port nothing listens on
+    /// fails.
+    #[tokio::test]
+    async fn a_connection_reaches_a_port() {
+        let home = tempfile::tempdir().unwrap();
+        let local = LocalComputer::new(home.path().to_owned());
+        let addr = server(Arc::new(local)).await;
+        let remote = RemoteComputer::new(addr, ComputerState::Ready);
+
+        // Echoes what it reads, then says bye once the client has closed.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (mut reader, mut writer) = stream.split();
+                    let _ = tokio::io::copy(&mut reader, &mut writer).await;
+                    let _ = writer.write_all(b"bye").await;
+                });
+            }
+        });
+        let mut connection = remote.connect(port).await.unwrap();
+        connection.write_all(b"hello").await.unwrap();
+        let mut echoed = [0; 5];
+        connection.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"hello");
+        connection.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        connection.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, b"bye");
+
+        // Silent on both ends, it is closed.
+        let mut connection = remote.connect(port).await.unwrap();
+        let mut rest = Vec::new();
+        let read = connection.read_to_end(&mut rest);
+        tokio::time::timeout(protocol::IDLE * 20, read)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rest, b"");
+
+        // Says hi, then closes, whatever the client does.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.write_all(b"hi").await;
+            }
+        });
+        let mut connection = remote.connect(port).await.unwrap();
+        let mut said = Vec::new();
+        connection.read_to_end(&mut said).await.unwrap();
+        assert_eq!(said, b"hi");
+
+        // Nothing listens on a port that was just freed.
+        let freed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = freed.local_addr().unwrap().port();
+        drop(freed);
+        let refused = remote.connect(port).await.err();
+        let Some(ComputerError::Other(msg)) = refused else {
+            panic!("Not refused: {refused:?}");
+        };
+        assert!(msg.contains(&port.to_string()), "{msg}");
     }
 
     /// A computer whose reads take a while.
@@ -356,6 +434,10 @@ mod test {
         }
 
         async fn disk(&self) -> Result<Disk, ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
+        async fn connect(&self, _: u16) -> Result<Connection, ComputerError> {
             Err(ComputerError::Unavailable)
         }
     }

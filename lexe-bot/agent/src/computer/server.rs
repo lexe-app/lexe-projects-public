@@ -9,13 +9,14 @@
 use std::{future::Future, io, sync::Arc, time::Duration};
 
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::watch,
     time::{self, Instant},
 };
 
 use crate::computer::{
-    Computer, Exec,
+    Computer, Connection, Exec,
     protocol::{self, Call, Reply},
 };
 
@@ -100,6 +101,8 @@ async fn answer(
         Call::Disk => beating(&mut stream, computer.disk())
             .await?
             .map(Reply::from),
+        Call::Connect { port } =>
+            return connect_call(stream, computer, port).await,
     };
     let reply = reply.unwrap_or_else(|error| Reply::Error {
         error: error.into(),
@@ -146,6 +149,64 @@ async fn exec_call(
             // hangs up.
             _ = reader.read(&mut buf) => return Ok(()),
         }
+    }
+}
+
+/// Connects to `port` on the computer, then carries bytes between it and
+/// the client.
+async fn connect_call(
+    mut stream: TcpStream,
+    computer: &dyn Computer,
+    port: u16,
+) -> io::Result<()> {
+    let connection = match beating(&mut stream, computer.connect(port)).await? {
+        Ok(connection) => connection,
+        Err(error) => {
+            let reply = Reply::Error {
+                error: error.into(),
+            };
+            return protocol::send(&mut stream, &reply).await;
+        }
+    };
+    protocol::send(&mut stream, &Reply::Ok).await?;
+    carry(stream, connection).await
+}
+
+/// Carries bytes both ways between `client` and `port` until both have
+/// closed, or neither sends for [`protocol::IDLE`]. An end that closes
+/// closes the other's writing half.
+async fn carry(client: TcpStream, port: Connection) -> io::Result<()> {
+    let (moved, mut moves) = watch::channel(());
+    let (mut client_read, mut client_write) = tokio::io::split(client);
+    let (mut port_read, mut port_write) = tokio::io::split(port);
+    let up = pump(&mut client_read, &mut port_write, &moved);
+    let down = pump(&mut port_read, &mut client_write, &moved);
+    let idle = async {
+        let idle = protocol::IDLE;
+        while let Ok(Ok(())) = time::timeout(idle, moves.changed()).await {}
+    };
+    tokio::select! {
+        carried = async { tokio::try_join!(up, down) } => carried.map(drop),
+        () = idle => Ok(()),
+    }
+}
+
+/// Copies `from` to `to`, telling `moved` of each piece, until `from` ends,
+/// then closes `to`.
+async fn pump(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+    moved: &watch::Sender<()>,
+) -> io::Result<()> {
+    let mut buf = vec![0; 16 << 10];
+    loop {
+        let read = from.read(&mut buf).await?;
+        if read == 0 {
+            return to.shutdown().await;
+        }
+        moved.send_replace(());
+        to.write_all(&buf[..read]).await?;
+        to.flush().await?;
     }
 }
 

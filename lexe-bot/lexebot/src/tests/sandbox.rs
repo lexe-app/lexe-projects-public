@@ -14,7 +14,10 @@ use std::{
 };
 
 use lexe_bot_agent::{
-    computer::local::{Access, LocalComputer},
+    computer::{
+        Computer,
+        local::{Access, LocalComputer},
+    },
     test_utils::{RecordingSink, checks},
     tools::{self, Tool, ToolContext},
 };
@@ -405,6 +408,18 @@ async fn the_file_tools_refuse_the_protected_places() {
         .call("read", json!({ "path": "~/.lexe-bot/secret" }))
         .await;
     assert!(read.unwrap_err().contains("Permission denied"));
+}
+
+/// The computer opens no stream to the machine's own ports, where the
+/// person's services listen, sandbox or not.
+#[tokio::test]
+async fn the_computer_opens_no_streams_to_ports() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let world = World::new(false).await;
+    let refused = world.computer.connect(port).await.err();
+    let msg = refused.map(|e| e.to_string()).unwrap_or_default();
+    assert!(msg.contains("no streams"), "{msg}");
 }
 
 /// The places a command would start what runs outside the sandbox are

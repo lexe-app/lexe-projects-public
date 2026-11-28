@@ -31,8 +31,8 @@ pub mod endpoint;
 
 use crate::{
     computer::{
-        Computer, ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent,
-        ExecStream, ExitStatus, FileRead,
+        Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
+        ExecEvent, ExecStream, ExitStatus, FileRead,
     },
     harness::{
         Ask, AttachError, Control, Harness, HarnessError, SinkError, Turn,
@@ -545,6 +545,7 @@ struct Memory {
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
     on_read: Option<ReadHandler>,
+    connector: Option<ConnectHandler>,
     disk: Option<Disk>,
     /// When its disk was measured, in order.
     measured: Vec<Instant>,
@@ -554,6 +555,8 @@ struct Memory {
 
 type ExecHandler = Box<dyn Fn(&Exec) -> ExecOutput + Send>;
 type ReadHandler = Box<dyn FnMut(Option<&Range<u64>>, &mut Vec<u8>) + Send>;
+type ConnectHandler =
+    Box<dyn Fn(u16) -> Result<Connection, ComputerError> + Send>;
 
 /// What a [`MemoryComputer`]'s command prints and how it exits.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -580,6 +583,7 @@ impl MemoryComputer {
             execs: Vec::new(),
             handler: None,
             on_read: None,
+            connector: None,
             disk: None,
             measured: Vec::new(),
             waiters: Vec::new(),
@@ -613,6 +617,16 @@ impl MemoryComputer {
         handler: impl FnMut(Option<&Range<u64>>, &mut Vec<u8>) + Send + 'static,
     ) {
         self.0.lock().unwrap().on_read = Some(Box::new(handler));
+    }
+
+    /// Answers each connection to a port with `handler`, which runs under
+    /// the computer's lock and so must not call it. Until then, nothing
+    /// listens on any port.
+    pub fn on_connect<H>(&self, handler: H)
+    where
+        H: Fn(u16) -> Result<Connection, ComputerError> + Send + 'static,
+    {
+        self.0.lock().unwrap().connector = Some(Box::new(handler));
     }
 
     /// The commands run, in order.
@@ -917,6 +931,17 @@ impl Computer for MemoryComputer {
         memory.measured.push(Instant::now());
         let hung_up = || "The tool server hung up".to_owned();
         memory.disk.ok_or_else(|| ComputerError::Other(hung_up()))
+    }
+
+    async fn connect(&self, port: u16) -> Result<Connection, ComputerError> {
+        self.ready().await?;
+        let memory = self.0.lock().unwrap();
+        match &memory.connector {
+            Some(handler) => handler(port),
+            None => Err(ComputerError::Other(format!(
+                "Can't connect to port {port}: Connection refused"
+            ))),
+        }
     }
 }
 

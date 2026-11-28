@@ -6,6 +6,7 @@ use std::{
     fs::File,
     future,
     io::{self, Read, Seek, Write},
+    net::{Ipv4Addr, SocketAddr},
     ops::Range,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::{Component, Path, PathBuf},
@@ -25,13 +26,14 @@ use rustix::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
     process::{Child, Command},
     sync::mpsc,
 };
 
 use crate::computer::{
-    Computer, ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent,
-    ExecStream, ExitStatus, FileRead,
+    Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
+    ExecEvent, ExecStream, ExitStatus, FileRead,
 };
 
 /// This machine. Commands run with `lexebot`'s environment, under the agent's
@@ -58,6 +60,9 @@ pub struct Fence {
     pub sandbox: Vec<String>,
     /// Variables each command in the sandbox runs with, over `lexebot`'s own.
     pub env: Vec<(String, String)>,
+    /// Whether [`Computer::connect`] is refused, so that no stream reaches
+    /// this machine's own services.
+    pub loopback_closed: bool,
 }
 
 /// A place the agent's file calls can't reach, or can only read.
@@ -265,6 +270,24 @@ impl Computer for LocalComputer {
             })
         })
         .await
+    }
+
+    async fn connect(&self, port: u16) -> Result<Connection, ComputerError> {
+        if self.fence.loopback_closed {
+            let msg = "This computer opens no streams to its own ports";
+            return Err(ComputerError::Other(msg.to_owned()));
+        }
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let connect = TcpStream::connect(addr);
+        match tokio::time::timeout(helpers::CONNECT_TIMEOUT, connect).await {
+            Ok(Ok(stream)) => Ok(Box::new(stream)),
+            Ok(Err(e)) => Err(ComputerError::Other(format!(
+                "Can't connect to port {port}: {e}"
+            ))),
+            Err(_) => Err(ComputerError::Other(format!(
+                "Port {port} didn't answer in time"
+            ))),
+        }
     }
 }
 
@@ -557,6 +580,8 @@ mod helpers {
     /// The longest output is collected once a command has exited, as a
     /// background process may write to it for ever.
     const EXIT_GRACE: Duration = Duration::from_secs(1);
+    /// How long a port may take to accept a connection.
+    pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
     /// A created file's and directory's modes, before the umask.
     pub(super) const MODE_FILE: Mode = Mode::from_raw_mode(0o666);
     pub(super) const MODE_DIR: Mode = Mode::from_raw_mode(0o777);
@@ -873,6 +898,7 @@ mod test {
             protected: Vec::new(),
             sandbox: argv(&["/usr/bin/env", "SANDBOXED=yes"]),
             env: vec![("FENCED".to_owned(), "too".to_owned())],
+            ..Fence::default()
         };
         let computer = LocalComputer::fenced(home.path().to_owned(), fence);
         let exec = sh("echo $SANDBOXED $FENCED");
@@ -880,6 +906,28 @@ mod test {
         assert_eq!(stdout, b"yes too\n");
         checks::check_computer(&computer, home.path()).await;
         checks::check_descendants(&computer).await;
+    }
+
+    /// A machine home's computer opens no stream to the machine's own
+    /// ports, where the person's services listen.
+    #[tokio::test]
+    async fn a_closed_loopback_refuses_connections() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let home = tempfile::tempdir().unwrap();
+        let open = LocalComputer::new(home.path().to_owned());
+        open.connect(port).await.unwrap();
+
+        let fence = Fence {
+            loopback_closed: true,
+            ..Fence::default()
+        };
+        let fenced = LocalComputer::fenced(home.path().to_owned(), fence);
+        let refused = fenced.connect(port).await.err();
+        assert!(
+            matches!(refused, Some(ComputerError::Other(_))),
+            "{refused:?}"
+        );
     }
 
     /// A command leads a session of its own, so it has no terminal.

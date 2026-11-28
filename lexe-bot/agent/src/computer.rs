@@ -15,6 +15,7 @@ use std::{
 use async_trait::async_trait;
 use futures_core::Stream;
 use lexe_bot_core::session::ComputerState;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 pub mod local;
 mod protocol;
@@ -91,7 +92,19 @@ pub trait Computer: Send + Sync {
 
     /// The filesystem that holds the agent's home directory.
     async fn disk(&self) -> Result<Disk, ComputerError>;
+
+    /// Opens a stream to `port` on the computer's own loopback, which
+    /// carries bytes both ways until either end closes it.
+    async fn connect(&self, port: u16) -> Result<Connection, ComputerError>;
 }
+
+/// A stream to a port of the computer, from [`Computer::connect`].
+pub type Connection = Box<dyn Duplex>;
+
+/// A byte stream both ways.
+pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Duplex for T {}
 
 /// A command to run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

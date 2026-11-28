@@ -11,6 +11,10 @@
 //! - `exec`: `ok` once the command has started, then `stdout` and `stderr` as
 //!   it prints, then `exit`. The client hangs up to kill the command, and the
 //!   server kills it once the client has gone.
+//! - `connect`: `ok` once connected to the port, after which the connection
+//!   carries the port's bytes both ways, unframed. An end that closes closes
+//!   the other's writing half, and a connection that carries nothing either way
+//!   for [`IDLE`] is closed.
 //!
 //! Any call may be answered with `error` instead. Byte strings are base64. A
 //! server hangs up on a call it can't read, as one older than the call does.
@@ -49,6 +53,13 @@ pub(super) const HEARTBEAT: Duration = if cfg!(test) {
 };
 /// How long either side waits to hear from the other: three heartbeats.
 pub(super) const PATIENCE: Duration = HEARTBEAT.saturating_mul(3);
+/// How long a `connect` call's connection may carry nothing before the
+/// server closes it.
+pub(super) const IDLE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(15 * 60)
+};
 
 /// What a client asks of the server, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -95,6 +106,9 @@ pub(super) enum Call {
         recursive: bool,
     },
     Disk,
+    Connect {
+        port: u16,
+    },
 }
 
 /// What the server answers, tagged by its `kind`.

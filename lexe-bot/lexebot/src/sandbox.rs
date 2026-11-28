@@ -114,6 +114,7 @@ impl Walls {
                 Sandbox::Off(_) => Vec::new(),
             },
             env: self.env.clone(),
+            loopback_closed: true,
         }
     }
 
