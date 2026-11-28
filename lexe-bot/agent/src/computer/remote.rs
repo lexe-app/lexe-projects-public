@@ -373,6 +373,32 @@ mod test {
         assert!(msg.contains(&port.to_string()), "{msg}");
     }
 
+    /// A page in the agent's browser can post to the tool server's port, a
+    /// call's frame in the body. The server hangs up without an answer, and
+    /// runs nothing.
+    #[tokio::test]
+    async fn the_tool_server_hangs_up_on_http() {
+        let home = tempfile::tempdir().unwrap();
+        let local = LocalComputer::new(home.path().to_owned());
+        let addr = server(Arc::new(local)).await;
+
+        let call = serde_json::to_vec(&Call::from(sh("touch posted"))).unwrap();
+        let len = u32::try_from(call.len()).unwrap().to_be_bytes();
+        let body = [&len[..], &call].concat();
+        let head = format!(
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+            body.len(),
+        );
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        let mut answer = Vec::new();
+        // A reset, as the server may close before it has read it all.
+        let _ = stream.read_to_end(&mut answer).await;
+        assert_eq!(answer, b"");
+        assert!(!home.path().join("posted").exists());
+    }
+
     /// A computer whose reads take a while.
     struct Slow;
 

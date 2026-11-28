@@ -23,6 +23,11 @@
 //! a client that hears nothing for [`PATIENCE`] gives up. The server drops a
 //! client that sends no call within [`PATIENCE`].
 //!
+//! A page in a browser on the computer can send requests to the server's
+//! port, as to any of the computer's own. Each opens with an HTTP method's
+//! name, which no frame's length starts with, so [`recv`] refuses it
+//! before it reads a frame.
+//!
 //! [`RemoteComputer`]: crate::computer::remote::RemoteComputer
 //! [`serve`]: crate::computer::server::serve
 
@@ -41,6 +46,8 @@ use crate::{
 
 /// The longest frame: a read's data, base64, with room to spare.
 const MAX_FRAME: usize = 64 << 20;
+// A frame's length never starts with a letter, as HTTP does.
+const _: () = assert!(MAX_FRAME >> 24 < b'A' as usize);
 // A write's data, in base64, fits in a frame, with a megabyte for its path.
 const _: () =
     assert!(MAX_WRITE.div_ceil(3) * 4 + (1 << 20) <= MAX_FRAME as u64);
@@ -324,7 +331,8 @@ pub(super) async fn recv_reply(
     }
 }
 
-/// Reads one frame; `None` if the stream ends before one starts.
+/// Reads one frame; `None` if the stream ends before one starts. A stream
+/// that opens as an HTTP request is refused.
 pub(super) async fn recv<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> io::Result<Option<T>> {
@@ -333,6 +341,15 @@ pub(super) async fn recv<T: DeserializeOwned>(
         Ok(_) => (),
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
+    }
+    // A method, or its first four characters, with the space after it:
+    // `GET `, `POST`, `OPTI`.
+    if len[0].is_ascii_alphabetic()
+        && len.iter().all(|b| b.is_ascii_alphabetic() || *b == b' ')
+    {
+        let msg = "The connection opened as HTTP, which the tool server \
+                   never takes";
+        return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
     }
     let len = usize::try_from(u32::from_be_bytes(len)).expect("usize ≥ u32");
     if len > MAX_FRAME {
@@ -436,5 +453,28 @@ mod test {
         let error = recv::<Reply>(&mut server).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!error.to_string().contains("marker-5b1c"), "{error}");
+    }
+
+    /// A page in a browser on the computer can reach the tool server's
+    /// port, and every request it can make opens with a method. However
+    /// the request goes on, a frame in its body included, it is refused as
+    /// HTTP at its first four bytes, so no page can make a call.
+    #[tokio::test]
+    async fn http_is_refused_by_its_opening() {
+        for method in ["GET", "HEAD", "POST", "OPTIONS", "PUT", "patch"] {
+            let call = serde_json::to_vec(&Call::Ping).unwrap();
+            let mut request = format!(
+                "{method} / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+                call.len() + 4,
+            )
+            .into_bytes();
+            request.extend(u32::try_from(call.len()).unwrap().to_be_bytes());
+            request.extend(call);
+            let mut stream = &request[..];
+            let error = recv::<Call>(&mut stream).await.unwrap_err();
+            assert!(error.to_string().contains("HTTP"), "{method}: {error}");
+            // Nothing past the opening was read.
+            assert_eq!(stream.len(), request.len() - 4, "{method}");
+        }
     }
 }
