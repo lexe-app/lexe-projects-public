@@ -27,7 +27,10 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::ReleasePolicy;
 use lexe_cloud_core::{
-    api::{AuthRequest, AuthResponse, Placement, SignedPayload, SignedRequest},
+    api::{
+        AttestRequest, AuthRequest, AuthResponse, Placement, SignedPayload,
+        SignedRequest,
+    },
     attest::{AttestationDoc, Nonce},
     hostd_api::{
         HostdErrorKind, ProvisionRequest, ProvisionWait, TenantService,
@@ -56,7 +59,7 @@ use crate::{
     view::{ErrorKind, ErrorView, HomeState, WakeStep},
 };
 
-/// The relay's answer to `GET /relay/{instance}/attest`: lexe.cloud's
+/// The relay's answer to `POST /relay/{instance}/attest`: lexe.cloud's
 /// backend's `RelayedAttestation`, which no public crate defines.
 #[derive(Deserialize)]
 struct RelayedAttestation {
@@ -581,12 +584,22 @@ impl Ctx {
         host: &str,
     ) -> Result<Attested, TaskError> {
         let token = self.cloud_token().await?;
-        let nonce_hex = lexe_hex::hex::encode(nonce.as_slice());
-        let path = format!("{path}?nonce={nonce_hex}");
-        let relayed = self
+        let request = AttestRequest { nonce };
+        let posted = self
             .cloud
-            .get::<RelayedAttestation>(&path, Some(&token))
-            .await?;
+            .post::<_, RelayedAttestation>(path, &request, Some(&token))
+            .await;
+        let relayed = match posted {
+            // A lexe.cloud before the POST takes the nonce in a GET's query.
+            Err(ApiError::Refused {
+                status: Some(405), ..
+            }) => {
+                let nonce_hex = lexe_hex::hex::encode(nonce.as_slice());
+                let path = format!("{path}?nonce={nonce_hex}");
+                self.cloud.get(&path, Some(&token)).await?
+            }
+            relayed => relayed?,
+        };
         let tls_cert =
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
         let doc = &relayed.doc;

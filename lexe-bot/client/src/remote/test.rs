@@ -65,9 +65,9 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
     api::{
-        AuthResponse as CloudAuthResponse, Desktop, DesktopState, Placement,
-        SignedPayload as CloudPayload, SignedRequest as CloudSignedRequest,
-        Tier,
+        AttestRequest, AuthResponse as CloudAuthResponse, Desktop,
+        DesktopState, Placement, SignedPayload as CloudPayload,
+        SignedRequest as CloudSignedRequest, Tier,
     },
     hostd_api::{
         HostdErrorKind, ProvisionRequest, StartSteps, TenantState, TenantStatus,
@@ -217,6 +217,9 @@ struct Servers {
     place_after: Option<u32>,
     /// The wake answers no placement, as a backend before it did.
     old_wake: bool,
+    /// lexe.cloud refuses an attestation's POST with 405, as before it took
+    /// one, so the nonce goes only in a GET's query.
+    old_attest: bool,
     /// When the desktop was read, in unix milliseconds by the test's clock.
     desktop_reads: Vec<u64>,
     /// No host runs the desktop: it reads asleep until a wake places it.
@@ -608,11 +611,15 @@ impl Servers {
                 self.wake(bearer, path),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
             (Method::Get, "/api/v1/desktop") => self.desktop(bearer),
-            (Method::Get, "/api/v1/keys/attest") => {
+            (Method::Post, path)
+                if path.ends_with("/attest") && self.old_attest =>
+                Err(refused(405, BotErrorKind::Server, "Method Not Allowed")),
+            (Method::Get | Method::Post, "/api/v1/keys/attest") => {
                 self.key_host_attests += 1;
-                let nonce = request.url.split_once("nonce=").unwrap().1;
-                let key_host = &self.key_host;
-                Ok(self.attestation(&key_host.host, &key_host.ak, nonce))
+                attest_nonce(request, &body).map(|nonce| {
+                    let key_host = &self.key_host;
+                    self.attestation(&key_host.host, &key_host.ak, &nonce)
+                })
             }
             (Method::Post, "/api/v1/keys/deposit/key") =>
                 self.deposit_key(&body),
@@ -621,8 +628,8 @@ impl Servers {
             (Method::Get, "/api/v1/keys/handoffs") => Ok(json!(Handoffs {
                 links: self.handoffs.clone(),
             })),
-            (Method::Get, path) if path.ends_with("/attest") =>
-                self.attest(request.url.split_once("nonce=").unwrap().1),
+            (Method::Get | Method::Post, path) if path.ends_with("/attest") =>
+                attest_nonce(request, &body).and_then(|n| self.attest(&n)),
             (Method::Post, path) if path.ends_with("/provision/key") =>
                 self.provision_key(&body),
             (Method::Post, path) if path.ends_with("/provision") =>
@@ -2263,6 +2270,19 @@ fn percent_decoded(value: &str) -> String {
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, (u16, ErrorResponse)> {
     serde_json::from_slice(body)
         .map_err(|e| refused(400, BotErrorKind::Rejection, &e.to_string()))
+}
+
+/// The hex nonce an attestation is asked for: in a POST's body, or in a
+/// GET's query, as an older client sends it.
+fn attest_nonce(
+    request: &HttpRequest,
+    body: &[u8],
+) -> Result<String, (u16, ErrorResponse)> {
+    if let Some((_, nonce)) = request.url.split_once("?nonce=") {
+        return Ok(nonce.to_owned());
+    }
+    let request = parse::<AttestRequest>(body)?;
+    Ok(lexe_hex::hex::encode(request.nonce.as_slice()))
 }
 
 /// `email` as lexe.bot keeps it, trimmed and lowercased, if it is one. As
@@ -12605,6 +12625,37 @@ async fn an_old_relay_has_a_wake_try_again_once_it_is_done() {
     lexebot_up(&platform, &client, home);
     watch.until("online", online(home)).await;
     tokio::time::resume();
+}
+
+/// lexe.cloud is asked for the host's and the key host's attestations by
+/// POST, and again by GET only where it refuses the POST with 405.
+#[tokio::test]
+async fn asks_for_an_attestation_by_post() {
+    for old_attest in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        platform.servers().old_attest = old_attest;
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        provisioned(&platform, 1).await;
+        saw_the_disk_open(&platform).await;
+        client.dispatch(unattended(true));
+        watch.until("kept", kept).await;
+
+        let servers = platform.servers();
+        for host in ["/relay/", "/keys/"] {
+            let asked = servers
+                .urls
+                .iter()
+                .filter(|u| u.contains(host) && route_ends(u, "/attest"));
+            let (gets, posts) =
+                asked.partition::<Vec<_>, _>(|u| u.contains("?nonce="));
+            assert!(!posts.is_empty(), "{host}");
+            let refused = if old_attest { posts.len() } else { 0 };
+            assert_eq!(gets.len(), refused, "{host}");
+        }
+    }
 }
 
 /// A wake whose answer has its host ready provisions it with no read of the
