@@ -1393,6 +1393,105 @@ async fn a_call_knows_whether_anybody_attends() {
     }
 }
 
+/// A response that reads `a.txt`.
+fn reading() -> Reply {
+    Reply::calls("", &[("c1", "read", &*read("a.txt"))])
+}
+
+/// The most responses a turn takes, by whether nobody attends it.
+const MOST_RESPONSES: [(bool, usize); 2] = [
+    (false, AgentHarness::MAX_RESPONSES),
+    (true, AgentHarness::MAX_UNATTENDED_RESPONSES),
+];
+
+/// A model that never stops calling tools is stopped before its response
+/// past the most a turn takes, with what it did kept and a line for the
+/// user. The count is the path's, so a turn restarted before its last
+/// response stops after it, and the user's next message starts it again.
+#[tokio::test]
+async fn a_looping_model_is_stopped_after_a_turns_most_responses() {
+    for (unattended, most) in MOST_RESPONSES {
+        let endpoint = ScriptedEndpoint::start(vec![reading(); most]).await;
+        let harness = harness(&endpoint);
+        let computer = computer();
+        let turn_from = |path: &[Node]| Turn {
+            unattended,
+            ..turn(&harness, path.to_vec(), Mode::Auto)
+        };
+        let stopped = |end: Result<TurnEnd, HarnessError>| {
+            let error = end.unwrap_err();
+            assert!(matches!(error, HarnessError::Steps(n) if n == most));
+            error.to_string()
+        };
+
+        let asked = asked("Go");
+        let sink = RecordingSink::default();
+        let (end, sink, _) =
+            run(&harness, turn_from(&asked), &computer, sink, nothing).await;
+        let line = format!(
+            "This turn was stopped after {most} steps. Say continue to go on."
+        );
+        assert_eq!(stopped(end), line);
+        assert_eq!(endpoint.requests().len(), most);
+        let path = sink.path(&asked);
+        assert_eq!(path.len(), 1 + 3 * most);
+        assert_eq!(path.last().unwrap().payload, result("c1", "A", false));
+
+        // Restarted before its last response, the turn makes it, then stops.
+        endpoint.push([reading()]);
+        let cut = &path[..path.len() - 3];
+        let sink = RecordingSink::after(&sink);
+        let (end, sink, _) =
+            run(&harness, turn_from(cut), &computer, sink, nothing).await;
+        stopped(end);
+        assert_eq!(
+            payloads(&sink),
+            [
+                assistant(""),
+                call("c1", "read", &read("a.txt"), None),
+                result("c1", "A", false),
+            ]
+        );
+        assert_eq!(endpoint.requests().len(), most + 1);
+
+        // The user's next message goes on from the path.
+        endpoint.push([Reply::text("Done")]);
+        let next = asked_after(&path, 0, "Continue");
+        let sink = RecordingSink::after(&sink);
+        let (end, sink, _) =
+            run(&harness, turn_from(&next), &computer, sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        assert_eq!(payloads(&sink), [assistant("Done")]);
+        let sent = messages(&endpoint, most + 1);
+        let continued = json!({ "role": "user", "content": "Continue" });
+        assert_eq!(
+            sent[sent.len() - 2..],
+            [tool_message("c1", "A"), continued]
+        );
+    }
+}
+
+/// A turn whose model answers in the last response a turn takes is done.
+#[tokio::test]
+async fn a_turn_that_answers_in_its_last_response_is_done() {
+    for (unattended, most) in MOST_RESPONSES {
+        let mut replies = vec![reading(); most - 1];
+        replies.push(Reply::text("Done"));
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let harness = harness(&endpoint);
+        let turn = Turn {
+            unattended,
+            ..turn(&harness, asked("Go"), Mode::Auto)
+        };
+        let sink = RecordingSink::default();
+        let (end, sink, _) =
+            run(&harness, turn, &computer(), sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        assert_eq!(endpoint.requests().len(), most);
+        assert_eq!(payloads(&sink).last(), Some(&assistant("Done")));
+    }
+}
+
 /// A stop waits for a call that can't be cancelled, then ends the turn.
 #[tokio::test]
 async fn a_stop_waits_for_a_call_that_cant_be_cancelled() {

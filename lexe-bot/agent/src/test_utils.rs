@@ -359,10 +359,11 @@ impl Harness for ScriptedHarness {
 }
 
 /// A sink that keeps what a turn makes, in order, and hands out item ids
-/// `01…01`, `02…02` and so on.
+/// `01…01`, `02…02` and so on. Past `ff…ff`, each byte is the low byte of
+/// the item's count, but the first, which is that xor its high byte.
 #[derive(Debug, Default)]
 pub struct RecordingSink {
-    begun: u8,
+    begun: u16,
     /// The harness's entries of the finished nodes.
     entries: BTreeMap<NodeId, String>,
     /// Fails to store any node while set.
@@ -436,7 +437,10 @@ impl TurnSink for RecordingSink {
 
     fn begin(&mut self) -> NodeId {
         self.begun += 1;
-        let item = NodeId::from_array([self.begun; 16]);
+        let [high, low] = self.begun.to_be_bytes();
+        let mut item = [low; 16];
+        item[0] ^= high;
+        let item = NodeId::from_array(item);
         self.events.push(SinkEvent::Begin(item));
         item
     }

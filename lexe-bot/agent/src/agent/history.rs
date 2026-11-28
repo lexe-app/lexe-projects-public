@@ -274,6 +274,17 @@ pub(super) fn answered(items: &[Item]) -> bool {
     )
 }
 
+/// The model's responses since the user's last message.
+pub(super) fn responses(items: &[Item]) -> usize {
+    let since = items
+        .iter()
+        .rev()
+        .take_while(|item| !matches!(item.payload, Payload::User { .. }));
+    since
+        .filter(|item| matches!(item.payload, Payload::Assistant { .. }))
+        .count()
+}
+
 /// The last summary's text, if the path has one.
 pub(super) fn summary(items: &[Item]) -> Option<&str> {
     let at = helpers::context_start(items).checked_sub(1)?;
@@ -813,6 +824,32 @@ mod test {
         // Were the model asked now, `b` would read as not run.
         let messages = messages(&denied, "");
         assert_eq!(messages[3..], [tool("a", "Denied"), tool("b", NOT_RUN)]);
+    }
+
+    /// The model's responses count from the user's last message, a steer's
+    /// too, through its calls and their approvals.
+    #[test]
+    fn responses_count_from_the_last_message() {
+        let approval = Payload::Approval {
+            call: NodeId::from_array([3; 16]),
+            allow: true,
+            sig: None,
+        };
+        let mut items = vec![
+            item(1, user("Go"), None),
+            item(2, assistant("Reading"), calls(&["a"])),
+            item(3, call_node("a", Some(Gate::Approval)), None),
+            item(4, approval, None),
+            item(5, result("a", "A"), None),
+            item(6, assistant("Again"), calls(&["b"])),
+        ];
+        assert_eq!(responses(&items[..1]), 0);
+        assert_eq!(responses(&items[..5]), 1);
+        assert_eq!(responses(&items), 2);
+        items.push(item(7, user("Also c"), None));
+        assert_eq!(responses(&items), 0);
+        items.push(item(8, assistant("Done"), Some(Entry::default())));
+        assert_eq!(responses(&items), 1);
     }
 
     /// A summary stands for what came before it, and the prompt stays.

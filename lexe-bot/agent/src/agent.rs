@@ -17,6 +17,11 @@
 //! - A message's attachments are put on the computer before the model reads it:
 //!   the path's last message's as the turn starts, and a steer's once its node
 //!   is stored.
+//! - A turn takes at most `AgentHarness::MAX_RESPONSES` responses of the model
+//!   since the user's last message, fewer if nobody attends it. Once it has
+//!   them, it ends before its next model call, with [`HarnessError::Steps`].
+//!   The count is read from the path, so a restart or an approval keeps it, and
+//!   a message starts it again.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -78,6 +83,14 @@ impl AgentHarness {
     of your own. You work with the user's mail and calendar once they \
     connect them, search the web and read its pages, keep and work on files \
     on your computer, run programs there, and run routines on a schedule.";
+    /// The most responses of the model a turn takes since the user's last
+    /// message. It keeps a model that loops, or one that a page, a mail or a
+    /// file talks into looping, from spending the account's allowance in one
+    /// turn.
+    const MAX_RESPONSES: usize = 200;
+    /// As [`Self::MAX_RESPONSES`], for a turn nobody attends, such as a
+    /// routine's run, where nobody is there to stop a loop.
+    const MAX_UNATTENDED_RESPONSES: usize = 100;
     /// The rules after the tools' own.
     const RULES: [&str; 7] = [
         "When asked what you are, say you are lexe.bot and what you can do \
@@ -626,8 +639,17 @@ impl Run<'_> {
 
     /// A model call: compacts the path if it is due, then streams the
     /// response and stores it. If the model refuses the request as too long,
-    /// compacts the path and asks once more.
+    /// compacts the path and asks once more. Fails instead once the model has
+    /// responded as many times as the turn takes.
     async fn step(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
+        let most = match self.unattended {
+            false => AgentHarness::MAX_RESPONSES,
+            true => AgentHarness::MAX_UNATTENDED_RESPONSES,
+        };
+        let responses = history::responses(&self.items);
+        if responses >= most {
+            return Err(HarnessError::Steps(responses));
+        }
         if let Some(end) = self.compact_if_due().await? {
             return Ok(Some(end));
         }

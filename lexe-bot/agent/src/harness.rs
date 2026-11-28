@@ -238,6 +238,10 @@ pub enum HarnessError {
         "The account is out of credit. The Credits page shows how to go on."
     )]
     NoCredit,
+    /// The model responded this many times since the user's last message,
+    /// the most a turn takes.
+    #[error("This turn was stopped after {0} steps. Say continue to go on.")]
+    Steps(usize),
     /// The path's summary failed, for the reason given, which is for logs.
     #[error(
         "This chat got too long and couldn't be summarized. Try again, or \
