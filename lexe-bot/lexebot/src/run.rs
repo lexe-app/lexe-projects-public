@@ -37,6 +37,7 @@ use crate::{
     backend::{
         self, Backend, BackendError, Backoff, Gone, StartFunding, Unreachable,
     },
+    browser,
     connections::{self, ConnectionSource, Connections},
     files::{InFlight, Uploads},
     home::Home,
@@ -621,11 +622,15 @@ impl Running {
             WebSearch::new(server, Arc::new(move || tap.key()))
         });
         let source = connections.clone() as Arc<dyn ConnectionSource>;
+        // Only a cloud home's computer has a browser for the agent.
+        let cloud = matches!(place, Place::Cloud { .. });
+        let browser = cloud.then(browser::tools).unwrap_or_default();
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
-            .chain(web::tools(search))
+            .chain(web::tools(search, cloud))
+            .chain(browser)
             .chain(skills::tools())
             .collect();
         let site = match &place {

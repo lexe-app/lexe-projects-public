@@ -1,0 +1,526 @@
+//! The browser tools against a fake browser, and a real one if named.
+
+use std::{
+    env, fs, os::unix::fs::symlink, path::Path, process, time::Duration,
+};
+
+use axum::{
+    Router,
+    http::{HeaderMap, header},
+    response::Html,
+    routing::get,
+};
+use lexe_bot_agent::{
+    computer::{
+        Computer, ExitStatus, local::LocalComputer, remote::RemoteComputer,
+        server,
+    },
+    test_utils::{ExecOutput, MemoryComputer, RecordingSink, SinkEvent},
+};
+use lexe_bot_core::{
+    ids::NodeId,
+    session::{ComputerState, DeltaField},
+};
+use lexe_byte_array::ByteArray;
+use tokio::{net::TcpListener, time};
+
+use super::*;
+use crate::browser::fake::{FakeBrowser, Site};
+
+const URL: &str = "https://example.com/quokkas";
+/// The most bytes of a page a read takes, in the tests of that bound.
+const MAX_READ: usize = 8 * 1024;
+
+/// The tools, which share a driver, and their computer's fake browser,
+/// whose element 4 is a password field on any page.
+fn tools() -> (BrowserOpen, BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
+    tools_reading(4 << 20)
+}
+
+/// [`tools`], whose reads take at most `max_read` bytes of a page.
+fn tools_reading(
+    max_read: usize,
+) -> (BrowserOpen, BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
+    let (browser, computer) = FakeBrowser::on_computer();
+    browser.set_password(4);
+    let driver = Arc::new(Driver::new(Config {
+        command: "test-browser".to_owned(),
+        display: ":7".to_owned(),
+        max_read,
+    }));
+    let (open, read) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    (open, read, browser, computer)
+}
+
+/// A page titled "Quokkas": its heading, a paragraph for each of `lines`,
+/// and a password field, element 4.
+fn page(lines: &[&str]) -> Site {
+    let paragraphs = (0..lines.len()).map(|i| 10 + i).collect::<Vec<_>>();
+    let mut children = vec![2];
+    children.extend(&paragraphs);
+    children.push(4);
+    let mut nodes = vec![
+        node(1, "RootWebArea", "Quokkas", &children),
+        node(2, "heading", "Quokkas", &[3]),
+        node(3, "StaticText", "Quokkas", &[]),
+        node(4, "textbox", "Password", &[]),
+    ];
+    nodes[1]["properties"] =
+        json!([{ "name": "level", "value": { "value": 1 } }]);
+    nodes[3]["value"] = json!({ "value": FakeBrowser::PASSWORD });
+    for (paragraph, line) in paragraphs.iter().zip(lines) {
+        nodes.push(node(*paragraph, "paragraph", "", &[paragraph + 100]));
+        nodes.push(node(paragraph + 100, "StaticText", line, &[]));
+    }
+    Site {
+        title: "Quokkas".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
+
+/// Serves at [`URL`] a page of frames, each a paragraph of one of `texts`,
+/// whose `iframe`s are named "Frame 0" and on.
+fn serve_frames(browser: &FakeBrowser, texts: &[&str]) {
+    let iframes = (20..20 + texts.len()).collect::<Vec<_>>();
+    let mut nodes = vec![node(1, "RootWebArea", "Frames", &iframes)];
+    for (index, (iframe, text)) in iframes.iter().zip(texts).enumerate() {
+        let name = format!("Frame {index}");
+        nodes.push(node(*iframe, "Iframe", &name, &[]));
+        let tree = json!([
+            node(1, "RootWebArea", "", &[2]),
+            node(2, "paragraph", "", &[3]),
+            node(3, "StaticText", text, &[]),
+        ]);
+        browser.serve_frame(URL, *iframe as i64, tree);
+    }
+    let site = Site {
+        title: "Frames".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(URL, site);
+}
+
+/// Element `id`'s node, `role "name"`, over the nodes `children`.
+fn node(id: usize, role: &str, name: &str, children: &[usize]) -> Value {
+    json!({
+        "nodeId": id.to_string(),
+        "ignored": false,
+        "role": { "value": role },
+        "name": { "value": name },
+        "childIds": children.iter().map(usize::to_string).collect::<Vec<_>>(),
+        "backendDOMNodeId": id,
+    })
+}
+
+/// What `tool` answers for `input`, its JSON or why it failed, and what it
+/// showed as it ran.
+async fn run(
+    tool: &dyn Tool,
+    computer: &dyn Computer,
+    input: Value,
+) -> (Result<Value, String>, String) {
+    let mut sink = RecordingSink::default();
+    let item = NodeId::from_array([1; 16]);
+    let mut cx = ToolContext::new(computer, &mut sink, item);
+    let answer = match tool.run(input, &mut cx).await {
+        Ok(output) => Ok(serde_json::from_str(&output).unwrap()),
+        Err(ToolError::Failed(why)) => Err(why),
+        Err(error) => panic!("{error}"),
+    };
+    drop(cx);
+    let shown = sink.events.iter().filter_map(|event| match event {
+        SinkEvent::Delta(_, DeltaField::ToolOutput, text) =>
+            Some(text.as_str()),
+        _ => None,
+    });
+    (answer, shown.collect())
+}
+
+/// `browser_open` answers the page's address, title and top, framed, and
+/// shows what it does: that it opens the page, and that it starts the
+/// browser the first time.
+#[tokio::test]
+async fn open_answers_the_page_and_its_top() {
+    let (open, _, browser, computer) = tools();
+    browser.serve(URL, page(&["They smile."]));
+
+    let (answer, shown) = run(&open, &*computer, json!({ "url": URL })).await;
+    let text = "# Quokkas\nThey smile.\ntextbox \"Password\" password [e1]";
+    let expected = json!({
+        "url": { "untrusted": URL },
+        "title": { "untrusted": "Quokkas" },
+        "text": { "untrusted": text },
+        "lines": "1-3 of 3",
+    });
+    assert_eq!(answer.unwrap(), expected);
+    assert_eq!(shown, format!("Opening {URL}\nStarting the browser\n"));
+
+    let (_, shown) = run(&open, &*computer, json!({ "url": URL })).await;
+    assert_eq!(shown, format!("Opening {URL}\n"));
+    assert_eq!(browser.starts(), 1);
+}
+
+/// `browser_read` reads the page from a line, finds lines from a line, and
+/// reads what one can act on.
+#[tokio::test]
+async fn read_reads_on_finds_and_narrows() {
+    let (open, reader, browser, computer) = tools();
+    let lines = [
+        "They smile.",
+        "They live on Rottnest.",
+        "Rottnest is small.",
+    ];
+    browser.serve(URL, page(&lines));
+    run(&open, &*computer, json!({ "url": URL }))
+        .await
+        .0
+        .unwrap();
+    let read = |input| run(&reader, &*computer, input);
+
+    let answer = read(json!({ "from": 4.0 })).await.0.unwrap();
+    let text = "Rottnest is small.\ntextbox \"Password\" password [e1]";
+    assert_eq!(answer["text"]["untrusted"], text);
+    assert_eq!(answer["lines"], "4-5 of 5");
+    assert!(answer.get("more").is_none());
+    let past = read(json!({ "from": 6 })).await.0;
+    assert_eq!(past.unwrap_err(), "The page's text has 5 lines");
+
+    let answer = read(json!({ "find": "ROTTNEST" })).await.0.unwrap();
+    let found = "3 (Quokkas): They live on Rottnest.\n\
+                 4 (Quokkas): Rottnest is small.";
+    assert_eq!(answer["text"]["untrusted"], found);
+    assert_eq!(answer["found"], "2 of the page's 5 lines");
+    let answer = read(json!({ "find": "rottnest", "from": 4 })).await;
+    assert_eq!(answer.0.unwrap()["found"], "1 of the page's 5 lines");
+    let answer = read(json!({ "find": "wombat" })).await.0.unwrap();
+    assert_eq!(answer["found"], "None of the page's 5 lines");
+    assert!(answer.get("text").is_none());
+
+    let answer = read(json!({ "view": "actions" })).await.0.unwrap();
+    let actions = "# Quokkas\ntextbox \"Password\" password [e1]";
+    assert_eq!(answer["text"]["untrusted"], actions);
+}
+
+/// A page longer than a call's answer comes a part at a time, each within
+/// the bound of `read`'s, and saying where the next starts; `browser_open`
+/// answers only its top.
+#[tokio::test]
+async fn a_long_page_is_cut_within_the_bound() {
+    let (open, read, browser, computer) = tools();
+    let line = "Quokkas smile \"a lot\". ".repeat(4);
+    let lines = vec![line.as_str(); 3000];
+    browser.serve(URL, page(&lines));
+
+    let input = json!({ "url": URL });
+    let top = run(&open, &*computer, input).await.0.unwrap();
+    let top_text = top["text"]["untrusted"].as_str().unwrap();
+    let escaped = serde_json::to_string(top_text).unwrap().len();
+    assert!(escaped <= BrowserOpen::TOP_BYTES, "{escaped}");
+
+    let mut from = 1;
+    let mut parts = 0;
+    while from <= 3002 {
+        let input = json!({ "from": from });
+        let (answer, _) = run(&read, &*computer, input).await;
+        let answer = answer.unwrap();
+        let len = answer.to_string().len();
+        assert!(len <= truncate::MAX_BYTES, "{len}");
+        let lines = answer["lines"].as_str().unwrap();
+        let (shown, total) = lines.split_once(" of ").unwrap();
+        assert_eq!(total, "3002");
+        let (first, last) = shown.split_once('-').unwrap();
+        assert_eq!(first, from.to_string());
+        from = last.parse::<usize>().unwrap() + 1;
+        let more = answer.get("more").and_then(Value::as_str);
+        let next = format!("Use browser_read with from={from} to read on.");
+        assert_eq!(more, (from <= 3002).then_some(next.as_str()));
+        parts += 1;
+    }
+    assert!(parts > 2, "{parts}");
+}
+
+/// Only an http or https address opens, and the browser isn't started for
+/// any other.
+#[tokio::test]
+async fn only_a_web_address_opens() {
+    let (open, _, browser, computer) = tools();
+    for url in ["file:///etc/passwd", "javascript:alert(1)", "example.com"] {
+        let (answer, _) = run(&open, &*computer, json!({ "url": url })).await;
+        let why = "browser_open opens only http and https addresses";
+        assert_eq!(answer.unwrap_err(), why, "{url}");
+    }
+    assert_eq!(browser.starts(), 0);
+    assert!(computer.execs().is_empty());
+}
+
+/// A PDF, a download and a browser that can't start each say so, in
+/// words, as a failure.
+#[tokio::test]
+async fn what_isnt_a_page_says_so() {
+    let (open, _, browser, computer) = tools();
+    browser.serve_pdf(URL);
+    browser.serve_download("https://example.com/report");
+
+    let (answer, _) = run(&open, &*computer, json!({ "url": URL })).await;
+    let why = answer.unwrap_err();
+    assert!(why.starts_with("The page is a PDF"), "{why}");
+    let input = json!({ "url": "https://example.com/report" });
+    let (answer, _) = run(&open, &*computer, input).await;
+    let why = answer.unwrap_err();
+    assert!(why.starts_with("The address is a download"), "{why}");
+
+    let (open, _, _, computer) = tools();
+    computer.on_exec(|_| ExecOutput {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        status: ExitStatus::Code(127),
+    });
+    let (answer, shown) = run(&open, &*computer, json!({ "url": URL })).await;
+    let why = "The browser, test-browser, isn't installed on this computer";
+    assert_eq!(answer.unwrap_err(), why);
+    assert_eq!(shown, format!("Opening {URL}\nStarting the browser\n"));
+}
+
+/// A password field's value never shows, even where the page's tree holds
+/// it.
+#[tokio::test]
+async fn a_passwords_value_never_shows() {
+    let (open, read, browser, computer) = tools();
+    browser.serve(URL, page(&["Sign in."]));
+
+    let (opened, _) = run(&open, &*computer, json!({ "url": URL })).await;
+    let (read, _) = run(&read, &*computer, json!({})).await;
+    for answer in [opened.unwrap(), read.unwrap()] {
+        let text = answer.to_string();
+        assert!(!text.contains(FakeBrowser::PASSWORD), "{text}");
+        assert!(text.contains("textbox \\\"Password\\\" password [e1]"));
+    }
+}
+
+/// A password field stays hidden once the page makes it plain, as its
+/// "Show password" does.
+#[tokio::test]
+async fn a_password_made_plain_stays_hidden() {
+    let (open, read, browser, computer) = tools();
+    browser.serve(URL, page(&["Sign in."]));
+    let input = json!({ "url": URL });
+    run(&open, &*computer, input).await.0.unwrap();
+
+    browser.show_password(4);
+    let text = run(&read, &*computer, json!({})).await.0.unwrap();
+    let text = text.to_string();
+    assert!(!text.contains(FakeBrowser::PASSWORD), "{text}");
+    assert!(text.contains("textbox \\\"Password\\\" password [e1]"));
+}
+
+/// The frames that come after the read's bound is spent each show as a line
+/// that says so, under their `iframe`.
+#[tokio::test]
+async fn frames_past_the_bound_together_are_left_out() {
+    let (open, _, browser, computer) = tools_reading(MAX_READ);
+    let text = "Quokkas smile. ".repeat(200);
+    serve_frames(&browser, &[&text, &text, &text]);
+
+    let input = json!({ "url": URL });
+    let answer = run(&open, &*computer, input).await.0.unwrap();
+    let lines = answer["text"]["untrusted"].as_str().unwrap();
+    for index in [0, 1] {
+        let frame = format!("frame \"Frame {index}\"\n  Quokkas smile.");
+        assert!(lines.contains(&frame), "{lines}");
+    }
+    let left_out = "frame \"Frame 2\"\n  This frame is too large to read.";
+    assert!(lines.ends_with(left_out), "{lines}");
+}
+
+/// A frame alone past the read's bound, which ends the browser's
+/// connection, shows as a line that says so.
+#[tokio::test]
+async fn a_frame_past_the_bound_alone_is_left_out() {
+    let (open, _, browser, computer) = tools_reading(MAX_READ);
+    serve_frames(&browser, &[&"Quokkas smile. ".repeat(700)]);
+
+    let input = json!({ "url": URL });
+    let answer = run(&open, &*computer, input).await.0.unwrap();
+    let left_out = "frame \"Frame 0\"\n  This frame is too large to read.";
+    assert_eq!(answer["text"]["untrusted"], left_out);
+}
+
+/// A page whose main frame alone is past the read's bound isn't read.
+#[tokio::test]
+async fn a_page_past_the_bound_fails() {
+    let (open, _, browser, computer) = tools_reading(MAX_READ);
+    browser.serve(URL, page(&[&"Quokkas smile. ".repeat(700)]));
+
+    let input = json!({ "url": URL });
+    let error = run(&open, &*computer, input).await.0.unwrap_err();
+    assert!(error.starts_with("The page is too large"), "{error}");
+}
+
+/// Both tools only read, so neither waits for approval in any mode.
+#[test]
+fn neither_tool_asks() {
+    let (open, read, _, _) = tools();
+    for tool in [&open as &dyn Tool, &read] {
+        for mode in [Mode::Ask, Mode::Auto, Mode::Unknown] {
+            assert_eq!(tool.gate(mode, &json!({ "url": URL })), None);
+        }
+    }
+}
+
+/// The tools on a real browser, through the tool server as on a cloud home.
+/// `LEXEBOT_BROWSER` names the browser's command, and
+/// `LEXEBOT_BROWSER_DISPLAY` its display ([`Config::from_env`]). The test
+/// reads pages served here, then kills the browser as the computer's sleep
+/// does and renames the computer in the browser's lock. The next call starts
+/// the browser again, with its tab and its cookies.
+#[tokio::test]
+#[ignore]
+async fn a_real_browser_opens_and_reads() {
+    if env::var(Config::COMMAND_VAR).is_err() {
+        let var = Config::COMMAND_VAR;
+        println!("Skipped: {var} names no browser");
+        return;
+    }
+    let site = serve_pages().await;
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let local = LocalComputer::new(home.path().to_owned());
+    tokio::spawn(server::serve(listener, Arc::new(local)));
+    let computer = RemoteComputer::new(addr, ComputerState::Ready);
+    let driver = Arc::new(Driver::new(Config::from_env()));
+    let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let open = |path: &str| {
+        let input = json!({ "url": format!("{site}{path}") });
+        run(&opener, &computer, input)
+    };
+    let read = |input| run(&reader, &computer, input);
+    let text = |answer: &Value| {
+        let text = answer["text"]["untrusted"].as_str();
+        text.unwrap_or_default().to_owned()
+    };
+
+    // A long page: its top, a find, and the rest from where the top ends.
+    let (top, shown) = open("/article").await;
+    let top = top.unwrap();
+    assert!(shown.ends_with("Starting the browser\n"), "{shown}");
+    assert_eq!(top["title"]["untrusted"], "Quokkas");
+    let lines = top["lines"].as_str().unwrap();
+    let (top_lines, total) = lines.split_once(" of ").unwrap();
+    let (_, last) = top_lines.split_once('-').unwrap();
+    let next = last.parse::<usize>().unwrap() + 1;
+    let found = read(json!({ "find": "NEEDLE" })).await.0.unwrap();
+    let one = format!("1 of the page's {total} lines");
+    assert_eq!(found["found"], one, "{found}");
+    assert!(text(&found).contains("The needle: quokkas smile."));
+    let (rest, shown) = read(json!({ "from": next })).await;
+    let rest = rest.unwrap();
+    assert_eq!(rest["lines"], format!("{next}-{total} of {total}"));
+    assert!(shown.is_empty(), "{shown}");
+
+    // A page that its JavaScript writes, which `read_page` reads as empty.
+    let app = open("/app").await.0.unwrap();
+    assert!(text(&app).contains("# Written by JavaScript"), "{app}");
+    assert!(text(&app).contains("button \"Go\" [e"), "{app}");
+
+    // A sign-in page, with a frame of its own site and one of another.
+    let signin = open("/signin").await.0.unwrap();
+    let signin = text(&signin);
+    assert!(signin.contains("A frame of this site."), "{signin}");
+    assert!(signin.contains("A frame of another site."), "{signin}");
+    assert!(signin.contains("textbox \"Password\" password"), "{signin}");
+    assert!(!signin.contains(FakeBrowser::PASSWORD), "{signin}");
+    assert!(signin.contains("button \"Show password\""), "{signin}");
+
+    let download = open("/download").await.0.unwrap_err();
+    assert!(
+        download.starts_with("The address is a download"),
+        "{download}"
+    );
+
+    // The browser keeps its tabs and cookies on disk within half a minute.
+    time::sleep(Duration::from_secs(35)).await;
+    // By then the page has made its password field plain.
+    let shown = read(json!({ "find": "Password" })).await.0.unwrap();
+    assert!(text(&shown).contains("textbox \"Password\" password"));
+    assert!(
+        !shown.to_string().contains(FakeBrowser::PASSWORD),
+        "{shown}"
+    );
+    let lock = home.path().join(Driver::DIR).join("browser/SingletonLock");
+    let pid = holder(&lock);
+    let killed = process::Command::new("kill").args(["-9", &pid]).status();
+    assert!(killed.unwrap().success());
+    fs::remove_file(&lock).unwrap();
+    symlink(format!("desktop-{pid}"), &lock).unwrap();
+
+    let (restored, shown) = read(json!({ "view": "actions" })).await;
+    assert!(shown.ends_with("Starting the browser\n"), "{shown}");
+    let restored = restored.unwrap();
+    let url = format!("{site}/signin");
+    assert_eq!(restored["url"]["untrusted"], url, "{restored}");
+    let whoami = open("/whoami").await.0.unwrap();
+    assert!(text(&whoami).contains("Signed in as quokka"), "{whoami}");
+
+    let pid = holder(&lock);
+    let _ = process::Command::new("kill").arg(&pid).status();
+}
+
+/// Serves the real browser's pages, at the address it answers.
+async fn serve_pages() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // The same server, as another site, whose frame another process shows.
+    let other = format!("http://localhost:{port}");
+    let mut article = "<title>Quokkas</title><h1>Quokkas</h1>".to_owned();
+    // Longer than `browser_open`'s top, with the needle past it.
+    for i in 1..=1000 {
+        article += &match i {
+            900 => "<p>The needle: quokkas smile.</p>".to_owned(),
+            i => format!("<p>Paragraph {i}, of quokkas and islands.</p>"),
+        };
+    }
+    let app = "<title>App</title><div id=app></div><script>\
+               document.getElementById('app').innerHTML = \
+               '<h1>Written by JavaScript</h1><button>Go</button>'</script>";
+    let signin = format!(
+        "<title>Sign in</title><h1>Sign in</h1><form id=form>\
+         <label>Email <input type=email name=email></label>\
+         <label>Password <input type=password name=password value={}>\
+         </label><button>Sign in</button></form>\
+         <button id=show onclick=\"form.password.type = 'text'\">\
+         Show password</button>\
+         <script>setTimeout(() => show.click(), 10000)</script>\
+         <iframe src=/near></iframe><iframe src={other}/far></iframe>",
+        FakeBrowser::PASSWORD,
+    );
+    let cookie = [(header::SET_COOKIE, "user=quokka; Max-Age=3600")];
+    let attachment = [(header::CONTENT_DISPOSITION, "attachment")];
+    let router = Router::new()
+        .route("/article", get(Html(article)))
+        .route("/app", get(Html(app)))
+        .route("/signin", get((cookie, Html(signin))))
+        .route("/near", get(Html("<p>A frame of this site.</p>")))
+        .route("/far", get(Html("<p>A frame of another site.</p>")))
+        .route("/download", get((attachment, "notes")))
+        .route(
+            "/whoami",
+            get(|headers: HeaderMap| async move {
+                let cookie = headers.get(header::COOKIE);
+                let cookie = cookie.and_then(|c| c.to_str().ok());
+                match cookie.is_some_and(|c| c.contains("user=quokka")) {
+                    true => Html("<p>Signed in as quokka</p>"),
+                    false => Html("<p>Signed out</p>"),
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// The process that `lock`, the profile's, names as its holder.
+fn holder(lock: &Path) -> String {
+    let target = fs::read_link(lock).unwrap();
+    let target = target.to_str().unwrap();
+    target.rsplit_once('-').unwrap().1.to_owned()
+}

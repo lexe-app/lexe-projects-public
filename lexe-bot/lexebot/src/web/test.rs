@@ -145,7 +145,7 @@ impl Answer {
 
     /// What `read_page` makes of it: the result's JSON, or why it failed.
     async fn read(self, input: Value) -> Result<Value, String> {
-        run(&ReadPage, &self.computer(), input).await
+        run(&ReadPage::default(), &self.computer(), input).await
     }
 }
 
@@ -363,7 +363,7 @@ async fn a_search_without_its_proxy_says_so() {
 async fn a_page_reads_as_text_with_its_title_and_links() {
     let computer = Answer::page("text/html; charset=utf-8", PAGE).computer();
     let input = json!({ "url": URL });
-    let read = run(&ReadPage, &computer, input).await.unwrap();
+    let read = run(&ReadPage::default(), &computer, input).await.unwrap();
 
     let text = "Quokkas\n\
         They live on Rottnest (https://example.com/islands/rottnest), and \
@@ -402,6 +402,12 @@ async fn a_page_reads_as_text_with_its_title_and_links() {
         "empty": ReadPage::NO_TEXT,
     });
     assert_eq!(read.unwrap(), expected);
+
+    // A home with the browser points to it.
+    let computer = Answer::page("text/html", app).computer();
+    let input = json!({ "url": URL });
+    let read = run(&ReadPage { browser: true }, &computer, input).await;
+    assert_eq!(read.unwrap()["empty"], ReadPage::NO_TEXT_BROWSER);
 }
 
 /// A page longer than the tools' limit comes a part at a time, each saying
@@ -492,7 +498,8 @@ async fn only_web_addresses_are_read() {
         "example.com",
         "-K/etc/passwd",
     ] {
-        let read = run(&ReadPage, &computer, json!({ "url": url })).await;
+        let read =
+            run(&ReadPage::default(), &computer, json!({ "url": url })).await;
         let why = "read_page reads only http and https addresses";
         assert_eq!(read.unwrap_err(), why, "{url}");
     }
@@ -534,7 +541,8 @@ async fn a_failed_fetch_says_why() {
 async fn a_fetch_whose_runner_failed_says_so() {
     let computer = Answer::page("text/html", "<p>Hi</p>").computer();
     computer.lose_exits(true);
-    let read = run(&ReadPage, &computer, json!({ "url": URL })).await;
+    let read =
+        run(&ReadPage::default(), &computer, json!({ "url": URL })).await;
     let failed = "The command's runner failed; its exit status is unknown.";
     assert_eq!(read.unwrap_err(), failed);
 }
@@ -561,7 +569,7 @@ async fn without_curl_read_page_says_so() {
     let computer = MemoryComputer::new(ComputerState::Ready);
     let missing = "Can't run curl: No such file or directory (os error 2)";
     computer.refuse_execs(Some(ComputerError::Other(missing.to_owned())));
-    let why = run(&ReadPage, &computer, json!({ "url": URL }))
+    let why = run(&ReadPage::default(), &computer, json!({ "url": URL }))
         .await
         .unwrap_err();
     assert!(why.contains(missing), "{why}");
@@ -571,7 +579,9 @@ async fn without_curl_read_page_says_so() {
     let mut sink = RecordingSink::default();
     let item = NodeId::from_array([1; 16]);
     let mut cx = ToolContext::new(&computer, &mut sink, item);
-    let read = ReadPage.run(json!({ "url": URL }), &mut cx).await;
+    let read = ReadPage::default()
+        .run(json!({ "url": URL }), &mut cx)
+        .await;
     assert!(matches!(
         read,
         Err(ToolError::Computer(ComputerError::Unavailable))
@@ -582,7 +592,7 @@ async fn without_curl_read_page_says_so() {
 #[tokio::test]
 async fn neither_tool_asks() {
     let (search, _fake) = web_search().await;
-    let tools = [&search as &dyn Tool, &ReadPage];
+    let tools = [&search as &dyn Tool, &ReadPage::default()];
     let names = tools.iter().map(|tool| tool.name()).collect::<Vec<_>>();
     assert_eq!(names, ["web_search", "read_page"]);
     for tool in tools {
@@ -602,7 +612,10 @@ async fn the_prompt_distrusts_pages_and_cites_them() {
     let connections = Arc::new(FakeConnections::new("http://127.0.0.1:1"));
     let tools = connections::tools::tools(connections)
         .into_iter()
-        .chain([Arc::new(search) as Arc<dyn Tool>, Arc::new(ReadPage)])
+        .chain([
+            Arc::new(search) as Arc<dyn Tool>,
+            Arc::new(ReadPage::default()),
+        ])
         .collect();
     let provider = Arc::new(OpenAi::new("http://127.0.0.1:1/v1", None));
     let harness = AgentHarness::new(provider, tools, agent::models(&[], &[]));
@@ -640,7 +653,7 @@ async fn curl_reads_a_local_site() {
     let computer = LocalComputer::new(temp.path().to_owned());
     let read = async |path: &str| {
         let input = json!({ "url": format!("http://{addr}{path}") });
-        run(&ReadPage, &computer, input).await
+        run(&ReadPage::default(), &computer, input).await
     };
 
     let page = read("/old").await.unwrap();
@@ -661,7 +674,9 @@ async fn curl_reads_a_local_site() {
     let closed_addr = closed.local_addr().unwrap();
     drop(closed);
     let input = json!({ "url": format!("http://{closed_addr}/") });
-    let refused = run(&ReadPage, &computer, input).await.unwrap_err();
+    let refused = run(&ReadPage::default(), &computer, input)
+        .await
+        .unwrap_err();
     assert!(
         refused.starts_with("Couldn't fetch the page: curl: (7)"),
         "{refused}"

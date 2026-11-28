@@ -23,10 +23,14 @@ pub mod search;
 #[cfg(test)]
 mod test;
 
-/// The web tools, `web_search` among them if given `search`.
-pub fn tools(search: Option<search::WebSearch>) -> Vec<Arc<dyn Tool>> {
+/// The web tools, `web_search` among them if given `search`. `browser` says
+/// whether the home has the browser's tools, which `read_page` points to.
+pub fn tools(
+    search: Option<search::WebSearch>,
+    browser: bool,
+) -> Vec<Arc<dyn Tool>> {
     let search = search.map(|search| Arc::new(search) as Arc<dyn Tool>);
-    let read_page = Arc::new(ReadPage) as Arc<dyn Tool>;
+    let read_page = Arc::new(ReadPage { browser }) as Arc<dyn Tool>;
     search.into_iter().chain([read_page]).collect()
 }
 
@@ -35,7 +39,12 @@ pub fn tools(search: Option<search::WebSearch>) -> Vec<Arc<dyn Tool>> {
 const GUIDELINES: &[&str] = &[untrusted::GUIDELINE];
 
 /// Reads a web page, which curl fetches on the computer, as text.
-pub(crate) struct ReadPage;
+#[derive(Default)]
+pub(crate) struct ReadPage {
+    /// Whether the home has `browser_open`, which runs the JavaScript that
+    /// `read_page` doesn't.
+    browser: bool,
+}
 
 #[derive(Deserialize)]
 struct ReadInput {
@@ -66,9 +75,13 @@ impl ReadPage {
     const WRITE_OUT: &str = "%{stderr}\n@read_page\n%{http_code}\n\
                              %{num_redirects}\n%{content_type}\n\
                              %{url_effective}\n";
-    /// What a page that shows no text says.
+    /// What a page that shows no text says, on a home without the browser
+    /// and on one with it.
     const NO_TEXT: &str = "The page shows no text without JavaScript, which \
                            read_page doesn't run.";
+    const NO_TEXT_BROWSER: &str = "The page shows no text without \
+                                   JavaScript, which read_page doesn't run \
+                                   but browser_open does.";
     /// What a file that isn't a page says.
     const UNREAD: &str = "read_page reads only web pages and text. The shell \
                           can download this, with `curl -LO <url>`, for a \
@@ -102,7 +115,13 @@ impl ReadPage {
                 ))),
         };
         let fetched = Fetched::read(stream).await.map_err(ToolError::Failed)?;
-        fetched.page(&url, input.from).map_err(ToolError::Failed)
+        let no_text = match self.browser {
+            true => Self::NO_TEXT_BROWSER,
+            false => Self::NO_TEXT,
+        };
+        fetched
+            .page(&url, input.from, no_text)
+            .map_err(ToolError::Failed)
     }
 
     /// The command that fetches `url`: curl, following at most
@@ -289,8 +308,13 @@ impl Fetched {
     }
 
     /// The page at `url` as the model reads it, from its line `from` on, or
-    /// why it can't be read.
-    fn page(self, url: &Url, from: Option<f64>) -> Result<String, String> {
+    /// why it can't be read: `no_text` if it shows none.
+    fn page(
+        self,
+        url: &Url,
+        from: Option<f64>,
+        no_text: &str,
+    ) -> Result<String, String> {
         // curl's exit codes for a file over `--max-filesize`, and for its
         // timeout.
         const TOO_LONG: ExitStatus = ExitStatus::Code(63);
@@ -357,7 +381,7 @@ impl Fetched {
             read["title"] = untrusted::short(title);
         }
         if page.text.trim().is_empty() {
-            read["empty"] = json!(ReadPage::NO_TEXT);
+            read["empty"] = json!(no_text);
             return Ok(read.to_string());
         }
         helpers::add_lines(&mut read, &page.text, from)?;

@@ -862,7 +862,7 @@ mod test {
             sandbox: Sandbox::Off("Off for the test".to_owned()),
             env: Vec::new(),
         };
-        let read_page = Arc::new(ReadPage) as Arc<dyn Tool>;
+        let read_page = Arc::new(ReadPage::default()) as Arc<dyn Tool>;
         let tools = tools::builtin().into_iter().chain([read_page]);
         let mut running = Vec::new();
         for tool in machine_tools(temp.path(), &walls, tools) {

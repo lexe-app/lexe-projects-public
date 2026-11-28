@@ -123,7 +123,7 @@ impl Driver {
     const START_SECS: u64 = 60;
     /// The browser's directory in the agent's home directory, which holds
     /// its profile, `browser`, and its log, `browser.log`.
-    const DIR: &str = ".local/share/lexe-bot";
+    pub(super) const DIR: &str = ".local/share/lexe-bot";
     const PORT_FILE: &str = ".local/share/lexe-bot/browser/DevToolsActivePort";
     const LOG: &str = ".local/share/lexe-bot/browser.log";
     /// The browser's flags, beside its profile.

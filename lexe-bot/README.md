@@ -22,8 +22,9 @@ The private side (control plane, web client, app, docs) is in
   - the tools it calls (`read`, `shell`, `edit`, `write`, `search`, `list`,
     and `ask_user`, which asks the user to choose and ends the turn), behind
     a `Tool` trait that `lexebot` implements for its own: mail and calendar,
-    routines, memory, skills (`read_skill`), and the web (`web_search`,
-    `read_page`);
+    routines, memory, skills (`read_skill`), the web (`web_search`,
+    `read_page`), and a cloud home's browser (`browser_open`,
+    `browser_read`);
   - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
     tool server (`serve`) that runs inside a cloud home's container.
 
