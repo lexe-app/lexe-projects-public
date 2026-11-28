@@ -1,0 +1,184 @@
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::io::DuplexStream;
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        handshake::server::{ErrorResponse, Request, Response},
+    },
+};
+
+use super::*;
+
+/// `Browser.getVersion`, a command the tests send.
+#[derive(Serialize)]
+struct GetVersion {}
+
+#[derive(Debug, Deserialize)]
+struct Version {
+    product: String,
+}
+
+impl Command for GetVersion {
+    const METHOD: &'static str = "Browser.getVersion";
+    type Returns = Version;
+}
+
+#[tokio::test]
+async fn a_command_gets_its_answer_and_an_event_its_listener() {
+    let (cdp, mut browser) = connected().await;
+    let mut events = cdp.events();
+    let session = SessionId("s1".to_owned());
+
+    let navigate = page::Navigate {
+        url: "https://example.com/".to_owned(),
+    };
+    let browser_side = async {
+        let command = browser.command().await;
+        assert_eq!(command["method"], "Page.navigate");
+        assert_eq!(command["sessionId"], "s1");
+        assert_eq!(command["params"], json!({ "url": "https://example.com/" }));
+        let params = json!({
+            "frameId": "f", "loaderId": "l", "name": "load", "timestamp": 1.5,
+        });
+        let event = json!({
+            "method": "Page.lifecycleEvent",
+            "sessionId": "s1",
+            "params": params,
+        });
+        browser.send(event).await;
+        let result = json!({ "frameId": "f", "loaderId": "l" });
+        browser
+            .send(json!({ "id": command["id"], "result": result }))
+            .await;
+    };
+    let (navigated, ()) =
+        tokio::join!(cdp.call(Some(&session), &navigate), browser_side);
+    let navigated = navigated.unwrap();
+    assert_eq!(navigated.loader_id, Some(page::LoaderId("l".to_owned())));
+    assert!(!navigated.is_download);
+
+    let event = events.next().await.unwrap();
+    assert!(event.parse::<page::LifecycleEvent>(None).is_none());
+    let lifecycle = event.parse::<page::LifecycleEvent>(Some(&session));
+    assert_eq!(lifecycle.unwrap().name, "load");
+}
+
+#[tokio::test]
+async fn a_refusal_or_an_unreadable_answer_fails_the_command() {
+    let (cdp, mut browser) = connected().await;
+
+    let browser_side = async {
+        let command = browser.command().await;
+        assert!(command.get("sessionId").is_none());
+        let error =
+            json!({ "code": -32601, "message": "'Foo.bar' wasn't found" });
+        browser
+            .send(json!({ "id": command["id"], "error": error }))
+            .await;
+        let command = browser.command().await;
+        let result = json!({ "product": 7 });
+        browser
+            .send(json!({ "id": command["id"], "result": result }))
+            .await;
+    };
+    let calls = async {
+        let refused = cdp.call(None, &GetVersion {}).await;
+        (refused, cdp.call(None, &GetVersion {}).await)
+    };
+    let ((refused, unreadable), ()) = tokio::join!(calls, browser_side);
+    let Err(CdpError::Refused { method, message }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(method, "Browser.getVersion");
+    assert_eq!(message, "'Foo.bar' wasn't found");
+    assert!(matches!(unreadable, Err(CdpError::Unreadable { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_command_times_out() {
+    let (cdp, mut browser) = connected().await;
+
+    let browser_side = async {
+        let late = browser.command().await;
+        let command = browser.command().await;
+        // The answer to the command that timed out goes unread.
+        let result = json!({ "product": "late" });
+        browser
+            .send(json!({ "id": late["id"], "result": result }))
+            .await;
+        let result = json!({ "product": "Chrome/142" });
+        browser
+            .send(json!({ "id": command["id"], "result": result }))
+            .await;
+    };
+    let calls = async {
+        let timed_out = cdp.call(None, &GetVersion {}).await;
+        (timed_out, cdp.call(None, &GetVersion {}).await)
+    };
+    let ((timed_out, answered), ()) = tokio::join!(calls, browser_side);
+    assert!(matches!(
+        timed_out,
+        Err(CdpError::Timeout("Browser.getVersion"))
+    ));
+    assert_eq!(answered.unwrap().product, "Chrome/142");
+}
+
+#[tokio::test]
+async fn a_dead_stream_ends_every_wait() {
+    let (cdp, mut browser) = connected().await;
+    let mut events = cdp.events();
+
+    // The browser dies with a command unanswered.
+    let browser_side = async move {
+        browser.command().await;
+        drop(browser);
+    };
+    let (answer, ()) =
+        tokio::join!(cdp.call(None, &GetVersion {}), browser_side);
+    assert!(matches!(answer, Err(CdpError::Closed)));
+
+    assert!(cdp.is_closed());
+    assert!(events.next().await.is_none());
+    let answer = cdp.call(None, &GetVersion {}).await;
+    assert!(matches!(answer, Err(CdpError::Closed)));
+}
+
+/// A [`Cdp`] connected to a browser the test plays.
+async fn connected() -> (Cdp, FakeBrowser) {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let path = "/devtools/browser/b1";
+    // The handshake's callback answers a refusal as its error.
+    #[allow(clippy::result_large_err)]
+    let check = |request: &Request, response: Response| {
+        assert_eq!(request.uri().path(), path);
+        // Chromium refuses an `Origin` it wasn't told to take.
+        assert!(request.headers().get("origin").is_none());
+        Ok::<_, ErrorResponse>(response)
+    };
+    let (cdp, socket) = tokio::join!(
+        Cdp::open(Box::new(client), 9222, path),
+        tokio_tungstenite::accept_hdr_async(server, check),
+    );
+    (cdp.unwrap(), FakeBrowser(socket.unwrap()))
+}
+
+/// The far end of a [`Cdp`].
+struct FakeBrowser(WebSocketStream<DuplexStream>);
+
+impl FakeBrowser {
+    /// The next command, as JSON.
+    async fn command(&mut self) -> Value {
+        loop {
+            if let Message::Text(text) = self.0.next().await.unwrap().unwrap() {
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
+    }
+
+    async fn send(&mut self, message: Value) {
+        let message = Message::text(message.to_string());
+        self.0.send(message).await.unwrap();
+    }
+}

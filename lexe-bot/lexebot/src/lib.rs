@@ -24,6 +24,9 @@
 pub mod agent;
 mod agent_memory;
 mod backend;
+// TODO(ai): Remove the allow once the browser tools use it.
+#[allow(dead_code)]
+mod browser;
 pub mod cli;
 pub mod connections;
 mod cron;

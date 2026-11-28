@@ -54,7 +54,7 @@ rustls = { workspace = true }
 secrecy = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 tar = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
