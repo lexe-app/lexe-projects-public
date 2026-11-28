@@ -33,7 +33,7 @@ use futures_util::{
 use lexe_bot_core::{
     api::{
         AuthRequest, AuthResponse, BotErrorKind, HomeStatus, ModelsResponse,
-        SignedPayload, SignedRequest,
+        SignedPayload, SignedRequest, WakeTimings,
     },
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
@@ -131,6 +131,9 @@ struct Shared {
     /// The cloud homes whose start failed, which show why until a wake or
     /// their session opens.
     failed_starts: BTreeSet<HomeId>,
+    /// The cloud homes' wakes not reported yet, each by when it began, in
+    /// unix milliseconds, with its steps so far.
+    timed_wakes: BTreeMap<HomeId, (u64, WakeTimings)>,
     /// Each cloud home's tenant follower, by the token it holds while it is
     /// the home's one.
     following: BTreeMap<HomeId, Arc<()>>,

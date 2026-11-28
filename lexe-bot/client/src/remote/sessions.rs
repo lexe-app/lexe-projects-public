@@ -731,6 +731,8 @@ impl Ctx {
                         let mut shared = self.lock();
                         shared.starting.remove(&home);
                         shared.failed_starts.remove(&home);
+                        drop(shared);
+                        self.time_wake(home, |t| &mut t.joined_ms);
                     }
                     useful = true;
                     let event = session.recv(&message).map_err(|e| {
@@ -752,6 +754,11 @@ impl Ctx {
                         if delta && !streamed {
                             streamed = true;
                             tracing::info!("First words from home {home}");
+                            self.time_wake(home, |t| &mut t.first_delta_ms);
+                            self.report_wake(home);
+                        }
+                        if opened {
+                            self.time_open(home);
                         }
                         self.on_event(home, &mut session, event);
                         // A start over asked while the session was closed.

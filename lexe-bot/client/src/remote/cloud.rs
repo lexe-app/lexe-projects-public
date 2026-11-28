@@ -16,11 +16,12 @@ use std::{
 
 use dcap_qvl::QuoteCollateralV3;
 use der::Decode;
-use futures_util::{FutureExt, future};
+use futures_util::{FutureExt, TryFutureExt, future};
 use lexe_bot_core::{
     api::{
         BotErrorKind, DesktopState, Empty, HomeConfig, HomeStatus,
-        PlacedDesktop, PutDesktopRequest, WakeResponse,
+        PlacedDesktop, PutDesktopRequest, StartTimings, WakeResponse,
+        WakeTimings,
     },
     ids::HomeId,
 };
@@ -159,6 +160,12 @@ impl Ctx {
     const PLACEMENT_EARLY: Duration = Duration::from_secs(10);
     const PLACEMENT_POLL_EARLY: Duration = Duration::from_millis(500);
     const PLACEMENT_POLL: Duration = Duration::from_secs(2);
+    /// How long a wake's report waits, once its session opens, for the
+    /// session's first delta.
+    pub(super) const FIRST_DELTA_WAIT: Duration = match cfg!(test) {
+        true => Duration::from_millis(300),
+        false => Duration::from_secs(30),
+    };
     /// How often a provisioned tenant is read until its disk is open, and
     /// for how long at most.
     const FOLLOW_POLL: Duration = match cfg!(test) {
@@ -192,6 +199,11 @@ impl Ctx {
             let woken = self.wake_cloud(home, make).await;
             let asked = self.lock().waking.remove(&home).flatten();
             let done = matches!(woken, Ok(Woken::Up) | Err(TaskError::Stopped));
+            // A wake that got the home up is reported once its session's
+            // steps are timed.
+            if !matches!(woken, Ok(Woken::Up)) {
+                self.report_wake(home);
+            }
             self.end_wake(home, make, woken).await;
 
             let again = asked.filter(|&asked| !done && !left(asked));
@@ -345,6 +357,8 @@ impl Ctx {
             return Ok(Woken::Up);
         }
         let step = |step| self.wake_step(home, step, began);
+        let timed = (began, WakeTimings::default());
+        self.lock().timed_wakes.insert(home, timed);
 
         // The session opens now, and the relay holds it until `lexebot`
         // joins, so it opens once `lexebot` is up.
@@ -358,11 +372,17 @@ impl Ctx {
         let post = || {
             self.bot
                 .post::<_, WakeResponse>(&path, &Empty {}, Some(&token))
+                .inspect_ok(|_| self.time_wake(home, |t| &mut t.answered_ms))
         };
         let wake = async || -> Result<WakeResponse, TaskError> {
             // lexe.cloud's token, which all that follows needs, is asked for
             // beside the wake. A failed ask fails where it is next needed.
-            let warm = self.cloud_token().map(|_| Ok(()));
+            let warm = self.cloud_token().map(|token| {
+                if token.is_ok() {
+                    self.time_wake(home, |t| &mut t.cloud_token_ms);
+                }
+                Ok(())
+            });
             let posted = future::try_join(post(), warm).await;
             match posted.map(|(status, ())| status) {
                 // A stale status hid that it has no computer, so read it
@@ -408,6 +428,7 @@ impl Ctx {
                 }
             },
         };
+        self.time_wake(home, |t| &mut t.host_ready_ms);
         if self.is_online(home) {
             return Ok(Woken::Up);
         }
@@ -426,9 +447,12 @@ impl Ctx {
             data_disk_id: placed.data_disk_id,
             nonce: Nonce::new(SysRng::new().gen_bytes()),
         };
+        let provision_key = self
+            .provision_key(&key_request)
+            .inspect_ok(|_| self.time_wake(home, |t| &mut t.provision_key_ms));
         let (host_reads, dropper) = future::abortable(future::try_join(
-            self.verify_host(instance, key_request.nonce),
-            self.provision_key(&key_request),
+            self.verify_host(home, instance, key_request.nonce),
+            provision_key,
         ));
         let provisioned = async {
             let provisioned = self.provisioned(instance, tenant).await;
@@ -447,6 +471,7 @@ impl Ctx {
 
             step(WakeStep::Provisioning);
             self.provision(home, &key_request, key, &attested).await?;
+            self.time_wake(home, |t| &mut t.sealed_ms);
             self.check_current()?;
         }
         self.follow_tenant(home, instance, tenant, placed.data_disk_id);
@@ -561,28 +586,41 @@ impl Ctx {
         ))
     }
 
-    /// Verifies desktop `instance`'s host, through the relay, for `nonce`,
-    /// against the pinned release log.
+    /// Verifies the host of `home`'s desktop `instance`, through the relay,
+    /// for `nonce`, against the pinned release log.
     async fn verify_host(
         &self,
+        home: HomeId,
         instance: InstanceId,
         nonce: Nonce,
     ) -> Result<Attested, TaskError> {
         let path = format!("/relay/{instance}/attest");
-        self.verify_relayed(&path, nonce, "The cloud home's host")
-            .await
+        let relayed = self.relayed_attestation(&path, nonce).await?;
+        self.time_wake(home, |t| &mut t.attestation_ms);
+        let host = "The cloud home's host";
+        let attested = self.verify_attestation(relayed, nonce, host).await?;
+        self.time_wake(home, |t| &mut t.verified_ms);
+        Ok(attested)
     }
 
     /// Verifies the host whose attestation lexe.cloud relays at `path`, for
-    /// fresh `nonce`, against the pinned release log; on a dev stack, which
-    /// pins none, its fake evidence's binding alone. `host` names it in an
-    /// error.
+    /// `nonce`, as [`Self::verify_attestation`] does.
     pub(super) async fn verify_relayed(
         &self,
         path: &str,
         nonce: Nonce,
         host: &str,
     ) -> Result<Attested, TaskError> {
+        let relayed = self.relayed_attestation(path, nonce).await?;
+        self.verify_attestation(relayed, nonce, host).await
+    }
+
+    /// The attestation that lexe.cloud relays at `path`, for `nonce`.
+    async fn relayed_attestation(
+        &self,
+        path: &str,
+        nonce: Nonce,
+    ) -> Result<RelayedAttestation, TaskError> {
         let token = self.cloud_token().await?;
         let request = AttestRequest { nonce };
         let posted = self
@@ -600,6 +638,18 @@ impl Ctx {
             }
             relayed => relayed?,
         };
+        Ok(relayed)
+    }
+
+    /// Verifies `relayed`, a host's attestation for fresh `nonce`, against
+    /// the pinned release log; on a dev stack, which pins none, its fake
+    /// evidence's binding alone. `host` names it in an error.
+    async fn verify_attestation(
+        &self,
+        relayed: RelayedAttestation,
+        nonce: Nonce,
+        host: &str,
+    ) -> Result<Attested, TaskError> {
         let tls_cert =
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
         let doc = &relayed.doc;
@@ -850,6 +900,62 @@ impl Ctx {
     pub(super) fn fail_start(&self, home: HomeId, error: ErrorView) {
         self.lock().failed_starts.insert(home);
         self.set_home_state(home, HomeState::Failed { error });
+        self.report_wake(home);
+    }
+
+    /// Times `step` of `home`'s wake, in milliseconds from its start, unless
+    /// it was timed already or the wake was reported.
+    pub(super) fn time_wake(
+        &self,
+        home: HomeId,
+        step: fn(&mut WakeTimings) -> &mut Option<u32>,
+    ) {
+        let now = self.platform.now_ms();
+        let mut shared = self.lock();
+        let Some((began, timings)) = shared.timed_wakes.get_mut(&home) else {
+            return;
+        };
+        let ms = u32::try_from(now.saturating_sub(*began)).ok();
+        let step = step(timings);
+        if step.is_none() {
+            *step = ms.filter(|&ms| ms < StartTimings::MAX_MS);
+        }
+    }
+
+    /// Times the open of `home`'s session, and reports its wake
+    /// [`Self::FIRST_DELTA_WAIT`] after, unless the session's first delta
+    /// reported it first or another wake began meanwhile.
+    pub(super) fn time_open(&self, home: HomeId) {
+        self.time_wake(home, |t| &mut t.opened_ms);
+        if !self.lock().timed_wakes.contains_key(&home) {
+            return;
+        }
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            ctx.platform.sleep(Self::FIRST_DELTA_WAIT).await;
+            let opened = |(_, t): &(u64, WakeTimings)| t.opened_ms.is_some();
+            if ctx.lock().timed_wakes.get(&home).is_some_and(opened) {
+                ctx.report_wake(home);
+            }
+        }));
+    }
+
+    /// Reports `home`'s wake to lexe.bot, once, for its log. A failed report
+    /// is dropped.
+    pub(super) fn report_wake(&self, home: HomeId) {
+        let Some((_, timings)) = self.lock().timed_wakes.remove(&home) else {
+            return;
+        };
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            let Ok(token) = ctx.token().await else {
+                return;
+            };
+            let path = format!("/homes/{home}/wake/timings");
+            let posted =
+                ctx.bot.post::<_, Empty>(&path, &timings, Some(&token));
+            let _ = posted.await;
+        }));
     }
 
     /// The cloud home's desktop, or `None` if lexe.cloud has none, as once

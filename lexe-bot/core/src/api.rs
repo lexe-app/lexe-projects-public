@@ -44,6 +44,8 @@
 //! - `DELETE /v1/homes/{home}`, account: → [`Empty`].
 //! - `GET /v1/homes`, account: → [`HomesResponse`].
 //! - `POST /v1/homes/{home}/wake`, account: → [`WakeResponse`].
+//! - `POST /v1/homes/{home}/wake/timings`, account: [`WakeTimings`] →
+//!   [`Empty`].
 //! - `PUT /v1/homes/{home}/desktop`, account: [`PutDesktopRequest`] →
 //!   [`HomeStatus`].
 //! - `POST /v1/home/start`, agent: [`HomeStartRequest`] →
@@ -1448,6 +1450,38 @@ impl StartTimings {
             first_token_ms: None,
         }
     }
+}
+
+/// `POST /v1/homes/{home}/wake/timings`: how long a device's wake of the
+/// cloud home took, which the device reports once, for the backend to log,
+/// so that a slow wake can be explained. Each step is the milliseconds from
+/// the wake's start to the step, under [`StartTimings::MAX_MS`], or `None`
+/// if the wake skipped it or ended before it.
+///
+/// It carries numbers only, nothing that names a host, and must never carry
+/// more.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WakeTimings {
+    /// lexe.bot answered the wake.
+    pub answered_ms: Option<u32>,
+    /// lexe.cloud's token came.
+    pub cloud_token_ms: Option<u32>,
+    /// The desktop's host was ready.
+    pub host_ready_ms: Option<u32>,
+    /// The host's attestation came.
+    pub attestation_ms: Option<u32>,
+    /// It was verified.
+    pub verified_ms: Option<u32>,
+    /// The host's provision key came.
+    pub provision_key_ms: Option<u32>,
+    /// The host took the sealed keys.
+    pub sealed_ms: Option<u32>,
+    /// The home first answered the session.
+    pub joined_ms: Option<u32>,
+    /// The session opened.
+    pub opened_ms: Option<u32>,
+    /// The session's first delta came.
+    pub first_delta_ms: Option<u32>,
 }
 
 /// `POST /v1/home/slow`: a model request that waited more than

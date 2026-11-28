@@ -35,7 +35,7 @@ use lexe_bot_core::{
         Renewal, RenewalRequest, ResetResponse, ResetStartRequest,
         SealedRecord, SetEmailRequest, SetPasswordRequest, SignedPayload,
         SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
-        TopUpRequest, WakeResponse, WalletKind as WireWalletKind,
+        TopUpRequest, WakeResponse, WakeTimings, WalletKind as WireWalletKind,
         WalletStanding as WireStanding, WalletStatus,
     },
     ids::{
@@ -57,8 +57,9 @@ use lexe_bot_core::{
     },
     seal::LogKey,
     session::{
-        ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState, HomeEvent,
-        HomeSession, HomeSessionConfig, PairingCode, ToClient, ToHome,
+        ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
+        DeltaField, HomeEvent, HomeSession, HomeSessionConfig, PairingCode,
+        ToClient, ToHome,
     },
     version::{self, Software},
 };
@@ -217,6 +218,8 @@ struct Servers {
     place_after: Option<u32>,
     /// The wake answers no placement, as a backend before it did.
     old_wake: bool,
+    /// The wakes' reports, by home.
+    wake_timings: Vec<(HomeId, WakeTimings)>,
     /// lexe.cloud refuses an attestation's POST with 405, as before it took
     /// one, so the nonce goes only in a GET's query.
     old_attest: bool,
@@ -609,6 +612,13 @@ impl Servers {
             }),
             (Method::Post, path) if path.ends_with("/wake") =>
                 self.wake(bearer, path),
+            (Method::Post, path) if path.ends_with("/wake/timings") =>
+                bot_account(bearer).and_then(|_| {
+                    let home = path.split('/').nth(3).unwrap();
+                    let timings = parse::<WakeTimings>(&body)?;
+                    self.wake_timings.push((home.parse().unwrap(), timings));
+                    Ok(json!({}))
+                }),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
             (Method::Get, "/api/v1/desktop") => self.desktop(bearer),
             (Method::Post, path)
@@ -12655,6 +12665,76 @@ async fn asks_for_an_attestation_by_post() {
             let refused = if old_attest { posts.len() } else { 0 };
             assert_eq!(gets.len(), refused, "{host}");
         }
+    }
+}
+
+/// A wake reports its steps once, as its session's first delta comes, each
+/// timed from the wake's start, in the order they came.
+#[tokio::test]
+async fn a_wake_reports_its_steps_once() {
+    let (client, platform, _watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let mut greeting = FakeLexebot::greeting();
+    greeting.push(ToClient::Delta {
+        chat: ChatId::from_array([1; 16]),
+        item: NodeId::from_array([2; 16]),
+        field: DeltaField::Text,
+        text: "Hi".to_owned(),
+    });
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    lexebot_greets(&platform, &client, home, greeting);
+    let reported = |s: &Servers| !s.wake_timings.is_empty();
+    servers_hold(&platform, "the report", reported).await;
+
+    // The wake's answer and the token come together, then the host, whose
+    // reads go together, then the session.
+    let (reported, t) = platform.servers().wake_timings[0].clone();
+    assert_eq!(reported, home);
+    let ms = |step: Option<u32>| step.unwrap_or_else(|| panic!("{t:?}"));
+    let ready = ms(t.host_ready_ms);
+    let answered = ms(t.answered_ms).max(ms(t.cloud_token_ms));
+    assert!(answered <= ready, "{t:?}");
+    let host = [ready, ms(t.attestation_ms), ms(t.verified_ms)];
+    assert!(host.is_sorted(), "{t:?}");
+    let sealed = ms(t.sealed_ms);
+    assert!(ms(t.provision_key_ms).max(host[2]) <= sealed, "{t:?}");
+    let session = [ms(t.joined_ms), ms(t.opened_ms), ms(t.first_delta_ms)];
+    assert!([&[sealed], &session[..]].concat().is_sorted(), "{t:?}");
+
+    tokio::time::sleep(Ctx::FIRST_DELTA_WAIT * 2).await;
+    assert_eq!(platform.servers().wake_timings.len(), 1);
+}
+
+/// A wake reports the steps it reached: one that fails as it fails, and one
+/// whose session opens with no delta a while after the open.
+#[tokio::test]
+async fn a_wake_reports_the_steps_it_reached() {
+    for misattest in [true, false] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        platform.servers().misattest = misattest;
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        if !misattest {
+            provisioned(&platform, 1).await;
+            lexebot_up(&platform, &client, home);
+            watch.until("online", online(home)).await;
+            assert!(platform.servers().wake_timings.is_empty());
+        }
+        let reported = |s: &Servers| !s.wake_timings.is_empty();
+        servers_hold(&platform, "the report", reported).await;
+
+        let t = platform.servers().wake_timings[0].1.clone();
+        assert!(t.attestation_ms.is_some(), "{t:?}");
+        assert_eq!(t.verified_ms.is_some(), !misattest, "{t:?}");
+        assert_eq!(t.opened_ms.is_some(), !misattest, "{t:?}");
+        assert_eq!(t.first_delta_ms, None);
+        tokio::time::sleep(Ctx::FIRST_DELTA_WAIT * 2).await;
+        assert_eq!(platform.servers().wake_timings.len(), 1);
     }
 }
 
