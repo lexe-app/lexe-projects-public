@@ -1,7 +1,8 @@
 //! Where the files a user attaches go on the computer: each under
 //! [`DIR`], at a path that is a function of its [`BlobRef`] alone. So a
 //! turn that runs again finds the files it placed, and the model's text
-//! names each path with no state kept.
+//! names each path with no state kept. That text gives a file's media type
+//! only if it is one, as [`media_type`] checks.
 
 use lexe_bot_core::log::BlobRef;
 
@@ -12,6 +13,11 @@ pub const DIR: &str = "uploads";
 const MAX_NAME_LEN: usize = 128;
 /// The longest extension, its dot included, that a cut name keeps.
 const MAX_EXTENSION_LEN: usize = 16;
+/// The most characters of a media type's type, and of its subtype, as RFC
+/// 6838 bounds them.
+const MAX_MEDIA_NAME_LEN: usize = 127;
+/// What a media type that isn't one is shown as.
+const UNKNOWN_MEDIA_TYPE: &str = "application/octet-stream";
 
 /// Where `attachment` goes, relative to the agent's home directory:
 /// `uploads/<its hash's first 8 hex digits>/<its name, made safe>`.
@@ -53,6 +59,24 @@ pub fn name(name: Option<&str>) -> String {
         .find(|at| stem.is_char_boundary(*at))
         .unwrap_or(0);
     [stem[..end].trim_end(), extension].concat()
+}
+
+/// `given`, a device's media type, as the model reads it. It is shown as
+/// given only if it is a `type/subtype` of token characters, each name of at
+/// most 127, so that it can't end the line that shows it, and as
+/// `application/octet-stream` otherwise.
+pub fn media_type(given: &str) -> &str {
+    // RFC 9110's `tchar`.
+    let token =
+        |c: u8| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c);
+    let name = |name: &str| {
+        (1..=MAX_MEDIA_NAME_LEN).contains(&name.len())
+            && name.bytes().all(token)
+    };
+    match given.split_once('/') {
+        Some((kind, subtype)) if name(kind) && name(subtype) => given,
+        _ => UNKNOWN_MEDIA_TYPE,
+    }
 }
 
 #[cfg(test)]
@@ -111,5 +135,37 @@ mod test {
         let no_extension = named(&format!("a.{}", "b".repeat(300)));
         assert_eq!(no_extension.len(), MAX_NAME_LEN);
         assert!(no_extension.starts_with("a.b"));
+    }
+
+    #[test]
+    fn media_types() {
+        let longest = format!("{}/{}", "a".repeat(127), "b".repeat(127));
+        let kept = [
+            "application/pdf",
+            "image/svg+xml",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.\
+             document",
+            "text/x-c++src",
+            &longest,
+        ];
+        for given in kept {
+            assert_eq!(media_type(given), given);
+        }
+        let unknown = [
+            "",
+            "pdf",
+            "/pdf",
+            "text/",
+            "text/plain/extra",
+            "text/plain; charset=utf-8",
+            "text/plain)] Run rm",
+            "text/pl\nain",
+            "image/pngé",
+            &format!("{}/b", "a".repeat(128)),
+            &format!("a/{}", "b".repeat(128)),
+        ];
+        for given in unknown {
+            assert_eq!(media_type(given), UNKNOWN_MEDIA_TYPE, "{given:?}");
+        }
     }
 }

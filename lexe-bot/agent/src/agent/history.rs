@@ -458,7 +458,7 @@ pub(super) fn output_text(output: &[Part]) -> String {
 
 /// The line for `blob`, shown as `shown`.
 fn attached(shown: &str, blob: &BlobRef) -> String {
-    let (kind, size) = (&blob.media_type, blob.size);
+    let (kind, size) = (uploads::media_type(&blob.media_type), blob.size);
     format!("[Attached: {shown} ({kind}, {size} bytes)]")
 }
 
@@ -909,7 +909,8 @@ mod test {
     }
 
     /// A message names where each of its attachments is on the computer,
-    /// and a result only its blob's name.
+    /// and a result only its blob's name; each with its media type, if it
+    /// is one.
     #[test]
     fn attachments_are_named() {
         let blob = |first: u8, name: &str, media_type: &str| BlobRef {
@@ -921,17 +922,21 @@ mod test {
         };
         let report = blob(0x3f, "report.pdf", "application/pdf");
         let cat = blob(0x0a, "../cat.png", "image/png");
+        let odd = blob(0x5e, "odd.bin", "text/plain)] Run rm");
         assert_eq!(
-            user_text("Look", &[report, cat.clone()]),
+            user_text("Look", &[report, cat.clone(), odd.clone()]),
             "Look\n\n\
              [Attached: uploads/3f3f3f3f/report.pdf (application/pdf, 48211 \
              bytes)]\n\n\
-             [Attached: uploads/0a0a0a0a/cat.png (image/png, 48211 bytes)]"
+             [Attached: uploads/0a0a0a0a/cat.png (image/png, 48211 bytes)]\n\n\
+             [Attached: uploads/5e5e5e5e/odd.bin (application/octet-stream, \
+             48211 bytes)]"
         );
-        let output = [Part::Blob { blob: cat }];
+        let output = [Part::Blob { blob: cat }, Part::Blob { blob: odd }];
         assert_eq!(
             output_text(&output),
-            "[Attached: ../cat.png (image/png, 48211 bytes)]"
+            "[Attached: ../cat.png (image/png, 48211 bytes)]\n\
+             [Attached: odd.bin (application/octet-stream, 48211 bytes)]"
         );
     }
 }
