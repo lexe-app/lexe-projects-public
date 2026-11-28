@@ -5,10 +5,11 @@
 //! or a refresh token, from a client that sends no secret, and answers a
 //! new refresh token at every refresh, the old one living on, as
 //! Microsoft's do. Its errors are in the shape the flow's page shows. Graph
-//! holds each account's mail ([`outlook`]), checking the bearer token and
-//! its scopes, answering Graph's own 401 and 403, and failing the next call
-//! as a test says ([`GraphFailure`]). Its routes are under `/microsoft`,
-//! Microsoft's paths after it, as a config's `connect_url` puts them.
+//! holds each account's mail ([`outlook`]) and calendars ([`calendar`]),
+//! checking the bearer token and its scopes, answering Graph's own 401 and 403,
+//! and failing the next call as a test says ([`GraphFailure`]). Its routes are
+//! under `/microsoft`, Microsoft's paths after it, as a config's `connect_url`
+//! puts them.
 
 #![allow(clippy::result_large_err)] // A handler's error is its answer
 
@@ -37,10 +38,15 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 
-use self::outlook::FakeOutlook;
+use self::{calendar::FakeCalendars, outlook::FakeOutlook};
 use crate::time;
 
+pub mod calendar;
 pub mod outlook;
+
+/// How many items a page holds unless `$top` says, and the most it may.
+const PAGE: usize = 10;
+const MAX_PAGE: usize = 1000;
 
 /// The fake, serving until dropped.
 pub struct FakeMicrosoft {
@@ -134,12 +140,17 @@ struct Inner {
     refreshes: usize,
     /// Each account's mail, by key.
     mailboxes: BTreeMap<String, FakeOutlook>,
+    /// Each account's calendars, by key.
+    calendars: BTreeMap<String, FakeCalendars>,
     /// Each call to Graph so far.
     calls: Vec<GraphCall>,
     /// How the next call to Graph whose method and path hold the pattern
     /// fails.
     failing: Option<(String, GraphFailure)>,
 }
+
+/// A handler's answer, or Graph's refusal.
+type Answer = Result<Response, Response>;
 
 /// The account that a call to Graph is for, by key, and the call.
 #[derive(Clone)]
@@ -178,6 +189,7 @@ impl FakeMicrosoft {
                 redemptions: 0,
                 refreshes: 0,
                 mailboxes: BTreeMap::new(),
+                calendars: BTreeMap::new(),
                 calls: Vec::new(),
                 failing: None,
             }),
@@ -187,7 +199,8 @@ impl FakeMicrosoft {
         let router = Router::new()
             .route(&format!("{oauth}/authorize"), get(authorize))
             .route(&format!("{oauth}/token"), post(token))
-            .merge(outlook::routes().layer(graph))
+            .merge(outlook::routes().layer(graph.clone()))
+            .merge(calendar::routes().layer(graph))
             .with_state(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.expect("Serves");
@@ -323,7 +336,11 @@ impl GraphCall {
 
     /// The scopes it needs one of.
     fn needs(&self) -> &'static [&'static str] {
+        let calendar = self.path.starts_with("calendar");
         match self.method {
+            Method::GET if calendar =>
+                &["Calendars.Read", "Calendars.ReadWrite"],
+            _ if calendar => &["Calendars.ReadWrite"],
             Method::POST if self.path.ends_with("/send") => &["Mail.Send"],
             Method::GET => &["Mail.Read", "Mail.ReadWrite"],
             _ => &["Mail.ReadWrite"],
@@ -470,6 +487,75 @@ fn throttled(retry_after: u64) -> Response {
     let retry_after = [(header::RETRY_AFTER, retry_after.to_string())];
     let body = Json(json!({ "error": error }));
     (StatusCode::TOO_MANY_REQUESTS, retry_after, body).into_response()
+}
+
+/// `value`, of type `kind`, with only the properties that `call`'s
+/// `$select` names, and its id and annotations; or Graph's refusal of a
+/// property the type doesn't have.
+fn select(
+    call: &GraphCall,
+    mut value: Value,
+    kind: &str,
+) -> Result<Value, Response> {
+    let Some(select) = call.param("$select") else {
+        return Ok(value);
+    };
+    let names = select.split(',').map(str::trim).collect::<Vec<_>>();
+    let object = value.as_object_mut().unwrap();
+    if let Some(name) = names.iter().find(|n| !object.contains_key(**n)) {
+        let why = format!(
+            "Could not find a property named '{name}' on type \
+             'microsoft.graph.{kind}'."
+        );
+        return Err(bad_request(&why));
+    }
+    object.retain(|key, _| {
+        key.starts_with('@') || key == "id" || names.contains(&&**key)
+    });
+    Ok(value)
+}
+
+/// The page of `items` that `call`'s `$top` and `$skip` ask, linking
+/// to the next if more are left.
+fn page(fake: &Fake, call: &GraphCall, items: Vec<Value>) -> Answer {
+    let number = |name: &str, default: usize| match call.param(name) {
+        None => Ok(default),
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| bad_request(&format!("Invalid {name}"))),
+    };
+    let (top, skip) = (number("$top", PAGE)?, number("$skip", 0)?);
+    if !(1..=MAX_PAGE).contains(&top) {
+        return Err(bad_request("Invalid $top"));
+    }
+    let more = items.len() > skip + top;
+    let items = items.into_iter().skip(skip).take(top);
+    let context = format!("{}/v1.0/$metadata#Collection", fake.base);
+    let mut page = json!({
+        "@odata.context": context,
+        "value": items.collect::<Vec<_>>(),
+    });
+    if more {
+        let next = format!("{}/v1.0/me/{}", fake.base, call.path);
+        let mut next = Url::parse(&next).unwrap();
+        let query = call.query.iter().filter(|(key, _)| key != "$skip");
+        next.query_pairs_mut()
+            .extend_pairs(query)
+            .append_pair("$skip", &(skip + top).to_string());
+        page["@odata.nextLink"] = json!(next.as_str());
+    }
+    Ok(Json(page).into_response())
+}
+
+/// Graph's answer to an id it doesn't have.
+fn not_found() -> Response {
+    let why = "The specified object was not found in the store.";
+    graph_error(StatusCode::NOT_FOUND, "ErrorItemNotFound", why)
+}
+
+/// Graph's answer to a request it can't take, as `why` says.
+fn bad_request(why: &str) -> Response {
+    graph_error(StatusCode::BAD_REQUEST, "badRequest", why)
 }
 
 /// A new id, as Graph's look: `prefix`, then base64.

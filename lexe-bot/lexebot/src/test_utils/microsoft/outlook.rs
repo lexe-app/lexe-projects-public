@@ -33,9 +33,6 @@ const LABELS: &[(&str, &str)] = &[
 ];
 /// The folder above the top ones.
 const ROOT: &str = "msgfolderroot";
-/// How many items a page holds unless `$top` says, and the most it may.
-const PAGE: usize = 10;
-const MAX_PAGE: usize = 1000;
 /// What may be written of a message.
 const WRITABLE: &[&str] = &[
     "subject",
@@ -519,8 +516,6 @@ pub(super) fn routes() -> Router<Arc<Fake>> {
         .route(&format!("{folders}/messages"), get(list_in))
 }
 
-type Answer = Result<Response, Response>;
-
 /// `user-list-messages`: the mails of every folder that a search finds.
 async fn list(
     State(fake): State<Arc<Fake>>,
@@ -554,7 +549,7 @@ fn messages(fake: &Fake, caller: &Caller, id: Option<&str>) -> Answer {
         let (property, direction) =
             order.split_once(' ').unwrap_or((order, ""));
         if property != "receivedDateTime" {
-            return Err(helpers::bad_request("Unknown $orderby"));
+            return Err(bad_request("Unknown $orderby"));
         }
         newest_first = direction == "desc";
         // Graph sorts by what the filter begins with, or not at all.
@@ -570,7 +565,7 @@ fn messages(fake: &Fake, caller: &Caller, id: Option<&str>) -> Answer {
             search
                 .strip_prefix('"')
                 .and_then(|search| search.strip_suffix('"'))
-                .ok_or_else(|| helpers::bad_request("Unquoted $search"))?,
+                .ok_or_else(|| bad_request("Unquoted $search"))?,
         ),
         None => None,
     };
@@ -578,7 +573,7 @@ fn messages(fake: &Fake, caller: &Caller, id: Option<&str>) -> Answer {
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
     let folder = match id {
-        Some(id) => Some(outlook.folder(id).ok_or_else(helpers::not_found)?),
+        Some(id) => Some(outlook.folder(id).ok_or_else(not_found)?),
         None => None,
     };
     let mut found = Vec::new();
@@ -594,8 +589,7 @@ fn messages(fake: &Fake, caller: &Caller, id: Option<&str>) -> Answer {
         match kept {
             Some(true) => found.push(message),
             Some(false) => (),
-            None =>
-                return Err(helpers::bad_request("Invalid search or filter")),
+            None => return Err(bad_request("Invalid search or filter")),
         }
     }
     found.sort_by_key(|message| message.at);
@@ -604,10 +598,10 @@ fn messages(fake: &Fake, caller: &Caller, id: Option<&str>) -> Answer {
     }
     let found = found
         .iter()
-        .map(|message| helpers::select(call, message.json(), "message"));
+        .map(|message| select(call, message.json(), "message"));
     let found = found.collect::<Result<Vec<_>, _>>()?;
     drop(inner);
-    helpers::page(fake, call, found)
+    page(fake, call, found)
 }
 
 /// `message-get`.
@@ -618,8 +612,8 @@ async fn message(
 ) -> Answer {
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
-    let message = outlook.message(&id).ok_or_else(helpers::not_found)?;
-    let message = helpers::select(&caller.call, message.json(), "message")?;
+    let message = outlook.message(&id).ok_or_else(not_found)?;
+    let message = select(&caller.call, message.json(), "message")?;
     Ok(Json(message).into_response())
 }
 
@@ -632,14 +626,14 @@ async fn attachments(
 ) -> Answer {
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
-    let message = outlook.message(&id).ok_or_else(helpers::not_found)?;
+    let message = outlook.message(&id).ok_or_else(not_found)?;
     let listed = message.attachments.iter().map(|(at, attachment)| {
         let json = attachment.json(at, message.at);
-        helpers::select(&caller.call, json, "attachment")
+        select(&caller.call, json, "attachment")
     });
     let listed = listed.collect::<Result<Vec<_>, _>>()?;
     drop(inner);
-    helpers::page(&fake, &caller.call, listed)
+    page(&fake, &caller.call, listed)
 }
 
 /// `attachment-get` with `/$value`: a file's content, or an item's as MIME,
@@ -651,9 +645,9 @@ async fn content(
 ) -> Answer {
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
-    let message = outlook.message(&id).ok_or_else(helpers::not_found)?;
+    let message = outlook.message(&id).ok_or_else(not_found)?;
     let found = message.attachments.iter().find(|(at, _)| *at == attachment);
-    let (_, found) = found.ok_or_else(helpers::not_found)?;
+    let (_, found) = found.ok_or_else(not_found)?;
     let (media_type, data) = match found {
         OutlookAttachment::File { file, .. } =>
             (file.media_type.as_str(), file.data.clone()),
@@ -717,11 +711,11 @@ async fn create_reply(
     let comment = body["comment"].as_str();
     if comment.is_some() && written.body.is_some() {
         let why = "Specify either the comment or the body of the message.";
-        return Err(helpers::bad_request(why));
+        return Err(bad_request(why));
     }
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
-    let original = outlook.message(&id).ok_or_else(helpers::not_found)?;
+    let original = outlook.message(&id).ok_or_else(not_found)?;
     let quoted = match &original.body {
         OutlookBody::Html(html) => html.clone(),
         OutlookBody::Text(text) => helpers::html(text),
@@ -766,9 +760,9 @@ async fn send(
     let address = inner.accounts[&caller.key].address.clone();
     let outlook = inner.outlook(&caller.key);
     let sent = outlook.folder("sentitems").unwrap().id.clone();
-    let message = outlook.message_mut(&id).ok_or_else(helpers::not_found)?;
+    let message = outlook.message_mut(&id).ok_or_else(not_found)?;
     if !message.draft {
-        return Err(helpers::bad_request("Only a draft can be sent."));
+        return Err(bad_request("Only a draft can be sent."));
     }
     if message.to.is_empty() && message.cc.is_empty() && message.bcc.is_empty()
     {
@@ -796,7 +790,7 @@ async fn delete(
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
     let deleted = outlook.folder("deleteditems").unwrap().id.clone();
-    let message = outlook.message_mut(&id).ok_or_else(helpers::not_found)?;
+    let message = outlook.message_mut(&id).ok_or_else(not_found)?;
     match message.folder == deleted {
         true => outlook.messages.retain(|message| message.id != id),
         false => message.folder = deleted,
@@ -825,14 +819,13 @@ async fn child_folders(
 fn folders(fake: &Fake, caller: &Caller, id: &str) -> Answer {
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
-    let parent = outlook.folder(id).ok_or_else(helpers::not_found)?;
+    let parent = outlook.folder(id).ok_or_else(not_found)?;
     let folders = outlook.folders.iter().filter(|f| f.parent == parent.id);
-    let folders = folders.map(|folder| {
-        helpers::select(&caller.call, folder.json(outlook), "mailFolder")
-    });
+    let folders = folders
+        .map(|folder| select(&caller.call, folder.json(outlook), "mailFolder"));
     let folders = folders.collect::<Result<Vec<_>, _>>()?;
     drop(inner);
-    helpers::page(fake, &caller.call, folders)
+    page(fake, &caller.call, folders)
 }
 
 /// `mailfolder-get`: folder `id`, which may be a well-known name.
@@ -843,9 +836,8 @@ async fn folder(
 ) -> Answer {
     let mut inner = fake.inner.lock().unwrap();
     let outlook = inner.outlook(&caller.key);
-    let folder = outlook.folder(&id).ok_or_else(helpers::not_found)?;
-    let folder =
-        helpers::select(&caller.call, folder.json(outlook), "mailFolder")?;
+    let folder = outlook.folder(&id).ok_or_else(not_found)?;
+    let folder = select(&caller.call, folder.json(outlook), "mailFolder")?;
     Ok(Json(folder).into_response())
 }
 
@@ -982,78 +974,5 @@ mod helpers {
             cc: list("ccRecipients")?,
             bcc: list("bccRecipients")?,
         })
-    }
-
-    /// `value`, of type `kind`, with only the properties that `call`'s
-    /// `$select` names, and its id and annotations; or Graph's refusal of a
-    /// property the type doesn't have.
-    pub(super) fn select(
-        call: &GraphCall,
-        mut value: Value,
-        kind: &str,
-    ) -> Result<Value, Response> {
-        let Some(select) = call.param("$select") else {
-            return Ok(value);
-        };
-        let names = select.split(',').map(str::trim).collect::<Vec<_>>();
-        let object = value.as_object_mut().unwrap();
-        if let Some(name) = names.iter().find(|n| !object.contains_key(**n)) {
-            let why = format!(
-                "Could not find a property named '{name}' on type \
-                 'microsoft.graph.{kind}'."
-            );
-            return Err(bad_request(&why));
-        }
-        object.retain(|key, _| {
-            key.starts_with('@') || key == "id" || names.contains(&&**key)
-        });
-        Ok(value)
-    }
-
-    /// The page of `items` that `call`'s `$top` and `$skip` ask, linking
-    /// to the next if more are left.
-    pub(super) fn page(
-        fake: &Fake,
-        call: &GraphCall,
-        items: Vec<Value>,
-    ) -> Answer {
-        let number = |name: &str, default: usize| match call.param(name) {
-            None => Ok(default),
-            Some(value) => value
-                .parse::<usize>()
-                .map_err(|_| bad_request(&format!("Invalid {name}"))),
-        };
-        let (top, skip) = (number("$top", PAGE)?, number("$skip", 0)?);
-        if !(1..=MAX_PAGE).contains(&top) {
-            return Err(bad_request("Invalid $top"));
-        }
-        let more = items.len() > skip + top;
-        let items = items.into_iter().skip(skip).take(top);
-        let context = format!("{}/v1.0/$metadata#Collection", fake.base);
-        let mut page = json!({
-            "@odata.context": context,
-            "value": items.collect::<Vec<_>>(),
-        });
-        if more {
-            let next = format!("{}/v1.0/me/{}", fake.base, call.path);
-            let mut next = Url::parse(&next).unwrap();
-            let query = call.query.iter().filter(|(key, _)| key != "$skip");
-            next.query_pairs_mut()
-                .extend_pairs(query)
-                .append_pair("$skip", &(skip + top).to_string());
-            page["@odata.nextLink"] = json!(next.as_str());
-        }
-        Ok(Json(page).into_response())
-    }
-
-    /// Graph's answer to an id it doesn't have.
-    pub(super) fn not_found() -> Response {
-        let why = "The specified object was not found in the store.";
-        graph_error(StatusCode::NOT_FOUND, "ErrorItemNotFound", why)
-    }
-
-    /// Graph's answer to a request it can't take, as `why` says.
-    pub(super) fn bad_request(why: &str) -> Response {
-        graph_error(StatusCode::BAD_REQUEST, "badRequest", why)
     }
 }

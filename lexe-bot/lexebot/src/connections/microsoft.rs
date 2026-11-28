@@ -1,7 +1,8 @@
 //! Microsoft as a connection's provider: OAuth's authorization code with
 //! PKCE (S256) at the identity platform's `common` tenant, which takes
 //! personal accounts and work or school ones, as a public client, which
-//! has no secret; where Graph is; and the mailbox over it ([`outlook`]).
+//! has no secret; where Graph is; and the mail ([`outlook`]) and the
+//! calendars ([`calendar`]) over it.
 //! The pages it follows:
 //!
 //! - The flow: <https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow>
@@ -23,6 +24,7 @@ use super::{
     oauth::{self, ErrorBody, Tokens},
 };
 
+pub mod calendar;
 pub mod outlook;
 
 mod api;

@@ -38,17 +38,14 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::api::{self, Graph, Page};
-use crate::{
-    connections::{
-        ApiError, ConnectionSource, Moment, Wrote,
-        api::Api,
-        mail::{
-            Address, Attachment, AttachmentError, Mail, MailQuery,
-            MailSummary, Mailbox, Outgoing,
-        },
+use super::api::{self, EmailAddress, Graph, ItemBody, Page, Recipient};
+use crate::connections::{
+    ApiError, ConnectionSource, Moment, Wrote,
+    api::Api,
+    mail::{
+        Address, Attachment, AttachmentError, Mail, MailQuery, MailSummary,
+        Mailbox, Outgoing,
     },
-    html,
 };
 
 /// A connection's Outlook mail.
@@ -78,26 +75,6 @@ struct Message {
     #[serde(default)]
     cc_recipients: Vec<Recipient>,
     body: Option<ItemBody>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Recipient {
-    email_address: EmailAddress,
-}
-
-#[derive(Deserialize)]
-struct EmailAddress {
-    name: Option<String>,
-    address: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ItemBody {
-    content_type: String,
-    #[serde(default)]
-    content: String,
 }
 
 #[derive(Deserialize)]
@@ -278,17 +255,11 @@ impl Mailbox for Outlook {
             self.api.get::<Message>(&path, &[("$select", Self::READ)]);
         let (message, attachments) =
             future::try_join(message, self.attachments(id)).await?;
-        // Graph's own text mangles emoji, so its HTML is made text here.
-        let text = match &message.body {
-            Some(body) if body.content_type.eq_ignore_ascii_case("html") =>
-                html::text(&body.content),
-            Some(body) => body.content.clone(),
-            None => String::new(),
-        };
+        let text = message.body.as_ref().map(ItemBody::text);
         Ok(Mail {
             summary: helpers::summary(&message),
             cc: helpers::recipients(&message.cc_recipients),
-            text,
+            text: text.unwrap_or_default(),
             attachments: attachments.iter().map(helpers::attachment).collect(),
         })
     }

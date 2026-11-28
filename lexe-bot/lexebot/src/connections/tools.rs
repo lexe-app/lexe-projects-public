@@ -36,7 +36,7 @@ use super::{
         Address, AttachmentError, Mail, MailQuery, MailSummary, Mailbox,
         Outgoing,
     },
-    microsoft::outlook::Outlook,
+    microsoft::{calendar::OutlookCalendar, outlook::Outlook},
 };
 use crate::untrusted;
 
@@ -300,16 +300,18 @@ impl Reach {
     ) -> Result<(String, Box<dyn Calendar>), String> {
         let connection = self.connection(Grant::Calendar, account)?;
         let address = connection.address.clone();
+        let (source, http) = (self.source.clone(), self.http.clone());
         let calendar = match connection.provider {
-            ConnectionProvider::Google => GoogleCalendar::new(
-                self.source.clone(),
-                connection,
-                self.http.clone(),
-            ),
+            ConnectionProvider::Google =>
+                GoogleCalendar::new(source, connection, http)
+                    .map(|calendar| Box::new(calendar) as Box<dyn Calendar>),
+            ConnectionProvider::Microsoft =>
+                OutlookCalendar::new(source, connection, http)
+                    .map(|calendar| Box::new(calendar) as Box<dyn Calendar>),
             _ => return Err(helpers::UNREACHED.to_owned()),
         };
         let calendar = calendar.map_err(|e| e.to_string())?;
-        Ok((address, Box::new(calendar)))
+        Ok((address, calendar))
     }
 }
 

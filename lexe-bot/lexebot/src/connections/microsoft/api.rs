@@ -1,13 +1,17 @@
 //! What Graph answers in its error bodies, after its page on errors
-//! (<https://learn.microsoft.com/en-us/graph/errors>), and how it pages a
-//! list (<https://learn.microsoft.com/en-us/graph/paging>).
+//! (<https://learn.microsoft.com/en-us/graph/errors>), how it pages a list
+//! (<https://learn.microsoft.com/en-us/graph/paging>), and the types that
+//! its mail and calendars share.
 
 use reqwest::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::connections::{
-    ApiError,
-    api::{Api, Refused, Service},
+use crate::{
+    connections::{
+        ApiError,
+        api::{Api, Refused, Service},
+    },
+    html,
 };
 
 /// Microsoft Graph.
@@ -19,6 +23,28 @@ pub(super) struct Page<T> {
     pub value: Vec<T>,
     #[serde(rename = "@odata.nextLink")]
     pub next_link: Option<String>,
+}
+
+/// A mail's sender or recipient, an event's organizer or attendee.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Recipient {
+    pub email_address: EmailAddress,
+}
+
+#[derive(Deserialize)]
+pub(super) struct EmailAddress {
+    pub name: Option<String>,
+    pub address: Option<String>,
+}
+
+/// A mail's or an event's body: HTML, unless written as text.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ItemBody {
+    content_type: String,
+    #[serde(default)]
+    content: String,
 }
 
 /// Graph's error: `{ error: { code, message, innerError } }`.
@@ -67,6 +93,17 @@ impl Service for Graph {
             "ErrorQuotaExceeded" =>
                 Some(ApiError::Refused(format!("{address}'s mailbox is full"))),
             _ => None,
+        }
+    }
+}
+
+impl ItemBody {
+    /// Its text. Graph's own text mangles emoji, so its HTML is made text
+    /// here.
+    pub fn text(&self) -> String {
+        match self.content_type.eq_ignore_ascii_case("html") {
+            true => html::text(&self.content),
+            false => self.content.clone(),
         }
     }
 }
