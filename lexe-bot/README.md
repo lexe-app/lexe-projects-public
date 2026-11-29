@@ -206,6 +206,11 @@ It starts in one of two ways:
   `config_version`, `backend_url`, `home`, `account` and `account_pk`.
   `LEXE_BOT_PROVIDER_URL` is the provider's URL, which the host's image
   names, never a client or the server; without it, the home doesn't start.
+  `LEXE_BOT_SEARCH_URL` is where it searches, which the image names too: the
+  host's second `tinfoil-proxy`, pinned to Tinfoil's search enclave, at an
+  http URL to a loopback address. Without it, or with any other URL, which
+  the home logs, a search says web search isn't available on this computer
+  yet.
   `LEXE_CLOUD_TENANT_ADDR` is the tenant's container, whose tool server
   (`lexebot computer --listen 0.0.0.0:3300`) is its computer.
   `LEXE_BOT_TOOL_SERVER_PORT` moves the tool server from 3300, as when the
@@ -293,6 +298,14 @@ tinfoil-proxy 0.2.3", or why not.
 That is the version the proxy says it is, once it has checked the enclave.
 A proxy that says another version, or none, isn't used, and each turn fails
 saying so.
+
+A machine home on Tinfoil runs a second proxy, as it runs the first, for its
+searches, pinned with `--host websearch.tinfoil.sh --repo
+tinfoilsh/confidential-websearch` to Tinfoil's search enclave.
+No turn waits for it: while it checks the enclave, or once its check has
+failed, a search says web search isn't available for now, and why.
+`lexebot status` doesn't report it.
+A machine home on any other provider has no `web_search`.
 
 Clients reach it through the backend's relay, in agent sessions, or on a
 machine through the local socket.
