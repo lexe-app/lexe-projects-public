@@ -516,6 +516,12 @@ pub enum Outcome {
     },
     /// A turn the model provider refused, as the account has no credit left.
     NoCredit,
+    /// A turn stopped before its next model call, as the model had responded
+    /// `steps` times since the user's last message, the most a turn takes.
+    /// What it did stays on the path, and the next message goes on from it.
+    Steps {
+        steps: u32,
+    },
     /// An outcome this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1508,6 +1514,10 @@ mod test {
             (Outcome::Done, json!({ "kind": "done" })),
             (Outcome::Stopped, json!({ "kind": "stopped" })),
             (Outcome::NoCredit, json!({ "kind": "no_credit" })),
+            (
+                Outcome::Steps { steps: 200 },
+                json!({ "kind": "steps", "steps": 200 }),
+            ),
         ];
         for (outcome, json) in outcomes {
             assert_round_trips(&outcome, json);
@@ -1686,6 +1696,29 @@ mod test {
             panic!("Not a result");
         };
         assert_eq!(output, [Part::Unknown]);
+    }
+
+    /// A device behind its homes' release, older than `steps`, takes a turn
+    /// stopped at its bound as an outcome it doesn't know.
+    #[test]
+    fn an_older_reader_takes_steps_as_unknown() {
+        /// [`Outcome`] before `steps`.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Done,
+            Stopped,
+            Failed {
+                message: String,
+            },
+            NoCredit,
+            #[serde(other)]
+            Unknown,
+        }
+        let steps = Outcome::Steps { steps: 100 };
+        let json = serde_json::to_value(steps).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, Older::Unknown);
     }
 
     /// An older writer's records, which lack a field added since, parse

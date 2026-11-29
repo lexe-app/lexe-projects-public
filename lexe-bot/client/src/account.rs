@@ -713,7 +713,7 @@ impl AccountState {
                 let message = self.no_credit().message;
                 TurnOutcome::NoCredit { message }
             }
-            Outcome::Done | Outcome::Unknown => return,
+            Outcome::Done | Outcome::Steps { .. } | Outcome::Unknown => return,
         };
         let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
         match (request.is_turn(), chat, head) {
