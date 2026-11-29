@@ -117,6 +117,15 @@ pub struct Outgoing {
     text: String,
     /// The id of the mail it answers.
     reply_to: Option<String>,
+    /// The files it carries, in order.
+    attachments: Vec<NewAttachment>,
+}
+
+/// A file that a mail carries, by the name the mail gives it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NewAttachment {
+    name: String,
+    data: Vec<u8>,
 }
 
 /// A mail address, and the name it goes by, if given: `ada@example.com` or
@@ -175,7 +184,16 @@ impl Outgoing {
             subject,
             text,
             reply_to,
+            attachments: Vec::new(),
         })
+    }
+
+    /// The mail, carrying `attachments`.
+    pub fn with_attachments(self, attachments: Vec<NewAttachment>) -> Self {
+        Self {
+            attachments,
+            ..self
+        }
     }
 
     pub fn to(&self) -> &[Address] {
@@ -200,6 +218,66 @@ impl Outgoing {
 
     pub fn reply_to(&self) -> Option<&str> {
         self.reply_to.as_deref()
+    }
+
+    pub fn attachments(&self) -> &[NewAttachment] {
+        &self.attachments
+    }
+}
+
+impl NewAttachment {
+    /// `data`, named `name` without its control characters, which could
+    /// break a header.
+    pub fn new(name: &str, data: Vec<u8>) -> Self {
+        let name = name.chars().filter(|c| !c.is_control()).collect();
+        Self { name, data }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Its media type, by its name's extension; `application/octet-stream`
+    /// for one not known.
+    pub fn media_type(&self) -> &'static str {
+        let extension = self.name.rsplit_once('.').map(|(_, ext)| ext);
+        match extension.map(str::to_ascii_lowercase).as_deref() {
+            Some("csv") => "text/csv",
+            Some("doc") => "application/msword",
+            Some("docx") =>
+                "application/vnd.openxmlformats-officedocument.\
+                 wordprocessingml.document",
+            Some("gif") => "image/gif",
+            Some("gz") => "application/gzip",
+            Some("heic") => "image/heic",
+            Some("htm" | "html") => "text/html",
+            Some("ics") => "text/calendar",
+            Some("jpeg" | "jpg") => "image/jpeg",
+            Some("json") => "application/json",
+            Some("md") => "text/markdown",
+            Some("mp3") => "audio/mpeg",
+            Some("mp4") => "video/mp4",
+            Some("pdf") => "application/pdf",
+            Some("png") => "image/png",
+            Some("ppt") => "application/vnd.ms-powerpoint",
+            Some("pptx") =>
+                "application/vnd.openxmlformats-officedocument.\
+                 presentationml.presentation",
+            Some("svg") => "image/svg+xml",
+            Some("txt") => "text/plain",
+            Some("webp") => "image/webp",
+            Some("xls") => "application/vnd.ms-excel",
+            Some("xlsx") =>
+                "application/vnd.openxmlformats-officedocument.\
+                 spreadsheetml.sheet",
+            Some("xml") => "application/xml",
+            Some("zip") => "application/zip",
+            _ => "application/octet-stream",
+        }
     }
 }
 

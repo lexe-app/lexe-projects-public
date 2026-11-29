@@ -2,13 +2,15 @@
 //! fake of Google's OAuth, one of Tinfoil's search server ([`search`]),
 //! connections a test sets, an account with a device that writes as a user
 //! would, and the wiring that gives a home the agent crate's scripted
-//! harness and in-memory computer.
+//! harness and in-memory computer; and a reader of the mail it writes
+//! ([`mime`]).
 
 pub mod backend;
 pub mod connections;
 pub mod google;
 pub mod mail;
 pub mod microsoft;
+pub mod mime;
 pub mod search;
 
 use std::{env, fs, path::Path, sync::Arc};
