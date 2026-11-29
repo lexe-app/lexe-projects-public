@@ -5,11 +5,20 @@
 //! KQL or the `$filter` clauses that `lexebot` writes, refusing the two
 //! together, or an `$orderby` that the `$filter` doesn't begin with, as
 //! Graph does. A list pages by `$top` and `$skip`, linking to its next
-//! page; `$select` picks the properties, refusing one Graph doesn't have.
+//! page; `$select` picks the properties, refusing one Graph doesn't have. A
+//! draft takes a file under 3 MB in one request, and a larger one through
+//! an upload session, whose URL takes it in order, in pieces under 4 MB,
+//! with no token.
 
-use axum::{Extension, extract::Path};
+use axum::{
+    Extension,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, RawQuery},
+    http::HeaderMap,
+    routing::put,
+};
 use base64::engine::general_purpose::STANDARD;
-use jiff::{civil::Date, tz::TimeZone};
+use jiff::{SignedDuration, civil::Date, tz::TimeZone};
 
 use super::*;
 use crate::test_utils::mail::{FakeAttachment, FakeMail};
@@ -33,6 +42,15 @@ const LABELS: &[(&str, &str)] = &[
 ];
 /// The folder above the top ones.
 const ROOT: &str = "msgfolderroot";
+/// A file attached in one request has fewer bytes than this.
+const POSTED_UNDER: usize = 3_000_000;
+/// A piece of an upload has fewer bytes than this.
+const PIECE_UNDER: usize = 4_000_000;
+/// The most bytes a request's body holds, such as a file attached in one
+/// request, in base64.
+const MAX_REQUEST: usize = 4 << 20;
+/// The largest file an upload session takes.
+const MAX_UPLOAD: usize = 150_000_000;
 /// What may be written of a message.
 const WRITABLE: &[&str] = &[
     "subject",
@@ -83,6 +101,19 @@ pub struct OutlookMessage {
     pub reply_to: Option<String>,
     /// Each attachment, with its id.
     pub attachments: Vec<(String, OutlookAttachment)>,
+}
+
+/// An upload session: the file it attaches to an account's draft, and
+/// what of it has come.
+pub(super) struct Upload {
+    key: String,
+    message: String,
+    name: String,
+    media_type: String,
+    size: usize,
+    /// What its URL's `authtoken` must be.
+    token: String,
+    data: Vec<u8>,
 }
 
 /// A message's body, as it was written.
@@ -503,7 +534,16 @@ pub(super) fn routes() -> Router<Arc<Fake>> {
     Router::new()
         .route(&format!("{me}/messages"), get(list).post(draft))
         .route(&messages, get(message).delete(delete))
-        .route(&format!("{messages}/attachments"), get(attachments))
+        .route(
+            &format!("{messages}/attachments"),
+            get(attachments)
+                .post(attach)
+                .layer(DefaultBodyLimit::max(MAX_REQUEST)),
+        )
+        .route(
+            &format!("{messages}/attachments/createUploadSession"),
+            post(create_upload_session),
+        )
         .route(
             &format!("{messages}/attachments/{{attachment}}/$value"),
             get(content),
@@ -514,6 +554,13 @@ pub(super) fn routes() -> Router<Arc<Fake>> {
         .route(&folders, get(folder))
         .route(&format!("{folders}/childFolders"), get(child_folders))
         .route(&format!("{folders}/messages"), get(list_in))
+}
+
+/// An upload session's URL, which takes no token, so not under Graph's.
+pub(super) fn uploads() -> Router<Arc<Fake>> {
+    let limit = DefaultBodyLimit::max(MAX_REQUEST);
+    Router::new()
+        .route("/microsoft/uploads/{session}", put(upload).layer(limit))
 }
 
 /// `user-list-messages`: the mails of every folder that a search finds.
@@ -694,6 +741,150 @@ async fn draft(
     let json = message.json();
     outlook.messages.push(message);
     Ok((StatusCode::CREATED, Json(json)).into_response())
+}
+
+/// `message-post-attachments`: attaches the file the body holds, under
+/// 3 MB, to draft `id`.
+async fn attach(
+    State(fake): State<Arc<Fake>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Answer {
+    let known = ["@odata.type", "name", "contentType", "contentBytes"];
+    helpers::known(&body, &known)?;
+    if body["@odata.type"] != "#microsoft.graph.fileAttachment" {
+        return Err(bad_request("Only a file attachment is taken here."));
+    }
+    let (Some(name), Some(content)) =
+        (body["name"].as_str(), body["contentBytes"].as_str())
+    else {
+        return Err(bad_request("A file attachment has a name and content."));
+    };
+    let data = STANDARD
+        .decode(content)
+        .map_err(|_| bad_request("Invalid contentBytes."))?;
+    if data.len() >= POSTED_UNDER {
+        let why = "An attachment of 3 MB or more takes an upload session.";
+        return Err(bad_request(why));
+    }
+    let media_type = body["contentType"].as_str().unwrap_or_default();
+    let file = FakeAttachment::new(name, media_type, &data);
+    let mut inner = fake.inner.lock().unwrap();
+    let outlook = inner.outlook(&caller.key);
+    let attachment_id = helpers::attach(outlook, &id, file)?;
+    let message = outlook.message(&id).ok_or_else(not_found)?;
+    let (_, attached) = message.attachments.last().unwrap();
+    let json = attached.json(&attachment_id, message.at);
+    Ok((StatusCode::CREATED, Json(json)).into_response())
+}
+
+/// `attachment-createuploadsession`: a session for a file of 3 MB or
+/// more, which its URL takes, for draft `id`.
+async fn create_upload_session(
+    State(fake): State<Arc<Fake>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Answer {
+    helpers::known(&body, &["AttachmentItem"])?;
+    let item = &body["AttachmentItem"];
+    helpers::known(item, &["attachmentType", "name", "size", "contentType"])?;
+    let size = item["size"].as_u64().and_then(|s| usize::try_from(s).ok());
+    let (Some("file"), Some(name), Some(size)) =
+        (item["attachmentType"].as_str(), item["name"].as_str(), size)
+    else {
+        let why = "An AttachmentItem has its type, file, a name and a size.";
+        return Err(bad_request(why));
+    };
+    if !(POSTED_UNDER..=MAX_UPLOAD).contains(&size) {
+        let why = "An upload session takes a file of 3 MB to 150 MB.";
+        return Err(bad_request(why));
+    }
+    let mut inner = fake.inner.lock().unwrap();
+    let outlook = inner.outlook(&caller.key);
+    let message = outlook.message(&id).ok_or_else(not_found)?;
+    if !message.draft {
+        return Err(bad_request("Only a draft takes attachments."));
+    }
+    let (session, token) = (new_id("AAMkAD"), new_id(""));
+    let base = &fake.base;
+    let url = format!("{base}/uploads/{session}?authtoken={token}");
+    let upload = Upload {
+        key: caller.key.clone(),
+        message: id,
+        name: name.to_owned(),
+        media_type: item["contentType"].as_str().unwrap_or_default().into(),
+        size,
+        token,
+        data: Vec::new(),
+    };
+    inner.uploads.insert(session, upload);
+    let expires = Timestamp::now() + SignedDuration::from_mins(15);
+    let session = json!({
+        "@odata.context":
+            format!("{base}/v1.0/$metadata#microsoft.graph.uploadSession"),
+        "uploadUrl": url,
+        "expirationDateTime": helpers::utc(expires),
+        "nextExpectedRanges": ["0-"],
+    });
+    Ok((StatusCode::CREATED, Json(session)).into_response())
+}
+
+/// A `PUT` to an upload session's URL: the file's next bytes, which
+/// `Content-Range` names, under 4 MB, without a token. The last attaches
+/// the file to its draft.
+async fn upload(
+    State(fake): State<Arc<Fake>>,
+    Path(session): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Answer {
+    let mut inner = fake.inner.lock().unwrap();
+    inner.calls.push(GraphCall {
+        method: Method::PUT,
+        path: format!("uploads/{session}"),
+        query: Vec::new(),
+    });
+    let value = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    if value(header::AUTHORIZATION).is_some() {
+        return Err(bad_request("An upload session's URL takes no token."));
+    }
+    if value(header::CONTENT_TYPE) != Some("application/octet-stream") {
+        return Err(bad_request("An upload is application/octet-stream."));
+    }
+    let upload = inner.uploads.get_mut(&session).ok_or_else(not_found)?;
+    let token = &upload.token;
+    if query.as_deref() != Some(format!("authtoken={token}").as_str()) {
+        let status = StatusCode::UNAUTHORIZED;
+        let why = "The upload's authtoken is wrong.";
+        return Err(graph_error(status, "InvalidAuthenticationToken", why));
+    }
+    if body.is_empty() || body.len() >= PIECE_UNDER {
+        return Err(bad_request("A piece of an upload is 1 byte to 4 MB."));
+    }
+    let range = value(header::CONTENT_RANGE).and_then(helpers::range);
+    let (start, end) = (upload.data.len(), upload.data.len() + body.len());
+    if end > upload.size || range != Some((start, end - 1, upload.size)) {
+        let why = "The Content-Range isn't the next bytes of the file.";
+        return Err(bad_request(why));
+    }
+    upload.data.extend_from_slice(&body);
+    if end < upload.size {
+        let answer = json!({ "nextExpectedRanges": [format!("{end}-")] });
+        return Ok(Json(answer).into_response());
+    }
+
+    let upload = inner.uploads.remove(&session).unwrap();
+    let file =
+        FakeAttachment::new(&upload.name, &upload.media_type, &upload.data);
+    let outlook = inner.outlook(&upload.key);
+    let attachment = helpers::attach(outlook, &upload.message, file)?;
+    let (base, message) = (&fake.base, &upload.message);
+    let location =
+        format!("{base}/v1.0/me/messages/{message}/attachments/{attachment}");
+    Ok((StatusCode::CREATED, [(header::LOCATION, location)]).into_response())
 }
 
 /// `message-createreply`: a draft in reply to mail `id`, in its
@@ -885,6 +1076,48 @@ mod helpers {
             }
         }
         text
+    }
+
+    /// Attaches `file` to `outlook`'s draft `id`, returning the
+    /// attachment's id.
+    pub(super) fn attach(
+        outlook: &mut FakeOutlook,
+        id: &str,
+        file: FakeAttachment,
+    ) -> Result<String, Response> {
+        let message = outlook.message_mut(id).ok_or_else(not_found)?;
+        if !message.draft {
+            return Err(bad_request("Only a draft takes attachments."));
+        }
+        let attachment = new_id("AAMkAD");
+        let file = OutlookAttachment::File {
+            file,
+            inline: false,
+        };
+        message.attachments.push((attachment.clone(), file));
+        Ok(attachment)
+    }
+
+    /// Refuses `object` unless it is one whose properties are all `known`.
+    pub(super) fn known(
+        object: &Value,
+        known: &[&str],
+    ) -> Result<(), Response> {
+        let object =
+            object.as_object().ok_or_else(|| bad_request("Invalid."))?;
+        match object.keys().find(|key| !known.contains(&key.as_str())) {
+            Some(key) =>
+                Err(bad_request(&format!("Unknown property '{key}'."))),
+            None => Ok(()),
+        }
+    }
+
+    /// The bytes that `range`, a `Content-Range`, names, `bytes a-b/n`:
+    /// `(a, b, n)`.
+    pub(super) fn range(range: &str) -> Option<(usize, usize, usize)> {
+        let (span, total) = range.strip_prefix("bytes ")?.split_once('/')?;
+        let (start, end) = span.split_once('-')?;
+        Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
     }
 
     /// The names in `list`, a header's, each as it is written.

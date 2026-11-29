@@ -17,20 +17,29 @@
 //! - `POST /v1.0/me/messages`, a draft, or
 //!   `/v1.0/me/messages/{id}/createReply`, a reply's: `user-post-messages`,
 //!   `message-createreply`
+//! - `POST /v1.0/me/messages/{id}/attachments`, a draft's file, and
+//!   `/attachments/createUploadSession`, a session for a larger one, whose
+//!   URL it is sent to by `PUT` in pieces: `message-post-attachments`,
+//!   `attachment-createuploadsession`, and
+//!   <https://learn.microsoft.com/en-us/graph/outlook-large-attachments>
 //! - `POST /v1.0/me/messages/{id}/send`: `message-send`
-//! - `DELETE /v1.0/me/messages/{id}`, a draft whose send was refused:
-//!   `message-delete`
+//! - `DELETE /v1.0/me/messages/{id}`, a draft whose send, or one of whose
+//!   files, was refused: `message-delete`
 //!
 //! `$search` and `$filter` don't combine on messages, so a search with
 //! words is a `$search`, whose dates are days, and Graph's answer is
 //! checked against the rest; one without is a `$filter`. A mail is sent as
 //! JSON, a draft first: a reply drafted with `createReply` joins its
-//! conversation, and a draft takes attachments apart, larger than the
-//! 4 MB a request may hold.
+//! conversation, and a draft takes its files apart, as a request holds 4 MB:
+//! one "under 3 MB" in a request, and a larger one through an upload
+//! session, in pieces of 3 MiB, which Graph's page asks to keep under 4 MB.
+//! A draft whose file isn't attached is deleted, so nothing is sent, and
+//! if the delete isn't known to have worked, the failure says so.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::future;
 use jiff::{Span, Timestamp, tz::Offset};
 use lexe_bot_core::log::{Connection, Grant};
@@ -40,11 +49,11 @@ use serde_json::{Value, json};
 
 use super::api::{self, EmailAddress, Graph, ItemBody, Page, Recipient};
 use crate::connections::{
-    ApiError, ConnectionSource, Moment, Wrote,
+    ApiError, ConnectionSource, Moment, TokenError, Wrote,
     api::Api,
     mail::{
         Address, Attachment, AttachmentError, Mail, MailQuery, MailSummary,
-        Mailbox, Outgoing,
+        Mailbox, NewAttachment, Outgoing,
     },
 };
 
@@ -105,6 +114,13 @@ struct Id {
     id: String,
 }
 
+/// An upload session, as Graph answers one: where its file's bytes go.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadSession {
+    upload_url: String,
+}
+
 impl Outlook {
     /// What a search reads of each mail.
     const SUMMARY: &str = "id,conversationId,parentFolderId,\
@@ -126,6 +142,13 @@ impl Outlook {
     const REFERENCE: &str = "#microsoft.graph.referenceAttachment";
     /// What Graph calls an attached Outlook item.
     const ITEM: &str = "#microsoft.graph.itemAttachment";
+    /// The bytes that a file sent in one request has fewer of, Graph's
+    /// "under 3 MB"; a larger one goes through an upload session.
+    const POSTED_UNDER: usize = 3_000_000;
+    /// The bytes of a file that each request of an upload session sends.
+    const UPLOAD_PIECE: usize = 3 << 20;
+    /// Where an upload session's URL may lead, besides Graph.
+    const UPLOADS: &str = "https://outlook.office.com/";
 
     /// `connection`'s Outlook mail.
     pub fn new(
@@ -208,6 +231,97 @@ impl Outlook {
             }
         };
         self.api.write(Method::POST, &path, &[], &body).await
+    }
+
+    /// Attaches `mail`'s files to its draft, `id`, which a failure deletes,
+    /// so nothing is left of it.
+    async fn attach(&self, id: &str, mail: &Outgoing) -> Result<(), ApiError> {
+        for file in mail.attachments() {
+            if let Err(e) = self.attach_file(id, file).await {
+                return Err(self.discard(id, e).await);
+            }
+        }
+        Ok(())
+    }
+
+    /// Attaches `file` to draft `id`: in one request, if it is small
+    /// enough, else through an upload session.
+    async fn attach_file(
+        &self,
+        id: &str,
+        file: &NewAttachment,
+    ) -> Result<(), ApiError> {
+        let (name, data) = (file.name(), file.data());
+        let attached = match data.len() < Self::POSTED_UNDER {
+            true => {
+                let path = helpers::path(&["messages", id, "attachments"]);
+                let body = json!({
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": name,
+                    "contentType": file.media_type(),
+                    "contentBytes": STANDARD.encode(data),
+                });
+                let posted =
+                    self.api.write::<Value>(Method::POST, &path, &[], &body);
+                posted.await?.map(|_| ())
+            }
+            false => self.upload(id, file).await?,
+        };
+        match attached {
+            Wrote::Done(()) | Wrote::Unread => Ok(()),
+            Wrote::Unanswered => Err(ApiError::Later(format!(
+                "Microsoft didn't answer while {name} was attached; try \
+                 again later"
+            ))),
+        }
+    }
+
+    /// Attaches `file` to draft `id` through an upload session, a piece at
+    /// a time.
+    async fn upload(
+        &self,
+        id: &str,
+        file: &NewAttachment,
+    ) -> Result<Wrote<()>, ApiError> {
+        let data = file.data();
+        let path = ["messages", id, "attachments", "createUploadSession"];
+        let path = helpers::path(&path);
+        let item = json!({
+            "attachmentType": "file",
+            "name": file.name(),
+            "size": data.len(),
+            "contentType": file.media_type(),
+        });
+        let body = json!({ "AttachmentItem": item });
+        let session = self.api.write(Method::POST, &path, &[], &body);
+        let Wrote::Done(UploadSession { upload_url }) = session.await? else {
+            return Ok(Wrote::Unanswered);
+        };
+        let total = data.len();
+        let starts = (0..total).step_by(Self::UPLOAD_PIECE);
+        for (start, piece) in starts.zip(data.chunks(Self::UPLOAD_PIECE)) {
+            let end = start + piece.len() - 1;
+            let range = format!("bytes {start}-{end}/{total}");
+            let sent =
+                self.api.upload(&upload_url, Self::UPLOADS, &range, piece);
+            if let Wrote::Unanswered = sent.await? {
+                return Ok(Wrote::Unanswered);
+            }
+        }
+        Ok(Wrote::Done(()))
+    }
+
+    /// Deletes draft `id`, which a failed send or file left, and returns
+    /// `error`, saying that a draft may be left unless the delete worked.
+    async fn discard(&self, id: &str, error: ApiError) -> ApiError {
+        let draft = helpers::path(&["messages", id]);
+        match self.api.act(Method::DELETE, &draft, &[], None).await {
+            Ok(Wrote::Done(()) | Wrote::Unread) => return error,
+            Ok(Wrote::Unanswered) => (),
+            Err(why) =>
+                tracing::warn!("Failed to delete an unsent draft: {why}"),
+        }
+        helpers::maybe_left(error)
     }
 }
 
@@ -301,11 +415,22 @@ impl Mailbox for Outlook {
     }
 
     async fn draft(&self, mail: &Outgoing) -> Result<Wrote<String>, ApiError> {
-        Ok(self.save(mail).await?.map(|draft| draft.id))
+        match self.save(mail).await? {
+            Wrote::Done(Id { id }) => {
+                self.attach(&id, mail).await?;
+                Ok(Wrote::Done(id))
+            }
+            _ if !mail.attachments().is_empty() => Err(ApiError::Later(
+                "Microsoft's answer to saving the draft was lost, so its \
+                 files weren't attached, but a draft of it may be left"
+                    .to_owned(),
+            )),
+            saved => Ok(saved.map(|draft| draft.id)),
+        }
     }
 
-    /// Sends a draft of `mail`, which a refused send deletes, so that
-    /// nothing is left of it.
+    /// Sends a draft of `mail`, with its files, which a refused send
+    /// deletes.
     async fn send(&self, mail: &Outgoing) -> Result<Wrote<String>, ApiError> {
         let Wrote::Done(Id { id }) = self.save(mail).await? else {
             return Err(ApiError::Later(
@@ -314,23 +439,39 @@ impl Mailbox for Outlook {
                     .to_owned(),
             ));
         };
+        self.attach(&id, mail).await?;
         let path = helpers::path(&["messages", &id, "send"]);
         match self.api.act(Method::POST, &path, &[], None).await {
             Ok(sent) => Ok(sent.map(|()| id)),
-            Err(e) => {
-                let draft = helpers::path(&["messages", &id]);
-                let deleted = self.api.act(Method::DELETE, &draft, &[], None);
-                if let Err(why) = deleted.await {
-                    tracing::warn!("Failed to delete an unsent draft: {why}");
-                }
-                Err(e)
-            }
+            Err(e) => Err(self.discard(&id, e).await),
         }
     }
 }
 
 mod helpers {
     use super::*;
+
+    /// `error`, saying that a draft of its mail may be left in the drafts
+    /// folder, unless it has no words to say it in.
+    pub(super) fn maybe_left(mut error: ApiError) -> ApiError {
+        match &mut error {
+            ApiError::Refused(why)
+            | ApiError::Later(why)
+            | ApiError::Token(
+                TokenError::Broken { why }
+                | TokenError::Unavailable { why }
+                | TokenError::Failed { why },
+            ) => {
+                why.truncate(why.trim_end_matches('.').len());
+                why.push_str(
+                    ", and a draft of the mail may be left in the drafts \
+                     folder",
+                );
+            }
+            ApiError::Token(TokenError::NotConnected) => (),
+        }
+        error
+    }
 
     /// `rest`, under the account's Graph.
     pub(super) fn path<'a>(rest: &[&'a str]) -> Vec<&'a str> {
@@ -547,14 +688,7 @@ mod test {
             }
             let api = format!("{}/microsoft", microsoft.url);
             let connections = Arc::new(FakeConnections::new(&api));
-            let connection = Connection {
-                id: ConnectionId::from_array([1; 16]),
-                home: HomeId::from_array([1; 16]),
-                provider: ConnectionProvider::Microsoft,
-                address: carol().address,
-                grants: vec![Grant::Mail],
-                state: ConnectionState::Connected,
-            };
+            let connection = connection();
             let token = microsoft.access_token(&carol());
             connections.add(connection.clone(), Ok(token.clone()));
             let http = reqwest::Client::new();
@@ -587,6 +721,18 @@ mod test {
     fn carol() -> MicrosoftAccount {
         let id = "00000000-0000-0000-66f3-3332eca7ea81";
         MicrosoftAccount::personal(id, "carol@outlook.com")
+    }
+
+    /// Carol's connection, granting mail.
+    fn connection() -> Connection {
+        Connection {
+            id: ConnectionId::from_array([1; 16]),
+            home: HomeId::from_array([1; 16]),
+            provider: ConnectionProvider::Microsoft,
+            address: carol().address,
+            grants: vec![Grant::Mail],
+            state: ConnectionState::Connected,
+        }
     }
 
     /// A mail from `from`, at `secs` after the fake's first.
@@ -1057,6 +1203,159 @@ mod test {
         let sent = world.microsoft.message(&carol(), &id).unwrap();
         assert!(sent.conversation != "c1" && sent.reply_to.is_none());
         assert_eq!(sent.to, ["dan@contoso.example"]);
+    }
+
+    /// A file under 3 MB goes onto a draft in one request, and a larger one
+    /// through an upload session, a piece at a time, a reply's as a new
+    /// mail's.
+    #[tokio::test]
+    async fn files_go_onto_the_draft() {
+        let mut asked =
+            mail("m1", "Bob <bob@example.com>", "Plans", "Lunch?", 0);
+        asked.thread = "c1".to_owned();
+        let world = World::new(vec![asked]).await;
+        let large = vec![0xa5; 7 << 19];
+        let files = vec![
+            NewAttachment::new("invoice-42.pdf", INVOICE_PDF.to_vec()),
+            NewAttachment::new("scan.tiff", large.clone()),
+        ];
+        let reply = mailing("bob@example.com", "Re: Plans", Some("m1"))
+            .with_attachments(files.clone());
+        let new =
+            mailing("dan@contoso.example", "Hi", None).with_attachments(files);
+
+        let Wrote::Done(draft) = world.outlook.draft(&reply).await.unwrap()
+        else {
+            panic!()
+        };
+        let Wrote::Done(sent) = world.outlook.send(&new).await.unwrap() else {
+            panic!()
+        };
+        for id in [draft, sent] {
+            let written = world.microsoft.message(&carol(), &id).unwrap();
+            let files = written.attachments.iter().map(|(_, file)| {
+                let OutlookAttachment::File { file, inline } = file else {
+                    panic!()
+                };
+                (&*file.name, &*file.media_type, &file.data[..], *inline)
+            });
+            let pdf = ("invoice-42.pdf", "application/pdf", INVOICE_PDF);
+            let tiff = ("scan.tiff", "application/octet-stream", &large[..]);
+            let expected = [pdf, tiff].map(|(n, t, d)| (n, t, d, false));
+            assert_eq!(files.collect::<Vec<_>>(), expected);
+        }
+        assert_eq!(world.microsoft.sent(&carol()).len(), 1);
+        assert_eq!(world.calls("createReply").len(), 1);
+        assert_eq!(world.calls("createUploadSession").len(), 2);
+        assert_eq!(world.calls("PUT uploads/").len(), 4);
+    }
+
+    /// A file that Graph refuses deletes its draft, so nothing is left, and
+    /// nothing is sent.
+    #[tokio::test]
+    async fn a_refused_file_leaves_nothing() {
+        let world = World::new(Vec::new()).await;
+        let refuse = GraphFailure::Refuse {
+            status: StatusCode::BAD_REQUEST,
+            code: "ErrorAttachmentSizeShouldNotBeLessThanMinimumSize",
+            message: "Attachment size must be greater than the minimum size.",
+        };
+        let why = "Microsoft refused: Attachment size must be greater than \
+                   the minimum size.";
+        let refused = Err(ApiError::Refused(why.to_owned()));
+        let file = |size| NewAttachment::new("a.bin", vec![1; size]);
+
+        let small = mailing("bob@example.com", "Hi", None)
+            .with_attachments(vec![file(1)]);
+        world.microsoft.fail_next("/attachments", refuse);
+        assert_eq!(world.outlook.send(&small).await, refused);
+        let large = mailing("bob@example.com", "Hi", None)
+            .with_attachments(vec![file(3_000_000)]);
+        world.microsoft.fail_next("createUploadSession", refuse);
+        assert_eq!(world.outlook.draft(&large).await, refused);
+
+        assert!(world.microsoft.drafts(&carol()).is_empty());
+        assert!(world.microsoft.sent(&carol()).is_empty());
+        assert_eq!(world.calls("DELETE messages/").len(), 2);
+        assert!(world.calls("/send").is_empty());
+    }
+
+    /// A file that Graph refuses, whose draft's delete goes unanswered or
+    /// is refused, fails saying that a draft of the mail may be left.
+    #[tokio::test]
+    async fn a_draft_whose_delete_fails_may_be_left() {
+        let denied = GraphFailure::Refuse {
+            status: StatusCode::FORBIDDEN,
+            code: "ErrorAccessDenied",
+            message: "Access is denied.",
+        };
+        for deleting in [GraphFailure::Failing, denied] {
+            let world = World::new(Vec::new()).await;
+            let refuse = GraphFailure::Refuse {
+                status: StatusCode::BAD_REQUEST,
+                code: "ErrorAttachmentSizeShouldNotBeLessThanMinimumSize",
+                message: "Attachment size must be greater than the minimum \
+                          size.",
+            };
+            world.microsoft.fail_next("/attachments", refuse);
+            world.microsoft.fail_next("DELETE messages/", deleting);
+            let file = NewAttachment::new("a.bin", vec![1]);
+            let mail = mailing("bob@example.com", "Hi", None)
+                .with_attachments(vec![file]);
+
+            let why = "Microsoft refused: Attachment size must be greater \
+                       than the minimum size, and a draft of the mail may be \
+                       left in the drafts folder";
+            let refused = Err(ApiError::Refused(why.to_owned()));
+            assert_eq!(world.outlook.send(&mail).await, refused);
+            assert_eq!(world.calls("DELETE messages/").len(), 1);
+            assert!(world.calls("/send").is_empty());
+        }
+    }
+
+    /// An upload's link goes only under Graph's base or Outlook's uploads:
+    /// one at a look-alike host, with a userinfo, or at another scheme or
+    /// port is refused before anything is sent. Every call goes to a proxy
+    /// that takes no connection, so none can reach a real host.
+    #[tokio::test]
+    async fn an_upload_goes_only_under_its_bases() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let proxy = reqwest::Proxy::all(&proxy).unwrap();
+        let http = reqwest::Client::builder().proxy(proxy).build().unwrap();
+        let graph = FakeConnections::new("https://graph.microsoft.com");
+        let outlook =
+            Outlook::new(Arc::new(graph), connection(), http).unwrap();
+        let upload = |link: &'static str| {
+            outlook
+                .api
+                .upload(link, Outlook::UPLOADS, "bytes 0-0/1", b"x")
+        };
+
+        let elsewhere = "Microsoft linked to another host";
+        for link in [
+            "https://graph.microsoft.com.evil.test/x",
+            "https://outlook.office.com.evil.test/x",
+            "https://graph.microsoft.com@evil.test/x",
+            "https://outlook.office.com@evil.test/x",
+            "http://graph.microsoft.com/x",
+            "http://outlook.office.com/x",
+            "https://graph.microsoft.com:8443/x",
+            "https://outlook.office.com:8443/x",
+        ] {
+            let refused = Err(ApiError::Refused(elsewhere.to_owned()));
+            assert_eq!(upload(link).await, refused, "{link}");
+        }
+        // A link under either base goes, as far as the proxy.
+        let unreached = "Couldn't reach Microsoft; try again later";
+        for link in [
+            "https://graph.microsoft.com/v1.0/upload",
+            "https://outlook.office.com/api/v2.0/upload",
+        ] {
+            let tried = Err(ApiError::Later(unreached.to_owned()));
+            assert_eq!(upload(link).await, tried, "{link}");
+        }
     }
 
     /// A send that Graph refuses deletes its draft, so nothing is left; one

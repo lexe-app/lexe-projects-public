@@ -38,7 +38,10 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 
-use self::{calendar::FakeCalendars, outlook::FakeOutlook};
+use self::{
+    calendar::FakeCalendars,
+    outlook::{FakeOutlook, Upload},
+};
 use crate::time;
 
 pub mod calendar;
@@ -142,11 +145,13 @@ struct Inner {
     mailboxes: BTreeMap<String, FakeOutlook>,
     /// Each account's calendars, by key.
     calendars: BTreeMap<String, FakeCalendars>,
+    /// Each upload session not done, by id.
+    uploads: BTreeMap<String, Upload>,
     /// Each call to Graph so far.
     calls: Vec<GraphCall>,
-    /// How the next call to Graph whose method and path hold the pattern
-    /// fails.
-    failing: Option<(String, GraphFailure)>,
+    /// How the next call to Graph whose method and path hold each pattern
+    /// fails, in the order the test said.
+    failing: Vec<(String, GraphFailure)>,
 }
 
 /// A handler's answer, or Graph's refusal.
@@ -190,8 +195,9 @@ impl FakeMicrosoft {
                 refreshes: 0,
                 mailboxes: BTreeMap::new(),
                 calendars: BTreeMap::new(),
+                uploads: BTreeMap::new(),
                 calls: Vec::new(),
-                failing: None,
+                failing: Vec::new(),
             }),
         });
         let oauth = "/microsoft/common/oauth2/v2.0";
@@ -200,6 +206,7 @@ impl FakeMicrosoft {
             .route(&format!("{oauth}/authorize"), get(authorize))
             .route(&format!("{oauth}/token"), post(token))
             .merge(outlook::routes().layer(graph.clone()))
+            .merge(outlook::uploads())
             .merge(calendar::routes().layer(graph))
             .with_state(state.clone());
         let server = tokio::spawn(async move {
@@ -252,7 +259,7 @@ impl FakeMicrosoft {
     /// as `POST messages`, fail as `failure` says.
     pub fn fail_next(&self, call: &str, failure: GraphFailure) {
         let mut inner = self.state.inner.lock().unwrap();
-        inner.failing = Some((call.to_owned(), failure));
+        inner.failing.push((call.to_owned(), failure));
     }
 
     /// Each call to Graph so far.
@@ -379,8 +386,10 @@ impl Fake {
             return Err(graph_error(StatusCode::FORBIDDEN, code, why));
         }
         let what = format!("{} {}", call.method, call.path);
-        let failing = inner.failing.take_if(|(of, _)| what.contains(&*of));
-        Ok((key, failing.map(|(_, failure)| failure)))
+        let failing =
+            inner.failing.iter().position(|(of, _)| what.contains(of));
+        let failure = failing.map(|i| inner.failing.remove(i).1);
+        Ok((key, failure))
     }
 }
 

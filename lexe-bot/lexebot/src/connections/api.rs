@@ -6,7 +6,7 @@
 use std::{marker::PhantomData, sync::Arc, time::Duration};
 
 use lexe_bot_core::log::{Connection, Grant};
-use reqwest::{Method, StatusCode, Url, header};
+use reqwest::{Method, RequestBuilder, StatusCode, Url, header};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -76,8 +76,12 @@ impl<S: Service> Api<S> {
     /// full, without its attachments, which the providers send apart.
     const MAX_BODY: usize = 8 << 20;
     /// The most a call may take, which a stop of a call that can't be
-    /// cancelled waits for.
+    /// cancelled waits for, beyond what its body takes to send.
     const TIMEOUT: Duration = Duration::from_secs(30);
+    /// The slowest a call's body is sent, in bytes a second, that its
+    /// timeout waits for: a mail's largest files take some minutes on a
+    /// slow line.
+    const MIN_UPLOAD_RATE: usize = 256 << 10;
     /// The most characters of the provider's own message an error carries.
     const MAX_MESSAGE: usize = 200;
 
@@ -137,13 +141,7 @@ impl<S: Service> Api<S> {
         &self,
         link: &str,
     ) -> Result<T, ApiError> {
-        let name = S::NAME;
-        let url = Url::parse(link)
-            .ok()
-            .filter(|url| url.as_str().starts_with(self.base.as_str()))
-            .ok_or_else(|| {
-                ApiError::Refused(format!("{name} linked to another host"))
-            })?;
+        let url = self.link(link, self.base.as_str())?;
         let reply = self.call(Method::GET, url, None, Self::MAX_BODY).await?;
         Self::read(reply)
     }
@@ -169,6 +167,20 @@ impl<S: Service> Api<S> {
         query: &[(&str, &str)],
         body: &Value,
     ) -> Result<Wrote<T>, ApiError> {
+        let body = helpers::json(body);
+        let body = ("application/json", body.as_slice());
+        self.write_bytes(method, path, query, body).await
+    }
+
+    /// Sends `body`, its media type and its bytes, to `path` with `query`,
+    /// by `method`: a write, such as an upload.
+    pub(super) async fn write_bytes<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        body: (&str, &[u8]),
+    ) -> Result<Wrote<T>, ApiError> {
         let url = self.url(path, query)?;
         let max = Self::MAX_BODY;
         let reply = self.call(method, url, Some(body), max).await?;
@@ -178,6 +190,37 @@ impl<S: Service> Api<S> {
             Reply::Unread => Wrote::Unread,
             Reply::Unanswered(_) => Wrote::Unanswered,
         })
+    }
+
+    /// PUTs `data` to `link`, an upload's URL that the API answered, as
+    /// bytes `range` of a file, which `Content-Range` names. The link
+    /// carries its own authority, so no token goes with it, and must be
+    /// under the API's base or `uploads`.
+    pub(super) async fn upload(
+        &self,
+        link: &str,
+        uploads: &str,
+        range: &str,
+        data: &[u8],
+    ) -> Result<Wrote<()>, ApiError> {
+        let url = match self.link(link, uploads) {
+            Ok(url) => url,
+            Err(_) => self.link(link, self.base.as_str())?,
+        };
+        let body = Some(("application/octet-stream", data));
+        let request = self
+            .request(Method::PUT, url, body)
+            .header(header::CONTENT_RANGE, range);
+        match self.answer(request, Self::MAX_BODY).await? {
+            Some(Reply::Body(_) | Reply::Unread) => Ok(Wrote::Done(())),
+            Some(Reply::Unanswered(_)) => Ok(Wrote::Unanswered),
+            None => {
+                let name = S::NAME;
+                Err(ApiError::Refused(format!(
+                    "{name} refused the upload: its session ended"
+                )))
+            }
+        }
     }
 
     /// Calls `path` with `query` by `method`, with `body` if any, for an
@@ -190,11 +233,24 @@ impl<S: Service> Api<S> {
         body: Option<&Value>,
     ) -> Result<Wrote<()>, ApiError> {
         let url = self.url(path, query)?;
+        let body = body.map(helpers::json);
+        let body = body.as_deref().map(|body| ("application/json", body));
         let reply = self.call(method, url, body, Self::MAX_BODY).await?;
         Ok(match reply {
             Reply::Body(_) | Reply::Unread => Wrote::Done(()),
             Reply::Unanswered(_) => Wrote::Unanswered,
         })
+    }
+
+    /// `link`, a URL the API answered, if it is under `base`.
+    fn link(&self, link: &str, base: &str) -> Result<Url, ApiError> {
+        Url::parse(link)
+            .ok()
+            .filter(|url| url.as_str().starts_with(base))
+            .ok_or_else(|| {
+                let name = S::NAME;
+                ApiError::Refused(format!("{name} linked to another host"))
+            })
     }
 
     /// The URL of `path`, each of whose segments is encoded, with `query`.
@@ -237,78 +293,108 @@ impl<S: Service> Api<S> {
         }
     }
 
-    /// Calls `url`, for an answer of at most `max_body` bytes. A 401
-    /// forgets the token and tries once more with a fresh one. An error is
-    /// a call that never left, or that the provider refused, so nothing
-    /// happened.
+    /// Calls `url` by `method`, with `body`, its media type and its bytes,
+    /// if any, for an answer of at most `max_body` bytes. A 401 forgets the
+    /// token and tries once more with a fresh one. An error is a call that
+    /// never left, or that the provider refused, so nothing happened.
     async fn call(
         &self,
         method: Method,
         url: Url,
-        body: Option<&Value>,
+        body: Option<(&str, &[u8])>,
         max_body: usize,
     ) -> Result<Reply, ApiError> {
-        let name = S::NAME;
         let id = &self.connection.id;
         for _ in 0..2 {
             let token = self.source.access_token(id).await?;
-            let mut request = self
-                .http
-                .request(method.clone(), url.clone())
-                .bearer_auth(token.expose())
-                .timeout(Self::TIMEOUT);
-            for (header, value) in S::HEADERS {
-                request = request.header(*header, *value);
-            }
-            request = match body {
-                Some(body) => request.json(body),
-                // A write without a body says so, as Graph asks.
-                None if method != Method::GET =>
-                    request.header(header::CONTENT_LENGTH, "0"),
-                None => request,
-            };
-            // No error carries the URL, which holds what the call is about.
-            let cut_off =
-                || format!("{name}'s answer was cut off; try again later");
-            let response = match request.send().await {
-                Ok(response) => response,
-                Err(e) if e.is_connect() || e.is_builder() =>
-                    return Err(ApiError::Later(format!(
-                        "Couldn't reach {name}; try again later"
-                    ))),
-                Err(e) if e.is_timeout() =>
-                    return Ok(Reply::Unanswered(format!(
-                        "{name} didn't answer in time; try again later"
-                    ))),
-                Err(_) => return Ok(Reply::Unanswered(cut_off())),
-            };
-            let status = response.status();
-            if status.is_server_error() {
-                let why = format!("{name} is failing for now; try again later");
-                return Ok(Reply::Unanswered(why));
-            }
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                return Err(Self::limited(helpers::retry_after(&response)));
-            }
-            let body = match Backend::body(response, max_body).await {
-                Ok(body) => body,
-                Err(BackendError::TooLong { .. }) if status.is_success() =>
-                    return Ok(Reply::Unread),
-                // A refusal's words come from its status alone.
-                Err(BackendError::TooLong { .. }) => Vec::new(),
-                Err(_) => return Ok(Reply::Unanswered(cut_off())),
-            };
-            match status {
-                StatusCode::UNAUTHORIZED => self.source.invalidate(id),
-                status if status.is_success() => return Ok(Reply::Body(body)),
-                status => return Err(self.refusal(status, &body)),
+            let request = self
+                .request(method.clone(), url.clone(), body)
+                .bearer_auth(token.expose());
+            match self.answer(request, max_body).await? {
+                Some(reply) => return Ok(reply),
+                None => self.source.invalidate(id),
             }
         }
-        let address = self.address();
+        let (name, address) = (S::NAME, self.address());
         Err(ApiError::Refused(format!(
             "{name} refused the connection to {address}: the user must \
              connect it again, in Settings"
         )))
+    }
+
+    /// A call of `url` by `method`, with `body`, its media type and its
+    /// bytes, if any, and the headers every call sends.
+    fn request(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<(&str, &[u8])>,
+    ) -> RequestBuilder {
+        let sent = body.map_or(0, |(_, data)| data.len());
+        let timeout =
+            Self::TIMEOUT.as_secs() + (sent / Self::MIN_UPLOAD_RATE) as u64;
+        let mut request = self
+            .http
+            .request(method.clone(), url)
+            .timeout(Duration::from_secs(timeout));
+        for (header, value) in S::HEADERS {
+            request = request.header(*header, *value);
+        }
+        match body {
+            Some((media_type, data)) => request
+                .header(header::CONTENT_TYPE, media_type)
+                .body(data.to_vec()),
+            // A write without a body says so, as Graph asks.
+            None if method != Method::GET =>
+                request.header(header::CONTENT_LENGTH, "0"),
+            None => request,
+        }
+    }
+
+    /// The answer to `request`, of at most `max_body` bytes; `None` for a
+    /// 401.
+    async fn answer(
+        &self,
+        request: RequestBuilder,
+        max_body: usize,
+    ) -> Result<Option<Reply>, ApiError> {
+        let name = S::NAME;
+        // No error carries the URL, which holds what the call is about.
+        let cut_off =
+            || format!("{name}'s answer was cut off; try again later");
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) if e.is_connect() || e.is_builder() =>
+                return Err(ApiError::Later(format!(
+                    "Couldn't reach {name}; try again later"
+                ))),
+            Err(e) if e.is_timeout() =>
+                return Ok(Some(Reply::Unanswered(format!(
+                    "{name} didn't answer in time; try again later"
+                )))),
+            Err(_) => return Ok(Some(Reply::Unanswered(cut_off()))),
+        };
+        let status = response.status();
+        if status.is_server_error() {
+            let why = format!("{name} is failing for now; try again later");
+            return Ok(Some(Reply::Unanswered(why)));
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(Self::limited(helpers::retry_after(&response)));
+        }
+        let body = match Backend::body(response, max_body).await {
+            Ok(body) => body,
+            Err(BackendError::TooLong { .. }) if status.is_success() =>
+                return Ok(Some(Reply::Unread)),
+            // A refusal's words come from its status alone.
+            Err(BackendError::TooLong { .. }) => Vec::new(),
+            Err(_) => return Ok(Some(Reply::Unanswered(cut_off()))),
+        };
+        match status {
+            StatusCode::UNAUTHORIZED => Ok(None),
+            status if status.is_success() => Ok(Some(Reply::Body(body))),
+            status => Err(self.refusal(status, &body)),
+        }
     }
 
     /// The error that `status` and `body`, the provider's error, say.
@@ -374,6 +460,11 @@ impl Refused<'_> {
 
 mod helpers {
     use super::*;
+
+    /// `body` as a call sends it.
+    pub(super) fn json(body: &Value) -> Vec<u8> {
+        serde_json::to_vec(body).expect("Serializes")
+    }
 
     /// The seconds that `response`'s `Retry-After` says to wait, if it says
     /// them in seconds.
