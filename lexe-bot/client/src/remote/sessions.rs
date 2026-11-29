@@ -561,18 +561,11 @@ impl Ctx {
         // many times it was tried since.
         let mut start_tries = None::<(u64, u32)>;
         while self.check_epoch(epoch).is_ok() {
-            // A home waking or starting shows that, or what a wake since
-            // shows, and one whose start or session failed shows why, until
-            // its session opens.
-            let failed = self.lock().failed_starts.contains(&home);
-            let starting = self.is_waking(home) || self.is_starting(home);
-            if start_tries.is_none() && !starting && !failed {
-                self.show_connecting(home);
-            }
             // A starting home heard from during the try is up, so the wait
             // after the try ends at once.
             let up = self.hear_retry(home);
-            let ended = self.session(home, &mut commands).await;
+            let scheduled = start_tries.is_some();
+            let ended = self.session(home, scheduled, &mut commands).await;
             self.update_account(|account| {
                 // A call in flight fails as the session did, such as for a
                 // read budget spent; else as `session_ended` says.
@@ -670,10 +663,11 @@ impl Ctx {
 
     /// One session with `home`, until its socket closes. While the home
     /// wakes or starts, the session asks the relay to hold it until the home
-    /// joins.
+    /// joins. `scheduled` if it is a try of a starting home's schedule.
     async fn session(
         &self,
         home: HomeId,
+        scheduled: bool,
         commands: &mut (impl stream::Stream<Item = Input> + Unpin),
     ) -> Result<Ended, TaskError> {
         let token = self.token().await?;
@@ -686,6 +680,15 @@ impl Ctx {
                 .connect(url, Self::MAX_RELAYED, Self::READ_IDLE);
         let Socket { tx, rx } =
             connected.await.map_err(|e| self.bot.unreachable(e))?;
+        // A home waking or starting shows that, or what a wake since shows,
+        // and one whose start or session failed shows why, until its session
+        // opens. lexe.bot's absence is the sync's to show, so any other home
+        // shows connecting only once lexe.bot answers.
+        let failed = self.lock().failed_starts.contains(&home);
+        let starting = self.is_waking(home) || self.is_starting(home);
+        if !scheduled && !starting && !failed {
+            self.show_connecting(home);
+        }
         let first = serde_json::to_string(&TokenMessage {
             token,
             client: Some(self.config.software.clone()),

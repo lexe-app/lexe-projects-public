@@ -2444,10 +2444,13 @@ async fn lexebot(
 
     // It refuses a home that isn't connected, after holding a client that
     // asks to wait for it a while, leaving what the client sends meanwhile
-    // for the home.
+    // for the home. A client it holds as lexe.bot goes down, it hangs up.
     let wait = wait && !servers.lock().unwrap().old_relay;
     let mut until = None;
     let connected = loop {
+        if servers.lock().unwrap().bot_down.is_some() {
+            return;
+        }
         let connected =
             servers.lock().unwrap().reach(account, home, &to_client);
         if connected.is_some() {
@@ -4767,7 +4770,7 @@ async fn stays_offline_while_the_sync_tries_again() {
 /// While lexe.bot can't be reached, no home is failed or unreachable for
 /// it: an open session's home shows connecting as the session tries again,
 /// and a wake that lexe.bot's absence ends leaves the home asleep, as it
-/// was.
+/// was, through each try of the session that the wake opened.
 #[tokio::test]
 async fn fails_no_home_for_lexe_bots_absence() {
     let failed = |home: HomeId| {
@@ -4819,7 +4822,16 @@ async fn fails_no_home_for_lexe_bots_absence() {
             state_is(home, HomeState::Asleep)(w)
         })
         .await;
+    // The wake's session tries again in 3 s, and fails each time.
+    let asleep = Cell::new(true);
+    let watching = watch.until("nothing", |w| {
+        seen.set(seen.get() || failed(home)(w));
+        asleep.set(asleep.get() && state_is(home, HomeState::Asleep)(w));
+        false
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(3), watching).await;
     assert!(!seen.get());
+    assert!(asleep.get(), "{:#?}", watch.homes);
 }
 
 /// Once lexe.bot is back, a wake its absence ended is made again if a send
