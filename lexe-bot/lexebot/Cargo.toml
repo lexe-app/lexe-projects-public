@@ -13,6 +13,10 @@ path = "src/main.rs"
 name = "fake-backend"
 required-features = ["test-utils"]
 
+[[example]]
+name = "fake-search"
+required-features = ["test-utils"]
+
 [features]
 # The fake backend and the test homes, for tests and for running `lexebot`
 # against a backend of its own.
