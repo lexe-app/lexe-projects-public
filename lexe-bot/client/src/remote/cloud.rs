@@ -154,9 +154,10 @@ impl Ctx {
     /// How long a desktop may take to reach a host, which may have to boot.
     const PLACEMENT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
     /// How often the desktop is read until its host is ready: every
-    /// [`Self::PLACEMENT_POLL_EARLY`] in a wake's first
-    /// [`Self::PLACEMENT_EARLY`], when a host that is up readies it, and
-    /// every [`Self::PLACEMENT_POLL`] after, while one boots.
+    /// [`Self::PLACEMENT_POLL_EARLY`] in the first [`Self::PLACEMENT_EARLY`]
+    /// after the wake was asked for, when a host that is up readies it, and
+    /// every [`Self::PLACEMENT_POLL`] after, while one boots, which the
+    /// home shows as [`WakeStep::Booting`].
     const PLACEMENT_EARLY: Duration = Duration::from_secs(10);
     const PLACEMENT_POLL_EARLY: Duration = Duration::from_millis(500);
     const PLACEMENT_POLL: Duration = Duration::from_secs(2);
@@ -458,7 +459,6 @@ impl Ctx {
         make: bool,
     ) -> Result<Woken, TaskError> {
         let began = self.platform.now_ms();
-        let mut woke_at = began;
         // A home whose session is open is up, as one that started meanwhile.
         if self.is_online(home) {
             return Ok(Woken::Up);
@@ -481,7 +481,9 @@ impl Ctx {
                 .post::<_, WakeResponse>(&path, &Empty {}, Some(&token))
                 .inspect_ok(|_| self.time_wake(home, |t| &mut t.answered_ms))
         };
-        let wake = async || -> Result<WakeResponse, TaskError> {
+        // Each wake answers with when it was asked for, in unix
+        // milliseconds, after any computer was made.
+        let wake = async || -> Result<(WakeResponse, u64), TaskError> {
             // lexe.cloud's token, which all that follows needs, is asked for
             // beside the wake. A failed ask fails where it is next needed.
             let warm = self.cloud_token().map(|token| {
@@ -490,6 +492,7 @@ impl Ctx {
                 }
                 Ok(())
             });
+            let asked = self.platform.now_ms();
             let posted = future::try_join(post(), warm).await;
             match posted.map(|(status, ())| status) {
                 // A stale status hid that it has no computer, so read it
@@ -500,12 +503,13 @@ impl Ctx {
                 {
                     self.read_homes().await?;
                     self.make_computer(home, &token).await?;
-                    Ok(post().await?)
+                    let asked = self.platform.now_ms();
+                    Ok((post().await?, asked))
                 }
-                woken => Ok(woken?),
+                woken => Ok((woken?, asked)),
             }
         };
-        let woken = wake().await?;
+        let (woken, mut woke_at) = wake().await?;
         self.expect_start(home);
         let timeout = Self::PLACEMENT_TIMEOUT.as_millis() as u64;
         let until = self.platform.now_ms() + timeout;
@@ -523,12 +527,11 @@ impl Ctx {
         let placed = match ready {
             Some(placed) => placed,
             None => loop {
-                match self.placed(woke_at, until, woke).await? {
+                match self.placed(woke_at, until, woke, &step).await? {
                     Placed::Ready(placed) => break placed,
                     Placed::Slept => return Ok(Woken::Slept),
                     Placed::Unwoken => {
-                        woke_at = self.platform.now_ms();
-                        wake().await?;
+                        (_, woke_at) = wake().await?;
                         self.expect_start(home);
                         woke = true;
                     }
@@ -632,9 +635,11 @@ impl Ctx {
     }
 
     /// Waits until the desktop's host is ready to be provisioned, for a
-    /// wake that began at `woke_at`, until `until`, in unix milliseconds. A
+    /// wake asked for at `woke_at`, until `until`, in unix milliseconds. A
     /// state this version doesn't know, as a later lexe.cloud may add, is
-    /// not ready.
+    /// not ready. A host not ready by [`Self::PLACEMENT_EARLY`] after the
+    /// wake is one that boots, so `step` shows [`WakeStep::Booting`] from
+    /// the read that finds it so.
     ///
     /// `woke` is whether the wake woke the desktop, and a read that finds
     /// it waking or awake shows it was woken since. Once it was, no host
@@ -645,13 +650,16 @@ impl Ctx {
         woke_at: u64,
         until: u64,
         mut woke: bool,
+        step: impl Fn(WakeStep),
     ) -> Result<Placed, TaskError> {
         let early_until = woke_at + Self::PLACEMENT_EARLY.as_millis() as u64;
+        let mut booting = false;
         let unknown = loop {
             self.check_current()?;
             let Some(desktop) = self.read_desktop().await? else {
                 return Ok(Placed::Slept);
             };
+            let now = self.platform.now_ms();
             match desktop.state {
                 DesktopState::ComingSoon =>
                     return Err(TaskError::other(
@@ -669,10 +677,13 @@ impl Ctx {
                         }));
                     }
                     woke = true;
+                    if now >= early_until && !booting {
+                        booting = true;
+                        step(WakeStep::Booting);
+                    }
                 }
                 DesktopState::Sleeping | DesktopState::Unknown => (),
             }
-            let now = self.platform.now_ms();
             if now >= until {
                 break desktop.state == DesktopState::Unknown;
             }

@@ -595,6 +595,10 @@ On the web, a page that opens storage while a tab of an older build holds it
 open shows `failed`, saying so, until that tab lets go, then starts by
 itself; a page whose storage a newer build's tab opens stops, `failed`,
 asking for a reload.
+A cloud home whose host isn't ready 10 s after its wake was asked for
+waits for lexe.cloud to boot one: from the read that finds it so until the
+host is ready, it shows `waking` at step `booting`, which counts as the
+first step, `placing`.
 A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
 its `lexebot` starts; past that, it shows `failed`, as does a wake that failed,

@@ -1578,6 +1578,9 @@ pub enum NextComputer {
 pub enum WakeStep {
     /// lexe.cloud places the desktop on a host.
     Placing,
+    /// Still placing after a host that is up would have readied the
+    /// desktop, so it waits for lexe.cloud to boot one.
+    Booting,
     /// Checking the host runs a release lexe.cloud published.
     Verifying,
     /// Handing the host the desktop's keys.

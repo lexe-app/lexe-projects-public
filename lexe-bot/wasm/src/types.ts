@@ -1516,7 +1516,7 @@ since: number, };
 /**
  * How far waking the cloud desktop is.
  */
-export type WakeStep = "placing" | "verifying" | "provisioning" | "starting";
+export type WakeStep = "placing" | "booting" | "verifying" | "provisioning" | "starting";
 
 /**
  * How a wallet is connected.
