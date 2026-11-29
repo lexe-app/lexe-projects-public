@@ -1607,6 +1607,157 @@ async fn a_signed_gate_needs_a_signature() {
     }
 }
 
+/// A tool that asks in `ask` mode, binding its approval to `a.txt` as it
+/// is then, and answers with what its approval bound.
+struct Binds;
+
+#[async_trait]
+impl Tool for Binds {
+    fn name(&self) -> &str {
+        "binds"
+    }
+
+    fn description(&self) -> &str {
+        "Binds a.txt"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+        (mode == Mode::Ask).then_some(Gate::Approval)
+    }
+
+    async fn bind(
+        &self,
+        _: &Value,
+        computer: &dyn Computer,
+    ) -> Result<Value, ToolError> {
+        let read = computer.read(Path::new("a.txt"), None).await;
+        let read =
+            read.map_err(|_| ToolError::Failed("No a.txt".to_owned()))?;
+        Ok(json!(String::from_utf8(read.data).unwrap()))
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok(match cx.bound() {
+            Some(bound) => format!("Bound {bound}"),
+            None => "Unbound".to_owned(),
+        })
+    }
+}
+
+/// An approval of [`Binds`]'s call `b1`, at node `call`.
+fn bind_approval(call: NodeId) -> Approval {
+    Approval {
+        node: NodeId::from_array([0xf2; 16]),
+        call,
+        allow: true,
+        sig: None,
+    }
+}
+
+/// A gated call's approval binds what its tool read before asking, which
+/// the call's node keeps: approved after `a.txt` changed, from the path as
+/// a restart has it, the call runs with what was bound. A call that asks
+/// nothing binds nothing.
+#[tokio::test]
+async fn a_gated_call_binds_its_approval_before_asking() {
+    let calls = [("b1", "binds", "{}")];
+    let replies = || [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies()).await;
+    let harness = harness_with(&endpoint, vec![Arc::new(Binds)], None);
+    let computer = computer();
+    let asked = asked("Bind");
+    let first = turn(&harness, asked.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    let gated = sink.finished()[1].0;
+    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+    let path = sink.path(&asked);
+    let entry = path.last().unwrap().harness.as_deref().unwrap();
+    let entry = serde_json::from_str::<Value>(entry).unwrap();
+    assert_eq!(entry["bound"], "A");
+
+    computer.write(Path::new("a.txt"), b"B").await.unwrap();
+    let approve = |handle: TurnHandle| {
+        assert!(handle.approve(bind_approval(gated)));
+        async {}
+    };
+    let next = turn(&harness, path, Mode::Ask);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, next, &computer, after, approve).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(payloads(&after)[1], result("b1", "Bound \"A\"", false));
+
+    let endpoint = ScriptedEndpoint::start(replies()).await;
+    let harness = harness_with(&endpoint, vec![Arc::new(Binds)], None);
+    let auto = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, auto, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&sink)[1..3],
+        [
+            call("b1", "binds", "{}", None),
+            result("b1", "Unbound", false),
+        ]
+    );
+    assert_eq!(sink.path(&asked)[2].harness, None);
+}
+
+/// A gated call whose tool can't bind its approval fails at once, nobody
+/// asked, and the model plans again.
+#[tokio::test]
+async fn a_call_that_cant_bind_is_never_asked() {
+    let calls = [("b1", "binds", "{}")];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, vec![Arc::new(Binds)], None);
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let ask = turn(&harness, asked("Bind"), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, ask, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("b1", "binds", "{}", None),
+            result("b1", "No a.txt", true),
+            assistant("Done"),
+        ]
+    );
+}
+
+/// A gated call that a harness without [`Tool::bind`] asked runs, once
+/// approved, with nothing bound.
+#[tokio::test]
+async fn a_call_asked_before_binding_runs_with_nothing_bound() {
+    let endpoint = ScriptedEndpoint::start([Reply::text("Done")]).await;
+    let harness = harness_with(&endpoint, vec![Arc::new(Binds)], None);
+    let called = json!({ "id": "b1", "name": "binds", "text": "{}" });
+    let entry = json!({ "v": 1, "calls": [called] });
+    let mut path = appended(&asked("Bind"), 0xb0, answer("", None, None));
+    path.last_mut().unwrap().harness = Some(entry.to_string());
+    let gated = call("b1", "binds", "{}", Some(Gate::Approval));
+    let path = appended(&path, 0xb1, gated);
+    let node = path.last().unwrap().id;
+    let approve = |handle: TurnHandle| {
+        assert!(handle.approve(bind_approval(node)));
+        async {}
+    };
+    let next = turn(&harness, path, Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, next, &computer(), sink, approve).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(payloads(&sink)[1], result("b1", "Bound null", false));
+}
+
 /// A path that a later version of this harness wrote to runs, without
 /// its entries' fields that this version doesn't know. One whose entries
 /// are of a higher version fails the turn, saying to update lexebot.

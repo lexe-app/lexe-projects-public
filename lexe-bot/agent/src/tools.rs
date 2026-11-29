@@ -76,6 +76,20 @@ pub trait Tool: Send + Sync {
     /// turn, whether or not the call is cancellable.
     async fn ready(&self) {}
 
+    /// What a gated call with `input` binds its approval to besides its
+    /// input, such as the hashes of the files it sends, read on `computer`
+    /// when the call is planned, before anyone is asked. The harness keeps
+    /// it on the call's node, so it outlasts a restart, and the run reads it
+    /// as [`ToolContext::bound`]. A failure fails the call, and nobody is
+    /// asked. `Null` binds nothing more.
+    async fn bind(
+        &self,
+        _input: &Value,
+        _computer: &dyn Computer,
+    ) -> Result<Value, ToolError> {
+        Ok(Value::Null)
+    }
+
     /// Runs a call with `input`, returning what the model reads of it.
     async fn run(
         &self,
@@ -90,6 +104,7 @@ pub struct ToolContext<'a> {
     out: &'a mut dyn TurnSink,
     item: NodeId,
     unattended: bool,
+    bound: Option<Value>,
     /// What the call did that can't be taken back, as `(what, detail)`, in
     /// order.
     effects: Vec<(String, Value)>,
@@ -118,7 +133,17 @@ impl<'a> ToolContext<'a> {
             out,
             item,
             unattended: false,
+            bound: None,
             effects: Vec::new(),
+        }
+    }
+
+    /// The context of a call run once approved, whose approval bound
+    /// `bound`.
+    pub fn with_bound(self, bound: Value) -> Self {
+        Self {
+            bound: Some(bound),
+            ..self
         }
     }
 
@@ -130,6 +155,13 @@ impl<'a> ToolContext<'a> {
     /// Whether nobody attends the call's turn, as in a routine's run.
     pub fn unattended(&self) -> bool {
         self.unattended
+    }
+
+    /// What the call's approval bound, as [`Tool::bind`] read it: `None` for
+    /// a call run without approval, and `Null` if the approval bound nothing
+    /// more, as one that a harness older than [`Tool::bind`] asked.
+    pub fn bound(&self) -> Option<&Value> {
+        self.bound.as_ref()
     }
 
     /// The computer, once it is ready.

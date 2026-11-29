@@ -5,7 +5,9 @@
 //!   what `ctl` holds; during one, a stop cancels it.
 //! - A response's calls run one at a time: each call's node is stored, then the
 //!   call runs, then its result is stored. A gated call without its approval
-//!   ends the turn, unless the user has sent a message instead.
+//!   ends the turn, unless the user has sent a message instead. What the tool
+//!   binds the approval to besides the input ([`Tool::bind`]) is read before
+//!   the call's node is stored, and kept on it.
 //! - Once a call of a response is denied or not approved, interrupted or
 //!   stopped, or finds the computer unavailable, or once the user sends a
 //!   message, the response's calls after it don't run. Each gets a result that
@@ -484,11 +486,44 @@ impl Run<'_> {
         }
         let gate = tool.gate(self.mode, &input);
         let reason = tool.gate_reason(self.mode, &input);
-        let node = self.finish_call(index, &call, gate, reason).await?;
+        let bound = match gate {
+            Some(Gate::Approval | Gate::SignedApproval) => {
+                let bind = tool.bind(&input, self.computer);
+                match self.ctl.until_stopped(bind).await {
+                    Some(Ok(bound)) => bound,
+                    Some(Err(e)) => return self.unbound(index, &call, e).await,
+                    None => return self.stop().await.map(Some),
+                }
+            }
+            None | Some(Gate::Unknown) => Value::Null,
+        };
+        let node = self.finish_call(index, &call, gate, reason, bound).await?;
         match gate {
-            None => self.run_call(&call, &*tool, input).await,
+            None => self.run_call(&call, &*tool, input, None).await,
             Some(gate) => self.gated(node, &call, gate, &*tool, input).await,
         }
+    }
+
+    /// Stores `call`, the response's `index`th, whose [`Tool::bind`] failed
+    /// with `error`, and its result, so nobody is asked. An unavailable
+    /// computer fails the turn, as in a run.
+    async fn unbound(
+        &mut self,
+        index: usize,
+        call: &Call,
+        error: ToolError,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
+        let why = match error {
+            ToolError::Failed(why) => why,
+            ToolError::Computer(ComputerError::Unavailable) => {
+                let why = reason::UNAVAILABLE;
+                self.skip(index, call, why, Ended::Halted).await?;
+                self.close(why).await?;
+                return Err(ComputerError::Unavailable.into());
+            }
+            ToolError::Computer(e) => e.to_string(),
+        };
+        self.skip(index, call, &why, Ended::Failed).await
     }
 
     /// The tool `call` calls, and its input; or why it can't be run.
@@ -548,7 +583,10 @@ impl Run<'_> {
         };
         self.finish(approval.node, payload, None).await?;
         match approval.allow {
-            true => self.run_call(call, tool, input).await,
+            true => {
+                let bound = history::bound(&self.items, node);
+                self.run_call(call, tool, input, Some(bound)).await
+            }
             false => {
                 self.result(None, call, reason::DENIED, Ended::Halted)
                     .await?;
@@ -558,12 +596,13 @@ impl Run<'_> {
     }
 
     /// Runs `call`, whose node is stored, and stores its result, then the
-    /// effects it recorded.
+    /// effects it recorded. An approved call's approval bound `bound`.
     async fn run_call(
         &mut self,
         call: &Call,
         tool: &dyn Tool,
         input: Value,
+        bound: Option<Value>,
     ) -> Result<Option<TurnEnd>, HarnessError> {
         if !self.ready(tool).await {
             self.result(None, call, reason::TURN_STOPPED, Ended::Halted)
@@ -575,6 +614,9 @@ impl Run<'_> {
         let (outcome, effects) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item)
                 .with_unattended(self.unattended);
+            if let Some(bound) = bound {
+                cx = cx.with_bound(bound);
+            }
             let run = tool.run(input, &mut cx);
             let outcome = match tool.cancellable() {
                 true => self.ctl.until_stopped(run).await,
@@ -633,7 +675,8 @@ impl Run<'_> {
         why: &str,
         ended: Ended,
     ) -> Result<Option<TurnEnd>, HarnessError> {
-        self.finish_call(index, call, None, None).await?;
+        self.finish_call(index, call, None, None, Value::Null)
+            .await?;
         self.result(None, call, why, ended).await?;
         Ok(None)
     }
@@ -853,13 +896,14 @@ impl Run<'_> {
     }
 
     /// Stores the node of `call`, the response's `index`th, under the item
-    /// its arguments streamed on.
+    /// its arguments streamed on, with what its approval binds, `bound`.
     async fn finish_call(
         &mut self,
         index: usize,
         call: &Call,
         gate: Option<Gate>,
         reason: Option<GateReason>,
+        bound: Value,
     ) -> Result<NodeId, HarnessError> {
         let item = self.call_items.get_mut(index).and_then(Option::take);
         let item = item.unwrap_or_else(|| self.out.begin());
@@ -870,7 +914,11 @@ impl Run<'_> {
             gate,
             reason,
         };
-        self.finish(item, payload, None).await?;
+        let entry = (!bound.is_null()).then(|| Entry {
+            bound,
+            ..Entry::default()
+        });
+        self.finish(item, payload, entry).await?;
         Ok(item)
     }
 

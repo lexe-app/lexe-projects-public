@@ -63,6 +63,10 @@ pub(super) struct Entry {
     /// On a result: its response's calls after it are not run.
     #[serde(default, skip_serializing_if = "is_false")]
     pub halt: bool,
+    /// On a gated call: what its approval binds besides its input, as
+    /// `Tool::bind` read it.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub bound: Value,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -252,6 +256,17 @@ pub(super) fn items(path: &[Node]) -> Result<Vec<Item>, HarnessError> {
             })
         })
         .collect()
+}
+
+/// What the approval of call `node` binds besides its input: `Null` if
+/// its node binds nothing more.
+pub(super) fn bound(items: &[Item], node: NodeId) -> Value {
+    items
+        .iter()
+        .rev()
+        .find(|item| item.id == node)
+        .and_then(|item| item.entry.as_ref())
+        .map_or(Value::Null, |entry| entry.bound.clone())
 }
 
 /// The prompt the chat runs on, if the path has it.

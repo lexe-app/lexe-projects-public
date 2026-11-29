@@ -334,6 +334,14 @@ impl Tool for AlwaysAsk {
         self.0.ready().await
     }
 
+    async fn bind(
+        &self,
+        input: &Value,
+        computer: &dyn Computer,
+    ) -> Result<Value, ToolError> {
+        self.0.bind(input, computer).await
+    }
+
     async fn run(
         &self,
         input: Value,
