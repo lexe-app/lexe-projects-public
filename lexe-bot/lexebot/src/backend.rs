@@ -24,8 +24,8 @@ use lexe_bot_core::{
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
         PutHomeRequest, PutVaultRequest, ReadQuery, ReadResponse, SealedRecord,
-        SearchRequest, SearchResponse, SignedPayload, SignedRequest,
-        SlowRequest, StartTimings, TokenMessage, UsageReport, VaultResponse,
+        SignedPayload, SignedRequest, SlowRequest, StartTimings, TokenMessage,
+        UsageReport, VaultResponse,
     },
     ids::{BlobHash, HomeId},
     seal::{MAX_BLOB_LEN, MAX_RECORD_LEN},
@@ -340,9 +340,6 @@ impl Backend {
     /// The most a vault's response may take: a sealed vault of at most
     /// `MAX_VAULT_LEN` bytes, in base64, and its version.
     const MAX_VAULT_BODY: usize = MAX_VAULT_LEN.div_ceil(3) * 4 + 256;
-    /// The most a search's response may take: twenty results, each with
-    /// its snippets.
-    const MAX_SEARCH_BODY: usize = 256 * 1024;
     /// The most any other response may take.
     const MAX_BODY: usize = 64 * 1024;
     /// The slowest a blob may come, in bytes a second: 1 Mbit/s.
@@ -637,17 +634,6 @@ impl Backend {
             BackendError::Http(e) => BackendError::Http(e.without_url()),
             e => e,
         })
-    }
-
-    /// Searches the web, through the backend's search provider, for a
-    /// charge to the account's credit.
-    pub async fn search(
-        &self,
-        request: &SearchRequest,
-    ) -> Result<SearchResponse, BackendError> {
-        let max = Self::MAX_SEARCH_BODY;
-        self.call(Method::POST, "/v1/home/search", request, max)
-            .await
     }
 
     /// The home's vault, as last written.
